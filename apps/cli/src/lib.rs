@@ -7,6 +7,7 @@ mod failure;
 mod formation;
 pub mod formation_picker;
 mod help;
+pub use failure::EnrollmentFailure;
 mod hook_settings;
 mod member_commands;
 pub mod member_current;
@@ -37,8 +38,10 @@ use clap::{FromArgMatches, Parser, Subcommand};
 pub use config::{ConfigCommand, LocalConfig, explain_config};
 pub use diagnostics::{Diagnostic, DiagnosticReason, ParseDiagnostic};
 pub use failure::{
-    Failure, FailureReport, OperatorRead, ServiceFailure, SetupHerdrError, WorkerRetirementReason,
+    Failure, FailureReport, OperatorRead, ServiceFailure, SetupHerdrError, TrustFailure,
+    WorkerRetirementReason,
 };
+pub use formation::provisioned_ca;
 pub use formation::{
     CancelArgs, CloseArgs, CreateTaskArgs, InboxArgs, MemberArgs, RecordedWrite, ReportArgs,
     RunSubcommand, TaskReportsArgs, end_run, enrolled_create_id, enrolled_create_source,
@@ -51,6 +54,7 @@ pub use formation::{
 };
 pub use hook_settings::HookSettingsResult;
 pub use output::{SuccessReport, service_message, setup_message, write_json};
+pub use run_member_status::format_unix_millis;
 pub use worker_pairing::{
     EnrollmentImpact, WorkerRegistrationStatus, replacement_completed, replacement_prompt,
     worker_join_prompt, worker_pairing_operator_prompt, write_worker_pairing,
@@ -164,6 +168,15 @@ pub enum Command {
         #[command(subcommand)]
         action: ConfigCommand,
     },
+    /// Register an Operator credential using a live approval code.
+    Login {
+        server: String,
+        /// Register a Worker Node with the same approval.
+        #[arg(long)]
+        with_worker: bool,
+    },
+    /// Review and approve a registration from a verified device.
+    Approve { server: Option<String> },
     /// Manage the local Operator token for the configured server.
     #[command(display_order = 103)]
     Operator {
@@ -280,6 +293,11 @@ pub enum ServerCommand {
     },
     /// Check the loopback readiness endpoint and exit.
     CheckReady,
+    /// Export the deployment's public CA and exact HTTPS origin.
+    TrustExport {
+        /// HTTPS origin that Workers will use, including any nondefault port.
+        server: String,
+    },
     /// Apply pending ledger migrations using the server's database settings.
     Migrate,
 }
@@ -310,12 +328,17 @@ pub enum WorkerCommand {
     /// Join a server using a one-time pairing input read from standard input.
     Join {
         server: String,
+        /// Use a live approval code.
+        #[arg(long)]
+        code: bool,
         /// Explicitly replace an existing local Worker enrollment.
         #[arg(long)]
         replace: bool,
     },
     /// Restore the server origin using the saved Worker credential.
     Recover { server: String },
+    /// Import a public CA and its HTTPS origin from a trusted export file.
+    TrustImport { file: PathBuf },
     /// Issue a one-time pairing input as an Operator, authenticated via standard input.
     Pairing { server: String },
     /// Revoke a Worker as an Operator, authenticated via standard input.

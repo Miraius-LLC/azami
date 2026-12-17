@@ -3136,6 +3136,8 @@ mod worker_connection {
     #[cfg(unix)]
     mod picker;
     #[cfg(unix)]
+    mod private_ca;
+    #[cfg(unix)]
     mod running;
 
     use std::{net::TcpListener, path::PathBuf, time::Duration};
@@ -11743,8 +11745,9 @@ mod worker_connection {
     #[tokio::test]
     #[ignore = "requires the disposable PostgreSQL service supplied by CI"]
     async fn postgres_worker_recovers_origin_after_pairing_was_consumed() {
-        let database_url = azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_REPORT_E2E_URL")
-            .expect("the PostgreSQL check requires an isolated database URL");
+        let database_url =
+            azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_WORKER_RECOVERY_URL")
+                .expect("the PostgreSQL check requires an isolated database URL");
         worker_recovers_origin(Some(&database_url)).await;
     }
 

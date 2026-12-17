@@ -564,28 +564,49 @@ After restoring a backup, wait until five minutes have elapsed since its cutoff 
 
 ### Enrollment after Server replacement or restore
 
-This procedure applies when short-code enrollment is available.
+Short-code enrollment requires verified TLS and a configured deployment
+Operator. By default the Server generates a new code-index key in memory
+at startup. A restart expires unapproved codes. Run the same
+`azami login` or `azami worker join --code` command again to request
+a fresh code. Existing approvals and activated credentials remain valid.
 
-- For a planned replacement, stop the old writer and transfer its final
-  Ledger or a verified copy made after it stopped. Record the source,
-  target and verification in the replacement record. Keep the old writer
-  stopped. A normal restart on the same Ledger uses the existing startup
-  path.
-- When restoring a backup outside that handoff, the administrator records
-  recovery-required mode in the protected Server deployment configuration,
-  outside the restored Ledger, before starting the replacement. Ordinary
-  restart preserves this setting. Keep credential use, subscriptions and
-  enrollment completion closed during recovery.
-- Authenticate recovery with a fresh configured Operator credential from
-  outside the backup. Reset restored Client and Worker credentials,
-  Member bindings to old Worker generations, and pending grants in the
-  existing Ledger. Retain revocation evidence and Team history. Disable
-  legacy Worker credentials and replace any configured static Worker
-  credential before enabling that route again. Verify a restored credential
-  is refused and record the restore, reset and rejection result. Reopen
-  with the new Operator authority only after the registry reset commits
-  and the administrator clears recovery mode. Re-enroll the required
-  devices and reconcile Node bindings through explicit recovery.
+For a deployment that needs the same code-index key across restarts or
+planned replacements, set the optional `enrollment_code_key` in the protected
+deployment configuration to a shared secret of 32 random bytes encoded
+as 64 hexadecimal digits. The Ledger stores only the key ID. Apply the
+registry migration explicitly to an existing Ledger with the old writers
+stopped before starting this build.
+
+For a planned replacement, stop the old writer and transfer its final
+Ledger or a verified copy made after it stopped. Carry the protected
+deployment configuration forward and record the source, target and
+verification in the replacement record. A routine restart against the
+same Ledger needs no recovery setting.
+
+For recovery from a backup outside that handoff, stop every Server that
+uses the same Ledger before starting recovery. Run only one Server in
+recovery mode until the reset has completed. Running multiple Servers
+against a shared Ledger is outside the scope of the initial release.
+
+1. Set `enrollment_recovery_required = true` in the protected deployment
+   file before starting the replacement. Configure a fresh static
+   Operator credential and remove any static Worker credential. Keep
+   Workers stopped. The recovery deployment serves only the reset API.
+2. Over verified HTTPS, authenticate with the fresh Operator bearer and
+   send `POST /enrollment/recovery-reset`. A confirmed HTTP 204 means the
+   reset committed. A matching retry after a lost reply also returns 204.
+   The reset revokes restored Client and Worker registrations, consumes
+   pre-issued pairing inputs, and closes pending approvals. Team history
+   remains in the Ledger.
+3. Clear `enrollment_recovery_required` and restart with the same fresh
+   Operator. Startup refuses to reopen a registry awaiting reset.
+   Verify that a restored credential is refused and record the result
+   before re-enrolling devices. Provide a fresh static Worker token only
+   if the deployment still needs one.
+
+A deployment Operator can revoke a Client registration by sending
+`DELETE /enrollment/clients/{credential_id}` to its exact origin.
+Use the existing Worker revocation API for Worker Nodes.
 
 ### Build and run from source
 

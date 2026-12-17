@@ -50,6 +50,54 @@ pub fn canonical_worker_origin(input: &str) -> Option<String> {
     Some(origin.origin().ascii_serialization())
 }
 
+/// Select the provisioned CA path for an exact canonical HTTPS origin.
+pub fn worker_trust_path(
+    xdg: Option<&std::path::Path>,
+    home: Option<&std::path::Path>,
+    server: &str,
+) -> Option<std::path::PathBuf> {
+    use sha2::{Digest as _, Sha256};
+
+    let origin = canonical_worker_origin(server).filter(|origin| origin.starts_with("https://"))?;
+    let directory = crate::user_config_path(xdg, home)?.with_file_name("worker-trust");
+    let fingerprint = hex::encode(Sha256::digest(origin));
+    Some(directory.join(format!("{fingerprint}.pem")))
+}
+
+/// Read a provisioned CA through the same owner-only file store as credentials.
+pub fn load_worker_trust(
+    path: &std::path::Path,
+) -> Result<Option<Vec<u8>>, crate::CredentialError> {
+    use std::io::Read as _;
+
+    let (directory, name) = trust_slot(path)?;
+    let Some(root) = crate::protected_file::open_directory(directory, false)? else {
+        return Ok(None);
+    };
+    let Some(file) = crate::protected_file::open_file(&root, name)? else {
+        return Ok(None);
+    };
+    let mut pem = Vec::new();
+    std::fs::File::from(file)
+        .read_to_end(&mut pem)
+        .map_err(|_| crate::CredentialError::FileOperation)?;
+    Ok(Some(pem))
+}
+
+/// Atomically save the CA for an origin in the owner-only Worker trust directory.
+pub fn save_worker_trust(path: &std::path::Path, pem: &[u8]) -> Result<(), crate::CredentialError> {
+    let (directory, name) = trust_slot(path)?;
+    let root = crate::protected_file::open_directory(directory, true)?
+        .ok_or(crate::CredentialError::MissingDirectory)?;
+    crate::protected_file::write_file(&root, name, pem)
+}
+
+fn trust_slot(path: &std::path::Path) -> Result<(&std::path::Path, &str), crate::CredentialError> {
+    path.parent()
+        .zip(path.file_name().and_then(std::ffi::OsStr::to_str))
+        .ok_or(crate::CredentialError::MissingDirectory)
+}
+
 /// Read the non-secret server origin selected by the last successful Worker enrollment.
 pub fn load_worker_origin(path: &std::path::Path) -> std::io::Result<String> {
     use std::io::{Error, ErrorKind, Read as _};

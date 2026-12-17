@@ -1,0 +1,921 @@
+//! Interactive requester and approver for the short-code enrollment contract.
+
+mod local;
+mod terminal;
+
+use std::{
+    io::{self, IsTerminal as _},
+    time::Duration,
+};
+
+use azami_cli::{EnrollmentFailure as LocalError, Failure, Language, TrustFailure};
+use azami_client::{
+    ClientError,
+    code_enrollment::{
+        AttemptLookup, CodeEnrollmentApprovalStatusRequest, CodeEnrollmentAttempt,
+        CodeEnrollmentBearerProof, CodeEnrollmentCandidate, CodeEnrollmentClient,
+        CodeEnrollmentError, CodeEnrollmentPreview, CodeEnrollmentProofRequest,
+        CompleteCodeEnrollmentRequest, DecideCodeEnrollmentRequest, Decision, EnrollmentScope,
+        PreviewCodeEnrollmentRequest, StartCodeEnrollmentRequest, StartedEnrollment, State,
+    },
+};
+use azami_config::{
+    CredentialError, CredentialKeyring, CredentialScope, CredentialStore, CredentialTarget,
+    KeyringError, PendingEnrollmentSlot,
+};
+use azami_i18n::MessageValue::Text;
+use secrecy::{ExposeSecret as _, SecretString};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest as _, Sha256};
+use zeroize::{Zeroize as _, Zeroizing};
+
+use local::{LocalStores, Paths};
+use terminal::Terminal;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub(crate) enum Scopes {
+    Operator,
+    Worker,
+    Both,
+}
+
+impl Scopes {
+    fn operator(self) -> bool {
+        self != Self::Worker
+    }
+
+    fn worker(self) -> bool {
+        self != Self::Operator
+    }
+
+    fn command(self, origin: &str, replace: bool) -> String {
+        let server = azami_cli::quote_shell_word(origin);
+        match self {
+            Self::Operator => format!("azami login {server}"),
+            Self::Worker if replace => format!("azami worker join {server} --code --replace"),
+            Self::Worker => format!("azami worker join {server} --code"),
+            Self::Both => format!("azami login {server} --with-worker"),
+        }
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+enum Error {
+    #[error(transparent)]
+    Local(#[from] LocalError),
+    #[error(transparent)]
+    CredentialSave(CredentialError),
+    #[error(transparent)]
+    Trust(#[from] TrustFailure),
+    #[error(transparent)]
+    Registry(#[from] CodeEnrollmentError),
+}
+
+impl From<ClientError> for Error {
+    fn from(error: ClientError) -> Self {
+        CodeEnrollmentError::from(error).into()
+    }
+}
+
+impl From<CredentialError> for Error {
+    fn from(error: CredentialError) -> Self {
+        match error {
+            CredentialError::EnrollmentBusy => LocalError::Busy.into(),
+            CredentialError::Keyring(
+                KeyringError::MacWrite { .. } | KeyringError::WriteUnconfirmed,
+            ) => Self::CredentialSave(error),
+            _ => LocalError::Store.into(),
+        }
+    }
+}
+
+impl Error {
+    fn failure(self, next: String) -> Failure {
+        match self {
+            Self::Local(error) => Failure::Enrollment { error, next },
+            Self::CredentialSave(error) => Failure::OperatorCredentialSave {
+                error,
+                resume: Some(next),
+            },
+            Self::Trust(error) => Failure::Trust(error),
+            Self::Registry(error) => Failure::CodeEnrollment { error, next },
+        }
+    }
+}
+
+type Result<T> = std::result::Result<T, Error>;
+
+fn require_terminal(json: bool) -> Result<()> {
+    if json || !io::stdin().is_terminal() || !io::stderr().is_terminal() {
+        return Err(LocalError::Terminal.into());
+    }
+    Ok(())
+}
+
+pub(crate) fn lock_operator_store(
+    store: &CredentialStore,
+    origin: &str,
+    next: &str,
+) -> std::result::Result<Option<PendingEnrollmentSlot>, Failure> {
+    store
+        .lock_manual_operator(origin)
+        .map_err(|error| Error::from(error).failure(next.to_owned()))
+}
+
+fn registry_client(server: &str, budget: u64) -> Result<CodeEnrollmentClient> {
+    let client = CodeEnrollmentClient::new(server, budget)?;
+    match crate::worker_trust::load(client.origin())? {
+        Some(ca) => Ok(client.with_private_ca(ca)?),
+        None => Ok(client),
+    }
+}
+
+fn canonical_hint(server: &str) -> Option<String> {
+    let target = CredentialTarget::new(server, CredentialScope::Client).ok()?;
+    Some(target.origin().origin().ascii_serialization())
+}
+
+pub(crate) async fn register(
+    server: &str,
+    scopes: Scopes,
+    replace: bool,
+    json: bool,
+    language: Language,
+) -> std::result::Result<(), Failure> {
+    let origin_hint = canonical_hint(server);
+    let next = origin_hint.as_deref().map_or_else(
+        || {
+            if scopes == Scopes::Worker {
+                "azami worker join --help".into()
+            } else {
+                "azami login --help".into()
+            }
+        },
+        |origin| scopes.command(origin, replace),
+    );
+    let run = async {
+        require_terminal(json)?;
+        let paths = Paths::capture()?;
+        let client = registry_client(server, paths.budget)?;
+        let origin = client.origin();
+        let store = CredentialStore::from_environment();
+        let local = LocalStores {
+            store: &store,
+            paths: &paths,
+            origin,
+            scopes,
+        };
+        let _worker_lock = if scopes.worker() {
+            Some(
+                crate::worker_pairing::lock_enrollment(&paths.worker).map_err(|failure| {
+                    if matches!(failure, Failure::WorkerEnrollmentBusy) {
+                        LocalError::Busy
+                    } else {
+                        LocalError::Store
+                    }
+                })?,
+            )
+        } else {
+            None
+        };
+        local.check_worker_origin()?;
+        let slot = store.lock_pending_enrollment(origin)?;
+        let mut pending = match load_pending(&slot)? {
+            Some(pending) if pending.scopes == scopes && pending.replace == replace => pending,
+            Some(_) => return Err(LocalError::PendingScope.into()),
+            None => {
+                local.check_origin()?;
+                let replacement = local.replacement(replace).await?;
+                let pending = Pending::new(scopes, replace, replacement)?;
+                pending.save(&slot)?;
+                pending
+            }
+        };
+        let current_worker = if pending.replace_node.is_some() && !pending.complete_started {
+            local
+                .active(CredentialScope::Worker)?
+                .map(|credential| credential.secret)
+        } else {
+            None
+        };
+        let terminal = Terminal { language };
+        let active = activate(
+            &client,
+            &local,
+            &slot,
+            &mut pending,
+            current_worker.as_ref(),
+            &terminal,
+        )
+        .await?;
+        terminal.line("cli-enrollment-registered", &[("origin", Text(origin))])?;
+        terminal.effects(&active)?;
+        slot.clear()?;
+        Ok(())
+    };
+    run.await.map_err(|error: Error| {
+        let next = if matches!(error, Error::Registry(CodeEnrollmentError::Unsupported)) {
+            if scopes == Scopes::Worker {
+                origin_hint.map_or_else(
+                    || "azami worker join --help".into(),
+                    |origin| format!("azami worker join {}", azami_cli::quote_shell_word(&origin)),
+                )
+            } else {
+                "azami operator save --help".to_owned()
+            }
+        } else if matches!(error, Error::Local(LocalError::WorkerOrigin)) {
+            origin_hint.map_or_else(
+                || "azami worker join --help".into(),
+                |origin| {
+                    format!(
+                        "azami worker join {} --replace",
+                        azami_cli::quote_shell_word(&origin)
+                    )
+                },
+            )
+        } else {
+            next
+        };
+        error.failure(next)
+    })
+}
+
+pub(crate) async fn approve(
+    server: Option<&str>,
+    json: bool,
+    language: Language,
+) -> std::result::Result<(), Failure> {
+    let next = server.map_or_else(
+        || "azami approve".to_owned(),
+        |server| {
+            canonical_hint(server).map_or_else(
+                || "azami approve --help".to_owned(),
+                |origin| format!("azami approve {}", azami_cli::quote_shell_word(&origin)),
+            )
+        },
+    );
+    let run = async {
+        require_terminal(json)?;
+        let paths = Paths::capture()?;
+        let configured = paths.configured()?;
+        let origin = server.or(configured.as_deref()).ok_or(LocalError::Origin)?;
+        let client = registry_client(origin, paths.budget)?;
+        let store = CredentialStore::from_environment();
+        let target = CredentialTarget::new(client.origin(), CredentialScope::Client)?;
+        let operator = store
+            .resolve(&target, None, paths.token.clone(), true)?
+            .ok_or(CodeEnrollmentError::Connection(
+                ClientError::RemoteAuthenticationRejected,
+            ))?;
+        review_approval(
+            &client,
+            client.origin(),
+            &operator.secret,
+            &Terminal { language },
+        )
+        .await
+    };
+    run.await.map_err(|error: Error| error.failure(next))
+}
+
+#[derive(Serialize, Deserialize)]
+struct Pending {
+    scopes: Scopes,
+    replace: bool,
+    start_id: String,
+    proof: Option<[u8; 32]>,
+    operator: Option<String>,
+    worker: Option<String>,
+    replace_node: Option<String>,
+    attempt_id: Option<String>,
+    effects: Vec<Effect>,
+    complete_started: bool,
+    active: bool,
+}
+
+impl Drop for Pending {
+    fn drop(&mut self) {
+        self.proof.zeroize();
+        self.operator.zeroize();
+        self.worker.zeroize();
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct Effect {
+    worker: bool,
+    node_id: Option<String>,
+    credential_id: Option<String>,
+}
+
+impl Pending {
+    fn new(scopes: Scopes, replace: bool, replace_node: Option<String>) -> Result<Self> {
+        Ok(Self {
+            scopes,
+            replace,
+            replace_node,
+            start_id: hex::encode(random()?),
+            proof: Some(random()?),
+            operator: scopes.operator().then(candidate).transpose()?,
+            worker: scopes.worker().then(candidate).transpose()?,
+            attempt_id: None,
+            effects: Vec::new(),
+            complete_started: false,
+            active: false,
+        })
+    }
+
+    fn save(&self, slot: &PendingEnrollmentSlot) -> Result<()> {
+        let encoded = Zeroizing::new(serde_json::to_string(self).map_err(|_| LocalError::Store)?);
+        Ok(slot.save(&SecretString::from(encoded.as_str()))?)
+    }
+
+    fn bearers(&self) -> impl Iterator<Item = (EnrollmentScope, SecretString)> + '_ {
+        [
+            (EnrollmentScope::Client, self.operator.as_deref()),
+            (EnrollmentScope::Worker, self.worker.as_deref()),
+        ]
+        .into_iter()
+        .filter_map(|(scope, bearer)| Some((scope, SecretString::from(bearer?))))
+    }
+
+    fn proof(&self) -> Result<CodeEnrollmentProofRequest> {
+        Ok(CodeEnrollmentProofRequest {
+            attempt: Some(self.attempt_id.as_ref().map_or_else(
+                || AttemptLookup::StartId(self.start_id.clone()),
+                |id| AttemptLookup::AttemptId(id.clone()),
+            )),
+            requester_proof: self.proof.ok_or(LocalError::Store)?.to_vec(),
+            ..Default::default()
+        })
+    }
+
+    fn start(&self) -> Result<StartCodeEnrollmentRequest> {
+        Ok(StartCodeEnrollmentRequest {
+            start_id: self.start_id.clone(),
+            requester_proof: self.proof.ok_or(LocalError::Store)?.to_vec(),
+            candidates: self
+                .bearers()
+                .map(|(scope, bearer)| CodeEnrollmentCandidate {
+                    scope: scope.into(),
+                    bearer_digest: Sha256::digest(bearer.expose_secret().as_bytes()).to_vec(),
+                    ..Default::default()
+                })
+                .collect(),
+            replace_node_id: self.replace_node.clone(),
+            ..Default::default()
+        })
+    }
+
+    fn complete(&self) -> Result<CompleteCodeEnrollmentRequest> {
+        Ok(CompleteCodeEnrollmentRequest {
+            proof: self.proof()?.into(),
+            candidates: self
+                .bearers()
+                .map(|(scope, bearer)| CodeEnrollmentBearerProof {
+                    scope: scope.into(),
+                    bearer: bearer.expose_secret().as_bytes().to_vec(),
+                    ..Default::default()
+                })
+                .collect(),
+            ..Default::default()
+        })
+    }
+
+    fn record(&mut self, attempt: &CodeEnrollmentAttempt, origin: &str) -> Result<State> {
+        let state = state(attempt)?;
+        let contains = |scope| {
+            attempt
+                .effects
+                .iter()
+                .filter(|effect| effect.scope.as_known() == Some(scope))
+                .count()
+        };
+        if attempt.origin != origin
+            || attempt.attempt_id.is_empty()
+            || self
+                .attempt_id
+                .as_ref()
+                .is_some_and(|id| id != &attempt.attempt_id)
+            || contains(EnrollmentScope::Client) != usize::from(self.scopes.operator())
+            || contains(EnrollmentScope::Worker) != usize::from(self.scopes.worker())
+            || attempt.effects.len()
+                != usize::from(self.scopes.operator()) + usize::from(self.scopes.worker())
+            || (state == State::Active
+                && attempt.effects.iter().any(|effect| {
+                    effect.credential_id.as_deref().is_none_or(str::is_empty)
+                        || (effect.scope.as_known() == Some(EnrollmentScope::Worker)
+                            && effect.node_id.as_deref().is_none_or(str::is_empty))
+                }))
+            || (state == State::Active
+                && self.effects.iter().any(|previous| {
+                    !attempt.effects.iter().any(|effect| {
+                        previous.worker
+                            == (effect.scope.as_known() == Some(EnrollmentScope::Worker))
+                            && previous
+                                .credential_id
+                                .as_ref()
+                                .is_none_or(|id| effect.credential_id.as_ref() == Some(id))
+                            && previous
+                                .node_id
+                                .as_ref()
+                                .is_none_or(|id| effect.node_id.as_ref() == Some(id))
+                    })
+                }))
+            || self.replace_node.as_ref().is_some_and(|node| {
+                !attempt.effects.iter().any(|effect| {
+                    effect.scope.as_known() == Some(EnrollmentScope::Worker)
+                        && effect.node_id.as_ref() == Some(node)
+                        && effect.replaces_existing_node
+                })
+            })
+        {
+            return Err(ClientError::ProtocolIncompatible.into());
+        }
+        self.attempt_id = Some(attempt.attempt_id.clone());
+        if matches!(state, State::Approved | State::Active) {
+            self.effects = attempt
+                .effects
+                .iter()
+                .map(|effect| Effect {
+                    worker: effect.scope.as_known() == Some(EnrollmentScope::Worker),
+                    node_id: effect.node_id.clone(),
+                    credential_id: effect.credential_id.clone(),
+                })
+                .collect();
+        }
+        Ok(state)
+    }
+}
+
+fn load_pending(slot: &PendingEnrollmentSlot) -> Result<Option<Pending>> {
+    slot.load()?
+        .map(|value| {
+            serde_json::from_str(value.expose_secret()).map_err(|_| LocalError::Store.into())
+        })
+        .transpose()
+}
+
+fn random() -> Result<[u8; 32]> {
+    let mut bytes = [0; 32];
+    getrandom::fill(&mut bytes).map_err(|_| LocalError::Store)?;
+    Ok(bytes)
+}
+
+fn candidate() -> Result<String> {
+    Ok(hex::encode(*Zeroizing::new(random()?)))
+}
+
+fn local_scope(scope: EnrollmentScope) -> CredentialScope {
+    match scope {
+        EnrollmentScope::Client => CredentialScope::Client,
+        EnrollmentScope::Worker | EnrollmentScope::Unspecified => CredentialScope::Worker,
+    }
+}
+
+fn state(attempt: &CodeEnrollmentAttempt) -> Result<State> {
+    attempt
+        .state
+        .as_known()
+        .filter(|state| *state != State::Unspecified)
+        .ok_or_else(|| ClientError::ProtocolIncompatible.into())
+}
+
+trait Registry {
+    async fn start(
+        &self,
+        request: StartCodeEnrollmentRequest,
+        worker: Option<&SecretString>,
+    ) -> Result<StartedEnrollment>;
+    async fn poll(&self, proof: CodeEnrollmentProofRequest) -> Result<CodeEnrollmentAttempt>;
+    async fn resume(&self, proof: CodeEnrollmentProofRequest) -> Result<CodeEnrollmentAttempt>;
+    async fn complete(
+        &self,
+        request: CompleteCodeEnrollmentRequest,
+    ) -> Result<CodeEnrollmentAttempt>;
+    async fn verify_credential(
+        &self,
+        budget: u64,
+        scope: EnrollmentScope,
+        secret: SecretString,
+        expected_node: Option<&str>,
+    ) -> Result<()>;
+    async fn preview(
+        &self,
+        operator: &SecretString,
+        request: PreviewCodeEnrollmentRequest,
+    ) -> Result<CodeEnrollmentPreview>;
+    async fn decide(
+        &self,
+        operator: &SecretString,
+        request: DecideCodeEnrollmentRequest,
+    ) -> Result<CodeEnrollmentAttempt>;
+    async fn approval_status(
+        &self,
+        operator: &SecretString,
+        request: CodeEnrollmentApprovalStatusRequest,
+    ) -> Result<CodeEnrollmentAttempt>;
+}
+
+impl Registry for CodeEnrollmentClient {
+    async fn start(
+        &self,
+        request: StartCodeEnrollmentRequest,
+        worker: Option<&SecretString>,
+    ) -> Result<StartedEnrollment> {
+        Ok(self.start(request, worker).await?)
+    }
+
+    async fn poll(&self, proof: CodeEnrollmentProofRequest) -> Result<CodeEnrollmentAttempt> {
+        Ok(self.poll(proof).await?)
+    }
+
+    async fn resume(&self, proof: CodeEnrollmentProofRequest) -> Result<CodeEnrollmentAttempt> {
+        Ok(self.resume(proof).await?)
+    }
+
+    async fn complete(
+        &self,
+        request: CompleteCodeEnrollmentRequest,
+    ) -> Result<CodeEnrollmentAttempt> {
+        Ok(self.complete(request).await?)
+    }
+
+    async fn verify_credential(
+        &self,
+        budget: u64,
+        scope: EnrollmentScope,
+        secret: SecretString,
+        expected_node: Option<&str>,
+    ) -> Result<()> {
+        local::verify_credential(self.origin(), budget, scope, secret, expected_node).await
+    }
+
+    async fn preview(
+        &self,
+        operator: &SecretString,
+        request: PreviewCodeEnrollmentRequest,
+    ) -> Result<CodeEnrollmentPreview> {
+        Ok(self.preview(operator, request).await?)
+    }
+
+    async fn decide(
+        &self,
+        operator: &SecretString,
+        request: DecideCodeEnrollmentRequest,
+    ) -> Result<CodeEnrollmentAttempt> {
+        Ok(self.decide(operator, request).await?)
+    }
+
+    async fn approval_status(
+        &self,
+        operator: &SecretString,
+        request: CodeEnrollmentApprovalStatusRequest,
+    ) -> Result<CodeEnrollmentAttempt> {
+        Ok(self.approval_status(operator, request).await?)
+    }
+}
+
+async fn activate(
+    registry: &impl Registry,
+    local: &LocalStores<'_, impl CredentialKeyring>,
+    slot: &PendingEnrollmentSlot,
+    pending: &mut Pending,
+    current_worker: Option<&SecretString>,
+    terminal: &impl EnrollmentTerminal,
+) -> Result<CodeEnrollmentAttempt> {
+    let mut reconcile_unknown = false;
+    let attempt = if pending.active || pending.complete_started {
+        if pending.active {
+            pending.confirmed(local.origin)?
+        } else {
+            match registry.resume(pending.proof()?).await {
+                Ok(attempt) => attempt,
+                Err(Error::Registry(CodeEnrollmentError::Refused {
+                    reason:
+                        azami_client::code_enrollment::Refusal::LookupRejected
+                        | azami_client::code_enrollment::Refusal::RequesterProofRejected,
+                    ..
+                })) => {
+                    // The proof window may have elapsed after Complete. The staged
+                    // bearers can still be verified through their ordinary RPCs.
+                    reconcile_unknown = true;
+                    pending.confirmed(local.origin)?
+                }
+                Err(error) => return Err(error),
+            }
+        }
+    } else if !pending.effects.is_empty() {
+        registry.resume(pending.proof()?).await?
+    } else {
+        wait_for_approval(
+            registry,
+            local.origin,
+            slot,
+            pending,
+            current_worker,
+            terminal,
+        )
+        .await?
+    };
+    let state = pending.record(&attempt, local.origin)?;
+    if !matches!(state, State::Approved | State::Active) {
+        match state {
+            State::Expired => {
+                slot.clear()?;
+                return Err(LocalError::CodeExpired.into());
+            }
+            State::Denied | State::Cancelled | State::Revoked => {
+                slot.clear()?;
+                return Err(LocalError::Inactive.into());
+            }
+            _ => return Err(ClientError::ProtocolIncompatible.into()),
+        }
+    }
+    pending.save(slot)?;
+    let staged = load_pending(slot)?.ok_or(LocalError::Store)?;
+    if staged.proof != pending.proof
+        || staged.operator != pending.operator
+        || staged.worker != pending.worker
+    {
+        return Err(LocalError::Store.into());
+    }
+    let active = if state == State::Approved {
+        local.prepare(&staged)?;
+        pending.complete_started = true;
+        pending.save(slot)?;
+        let attempt = match registry.complete(pending.complete()?).await {
+            Err(
+                error @ Error::Registry(CodeEnrollmentError::Connection(
+                    ClientError::OutcomeUnknown,
+                )),
+            ) => {
+                let resolved = registry.resume(pending.proof()?).await;
+                match resolved {
+                    Ok(attempt)
+                        if matches!(
+                            attempt.state.as_known(),
+                            Some(State::Active | State::Expired)
+                        ) =>
+                    {
+                        attempt
+                    }
+                    _ => return Err(error),
+                }
+            }
+            result => result?,
+        };
+        match pending.record(&attempt, local.origin)? {
+            State::Active => attempt,
+            State::Expired => {
+                slot.clear()?;
+                return Err(LocalError::CodeExpired.into());
+            }
+            _ => return Err(LocalError::Inactive.into()),
+        }
+    } else {
+        attempt
+    };
+
+    // Active records past completion. Independently verify and promote each
+    // candidate while keeping the pending slot available for reconciliation.
+    let expected_node = pending
+        .effects
+        .iter()
+        .find_map(|effect| effect.node_id.clone());
+    let candidates: Vec<_> = pending.bearers().collect();
+    let mut first_error = None;
+    for (scope, secret) in candidates {
+        let result = async {
+            registry
+                .verify_credential(
+                    local.paths.budget,
+                    scope,
+                    secret.clone(),
+                    expected_node.as_deref(),
+                )
+                .await?;
+            if !pending.active {
+                let proof = Zeroizing::new(pending.proof.take());
+                pending.active = true;
+                if let Err(error) = pending.save(slot) {
+                    pending.active = false;
+                    pending.proof = *proof;
+                    return Err(error);
+                }
+            }
+            local.promote(local_scope(scope), secret)
+        }
+        .await;
+        if let Err(error) = result {
+            first_error.get_or_insert(error);
+        }
+    }
+    if let Some(error) = first_error {
+        if !pending.active && reconcile_unknown {
+            return Err(ClientError::OutcomeUnknown.into());
+        }
+        return Err(error);
+    }
+    Ok(active)
+}
+
+impl Pending {
+    fn confirmed(&self, origin: &str) -> Result<CodeEnrollmentAttempt> {
+        let effects = self
+            .bearers()
+            .map(|(scope, _)| {
+                let effect = self
+                    .effects
+                    .iter()
+                    .find(|effect| effect.worker == (scope == EnrollmentScope::Worker))
+                    .ok_or(LocalError::Store)?;
+                Ok(azami_client::code_enrollment::CodeEnrollmentEffect {
+                    scope: scope.into(),
+                    credential_id: effect.credential_id.clone(),
+                    node_id: effect.node_id.clone(),
+                    replaces_existing_node: scope == EnrollmentScope::Worker && self.replace,
+                    ..Default::default()
+                })
+            })
+            .collect::<Result<_>>()?;
+        Ok(CodeEnrollmentAttempt {
+            attempt_id: self.attempt_id.clone().ok_or(LocalError::Store)?,
+            origin: origin.to_owned(),
+            state: State::Active.into(),
+            effects,
+            ..Default::default()
+        })
+    }
+}
+
+#[cfg(test)]
+fn state_of(attempt: &CodeEnrollmentAttempt, expected: State) -> bool {
+    attempt.state.as_known() == Some(expected)
+}
+
+async fn wait_for_approval(
+    registry: &impl Registry,
+    origin: &str,
+    slot: &PendingEnrollmentSlot,
+    pending: &mut Pending,
+    current_worker: Option<&SecretString>,
+    terminal: &impl EnrollmentTerminal,
+) -> Result<CodeEnrollmentAttempt> {
+    if pending.attempt_id.is_some() {
+        // Resume can confirm that an approved attempt expired after its code was displayed.
+        // Only an attempt still waiting for approval needs Start to display the code again.
+        match registry.resume(pending.proof()?).await {
+            Ok(attempt) => {
+                if pending.record(&attempt, origin)? != State::Pending {
+                    return Ok(attempt);
+                }
+            }
+            Err(Error::Registry(CodeEnrollmentError::Refused {
+                reason: azami_client::code_enrollment::Refusal::SlowDown,
+                ..
+            })) => {} // A pending attempt was polled before its next lookup.
+            Err(error) => return Err(error),
+        }
+    }
+    let started = registry.start(pending.start()?, current_worker).await?;
+    let mut attempt = started.attempt;
+    if pending.record(&attempt, origin)? != State::Pending {
+        pending.save(slot)?;
+        return Ok(attempt);
+    }
+    pending.save(slot)?;
+    let (Some(code), Some(phrase)) = (started.code, started.verification_phrase) else {
+        return Err(ClientError::ProtocolIncompatible.into());
+    };
+    terminal.request(origin, &code, &phrase)?;
+    let mut delay = poll_delay(attempt.poll_after_ms);
+    loop {
+        tokio::time::sleep(delay).await;
+        match registry.poll(pending.proof()?).await {
+            Err(Error::Registry(
+                error @ CodeEnrollmentError::Refused {
+                    reason: azami_client::code_enrollment::Refusal::SlowDown,
+                    ..
+                },
+            )) => {
+                delay = poll_delay(error.retry_after_ms())
+                    .max(delay.saturating_add(Duration::from_secs(5)));
+            }
+            result => {
+                attempt = result?;
+                if pending.record(&attempt, origin)? != State::Pending {
+                    pending.save(slot)?;
+                    return Ok(attempt);
+                }
+                delay = poll_delay(attempt.poll_after_ms);
+            }
+        }
+    }
+}
+
+fn poll_delay(server_ms: Option<u64>) -> Duration {
+    Duration::from_millis(server_ms.unwrap_or_default().max(5_000))
+}
+
+async fn review_approval(
+    registry: &impl Registry,
+    origin: &str,
+    operator: &SecretString,
+    terminal: &impl EnrollmentTerminal,
+) -> Result<()> {
+    let code = terminal.code(origin).await?;
+    if code.expose_secret().is_empty() {
+        return Ok(());
+    }
+    let preview = registry
+        .preview(
+            operator,
+            PreviewCodeEnrollmentRequest {
+                code: code.expose_secret().to_owned(),
+                ..Default::default()
+            },
+        )
+        .await?;
+    let expected = preview
+        .attempt
+        .as_option()
+        .ok_or(ClientError::ProtocolIncompatible)?;
+    if expected.origin != origin
+        || state(expected)? != State::Pending
+        || preview.approval_handle.is_empty()
+    {
+        return Err(ClientError::ProtocolIncompatible.into());
+    }
+    let mut operator_effect = false;
+    let mut worker_effect = false;
+    for effect in &expected.effects {
+        match effect.scope.as_known() {
+            Some(EnrollmentScope::Client) if !operator_effect => operator_effect = true,
+            Some(EnrollmentScope::Worker)
+                if !worker_effect
+                    && effect
+                        .node_id
+                        .as_deref()
+                        .is_some_and(|node| !node.is_empty()) =>
+            {
+                worker_effect = true;
+            }
+            _ => return Err(ClientError::ProtocolIncompatible.into()),
+        }
+    }
+    if !operator_effect && !worker_effect {
+        return Err(ClientError::ProtocolIncompatible.into());
+    }
+    terminal.preview(&preview)?;
+    let phrase = terminal.phrase().await?;
+    if phrase.expose_secret().is_empty() || !terminal.confirm().await? {
+        return Err(LocalError::ApprovalPending.into());
+    }
+    let handle = preview.approval_handle;
+    let attempt = match registry
+        .decide(
+            operator,
+            DecideCodeEnrollmentRequest {
+                approval_handle: handle.clone(),
+                decision: Decision::Approve.into(),
+                verification_phrase: Some(phrase.expose_secret().to_owned()),
+                ..Default::default()
+            },
+        )
+        .await
+    {
+        Err(Error::Registry(CodeEnrollmentError::Connection(ClientError::OutcomeUnknown))) => {
+            registry
+                .approval_status(
+                    operator,
+                    CodeEnrollmentApprovalStatusRequest {
+                        approval_handle: handle,
+                        ..Default::default()
+                    },
+                )
+                .await?
+        }
+        result => result?,
+    };
+    if attempt.origin != origin || attempt.attempt_id != expected.attempt_id {
+        return Err(ClientError::ProtocolIncompatible.into());
+    }
+    match state(&attempt)? {
+        State::Active | State::Approved => terminal.approved(),
+        State::Pending => Err(LocalError::ApprovalPending.into()),
+        _ => Err(LocalError::Inactive.into()),
+    }
+}
+
+trait EnrollmentTerminal {
+    fn request(&self, origin: &str, code: &SecretString, phrase: &SecretString) -> Result<()>;
+    async fn code(&self, origin: &str) -> Result<SecretString>;
+    fn preview(&self, preview: &CodeEnrollmentPreview) -> Result<()>;
+    async fn phrase(&self) -> Result<SecretString>;
+    async fn confirm(&self) -> Result<bool>;
+    fn approved(&self) -> Result<()>;
+}
+
+#[cfg(test)]
+mod tests;

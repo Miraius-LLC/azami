@@ -29810,6 +29810,3006 @@ pub mod execute_formation_entry_response {
     #[doc(inline)]
     pub use super::__buffa::view::oneof::execute_formation_entry_response::Result as ResultView;
 }
+/// A per-scope SHA-256 digest of the exact bytes of the proposed bearer.
+/// The Server binds the digest to its registry, origin, attempt and scope.
+#[derive(Clone, PartialEq, Default)]
+pub struct CodeEnrollmentCandidate {
+    /// Field 1: `scope`
+    pub scope: ::buffa::EnumValue<EnrollmentScope>,
+    /// Field 2: `bearer_digest`
+    pub bearer_digest: ::buffa::alloc::vec::Vec<u8>,
+    #[doc(hidden)]
+    pub __buffa_unknown_fields: ::buffa::UnknownFields,
+}
+impl ::core::fmt::Debug for CodeEnrollmentCandidate {
+    fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+        f.debug_struct("CodeEnrollmentCandidate")
+            .field("scope", &self.scope)
+            .field("bearer_digest", &self.bearer_digest)
+            .finish()
+    }
+}
+impl CodeEnrollmentCandidate {
+    /// Protobuf type URL for this message, for use with `Any::pack` and
+    /// `Any::unpack_if`.
+    ///
+    /// Format: `type.googleapis.com/<fully.qualified.TypeName>`
+    pub const TYPE_URL: &'static str = "type.googleapis.com/azami.v1.CodeEnrollmentCandidate";
+}
+::buffa::impl_default_instance!(CodeEnrollmentCandidate);
+impl ::buffa::MessageName for CodeEnrollmentCandidate {
+    const PACKAGE: &'static str = "azami.v1";
+    const NAME: &'static str = "CodeEnrollmentCandidate";
+    const FULL_NAME: &'static str = "azami.v1.CodeEnrollmentCandidate";
+    const TYPE_URL: &'static str = "type.googleapis.com/azami.v1.CodeEnrollmentCandidate";
+}
+impl ::buffa::Message for CodeEnrollmentCandidate {
+    /// Returns the total encoded size in bytes.
+    ///
+    /// Accumulates in `u64` (which cannot overflow for in-memory
+    /// data) and saturates to `u32` at return, so a message whose
+    /// encoded size exceeds the 2 GiB protobuf limit yields a value
+    /// above [`::buffa::MAX_MESSAGE_BYTES`] that the encode entry
+    /// points reject, never a silently wrapped size.
+    #[allow(clippy::let_and_return)]
+    fn compute_size(&self, _cache: &mut ::buffa::SizeCache) -> u32 {
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        let mut size = 0u64;
+        {
+            let val = self.scope.to_i32();
+            if val != 0 {
+                size += 1u64 + ::buffa::types::int32_encoded_len(val) as u64;
+            }
+        }
+        if !self.bearer_digest.is_empty() {
+            size += 1u64 + ::buffa::types::bytes_encoded_len(&self.bearer_digest) as u64;
+        }
+        size += self.__buffa_unknown_fields.encoded_len() as u64;
+        ::buffa::saturate_size(size)
+    }
+    fn write_to(
+        &self,
+        _cache: &mut ::buffa::SizeCache,
+        buf: &mut impl ::buffa::EncodeSink,
+    ) {
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        {
+            let val = self.scope.to_i32();
+            if val != 0 {
+                ::buffa::types::put_int32_field(1u32, val, buf);
+            }
+        }
+        if !self.bearer_digest.is_empty() {
+            ::buffa::types::put_shared_bytes_field(2u32, &self.bearer_digest, buf);
+        }
+        self.__buffa_unknown_fields.write_to(buf);
+    }
+    fn merge_field(
+        &mut self,
+        tag: ::buffa::encoding::Tag,
+        buf: &mut impl ::buffa::bytes::Buf,
+        ctx: ::buffa::DecodeContext<'_>,
+    ) -> ::core::result::Result<(), ::buffa::DecodeError> {
+        #[allow(unused_imports)]
+        use ::buffa::bytes::Buf as _;
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        match tag.field_number() {
+            1u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::Varint,
+                )?;
+                self.scope = ::buffa::EnumValue::from(
+                    ::buffa::types::decode_int32(buf)?,
+                );
+            }
+            2u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_bytes(&mut self.bearer_digest, buf)?;
+            }
+            _ => {
+                self.__buffa_unknown_fields
+                    .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
+            }
+        }
+        ::core::result::Result::Ok(())
+    }
+    fn clear(&mut self) {
+        self.scope = ::buffa::EnumValue::from(0);
+        self.bearer_digest.clear();
+        self.__buffa_unknown_fields.clear();
+    }
+}
+impl ::buffa::ExtensionSet for CodeEnrollmentCandidate {
+    const PROTO_FQN: &'static str = "azami.v1.CodeEnrollmentCandidate";
+    fn unknown_fields(&self) -> &::buffa::UnknownFields {
+        &self.__buffa_unknown_fields
+    }
+    fn unknown_fields_mut(&mut self) -> &mut ::buffa::UnknownFields {
+        &mut self.__buffa_unknown_fields
+    }
+}
+#[derive(Clone, PartialEq, Default)]
+pub struct StartCodeEnrollmentRequest {
+    /// Stable caller-generated idempotency key. Reuse it only with the original input.
+    ///
+    /// Field 1: `start_id`
+    pub start_id: ::buffa::alloc::string::String,
+    /// Secret 32 random bytes, generated and preserved by the requester.
+    ///
+    /// Field 2: `requester_proof`
+    pub requester_proof: ::buffa::alloc::vec::Vec<u8>,
+    /// One entry per requested scope. Reject duplicate or unknown scopes.
+    ///
+    /// Field 3: `candidates`
+    pub candidates: ::buffa::alloc::vec::Vec<CodeEnrollmentCandidate>,
+    /// Unverified display text supplied by the requester.
+    ///
+    /// Field 4: `device_label`
+    pub device_label: ::core::option::Option<::buffa::alloc::string::String>,
+    /// Worker replacement intent. A current Worker bearer may prove continuity
+    /// on Start, or the Operator may explicitly approve this exact Node.
+    ///
+    /// Field 5: `replace_node_id`
+    pub replace_node_id: ::core::option::Option<::buffa::alloc::string::String>,
+    #[doc(hidden)]
+    pub __buffa_unknown_fields: ::buffa::UnknownFields,
+}
+impl ::core::fmt::Debug for StartCodeEnrollmentRequest {
+    fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+        f.debug_struct("StartCodeEnrollmentRequest")
+            .field("start_id", &self.start_id)
+            .field("requester_proof", &::core::format_args!("[REDACTED]"))
+            .field("candidates", &self.candidates)
+            .field("device_label", &self.device_label)
+            .field("replace_node_id", &self.replace_node_id)
+            .finish()
+    }
+}
+impl StartCodeEnrollmentRequest {
+    /// Protobuf type URL for this message, for use with `Any::pack` and
+    /// `Any::unpack_if`.
+    ///
+    /// Format: `type.googleapis.com/<fully.qualified.TypeName>`
+    pub const TYPE_URL: &'static str = "type.googleapis.com/azami.v1.StartCodeEnrollmentRequest";
+}
+impl StartCodeEnrollmentRequest {
+    #[must_use = "with_* setters return `self` by value; assign or chain the result"]
+    #[inline]
+    ///Sets [`Self::device_label`] to `Some(value)`, consuming and returning `self`.
+    pub fn with_device_label(
+        mut self,
+        value: impl Into<::buffa::alloc::string::String>,
+    ) -> Self {
+        self.device_label = Some(value.into());
+        self
+    }
+    #[must_use = "with_* setters return `self` by value; assign or chain the result"]
+    #[inline]
+    ///Sets [`Self::replace_node_id`] to `Some(value)`, consuming and returning `self`.
+    pub fn with_replace_node_id(
+        mut self,
+        value: impl Into<::buffa::alloc::string::String>,
+    ) -> Self {
+        self.replace_node_id = Some(value.into());
+        self
+    }
+}
+::buffa::impl_default_instance!(StartCodeEnrollmentRequest);
+impl ::buffa::MessageName for StartCodeEnrollmentRequest {
+    const PACKAGE: &'static str = "azami.v1";
+    const NAME: &'static str = "StartCodeEnrollmentRequest";
+    const FULL_NAME: &'static str = "azami.v1.StartCodeEnrollmentRequest";
+    const TYPE_URL: &'static str = "type.googleapis.com/azami.v1.StartCodeEnrollmentRequest";
+}
+impl ::buffa::Message for StartCodeEnrollmentRequest {
+    /// Returns the total encoded size in bytes.
+    ///
+    /// Accumulates in `u64` (which cannot overflow for in-memory
+    /// data) and saturates to `u32` at return, so a message whose
+    /// encoded size exceeds the 2 GiB protobuf limit yields a value
+    /// above [`::buffa::MAX_MESSAGE_BYTES`] that the encode entry
+    /// points reject, never a silently wrapped size.
+    #[allow(clippy::let_and_return)]
+    fn compute_size(&self, __cache: &mut ::buffa::SizeCache) -> u32 {
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        let mut size = 0u64;
+        if !self.start_id.is_empty() {
+            size += 1u64 + ::buffa::types::string_encoded_len(&self.start_id) as u64;
+        }
+        if !self.requester_proof.is_empty() {
+            size
+                += 1u64
+                    + ::buffa::types::bytes_encoded_len(&self.requester_proof) as u64;
+        }
+        for v in &self.candidates {
+            let __slot = __cache.reserve();
+            let inner_size = v.compute_size(__cache);
+            __cache.set(__slot, inner_size);
+            size
+                += 1u64 + ::buffa::encoding::varint_len(inner_size as u64) as u64
+                    + inner_size as u64;
+        }
+        if let Some(ref v) = self.device_label {
+            size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
+        }
+        if let Some(ref v) = self.replace_node_id {
+            size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
+        }
+        size += self.__buffa_unknown_fields.encoded_len() as u64;
+        ::buffa::saturate_size(size)
+    }
+    fn write_to(
+        &self,
+        __cache: &mut ::buffa::SizeCache,
+        buf: &mut impl ::buffa::EncodeSink,
+    ) {
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        if !self.start_id.is_empty() {
+            ::buffa::types::put_string_field(1u32, &self.start_id, buf);
+        }
+        if !self.requester_proof.is_empty() {
+            ::buffa::types::put_shared_bytes_field(2u32, &self.requester_proof, buf);
+        }
+        for v in &self.candidates {
+            ::buffa::types::put_len_delimited_header(
+                3u32,
+                u64::from(__cache.consume_next()),
+                buf,
+            );
+            v.write_to(__cache, buf);
+        }
+        if let Some(ref v) = self.device_label {
+            ::buffa::types::put_string_field(4u32, v, buf);
+        }
+        if let Some(ref v) = self.replace_node_id {
+            ::buffa::types::put_string_field(5u32, v, buf);
+        }
+        self.__buffa_unknown_fields.write_to(buf);
+    }
+    fn merge_field(
+        &mut self,
+        tag: ::buffa::encoding::Tag,
+        buf: &mut impl ::buffa::bytes::Buf,
+        ctx: ::buffa::DecodeContext<'_>,
+    ) -> ::core::result::Result<(), ::buffa::DecodeError> {
+        #[allow(unused_imports)]
+        use ::buffa::bytes::Buf as _;
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        match tag.field_number() {
+            1u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(&mut self.start_id, buf)?;
+            }
+            2u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_bytes(&mut self.requester_proof, buf)?;
+            }
+            3u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                let mut elem = ::core::default::Default::default();
+                ctx.register_element_memory(
+                    ::buffa::__private::element_footprint(&elem),
+                )?;
+                ::buffa::Message::merge_length_delimited(&mut elem, buf, ctx)?;
+                self.candidates.push(elem);
+            }
+            4u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(
+                    self
+                        .device_label
+                        .get_or_insert_with(::buffa::alloc::string::String::new),
+                    buf,
+                )?;
+            }
+            5u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(
+                    self
+                        .replace_node_id
+                        .get_or_insert_with(::buffa::alloc::string::String::new),
+                    buf,
+                )?;
+            }
+            _ => {
+                self.__buffa_unknown_fields
+                    .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
+            }
+        }
+        ::core::result::Result::Ok(())
+    }
+    fn clear(&mut self) {
+        self.start_id.clear();
+        self.requester_proof.clear();
+        self.candidates.clear();
+        self.device_label = ::core::option::Option::None;
+        self.replace_node_id = ::core::option::Option::None;
+        self.__buffa_unknown_fields.clear();
+    }
+}
+impl ::buffa::ExtensionSet for StartCodeEnrollmentRequest {
+    const PROTO_FQN: &'static str = "azami.v1.StartCodeEnrollmentRequest";
+    fn unknown_fields(&self) -> &::buffa::UnknownFields {
+        &self.__buffa_unknown_fields
+    }
+    fn unknown_fields_mut(&mut self) -> &mut ::buffa::UnknownFields {
+        &mut self.__buffa_unknown_fields
+    }
+}
+#[derive(Clone, PartialEq, Default)]
+pub struct StartCodeEnrollmentResponse {
+    pub outcome: ::core::option::Option<
+        __buffa::oneof::start_code_enrollment_response::Outcome,
+    >,
+    #[doc(hidden)]
+    pub __buffa_unknown_fields: ::buffa::UnknownFields,
+}
+impl ::core::fmt::Debug for StartCodeEnrollmentResponse {
+    fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+        f.debug_struct("StartCodeEnrollmentResponse")
+            .field("outcome", &self.outcome)
+            .finish()
+    }
+}
+impl StartCodeEnrollmentResponse {
+    /// Protobuf type URL for this message, for use with `Any::pack` and
+    /// `Any::unpack_if`.
+    ///
+    /// Format: `type.googleapis.com/<fully.qualified.TypeName>`
+    pub const TYPE_URL: &'static str = "type.googleapis.com/azami.v1.StartCodeEnrollmentResponse";
+}
+::buffa::impl_default_instance!(StartCodeEnrollmentResponse);
+impl ::buffa::MessageName for StartCodeEnrollmentResponse {
+    const PACKAGE: &'static str = "azami.v1";
+    const NAME: &'static str = "StartCodeEnrollmentResponse";
+    const FULL_NAME: &'static str = "azami.v1.StartCodeEnrollmentResponse";
+    const TYPE_URL: &'static str = "type.googleapis.com/azami.v1.StartCodeEnrollmentResponse";
+}
+impl ::buffa::Message for StartCodeEnrollmentResponse {
+    /// Returns the total encoded size in bytes.
+    ///
+    /// Accumulates in `u64` (which cannot overflow for in-memory
+    /// data) and saturates to `u32` at return, so a message whose
+    /// encoded size exceeds the 2 GiB protobuf limit yields a value
+    /// above [`::buffa::MAX_MESSAGE_BYTES`] that the encode entry
+    /// points reject, never a silently wrapped size.
+    #[allow(clippy::let_and_return)]
+    fn compute_size(&self, __cache: &mut ::buffa::SizeCache) -> u32 {
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        let mut size = 0u64;
+        if let ::core::option::Option::Some(ref v) = self.outcome {
+            match v {
+                __buffa::oneof::start_code_enrollment_response::Outcome::Started(x) => {
+                    let __slot = __cache.reserve();
+                    let inner = x.compute_size(__cache);
+                    __cache.set(__slot, inner);
+                    size
+                        += 1u64 + ::buffa::encoding::varint_len(inner as u64) as u64
+                            + inner as u64;
+                }
+                __buffa::oneof::start_code_enrollment_response::Outcome::Rejection(
+                    x,
+                ) => {
+                    let __slot = __cache.reserve();
+                    let inner = x.compute_size(__cache);
+                    __cache.set(__slot, inner);
+                    size
+                        += 1u64 + ::buffa::encoding::varint_len(inner as u64) as u64
+                            + inner as u64;
+                }
+            }
+        }
+        size += self.__buffa_unknown_fields.encoded_len() as u64;
+        ::buffa::saturate_size(size)
+    }
+    fn write_to(
+        &self,
+        __cache: &mut ::buffa::SizeCache,
+        buf: &mut impl ::buffa::EncodeSink,
+    ) {
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        if let ::core::option::Option::Some(ref v) = self.outcome {
+            match v {
+                __buffa::oneof::start_code_enrollment_response::Outcome::Started(x) => {
+                    ::buffa::types::put_len_delimited_header(
+                        1u32,
+                        u64::from(__cache.consume_next()),
+                        buf,
+                    );
+                    x.write_to(__cache, buf);
+                }
+                __buffa::oneof::start_code_enrollment_response::Outcome::Rejection(
+                    x,
+                ) => {
+                    ::buffa::types::put_len_delimited_header(
+                        2u32,
+                        u64::from(__cache.consume_next()),
+                        buf,
+                    );
+                    x.write_to(__cache, buf);
+                }
+            }
+        }
+        self.__buffa_unknown_fields.write_to(buf);
+    }
+    fn merge_field(
+        &mut self,
+        tag: ::buffa::encoding::Tag,
+        buf: &mut impl ::buffa::bytes::Buf,
+        ctx: ::buffa::DecodeContext<'_>,
+    ) -> ::core::result::Result<(), ::buffa::DecodeError> {
+        #[allow(unused_imports)]
+        use ::buffa::bytes::Buf as _;
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        match tag.field_number() {
+            1u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                if let ::core::option::Option::Some(
+                    __buffa::oneof::start_code_enrollment_response::Outcome::Started(
+                        ref mut existing,
+                    ),
+                ) = self.outcome
+                {
+                    ::buffa::Message::merge_length_delimited(&mut **existing, buf, ctx)?;
+                } else {
+                    let mut val = ::core::default::Default::default();
+                    ::buffa::Message::merge_length_delimited(&mut val, buf, ctx)?;
+                    self.outcome = ::core::option::Option::Some(
+                        __buffa::oneof::start_code_enrollment_response::Outcome::Started(
+                            ::buffa::alloc::boxed::Box::new(val),
+                        ),
+                    );
+                }
+            }
+            2u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                if let ::core::option::Option::Some(
+                    __buffa::oneof::start_code_enrollment_response::Outcome::Rejection(
+                        ref mut existing,
+                    ),
+                ) = self.outcome
+                {
+                    ::buffa::Message::merge_length_delimited(&mut **existing, buf, ctx)?;
+                } else {
+                    let mut val = ::core::default::Default::default();
+                    ::buffa::Message::merge_length_delimited(&mut val, buf, ctx)?;
+                    self.outcome = ::core::option::Option::Some(
+                        __buffa::oneof::start_code_enrollment_response::Outcome::Rejection(
+                            ::buffa::alloc::boxed::Box::new(val),
+                        ),
+                    );
+                }
+            }
+            _ => {
+                self.__buffa_unknown_fields
+                    .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
+            }
+        }
+        ::core::result::Result::Ok(())
+    }
+    fn clear(&mut self) {
+        self.outcome = ::core::option::Option::None;
+        self.__buffa_unknown_fields.clear();
+    }
+}
+impl ::buffa::ExtensionSet for StartCodeEnrollmentResponse {
+    const PROTO_FQN: &'static str = "azami.v1.StartCodeEnrollmentResponse";
+    fn unknown_fields(&self) -> &::buffa::UnknownFields {
+        &self.__buffa_unknown_fields
+    }
+    fn unknown_fields_mut(&mut self) -> &mut ::buffa::UnknownFields {
+        &mut self.__buffa_unknown_fields
+    }
+}
+pub mod start_code_enrollment_response {
+    #[allow(unused_imports)]
+    use super::*;
+    #[doc(inline)]
+    pub use super::__buffa::oneof::start_code_enrollment_response::Outcome;
+    #[doc(inline)]
+    pub use super::__buffa::view::oneof::start_code_enrollment_response::Outcome as OutcomeView;
+}
+#[derive(Clone, PartialEq, Default)]
+pub struct StartedCodeEnrollment {
+    /// Field 1: `attempt`
+    pub attempt: ::buffa::MessageField<
+        CodeEnrollmentAttempt,
+        ::buffa::Inline<CodeEnrollmentAttempt>,
+    >,
+    /// Sensitive values for the proven requester, returned only while pending.
+    ///
+    /// Field 2: `code`
+    pub code: ::core::option::Option<::buffa::alloc::string::String>,
+    /// Field 3: `verification_phrase`
+    pub verification_phrase: ::core::option::Option<::buffa::alloc::string::String>,
+    #[doc(hidden)]
+    pub __buffa_unknown_fields: ::buffa::UnknownFields,
+}
+impl ::core::fmt::Debug for StartedCodeEnrollment {
+    fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+        f.debug_struct("StartedCodeEnrollment")
+            .field("attempt", &self.attempt)
+            .field("code", &::core::format_args!("[REDACTED]"))
+            .field("verification_phrase", &::core::format_args!("[REDACTED]"))
+            .finish()
+    }
+}
+impl StartedCodeEnrollment {
+    /// Protobuf type URL for this message, for use with `Any::pack` and
+    /// `Any::unpack_if`.
+    ///
+    /// Format: `type.googleapis.com/<fully.qualified.TypeName>`
+    pub const TYPE_URL: &'static str = "type.googleapis.com/azami.v1.StartedCodeEnrollment";
+}
+impl StartedCodeEnrollment {
+    #[must_use = "with_* setters return `self` by value; assign or chain the result"]
+    #[inline]
+    ///Sets [`Self::code`] to `Some(value)`, consuming and returning `self`.
+    pub fn with_code(
+        mut self,
+        value: impl Into<::buffa::alloc::string::String>,
+    ) -> Self {
+        self.code = Some(value.into());
+        self
+    }
+    #[must_use = "with_* setters return `self` by value; assign or chain the result"]
+    #[inline]
+    ///Sets [`Self::verification_phrase`] to `Some(value)`, consuming and returning `self`.
+    pub fn with_verification_phrase(
+        mut self,
+        value: impl Into<::buffa::alloc::string::String>,
+    ) -> Self {
+        self.verification_phrase = Some(value.into());
+        self
+    }
+}
+::buffa::impl_default_instance!(StartedCodeEnrollment);
+impl ::buffa::MessageName for StartedCodeEnrollment {
+    const PACKAGE: &'static str = "azami.v1";
+    const NAME: &'static str = "StartedCodeEnrollment";
+    const FULL_NAME: &'static str = "azami.v1.StartedCodeEnrollment";
+    const TYPE_URL: &'static str = "type.googleapis.com/azami.v1.StartedCodeEnrollment";
+}
+impl ::buffa::Message for StartedCodeEnrollment {
+    /// Returns the total encoded size in bytes.
+    ///
+    /// Accumulates in `u64` (which cannot overflow for in-memory
+    /// data) and saturates to `u32` at return, so a message whose
+    /// encoded size exceeds the 2 GiB protobuf limit yields a value
+    /// above [`::buffa::MAX_MESSAGE_BYTES`] that the encode entry
+    /// points reject, never a silently wrapped size.
+    #[allow(clippy::let_and_return)]
+    fn compute_size(&self, __cache: &mut ::buffa::SizeCache) -> u32 {
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        let mut size = 0u64;
+        if self.attempt.is_set() {
+            let __slot = __cache.reserve();
+            let inner_size = self.attempt.compute_size(__cache);
+            __cache.set(__slot, inner_size);
+            size
+                += 1u64 + ::buffa::encoding::varint_len(inner_size as u64) as u64
+                    + inner_size as u64;
+        }
+        if let Some(ref v) = self.code {
+            size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
+        }
+        if let Some(ref v) = self.verification_phrase {
+            size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
+        }
+        size += self.__buffa_unknown_fields.encoded_len() as u64;
+        ::buffa::saturate_size(size)
+    }
+    fn write_to(
+        &self,
+        __cache: &mut ::buffa::SizeCache,
+        buf: &mut impl ::buffa::EncodeSink,
+    ) {
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        if self.attempt.is_set() {
+            ::buffa::types::put_len_delimited_header(
+                1u32,
+                u64::from(__cache.consume_next()),
+                buf,
+            );
+            self.attempt.write_to(__cache, buf);
+        }
+        if let Some(ref v) = self.code {
+            ::buffa::types::put_string_field(2u32, v, buf);
+        }
+        if let Some(ref v) = self.verification_phrase {
+            ::buffa::types::put_string_field(3u32, v, buf);
+        }
+        self.__buffa_unknown_fields.write_to(buf);
+    }
+    fn merge_field(
+        &mut self,
+        tag: ::buffa::encoding::Tag,
+        buf: &mut impl ::buffa::bytes::Buf,
+        ctx: ::buffa::DecodeContext<'_>,
+    ) -> ::core::result::Result<(), ::buffa::DecodeError> {
+        #[allow(unused_imports)]
+        use ::buffa::bytes::Buf as _;
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        match tag.field_number() {
+            1u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::Message::merge_length_delimited(
+                    self.attempt.get_or_insert_default(),
+                    buf,
+                    ctx,
+                )?;
+            }
+            2u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(
+                    self.code.get_or_insert_with(::buffa::alloc::string::String::new),
+                    buf,
+                )?;
+            }
+            3u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(
+                    self
+                        .verification_phrase
+                        .get_or_insert_with(::buffa::alloc::string::String::new),
+                    buf,
+                )?;
+            }
+            _ => {
+                self.__buffa_unknown_fields
+                    .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
+            }
+        }
+        ::core::result::Result::Ok(())
+    }
+    fn clear(&mut self) {
+        self.attempt = ::buffa::MessageField::none();
+        self.code = ::core::option::Option::None;
+        self.verification_phrase = ::core::option::Option::None;
+        self.__buffa_unknown_fields.clear();
+    }
+}
+impl ::buffa::ExtensionSet for StartedCodeEnrollment {
+    const PROTO_FQN: &'static str = "azami.v1.StartedCodeEnrollment";
+    fn unknown_fields(&self) -> &::buffa::UnknownFields {
+        &self.__buffa_unknown_fields
+    }
+    fn unknown_fields_mut(&mut self) -> &mut ::buffa::UnknownFields {
+        &mut self.__buffa_unknown_fields
+    }
+}
+#[derive(Clone, PartialEq, Default)]
+pub struct CodeEnrollmentProofRequest {
+    /// Original secret, not its digest.
+    ///
+    /// Field 3: `requester_proof`
+    pub requester_proof: ::buffa::alloc::vec::Vec<u8>,
+    pub attempt: ::core::option::Option<
+        __buffa::oneof::code_enrollment_proof_request::Attempt,
+    >,
+    #[doc(hidden)]
+    pub __buffa_unknown_fields: ::buffa::UnknownFields,
+}
+impl ::core::fmt::Debug for CodeEnrollmentProofRequest {
+    fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+        f.debug_struct("CodeEnrollmentProofRequest")
+            .field("requester_proof", &::core::format_args!("[REDACTED]"))
+            .field("attempt", &self.attempt)
+            .finish()
+    }
+}
+impl CodeEnrollmentProofRequest {
+    /// Protobuf type URL for this message, for use with `Any::pack` and
+    /// `Any::unpack_if`.
+    ///
+    /// Format: `type.googleapis.com/<fully.qualified.TypeName>`
+    pub const TYPE_URL: &'static str = "type.googleapis.com/azami.v1.CodeEnrollmentProofRequest";
+}
+::buffa::impl_default_instance!(CodeEnrollmentProofRequest);
+impl ::buffa::MessageName for CodeEnrollmentProofRequest {
+    const PACKAGE: &'static str = "azami.v1";
+    const NAME: &'static str = "CodeEnrollmentProofRequest";
+    const FULL_NAME: &'static str = "azami.v1.CodeEnrollmentProofRequest";
+    const TYPE_URL: &'static str = "type.googleapis.com/azami.v1.CodeEnrollmentProofRequest";
+}
+impl ::buffa::Message for CodeEnrollmentProofRequest {
+    /// Returns the total encoded size in bytes.
+    ///
+    /// Accumulates in `u64` (which cannot overflow for in-memory
+    /// data) and saturates to `u32` at return, so a message whose
+    /// encoded size exceeds the 2 GiB protobuf limit yields a value
+    /// above [`::buffa::MAX_MESSAGE_BYTES`] that the encode entry
+    /// points reject, never a silently wrapped size.
+    #[allow(clippy::let_and_return)]
+    fn compute_size(&self, _cache: &mut ::buffa::SizeCache) -> u32 {
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        let mut size = 0u64;
+        if let ::core::option::Option::Some(ref v) = self.attempt {
+            match v {
+                __buffa::oneof::code_enrollment_proof_request::Attempt::AttemptId(x) => {
+                    size += 1u64 + ::buffa::types::string_encoded_len(x) as u64;
+                }
+                __buffa::oneof::code_enrollment_proof_request::Attempt::StartId(x) => {
+                    size += 1u64 + ::buffa::types::string_encoded_len(x) as u64;
+                }
+            }
+        }
+        if !self.requester_proof.is_empty() {
+            size
+                += 1u64
+                    + ::buffa::types::bytes_encoded_len(&self.requester_proof) as u64;
+        }
+        size += self.__buffa_unknown_fields.encoded_len() as u64;
+        ::buffa::saturate_size(size)
+    }
+    fn write_to(
+        &self,
+        _cache: &mut ::buffa::SizeCache,
+        buf: &mut impl ::buffa::EncodeSink,
+    ) {
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        if let ::core::option::Option::Some(ref v) = self.attempt {
+            match v {
+                __buffa::oneof::code_enrollment_proof_request::Attempt::AttemptId(x) => {
+                    ::buffa::types::put_string_field(1u32, x, buf);
+                }
+                __buffa::oneof::code_enrollment_proof_request::Attempt::StartId(x) => {
+                    ::buffa::types::put_string_field(2u32, x, buf);
+                }
+            }
+        }
+        if !self.requester_proof.is_empty() {
+            ::buffa::types::put_shared_bytes_field(3u32, &self.requester_proof, buf);
+        }
+        self.__buffa_unknown_fields.write_to(buf);
+    }
+    fn merge_field(
+        &mut self,
+        tag: ::buffa::encoding::Tag,
+        buf: &mut impl ::buffa::bytes::Buf,
+        ctx: ::buffa::DecodeContext<'_>,
+    ) -> ::core::result::Result<(), ::buffa::DecodeError> {
+        #[allow(unused_imports)]
+        use ::buffa::bytes::Buf as _;
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        match tag.field_number() {
+            1u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                self.attempt = ::core::option::Option::Some(
+                    __buffa::oneof::code_enrollment_proof_request::Attempt::AttemptId(
+                        ::buffa::types::decode_string(buf)?,
+                    ),
+                );
+            }
+            2u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                self.attempt = ::core::option::Option::Some(
+                    __buffa::oneof::code_enrollment_proof_request::Attempt::StartId(
+                        ::buffa::types::decode_string(buf)?,
+                    ),
+                );
+            }
+            3u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_bytes(&mut self.requester_proof, buf)?;
+            }
+            _ => {
+                self.__buffa_unknown_fields
+                    .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
+            }
+        }
+        ::core::result::Result::Ok(())
+    }
+    fn clear(&mut self) {
+        self.attempt = ::core::option::Option::None;
+        self.requester_proof.clear();
+        self.__buffa_unknown_fields.clear();
+    }
+}
+impl ::buffa::ExtensionSet for CodeEnrollmentProofRequest {
+    const PROTO_FQN: &'static str = "azami.v1.CodeEnrollmentProofRequest";
+    fn unknown_fields(&self) -> &::buffa::UnknownFields {
+        &self.__buffa_unknown_fields
+    }
+    fn unknown_fields_mut(&mut self) -> &mut ::buffa::UnknownFields {
+        &mut self.__buffa_unknown_fields
+    }
+}
+pub mod code_enrollment_proof_request {
+    #[allow(unused_imports)]
+    use super::*;
+    #[doc(inline)]
+    pub use super::__buffa::oneof::code_enrollment_proof_request::Attempt;
+    #[doc(inline)]
+    pub use super::__buffa::view::oneof::code_enrollment_proof_request::Attempt as AttemptView;
+}
+#[derive(Clone, PartialEq, Default)]
+pub struct PreviewCodeEnrollmentRequest {
+    /// Sensitive short code supplied by the authenticated approver.
+    ///
+    /// Field 1: `code`
+    pub code: ::buffa::alloc::string::String,
+    #[doc(hidden)]
+    pub __buffa_unknown_fields: ::buffa::UnknownFields,
+}
+impl ::core::fmt::Debug for PreviewCodeEnrollmentRequest {
+    fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+        f.debug_struct("PreviewCodeEnrollmentRequest")
+            .field("code", &::core::format_args!("[REDACTED]"))
+            .finish()
+    }
+}
+impl PreviewCodeEnrollmentRequest {
+    /// Protobuf type URL for this message, for use with `Any::pack` and
+    /// `Any::unpack_if`.
+    ///
+    /// Format: `type.googleapis.com/<fully.qualified.TypeName>`
+    pub const TYPE_URL: &'static str = "type.googleapis.com/azami.v1.PreviewCodeEnrollmentRequest";
+}
+::buffa::impl_default_instance!(PreviewCodeEnrollmentRequest);
+impl ::buffa::MessageName for PreviewCodeEnrollmentRequest {
+    const PACKAGE: &'static str = "azami.v1";
+    const NAME: &'static str = "PreviewCodeEnrollmentRequest";
+    const FULL_NAME: &'static str = "azami.v1.PreviewCodeEnrollmentRequest";
+    const TYPE_URL: &'static str = "type.googleapis.com/azami.v1.PreviewCodeEnrollmentRequest";
+}
+impl ::buffa::Message for PreviewCodeEnrollmentRequest {
+    /// Returns the total encoded size in bytes.
+    ///
+    /// Accumulates in `u64` (which cannot overflow for in-memory
+    /// data) and saturates to `u32` at return, so a message whose
+    /// encoded size exceeds the 2 GiB protobuf limit yields a value
+    /// above [`::buffa::MAX_MESSAGE_BYTES`] that the encode entry
+    /// points reject, never a silently wrapped size.
+    #[allow(clippy::let_and_return)]
+    fn compute_size(&self, _cache: &mut ::buffa::SizeCache) -> u32 {
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        let mut size = 0u64;
+        if !self.code.is_empty() {
+            size += 1u64 + ::buffa::types::string_encoded_len(&self.code) as u64;
+        }
+        size += self.__buffa_unknown_fields.encoded_len() as u64;
+        ::buffa::saturate_size(size)
+    }
+    fn write_to(
+        &self,
+        _cache: &mut ::buffa::SizeCache,
+        buf: &mut impl ::buffa::EncodeSink,
+    ) {
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        if !self.code.is_empty() {
+            ::buffa::types::put_string_field(1u32, &self.code, buf);
+        }
+        self.__buffa_unknown_fields.write_to(buf);
+    }
+    fn merge_field(
+        &mut self,
+        tag: ::buffa::encoding::Tag,
+        buf: &mut impl ::buffa::bytes::Buf,
+        ctx: ::buffa::DecodeContext<'_>,
+    ) -> ::core::result::Result<(), ::buffa::DecodeError> {
+        #[allow(unused_imports)]
+        use ::buffa::bytes::Buf as _;
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        match tag.field_number() {
+            1u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(&mut self.code, buf)?;
+            }
+            _ => {
+                self.__buffa_unknown_fields
+                    .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
+            }
+        }
+        ::core::result::Result::Ok(())
+    }
+    fn clear(&mut self) {
+        self.code.clear();
+        self.__buffa_unknown_fields.clear();
+    }
+}
+impl ::buffa::ExtensionSet for PreviewCodeEnrollmentRequest {
+    const PROTO_FQN: &'static str = "azami.v1.PreviewCodeEnrollmentRequest";
+    fn unknown_fields(&self) -> &::buffa::UnknownFields {
+        &self.__buffa_unknown_fields
+    }
+    fn unknown_fields_mut(&mut self) -> &mut ::buffa::UnknownFields {
+        &mut self.__buffa_unknown_fields
+    }
+}
+#[derive(Clone, PartialEq, Default)]
+pub struct PreviewCodeEnrollmentResponse {
+    pub outcome: ::core::option::Option<
+        __buffa::oneof::preview_code_enrollment_response::Outcome,
+    >,
+    #[doc(hidden)]
+    pub __buffa_unknown_fields: ::buffa::UnknownFields,
+}
+impl ::core::fmt::Debug for PreviewCodeEnrollmentResponse {
+    fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+        f.debug_struct("PreviewCodeEnrollmentResponse")
+            .field("outcome", &self.outcome)
+            .finish()
+    }
+}
+impl PreviewCodeEnrollmentResponse {
+    /// Protobuf type URL for this message, for use with `Any::pack` and
+    /// `Any::unpack_if`.
+    ///
+    /// Format: `type.googleapis.com/<fully.qualified.TypeName>`
+    pub const TYPE_URL: &'static str = "type.googleapis.com/azami.v1.PreviewCodeEnrollmentResponse";
+}
+::buffa::impl_default_instance!(PreviewCodeEnrollmentResponse);
+impl ::buffa::MessageName for PreviewCodeEnrollmentResponse {
+    const PACKAGE: &'static str = "azami.v1";
+    const NAME: &'static str = "PreviewCodeEnrollmentResponse";
+    const FULL_NAME: &'static str = "azami.v1.PreviewCodeEnrollmentResponse";
+    const TYPE_URL: &'static str = "type.googleapis.com/azami.v1.PreviewCodeEnrollmentResponse";
+}
+impl ::buffa::Message for PreviewCodeEnrollmentResponse {
+    /// Returns the total encoded size in bytes.
+    ///
+    /// Accumulates in `u64` (which cannot overflow for in-memory
+    /// data) and saturates to `u32` at return, so a message whose
+    /// encoded size exceeds the 2 GiB protobuf limit yields a value
+    /// above [`::buffa::MAX_MESSAGE_BYTES`] that the encode entry
+    /// points reject, never a silently wrapped size.
+    #[allow(clippy::let_and_return)]
+    fn compute_size(&self, __cache: &mut ::buffa::SizeCache) -> u32 {
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        let mut size = 0u64;
+        if let ::core::option::Option::Some(ref v) = self.outcome {
+            match v {
+                __buffa::oneof::preview_code_enrollment_response::Outcome::Preview(
+                    x,
+                ) => {
+                    let __slot = __cache.reserve();
+                    let inner = x.compute_size(__cache);
+                    __cache.set(__slot, inner);
+                    size
+                        += 1u64 + ::buffa::encoding::varint_len(inner as u64) as u64
+                            + inner as u64;
+                }
+                __buffa::oneof::preview_code_enrollment_response::Outcome::Rejection(
+                    x,
+                ) => {
+                    let __slot = __cache.reserve();
+                    let inner = x.compute_size(__cache);
+                    __cache.set(__slot, inner);
+                    size
+                        += 1u64 + ::buffa::encoding::varint_len(inner as u64) as u64
+                            + inner as u64;
+                }
+            }
+        }
+        size += self.__buffa_unknown_fields.encoded_len() as u64;
+        ::buffa::saturate_size(size)
+    }
+    fn write_to(
+        &self,
+        __cache: &mut ::buffa::SizeCache,
+        buf: &mut impl ::buffa::EncodeSink,
+    ) {
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        if let ::core::option::Option::Some(ref v) = self.outcome {
+            match v {
+                __buffa::oneof::preview_code_enrollment_response::Outcome::Preview(
+                    x,
+                ) => {
+                    ::buffa::types::put_len_delimited_header(
+                        1u32,
+                        u64::from(__cache.consume_next()),
+                        buf,
+                    );
+                    x.write_to(__cache, buf);
+                }
+                __buffa::oneof::preview_code_enrollment_response::Outcome::Rejection(
+                    x,
+                ) => {
+                    ::buffa::types::put_len_delimited_header(
+                        2u32,
+                        u64::from(__cache.consume_next()),
+                        buf,
+                    );
+                    x.write_to(__cache, buf);
+                }
+            }
+        }
+        self.__buffa_unknown_fields.write_to(buf);
+    }
+    fn merge_field(
+        &mut self,
+        tag: ::buffa::encoding::Tag,
+        buf: &mut impl ::buffa::bytes::Buf,
+        ctx: ::buffa::DecodeContext<'_>,
+    ) -> ::core::result::Result<(), ::buffa::DecodeError> {
+        #[allow(unused_imports)]
+        use ::buffa::bytes::Buf as _;
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        match tag.field_number() {
+            1u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                if let ::core::option::Option::Some(
+                    __buffa::oneof::preview_code_enrollment_response::Outcome::Preview(
+                        ref mut existing,
+                    ),
+                ) = self.outcome
+                {
+                    ::buffa::Message::merge_length_delimited(&mut **existing, buf, ctx)?;
+                } else {
+                    let mut val = ::core::default::Default::default();
+                    ::buffa::Message::merge_length_delimited(&mut val, buf, ctx)?;
+                    self.outcome = ::core::option::Option::Some(
+                        __buffa::oneof::preview_code_enrollment_response::Outcome::Preview(
+                            ::buffa::alloc::boxed::Box::new(val),
+                        ),
+                    );
+                }
+            }
+            2u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                if let ::core::option::Option::Some(
+                    __buffa::oneof::preview_code_enrollment_response::Outcome::Rejection(
+                        ref mut existing,
+                    ),
+                ) = self.outcome
+                {
+                    ::buffa::Message::merge_length_delimited(&mut **existing, buf, ctx)?;
+                } else {
+                    let mut val = ::core::default::Default::default();
+                    ::buffa::Message::merge_length_delimited(&mut val, buf, ctx)?;
+                    self.outcome = ::core::option::Option::Some(
+                        __buffa::oneof::preview_code_enrollment_response::Outcome::Rejection(
+                            ::buffa::alloc::boxed::Box::new(val),
+                        ),
+                    );
+                }
+            }
+            _ => {
+                self.__buffa_unknown_fields
+                    .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
+            }
+        }
+        ::core::result::Result::Ok(())
+    }
+    fn clear(&mut self) {
+        self.outcome = ::core::option::Option::None;
+        self.__buffa_unknown_fields.clear();
+    }
+}
+impl ::buffa::ExtensionSet for PreviewCodeEnrollmentResponse {
+    const PROTO_FQN: &'static str = "azami.v1.PreviewCodeEnrollmentResponse";
+    fn unknown_fields(&self) -> &::buffa::UnknownFields {
+        &self.__buffa_unknown_fields
+    }
+    fn unknown_fields_mut(&mut self) -> &mut ::buffa::UnknownFields {
+        &mut self.__buffa_unknown_fields
+    }
+}
+pub mod preview_code_enrollment_response {
+    #[allow(unused_imports)]
+    use super::*;
+    #[doc(inline)]
+    pub use super::__buffa::oneof::preview_code_enrollment_response::Outcome;
+    #[doc(inline)]
+    pub use super::__buffa::view::oneof::preview_code_enrollment_response::Outcome as OutcomeView;
+}
+#[derive(Clone, PartialEq, Default)]
+pub struct CodeEnrollmentPreview {
+    /// Opaque handle bound to the exact attempt and approver. No phrase is returned.
+    ///
+    /// Field 1: `approval_handle`
+    pub approval_handle: ::buffa::alloc::string::String,
+    /// Field 2: `attempt`
+    pub attempt: ::buffa::MessageField<
+        CodeEnrollmentAttempt,
+        ::buffa::Inline<CodeEnrollmentAttempt>,
+    >,
+    /// Field 3: `device_label`
+    pub device_label: ::core::option::Option<::buffa::alloc::string::String>,
+    #[doc(hidden)]
+    pub __buffa_unknown_fields: ::buffa::UnknownFields,
+}
+impl ::core::fmt::Debug for CodeEnrollmentPreview {
+    fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+        f.debug_struct("CodeEnrollmentPreview")
+            .field("approval_handle", &self.approval_handle)
+            .field("attempt", &self.attempt)
+            .field("device_label", &self.device_label)
+            .finish()
+    }
+}
+impl CodeEnrollmentPreview {
+    /// Protobuf type URL for this message, for use with `Any::pack` and
+    /// `Any::unpack_if`.
+    ///
+    /// Format: `type.googleapis.com/<fully.qualified.TypeName>`
+    pub const TYPE_URL: &'static str = "type.googleapis.com/azami.v1.CodeEnrollmentPreview";
+}
+impl CodeEnrollmentPreview {
+    #[must_use = "with_* setters return `self` by value; assign or chain the result"]
+    #[inline]
+    ///Sets [`Self::device_label`] to `Some(value)`, consuming and returning `self`.
+    pub fn with_device_label(
+        mut self,
+        value: impl Into<::buffa::alloc::string::String>,
+    ) -> Self {
+        self.device_label = Some(value.into());
+        self
+    }
+}
+::buffa::impl_default_instance!(CodeEnrollmentPreview);
+impl ::buffa::MessageName for CodeEnrollmentPreview {
+    const PACKAGE: &'static str = "azami.v1";
+    const NAME: &'static str = "CodeEnrollmentPreview";
+    const FULL_NAME: &'static str = "azami.v1.CodeEnrollmentPreview";
+    const TYPE_URL: &'static str = "type.googleapis.com/azami.v1.CodeEnrollmentPreview";
+}
+impl ::buffa::Message for CodeEnrollmentPreview {
+    /// Returns the total encoded size in bytes.
+    ///
+    /// Accumulates in `u64` (which cannot overflow for in-memory
+    /// data) and saturates to `u32` at return, so a message whose
+    /// encoded size exceeds the 2 GiB protobuf limit yields a value
+    /// above [`::buffa::MAX_MESSAGE_BYTES`] that the encode entry
+    /// points reject, never a silently wrapped size.
+    #[allow(clippy::let_and_return)]
+    fn compute_size(&self, __cache: &mut ::buffa::SizeCache) -> u32 {
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        let mut size = 0u64;
+        if !self.approval_handle.is_empty() {
+            size
+                += 1u64
+                    + ::buffa::types::string_encoded_len(&self.approval_handle) as u64;
+        }
+        if self.attempt.is_set() {
+            let __slot = __cache.reserve();
+            let inner_size = self.attempt.compute_size(__cache);
+            __cache.set(__slot, inner_size);
+            size
+                += 1u64 + ::buffa::encoding::varint_len(inner_size as u64) as u64
+                    + inner_size as u64;
+        }
+        if let Some(ref v) = self.device_label {
+            size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
+        }
+        size += self.__buffa_unknown_fields.encoded_len() as u64;
+        ::buffa::saturate_size(size)
+    }
+    fn write_to(
+        &self,
+        __cache: &mut ::buffa::SizeCache,
+        buf: &mut impl ::buffa::EncodeSink,
+    ) {
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        if !self.approval_handle.is_empty() {
+            ::buffa::types::put_string_field(1u32, &self.approval_handle, buf);
+        }
+        if self.attempt.is_set() {
+            ::buffa::types::put_len_delimited_header(
+                2u32,
+                u64::from(__cache.consume_next()),
+                buf,
+            );
+            self.attempt.write_to(__cache, buf);
+        }
+        if let Some(ref v) = self.device_label {
+            ::buffa::types::put_string_field(3u32, v, buf);
+        }
+        self.__buffa_unknown_fields.write_to(buf);
+    }
+    fn merge_field(
+        &mut self,
+        tag: ::buffa::encoding::Tag,
+        buf: &mut impl ::buffa::bytes::Buf,
+        ctx: ::buffa::DecodeContext<'_>,
+    ) -> ::core::result::Result<(), ::buffa::DecodeError> {
+        #[allow(unused_imports)]
+        use ::buffa::bytes::Buf as _;
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        match tag.field_number() {
+            1u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(&mut self.approval_handle, buf)?;
+            }
+            2u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::Message::merge_length_delimited(
+                    self.attempt.get_or_insert_default(),
+                    buf,
+                    ctx,
+                )?;
+            }
+            3u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(
+                    self
+                        .device_label
+                        .get_or_insert_with(::buffa::alloc::string::String::new),
+                    buf,
+                )?;
+            }
+            _ => {
+                self.__buffa_unknown_fields
+                    .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
+            }
+        }
+        ::core::result::Result::Ok(())
+    }
+    fn clear(&mut self) {
+        self.approval_handle.clear();
+        self.attempt = ::buffa::MessageField::none();
+        self.device_label = ::core::option::Option::None;
+        self.__buffa_unknown_fields.clear();
+    }
+}
+impl ::buffa::ExtensionSet for CodeEnrollmentPreview {
+    const PROTO_FQN: &'static str = "azami.v1.CodeEnrollmentPreview";
+    fn unknown_fields(&self) -> &::buffa::UnknownFields {
+        &self.__buffa_unknown_fields
+    }
+    fn unknown_fields_mut(&mut self) -> &mut ::buffa::UnknownFields {
+        &mut self.__buffa_unknown_fields
+    }
+}
+#[derive(Clone, PartialEq, Default)]
+pub struct DecideCodeEnrollmentRequest {
+    /// Field 1: `approval_handle`
+    pub approval_handle: ::buffa::alloc::string::String,
+    /// Field 2: `decision`
+    pub decision: ::buffa::EnumValue<decide_code_enrollment_request::Decision>,
+    /// Required for approval. Only the phrase entered by the approver is sent.
+    ///
+    /// Field 3: `verification_phrase`
+    pub verification_phrase: ::core::option::Option<::buffa::alloc::string::String>,
+    #[doc(hidden)]
+    pub __buffa_unknown_fields: ::buffa::UnknownFields,
+}
+impl ::core::fmt::Debug for DecideCodeEnrollmentRequest {
+    fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+        f.debug_struct("DecideCodeEnrollmentRequest")
+            .field("approval_handle", &self.approval_handle)
+            .field("decision", &self.decision)
+            .field("verification_phrase", &::core::format_args!("[REDACTED]"))
+            .finish()
+    }
+}
+impl DecideCodeEnrollmentRequest {
+    /// Protobuf type URL for this message, for use with `Any::pack` and
+    /// `Any::unpack_if`.
+    ///
+    /// Format: `type.googleapis.com/<fully.qualified.TypeName>`
+    pub const TYPE_URL: &'static str = "type.googleapis.com/azami.v1.DecideCodeEnrollmentRequest";
+}
+impl DecideCodeEnrollmentRequest {
+    #[must_use = "with_* setters return `self` by value; assign or chain the result"]
+    #[inline]
+    ///Sets [`Self::verification_phrase`] to `Some(value)`, consuming and returning `self`.
+    pub fn with_verification_phrase(
+        mut self,
+        value: impl Into<::buffa::alloc::string::String>,
+    ) -> Self {
+        self.verification_phrase = Some(value.into());
+        self
+    }
+}
+::buffa::impl_default_instance!(DecideCodeEnrollmentRequest);
+impl ::buffa::MessageName for DecideCodeEnrollmentRequest {
+    const PACKAGE: &'static str = "azami.v1";
+    const NAME: &'static str = "DecideCodeEnrollmentRequest";
+    const FULL_NAME: &'static str = "azami.v1.DecideCodeEnrollmentRequest";
+    const TYPE_URL: &'static str = "type.googleapis.com/azami.v1.DecideCodeEnrollmentRequest";
+}
+impl ::buffa::Message for DecideCodeEnrollmentRequest {
+    /// Returns the total encoded size in bytes.
+    ///
+    /// Accumulates in `u64` (which cannot overflow for in-memory
+    /// data) and saturates to `u32` at return, so a message whose
+    /// encoded size exceeds the 2 GiB protobuf limit yields a value
+    /// above [`::buffa::MAX_MESSAGE_BYTES`] that the encode entry
+    /// points reject, never a silently wrapped size.
+    #[allow(clippy::let_and_return)]
+    fn compute_size(&self, _cache: &mut ::buffa::SizeCache) -> u32 {
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        let mut size = 0u64;
+        if !self.approval_handle.is_empty() {
+            size
+                += 1u64
+                    + ::buffa::types::string_encoded_len(&self.approval_handle) as u64;
+        }
+        {
+            let val = self.decision.to_i32();
+            if val != 0 {
+                size += 1u64 + ::buffa::types::int32_encoded_len(val) as u64;
+            }
+        }
+        if let Some(ref v) = self.verification_phrase {
+            size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
+        }
+        size += self.__buffa_unknown_fields.encoded_len() as u64;
+        ::buffa::saturate_size(size)
+    }
+    fn write_to(
+        &self,
+        _cache: &mut ::buffa::SizeCache,
+        buf: &mut impl ::buffa::EncodeSink,
+    ) {
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        if !self.approval_handle.is_empty() {
+            ::buffa::types::put_string_field(1u32, &self.approval_handle, buf);
+        }
+        {
+            let val = self.decision.to_i32();
+            if val != 0 {
+                ::buffa::types::put_int32_field(2u32, val, buf);
+            }
+        }
+        if let Some(ref v) = self.verification_phrase {
+            ::buffa::types::put_string_field(3u32, v, buf);
+        }
+        self.__buffa_unknown_fields.write_to(buf);
+    }
+    fn merge_field(
+        &mut self,
+        tag: ::buffa::encoding::Tag,
+        buf: &mut impl ::buffa::bytes::Buf,
+        ctx: ::buffa::DecodeContext<'_>,
+    ) -> ::core::result::Result<(), ::buffa::DecodeError> {
+        #[allow(unused_imports)]
+        use ::buffa::bytes::Buf as _;
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        match tag.field_number() {
+            1u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(&mut self.approval_handle, buf)?;
+            }
+            2u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::Varint,
+                )?;
+                self.decision = ::buffa::EnumValue::from(
+                    ::buffa::types::decode_int32(buf)?,
+                );
+            }
+            3u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(
+                    self
+                        .verification_phrase
+                        .get_or_insert_with(::buffa::alloc::string::String::new),
+                    buf,
+                )?;
+            }
+            _ => {
+                self.__buffa_unknown_fields
+                    .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
+            }
+        }
+        ::core::result::Result::Ok(())
+    }
+    fn clear(&mut self) {
+        self.approval_handle.clear();
+        self.decision = ::buffa::EnumValue::from(0);
+        self.verification_phrase = ::core::option::Option::None;
+        self.__buffa_unknown_fields.clear();
+    }
+}
+impl ::buffa::ExtensionSet for DecideCodeEnrollmentRequest {
+    const PROTO_FQN: &'static str = "azami.v1.DecideCodeEnrollmentRequest";
+    fn unknown_fields(&self) -> &::buffa::UnknownFields {
+        &self.__buffa_unknown_fields
+    }
+    fn unknown_fields_mut(&mut self) -> &mut ::buffa::UnknownFields {
+        &mut self.__buffa_unknown_fields
+    }
+}
+pub mod decide_code_enrollment_request {
+    #[allow(unused_imports)]
+    use super::*;
+    #[allow(non_camel_case_types)]
+    #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+    #[repr(i32)]
+    pub enum Decision {
+        DECISION_UNSPECIFIED = 0i32,
+        DECISION_APPROVE = 1i32,
+        DECISION_DENY = 2i32,
+    }
+    impl Decision {
+        ///Idiomatic alias for [`Self::DECISION_UNSPECIFIED`]; `Debug` prints the variant name.
+        #[allow(non_upper_case_globals)]
+        pub const Unspecified: Self = Self::DECISION_UNSPECIFIED;
+        ///Idiomatic alias for [`Self::DECISION_APPROVE`]; `Debug` prints the variant name.
+        #[allow(non_upper_case_globals)]
+        pub const Approve: Self = Self::DECISION_APPROVE;
+        ///Idiomatic alias for [`Self::DECISION_DENY`]; `Debug` prints the variant name.
+        #[allow(non_upper_case_globals)]
+        pub const Deny: Self = Self::DECISION_DENY;
+    }
+    impl ::core::default::Default for Decision {
+        fn default() -> Self {
+            Self::DECISION_UNSPECIFIED
+        }
+    }
+    impl ::buffa::Enumeration for Decision {
+        fn from_i32(value: i32) -> ::core::option::Option<Self> {
+            match value {
+                0i32 => ::core::option::Option::Some(Self::DECISION_UNSPECIFIED),
+                1i32 => ::core::option::Option::Some(Self::DECISION_APPROVE),
+                2i32 => ::core::option::Option::Some(Self::DECISION_DENY),
+                _ => ::core::option::Option::None,
+            }
+        }
+        fn to_i32(&self) -> i32 {
+            *self as i32
+        }
+        fn proto_name(&self) -> &'static str {
+            match self {
+                Self::DECISION_UNSPECIFIED => "DECISION_UNSPECIFIED",
+                Self::DECISION_APPROVE => "DECISION_APPROVE",
+                Self::DECISION_DENY => "DECISION_DENY",
+            }
+        }
+        fn from_proto_name(name: &str) -> ::core::option::Option<Self> {
+            match name {
+                "DECISION_UNSPECIFIED" => {
+                    ::core::option::Option::Some(Self::DECISION_UNSPECIFIED)
+                }
+                "DECISION_APPROVE" => {
+                    ::core::option::Option::Some(Self::DECISION_APPROVE)
+                }
+                "DECISION_DENY" => ::core::option::Option::Some(Self::DECISION_DENY),
+                _ => ::core::option::Option::None,
+            }
+        }
+        fn values() -> &'static [Self] {
+            &[Self::DECISION_UNSPECIFIED, Self::DECISION_APPROVE, Self::DECISION_DENY]
+        }
+    }
+}
+#[derive(Clone, PartialEq, Default)]
+pub struct CodeEnrollmentApprovalStatusRequest {
+    /// Field 1: `approval_handle`
+    pub approval_handle: ::buffa::alloc::string::String,
+    #[doc(hidden)]
+    pub __buffa_unknown_fields: ::buffa::UnknownFields,
+}
+impl ::core::fmt::Debug for CodeEnrollmentApprovalStatusRequest {
+    fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+        f.debug_struct("CodeEnrollmentApprovalStatusRequest")
+            .field("approval_handle", &self.approval_handle)
+            .finish()
+    }
+}
+impl CodeEnrollmentApprovalStatusRequest {
+    /// Protobuf type URL for this message, for use with `Any::pack` and
+    /// `Any::unpack_if`.
+    ///
+    /// Format: `type.googleapis.com/<fully.qualified.TypeName>`
+    pub const TYPE_URL: &'static str = "type.googleapis.com/azami.v1.CodeEnrollmentApprovalStatusRequest";
+}
+::buffa::impl_default_instance!(CodeEnrollmentApprovalStatusRequest);
+impl ::buffa::MessageName for CodeEnrollmentApprovalStatusRequest {
+    const PACKAGE: &'static str = "azami.v1";
+    const NAME: &'static str = "CodeEnrollmentApprovalStatusRequest";
+    const FULL_NAME: &'static str = "azami.v1.CodeEnrollmentApprovalStatusRequest";
+    const TYPE_URL: &'static str = "type.googleapis.com/azami.v1.CodeEnrollmentApprovalStatusRequest";
+}
+impl ::buffa::Message for CodeEnrollmentApprovalStatusRequest {
+    /// Returns the total encoded size in bytes.
+    ///
+    /// Accumulates in `u64` (which cannot overflow for in-memory
+    /// data) and saturates to `u32` at return, so a message whose
+    /// encoded size exceeds the 2 GiB protobuf limit yields a value
+    /// above [`::buffa::MAX_MESSAGE_BYTES`] that the encode entry
+    /// points reject, never a silently wrapped size.
+    #[allow(clippy::let_and_return)]
+    fn compute_size(&self, _cache: &mut ::buffa::SizeCache) -> u32 {
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        let mut size = 0u64;
+        if !self.approval_handle.is_empty() {
+            size
+                += 1u64
+                    + ::buffa::types::string_encoded_len(&self.approval_handle) as u64;
+        }
+        size += self.__buffa_unknown_fields.encoded_len() as u64;
+        ::buffa::saturate_size(size)
+    }
+    fn write_to(
+        &self,
+        _cache: &mut ::buffa::SizeCache,
+        buf: &mut impl ::buffa::EncodeSink,
+    ) {
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        if !self.approval_handle.is_empty() {
+            ::buffa::types::put_string_field(1u32, &self.approval_handle, buf);
+        }
+        self.__buffa_unknown_fields.write_to(buf);
+    }
+    fn merge_field(
+        &mut self,
+        tag: ::buffa::encoding::Tag,
+        buf: &mut impl ::buffa::bytes::Buf,
+        ctx: ::buffa::DecodeContext<'_>,
+    ) -> ::core::result::Result<(), ::buffa::DecodeError> {
+        #[allow(unused_imports)]
+        use ::buffa::bytes::Buf as _;
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        match tag.field_number() {
+            1u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(&mut self.approval_handle, buf)?;
+            }
+            _ => {
+                self.__buffa_unknown_fields
+                    .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
+            }
+        }
+        ::core::result::Result::Ok(())
+    }
+    fn clear(&mut self) {
+        self.approval_handle.clear();
+        self.__buffa_unknown_fields.clear();
+    }
+}
+impl ::buffa::ExtensionSet for CodeEnrollmentApprovalStatusRequest {
+    const PROTO_FQN: &'static str = "azami.v1.CodeEnrollmentApprovalStatusRequest";
+    fn unknown_fields(&self) -> &::buffa::UnknownFields {
+        &self.__buffa_unknown_fields
+    }
+    fn unknown_fields_mut(&mut self) -> &mut ::buffa::UnknownFields {
+        &mut self.__buffa_unknown_fields
+    }
+}
+#[derive(Clone, PartialEq, Default)]
+pub struct CompleteCodeEnrollmentRequest {
+    /// Field 1: `proof`
+    pub proof: ::buffa::MessageField<
+        CodeEnrollmentProofRequest,
+        ::buffa::Inline<CodeEnrollmentProofRequest>,
+    >,
+    /// Supply every requested scope in one RPC. The server activates all or none.
+    ///
+    /// Field 2: `candidates`
+    pub candidates: ::buffa::alloc::vec::Vec<CodeEnrollmentBearerProof>,
+    #[doc(hidden)]
+    pub __buffa_unknown_fields: ::buffa::UnknownFields,
+}
+impl ::core::fmt::Debug for CompleteCodeEnrollmentRequest {
+    fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+        f.debug_struct("CompleteCodeEnrollmentRequest")
+            .field("proof", &self.proof)
+            .field("candidates", &self.candidates)
+            .finish()
+    }
+}
+impl CompleteCodeEnrollmentRequest {
+    /// Protobuf type URL for this message, for use with `Any::pack` and
+    /// `Any::unpack_if`.
+    ///
+    /// Format: `type.googleapis.com/<fully.qualified.TypeName>`
+    pub const TYPE_URL: &'static str = "type.googleapis.com/azami.v1.CompleteCodeEnrollmentRequest";
+}
+::buffa::impl_default_instance!(CompleteCodeEnrollmentRequest);
+impl ::buffa::MessageName for CompleteCodeEnrollmentRequest {
+    const PACKAGE: &'static str = "azami.v1";
+    const NAME: &'static str = "CompleteCodeEnrollmentRequest";
+    const FULL_NAME: &'static str = "azami.v1.CompleteCodeEnrollmentRequest";
+    const TYPE_URL: &'static str = "type.googleapis.com/azami.v1.CompleteCodeEnrollmentRequest";
+}
+impl ::buffa::Message for CompleteCodeEnrollmentRequest {
+    /// Returns the total encoded size in bytes.
+    ///
+    /// Accumulates in `u64` (which cannot overflow for in-memory
+    /// data) and saturates to `u32` at return, so a message whose
+    /// encoded size exceeds the 2 GiB protobuf limit yields a value
+    /// above [`::buffa::MAX_MESSAGE_BYTES`] that the encode entry
+    /// points reject, never a silently wrapped size.
+    #[allow(clippy::let_and_return)]
+    fn compute_size(&self, __cache: &mut ::buffa::SizeCache) -> u32 {
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        let mut size = 0u64;
+        if self.proof.is_set() {
+            let __slot = __cache.reserve();
+            let inner_size = self.proof.compute_size(__cache);
+            __cache.set(__slot, inner_size);
+            size
+                += 1u64 + ::buffa::encoding::varint_len(inner_size as u64) as u64
+                    + inner_size as u64;
+        }
+        for v in &self.candidates {
+            let __slot = __cache.reserve();
+            let inner_size = v.compute_size(__cache);
+            __cache.set(__slot, inner_size);
+            size
+                += 1u64 + ::buffa::encoding::varint_len(inner_size as u64) as u64
+                    + inner_size as u64;
+        }
+        size += self.__buffa_unknown_fields.encoded_len() as u64;
+        ::buffa::saturate_size(size)
+    }
+    fn write_to(
+        &self,
+        __cache: &mut ::buffa::SizeCache,
+        buf: &mut impl ::buffa::EncodeSink,
+    ) {
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        if self.proof.is_set() {
+            ::buffa::types::put_len_delimited_header(
+                1u32,
+                u64::from(__cache.consume_next()),
+                buf,
+            );
+            self.proof.write_to(__cache, buf);
+        }
+        for v in &self.candidates {
+            ::buffa::types::put_len_delimited_header(
+                2u32,
+                u64::from(__cache.consume_next()),
+                buf,
+            );
+            v.write_to(__cache, buf);
+        }
+        self.__buffa_unknown_fields.write_to(buf);
+    }
+    fn merge_field(
+        &mut self,
+        tag: ::buffa::encoding::Tag,
+        buf: &mut impl ::buffa::bytes::Buf,
+        ctx: ::buffa::DecodeContext<'_>,
+    ) -> ::core::result::Result<(), ::buffa::DecodeError> {
+        #[allow(unused_imports)]
+        use ::buffa::bytes::Buf as _;
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        match tag.field_number() {
+            1u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::Message::merge_length_delimited(
+                    self.proof.get_or_insert_default(),
+                    buf,
+                    ctx,
+                )?;
+            }
+            2u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                let mut elem = ::core::default::Default::default();
+                ctx.register_element_memory(
+                    ::buffa::__private::element_footprint(&elem),
+                )?;
+                ::buffa::Message::merge_length_delimited(&mut elem, buf, ctx)?;
+                self.candidates.push(elem);
+            }
+            _ => {
+                self.__buffa_unknown_fields
+                    .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
+            }
+        }
+        ::core::result::Result::Ok(())
+    }
+    fn clear(&mut self) {
+        self.proof = ::buffa::MessageField::none();
+        self.candidates.clear();
+        self.__buffa_unknown_fields.clear();
+    }
+}
+impl ::buffa::ExtensionSet for CompleteCodeEnrollmentRequest {
+    const PROTO_FQN: &'static str = "azami.v1.CompleteCodeEnrollmentRequest";
+    fn unknown_fields(&self) -> &::buffa::UnknownFields {
+        &self.__buffa_unknown_fields
+    }
+    fn unknown_fields_mut(&mut self) -> &mut ::buffa::UnknownFields {
+        &mut self.__buffa_unknown_fields
+    }
+}
+#[derive(Clone, PartialEq, Default)]
+pub struct CodeEnrollmentBearerProof {
+    /// Field 1: `scope`
+    pub scope: ::buffa::EnumValue<EnrollmentScope>,
+    /// Secret exact bytes of the candidate bearer, never returned by the server.
+    ///
+    /// Field 2: `bearer`
+    pub bearer: ::buffa::alloc::vec::Vec<u8>,
+    #[doc(hidden)]
+    pub __buffa_unknown_fields: ::buffa::UnknownFields,
+}
+impl ::core::fmt::Debug for CodeEnrollmentBearerProof {
+    fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+        f.debug_struct("CodeEnrollmentBearerProof")
+            .field("scope", &self.scope)
+            .field("bearer", &::core::format_args!("[REDACTED]"))
+            .finish()
+    }
+}
+impl CodeEnrollmentBearerProof {
+    /// Protobuf type URL for this message, for use with `Any::pack` and
+    /// `Any::unpack_if`.
+    ///
+    /// Format: `type.googleapis.com/<fully.qualified.TypeName>`
+    pub const TYPE_URL: &'static str = "type.googleapis.com/azami.v1.CodeEnrollmentBearerProof";
+}
+::buffa::impl_default_instance!(CodeEnrollmentBearerProof);
+impl ::buffa::MessageName for CodeEnrollmentBearerProof {
+    const PACKAGE: &'static str = "azami.v1";
+    const NAME: &'static str = "CodeEnrollmentBearerProof";
+    const FULL_NAME: &'static str = "azami.v1.CodeEnrollmentBearerProof";
+    const TYPE_URL: &'static str = "type.googleapis.com/azami.v1.CodeEnrollmentBearerProof";
+}
+impl ::buffa::Message for CodeEnrollmentBearerProof {
+    /// Returns the total encoded size in bytes.
+    ///
+    /// Accumulates in `u64` (which cannot overflow for in-memory
+    /// data) and saturates to `u32` at return, so a message whose
+    /// encoded size exceeds the 2 GiB protobuf limit yields a value
+    /// above [`::buffa::MAX_MESSAGE_BYTES`] that the encode entry
+    /// points reject, never a silently wrapped size.
+    #[allow(clippy::let_and_return)]
+    fn compute_size(&self, _cache: &mut ::buffa::SizeCache) -> u32 {
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        let mut size = 0u64;
+        {
+            let val = self.scope.to_i32();
+            if val != 0 {
+                size += 1u64 + ::buffa::types::int32_encoded_len(val) as u64;
+            }
+        }
+        if !self.bearer.is_empty() {
+            size += 1u64 + ::buffa::types::bytes_encoded_len(&self.bearer) as u64;
+        }
+        size += self.__buffa_unknown_fields.encoded_len() as u64;
+        ::buffa::saturate_size(size)
+    }
+    fn write_to(
+        &self,
+        _cache: &mut ::buffa::SizeCache,
+        buf: &mut impl ::buffa::EncodeSink,
+    ) {
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        {
+            let val = self.scope.to_i32();
+            if val != 0 {
+                ::buffa::types::put_int32_field(1u32, val, buf);
+            }
+        }
+        if !self.bearer.is_empty() {
+            ::buffa::types::put_shared_bytes_field(2u32, &self.bearer, buf);
+        }
+        self.__buffa_unknown_fields.write_to(buf);
+    }
+    fn merge_field(
+        &mut self,
+        tag: ::buffa::encoding::Tag,
+        buf: &mut impl ::buffa::bytes::Buf,
+        ctx: ::buffa::DecodeContext<'_>,
+    ) -> ::core::result::Result<(), ::buffa::DecodeError> {
+        #[allow(unused_imports)]
+        use ::buffa::bytes::Buf as _;
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        match tag.field_number() {
+            1u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::Varint,
+                )?;
+                self.scope = ::buffa::EnumValue::from(
+                    ::buffa::types::decode_int32(buf)?,
+                );
+            }
+            2u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_bytes(&mut self.bearer, buf)?;
+            }
+            _ => {
+                self.__buffa_unknown_fields
+                    .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
+            }
+        }
+        ::core::result::Result::Ok(())
+    }
+    fn clear(&mut self) {
+        self.scope = ::buffa::EnumValue::from(0);
+        self.bearer.clear();
+        self.__buffa_unknown_fields.clear();
+    }
+}
+impl ::buffa::ExtensionSet for CodeEnrollmentBearerProof {
+    const PROTO_FQN: &'static str = "azami.v1.CodeEnrollmentBearerProof";
+    fn unknown_fields(&self) -> &::buffa::UnknownFields {
+        &self.__buffa_unknown_fields
+    }
+    fn unknown_fields_mut(&mut self) -> &mut ::buffa::UnknownFields {
+        &mut self.__buffa_unknown_fields
+    }
+}
+#[derive(Clone, PartialEq, Default)]
+pub struct CancelCodeEnrollmentByOperatorRequest {
+    /// Field 1: `attempt_id`
+    pub attempt_id: ::buffa::alloc::string::String,
+    #[doc(hidden)]
+    pub __buffa_unknown_fields: ::buffa::UnknownFields,
+}
+impl ::core::fmt::Debug for CancelCodeEnrollmentByOperatorRequest {
+    fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+        f.debug_struct("CancelCodeEnrollmentByOperatorRequest")
+            .field("attempt_id", &self.attempt_id)
+            .finish()
+    }
+}
+impl CancelCodeEnrollmentByOperatorRequest {
+    /// Protobuf type URL for this message, for use with `Any::pack` and
+    /// `Any::unpack_if`.
+    ///
+    /// Format: `type.googleapis.com/<fully.qualified.TypeName>`
+    pub const TYPE_URL: &'static str = "type.googleapis.com/azami.v1.CancelCodeEnrollmentByOperatorRequest";
+}
+::buffa::impl_default_instance!(CancelCodeEnrollmentByOperatorRequest);
+impl ::buffa::MessageName for CancelCodeEnrollmentByOperatorRequest {
+    const PACKAGE: &'static str = "azami.v1";
+    const NAME: &'static str = "CancelCodeEnrollmentByOperatorRequest";
+    const FULL_NAME: &'static str = "azami.v1.CancelCodeEnrollmentByOperatorRequest";
+    const TYPE_URL: &'static str = "type.googleapis.com/azami.v1.CancelCodeEnrollmentByOperatorRequest";
+}
+impl ::buffa::Message for CancelCodeEnrollmentByOperatorRequest {
+    /// Returns the total encoded size in bytes.
+    ///
+    /// Accumulates in `u64` (which cannot overflow for in-memory
+    /// data) and saturates to `u32` at return, so a message whose
+    /// encoded size exceeds the 2 GiB protobuf limit yields a value
+    /// above [`::buffa::MAX_MESSAGE_BYTES`] that the encode entry
+    /// points reject, never a silently wrapped size.
+    #[allow(clippy::let_and_return)]
+    fn compute_size(&self, _cache: &mut ::buffa::SizeCache) -> u32 {
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        let mut size = 0u64;
+        if !self.attempt_id.is_empty() {
+            size += 1u64 + ::buffa::types::string_encoded_len(&self.attempt_id) as u64;
+        }
+        size += self.__buffa_unknown_fields.encoded_len() as u64;
+        ::buffa::saturate_size(size)
+    }
+    fn write_to(
+        &self,
+        _cache: &mut ::buffa::SizeCache,
+        buf: &mut impl ::buffa::EncodeSink,
+    ) {
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        if !self.attempt_id.is_empty() {
+            ::buffa::types::put_string_field(1u32, &self.attempt_id, buf);
+        }
+        self.__buffa_unknown_fields.write_to(buf);
+    }
+    fn merge_field(
+        &mut self,
+        tag: ::buffa::encoding::Tag,
+        buf: &mut impl ::buffa::bytes::Buf,
+        ctx: ::buffa::DecodeContext<'_>,
+    ) -> ::core::result::Result<(), ::buffa::DecodeError> {
+        #[allow(unused_imports)]
+        use ::buffa::bytes::Buf as _;
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        match tag.field_number() {
+            1u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(&mut self.attempt_id, buf)?;
+            }
+            _ => {
+                self.__buffa_unknown_fields
+                    .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
+            }
+        }
+        ::core::result::Result::Ok(())
+    }
+    fn clear(&mut self) {
+        self.attempt_id.clear();
+        self.__buffa_unknown_fields.clear();
+    }
+}
+impl ::buffa::ExtensionSet for CancelCodeEnrollmentByOperatorRequest {
+    const PROTO_FQN: &'static str = "azami.v1.CancelCodeEnrollmentByOperatorRequest";
+    fn unknown_fields(&self) -> &::buffa::UnknownFields {
+        &self.__buffa_unknown_fields
+    }
+    fn unknown_fields_mut(&mut self) -> &mut ::buffa::UnknownFields {
+        &mut self.__buffa_unknown_fields
+    }
+}
+#[derive(Clone, PartialEq, Default)]
+pub struct CodeEnrollmentResponse {
+    pub outcome: ::core::option::Option<
+        __buffa::oneof::code_enrollment_response::Outcome,
+    >,
+    #[doc(hidden)]
+    pub __buffa_unknown_fields: ::buffa::UnknownFields,
+}
+impl ::core::fmt::Debug for CodeEnrollmentResponse {
+    fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+        f.debug_struct("CodeEnrollmentResponse").field("outcome", &self.outcome).finish()
+    }
+}
+impl CodeEnrollmentResponse {
+    /// Protobuf type URL for this message, for use with `Any::pack` and
+    /// `Any::unpack_if`.
+    ///
+    /// Format: `type.googleapis.com/<fully.qualified.TypeName>`
+    pub const TYPE_URL: &'static str = "type.googleapis.com/azami.v1.CodeEnrollmentResponse";
+}
+::buffa::impl_default_instance!(CodeEnrollmentResponse);
+impl ::buffa::MessageName for CodeEnrollmentResponse {
+    const PACKAGE: &'static str = "azami.v1";
+    const NAME: &'static str = "CodeEnrollmentResponse";
+    const FULL_NAME: &'static str = "azami.v1.CodeEnrollmentResponse";
+    const TYPE_URL: &'static str = "type.googleapis.com/azami.v1.CodeEnrollmentResponse";
+}
+impl ::buffa::Message for CodeEnrollmentResponse {
+    /// Returns the total encoded size in bytes.
+    ///
+    /// Accumulates in `u64` (which cannot overflow for in-memory
+    /// data) and saturates to `u32` at return, so a message whose
+    /// encoded size exceeds the 2 GiB protobuf limit yields a value
+    /// above [`::buffa::MAX_MESSAGE_BYTES`] that the encode entry
+    /// points reject, never a silently wrapped size.
+    #[allow(clippy::let_and_return)]
+    fn compute_size(&self, __cache: &mut ::buffa::SizeCache) -> u32 {
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        let mut size = 0u64;
+        if let ::core::option::Option::Some(ref v) = self.outcome {
+            match v {
+                __buffa::oneof::code_enrollment_response::Outcome::Attempt(x) => {
+                    let __slot = __cache.reserve();
+                    let inner = x.compute_size(__cache);
+                    __cache.set(__slot, inner);
+                    size
+                        += 1u64 + ::buffa::encoding::varint_len(inner as u64) as u64
+                            + inner as u64;
+                }
+                __buffa::oneof::code_enrollment_response::Outcome::Rejection(x) => {
+                    let __slot = __cache.reserve();
+                    let inner = x.compute_size(__cache);
+                    __cache.set(__slot, inner);
+                    size
+                        += 1u64 + ::buffa::encoding::varint_len(inner as u64) as u64
+                            + inner as u64;
+                }
+            }
+        }
+        size += self.__buffa_unknown_fields.encoded_len() as u64;
+        ::buffa::saturate_size(size)
+    }
+    fn write_to(
+        &self,
+        __cache: &mut ::buffa::SizeCache,
+        buf: &mut impl ::buffa::EncodeSink,
+    ) {
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        if let ::core::option::Option::Some(ref v) = self.outcome {
+            match v {
+                __buffa::oneof::code_enrollment_response::Outcome::Attempt(x) => {
+                    ::buffa::types::put_len_delimited_header(
+                        1u32,
+                        u64::from(__cache.consume_next()),
+                        buf,
+                    );
+                    x.write_to(__cache, buf);
+                }
+                __buffa::oneof::code_enrollment_response::Outcome::Rejection(x) => {
+                    ::buffa::types::put_len_delimited_header(
+                        2u32,
+                        u64::from(__cache.consume_next()),
+                        buf,
+                    );
+                    x.write_to(__cache, buf);
+                }
+            }
+        }
+        self.__buffa_unknown_fields.write_to(buf);
+    }
+    fn merge_field(
+        &mut self,
+        tag: ::buffa::encoding::Tag,
+        buf: &mut impl ::buffa::bytes::Buf,
+        ctx: ::buffa::DecodeContext<'_>,
+    ) -> ::core::result::Result<(), ::buffa::DecodeError> {
+        #[allow(unused_imports)]
+        use ::buffa::bytes::Buf as _;
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        match tag.field_number() {
+            1u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                if let ::core::option::Option::Some(
+                    __buffa::oneof::code_enrollment_response::Outcome::Attempt(
+                        ref mut existing,
+                    ),
+                ) = self.outcome
+                {
+                    ::buffa::Message::merge_length_delimited(&mut **existing, buf, ctx)?;
+                } else {
+                    let mut val = ::core::default::Default::default();
+                    ::buffa::Message::merge_length_delimited(&mut val, buf, ctx)?;
+                    self.outcome = ::core::option::Option::Some(
+                        __buffa::oneof::code_enrollment_response::Outcome::Attempt(
+                            ::buffa::alloc::boxed::Box::new(val),
+                        ),
+                    );
+                }
+            }
+            2u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                if let ::core::option::Option::Some(
+                    __buffa::oneof::code_enrollment_response::Outcome::Rejection(
+                        ref mut existing,
+                    ),
+                ) = self.outcome
+                {
+                    ::buffa::Message::merge_length_delimited(&mut **existing, buf, ctx)?;
+                } else {
+                    let mut val = ::core::default::Default::default();
+                    ::buffa::Message::merge_length_delimited(&mut val, buf, ctx)?;
+                    self.outcome = ::core::option::Option::Some(
+                        __buffa::oneof::code_enrollment_response::Outcome::Rejection(
+                            ::buffa::alloc::boxed::Box::new(val),
+                        ),
+                    );
+                }
+            }
+            _ => {
+                self.__buffa_unknown_fields
+                    .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
+            }
+        }
+        ::core::result::Result::Ok(())
+    }
+    fn clear(&mut self) {
+        self.outcome = ::core::option::Option::None;
+        self.__buffa_unknown_fields.clear();
+    }
+}
+impl ::buffa::ExtensionSet for CodeEnrollmentResponse {
+    const PROTO_FQN: &'static str = "azami.v1.CodeEnrollmentResponse";
+    fn unknown_fields(&self) -> &::buffa::UnknownFields {
+        &self.__buffa_unknown_fields
+    }
+    fn unknown_fields_mut(&mut self) -> &mut ::buffa::UnknownFields {
+        &mut self.__buffa_unknown_fields
+    }
+}
+pub mod code_enrollment_response {
+    #[allow(unused_imports)]
+    use super::*;
+    #[doc(inline)]
+    pub use super::__buffa::oneof::code_enrollment_response::Outcome;
+    #[doc(inline)]
+    pub use super::__buffa::view::oneof::code_enrollment_response::Outcome as OutcomeView;
+}
+#[derive(Clone, PartialEq, Default)]
+pub struct CodeEnrollmentAttempt {
+    /// Field 1: `attempt_id`
+    pub attempt_id: ::buffa::alloc::string::String,
+    /// Field 2: `origin`
+    pub origin: ::buffa::alloc::string::String,
+    /// Field 3: `state`
+    pub state: ::buffa::EnumValue<code_enrollment_attempt::State>,
+    /// Current code or completion/resume deadline, in Unix milliseconds.
+    ///
+    /// Field 4: `expires_at_unix_ms`
+    pub expires_at_unix_ms: i64,
+    /// Field 5: `effects`
+    pub effects: ::buffa::alloc::vec::Vec<CodeEnrollmentEffect>,
+    /// Server-directed delay before the next pending poll.
+    ///
+    /// Field 6: `poll_after_ms`
+    pub poll_after_ms: ::core::option::Option<u64>,
+    #[doc(hidden)]
+    pub __buffa_unknown_fields: ::buffa::UnknownFields,
+}
+impl ::core::fmt::Debug for CodeEnrollmentAttempt {
+    fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+        f.debug_struct("CodeEnrollmentAttempt")
+            .field("attempt_id", &self.attempt_id)
+            .field("origin", &self.origin)
+            .field("state", &self.state)
+            .field("expires_at_unix_ms", &self.expires_at_unix_ms)
+            .field("effects", &self.effects)
+            .field("poll_after_ms", &self.poll_after_ms)
+            .finish()
+    }
+}
+impl CodeEnrollmentAttempt {
+    /// Protobuf type URL for this message, for use with `Any::pack` and
+    /// `Any::unpack_if`.
+    ///
+    /// Format: `type.googleapis.com/<fully.qualified.TypeName>`
+    pub const TYPE_URL: &'static str = "type.googleapis.com/azami.v1.CodeEnrollmentAttempt";
+}
+impl CodeEnrollmentAttempt {
+    #[must_use = "with_* setters return `self` by value; assign or chain the result"]
+    #[inline]
+    ///Sets [`Self::poll_after_ms`] to `Some(value)`, consuming and returning `self`.
+    pub fn with_poll_after_ms(mut self, value: u64) -> Self {
+        self.poll_after_ms = Some(value);
+        self
+    }
+}
+::buffa::impl_default_instance!(CodeEnrollmentAttempt);
+impl ::buffa::MessageName for CodeEnrollmentAttempt {
+    const PACKAGE: &'static str = "azami.v1";
+    const NAME: &'static str = "CodeEnrollmentAttempt";
+    const FULL_NAME: &'static str = "azami.v1.CodeEnrollmentAttempt";
+    const TYPE_URL: &'static str = "type.googleapis.com/azami.v1.CodeEnrollmentAttempt";
+}
+impl ::buffa::Message for CodeEnrollmentAttempt {
+    /// Returns the total encoded size in bytes.
+    ///
+    /// Accumulates in `u64` (which cannot overflow for in-memory
+    /// data) and saturates to `u32` at return, so a message whose
+    /// encoded size exceeds the 2 GiB protobuf limit yields a value
+    /// above [`::buffa::MAX_MESSAGE_BYTES`] that the encode entry
+    /// points reject, never a silently wrapped size.
+    #[allow(clippy::let_and_return)]
+    fn compute_size(&self, __cache: &mut ::buffa::SizeCache) -> u32 {
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        let mut size = 0u64;
+        if !self.attempt_id.is_empty() {
+            size += 1u64 + ::buffa::types::string_encoded_len(&self.attempt_id) as u64;
+        }
+        if !self.origin.is_empty() {
+            size += 1u64 + ::buffa::types::string_encoded_len(&self.origin) as u64;
+        }
+        {
+            let val = self.state.to_i32();
+            if val != 0 {
+                size += 1u64 + ::buffa::types::int32_encoded_len(val) as u64;
+            }
+        }
+        if self.expires_at_unix_ms != 0i64 {
+            size
+                += 1u64
+                    + ::buffa::types::int64_encoded_len(self.expires_at_unix_ms) as u64;
+        }
+        for v in &self.effects {
+            let __slot = __cache.reserve();
+            let inner_size = v.compute_size(__cache);
+            __cache.set(__slot, inner_size);
+            size
+                += 1u64 + ::buffa::encoding::varint_len(inner_size as u64) as u64
+                    + inner_size as u64;
+        }
+        if let Some(v) = self.poll_after_ms {
+            size += 1u64 + ::buffa::types::uint64_encoded_len(v) as u64;
+        }
+        size += self.__buffa_unknown_fields.encoded_len() as u64;
+        ::buffa::saturate_size(size)
+    }
+    fn write_to(
+        &self,
+        __cache: &mut ::buffa::SizeCache,
+        buf: &mut impl ::buffa::EncodeSink,
+    ) {
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        if !self.attempt_id.is_empty() {
+            ::buffa::types::put_string_field(1u32, &self.attempt_id, buf);
+        }
+        if !self.origin.is_empty() {
+            ::buffa::types::put_string_field(2u32, &self.origin, buf);
+        }
+        {
+            let val = self.state.to_i32();
+            if val != 0 {
+                ::buffa::types::put_int32_field(3u32, val, buf);
+            }
+        }
+        if self.expires_at_unix_ms != 0i64 {
+            ::buffa::types::put_int64_field(4u32, self.expires_at_unix_ms, buf);
+        }
+        for v in &self.effects {
+            ::buffa::types::put_len_delimited_header(
+                5u32,
+                u64::from(__cache.consume_next()),
+                buf,
+            );
+            v.write_to(__cache, buf);
+        }
+        if let Some(v) = self.poll_after_ms {
+            ::buffa::types::put_uint64_field(6u32, v, buf);
+        }
+        self.__buffa_unknown_fields.write_to(buf);
+    }
+    fn merge_field(
+        &mut self,
+        tag: ::buffa::encoding::Tag,
+        buf: &mut impl ::buffa::bytes::Buf,
+        ctx: ::buffa::DecodeContext<'_>,
+    ) -> ::core::result::Result<(), ::buffa::DecodeError> {
+        #[allow(unused_imports)]
+        use ::buffa::bytes::Buf as _;
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        match tag.field_number() {
+            1u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(&mut self.attempt_id, buf)?;
+            }
+            2u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(&mut self.origin, buf)?;
+            }
+            3u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::Varint,
+                )?;
+                self.state = ::buffa::EnumValue::from(
+                    ::buffa::types::decode_int32(buf)?,
+                );
+            }
+            4u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::Varint,
+                )?;
+                self.expires_at_unix_ms = ::buffa::types::decode_int64(buf)?;
+            }
+            5u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                let mut elem = ::core::default::Default::default();
+                ctx.register_element_memory(
+                    ::buffa::__private::element_footprint(&elem),
+                )?;
+                ::buffa::Message::merge_length_delimited(&mut elem, buf, ctx)?;
+                self.effects.push(elem);
+            }
+            6u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::Varint,
+                )?;
+                self.poll_after_ms = ::core::option::Option::Some(
+                    ::buffa::types::decode_uint64(buf)?,
+                );
+            }
+            _ => {
+                self.__buffa_unknown_fields
+                    .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
+            }
+        }
+        ::core::result::Result::Ok(())
+    }
+    fn clear(&mut self) {
+        self.attempt_id.clear();
+        self.origin.clear();
+        self.state = ::buffa::EnumValue::from(0);
+        self.expires_at_unix_ms = 0i64;
+        self.effects.clear();
+        self.poll_after_ms = ::core::option::Option::None;
+        self.__buffa_unknown_fields.clear();
+    }
+}
+impl ::buffa::ExtensionSet for CodeEnrollmentAttempt {
+    const PROTO_FQN: &'static str = "azami.v1.CodeEnrollmentAttempt";
+    fn unknown_fields(&self) -> &::buffa::UnknownFields {
+        &self.__buffa_unknown_fields
+    }
+    fn unknown_fields_mut(&mut self) -> &mut ::buffa::UnknownFields {
+        &mut self.__buffa_unknown_fields
+    }
+}
+pub mod code_enrollment_attempt {
+    #[allow(unused_imports)]
+    use super::*;
+    #[allow(non_camel_case_types)]
+    #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+    #[repr(i32)]
+    pub enum State {
+        STATE_UNSPECIFIED = 0i32,
+        STATE_PENDING = 1i32,
+        STATE_APPROVED = 2i32,
+        /// Every requested scope was activated atomically. Check each credential
+        /// separately for its current validity.
+        STATE_ACTIVE = 3i32,
+        STATE_DENIED = 4i32,
+        STATE_CANCELLED = 5i32,
+        STATE_EXPIRED = 6i32,
+        /// Retained for wire compatibility. Later revocation leaves Active intact.
+        STATE_REVOKED = 7i32,
+    }
+    impl State {
+        ///Idiomatic alias for [`Self::STATE_UNSPECIFIED`]; `Debug` prints the variant name.
+        #[allow(non_upper_case_globals)]
+        pub const Unspecified: Self = Self::STATE_UNSPECIFIED;
+        ///Idiomatic alias for [`Self::STATE_PENDING`]; `Debug` prints the variant name.
+        #[allow(non_upper_case_globals)]
+        pub const Pending: Self = Self::STATE_PENDING;
+        ///Idiomatic alias for [`Self::STATE_APPROVED`]; `Debug` prints the variant name.
+        #[allow(non_upper_case_globals)]
+        pub const Approved: Self = Self::STATE_APPROVED;
+        ///Idiomatic alias for [`Self::STATE_ACTIVE`]; `Debug` prints the variant name.
+        #[allow(non_upper_case_globals)]
+        pub const Active: Self = Self::STATE_ACTIVE;
+        ///Idiomatic alias for [`Self::STATE_DENIED`]; `Debug` prints the variant name.
+        #[allow(non_upper_case_globals)]
+        pub const Denied: Self = Self::STATE_DENIED;
+        ///Idiomatic alias for [`Self::STATE_CANCELLED`]; `Debug` prints the variant name.
+        #[allow(non_upper_case_globals)]
+        pub const Cancelled: Self = Self::STATE_CANCELLED;
+        ///Idiomatic alias for [`Self::STATE_EXPIRED`]; `Debug` prints the variant name.
+        #[allow(non_upper_case_globals)]
+        pub const Expired: Self = Self::STATE_EXPIRED;
+        ///Idiomatic alias for [`Self::STATE_REVOKED`]; `Debug` prints the variant name.
+        #[allow(non_upper_case_globals)]
+        pub const Revoked: Self = Self::STATE_REVOKED;
+    }
+    impl ::core::default::Default for State {
+        fn default() -> Self {
+            Self::STATE_UNSPECIFIED
+        }
+    }
+    impl ::buffa::Enumeration for State {
+        fn from_i32(value: i32) -> ::core::option::Option<Self> {
+            match value {
+                0i32 => ::core::option::Option::Some(Self::STATE_UNSPECIFIED),
+                1i32 => ::core::option::Option::Some(Self::STATE_PENDING),
+                2i32 => ::core::option::Option::Some(Self::STATE_APPROVED),
+                3i32 => ::core::option::Option::Some(Self::STATE_ACTIVE),
+                4i32 => ::core::option::Option::Some(Self::STATE_DENIED),
+                5i32 => ::core::option::Option::Some(Self::STATE_CANCELLED),
+                6i32 => ::core::option::Option::Some(Self::STATE_EXPIRED),
+                7i32 => ::core::option::Option::Some(Self::STATE_REVOKED),
+                _ => ::core::option::Option::None,
+            }
+        }
+        fn to_i32(&self) -> i32 {
+            *self as i32
+        }
+        fn proto_name(&self) -> &'static str {
+            match self {
+                Self::STATE_UNSPECIFIED => "STATE_UNSPECIFIED",
+                Self::STATE_PENDING => "STATE_PENDING",
+                Self::STATE_APPROVED => "STATE_APPROVED",
+                Self::STATE_ACTIVE => "STATE_ACTIVE",
+                Self::STATE_DENIED => "STATE_DENIED",
+                Self::STATE_CANCELLED => "STATE_CANCELLED",
+                Self::STATE_EXPIRED => "STATE_EXPIRED",
+                Self::STATE_REVOKED => "STATE_REVOKED",
+            }
+        }
+        fn from_proto_name(name: &str) -> ::core::option::Option<Self> {
+            match name {
+                "STATE_UNSPECIFIED" => {
+                    ::core::option::Option::Some(Self::STATE_UNSPECIFIED)
+                }
+                "STATE_PENDING" => ::core::option::Option::Some(Self::STATE_PENDING),
+                "STATE_APPROVED" => ::core::option::Option::Some(Self::STATE_APPROVED),
+                "STATE_ACTIVE" => ::core::option::Option::Some(Self::STATE_ACTIVE),
+                "STATE_DENIED" => ::core::option::Option::Some(Self::STATE_DENIED),
+                "STATE_CANCELLED" => ::core::option::Option::Some(Self::STATE_CANCELLED),
+                "STATE_EXPIRED" => ::core::option::Option::Some(Self::STATE_EXPIRED),
+                "STATE_REVOKED" => ::core::option::Option::Some(Self::STATE_REVOKED),
+                _ => ::core::option::Option::None,
+            }
+        }
+        fn values() -> &'static [Self] {
+            &[
+                Self::STATE_UNSPECIFIED,
+                Self::STATE_PENDING,
+                Self::STATE_APPROVED,
+                Self::STATE_ACTIVE,
+                Self::STATE_DENIED,
+                Self::STATE_CANCELLED,
+                Self::STATE_EXPIRED,
+                Self::STATE_REVOKED,
+            ]
+        }
+    }
+}
+#[derive(Clone, PartialEq, Default)]
+pub struct CodeEnrollmentEffect {
+    /// Field 1: `scope`
+    pub scope: ::buffa::EnumValue<EnrollmentScope>,
+    /// Stable public credential ID, when assigned. Never a bearer.
+    ///
+    /// Field 2: `credential_id`
+    pub credential_id: ::core::option::Option<::buffa::alloc::string::String>,
+    /// Allocated or explicitly selected Node for a Worker effect.
+    ///
+    /// Field 3: `node_id`
+    pub node_id: ::core::option::Option<::buffa::alloc::string::String>,
+    /// Field 4: `replaces_existing_node`
+    pub replaces_existing_node: bool,
+    #[doc(hidden)]
+    pub __buffa_unknown_fields: ::buffa::UnknownFields,
+}
+impl ::core::fmt::Debug for CodeEnrollmentEffect {
+    fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+        f.debug_struct("CodeEnrollmentEffect")
+            .field("scope", &self.scope)
+            .field("credential_id", &self.credential_id)
+            .field("node_id", &self.node_id)
+            .field("replaces_existing_node", &self.replaces_existing_node)
+            .finish()
+    }
+}
+impl CodeEnrollmentEffect {
+    /// Protobuf type URL for this message, for use with `Any::pack` and
+    /// `Any::unpack_if`.
+    ///
+    /// Format: `type.googleapis.com/<fully.qualified.TypeName>`
+    pub const TYPE_URL: &'static str = "type.googleapis.com/azami.v1.CodeEnrollmentEffect";
+}
+impl CodeEnrollmentEffect {
+    #[must_use = "with_* setters return `self` by value; assign or chain the result"]
+    #[inline]
+    ///Sets [`Self::credential_id`] to `Some(value)`, consuming and returning `self`.
+    pub fn with_credential_id(
+        mut self,
+        value: impl Into<::buffa::alloc::string::String>,
+    ) -> Self {
+        self.credential_id = Some(value.into());
+        self
+    }
+    #[must_use = "with_* setters return `self` by value; assign or chain the result"]
+    #[inline]
+    ///Sets [`Self::node_id`] to `Some(value)`, consuming and returning `self`.
+    pub fn with_node_id(
+        mut self,
+        value: impl Into<::buffa::alloc::string::String>,
+    ) -> Self {
+        self.node_id = Some(value.into());
+        self
+    }
+}
+::buffa::impl_default_instance!(CodeEnrollmentEffect);
+impl ::buffa::MessageName for CodeEnrollmentEffect {
+    const PACKAGE: &'static str = "azami.v1";
+    const NAME: &'static str = "CodeEnrollmentEffect";
+    const FULL_NAME: &'static str = "azami.v1.CodeEnrollmentEffect";
+    const TYPE_URL: &'static str = "type.googleapis.com/azami.v1.CodeEnrollmentEffect";
+}
+impl ::buffa::Message for CodeEnrollmentEffect {
+    /// Returns the total encoded size in bytes.
+    ///
+    /// Accumulates in `u64` (which cannot overflow for in-memory
+    /// data) and saturates to `u32` at return, so a message whose
+    /// encoded size exceeds the 2 GiB protobuf limit yields a value
+    /// above [`::buffa::MAX_MESSAGE_BYTES`] that the encode entry
+    /// points reject, never a silently wrapped size.
+    #[allow(clippy::let_and_return)]
+    fn compute_size(&self, _cache: &mut ::buffa::SizeCache) -> u32 {
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        let mut size = 0u64;
+        {
+            let val = self.scope.to_i32();
+            if val != 0 {
+                size += 1u64 + ::buffa::types::int32_encoded_len(val) as u64;
+            }
+        }
+        if let Some(ref v) = self.credential_id {
+            size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
+        }
+        if let Some(ref v) = self.node_id {
+            size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
+        }
+        if self.replaces_existing_node {
+            size += 1u64 + ::buffa::types::BOOL_ENCODED_LEN as u64;
+        }
+        size += self.__buffa_unknown_fields.encoded_len() as u64;
+        ::buffa::saturate_size(size)
+    }
+    fn write_to(
+        &self,
+        _cache: &mut ::buffa::SizeCache,
+        buf: &mut impl ::buffa::EncodeSink,
+    ) {
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        {
+            let val = self.scope.to_i32();
+            if val != 0 {
+                ::buffa::types::put_int32_field(1u32, val, buf);
+            }
+        }
+        if let Some(ref v) = self.credential_id {
+            ::buffa::types::put_string_field(2u32, v, buf);
+        }
+        if let Some(ref v) = self.node_id {
+            ::buffa::types::put_string_field(3u32, v, buf);
+        }
+        if self.replaces_existing_node {
+            ::buffa::types::put_bool_field(4u32, self.replaces_existing_node, buf);
+        }
+        self.__buffa_unknown_fields.write_to(buf);
+    }
+    fn merge_field(
+        &mut self,
+        tag: ::buffa::encoding::Tag,
+        buf: &mut impl ::buffa::bytes::Buf,
+        ctx: ::buffa::DecodeContext<'_>,
+    ) -> ::core::result::Result<(), ::buffa::DecodeError> {
+        #[allow(unused_imports)]
+        use ::buffa::bytes::Buf as _;
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        match tag.field_number() {
+            1u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::Varint,
+                )?;
+                self.scope = ::buffa::EnumValue::from(
+                    ::buffa::types::decode_int32(buf)?,
+                );
+            }
+            2u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(
+                    self
+                        .credential_id
+                        .get_or_insert_with(::buffa::alloc::string::String::new),
+                    buf,
+                )?;
+            }
+            3u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(
+                    self.node_id.get_or_insert_with(::buffa::alloc::string::String::new),
+                    buf,
+                )?;
+            }
+            4u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::Varint,
+                )?;
+                self.replaces_existing_node = ::buffa::types::decode_bool(buf)?;
+            }
+            _ => {
+                self.__buffa_unknown_fields
+                    .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
+            }
+        }
+        ::core::result::Result::Ok(())
+    }
+    fn clear(&mut self) {
+        self.scope = ::buffa::EnumValue::from(0);
+        self.credential_id = ::core::option::Option::None;
+        self.node_id = ::core::option::Option::None;
+        self.replaces_existing_node = false;
+        self.__buffa_unknown_fields.clear();
+    }
+}
+impl ::buffa::ExtensionSet for CodeEnrollmentEffect {
+    const PROTO_FQN: &'static str = "azami.v1.CodeEnrollmentEffect";
+    fn unknown_fields(&self) -> &::buffa::UnknownFields {
+        &self.__buffa_unknown_fields
+    }
+    fn unknown_fields_mut(&mut self) -> &mut ::buffa::UnknownFields {
+        &mut self.__buffa_unknown_fields
+    }
+}
+#[derive(Clone, PartialEq, Default)]
+pub struct CodeEnrollmentRejection {
+    /// Field 1: `code`
+    pub code: ::buffa::EnumValue<code_enrollment_rejection::Code>,
+    /// Delay before repeating the original request, when provided by the server.
+    ///
+    /// Field 2: `retry_after_ms`
+    pub retry_after_ms: ::core::option::Option<u64>,
+    #[doc(hidden)]
+    pub __buffa_unknown_fields: ::buffa::UnknownFields,
+}
+impl ::core::fmt::Debug for CodeEnrollmentRejection {
+    fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+        f.debug_struct("CodeEnrollmentRejection")
+            .field("code", &self.code)
+            .field("retry_after_ms", &self.retry_after_ms)
+            .finish()
+    }
+}
+impl CodeEnrollmentRejection {
+    /// Protobuf type URL for this message, for use with `Any::pack` and
+    /// `Any::unpack_if`.
+    ///
+    /// Format: `type.googleapis.com/<fully.qualified.TypeName>`
+    pub const TYPE_URL: &'static str = "type.googleapis.com/azami.v1.CodeEnrollmentRejection";
+}
+impl CodeEnrollmentRejection {
+    #[must_use = "with_* setters return `self` by value; assign or chain the result"]
+    #[inline]
+    ///Sets [`Self::retry_after_ms`] to `Some(value)`, consuming and returning `self`.
+    pub fn with_retry_after_ms(mut self, value: u64) -> Self {
+        self.retry_after_ms = Some(value);
+        self
+    }
+}
+::buffa::impl_default_instance!(CodeEnrollmentRejection);
+impl ::buffa::MessageName for CodeEnrollmentRejection {
+    const PACKAGE: &'static str = "azami.v1";
+    const NAME: &'static str = "CodeEnrollmentRejection";
+    const FULL_NAME: &'static str = "azami.v1.CodeEnrollmentRejection";
+    const TYPE_URL: &'static str = "type.googleapis.com/azami.v1.CodeEnrollmentRejection";
+}
+impl ::buffa::Message for CodeEnrollmentRejection {
+    /// Returns the total encoded size in bytes.
+    ///
+    /// Accumulates in `u64` (which cannot overflow for in-memory
+    /// data) and saturates to `u32` at return, so a message whose
+    /// encoded size exceeds the 2 GiB protobuf limit yields a value
+    /// above [`::buffa::MAX_MESSAGE_BYTES`] that the encode entry
+    /// points reject, never a silently wrapped size.
+    #[allow(clippy::let_and_return)]
+    fn compute_size(&self, _cache: &mut ::buffa::SizeCache) -> u32 {
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        let mut size = 0u64;
+        {
+            let val = self.code.to_i32();
+            if val != 0 {
+                size += 1u64 + ::buffa::types::int32_encoded_len(val) as u64;
+            }
+        }
+        if let Some(v) = self.retry_after_ms {
+            size += 1u64 + ::buffa::types::uint64_encoded_len(v) as u64;
+        }
+        size += self.__buffa_unknown_fields.encoded_len() as u64;
+        ::buffa::saturate_size(size)
+    }
+    fn write_to(
+        &self,
+        _cache: &mut ::buffa::SizeCache,
+        buf: &mut impl ::buffa::EncodeSink,
+    ) {
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        {
+            let val = self.code.to_i32();
+            if val != 0 {
+                ::buffa::types::put_int32_field(1u32, val, buf);
+            }
+        }
+        if let Some(v) = self.retry_after_ms {
+            ::buffa::types::put_uint64_field(2u32, v, buf);
+        }
+        self.__buffa_unknown_fields.write_to(buf);
+    }
+    fn merge_field(
+        &mut self,
+        tag: ::buffa::encoding::Tag,
+        buf: &mut impl ::buffa::bytes::Buf,
+        ctx: ::buffa::DecodeContext<'_>,
+    ) -> ::core::result::Result<(), ::buffa::DecodeError> {
+        #[allow(unused_imports)]
+        use ::buffa::bytes::Buf as _;
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        match tag.field_number() {
+            1u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::Varint,
+                )?;
+                self.code = ::buffa::EnumValue::from(::buffa::types::decode_int32(buf)?);
+            }
+            2u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::Varint,
+                )?;
+                self.retry_after_ms = ::core::option::Option::Some(
+                    ::buffa::types::decode_uint64(buf)?,
+                );
+            }
+            _ => {
+                self.__buffa_unknown_fields
+                    .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
+            }
+        }
+        ::core::result::Result::Ok(())
+    }
+    fn clear(&mut self) {
+        self.code = ::buffa::EnumValue::from(0);
+        self.retry_after_ms = ::core::option::Option::None;
+        self.__buffa_unknown_fields.clear();
+    }
+}
+impl ::buffa::ExtensionSet for CodeEnrollmentRejection {
+    const PROTO_FQN: &'static str = "azami.v1.CodeEnrollmentRejection";
+    fn unknown_fields(&self) -> &::buffa::UnknownFields {
+        &self.__buffa_unknown_fields
+    }
+    fn unknown_fields_mut(&mut self) -> &mut ::buffa::UnknownFields {
+        &mut self.__buffa_unknown_fields
+    }
+}
+pub mod code_enrollment_rejection {
+    #[allow(unused_imports)]
+    use super::*;
+    #[allow(non_camel_case_types)]
+    #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+    #[repr(i32)]
+    pub enum Code {
+        CODE_UNSPECIFIED = 0i32,
+        CODE_INVALID_REQUEST = 1i32,
+        CODE_LOOKUP_REJECTED = 2i32,
+        CODE_REQUESTER_PROOF_REJECTED = 3i32,
+        CODE_CANDIDATE_PROOF_REJECTED = 4i32,
+        CODE_AUTHORITY_REJECTED = 5i32,
+        CODE_INTENT_CONFLICT = 6i32,
+        CODE_CAPACITY = 7i32,
+        CODE_SLOW_DOWN = 8i32,
+        CODE_RETRY_ALLOCATION = 9i32,
+        CODE_REGISTRY_UNAVAILABLE = 10i32,
+    }
+    impl Code {
+        ///Idiomatic alias for [`Self::CODE_UNSPECIFIED`]; `Debug` prints the variant name.
+        #[allow(non_upper_case_globals)]
+        pub const Unspecified: Self = Self::CODE_UNSPECIFIED;
+        ///Idiomatic alias for [`Self::CODE_INVALID_REQUEST`]; `Debug` prints the variant name.
+        #[allow(non_upper_case_globals)]
+        pub const InvalidRequest: Self = Self::CODE_INVALID_REQUEST;
+        ///Idiomatic alias for [`Self::CODE_LOOKUP_REJECTED`]; `Debug` prints the variant name.
+        #[allow(non_upper_case_globals)]
+        pub const LookupRejected: Self = Self::CODE_LOOKUP_REJECTED;
+        ///Idiomatic alias for [`Self::CODE_REQUESTER_PROOF_REJECTED`]; `Debug` prints the variant name.
+        #[allow(non_upper_case_globals)]
+        pub const RequesterProofRejected: Self = Self::CODE_REQUESTER_PROOF_REJECTED;
+        ///Idiomatic alias for [`Self::CODE_CANDIDATE_PROOF_REJECTED`]; `Debug` prints the variant name.
+        #[allow(non_upper_case_globals)]
+        pub const CandidateProofRejected: Self = Self::CODE_CANDIDATE_PROOF_REJECTED;
+        ///Idiomatic alias for [`Self::CODE_AUTHORITY_REJECTED`]; `Debug` prints the variant name.
+        #[allow(non_upper_case_globals)]
+        pub const AuthorityRejected: Self = Self::CODE_AUTHORITY_REJECTED;
+        ///Idiomatic alias for [`Self::CODE_INTENT_CONFLICT`]; `Debug` prints the variant name.
+        #[allow(non_upper_case_globals)]
+        pub const IntentConflict: Self = Self::CODE_INTENT_CONFLICT;
+        ///Idiomatic alias for [`Self::CODE_CAPACITY`]; `Debug` prints the variant name.
+        #[allow(non_upper_case_globals)]
+        pub const Capacity: Self = Self::CODE_CAPACITY;
+        ///Idiomatic alias for [`Self::CODE_SLOW_DOWN`]; `Debug` prints the variant name.
+        #[allow(non_upper_case_globals)]
+        pub const SlowDown: Self = Self::CODE_SLOW_DOWN;
+        ///Idiomatic alias for [`Self::CODE_RETRY_ALLOCATION`]; `Debug` prints the variant name.
+        #[allow(non_upper_case_globals)]
+        pub const RetryAllocation: Self = Self::CODE_RETRY_ALLOCATION;
+        ///Idiomatic alias for [`Self::CODE_REGISTRY_UNAVAILABLE`]; `Debug` prints the variant name.
+        #[allow(non_upper_case_globals)]
+        pub const RegistryUnavailable: Self = Self::CODE_REGISTRY_UNAVAILABLE;
+    }
+    impl ::core::default::Default for Code {
+        fn default() -> Self {
+            Self::CODE_UNSPECIFIED
+        }
+    }
+    impl ::buffa::Enumeration for Code {
+        fn from_i32(value: i32) -> ::core::option::Option<Self> {
+            match value {
+                0i32 => ::core::option::Option::Some(Self::CODE_UNSPECIFIED),
+                1i32 => ::core::option::Option::Some(Self::CODE_INVALID_REQUEST),
+                2i32 => ::core::option::Option::Some(Self::CODE_LOOKUP_REJECTED),
+                3i32 => ::core::option::Option::Some(Self::CODE_REQUESTER_PROOF_REJECTED),
+                4i32 => ::core::option::Option::Some(Self::CODE_CANDIDATE_PROOF_REJECTED),
+                5i32 => ::core::option::Option::Some(Self::CODE_AUTHORITY_REJECTED),
+                6i32 => ::core::option::Option::Some(Self::CODE_INTENT_CONFLICT),
+                7i32 => ::core::option::Option::Some(Self::CODE_CAPACITY),
+                8i32 => ::core::option::Option::Some(Self::CODE_SLOW_DOWN),
+                9i32 => ::core::option::Option::Some(Self::CODE_RETRY_ALLOCATION),
+                10i32 => ::core::option::Option::Some(Self::CODE_REGISTRY_UNAVAILABLE),
+                _ => ::core::option::Option::None,
+            }
+        }
+        fn to_i32(&self) -> i32 {
+            *self as i32
+        }
+        fn proto_name(&self) -> &'static str {
+            match self {
+                Self::CODE_UNSPECIFIED => "CODE_UNSPECIFIED",
+                Self::CODE_INVALID_REQUEST => "CODE_INVALID_REQUEST",
+                Self::CODE_LOOKUP_REJECTED => "CODE_LOOKUP_REJECTED",
+                Self::CODE_REQUESTER_PROOF_REJECTED => "CODE_REQUESTER_PROOF_REJECTED",
+                Self::CODE_CANDIDATE_PROOF_REJECTED => "CODE_CANDIDATE_PROOF_REJECTED",
+                Self::CODE_AUTHORITY_REJECTED => "CODE_AUTHORITY_REJECTED",
+                Self::CODE_INTENT_CONFLICT => "CODE_INTENT_CONFLICT",
+                Self::CODE_CAPACITY => "CODE_CAPACITY",
+                Self::CODE_SLOW_DOWN => "CODE_SLOW_DOWN",
+                Self::CODE_RETRY_ALLOCATION => "CODE_RETRY_ALLOCATION",
+                Self::CODE_REGISTRY_UNAVAILABLE => "CODE_REGISTRY_UNAVAILABLE",
+            }
+        }
+        fn from_proto_name(name: &str) -> ::core::option::Option<Self> {
+            match name {
+                "CODE_UNSPECIFIED" => {
+                    ::core::option::Option::Some(Self::CODE_UNSPECIFIED)
+                }
+                "CODE_INVALID_REQUEST" => {
+                    ::core::option::Option::Some(Self::CODE_INVALID_REQUEST)
+                }
+                "CODE_LOOKUP_REJECTED" => {
+                    ::core::option::Option::Some(Self::CODE_LOOKUP_REJECTED)
+                }
+                "CODE_REQUESTER_PROOF_REJECTED" => {
+                    ::core::option::Option::Some(Self::CODE_REQUESTER_PROOF_REJECTED)
+                }
+                "CODE_CANDIDATE_PROOF_REJECTED" => {
+                    ::core::option::Option::Some(Self::CODE_CANDIDATE_PROOF_REJECTED)
+                }
+                "CODE_AUTHORITY_REJECTED" => {
+                    ::core::option::Option::Some(Self::CODE_AUTHORITY_REJECTED)
+                }
+                "CODE_INTENT_CONFLICT" => {
+                    ::core::option::Option::Some(Self::CODE_INTENT_CONFLICT)
+                }
+                "CODE_CAPACITY" => ::core::option::Option::Some(Self::CODE_CAPACITY),
+                "CODE_SLOW_DOWN" => ::core::option::Option::Some(Self::CODE_SLOW_DOWN),
+                "CODE_RETRY_ALLOCATION" => {
+                    ::core::option::Option::Some(Self::CODE_RETRY_ALLOCATION)
+                }
+                "CODE_REGISTRY_UNAVAILABLE" => {
+                    ::core::option::Option::Some(Self::CODE_REGISTRY_UNAVAILABLE)
+                }
+                _ => ::core::option::Option::None,
+            }
+        }
+        fn values() -> &'static [Self] {
+            &[
+                Self::CODE_UNSPECIFIED,
+                Self::CODE_INVALID_REQUEST,
+                Self::CODE_LOOKUP_REJECTED,
+                Self::CODE_REQUESTER_PROOF_REJECTED,
+                Self::CODE_CANDIDATE_PROOF_REJECTED,
+                Self::CODE_AUTHORITY_REJECTED,
+                Self::CODE_INTENT_CONFLICT,
+                Self::CODE_CAPACITY,
+                Self::CODE_SLOW_DOWN,
+                Self::CODE_RETRY_ALLOCATION,
+                Self::CODE_REGISTRY_UNAVAILABLE,
+            ]
+        }
+    }
+}
 #[allow(
     non_camel_case_types,
     dead_code,
@@ -83842,6 +86842,5542 @@ pub mod __buffa {
             type View<'a> = ExecuteFormationEntryResponseView<'a>;
             type ViewHandle = ExecuteFormationEntryResponseOwnedView;
         }
+        /// A per-scope SHA-256 digest of the exact bytes of the proposed bearer.
+        /// The Server binds the digest to its registry, origin, attempt and scope.
+        #[derive(Clone, Debug, Default)]
+        pub struct CodeEnrollmentCandidateView<'a> {
+            /// Field 1: `scope`
+            pub scope: ::buffa::EnumValue<super::super::EnrollmentScope>,
+            /// Field 2: `bearer_digest`
+            pub bearer_digest: &'a [u8],
+            pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
+        }
+        impl<'a> ::buffa::MessageView<'a> for CodeEnrollmentCandidateView<'a> {
+            type Owned = super::super::CodeEnrollmentCandidate;
+            fn decode_view(
+                buf: &'a [u8],
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                let __limit = ::core::cell::Cell::new(
+                    ::buffa::DEFAULT_UNKNOWN_FIELD_LIMIT,
+                );
+                let __elem = ::core::cell::Cell::new(
+                    ::buffa::DEFAULT_ELEMENT_MEMORY_LIMIT,
+                );
+                <Self as ::buffa::MessageView>::decode_view_ctx(
+                    buf,
+                    ::buffa::DecodeContext::new(::buffa::RECURSION_LIMIT, &__limit)
+                        .with_element_memory(&__elem),
+                )
+            }
+            fn decode_view_with_ctx(
+                buf: &'a [u8],
+                ctx: ::buffa::DecodeContext<'_>,
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                <Self as ::buffa::MessageView>::decode_view_ctx(buf, ctx)
+            }
+            #[inline]
+            fn merge_view_field(
+                &mut self,
+                tag: ::buffa::encoding::Tag,
+                cur: &'a [u8],
+                before_tag: &'a [u8],
+                ctx: ::buffa::DecodeContext<'_>,
+            ) -> ::core::result::Result<&'a [u8], ::buffa::DecodeError> {
+                let _ = ctx;
+                #[allow(unused_variables)]
+                let view = self;
+                let mut cur = cur;
+                match tag.field_number() {
+                    1u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::Varint,
+                        )?;
+                        view.scope = ::buffa::EnumValue::from(
+                            ::buffa::types::decode_int32(&mut cur)?,
+                        );
+                    }
+                    2u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        view.bearer_digest = ::buffa::types::borrow_bytes(&mut cur)?;
+                    }
+                    _ => {
+                        ::buffa::encoding::skip_field_depth(tag, &mut cur, ctx.depth())?;
+                        let span_len = before_tag.len() - cur.len();
+                        view.__buffa_unknown_fields
+                            .push_record(before_tag, span_len, ctx)?;
+                    }
+                }
+                ::core::result::Result::Ok(cur)
+            }
+            fn to_owned_message(
+                &self,
+            ) -> ::core::result::Result<
+                super::super::CodeEnrollmentCandidate,
+                ::buffa::DecodeError,
+            > {
+                self.to_owned_from_source(None)
+            }
+            #[allow(clippy::useless_conversion, clippy::needless_update)]
+            fn to_owned_from_source(
+                &self,
+                __buffa_src: ::core::option::Option<&::buffa::bytes::Bytes>,
+            ) -> ::core::result::Result<
+                super::super::CodeEnrollmentCandidate,
+                ::buffa::DecodeError,
+            > {
+                #[allow(unused_imports)]
+                use ::buffa::alloc::string::ToString as _;
+                let _ = __buffa_src;
+                ::core::result::Result::Ok(super::super::CodeEnrollmentCandidate {
+                    scope: self.scope,
+                    bearer_digest: (self.bearer_digest).to_vec(),
+                    __buffa_unknown_fields: self
+                        .__buffa_unknown_fields
+                        .to_owned()?
+                        .into(),
+                    ..::core::default::Default::default()
+                })
+            }
+        }
+        impl<'a> ::buffa::ViewEncode<'a> for CodeEnrollmentCandidateView<'a> {
+            #[allow(clippy::needless_borrow, clippy::let_and_return)]
+            fn compute_size(&self, _cache: &mut ::buffa::SizeCache) -> u32 {
+                #[allow(unused_imports)]
+                use ::buffa::Enumeration as _;
+                let mut size = 0u64;
+                {
+                    let val = self.scope.to_i32();
+                    if val != 0 {
+                        size += 1u64 + ::buffa::types::int32_encoded_len(val) as u64;
+                    }
+                }
+                if !self.bearer_digest.is_empty() {
+                    size
+                        += 1u64
+                            + ::buffa::types::bytes_encoded_len(&self.bearer_digest)
+                                as u64;
+                }
+                size += self.__buffa_unknown_fields.encoded_len() as u64;
+                ::buffa::saturate_size(size)
+            }
+            #[allow(clippy::needless_borrow)]
+            fn write_to(
+                &self,
+                _cache: &mut ::buffa::SizeCache,
+                buf: &mut impl ::buffa::EncodeSink,
+            ) {
+                #[allow(unused_imports)]
+                use ::buffa::Enumeration as _;
+                {
+                    let val = self.scope.to_i32();
+                    if val != 0 {
+                        ::buffa::types::put_int32_field(1u32, val, buf);
+                    }
+                }
+                if !self.bearer_digest.is_empty() {
+                    ::buffa::types::put_shared_bytes_field(
+                        2u32,
+                        &self.bearer_digest,
+                        buf,
+                    );
+                }
+                self.__buffa_unknown_fields.write_to(buf);
+            }
+        }
+        impl<'a> ::buffa::MessageName for CodeEnrollmentCandidateView<'a> {
+            const PACKAGE: &'static str = "azami.v1";
+            const NAME: &'static str = "CodeEnrollmentCandidate";
+            const FULL_NAME: &'static str = "azami.v1.CodeEnrollmentCandidate";
+            const TYPE_URL: &'static str = "type.googleapis.com/azami.v1.CodeEnrollmentCandidate";
+        }
+        ::buffa::impl_default_view_instance!(CodeEnrollmentCandidateView);
+        ::buffa::impl_view_reborrow!(CodeEnrollmentCandidateView);
+        /** Self-contained, `'static` owned view of a `CodeEnrollmentCandidate` message.
+
+ Wraps [`::buffa::OwnedView`]`<`[`CodeEnrollmentCandidateView`]`<'static>>`: the decoded view and the [`::buffa::bytes::Bytes`] buffer it borrows from travel together, so the handle is `'static` and `Send + Sync` — suitable for async handlers, spawned tasks, and anywhere a `'static` bound is required.
+
+ Field accessors return borrows tied to `&self`. Use [`Self::view`] to get the full [`CodeEnrollmentCandidateView`] when you need struct patterns, iteration helpers, or to pass the view to lifetime-parameterised code.*/
+        #[derive(Clone, Debug)]
+        pub struct CodeEnrollmentCandidateOwnedView(
+            ::buffa::OwnedView<CodeEnrollmentCandidateView<'static>>,
+        );
+        impl CodeEnrollmentCandidateOwnedView {
+            /// Decode an owned view from a [`::buffa::bytes::Bytes`] buffer.
+            ///
+            /// The view borrows directly from the buffer's data; the buffer is
+            /// retained inside the returned handle.
+            ///
+            /// # Errors
+            ///
+            /// Returns [`::buffa::DecodeError`] if the buffer contains invalid
+            /// protobuf data.
+            pub fn decode(
+                bytes: ::buffa::bytes::Bytes,
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                ::core::result::Result::Ok(
+                    CodeEnrollmentCandidateOwnedView(::buffa::OwnedView::decode(bytes)?),
+                )
+            }
+            /// Decode with custom [`::buffa::DecodeOptions`] (recursion limit,
+            /// max message size).
+            ///
+            /// # Errors
+            ///
+            /// Returns [`::buffa::DecodeError`] if the buffer is invalid or
+            /// exceeds the configured limits.
+            pub fn decode_with_options(
+                bytes: ::buffa::bytes::Bytes,
+                opts: &::buffa::DecodeOptions,
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                ::core::result::Result::Ok(
+                    CodeEnrollmentCandidateOwnedView(
+                        ::buffa::OwnedView::decode_with_options(bytes, opts)?,
+                    ),
+                )
+            }
+            /// Build from an owned message via an encode → decode round-trip.
+            ///
+            /// # Errors
+            ///
+            /// Returns [`::buffa::DecodeError::MessageTooLarge`] if the
+            /// message's encoded size exceeds the 2 GiB protobuf limit, or
+            /// another [`::buffa::DecodeError`] if the re-encoded bytes are
+            /// somehow invalid (should not happen for well-formed messages).
+            pub fn from_owned(
+                msg: &super::super::CodeEnrollmentCandidate,
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                ::core::result::Result::Ok(
+                    CodeEnrollmentCandidateOwnedView(
+                        ::buffa::OwnedView::from_owned(msg)?,
+                    ),
+                )
+            }
+            /// Borrow the full [`CodeEnrollmentCandidateView`] with its lifetime tied to `&self`.
+            #[must_use]
+            pub fn view(&self) -> &CodeEnrollmentCandidateView<'_> {
+                self.0.reborrow()
+            }
+            /// Convert to the owned message type.
+            ///
+            /// Infallible: this type's constructors wire-decode their
+            /// buffer, and a view produced by wire decoding always
+            /// converts. Delegates to [`::buffa::OwnedView::to_owned_message`],
+            /// whose contract also governs handles converted from a raw
+            /// [`::buffa::OwnedView`].
+            #[must_use]
+            pub fn to_owned_message(&self) -> super::super::CodeEnrollmentCandidate {
+                self.0.to_owned_message()
+            }
+            /// The underlying bytes buffer.
+            #[must_use]
+            pub fn bytes(&self) -> &::buffa::bytes::Bytes {
+                self.0.bytes()
+            }
+            /// Consume the handle, returning the underlying bytes buffer.
+            #[must_use]
+            pub fn into_bytes(self) -> ::buffa::bytes::Bytes {
+                self.0.into_bytes()
+            }
+            /// Field 1: `scope`
+            #[must_use]
+            pub fn scope(&self) -> ::buffa::EnumValue<super::super::EnrollmentScope> {
+                self.0.reborrow().scope
+            }
+            /// Field 2: `bearer_digest`
+            #[must_use]
+            pub fn bearer_digest(&self) -> &'_ [u8] {
+                self.0.reborrow().bearer_digest
+            }
+        }
+        impl ::core::convert::From<
+            ::buffa::OwnedView<CodeEnrollmentCandidateView<'static>>,
+        > for CodeEnrollmentCandidateOwnedView {
+            fn from(
+                inner: ::buffa::OwnedView<CodeEnrollmentCandidateView<'static>>,
+            ) -> Self {
+                CodeEnrollmentCandidateOwnedView(inner)
+            }
+        }
+        impl ::core::convert::From<CodeEnrollmentCandidateOwnedView>
+        for ::buffa::OwnedView<CodeEnrollmentCandidateView<'static>> {
+            fn from(wrapper: CodeEnrollmentCandidateOwnedView) -> Self {
+                wrapper.0
+            }
+        }
+        impl ::core::convert::AsRef<
+            ::buffa::OwnedView<CodeEnrollmentCandidateView<'static>>,
+        > for CodeEnrollmentCandidateOwnedView {
+            fn as_ref(
+                &self,
+            ) -> &::buffa::OwnedView<CodeEnrollmentCandidateView<'static>> {
+                &self.0
+            }
+        }
+        impl ::buffa::HasMessageView for super::super::CodeEnrollmentCandidate {
+            type View<'a> = CodeEnrollmentCandidateView<'a>;
+            type ViewHandle = CodeEnrollmentCandidateOwnedView;
+        }
+        #[derive(Clone, Default)]
+        pub struct StartCodeEnrollmentRequestView<'a> {
+            /// Stable caller-generated idempotency key. Reuse it only with the original input.
+            ///
+            /// Field 1: `start_id`
+            pub start_id: &'a str,
+            /// Secret 32 random bytes, generated and preserved by the requester.
+            ///
+            /// Field 2: `requester_proof`
+            pub requester_proof: &'a [u8],
+            /// One entry per requested scope. Reject duplicate or unknown scopes.
+            ///
+            /// Field 3: `candidates`
+            pub candidates: ::buffa::RepeatedView<
+                'a,
+                super::super::__buffa::view::CodeEnrollmentCandidateView<'a>,
+            >,
+            /// Unverified display text supplied by the requester.
+            ///
+            /// Field 4: `device_label`
+            pub device_label: ::core::option::Option<&'a str>,
+            /// Worker replacement intent. A current Worker bearer may prove continuity
+            /// on Start, or the Operator may explicitly approve this exact Node.
+            ///
+            /// Field 5: `replace_node_id`
+            pub replace_node_id: ::core::option::Option<&'a str>,
+            pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
+        }
+        impl<'a> ::core::fmt::Debug for StartCodeEnrollmentRequestView<'a> {
+            fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+                f.debug_struct("StartCodeEnrollmentRequestView")
+                    .field("start_id", &self.start_id)
+                    .field("requester_proof", &::core::format_args!("[REDACTED]"))
+                    .field("candidates", &self.candidates)
+                    .field("device_label", &self.device_label)
+                    .field("replace_node_id", &self.replace_node_id)
+                    .finish()
+            }
+        }
+        impl<'a> ::buffa::MessageView<'a> for StartCodeEnrollmentRequestView<'a> {
+            type Owned = super::super::StartCodeEnrollmentRequest;
+            fn decode_view(
+                buf: &'a [u8],
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                let __limit = ::core::cell::Cell::new(
+                    ::buffa::DEFAULT_UNKNOWN_FIELD_LIMIT,
+                );
+                let __elem = ::core::cell::Cell::new(
+                    ::buffa::DEFAULT_ELEMENT_MEMORY_LIMIT,
+                );
+                <Self as ::buffa::MessageView>::decode_view_ctx(
+                    buf,
+                    ::buffa::DecodeContext::new(::buffa::RECURSION_LIMIT, &__limit)
+                        .with_element_memory(&__elem),
+                )
+            }
+            fn decode_view_with_ctx(
+                buf: &'a [u8],
+                ctx: ::buffa::DecodeContext<'_>,
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                <Self as ::buffa::MessageView>::decode_view_ctx(buf, ctx)
+            }
+            #[inline]
+            fn merge_view_field(
+                &mut self,
+                tag: ::buffa::encoding::Tag,
+                cur: &'a [u8],
+                before_tag: &'a [u8],
+                ctx: ::buffa::DecodeContext<'_>,
+            ) -> ::core::result::Result<&'a [u8], ::buffa::DecodeError> {
+                let _ = ctx;
+                #[allow(unused_variables)]
+                let view = self;
+                let mut cur = cur;
+                match tag.field_number() {
+                    1u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        view.start_id = ::buffa::types::borrow_str(&mut cur)?;
+                    }
+                    2u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        view.requester_proof = ::buffa::types::borrow_bytes(&mut cur)?;
+                    }
+                    4u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        view.device_label = Some(::buffa::types::borrow_str(&mut cur)?);
+                    }
+                    5u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        view.replace_node_id = Some(
+                            ::buffa::types::borrow_str(&mut cur)?,
+                        );
+                    }
+                    3u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        let __sub_ctx = ctx.descend()?;
+                        let sub = ::buffa::types::borrow_bytes(&mut cur)?;
+                        ctx.register_element_memory(
+                            ::core::mem::size_of::<
+                                super::super::__buffa::view::CodeEnrollmentCandidateView,
+                            >(),
+                        )?;
+                        view.candidates
+                            .push(
+                                <super::super::__buffa::view::CodeEnrollmentCandidateView as ::buffa::MessageView>::decode_view_ctx(
+                                    sub,
+                                    __sub_ctx,
+                                )?,
+                            );
+                    }
+                    _ => {
+                        ::buffa::encoding::skip_field_depth(tag, &mut cur, ctx.depth())?;
+                        let span_len = before_tag.len() - cur.len();
+                        view.__buffa_unknown_fields
+                            .push_record(before_tag, span_len, ctx)?;
+                    }
+                }
+                ::core::result::Result::Ok(cur)
+            }
+            fn to_owned_message(
+                &self,
+            ) -> ::core::result::Result<
+                super::super::StartCodeEnrollmentRequest,
+                ::buffa::DecodeError,
+            > {
+                self.to_owned_from_source(None)
+            }
+            #[allow(clippy::useless_conversion, clippy::needless_update)]
+            fn to_owned_from_source(
+                &self,
+                __buffa_src: ::core::option::Option<&::buffa::bytes::Bytes>,
+            ) -> ::core::result::Result<
+                super::super::StartCodeEnrollmentRequest,
+                ::buffa::DecodeError,
+            > {
+                #[allow(unused_imports)]
+                use ::buffa::alloc::string::ToString as _;
+                let _ = __buffa_src;
+                ::core::result::Result::Ok(super::super::StartCodeEnrollmentRequest {
+                    start_id: self.start_id.to_string(),
+                    requester_proof: (self.requester_proof).to_vec(),
+                    candidates: self
+                        .candidates
+                        .iter()
+                        .map(|v| v.to_owned_from_source(__buffa_src))
+                        .collect::<::core::result::Result<_, ::buffa::DecodeError>>()?,
+                    device_label: self.device_label.map(|s| s.to_string()),
+                    replace_node_id: self.replace_node_id.map(|s| s.to_string()),
+                    __buffa_unknown_fields: self
+                        .__buffa_unknown_fields
+                        .to_owned()?
+                        .into(),
+                    ..::core::default::Default::default()
+                })
+            }
+        }
+        impl<'a> ::buffa::ViewEncode<'a> for StartCodeEnrollmentRequestView<'a> {
+            #[allow(clippy::needless_borrow, clippy::let_and_return)]
+            fn compute_size(&self, __cache: &mut ::buffa::SizeCache) -> u32 {
+                #[allow(unused_imports)]
+                use ::buffa::Enumeration as _;
+                let mut size = 0u64;
+                if !self.start_id.is_empty() {
+                    size
+                        += 1u64
+                            + ::buffa::types::string_encoded_len(&self.start_id) as u64;
+                }
+                if !self.requester_proof.is_empty() {
+                    size
+                        += 1u64
+                            + ::buffa::types::bytes_encoded_len(&self.requester_proof)
+                                as u64;
+                }
+                for v in &self.candidates {
+                    let __slot = __cache.reserve();
+                    let inner_size = v.compute_size(__cache);
+                    __cache.set(__slot, inner_size);
+                    size
+                        += 1u64 + ::buffa::encoding::varint_len(inner_size as u64) as u64
+                            + inner_size as u64;
+                }
+                if let Some(ref v) = self.device_label {
+                    size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
+                }
+                if let Some(ref v) = self.replace_node_id {
+                    size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
+                }
+                size += self.__buffa_unknown_fields.encoded_len() as u64;
+                ::buffa::saturate_size(size)
+            }
+            #[allow(clippy::needless_borrow)]
+            fn write_to(
+                &self,
+                __cache: &mut ::buffa::SizeCache,
+                buf: &mut impl ::buffa::EncodeSink,
+            ) {
+                #[allow(unused_imports)]
+                use ::buffa::Enumeration as _;
+                if !self.start_id.is_empty() {
+                    ::buffa::types::put_string_field(1u32, &self.start_id, buf);
+                }
+                if !self.requester_proof.is_empty() {
+                    ::buffa::types::put_shared_bytes_field(
+                        2u32,
+                        &self.requester_proof,
+                        buf,
+                    );
+                }
+                for v in &self.candidates {
+                    ::buffa::types::put_len_delimited_header(
+                        3u32,
+                        u64::from(__cache.consume_next()),
+                        buf,
+                    );
+                    v.write_to(__cache, buf);
+                }
+                if let Some(ref v) = self.device_label {
+                    ::buffa::types::put_string_field(4u32, v, buf);
+                }
+                if let Some(ref v) = self.replace_node_id {
+                    ::buffa::types::put_string_field(5u32, v, buf);
+                }
+                self.__buffa_unknown_fields.write_to(buf);
+            }
+        }
+        impl<'a> ::buffa::MessageName for StartCodeEnrollmentRequestView<'a> {
+            const PACKAGE: &'static str = "azami.v1";
+            const NAME: &'static str = "StartCodeEnrollmentRequest";
+            const FULL_NAME: &'static str = "azami.v1.StartCodeEnrollmentRequest";
+            const TYPE_URL: &'static str = "type.googleapis.com/azami.v1.StartCodeEnrollmentRequest";
+        }
+        ::buffa::impl_default_view_instance!(StartCodeEnrollmentRequestView);
+        ::buffa::impl_view_reborrow!(StartCodeEnrollmentRequestView);
+        /** Self-contained, `'static` owned view of a `StartCodeEnrollmentRequest` message.
+
+ Wraps [`::buffa::OwnedView`]`<`[`StartCodeEnrollmentRequestView`]`<'static>>`: the decoded view and the [`::buffa::bytes::Bytes`] buffer it borrows from travel together, so the handle is `'static` and `Send + Sync` — suitable for async handlers, spawned tasks, and anywhere a `'static` bound is required.
+
+ Field accessors return borrows tied to `&self`. Use [`Self::view`] to get the full [`StartCodeEnrollmentRequestView`] when you need struct patterns, iteration helpers, or to pass the view to lifetime-parameterised code.*/
+        #[derive(Clone, Debug)]
+        pub struct StartCodeEnrollmentRequestOwnedView(
+            ::buffa::OwnedView<StartCodeEnrollmentRequestView<'static>>,
+        );
+        impl StartCodeEnrollmentRequestOwnedView {
+            /// Decode an owned view from a [`::buffa::bytes::Bytes`] buffer.
+            ///
+            /// The view borrows directly from the buffer's data; the buffer is
+            /// retained inside the returned handle.
+            ///
+            /// # Errors
+            ///
+            /// Returns [`::buffa::DecodeError`] if the buffer contains invalid
+            /// protobuf data.
+            pub fn decode(
+                bytes: ::buffa::bytes::Bytes,
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                ::core::result::Result::Ok(
+                    StartCodeEnrollmentRequestOwnedView(
+                        ::buffa::OwnedView::decode(bytes)?,
+                    ),
+                )
+            }
+            /// Decode with custom [`::buffa::DecodeOptions`] (recursion limit,
+            /// max message size).
+            ///
+            /// # Errors
+            ///
+            /// Returns [`::buffa::DecodeError`] if the buffer is invalid or
+            /// exceeds the configured limits.
+            pub fn decode_with_options(
+                bytes: ::buffa::bytes::Bytes,
+                opts: &::buffa::DecodeOptions,
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                ::core::result::Result::Ok(
+                    StartCodeEnrollmentRequestOwnedView(
+                        ::buffa::OwnedView::decode_with_options(bytes, opts)?,
+                    ),
+                )
+            }
+            /// Build from an owned message via an encode → decode round-trip.
+            ///
+            /// # Errors
+            ///
+            /// Returns [`::buffa::DecodeError::MessageTooLarge`] if the
+            /// message's encoded size exceeds the 2 GiB protobuf limit, or
+            /// another [`::buffa::DecodeError`] if the re-encoded bytes are
+            /// somehow invalid (should not happen for well-formed messages).
+            pub fn from_owned(
+                msg: &super::super::StartCodeEnrollmentRequest,
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                ::core::result::Result::Ok(
+                    StartCodeEnrollmentRequestOwnedView(
+                        ::buffa::OwnedView::from_owned(msg)?,
+                    ),
+                )
+            }
+            /// Borrow the full [`StartCodeEnrollmentRequestView`] with its lifetime tied to `&self`.
+            #[must_use]
+            pub fn view(&self) -> &StartCodeEnrollmentRequestView<'_> {
+                self.0.reborrow()
+            }
+            /// Convert to the owned message type.
+            ///
+            /// Infallible: this type's constructors wire-decode their
+            /// buffer, and a view produced by wire decoding always
+            /// converts. Delegates to [`::buffa::OwnedView::to_owned_message`],
+            /// whose contract also governs handles converted from a raw
+            /// [`::buffa::OwnedView`].
+            #[must_use]
+            pub fn to_owned_message(&self) -> super::super::StartCodeEnrollmentRequest {
+                self.0.to_owned_message()
+            }
+            /// The underlying bytes buffer.
+            #[must_use]
+            pub fn bytes(&self) -> &::buffa::bytes::Bytes {
+                self.0.bytes()
+            }
+            /// Consume the handle, returning the underlying bytes buffer.
+            #[must_use]
+            pub fn into_bytes(self) -> ::buffa::bytes::Bytes {
+                self.0.into_bytes()
+            }
+            /// Stable caller-generated idempotency key. Reuse it only with the original input.
+            ///
+            /// Field 1: `start_id`
+            #[must_use]
+            pub fn start_id(&self) -> &'_ str {
+                self.0.reborrow().start_id
+            }
+            /// Secret 32 random bytes, generated and preserved by the requester.
+            ///
+            /// Field 2: `requester_proof`
+            #[must_use]
+            pub fn requester_proof(&self) -> &'_ [u8] {
+                self.0.reborrow().requester_proof
+            }
+            /// One entry per requested scope. Reject duplicate or unknown scopes.
+            ///
+            /// Field 3: `candidates`
+            #[must_use]
+            pub fn candidates(
+                &self,
+            ) -> &::buffa::RepeatedView<
+                '_,
+                super::super::__buffa::view::CodeEnrollmentCandidateView<'_>,
+            > {
+                &self.0.reborrow().candidates
+            }
+            /// Unverified display text supplied by the requester.
+            ///
+            /// Field 4: `device_label`
+            #[must_use]
+            pub fn device_label(&self) -> ::core::option::Option<&'_ str> {
+                self.0.reborrow().device_label
+            }
+            /// Worker replacement intent. A current Worker bearer may prove continuity
+            /// on Start, or the Operator may explicitly approve this exact Node.
+            ///
+            /// Field 5: `replace_node_id`
+            #[must_use]
+            pub fn replace_node_id(&self) -> ::core::option::Option<&'_ str> {
+                self.0.reborrow().replace_node_id
+            }
+        }
+        impl ::core::convert::From<
+            ::buffa::OwnedView<StartCodeEnrollmentRequestView<'static>>,
+        > for StartCodeEnrollmentRequestOwnedView {
+            fn from(
+                inner: ::buffa::OwnedView<StartCodeEnrollmentRequestView<'static>>,
+            ) -> Self {
+                StartCodeEnrollmentRequestOwnedView(inner)
+            }
+        }
+        impl ::core::convert::From<StartCodeEnrollmentRequestOwnedView>
+        for ::buffa::OwnedView<StartCodeEnrollmentRequestView<'static>> {
+            fn from(wrapper: StartCodeEnrollmentRequestOwnedView) -> Self {
+                wrapper.0
+            }
+        }
+        impl ::core::convert::AsRef<
+            ::buffa::OwnedView<StartCodeEnrollmentRequestView<'static>>,
+        > for StartCodeEnrollmentRequestOwnedView {
+            fn as_ref(
+                &self,
+            ) -> &::buffa::OwnedView<StartCodeEnrollmentRequestView<'static>> {
+                &self.0
+            }
+        }
+        impl ::buffa::HasMessageView for super::super::StartCodeEnrollmentRequest {
+            type View<'a> = StartCodeEnrollmentRequestView<'a>;
+            type ViewHandle = StartCodeEnrollmentRequestOwnedView;
+        }
+        #[derive(Clone, Debug, Default)]
+        pub struct StartCodeEnrollmentResponseView<'a> {
+            pub outcome: ::core::option::Option<
+                super::super::__buffa::view::oneof::start_code_enrollment_response::Outcome<
+                    'a,
+                >,
+            >,
+            pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
+        }
+        impl<'a> ::buffa::MessageView<'a> for StartCodeEnrollmentResponseView<'a> {
+            type Owned = super::super::StartCodeEnrollmentResponse;
+            fn decode_view(
+                buf: &'a [u8],
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                let __limit = ::core::cell::Cell::new(
+                    ::buffa::DEFAULT_UNKNOWN_FIELD_LIMIT,
+                );
+                let __elem = ::core::cell::Cell::new(
+                    ::buffa::DEFAULT_ELEMENT_MEMORY_LIMIT,
+                );
+                <Self as ::buffa::MessageView>::decode_view_ctx(
+                    buf,
+                    ::buffa::DecodeContext::new(::buffa::RECURSION_LIMIT, &__limit)
+                        .with_element_memory(&__elem),
+                )
+            }
+            fn decode_view_with_ctx(
+                buf: &'a [u8],
+                ctx: ::buffa::DecodeContext<'_>,
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                <Self as ::buffa::MessageView>::decode_view_ctx(buf, ctx)
+            }
+            #[inline]
+            fn merge_view_field(
+                &mut self,
+                tag: ::buffa::encoding::Tag,
+                cur: &'a [u8],
+                before_tag: &'a [u8],
+                ctx: ::buffa::DecodeContext<'_>,
+            ) -> ::core::result::Result<&'a [u8], ::buffa::DecodeError> {
+                let _ = ctx;
+                #[allow(unused_variables)]
+                let view = self;
+                let mut cur = cur;
+                match tag.field_number() {
+                    1u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        let __sub_ctx = ctx.descend()?;
+                        let sub = ::buffa::types::borrow_bytes(&mut cur)?;
+                        if let Some(
+                            super::super::__buffa::view::oneof::start_code_enrollment_response::Outcome::Started(
+                                ref mut existing,
+                            ),
+                        ) = view.outcome
+                        {
+                            ::buffa::MessageView::merge_into_view(
+                                &mut **existing,
+                                sub,
+                                __sub_ctx,
+                            )?;
+                        } else {
+                            view.outcome = Some(
+                                super::super::__buffa::view::oneof::start_code_enrollment_response::Outcome::Started(
+                                    ::buffa::alloc::boxed::Box::new(
+                                        <super::super::__buffa::view::StartedCodeEnrollmentView as ::buffa::MessageView>::decode_view_ctx(
+                                            sub,
+                                            __sub_ctx,
+                                        )?,
+                                    ),
+                                ),
+                            );
+                        }
+                    }
+                    2u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        let __sub_ctx = ctx.descend()?;
+                        let sub = ::buffa::types::borrow_bytes(&mut cur)?;
+                        if let Some(
+                            super::super::__buffa::view::oneof::start_code_enrollment_response::Outcome::Rejection(
+                                ref mut existing,
+                            ),
+                        ) = view.outcome
+                        {
+                            ::buffa::MessageView::merge_into_view(
+                                &mut **existing,
+                                sub,
+                                __sub_ctx,
+                            )?;
+                        } else {
+                            view.outcome = Some(
+                                super::super::__buffa::view::oneof::start_code_enrollment_response::Outcome::Rejection(
+                                    ::buffa::alloc::boxed::Box::new(
+                                        <super::super::__buffa::view::CodeEnrollmentRejectionView as ::buffa::MessageView>::decode_view_ctx(
+                                            sub,
+                                            __sub_ctx,
+                                        )?,
+                                    ),
+                                ),
+                            );
+                        }
+                    }
+                    _ => {
+                        ::buffa::encoding::skip_field_depth(tag, &mut cur, ctx.depth())?;
+                        let span_len = before_tag.len() - cur.len();
+                        view.__buffa_unknown_fields
+                            .push_record(before_tag, span_len, ctx)?;
+                    }
+                }
+                ::core::result::Result::Ok(cur)
+            }
+            fn to_owned_message(
+                &self,
+            ) -> ::core::result::Result<
+                super::super::StartCodeEnrollmentResponse,
+                ::buffa::DecodeError,
+            > {
+                self.to_owned_from_source(None)
+            }
+            #[allow(clippy::useless_conversion, clippy::needless_update)]
+            fn to_owned_from_source(
+                &self,
+                __buffa_src: ::core::option::Option<&::buffa::bytes::Bytes>,
+            ) -> ::core::result::Result<
+                super::super::StartCodeEnrollmentResponse,
+                ::buffa::DecodeError,
+            > {
+                #[allow(unused_imports)]
+                use ::buffa::alloc::string::ToString as _;
+                let _ = __buffa_src;
+                ::core::result::Result::Ok(super::super::StartCodeEnrollmentResponse {
+                    outcome: match self.outcome.as_ref() {
+                        ::core::option::Option::Some(v) => {
+                            ::core::option::Option::Some(
+                                match v {
+                                    super::super::__buffa::view::oneof::start_code_enrollment_response::Outcome::Started(
+                                        v,
+                                    ) => {
+                                        super::super::__buffa::oneof::start_code_enrollment_response::Outcome::Started(
+                                            ::buffa::alloc::boxed::Box::new(
+                                                v.to_owned_from_source(__buffa_src)?,
+                                            ),
+                                        )
+                                    }
+                                    super::super::__buffa::view::oneof::start_code_enrollment_response::Outcome::Rejection(
+                                        v,
+                                    ) => {
+                                        super::super::__buffa::oneof::start_code_enrollment_response::Outcome::Rejection(
+                                            ::buffa::alloc::boxed::Box::new(
+                                                v.to_owned_from_source(__buffa_src)?,
+                                            ),
+                                        )
+                                    }
+                                },
+                            )
+                        }
+                        ::core::option::Option::None => ::core::option::Option::None,
+                    },
+                    __buffa_unknown_fields: self
+                        .__buffa_unknown_fields
+                        .to_owned()?
+                        .into(),
+                    ..::core::default::Default::default()
+                })
+            }
+        }
+        impl<'a> ::buffa::ViewEncode<'a> for StartCodeEnrollmentResponseView<'a> {
+            #[allow(clippy::needless_borrow, clippy::let_and_return)]
+            fn compute_size(&self, __cache: &mut ::buffa::SizeCache) -> u32 {
+                #[allow(unused_imports)]
+                use ::buffa::Enumeration as _;
+                let mut size = 0u64;
+                if let ::core::option::Option::Some(ref v) = self.outcome {
+                    match v {
+                        super::super::__buffa::view::oneof::start_code_enrollment_response::Outcome::Started(
+                            x,
+                        ) => {
+                            let __slot = __cache.reserve();
+                            let inner = x.compute_size(__cache);
+                            __cache.set(__slot, inner);
+                            size
+                                += 1u64 + ::buffa::encoding::varint_len(inner as u64) as u64
+                                    + inner as u64;
+                        }
+                        super::super::__buffa::view::oneof::start_code_enrollment_response::Outcome::Rejection(
+                            x,
+                        ) => {
+                            let __slot = __cache.reserve();
+                            let inner = x.compute_size(__cache);
+                            __cache.set(__slot, inner);
+                            size
+                                += 1u64 + ::buffa::encoding::varint_len(inner as u64) as u64
+                                    + inner as u64;
+                        }
+                    }
+                }
+                size += self.__buffa_unknown_fields.encoded_len() as u64;
+                ::buffa::saturate_size(size)
+            }
+            #[allow(clippy::needless_borrow)]
+            fn write_to(
+                &self,
+                __cache: &mut ::buffa::SizeCache,
+                buf: &mut impl ::buffa::EncodeSink,
+            ) {
+                #[allow(unused_imports)]
+                use ::buffa::Enumeration as _;
+                if let ::core::option::Option::Some(ref v) = self.outcome {
+                    match v {
+                        super::super::__buffa::view::oneof::start_code_enrollment_response::Outcome::Started(
+                            x,
+                        ) => {
+                            ::buffa::types::put_len_delimited_header(
+                                1u32,
+                                u64::from(__cache.consume_next()),
+                                buf,
+                            );
+                            x.write_to(__cache, buf);
+                        }
+                        super::super::__buffa::view::oneof::start_code_enrollment_response::Outcome::Rejection(
+                            x,
+                        ) => {
+                            ::buffa::types::put_len_delimited_header(
+                                2u32,
+                                u64::from(__cache.consume_next()),
+                                buf,
+                            );
+                            x.write_to(__cache, buf);
+                        }
+                    }
+                }
+                self.__buffa_unknown_fields.write_to(buf);
+            }
+        }
+        impl<'a> ::buffa::MessageName for StartCodeEnrollmentResponseView<'a> {
+            const PACKAGE: &'static str = "azami.v1";
+            const NAME: &'static str = "StartCodeEnrollmentResponse";
+            const FULL_NAME: &'static str = "azami.v1.StartCodeEnrollmentResponse";
+            const TYPE_URL: &'static str = "type.googleapis.com/azami.v1.StartCodeEnrollmentResponse";
+        }
+        ::buffa::impl_default_view_instance!(StartCodeEnrollmentResponseView);
+        ::buffa::impl_view_reborrow!(StartCodeEnrollmentResponseView);
+        /** Self-contained, `'static` owned view of a `StartCodeEnrollmentResponse` message.
+
+ Wraps [`::buffa::OwnedView`]`<`[`StartCodeEnrollmentResponseView`]`<'static>>`: the decoded view and the [`::buffa::bytes::Bytes`] buffer it borrows from travel together, so the handle is `'static` and `Send + Sync` — suitable for async handlers, spawned tasks, and anywhere a `'static` bound is required.
+
+ Field accessors return borrows tied to `&self`. Use [`Self::view`] to get the full [`StartCodeEnrollmentResponseView`] when you need struct patterns, iteration helpers, or to pass the view to lifetime-parameterised code.*/
+        #[derive(Clone, Debug)]
+        pub struct StartCodeEnrollmentResponseOwnedView(
+            ::buffa::OwnedView<StartCodeEnrollmentResponseView<'static>>,
+        );
+        impl StartCodeEnrollmentResponseOwnedView {
+            /// Decode an owned view from a [`::buffa::bytes::Bytes`] buffer.
+            ///
+            /// The view borrows directly from the buffer's data; the buffer is
+            /// retained inside the returned handle.
+            ///
+            /// # Errors
+            ///
+            /// Returns [`::buffa::DecodeError`] if the buffer contains invalid
+            /// protobuf data.
+            pub fn decode(
+                bytes: ::buffa::bytes::Bytes,
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                ::core::result::Result::Ok(
+                    StartCodeEnrollmentResponseOwnedView(
+                        ::buffa::OwnedView::decode(bytes)?,
+                    ),
+                )
+            }
+            /// Decode with custom [`::buffa::DecodeOptions`] (recursion limit,
+            /// max message size).
+            ///
+            /// # Errors
+            ///
+            /// Returns [`::buffa::DecodeError`] if the buffer is invalid or
+            /// exceeds the configured limits.
+            pub fn decode_with_options(
+                bytes: ::buffa::bytes::Bytes,
+                opts: &::buffa::DecodeOptions,
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                ::core::result::Result::Ok(
+                    StartCodeEnrollmentResponseOwnedView(
+                        ::buffa::OwnedView::decode_with_options(bytes, opts)?,
+                    ),
+                )
+            }
+            /// Build from an owned message via an encode → decode round-trip.
+            ///
+            /// # Errors
+            ///
+            /// Returns [`::buffa::DecodeError::MessageTooLarge`] if the
+            /// message's encoded size exceeds the 2 GiB protobuf limit, or
+            /// another [`::buffa::DecodeError`] if the re-encoded bytes are
+            /// somehow invalid (should not happen for well-formed messages).
+            pub fn from_owned(
+                msg: &super::super::StartCodeEnrollmentResponse,
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                ::core::result::Result::Ok(
+                    StartCodeEnrollmentResponseOwnedView(
+                        ::buffa::OwnedView::from_owned(msg)?,
+                    ),
+                )
+            }
+            /// Borrow the full [`StartCodeEnrollmentResponseView`] with its lifetime tied to `&self`.
+            #[must_use]
+            pub fn view(&self) -> &StartCodeEnrollmentResponseView<'_> {
+                self.0.reborrow()
+            }
+            /// Convert to the owned message type.
+            ///
+            /// Infallible: this type's constructors wire-decode their
+            /// buffer, and a view produced by wire decoding always
+            /// converts. Delegates to [`::buffa::OwnedView::to_owned_message`],
+            /// whose contract also governs handles converted from a raw
+            /// [`::buffa::OwnedView`].
+            #[must_use]
+            pub fn to_owned_message(&self) -> super::super::StartCodeEnrollmentResponse {
+                self.0.to_owned_message()
+            }
+            /// The underlying bytes buffer.
+            #[must_use]
+            pub fn bytes(&self) -> &::buffa::bytes::Bytes {
+                self.0.bytes()
+            }
+            /// Consume the handle, returning the underlying bytes buffer.
+            #[must_use]
+            pub fn into_bytes(self) -> ::buffa::bytes::Bytes {
+                self.0.into_bytes()
+            }
+            /// Oneof `outcome`.
+            #[must_use]
+            pub fn outcome(
+                &self,
+            ) -> ::core::option::Option<
+                &super::super::__buffa::view::oneof::start_code_enrollment_response::Outcome<
+                    '_,
+                >,
+            > {
+                self.0.reborrow().outcome.as_ref()
+            }
+        }
+        impl ::core::convert::From<
+            ::buffa::OwnedView<StartCodeEnrollmentResponseView<'static>>,
+        > for StartCodeEnrollmentResponseOwnedView {
+            fn from(
+                inner: ::buffa::OwnedView<StartCodeEnrollmentResponseView<'static>>,
+            ) -> Self {
+                StartCodeEnrollmentResponseOwnedView(inner)
+            }
+        }
+        impl ::core::convert::From<StartCodeEnrollmentResponseOwnedView>
+        for ::buffa::OwnedView<StartCodeEnrollmentResponseView<'static>> {
+            fn from(wrapper: StartCodeEnrollmentResponseOwnedView) -> Self {
+                wrapper.0
+            }
+        }
+        impl ::core::convert::AsRef<
+            ::buffa::OwnedView<StartCodeEnrollmentResponseView<'static>>,
+        > for StartCodeEnrollmentResponseOwnedView {
+            fn as_ref(
+                &self,
+            ) -> &::buffa::OwnedView<StartCodeEnrollmentResponseView<'static>> {
+                &self.0
+            }
+        }
+        impl ::buffa::HasMessageView for super::super::StartCodeEnrollmentResponse {
+            type View<'a> = StartCodeEnrollmentResponseView<'a>;
+            type ViewHandle = StartCodeEnrollmentResponseOwnedView;
+        }
+        #[derive(Clone, Default)]
+        pub struct StartedCodeEnrollmentView<'a> {
+            /// Field 1: `attempt`
+            pub attempt: ::buffa::MessageFieldView<
+                super::super::__buffa::view::CodeEnrollmentAttemptView<'a>,
+            >,
+            /// Sensitive values for the proven requester, returned only while pending.
+            ///
+            /// Field 2: `code`
+            pub code: ::core::option::Option<&'a str>,
+            /// Field 3: `verification_phrase`
+            pub verification_phrase: ::core::option::Option<&'a str>,
+            pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
+        }
+        impl<'a> ::core::fmt::Debug for StartedCodeEnrollmentView<'a> {
+            fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+                f.debug_struct("StartedCodeEnrollmentView")
+                    .field("attempt", &self.attempt)
+                    .field("code", &::core::format_args!("[REDACTED]"))
+                    .field("verification_phrase", &::core::format_args!("[REDACTED]"))
+                    .finish()
+            }
+        }
+        impl<'a> ::buffa::MessageView<'a> for StartedCodeEnrollmentView<'a> {
+            type Owned = super::super::StartedCodeEnrollment;
+            fn decode_view(
+                buf: &'a [u8],
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                let __limit = ::core::cell::Cell::new(
+                    ::buffa::DEFAULT_UNKNOWN_FIELD_LIMIT,
+                );
+                let __elem = ::core::cell::Cell::new(
+                    ::buffa::DEFAULT_ELEMENT_MEMORY_LIMIT,
+                );
+                <Self as ::buffa::MessageView>::decode_view_ctx(
+                    buf,
+                    ::buffa::DecodeContext::new(::buffa::RECURSION_LIMIT, &__limit)
+                        .with_element_memory(&__elem),
+                )
+            }
+            fn decode_view_with_ctx(
+                buf: &'a [u8],
+                ctx: ::buffa::DecodeContext<'_>,
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                <Self as ::buffa::MessageView>::decode_view_ctx(buf, ctx)
+            }
+            #[inline]
+            fn merge_view_field(
+                &mut self,
+                tag: ::buffa::encoding::Tag,
+                cur: &'a [u8],
+                before_tag: &'a [u8],
+                ctx: ::buffa::DecodeContext<'_>,
+            ) -> ::core::result::Result<&'a [u8], ::buffa::DecodeError> {
+                let _ = ctx;
+                #[allow(unused_variables)]
+                let view = self;
+                let mut cur = cur;
+                match tag.field_number() {
+                    1u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        let __sub_ctx = ctx.descend()?;
+                        let sub = ::buffa::types::borrow_bytes(&mut cur)?;
+                        match view.attempt.as_mut() {
+                            Some(existing) => {
+                                ::buffa::MessageView::merge_into_view(
+                                    existing,
+                                    sub,
+                                    __sub_ctx,
+                                )?
+                            }
+                            None => {
+                                view.attempt = ::buffa::MessageFieldView::set(
+                                    <super::super::__buffa::view::CodeEnrollmentAttemptView as ::buffa::MessageView>::decode_view_ctx(
+                                        sub,
+                                        __sub_ctx,
+                                    )?,
+                                );
+                            }
+                        }
+                    }
+                    2u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        view.code = Some(::buffa::types::borrow_str(&mut cur)?);
+                    }
+                    3u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        view.verification_phrase = Some(
+                            ::buffa::types::borrow_str(&mut cur)?,
+                        );
+                    }
+                    _ => {
+                        ::buffa::encoding::skip_field_depth(tag, &mut cur, ctx.depth())?;
+                        let span_len = before_tag.len() - cur.len();
+                        view.__buffa_unknown_fields
+                            .push_record(before_tag, span_len, ctx)?;
+                    }
+                }
+                ::core::result::Result::Ok(cur)
+            }
+            fn to_owned_message(
+                &self,
+            ) -> ::core::result::Result<
+                super::super::StartedCodeEnrollment,
+                ::buffa::DecodeError,
+            > {
+                self.to_owned_from_source(None)
+            }
+            #[allow(clippy::useless_conversion, clippy::needless_update)]
+            fn to_owned_from_source(
+                &self,
+                __buffa_src: ::core::option::Option<&::buffa::bytes::Bytes>,
+            ) -> ::core::result::Result<
+                super::super::StartedCodeEnrollment,
+                ::buffa::DecodeError,
+            > {
+                #[allow(unused_imports)]
+                use ::buffa::alloc::string::ToString as _;
+                let _ = __buffa_src;
+                ::core::result::Result::Ok(super::super::StartedCodeEnrollment {
+                    attempt: match self.attempt.as_option() {
+                        Some(v) => {
+                            ::buffa::MessageField::<
+                                super::super::CodeEnrollmentAttempt,
+                                ::buffa::Inline<super::super::CodeEnrollmentAttempt>,
+                            >::some(v.to_owned_from_source(__buffa_src)?)
+                        }
+                        None => ::buffa::MessageField::none(),
+                    },
+                    code: self.code.map(|s| s.to_string()),
+                    verification_phrase: self.verification_phrase.map(|s| s.to_string()),
+                    __buffa_unknown_fields: self
+                        .__buffa_unknown_fields
+                        .to_owned()?
+                        .into(),
+                    ..::core::default::Default::default()
+                })
+            }
+        }
+        impl<'a> ::buffa::ViewEncode<'a> for StartedCodeEnrollmentView<'a> {
+            #[allow(clippy::needless_borrow, clippy::let_and_return)]
+            fn compute_size(&self, __cache: &mut ::buffa::SizeCache) -> u32 {
+                #[allow(unused_imports)]
+                use ::buffa::Enumeration as _;
+                let mut size = 0u64;
+                if self.attempt.is_set() {
+                    let __slot = __cache.reserve();
+                    let inner_size = self.attempt.compute_size(__cache);
+                    __cache.set(__slot, inner_size);
+                    size
+                        += 1u64 + ::buffa::encoding::varint_len(inner_size as u64) as u64
+                            + inner_size as u64;
+                }
+                if let Some(ref v) = self.code {
+                    size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
+                }
+                if let Some(ref v) = self.verification_phrase {
+                    size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
+                }
+                size += self.__buffa_unknown_fields.encoded_len() as u64;
+                ::buffa::saturate_size(size)
+            }
+            #[allow(clippy::needless_borrow)]
+            fn write_to(
+                &self,
+                __cache: &mut ::buffa::SizeCache,
+                buf: &mut impl ::buffa::EncodeSink,
+            ) {
+                #[allow(unused_imports)]
+                use ::buffa::Enumeration as _;
+                if self.attempt.is_set() {
+                    ::buffa::types::put_len_delimited_header(
+                        1u32,
+                        u64::from(__cache.consume_next()),
+                        buf,
+                    );
+                    self.attempt.write_to(__cache, buf);
+                }
+                if let Some(ref v) = self.code {
+                    ::buffa::types::put_string_field(2u32, v, buf);
+                }
+                if let Some(ref v) = self.verification_phrase {
+                    ::buffa::types::put_string_field(3u32, v, buf);
+                }
+                self.__buffa_unknown_fields.write_to(buf);
+            }
+        }
+        impl<'a> ::buffa::MessageName for StartedCodeEnrollmentView<'a> {
+            const PACKAGE: &'static str = "azami.v1";
+            const NAME: &'static str = "StartedCodeEnrollment";
+            const FULL_NAME: &'static str = "azami.v1.StartedCodeEnrollment";
+            const TYPE_URL: &'static str = "type.googleapis.com/azami.v1.StartedCodeEnrollment";
+        }
+        ::buffa::impl_default_view_instance!(StartedCodeEnrollmentView);
+        ::buffa::impl_view_reborrow!(StartedCodeEnrollmentView);
+        /** Self-contained, `'static` owned view of a `StartedCodeEnrollment` message.
+
+ Wraps [`::buffa::OwnedView`]`<`[`StartedCodeEnrollmentView`]`<'static>>`: the decoded view and the [`::buffa::bytes::Bytes`] buffer it borrows from travel together, so the handle is `'static` and `Send + Sync` — suitable for async handlers, spawned tasks, and anywhere a `'static` bound is required.
+
+ Field accessors return borrows tied to `&self`. Use [`Self::view`] to get the full [`StartedCodeEnrollmentView`] when you need struct patterns, iteration helpers, or to pass the view to lifetime-parameterised code.*/
+        #[derive(Clone, Debug)]
+        pub struct StartedCodeEnrollmentOwnedView(
+            ::buffa::OwnedView<StartedCodeEnrollmentView<'static>>,
+        );
+        impl StartedCodeEnrollmentOwnedView {
+            /// Decode an owned view from a [`::buffa::bytes::Bytes`] buffer.
+            ///
+            /// The view borrows directly from the buffer's data; the buffer is
+            /// retained inside the returned handle.
+            ///
+            /// # Errors
+            ///
+            /// Returns [`::buffa::DecodeError`] if the buffer contains invalid
+            /// protobuf data.
+            pub fn decode(
+                bytes: ::buffa::bytes::Bytes,
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                ::core::result::Result::Ok(
+                    StartedCodeEnrollmentOwnedView(::buffa::OwnedView::decode(bytes)?),
+                )
+            }
+            /// Decode with custom [`::buffa::DecodeOptions`] (recursion limit,
+            /// max message size).
+            ///
+            /// # Errors
+            ///
+            /// Returns [`::buffa::DecodeError`] if the buffer is invalid or
+            /// exceeds the configured limits.
+            pub fn decode_with_options(
+                bytes: ::buffa::bytes::Bytes,
+                opts: &::buffa::DecodeOptions,
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                ::core::result::Result::Ok(
+                    StartedCodeEnrollmentOwnedView(
+                        ::buffa::OwnedView::decode_with_options(bytes, opts)?,
+                    ),
+                )
+            }
+            /// Build from an owned message via an encode → decode round-trip.
+            ///
+            /// # Errors
+            ///
+            /// Returns [`::buffa::DecodeError::MessageTooLarge`] if the
+            /// message's encoded size exceeds the 2 GiB protobuf limit, or
+            /// another [`::buffa::DecodeError`] if the re-encoded bytes are
+            /// somehow invalid (should not happen for well-formed messages).
+            pub fn from_owned(
+                msg: &super::super::StartedCodeEnrollment,
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                ::core::result::Result::Ok(
+                    StartedCodeEnrollmentOwnedView(::buffa::OwnedView::from_owned(msg)?),
+                )
+            }
+            /// Borrow the full [`StartedCodeEnrollmentView`] with its lifetime tied to `&self`.
+            #[must_use]
+            pub fn view(&self) -> &StartedCodeEnrollmentView<'_> {
+                self.0.reborrow()
+            }
+            /// Convert to the owned message type.
+            ///
+            /// Infallible: this type's constructors wire-decode their
+            /// buffer, and a view produced by wire decoding always
+            /// converts. Delegates to [`::buffa::OwnedView::to_owned_message`],
+            /// whose contract also governs handles converted from a raw
+            /// [`::buffa::OwnedView`].
+            #[must_use]
+            pub fn to_owned_message(&self) -> super::super::StartedCodeEnrollment {
+                self.0.to_owned_message()
+            }
+            /// The underlying bytes buffer.
+            #[must_use]
+            pub fn bytes(&self) -> &::buffa::bytes::Bytes {
+                self.0.bytes()
+            }
+            /// Consume the handle, returning the underlying bytes buffer.
+            #[must_use]
+            pub fn into_bytes(self) -> ::buffa::bytes::Bytes {
+                self.0.into_bytes()
+            }
+            /// Field 1: `attempt`
+            #[must_use]
+            pub fn attempt(
+                &self,
+            ) -> &::buffa::MessageFieldView<
+                super::super::__buffa::view::CodeEnrollmentAttemptView<'_>,
+            > {
+                &self.0.reborrow().attempt
+            }
+            /// Sensitive values for the proven requester, returned only while pending.
+            ///
+            /// Field 2: `code`
+            #[must_use]
+            pub fn code(&self) -> ::core::option::Option<&'_ str> {
+                self.0.reborrow().code
+            }
+            /// Field 3: `verification_phrase`
+            #[must_use]
+            pub fn verification_phrase(&self) -> ::core::option::Option<&'_ str> {
+                self.0.reborrow().verification_phrase
+            }
+        }
+        impl ::core::convert::From<
+            ::buffa::OwnedView<StartedCodeEnrollmentView<'static>>,
+        > for StartedCodeEnrollmentOwnedView {
+            fn from(
+                inner: ::buffa::OwnedView<StartedCodeEnrollmentView<'static>>,
+            ) -> Self {
+                StartedCodeEnrollmentOwnedView(inner)
+            }
+        }
+        impl ::core::convert::From<StartedCodeEnrollmentOwnedView>
+        for ::buffa::OwnedView<StartedCodeEnrollmentView<'static>> {
+            fn from(wrapper: StartedCodeEnrollmentOwnedView) -> Self {
+                wrapper.0
+            }
+        }
+        impl ::core::convert::AsRef<
+            ::buffa::OwnedView<StartedCodeEnrollmentView<'static>>,
+        > for StartedCodeEnrollmentOwnedView {
+            fn as_ref(&self) -> &::buffa::OwnedView<StartedCodeEnrollmentView<'static>> {
+                &self.0
+            }
+        }
+        impl ::buffa::HasMessageView for super::super::StartedCodeEnrollment {
+            type View<'a> = StartedCodeEnrollmentView<'a>;
+            type ViewHandle = StartedCodeEnrollmentOwnedView;
+        }
+        #[derive(Clone, Default)]
+        pub struct CodeEnrollmentProofRequestView<'a> {
+            /// Original secret, not its digest.
+            ///
+            /// Field 3: `requester_proof`
+            pub requester_proof: &'a [u8],
+            pub attempt: ::core::option::Option<
+                super::super::__buffa::view::oneof::code_enrollment_proof_request::Attempt<
+                    'a,
+                >,
+            >,
+            pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
+        }
+        impl<'a> ::core::fmt::Debug for CodeEnrollmentProofRequestView<'a> {
+            fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+                f.debug_struct("CodeEnrollmentProofRequestView")
+                    .field("requester_proof", &::core::format_args!("[REDACTED]"))
+                    .field("attempt", &self.attempt)
+                    .finish()
+            }
+        }
+        impl<'a> ::buffa::MessageView<'a> for CodeEnrollmentProofRequestView<'a> {
+            type Owned = super::super::CodeEnrollmentProofRequest;
+            fn decode_view(
+                buf: &'a [u8],
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                let __limit = ::core::cell::Cell::new(
+                    ::buffa::DEFAULT_UNKNOWN_FIELD_LIMIT,
+                );
+                let __elem = ::core::cell::Cell::new(
+                    ::buffa::DEFAULT_ELEMENT_MEMORY_LIMIT,
+                );
+                <Self as ::buffa::MessageView>::decode_view_ctx(
+                    buf,
+                    ::buffa::DecodeContext::new(::buffa::RECURSION_LIMIT, &__limit)
+                        .with_element_memory(&__elem),
+                )
+            }
+            fn decode_view_with_ctx(
+                buf: &'a [u8],
+                ctx: ::buffa::DecodeContext<'_>,
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                <Self as ::buffa::MessageView>::decode_view_ctx(buf, ctx)
+            }
+            #[inline]
+            fn merge_view_field(
+                &mut self,
+                tag: ::buffa::encoding::Tag,
+                cur: &'a [u8],
+                before_tag: &'a [u8],
+                ctx: ::buffa::DecodeContext<'_>,
+            ) -> ::core::result::Result<&'a [u8], ::buffa::DecodeError> {
+                let _ = ctx;
+                #[allow(unused_variables)]
+                let view = self;
+                let mut cur = cur;
+                match tag.field_number() {
+                    3u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        view.requester_proof = ::buffa::types::borrow_bytes(&mut cur)?;
+                    }
+                    1u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        view.attempt = Some(
+                            super::super::__buffa::view::oneof::code_enrollment_proof_request::Attempt::AttemptId(
+                                ::buffa::types::borrow_str(&mut cur)?,
+                            ),
+                        );
+                    }
+                    2u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        view.attempt = Some(
+                            super::super::__buffa::view::oneof::code_enrollment_proof_request::Attempt::StartId(
+                                ::buffa::types::borrow_str(&mut cur)?,
+                            ),
+                        );
+                    }
+                    _ => {
+                        ::buffa::encoding::skip_field_depth(tag, &mut cur, ctx.depth())?;
+                        let span_len = before_tag.len() - cur.len();
+                        view.__buffa_unknown_fields
+                            .push_record(before_tag, span_len, ctx)?;
+                    }
+                }
+                ::core::result::Result::Ok(cur)
+            }
+            fn to_owned_message(
+                &self,
+            ) -> ::core::result::Result<
+                super::super::CodeEnrollmentProofRequest,
+                ::buffa::DecodeError,
+            > {
+                self.to_owned_from_source(None)
+            }
+            #[allow(clippy::useless_conversion, clippy::needless_update)]
+            fn to_owned_from_source(
+                &self,
+                __buffa_src: ::core::option::Option<&::buffa::bytes::Bytes>,
+            ) -> ::core::result::Result<
+                super::super::CodeEnrollmentProofRequest,
+                ::buffa::DecodeError,
+            > {
+                #[allow(unused_imports)]
+                use ::buffa::alloc::string::ToString as _;
+                let _ = __buffa_src;
+                ::core::result::Result::Ok(super::super::CodeEnrollmentProofRequest {
+                    requester_proof: (self.requester_proof).to_vec(),
+                    attempt: self
+                        .attempt
+                        .as_ref()
+                        .map(|v| match v {
+                            super::super::__buffa::view::oneof::code_enrollment_proof_request::Attempt::AttemptId(
+                                v,
+                            ) => {
+                                super::super::__buffa::oneof::code_enrollment_proof_request::Attempt::AttemptId(
+                                    v.to_string(),
+                                )
+                            }
+                            super::super::__buffa::view::oneof::code_enrollment_proof_request::Attempt::StartId(
+                                v,
+                            ) => {
+                                super::super::__buffa::oneof::code_enrollment_proof_request::Attempt::StartId(
+                                    v.to_string(),
+                                )
+                            }
+                        }),
+                    __buffa_unknown_fields: self
+                        .__buffa_unknown_fields
+                        .to_owned()?
+                        .into(),
+                    ..::core::default::Default::default()
+                })
+            }
+        }
+        impl<'a> ::buffa::ViewEncode<'a> for CodeEnrollmentProofRequestView<'a> {
+            #[allow(clippy::needless_borrow, clippy::let_and_return)]
+            fn compute_size(&self, _cache: &mut ::buffa::SizeCache) -> u32 {
+                #[allow(unused_imports)]
+                use ::buffa::Enumeration as _;
+                let mut size = 0u64;
+                if let ::core::option::Option::Some(ref v) = self.attempt {
+                    match v {
+                        super::super::__buffa::view::oneof::code_enrollment_proof_request::Attempt::AttemptId(
+                            x,
+                        ) => {
+                            size += 1u64 + ::buffa::types::string_encoded_len(x) as u64;
+                        }
+                        super::super::__buffa::view::oneof::code_enrollment_proof_request::Attempt::StartId(
+                            x,
+                        ) => {
+                            size += 1u64 + ::buffa::types::string_encoded_len(x) as u64;
+                        }
+                    }
+                }
+                if !self.requester_proof.is_empty() {
+                    size
+                        += 1u64
+                            + ::buffa::types::bytes_encoded_len(&self.requester_proof)
+                                as u64;
+                }
+                size += self.__buffa_unknown_fields.encoded_len() as u64;
+                ::buffa::saturate_size(size)
+            }
+            #[allow(clippy::needless_borrow)]
+            fn write_to(
+                &self,
+                _cache: &mut ::buffa::SizeCache,
+                buf: &mut impl ::buffa::EncodeSink,
+            ) {
+                #[allow(unused_imports)]
+                use ::buffa::Enumeration as _;
+                if let ::core::option::Option::Some(ref v) = self.attempt {
+                    match v {
+                        super::super::__buffa::view::oneof::code_enrollment_proof_request::Attempt::AttemptId(
+                            x,
+                        ) => {
+                            ::buffa::types::put_string_field(1u32, x, buf);
+                        }
+                        super::super::__buffa::view::oneof::code_enrollment_proof_request::Attempt::StartId(
+                            x,
+                        ) => {
+                            ::buffa::types::put_string_field(2u32, x, buf);
+                        }
+                    }
+                }
+                if !self.requester_proof.is_empty() {
+                    ::buffa::types::put_shared_bytes_field(
+                        3u32,
+                        &self.requester_proof,
+                        buf,
+                    );
+                }
+                self.__buffa_unknown_fields.write_to(buf);
+            }
+        }
+        impl<'a> ::buffa::MessageName for CodeEnrollmentProofRequestView<'a> {
+            const PACKAGE: &'static str = "azami.v1";
+            const NAME: &'static str = "CodeEnrollmentProofRequest";
+            const FULL_NAME: &'static str = "azami.v1.CodeEnrollmentProofRequest";
+            const TYPE_URL: &'static str = "type.googleapis.com/azami.v1.CodeEnrollmentProofRequest";
+        }
+        ::buffa::impl_default_view_instance!(CodeEnrollmentProofRequestView);
+        ::buffa::impl_view_reborrow!(CodeEnrollmentProofRequestView);
+        /** Self-contained, `'static` owned view of a `CodeEnrollmentProofRequest` message.
+
+ Wraps [`::buffa::OwnedView`]`<`[`CodeEnrollmentProofRequestView`]`<'static>>`: the decoded view and the [`::buffa::bytes::Bytes`] buffer it borrows from travel together, so the handle is `'static` and `Send + Sync` — suitable for async handlers, spawned tasks, and anywhere a `'static` bound is required.
+
+ Field accessors return borrows tied to `&self`. Use [`Self::view`] to get the full [`CodeEnrollmentProofRequestView`] when you need struct patterns, iteration helpers, or to pass the view to lifetime-parameterised code.*/
+        #[derive(Clone, Debug)]
+        pub struct CodeEnrollmentProofRequestOwnedView(
+            ::buffa::OwnedView<CodeEnrollmentProofRequestView<'static>>,
+        );
+        impl CodeEnrollmentProofRequestOwnedView {
+            /// Decode an owned view from a [`::buffa::bytes::Bytes`] buffer.
+            ///
+            /// The view borrows directly from the buffer's data; the buffer is
+            /// retained inside the returned handle.
+            ///
+            /// # Errors
+            ///
+            /// Returns [`::buffa::DecodeError`] if the buffer contains invalid
+            /// protobuf data.
+            pub fn decode(
+                bytes: ::buffa::bytes::Bytes,
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                ::core::result::Result::Ok(
+                    CodeEnrollmentProofRequestOwnedView(
+                        ::buffa::OwnedView::decode(bytes)?,
+                    ),
+                )
+            }
+            /// Decode with custom [`::buffa::DecodeOptions`] (recursion limit,
+            /// max message size).
+            ///
+            /// # Errors
+            ///
+            /// Returns [`::buffa::DecodeError`] if the buffer is invalid or
+            /// exceeds the configured limits.
+            pub fn decode_with_options(
+                bytes: ::buffa::bytes::Bytes,
+                opts: &::buffa::DecodeOptions,
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                ::core::result::Result::Ok(
+                    CodeEnrollmentProofRequestOwnedView(
+                        ::buffa::OwnedView::decode_with_options(bytes, opts)?,
+                    ),
+                )
+            }
+            /// Build from an owned message via an encode → decode round-trip.
+            ///
+            /// # Errors
+            ///
+            /// Returns [`::buffa::DecodeError::MessageTooLarge`] if the
+            /// message's encoded size exceeds the 2 GiB protobuf limit, or
+            /// another [`::buffa::DecodeError`] if the re-encoded bytes are
+            /// somehow invalid (should not happen for well-formed messages).
+            pub fn from_owned(
+                msg: &super::super::CodeEnrollmentProofRequest,
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                ::core::result::Result::Ok(
+                    CodeEnrollmentProofRequestOwnedView(
+                        ::buffa::OwnedView::from_owned(msg)?,
+                    ),
+                )
+            }
+            /// Borrow the full [`CodeEnrollmentProofRequestView`] with its lifetime tied to `&self`.
+            #[must_use]
+            pub fn view(&self) -> &CodeEnrollmentProofRequestView<'_> {
+                self.0.reborrow()
+            }
+            /// Convert to the owned message type.
+            ///
+            /// Infallible: this type's constructors wire-decode their
+            /// buffer, and a view produced by wire decoding always
+            /// converts. Delegates to [`::buffa::OwnedView::to_owned_message`],
+            /// whose contract also governs handles converted from a raw
+            /// [`::buffa::OwnedView`].
+            #[must_use]
+            pub fn to_owned_message(&self) -> super::super::CodeEnrollmentProofRequest {
+                self.0.to_owned_message()
+            }
+            /// The underlying bytes buffer.
+            #[must_use]
+            pub fn bytes(&self) -> &::buffa::bytes::Bytes {
+                self.0.bytes()
+            }
+            /// Consume the handle, returning the underlying bytes buffer.
+            #[must_use]
+            pub fn into_bytes(self) -> ::buffa::bytes::Bytes {
+                self.0.into_bytes()
+            }
+            /// Original secret, not its digest.
+            ///
+            /// Field 3: `requester_proof`
+            #[must_use]
+            pub fn requester_proof(&self) -> &'_ [u8] {
+                self.0.reborrow().requester_proof
+            }
+            /// Oneof `attempt`.
+            #[must_use]
+            pub fn attempt(
+                &self,
+            ) -> ::core::option::Option<
+                &super::super::__buffa::view::oneof::code_enrollment_proof_request::Attempt<
+                    '_,
+                >,
+            > {
+                self.0.reborrow().attempt.as_ref()
+            }
+        }
+        impl ::core::convert::From<
+            ::buffa::OwnedView<CodeEnrollmentProofRequestView<'static>>,
+        > for CodeEnrollmentProofRequestOwnedView {
+            fn from(
+                inner: ::buffa::OwnedView<CodeEnrollmentProofRequestView<'static>>,
+            ) -> Self {
+                CodeEnrollmentProofRequestOwnedView(inner)
+            }
+        }
+        impl ::core::convert::From<CodeEnrollmentProofRequestOwnedView>
+        for ::buffa::OwnedView<CodeEnrollmentProofRequestView<'static>> {
+            fn from(wrapper: CodeEnrollmentProofRequestOwnedView) -> Self {
+                wrapper.0
+            }
+        }
+        impl ::core::convert::AsRef<
+            ::buffa::OwnedView<CodeEnrollmentProofRequestView<'static>>,
+        > for CodeEnrollmentProofRequestOwnedView {
+            fn as_ref(
+                &self,
+            ) -> &::buffa::OwnedView<CodeEnrollmentProofRequestView<'static>> {
+                &self.0
+            }
+        }
+        impl ::buffa::HasMessageView for super::super::CodeEnrollmentProofRequest {
+            type View<'a> = CodeEnrollmentProofRequestView<'a>;
+            type ViewHandle = CodeEnrollmentProofRequestOwnedView;
+        }
+        #[derive(Clone, Default)]
+        pub struct PreviewCodeEnrollmentRequestView<'a> {
+            /// Sensitive short code supplied by the authenticated approver.
+            ///
+            /// Field 1: `code`
+            pub code: &'a str,
+            pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
+        }
+        impl<'a> ::core::fmt::Debug for PreviewCodeEnrollmentRequestView<'a> {
+            fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+                f.debug_struct("PreviewCodeEnrollmentRequestView")
+                    .field("code", &::core::format_args!("[REDACTED]"))
+                    .finish()
+            }
+        }
+        impl<'a> ::buffa::MessageView<'a> for PreviewCodeEnrollmentRequestView<'a> {
+            type Owned = super::super::PreviewCodeEnrollmentRequest;
+            fn decode_view(
+                buf: &'a [u8],
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                let __limit = ::core::cell::Cell::new(
+                    ::buffa::DEFAULT_UNKNOWN_FIELD_LIMIT,
+                );
+                let __elem = ::core::cell::Cell::new(
+                    ::buffa::DEFAULT_ELEMENT_MEMORY_LIMIT,
+                );
+                <Self as ::buffa::MessageView>::decode_view_ctx(
+                    buf,
+                    ::buffa::DecodeContext::new(::buffa::RECURSION_LIMIT, &__limit)
+                        .with_element_memory(&__elem),
+                )
+            }
+            fn decode_view_with_ctx(
+                buf: &'a [u8],
+                ctx: ::buffa::DecodeContext<'_>,
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                <Self as ::buffa::MessageView>::decode_view_ctx(buf, ctx)
+            }
+            #[inline]
+            fn merge_view_field(
+                &mut self,
+                tag: ::buffa::encoding::Tag,
+                cur: &'a [u8],
+                before_tag: &'a [u8],
+                ctx: ::buffa::DecodeContext<'_>,
+            ) -> ::core::result::Result<&'a [u8], ::buffa::DecodeError> {
+                let _ = ctx;
+                #[allow(unused_variables)]
+                let view = self;
+                let mut cur = cur;
+                match tag.field_number() {
+                    1u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        view.code = ::buffa::types::borrow_str(&mut cur)?;
+                    }
+                    _ => {
+                        ::buffa::encoding::skip_field_depth(tag, &mut cur, ctx.depth())?;
+                        let span_len = before_tag.len() - cur.len();
+                        view.__buffa_unknown_fields
+                            .push_record(before_tag, span_len, ctx)?;
+                    }
+                }
+                ::core::result::Result::Ok(cur)
+            }
+            fn to_owned_message(
+                &self,
+            ) -> ::core::result::Result<
+                super::super::PreviewCodeEnrollmentRequest,
+                ::buffa::DecodeError,
+            > {
+                self.to_owned_from_source(None)
+            }
+            #[allow(clippy::useless_conversion, clippy::needless_update)]
+            fn to_owned_from_source(
+                &self,
+                __buffa_src: ::core::option::Option<&::buffa::bytes::Bytes>,
+            ) -> ::core::result::Result<
+                super::super::PreviewCodeEnrollmentRequest,
+                ::buffa::DecodeError,
+            > {
+                #[allow(unused_imports)]
+                use ::buffa::alloc::string::ToString as _;
+                let _ = __buffa_src;
+                ::core::result::Result::Ok(super::super::PreviewCodeEnrollmentRequest {
+                    code: self.code.to_string(),
+                    __buffa_unknown_fields: self
+                        .__buffa_unknown_fields
+                        .to_owned()?
+                        .into(),
+                    ..::core::default::Default::default()
+                })
+            }
+        }
+        impl<'a> ::buffa::ViewEncode<'a> for PreviewCodeEnrollmentRequestView<'a> {
+            #[allow(clippy::needless_borrow, clippy::let_and_return)]
+            fn compute_size(&self, _cache: &mut ::buffa::SizeCache) -> u32 {
+                #[allow(unused_imports)]
+                use ::buffa::Enumeration as _;
+                let mut size = 0u64;
+                if !self.code.is_empty() {
+                    size += 1u64 + ::buffa::types::string_encoded_len(&self.code) as u64;
+                }
+                size += self.__buffa_unknown_fields.encoded_len() as u64;
+                ::buffa::saturate_size(size)
+            }
+            #[allow(clippy::needless_borrow)]
+            fn write_to(
+                &self,
+                _cache: &mut ::buffa::SizeCache,
+                buf: &mut impl ::buffa::EncodeSink,
+            ) {
+                #[allow(unused_imports)]
+                use ::buffa::Enumeration as _;
+                if !self.code.is_empty() {
+                    ::buffa::types::put_string_field(1u32, &self.code, buf);
+                }
+                self.__buffa_unknown_fields.write_to(buf);
+            }
+        }
+        impl<'a> ::buffa::MessageName for PreviewCodeEnrollmentRequestView<'a> {
+            const PACKAGE: &'static str = "azami.v1";
+            const NAME: &'static str = "PreviewCodeEnrollmentRequest";
+            const FULL_NAME: &'static str = "azami.v1.PreviewCodeEnrollmentRequest";
+            const TYPE_URL: &'static str = "type.googleapis.com/azami.v1.PreviewCodeEnrollmentRequest";
+        }
+        ::buffa::impl_default_view_instance!(PreviewCodeEnrollmentRequestView);
+        ::buffa::impl_view_reborrow!(PreviewCodeEnrollmentRequestView);
+        /** Self-contained, `'static` owned view of a `PreviewCodeEnrollmentRequest` message.
+
+ Wraps [`::buffa::OwnedView`]`<`[`PreviewCodeEnrollmentRequestView`]`<'static>>`: the decoded view and the [`::buffa::bytes::Bytes`] buffer it borrows from travel together, so the handle is `'static` and `Send + Sync` — suitable for async handlers, spawned tasks, and anywhere a `'static` bound is required.
+
+ Field accessors return borrows tied to `&self`. Use [`Self::view`] to get the full [`PreviewCodeEnrollmentRequestView`] when you need struct patterns, iteration helpers, or to pass the view to lifetime-parameterised code.*/
+        #[derive(Clone, Debug)]
+        pub struct PreviewCodeEnrollmentRequestOwnedView(
+            ::buffa::OwnedView<PreviewCodeEnrollmentRequestView<'static>>,
+        );
+        impl PreviewCodeEnrollmentRequestOwnedView {
+            /// Decode an owned view from a [`::buffa::bytes::Bytes`] buffer.
+            ///
+            /// The view borrows directly from the buffer's data; the buffer is
+            /// retained inside the returned handle.
+            ///
+            /// # Errors
+            ///
+            /// Returns [`::buffa::DecodeError`] if the buffer contains invalid
+            /// protobuf data.
+            pub fn decode(
+                bytes: ::buffa::bytes::Bytes,
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                ::core::result::Result::Ok(
+                    PreviewCodeEnrollmentRequestOwnedView(
+                        ::buffa::OwnedView::decode(bytes)?,
+                    ),
+                )
+            }
+            /// Decode with custom [`::buffa::DecodeOptions`] (recursion limit,
+            /// max message size).
+            ///
+            /// # Errors
+            ///
+            /// Returns [`::buffa::DecodeError`] if the buffer is invalid or
+            /// exceeds the configured limits.
+            pub fn decode_with_options(
+                bytes: ::buffa::bytes::Bytes,
+                opts: &::buffa::DecodeOptions,
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                ::core::result::Result::Ok(
+                    PreviewCodeEnrollmentRequestOwnedView(
+                        ::buffa::OwnedView::decode_with_options(bytes, opts)?,
+                    ),
+                )
+            }
+            /// Build from an owned message via an encode → decode round-trip.
+            ///
+            /// # Errors
+            ///
+            /// Returns [`::buffa::DecodeError::MessageTooLarge`] if the
+            /// message's encoded size exceeds the 2 GiB protobuf limit, or
+            /// another [`::buffa::DecodeError`] if the re-encoded bytes are
+            /// somehow invalid (should not happen for well-formed messages).
+            pub fn from_owned(
+                msg: &super::super::PreviewCodeEnrollmentRequest,
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                ::core::result::Result::Ok(
+                    PreviewCodeEnrollmentRequestOwnedView(
+                        ::buffa::OwnedView::from_owned(msg)?,
+                    ),
+                )
+            }
+            /// Borrow the full [`PreviewCodeEnrollmentRequestView`] with its lifetime tied to `&self`.
+            #[must_use]
+            pub fn view(&self) -> &PreviewCodeEnrollmentRequestView<'_> {
+                self.0.reborrow()
+            }
+            /// Convert to the owned message type.
+            ///
+            /// Infallible: this type's constructors wire-decode their
+            /// buffer, and a view produced by wire decoding always
+            /// converts. Delegates to [`::buffa::OwnedView::to_owned_message`],
+            /// whose contract also governs handles converted from a raw
+            /// [`::buffa::OwnedView`].
+            #[must_use]
+            pub fn to_owned_message(
+                &self,
+            ) -> super::super::PreviewCodeEnrollmentRequest {
+                self.0.to_owned_message()
+            }
+            /// The underlying bytes buffer.
+            #[must_use]
+            pub fn bytes(&self) -> &::buffa::bytes::Bytes {
+                self.0.bytes()
+            }
+            /// Consume the handle, returning the underlying bytes buffer.
+            #[must_use]
+            pub fn into_bytes(self) -> ::buffa::bytes::Bytes {
+                self.0.into_bytes()
+            }
+            /// Sensitive short code supplied by the authenticated approver.
+            ///
+            /// Field 1: `code`
+            #[must_use]
+            pub fn code(&self) -> &'_ str {
+                self.0.reborrow().code
+            }
+        }
+        impl ::core::convert::From<
+            ::buffa::OwnedView<PreviewCodeEnrollmentRequestView<'static>>,
+        > for PreviewCodeEnrollmentRequestOwnedView {
+            fn from(
+                inner: ::buffa::OwnedView<PreviewCodeEnrollmentRequestView<'static>>,
+            ) -> Self {
+                PreviewCodeEnrollmentRequestOwnedView(inner)
+            }
+        }
+        impl ::core::convert::From<PreviewCodeEnrollmentRequestOwnedView>
+        for ::buffa::OwnedView<PreviewCodeEnrollmentRequestView<'static>> {
+            fn from(wrapper: PreviewCodeEnrollmentRequestOwnedView) -> Self {
+                wrapper.0
+            }
+        }
+        impl ::core::convert::AsRef<
+            ::buffa::OwnedView<PreviewCodeEnrollmentRequestView<'static>>,
+        > for PreviewCodeEnrollmentRequestOwnedView {
+            fn as_ref(
+                &self,
+            ) -> &::buffa::OwnedView<PreviewCodeEnrollmentRequestView<'static>> {
+                &self.0
+            }
+        }
+        impl ::buffa::HasMessageView for super::super::PreviewCodeEnrollmentRequest {
+            type View<'a> = PreviewCodeEnrollmentRequestView<'a>;
+            type ViewHandle = PreviewCodeEnrollmentRequestOwnedView;
+        }
+        #[derive(Clone, Debug, Default)]
+        pub struct PreviewCodeEnrollmentResponseView<'a> {
+            pub outcome: ::core::option::Option<
+                super::super::__buffa::view::oneof::preview_code_enrollment_response::Outcome<
+                    'a,
+                >,
+            >,
+            pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
+        }
+        impl<'a> ::buffa::MessageView<'a> for PreviewCodeEnrollmentResponseView<'a> {
+            type Owned = super::super::PreviewCodeEnrollmentResponse;
+            fn decode_view(
+                buf: &'a [u8],
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                let __limit = ::core::cell::Cell::new(
+                    ::buffa::DEFAULT_UNKNOWN_FIELD_LIMIT,
+                );
+                let __elem = ::core::cell::Cell::new(
+                    ::buffa::DEFAULT_ELEMENT_MEMORY_LIMIT,
+                );
+                <Self as ::buffa::MessageView>::decode_view_ctx(
+                    buf,
+                    ::buffa::DecodeContext::new(::buffa::RECURSION_LIMIT, &__limit)
+                        .with_element_memory(&__elem),
+                )
+            }
+            fn decode_view_with_ctx(
+                buf: &'a [u8],
+                ctx: ::buffa::DecodeContext<'_>,
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                <Self as ::buffa::MessageView>::decode_view_ctx(buf, ctx)
+            }
+            #[inline]
+            fn merge_view_field(
+                &mut self,
+                tag: ::buffa::encoding::Tag,
+                cur: &'a [u8],
+                before_tag: &'a [u8],
+                ctx: ::buffa::DecodeContext<'_>,
+            ) -> ::core::result::Result<&'a [u8], ::buffa::DecodeError> {
+                let _ = ctx;
+                #[allow(unused_variables)]
+                let view = self;
+                let mut cur = cur;
+                match tag.field_number() {
+                    1u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        let __sub_ctx = ctx.descend()?;
+                        let sub = ::buffa::types::borrow_bytes(&mut cur)?;
+                        if let Some(
+                            super::super::__buffa::view::oneof::preview_code_enrollment_response::Outcome::Preview(
+                                ref mut existing,
+                            ),
+                        ) = view.outcome
+                        {
+                            ::buffa::MessageView::merge_into_view(
+                                &mut **existing,
+                                sub,
+                                __sub_ctx,
+                            )?;
+                        } else {
+                            view.outcome = Some(
+                                super::super::__buffa::view::oneof::preview_code_enrollment_response::Outcome::Preview(
+                                    ::buffa::alloc::boxed::Box::new(
+                                        <super::super::__buffa::view::CodeEnrollmentPreviewView as ::buffa::MessageView>::decode_view_ctx(
+                                            sub,
+                                            __sub_ctx,
+                                        )?,
+                                    ),
+                                ),
+                            );
+                        }
+                    }
+                    2u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        let __sub_ctx = ctx.descend()?;
+                        let sub = ::buffa::types::borrow_bytes(&mut cur)?;
+                        if let Some(
+                            super::super::__buffa::view::oneof::preview_code_enrollment_response::Outcome::Rejection(
+                                ref mut existing,
+                            ),
+                        ) = view.outcome
+                        {
+                            ::buffa::MessageView::merge_into_view(
+                                &mut **existing,
+                                sub,
+                                __sub_ctx,
+                            )?;
+                        } else {
+                            view.outcome = Some(
+                                super::super::__buffa::view::oneof::preview_code_enrollment_response::Outcome::Rejection(
+                                    ::buffa::alloc::boxed::Box::new(
+                                        <super::super::__buffa::view::CodeEnrollmentRejectionView as ::buffa::MessageView>::decode_view_ctx(
+                                            sub,
+                                            __sub_ctx,
+                                        )?,
+                                    ),
+                                ),
+                            );
+                        }
+                    }
+                    _ => {
+                        ::buffa::encoding::skip_field_depth(tag, &mut cur, ctx.depth())?;
+                        let span_len = before_tag.len() - cur.len();
+                        view.__buffa_unknown_fields
+                            .push_record(before_tag, span_len, ctx)?;
+                    }
+                }
+                ::core::result::Result::Ok(cur)
+            }
+            fn to_owned_message(
+                &self,
+            ) -> ::core::result::Result<
+                super::super::PreviewCodeEnrollmentResponse,
+                ::buffa::DecodeError,
+            > {
+                self.to_owned_from_source(None)
+            }
+            #[allow(clippy::useless_conversion, clippy::needless_update)]
+            fn to_owned_from_source(
+                &self,
+                __buffa_src: ::core::option::Option<&::buffa::bytes::Bytes>,
+            ) -> ::core::result::Result<
+                super::super::PreviewCodeEnrollmentResponse,
+                ::buffa::DecodeError,
+            > {
+                #[allow(unused_imports)]
+                use ::buffa::alloc::string::ToString as _;
+                let _ = __buffa_src;
+                ::core::result::Result::Ok(super::super::PreviewCodeEnrollmentResponse {
+                    outcome: match self.outcome.as_ref() {
+                        ::core::option::Option::Some(v) => {
+                            ::core::option::Option::Some(
+                                match v {
+                                    super::super::__buffa::view::oneof::preview_code_enrollment_response::Outcome::Preview(
+                                        v,
+                                    ) => {
+                                        super::super::__buffa::oneof::preview_code_enrollment_response::Outcome::Preview(
+                                            ::buffa::alloc::boxed::Box::new(
+                                                v.to_owned_from_source(__buffa_src)?,
+                                            ),
+                                        )
+                                    }
+                                    super::super::__buffa::view::oneof::preview_code_enrollment_response::Outcome::Rejection(
+                                        v,
+                                    ) => {
+                                        super::super::__buffa::oneof::preview_code_enrollment_response::Outcome::Rejection(
+                                            ::buffa::alloc::boxed::Box::new(
+                                                v.to_owned_from_source(__buffa_src)?,
+                                            ),
+                                        )
+                                    }
+                                },
+                            )
+                        }
+                        ::core::option::Option::None => ::core::option::Option::None,
+                    },
+                    __buffa_unknown_fields: self
+                        .__buffa_unknown_fields
+                        .to_owned()?
+                        .into(),
+                    ..::core::default::Default::default()
+                })
+            }
+        }
+        impl<'a> ::buffa::ViewEncode<'a> for PreviewCodeEnrollmentResponseView<'a> {
+            #[allow(clippy::needless_borrow, clippy::let_and_return)]
+            fn compute_size(&self, __cache: &mut ::buffa::SizeCache) -> u32 {
+                #[allow(unused_imports)]
+                use ::buffa::Enumeration as _;
+                let mut size = 0u64;
+                if let ::core::option::Option::Some(ref v) = self.outcome {
+                    match v {
+                        super::super::__buffa::view::oneof::preview_code_enrollment_response::Outcome::Preview(
+                            x,
+                        ) => {
+                            let __slot = __cache.reserve();
+                            let inner = x.compute_size(__cache);
+                            __cache.set(__slot, inner);
+                            size
+                                += 1u64 + ::buffa::encoding::varint_len(inner as u64) as u64
+                                    + inner as u64;
+                        }
+                        super::super::__buffa::view::oneof::preview_code_enrollment_response::Outcome::Rejection(
+                            x,
+                        ) => {
+                            let __slot = __cache.reserve();
+                            let inner = x.compute_size(__cache);
+                            __cache.set(__slot, inner);
+                            size
+                                += 1u64 + ::buffa::encoding::varint_len(inner as u64) as u64
+                                    + inner as u64;
+                        }
+                    }
+                }
+                size += self.__buffa_unknown_fields.encoded_len() as u64;
+                ::buffa::saturate_size(size)
+            }
+            #[allow(clippy::needless_borrow)]
+            fn write_to(
+                &self,
+                __cache: &mut ::buffa::SizeCache,
+                buf: &mut impl ::buffa::EncodeSink,
+            ) {
+                #[allow(unused_imports)]
+                use ::buffa::Enumeration as _;
+                if let ::core::option::Option::Some(ref v) = self.outcome {
+                    match v {
+                        super::super::__buffa::view::oneof::preview_code_enrollment_response::Outcome::Preview(
+                            x,
+                        ) => {
+                            ::buffa::types::put_len_delimited_header(
+                                1u32,
+                                u64::from(__cache.consume_next()),
+                                buf,
+                            );
+                            x.write_to(__cache, buf);
+                        }
+                        super::super::__buffa::view::oneof::preview_code_enrollment_response::Outcome::Rejection(
+                            x,
+                        ) => {
+                            ::buffa::types::put_len_delimited_header(
+                                2u32,
+                                u64::from(__cache.consume_next()),
+                                buf,
+                            );
+                            x.write_to(__cache, buf);
+                        }
+                    }
+                }
+                self.__buffa_unknown_fields.write_to(buf);
+            }
+        }
+        impl<'a> ::buffa::MessageName for PreviewCodeEnrollmentResponseView<'a> {
+            const PACKAGE: &'static str = "azami.v1";
+            const NAME: &'static str = "PreviewCodeEnrollmentResponse";
+            const FULL_NAME: &'static str = "azami.v1.PreviewCodeEnrollmentResponse";
+            const TYPE_URL: &'static str = "type.googleapis.com/azami.v1.PreviewCodeEnrollmentResponse";
+        }
+        ::buffa::impl_default_view_instance!(PreviewCodeEnrollmentResponseView);
+        ::buffa::impl_view_reborrow!(PreviewCodeEnrollmentResponseView);
+        /** Self-contained, `'static` owned view of a `PreviewCodeEnrollmentResponse` message.
+
+ Wraps [`::buffa::OwnedView`]`<`[`PreviewCodeEnrollmentResponseView`]`<'static>>`: the decoded view and the [`::buffa::bytes::Bytes`] buffer it borrows from travel together, so the handle is `'static` and `Send + Sync` — suitable for async handlers, spawned tasks, and anywhere a `'static` bound is required.
+
+ Field accessors return borrows tied to `&self`. Use [`Self::view`] to get the full [`PreviewCodeEnrollmentResponseView`] when you need struct patterns, iteration helpers, or to pass the view to lifetime-parameterised code.*/
+        #[derive(Clone, Debug)]
+        pub struct PreviewCodeEnrollmentResponseOwnedView(
+            ::buffa::OwnedView<PreviewCodeEnrollmentResponseView<'static>>,
+        );
+        impl PreviewCodeEnrollmentResponseOwnedView {
+            /// Decode an owned view from a [`::buffa::bytes::Bytes`] buffer.
+            ///
+            /// The view borrows directly from the buffer's data; the buffer is
+            /// retained inside the returned handle.
+            ///
+            /// # Errors
+            ///
+            /// Returns [`::buffa::DecodeError`] if the buffer contains invalid
+            /// protobuf data.
+            pub fn decode(
+                bytes: ::buffa::bytes::Bytes,
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                ::core::result::Result::Ok(
+                    PreviewCodeEnrollmentResponseOwnedView(
+                        ::buffa::OwnedView::decode(bytes)?,
+                    ),
+                )
+            }
+            /// Decode with custom [`::buffa::DecodeOptions`] (recursion limit,
+            /// max message size).
+            ///
+            /// # Errors
+            ///
+            /// Returns [`::buffa::DecodeError`] if the buffer is invalid or
+            /// exceeds the configured limits.
+            pub fn decode_with_options(
+                bytes: ::buffa::bytes::Bytes,
+                opts: &::buffa::DecodeOptions,
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                ::core::result::Result::Ok(
+                    PreviewCodeEnrollmentResponseOwnedView(
+                        ::buffa::OwnedView::decode_with_options(bytes, opts)?,
+                    ),
+                )
+            }
+            /// Build from an owned message via an encode → decode round-trip.
+            ///
+            /// # Errors
+            ///
+            /// Returns [`::buffa::DecodeError::MessageTooLarge`] if the
+            /// message's encoded size exceeds the 2 GiB protobuf limit, or
+            /// another [`::buffa::DecodeError`] if the re-encoded bytes are
+            /// somehow invalid (should not happen for well-formed messages).
+            pub fn from_owned(
+                msg: &super::super::PreviewCodeEnrollmentResponse,
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                ::core::result::Result::Ok(
+                    PreviewCodeEnrollmentResponseOwnedView(
+                        ::buffa::OwnedView::from_owned(msg)?,
+                    ),
+                )
+            }
+            /// Borrow the full [`PreviewCodeEnrollmentResponseView`] with its lifetime tied to `&self`.
+            #[must_use]
+            pub fn view(&self) -> &PreviewCodeEnrollmentResponseView<'_> {
+                self.0.reborrow()
+            }
+            /// Convert to the owned message type.
+            ///
+            /// Infallible: this type's constructors wire-decode their
+            /// buffer, and a view produced by wire decoding always
+            /// converts. Delegates to [`::buffa::OwnedView::to_owned_message`],
+            /// whose contract also governs handles converted from a raw
+            /// [`::buffa::OwnedView`].
+            #[must_use]
+            pub fn to_owned_message(
+                &self,
+            ) -> super::super::PreviewCodeEnrollmentResponse {
+                self.0.to_owned_message()
+            }
+            /// The underlying bytes buffer.
+            #[must_use]
+            pub fn bytes(&self) -> &::buffa::bytes::Bytes {
+                self.0.bytes()
+            }
+            /// Consume the handle, returning the underlying bytes buffer.
+            #[must_use]
+            pub fn into_bytes(self) -> ::buffa::bytes::Bytes {
+                self.0.into_bytes()
+            }
+            /// Oneof `outcome`.
+            #[must_use]
+            pub fn outcome(
+                &self,
+            ) -> ::core::option::Option<
+                &super::super::__buffa::view::oneof::preview_code_enrollment_response::Outcome<
+                    '_,
+                >,
+            > {
+                self.0.reborrow().outcome.as_ref()
+            }
+        }
+        impl ::core::convert::From<
+            ::buffa::OwnedView<PreviewCodeEnrollmentResponseView<'static>>,
+        > for PreviewCodeEnrollmentResponseOwnedView {
+            fn from(
+                inner: ::buffa::OwnedView<PreviewCodeEnrollmentResponseView<'static>>,
+            ) -> Self {
+                PreviewCodeEnrollmentResponseOwnedView(inner)
+            }
+        }
+        impl ::core::convert::From<PreviewCodeEnrollmentResponseOwnedView>
+        for ::buffa::OwnedView<PreviewCodeEnrollmentResponseView<'static>> {
+            fn from(wrapper: PreviewCodeEnrollmentResponseOwnedView) -> Self {
+                wrapper.0
+            }
+        }
+        impl ::core::convert::AsRef<
+            ::buffa::OwnedView<PreviewCodeEnrollmentResponseView<'static>>,
+        > for PreviewCodeEnrollmentResponseOwnedView {
+            fn as_ref(
+                &self,
+            ) -> &::buffa::OwnedView<PreviewCodeEnrollmentResponseView<'static>> {
+                &self.0
+            }
+        }
+        impl ::buffa::HasMessageView for super::super::PreviewCodeEnrollmentResponse {
+            type View<'a> = PreviewCodeEnrollmentResponseView<'a>;
+            type ViewHandle = PreviewCodeEnrollmentResponseOwnedView;
+        }
+        #[derive(Clone, Debug, Default)]
+        pub struct CodeEnrollmentPreviewView<'a> {
+            /// Opaque handle bound to the exact attempt and approver. No phrase is returned.
+            ///
+            /// Field 1: `approval_handle`
+            pub approval_handle: &'a str,
+            /// Field 2: `attempt`
+            pub attempt: ::buffa::MessageFieldView<
+                super::super::__buffa::view::CodeEnrollmentAttemptView<'a>,
+            >,
+            /// Field 3: `device_label`
+            pub device_label: ::core::option::Option<&'a str>,
+            pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
+        }
+        impl<'a> ::buffa::MessageView<'a> for CodeEnrollmentPreviewView<'a> {
+            type Owned = super::super::CodeEnrollmentPreview;
+            fn decode_view(
+                buf: &'a [u8],
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                let __limit = ::core::cell::Cell::new(
+                    ::buffa::DEFAULT_UNKNOWN_FIELD_LIMIT,
+                );
+                let __elem = ::core::cell::Cell::new(
+                    ::buffa::DEFAULT_ELEMENT_MEMORY_LIMIT,
+                );
+                <Self as ::buffa::MessageView>::decode_view_ctx(
+                    buf,
+                    ::buffa::DecodeContext::new(::buffa::RECURSION_LIMIT, &__limit)
+                        .with_element_memory(&__elem),
+                )
+            }
+            fn decode_view_with_ctx(
+                buf: &'a [u8],
+                ctx: ::buffa::DecodeContext<'_>,
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                <Self as ::buffa::MessageView>::decode_view_ctx(buf, ctx)
+            }
+            #[inline]
+            fn merge_view_field(
+                &mut self,
+                tag: ::buffa::encoding::Tag,
+                cur: &'a [u8],
+                before_tag: &'a [u8],
+                ctx: ::buffa::DecodeContext<'_>,
+            ) -> ::core::result::Result<&'a [u8], ::buffa::DecodeError> {
+                let _ = ctx;
+                #[allow(unused_variables)]
+                let view = self;
+                let mut cur = cur;
+                match tag.field_number() {
+                    1u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        view.approval_handle = ::buffa::types::borrow_str(&mut cur)?;
+                    }
+                    2u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        let __sub_ctx = ctx.descend()?;
+                        let sub = ::buffa::types::borrow_bytes(&mut cur)?;
+                        match view.attempt.as_mut() {
+                            Some(existing) => {
+                                ::buffa::MessageView::merge_into_view(
+                                    existing,
+                                    sub,
+                                    __sub_ctx,
+                                )?
+                            }
+                            None => {
+                                view.attempt = ::buffa::MessageFieldView::set(
+                                    <super::super::__buffa::view::CodeEnrollmentAttemptView as ::buffa::MessageView>::decode_view_ctx(
+                                        sub,
+                                        __sub_ctx,
+                                    )?,
+                                );
+                            }
+                        }
+                    }
+                    3u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        view.device_label = Some(::buffa::types::borrow_str(&mut cur)?);
+                    }
+                    _ => {
+                        ::buffa::encoding::skip_field_depth(tag, &mut cur, ctx.depth())?;
+                        let span_len = before_tag.len() - cur.len();
+                        view.__buffa_unknown_fields
+                            .push_record(before_tag, span_len, ctx)?;
+                    }
+                }
+                ::core::result::Result::Ok(cur)
+            }
+            fn to_owned_message(
+                &self,
+            ) -> ::core::result::Result<
+                super::super::CodeEnrollmentPreview,
+                ::buffa::DecodeError,
+            > {
+                self.to_owned_from_source(None)
+            }
+            #[allow(clippy::useless_conversion, clippy::needless_update)]
+            fn to_owned_from_source(
+                &self,
+                __buffa_src: ::core::option::Option<&::buffa::bytes::Bytes>,
+            ) -> ::core::result::Result<
+                super::super::CodeEnrollmentPreview,
+                ::buffa::DecodeError,
+            > {
+                #[allow(unused_imports)]
+                use ::buffa::alloc::string::ToString as _;
+                let _ = __buffa_src;
+                ::core::result::Result::Ok(super::super::CodeEnrollmentPreview {
+                    approval_handle: self.approval_handle.to_string(),
+                    attempt: match self.attempt.as_option() {
+                        Some(v) => {
+                            ::buffa::MessageField::<
+                                super::super::CodeEnrollmentAttempt,
+                                ::buffa::Inline<super::super::CodeEnrollmentAttempt>,
+                            >::some(v.to_owned_from_source(__buffa_src)?)
+                        }
+                        None => ::buffa::MessageField::none(),
+                    },
+                    device_label: self.device_label.map(|s| s.to_string()),
+                    __buffa_unknown_fields: self
+                        .__buffa_unknown_fields
+                        .to_owned()?
+                        .into(),
+                    ..::core::default::Default::default()
+                })
+            }
+        }
+        impl<'a> ::buffa::ViewEncode<'a> for CodeEnrollmentPreviewView<'a> {
+            #[allow(clippy::needless_borrow, clippy::let_and_return)]
+            fn compute_size(&self, __cache: &mut ::buffa::SizeCache) -> u32 {
+                #[allow(unused_imports)]
+                use ::buffa::Enumeration as _;
+                let mut size = 0u64;
+                if !self.approval_handle.is_empty() {
+                    size
+                        += 1u64
+                            + ::buffa::types::string_encoded_len(&self.approval_handle)
+                                as u64;
+                }
+                if self.attempt.is_set() {
+                    let __slot = __cache.reserve();
+                    let inner_size = self.attempt.compute_size(__cache);
+                    __cache.set(__slot, inner_size);
+                    size
+                        += 1u64 + ::buffa::encoding::varint_len(inner_size as u64) as u64
+                            + inner_size as u64;
+                }
+                if let Some(ref v) = self.device_label {
+                    size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
+                }
+                size += self.__buffa_unknown_fields.encoded_len() as u64;
+                ::buffa::saturate_size(size)
+            }
+            #[allow(clippy::needless_borrow)]
+            fn write_to(
+                &self,
+                __cache: &mut ::buffa::SizeCache,
+                buf: &mut impl ::buffa::EncodeSink,
+            ) {
+                #[allow(unused_imports)]
+                use ::buffa::Enumeration as _;
+                if !self.approval_handle.is_empty() {
+                    ::buffa::types::put_string_field(1u32, &self.approval_handle, buf);
+                }
+                if self.attempt.is_set() {
+                    ::buffa::types::put_len_delimited_header(
+                        2u32,
+                        u64::from(__cache.consume_next()),
+                        buf,
+                    );
+                    self.attempt.write_to(__cache, buf);
+                }
+                if let Some(ref v) = self.device_label {
+                    ::buffa::types::put_string_field(3u32, v, buf);
+                }
+                self.__buffa_unknown_fields.write_to(buf);
+            }
+        }
+        impl<'a> ::buffa::MessageName for CodeEnrollmentPreviewView<'a> {
+            const PACKAGE: &'static str = "azami.v1";
+            const NAME: &'static str = "CodeEnrollmentPreview";
+            const FULL_NAME: &'static str = "azami.v1.CodeEnrollmentPreview";
+            const TYPE_URL: &'static str = "type.googleapis.com/azami.v1.CodeEnrollmentPreview";
+        }
+        ::buffa::impl_default_view_instance!(CodeEnrollmentPreviewView);
+        ::buffa::impl_view_reborrow!(CodeEnrollmentPreviewView);
+        /** Self-contained, `'static` owned view of a `CodeEnrollmentPreview` message.
+
+ Wraps [`::buffa::OwnedView`]`<`[`CodeEnrollmentPreviewView`]`<'static>>`: the decoded view and the [`::buffa::bytes::Bytes`] buffer it borrows from travel together, so the handle is `'static` and `Send + Sync` — suitable for async handlers, spawned tasks, and anywhere a `'static` bound is required.
+
+ Field accessors return borrows tied to `&self`. Use [`Self::view`] to get the full [`CodeEnrollmentPreviewView`] when you need struct patterns, iteration helpers, or to pass the view to lifetime-parameterised code.*/
+        #[derive(Clone, Debug)]
+        pub struct CodeEnrollmentPreviewOwnedView(
+            ::buffa::OwnedView<CodeEnrollmentPreviewView<'static>>,
+        );
+        impl CodeEnrollmentPreviewOwnedView {
+            /// Decode an owned view from a [`::buffa::bytes::Bytes`] buffer.
+            ///
+            /// The view borrows directly from the buffer's data; the buffer is
+            /// retained inside the returned handle.
+            ///
+            /// # Errors
+            ///
+            /// Returns [`::buffa::DecodeError`] if the buffer contains invalid
+            /// protobuf data.
+            pub fn decode(
+                bytes: ::buffa::bytes::Bytes,
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                ::core::result::Result::Ok(
+                    CodeEnrollmentPreviewOwnedView(::buffa::OwnedView::decode(bytes)?),
+                )
+            }
+            /// Decode with custom [`::buffa::DecodeOptions`] (recursion limit,
+            /// max message size).
+            ///
+            /// # Errors
+            ///
+            /// Returns [`::buffa::DecodeError`] if the buffer is invalid or
+            /// exceeds the configured limits.
+            pub fn decode_with_options(
+                bytes: ::buffa::bytes::Bytes,
+                opts: &::buffa::DecodeOptions,
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                ::core::result::Result::Ok(
+                    CodeEnrollmentPreviewOwnedView(
+                        ::buffa::OwnedView::decode_with_options(bytes, opts)?,
+                    ),
+                )
+            }
+            /// Build from an owned message via an encode → decode round-trip.
+            ///
+            /// # Errors
+            ///
+            /// Returns [`::buffa::DecodeError::MessageTooLarge`] if the
+            /// message's encoded size exceeds the 2 GiB protobuf limit, or
+            /// another [`::buffa::DecodeError`] if the re-encoded bytes are
+            /// somehow invalid (should not happen for well-formed messages).
+            pub fn from_owned(
+                msg: &super::super::CodeEnrollmentPreview,
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                ::core::result::Result::Ok(
+                    CodeEnrollmentPreviewOwnedView(::buffa::OwnedView::from_owned(msg)?),
+                )
+            }
+            /// Borrow the full [`CodeEnrollmentPreviewView`] with its lifetime tied to `&self`.
+            #[must_use]
+            pub fn view(&self) -> &CodeEnrollmentPreviewView<'_> {
+                self.0.reborrow()
+            }
+            /// Convert to the owned message type.
+            ///
+            /// Infallible: this type's constructors wire-decode their
+            /// buffer, and a view produced by wire decoding always
+            /// converts. Delegates to [`::buffa::OwnedView::to_owned_message`],
+            /// whose contract also governs handles converted from a raw
+            /// [`::buffa::OwnedView`].
+            #[must_use]
+            pub fn to_owned_message(&self) -> super::super::CodeEnrollmentPreview {
+                self.0.to_owned_message()
+            }
+            /// The underlying bytes buffer.
+            #[must_use]
+            pub fn bytes(&self) -> &::buffa::bytes::Bytes {
+                self.0.bytes()
+            }
+            /// Consume the handle, returning the underlying bytes buffer.
+            #[must_use]
+            pub fn into_bytes(self) -> ::buffa::bytes::Bytes {
+                self.0.into_bytes()
+            }
+            /// Opaque handle bound to the exact attempt and approver. No phrase is returned.
+            ///
+            /// Field 1: `approval_handle`
+            #[must_use]
+            pub fn approval_handle(&self) -> &'_ str {
+                self.0.reborrow().approval_handle
+            }
+            /// Field 2: `attempt`
+            #[must_use]
+            pub fn attempt(
+                &self,
+            ) -> &::buffa::MessageFieldView<
+                super::super::__buffa::view::CodeEnrollmentAttemptView<'_>,
+            > {
+                &self.0.reborrow().attempt
+            }
+            /// Field 3: `device_label`
+            #[must_use]
+            pub fn device_label(&self) -> ::core::option::Option<&'_ str> {
+                self.0.reborrow().device_label
+            }
+        }
+        impl ::core::convert::From<
+            ::buffa::OwnedView<CodeEnrollmentPreviewView<'static>>,
+        > for CodeEnrollmentPreviewOwnedView {
+            fn from(
+                inner: ::buffa::OwnedView<CodeEnrollmentPreviewView<'static>>,
+            ) -> Self {
+                CodeEnrollmentPreviewOwnedView(inner)
+            }
+        }
+        impl ::core::convert::From<CodeEnrollmentPreviewOwnedView>
+        for ::buffa::OwnedView<CodeEnrollmentPreviewView<'static>> {
+            fn from(wrapper: CodeEnrollmentPreviewOwnedView) -> Self {
+                wrapper.0
+            }
+        }
+        impl ::core::convert::AsRef<
+            ::buffa::OwnedView<CodeEnrollmentPreviewView<'static>>,
+        > for CodeEnrollmentPreviewOwnedView {
+            fn as_ref(&self) -> &::buffa::OwnedView<CodeEnrollmentPreviewView<'static>> {
+                &self.0
+            }
+        }
+        impl ::buffa::HasMessageView for super::super::CodeEnrollmentPreview {
+            type View<'a> = CodeEnrollmentPreviewView<'a>;
+            type ViewHandle = CodeEnrollmentPreviewOwnedView;
+        }
+        #[derive(Clone, Default)]
+        pub struct DecideCodeEnrollmentRequestView<'a> {
+            /// Field 1: `approval_handle`
+            pub approval_handle: &'a str,
+            /// Field 2: `decision`
+            pub decision: ::buffa::EnumValue<
+                super::super::decide_code_enrollment_request::Decision,
+            >,
+            /// Required for approval. Only the phrase entered by the approver is sent.
+            ///
+            /// Field 3: `verification_phrase`
+            pub verification_phrase: ::core::option::Option<&'a str>,
+            pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
+        }
+        impl<'a> ::core::fmt::Debug for DecideCodeEnrollmentRequestView<'a> {
+            fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+                f.debug_struct("DecideCodeEnrollmentRequestView")
+                    .field("approval_handle", &self.approval_handle)
+                    .field("decision", &self.decision)
+                    .field("verification_phrase", &::core::format_args!("[REDACTED]"))
+                    .finish()
+            }
+        }
+        impl<'a> ::buffa::MessageView<'a> for DecideCodeEnrollmentRequestView<'a> {
+            type Owned = super::super::DecideCodeEnrollmentRequest;
+            fn decode_view(
+                buf: &'a [u8],
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                let __limit = ::core::cell::Cell::new(
+                    ::buffa::DEFAULT_UNKNOWN_FIELD_LIMIT,
+                );
+                let __elem = ::core::cell::Cell::new(
+                    ::buffa::DEFAULT_ELEMENT_MEMORY_LIMIT,
+                );
+                <Self as ::buffa::MessageView>::decode_view_ctx(
+                    buf,
+                    ::buffa::DecodeContext::new(::buffa::RECURSION_LIMIT, &__limit)
+                        .with_element_memory(&__elem),
+                )
+            }
+            fn decode_view_with_ctx(
+                buf: &'a [u8],
+                ctx: ::buffa::DecodeContext<'_>,
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                <Self as ::buffa::MessageView>::decode_view_ctx(buf, ctx)
+            }
+            #[inline]
+            fn merge_view_field(
+                &mut self,
+                tag: ::buffa::encoding::Tag,
+                cur: &'a [u8],
+                before_tag: &'a [u8],
+                ctx: ::buffa::DecodeContext<'_>,
+            ) -> ::core::result::Result<&'a [u8], ::buffa::DecodeError> {
+                let _ = ctx;
+                #[allow(unused_variables)]
+                let view = self;
+                let mut cur = cur;
+                match tag.field_number() {
+                    1u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        view.approval_handle = ::buffa::types::borrow_str(&mut cur)?;
+                    }
+                    2u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::Varint,
+                        )?;
+                        view.decision = ::buffa::EnumValue::from(
+                            ::buffa::types::decode_int32(&mut cur)?,
+                        );
+                    }
+                    3u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        view.verification_phrase = Some(
+                            ::buffa::types::borrow_str(&mut cur)?,
+                        );
+                    }
+                    _ => {
+                        ::buffa::encoding::skip_field_depth(tag, &mut cur, ctx.depth())?;
+                        let span_len = before_tag.len() - cur.len();
+                        view.__buffa_unknown_fields
+                            .push_record(before_tag, span_len, ctx)?;
+                    }
+                }
+                ::core::result::Result::Ok(cur)
+            }
+            fn to_owned_message(
+                &self,
+            ) -> ::core::result::Result<
+                super::super::DecideCodeEnrollmentRequest,
+                ::buffa::DecodeError,
+            > {
+                self.to_owned_from_source(None)
+            }
+            #[allow(clippy::useless_conversion, clippy::needless_update)]
+            fn to_owned_from_source(
+                &self,
+                __buffa_src: ::core::option::Option<&::buffa::bytes::Bytes>,
+            ) -> ::core::result::Result<
+                super::super::DecideCodeEnrollmentRequest,
+                ::buffa::DecodeError,
+            > {
+                #[allow(unused_imports)]
+                use ::buffa::alloc::string::ToString as _;
+                let _ = __buffa_src;
+                ::core::result::Result::Ok(super::super::DecideCodeEnrollmentRequest {
+                    approval_handle: self.approval_handle.to_string(),
+                    decision: self.decision,
+                    verification_phrase: self.verification_phrase.map(|s| s.to_string()),
+                    __buffa_unknown_fields: self
+                        .__buffa_unknown_fields
+                        .to_owned()?
+                        .into(),
+                    ..::core::default::Default::default()
+                })
+            }
+        }
+        impl<'a> ::buffa::ViewEncode<'a> for DecideCodeEnrollmentRequestView<'a> {
+            #[allow(clippy::needless_borrow, clippy::let_and_return)]
+            fn compute_size(&self, _cache: &mut ::buffa::SizeCache) -> u32 {
+                #[allow(unused_imports)]
+                use ::buffa::Enumeration as _;
+                let mut size = 0u64;
+                if !self.approval_handle.is_empty() {
+                    size
+                        += 1u64
+                            + ::buffa::types::string_encoded_len(&self.approval_handle)
+                                as u64;
+                }
+                {
+                    let val = self.decision.to_i32();
+                    if val != 0 {
+                        size += 1u64 + ::buffa::types::int32_encoded_len(val) as u64;
+                    }
+                }
+                if let Some(ref v) = self.verification_phrase {
+                    size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
+                }
+                size += self.__buffa_unknown_fields.encoded_len() as u64;
+                ::buffa::saturate_size(size)
+            }
+            #[allow(clippy::needless_borrow)]
+            fn write_to(
+                &self,
+                _cache: &mut ::buffa::SizeCache,
+                buf: &mut impl ::buffa::EncodeSink,
+            ) {
+                #[allow(unused_imports)]
+                use ::buffa::Enumeration as _;
+                if !self.approval_handle.is_empty() {
+                    ::buffa::types::put_string_field(1u32, &self.approval_handle, buf);
+                }
+                {
+                    let val = self.decision.to_i32();
+                    if val != 0 {
+                        ::buffa::types::put_int32_field(2u32, val, buf);
+                    }
+                }
+                if let Some(ref v) = self.verification_phrase {
+                    ::buffa::types::put_string_field(3u32, v, buf);
+                }
+                self.__buffa_unknown_fields.write_to(buf);
+            }
+        }
+        impl<'a> ::buffa::MessageName for DecideCodeEnrollmentRequestView<'a> {
+            const PACKAGE: &'static str = "azami.v1";
+            const NAME: &'static str = "DecideCodeEnrollmentRequest";
+            const FULL_NAME: &'static str = "azami.v1.DecideCodeEnrollmentRequest";
+            const TYPE_URL: &'static str = "type.googleapis.com/azami.v1.DecideCodeEnrollmentRequest";
+        }
+        ::buffa::impl_default_view_instance!(DecideCodeEnrollmentRequestView);
+        ::buffa::impl_view_reborrow!(DecideCodeEnrollmentRequestView);
+        /** Self-contained, `'static` owned view of a `DecideCodeEnrollmentRequest` message.
+
+ Wraps [`::buffa::OwnedView`]`<`[`DecideCodeEnrollmentRequestView`]`<'static>>`: the decoded view and the [`::buffa::bytes::Bytes`] buffer it borrows from travel together, so the handle is `'static` and `Send + Sync` — suitable for async handlers, spawned tasks, and anywhere a `'static` bound is required.
+
+ Field accessors return borrows tied to `&self`. Use [`Self::view`] to get the full [`DecideCodeEnrollmentRequestView`] when you need struct patterns, iteration helpers, or to pass the view to lifetime-parameterised code.*/
+        #[derive(Clone, Debug)]
+        pub struct DecideCodeEnrollmentRequestOwnedView(
+            ::buffa::OwnedView<DecideCodeEnrollmentRequestView<'static>>,
+        );
+        impl DecideCodeEnrollmentRequestOwnedView {
+            /// Decode an owned view from a [`::buffa::bytes::Bytes`] buffer.
+            ///
+            /// The view borrows directly from the buffer's data; the buffer is
+            /// retained inside the returned handle.
+            ///
+            /// # Errors
+            ///
+            /// Returns [`::buffa::DecodeError`] if the buffer contains invalid
+            /// protobuf data.
+            pub fn decode(
+                bytes: ::buffa::bytes::Bytes,
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                ::core::result::Result::Ok(
+                    DecideCodeEnrollmentRequestOwnedView(
+                        ::buffa::OwnedView::decode(bytes)?,
+                    ),
+                )
+            }
+            /// Decode with custom [`::buffa::DecodeOptions`] (recursion limit,
+            /// max message size).
+            ///
+            /// # Errors
+            ///
+            /// Returns [`::buffa::DecodeError`] if the buffer is invalid or
+            /// exceeds the configured limits.
+            pub fn decode_with_options(
+                bytes: ::buffa::bytes::Bytes,
+                opts: &::buffa::DecodeOptions,
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                ::core::result::Result::Ok(
+                    DecideCodeEnrollmentRequestOwnedView(
+                        ::buffa::OwnedView::decode_with_options(bytes, opts)?,
+                    ),
+                )
+            }
+            /// Build from an owned message via an encode → decode round-trip.
+            ///
+            /// # Errors
+            ///
+            /// Returns [`::buffa::DecodeError::MessageTooLarge`] if the
+            /// message's encoded size exceeds the 2 GiB protobuf limit, or
+            /// another [`::buffa::DecodeError`] if the re-encoded bytes are
+            /// somehow invalid (should not happen for well-formed messages).
+            pub fn from_owned(
+                msg: &super::super::DecideCodeEnrollmentRequest,
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                ::core::result::Result::Ok(
+                    DecideCodeEnrollmentRequestOwnedView(
+                        ::buffa::OwnedView::from_owned(msg)?,
+                    ),
+                )
+            }
+            /// Borrow the full [`DecideCodeEnrollmentRequestView`] with its lifetime tied to `&self`.
+            #[must_use]
+            pub fn view(&self) -> &DecideCodeEnrollmentRequestView<'_> {
+                self.0.reborrow()
+            }
+            /// Convert to the owned message type.
+            ///
+            /// Infallible: this type's constructors wire-decode their
+            /// buffer, and a view produced by wire decoding always
+            /// converts. Delegates to [`::buffa::OwnedView::to_owned_message`],
+            /// whose contract also governs handles converted from a raw
+            /// [`::buffa::OwnedView`].
+            #[must_use]
+            pub fn to_owned_message(&self) -> super::super::DecideCodeEnrollmentRequest {
+                self.0.to_owned_message()
+            }
+            /// The underlying bytes buffer.
+            #[must_use]
+            pub fn bytes(&self) -> &::buffa::bytes::Bytes {
+                self.0.bytes()
+            }
+            /// Consume the handle, returning the underlying bytes buffer.
+            #[must_use]
+            pub fn into_bytes(self) -> ::buffa::bytes::Bytes {
+                self.0.into_bytes()
+            }
+            /// Field 1: `approval_handle`
+            #[must_use]
+            pub fn approval_handle(&self) -> &'_ str {
+                self.0.reborrow().approval_handle
+            }
+            /// Field 2: `decision`
+            #[must_use]
+            pub fn decision(
+                &self,
+            ) -> ::buffa::EnumValue<
+                super::super::decide_code_enrollment_request::Decision,
+            > {
+                self.0.reborrow().decision
+            }
+            /// Required for approval. Only the phrase entered by the approver is sent.
+            ///
+            /// Field 3: `verification_phrase`
+            #[must_use]
+            pub fn verification_phrase(&self) -> ::core::option::Option<&'_ str> {
+                self.0.reborrow().verification_phrase
+            }
+        }
+        impl ::core::convert::From<
+            ::buffa::OwnedView<DecideCodeEnrollmentRequestView<'static>>,
+        > for DecideCodeEnrollmentRequestOwnedView {
+            fn from(
+                inner: ::buffa::OwnedView<DecideCodeEnrollmentRequestView<'static>>,
+            ) -> Self {
+                DecideCodeEnrollmentRequestOwnedView(inner)
+            }
+        }
+        impl ::core::convert::From<DecideCodeEnrollmentRequestOwnedView>
+        for ::buffa::OwnedView<DecideCodeEnrollmentRequestView<'static>> {
+            fn from(wrapper: DecideCodeEnrollmentRequestOwnedView) -> Self {
+                wrapper.0
+            }
+        }
+        impl ::core::convert::AsRef<
+            ::buffa::OwnedView<DecideCodeEnrollmentRequestView<'static>>,
+        > for DecideCodeEnrollmentRequestOwnedView {
+            fn as_ref(
+                &self,
+            ) -> &::buffa::OwnedView<DecideCodeEnrollmentRequestView<'static>> {
+                &self.0
+            }
+        }
+        impl ::buffa::HasMessageView for super::super::DecideCodeEnrollmentRequest {
+            type View<'a> = DecideCodeEnrollmentRequestView<'a>;
+            type ViewHandle = DecideCodeEnrollmentRequestOwnedView;
+        }
+        #[derive(Clone, Debug, Default)]
+        pub struct CodeEnrollmentApprovalStatusRequestView<'a> {
+            /// Field 1: `approval_handle`
+            pub approval_handle: &'a str,
+            pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
+        }
+        impl<'a> ::buffa::MessageView<'a>
+        for CodeEnrollmentApprovalStatusRequestView<'a> {
+            type Owned = super::super::CodeEnrollmentApprovalStatusRequest;
+            fn decode_view(
+                buf: &'a [u8],
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                let __limit = ::core::cell::Cell::new(
+                    ::buffa::DEFAULT_UNKNOWN_FIELD_LIMIT,
+                );
+                let __elem = ::core::cell::Cell::new(
+                    ::buffa::DEFAULT_ELEMENT_MEMORY_LIMIT,
+                );
+                <Self as ::buffa::MessageView>::decode_view_ctx(
+                    buf,
+                    ::buffa::DecodeContext::new(::buffa::RECURSION_LIMIT, &__limit)
+                        .with_element_memory(&__elem),
+                )
+            }
+            fn decode_view_with_ctx(
+                buf: &'a [u8],
+                ctx: ::buffa::DecodeContext<'_>,
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                <Self as ::buffa::MessageView>::decode_view_ctx(buf, ctx)
+            }
+            #[inline]
+            fn merge_view_field(
+                &mut self,
+                tag: ::buffa::encoding::Tag,
+                cur: &'a [u8],
+                before_tag: &'a [u8],
+                ctx: ::buffa::DecodeContext<'_>,
+            ) -> ::core::result::Result<&'a [u8], ::buffa::DecodeError> {
+                let _ = ctx;
+                #[allow(unused_variables)]
+                let view = self;
+                let mut cur = cur;
+                match tag.field_number() {
+                    1u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        view.approval_handle = ::buffa::types::borrow_str(&mut cur)?;
+                    }
+                    _ => {
+                        ::buffa::encoding::skip_field_depth(tag, &mut cur, ctx.depth())?;
+                        let span_len = before_tag.len() - cur.len();
+                        view.__buffa_unknown_fields
+                            .push_record(before_tag, span_len, ctx)?;
+                    }
+                }
+                ::core::result::Result::Ok(cur)
+            }
+            fn to_owned_message(
+                &self,
+            ) -> ::core::result::Result<
+                super::super::CodeEnrollmentApprovalStatusRequest,
+                ::buffa::DecodeError,
+            > {
+                self.to_owned_from_source(None)
+            }
+            #[allow(clippy::useless_conversion, clippy::needless_update)]
+            fn to_owned_from_source(
+                &self,
+                __buffa_src: ::core::option::Option<&::buffa::bytes::Bytes>,
+            ) -> ::core::result::Result<
+                super::super::CodeEnrollmentApprovalStatusRequest,
+                ::buffa::DecodeError,
+            > {
+                #[allow(unused_imports)]
+                use ::buffa::alloc::string::ToString as _;
+                let _ = __buffa_src;
+                ::core::result::Result::Ok(super::super::CodeEnrollmentApprovalStatusRequest {
+                    approval_handle: self.approval_handle.to_string(),
+                    __buffa_unknown_fields: self
+                        .__buffa_unknown_fields
+                        .to_owned()?
+                        .into(),
+                    ..::core::default::Default::default()
+                })
+            }
+        }
+        impl<'a> ::buffa::ViewEncode<'a>
+        for CodeEnrollmentApprovalStatusRequestView<'a> {
+            #[allow(clippy::needless_borrow, clippy::let_and_return)]
+            fn compute_size(&self, _cache: &mut ::buffa::SizeCache) -> u32 {
+                #[allow(unused_imports)]
+                use ::buffa::Enumeration as _;
+                let mut size = 0u64;
+                if !self.approval_handle.is_empty() {
+                    size
+                        += 1u64
+                            + ::buffa::types::string_encoded_len(&self.approval_handle)
+                                as u64;
+                }
+                size += self.__buffa_unknown_fields.encoded_len() as u64;
+                ::buffa::saturate_size(size)
+            }
+            #[allow(clippy::needless_borrow)]
+            fn write_to(
+                &self,
+                _cache: &mut ::buffa::SizeCache,
+                buf: &mut impl ::buffa::EncodeSink,
+            ) {
+                #[allow(unused_imports)]
+                use ::buffa::Enumeration as _;
+                if !self.approval_handle.is_empty() {
+                    ::buffa::types::put_string_field(1u32, &self.approval_handle, buf);
+                }
+                self.__buffa_unknown_fields.write_to(buf);
+            }
+        }
+        impl<'a> ::buffa::MessageName for CodeEnrollmentApprovalStatusRequestView<'a> {
+            const PACKAGE: &'static str = "azami.v1";
+            const NAME: &'static str = "CodeEnrollmentApprovalStatusRequest";
+            const FULL_NAME: &'static str = "azami.v1.CodeEnrollmentApprovalStatusRequest";
+            const TYPE_URL: &'static str = "type.googleapis.com/azami.v1.CodeEnrollmentApprovalStatusRequest";
+        }
+        ::buffa::impl_default_view_instance!(CodeEnrollmentApprovalStatusRequestView);
+        ::buffa::impl_view_reborrow!(CodeEnrollmentApprovalStatusRequestView);
+        /** Self-contained, `'static` owned view of a `CodeEnrollmentApprovalStatusRequest` message.
+
+ Wraps [`::buffa::OwnedView`]`<`[`CodeEnrollmentApprovalStatusRequestView`]`<'static>>`: the decoded view and the [`::buffa::bytes::Bytes`] buffer it borrows from travel together, so the handle is `'static` and `Send + Sync` — suitable for async handlers, spawned tasks, and anywhere a `'static` bound is required.
+
+ Field accessors return borrows tied to `&self`. Use [`Self::view`] to get the full [`CodeEnrollmentApprovalStatusRequestView`] when you need struct patterns, iteration helpers, or to pass the view to lifetime-parameterised code.*/
+        #[derive(Clone, Debug)]
+        pub struct CodeEnrollmentApprovalStatusRequestOwnedView(
+            ::buffa::OwnedView<CodeEnrollmentApprovalStatusRequestView<'static>>,
+        );
+        impl CodeEnrollmentApprovalStatusRequestOwnedView {
+            /// Decode an owned view from a [`::buffa::bytes::Bytes`] buffer.
+            ///
+            /// The view borrows directly from the buffer's data; the buffer is
+            /// retained inside the returned handle.
+            ///
+            /// # Errors
+            ///
+            /// Returns [`::buffa::DecodeError`] if the buffer contains invalid
+            /// protobuf data.
+            pub fn decode(
+                bytes: ::buffa::bytes::Bytes,
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                ::core::result::Result::Ok(
+                    CodeEnrollmentApprovalStatusRequestOwnedView(
+                        ::buffa::OwnedView::decode(bytes)?,
+                    ),
+                )
+            }
+            /// Decode with custom [`::buffa::DecodeOptions`] (recursion limit,
+            /// max message size).
+            ///
+            /// # Errors
+            ///
+            /// Returns [`::buffa::DecodeError`] if the buffer is invalid or
+            /// exceeds the configured limits.
+            pub fn decode_with_options(
+                bytes: ::buffa::bytes::Bytes,
+                opts: &::buffa::DecodeOptions,
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                ::core::result::Result::Ok(
+                    CodeEnrollmentApprovalStatusRequestOwnedView(
+                        ::buffa::OwnedView::decode_with_options(bytes, opts)?,
+                    ),
+                )
+            }
+            /// Build from an owned message via an encode → decode round-trip.
+            ///
+            /// # Errors
+            ///
+            /// Returns [`::buffa::DecodeError::MessageTooLarge`] if the
+            /// message's encoded size exceeds the 2 GiB protobuf limit, or
+            /// another [`::buffa::DecodeError`] if the re-encoded bytes are
+            /// somehow invalid (should not happen for well-formed messages).
+            pub fn from_owned(
+                msg: &super::super::CodeEnrollmentApprovalStatusRequest,
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                ::core::result::Result::Ok(
+                    CodeEnrollmentApprovalStatusRequestOwnedView(
+                        ::buffa::OwnedView::from_owned(msg)?,
+                    ),
+                )
+            }
+            /// Borrow the full [`CodeEnrollmentApprovalStatusRequestView`] with its lifetime tied to `&self`.
+            #[must_use]
+            pub fn view(&self) -> &CodeEnrollmentApprovalStatusRequestView<'_> {
+                self.0.reborrow()
+            }
+            /// Convert to the owned message type.
+            ///
+            /// Infallible: this type's constructors wire-decode their
+            /// buffer, and a view produced by wire decoding always
+            /// converts. Delegates to [`::buffa::OwnedView::to_owned_message`],
+            /// whose contract also governs handles converted from a raw
+            /// [`::buffa::OwnedView`].
+            #[must_use]
+            pub fn to_owned_message(
+                &self,
+            ) -> super::super::CodeEnrollmentApprovalStatusRequest {
+                self.0.to_owned_message()
+            }
+            /// The underlying bytes buffer.
+            #[must_use]
+            pub fn bytes(&self) -> &::buffa::bytes::Bytes {
+                self.0.bytes()
+            }
+            /// Consume the handle, returning the underlying bytes buffer.
+            #[must_use]
+            pub fn into_bytes(self) -> ::buffa::bytes::Bytes {
+                self.0.into_bytes()
+            }
+            /// Field 1: `approval_handle`
+            #[must_use]
+            pub fn approval_handle(&self) -> &'_ str {
+                self.0.reborrow().approval_handle
+            }
+        }
+        impl ::core::convert::From<
+            ::buffa::OwnedView<CodeEnrollmentApprovalStatusRequestView<'static>>,
+        > for CodeEnrollmentApprovalStatusRequestOwnedView {
+            fn from(
+                inner: ::buffa::OwnedView<
+                    CodeEnrollmentApprovalStatusRequestView<'static>,
+                >,
+            ) -> Self {
+                CodeEnrollmentApprovalStatusRequestOwnedView(inner)
+            }
+        }
+        impl ::core::convert::From<CodeEnrollmentApprovalStatusRequestOwnedView>
+        for ::buffa::OwnedView<CodeEnrollmentApprovalStatusRequestView<'static>> {
+            fn from(wrapper: CodeEnrollmentApprovalStatusRequestOwnedView) -> Self {
+                wrapper.0
+            }
+        }
+        impl ::core::convert::AsRef<
+            ::buffa::OwnedView<CodeEnrollmentApprovalStatusRequestView<'static>>,
+        > for CodeEnrollmentApprovalStatusRequestOwnedView {
+            fn as_ref(
+                &self,
+            ) -> &::buffa::OwnedView<CodeEnrollmentApprovalStatusRequestView<'static>> {
+                &self.0
+            }
+        }
+        impl ::buffa::HasMessageView
+        for super::super::CodeEnrollmentApprovalStatusRequest {
+            type View<'a> = CodeEnrollmentApprovalStatusRequestView<'a>;
+            type ViewHandle = CodeEnrollmentApprovalStatusRequestOwnedView;
+        }
+        #[derive(Clone, Debug, Default)]
+        pub struct CompleteCodeEnrollmentRequestView<'a> {
+            /// Field 1: `proof`
+            pub proof: ::buffa::MessageFieldView<
+                super::super::__buffa::view::CodeEnrollmentProofRequestView<'a>,
+            >,
+            /// Supply every requested scope in one RPC. The server activates all or none.
+            ///
+            /// Field 2: `candidates`
+            pub candidates: ::buffa::RepeatedView<
+                'a,
+                super::super::__buffa::view::CodeEnrollmentBearerProofView<'a>,
+            >,
+            pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
+        }
+        impl<'a> ::buffa::MessageView<'a> for CompleteCodeEnrollmentRequestView<'a> {
+            type Owned = super::super::CompleteCodeEnrollmentRequest;
+            fn decode_view(
+                buf: &'a [u8],
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                let __limit = ::core::cell::Cell::new(
+                    ::buffa::DEFAULT_UNKNOWN_FIELD_LIMIT,
+                );
+                let __elem = ::core::cell::Cell::new(
+                    ::buffa::DEFAULT_ELEMENT_MEMORY_LIMIT,
+                );
+                <Self as ::buffa::MessageView>::decode_view_ctx(
+                    buf,
+                    ::buffa::DecodeContext::new(::buffa::RECURSION_LIMIT, &__limit)
+                        .with_element_memory(&__elem),
+                )
+            }
+            fn decode_view_with_ctx(
+                buf: &'a [u8],
+                ctx: ::buffa::DecodeContext<'_>,
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                <Self as ::buffa::MessageView>::decode_view_ctx(buf, ctx)
+            }
+            #[inline]
+            fn merge_view_field(
+                &mut self,
+                tag: ::buffa::encoding::Tag,
+                cur: &'a [u8],
+                before_tag: &'a [u8],
+                ctx: ::buffa::DecodeContext<'_>,
+            ) -> ::core::result::Result<&'a [u8], ::buffa::DecodeError> {
+                let _ = ctx;
+                #[allow(unused_variables)]
+                let view = self;
+                let mut cur = cur;
+                match tag.field_number() {
+                    1u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        let __sub_ctx = ctx.descend()?;
+                        let sub = ::buffa::types::borrow_bytes(&mut cur)?;
+                        match view.proof.as_mut() {
+                            Some(existing) => {
+                                ::buffa::MessageView::merge_into_view(
+                                    existing,
+                                    sub,
+                                    __sub_ctx,
+                                )?
+                            }
+                            None => {
+                                view.proof = ::buffa::MessageFieldView::set(
+                                    <super::super::__buffa::view::CodeEnrollmentProofRequestView as ::buffa::MessageView>::decode_view_ctx(
+                                        sub,
+                                        __sub_ctx,
+                                    )?,
+                                );
+                            }
+                        }
+                    }
+                    2u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        let __sub_ctx = ctx.descend()?;
+                        let sub = ::buffa::types::borrow_bytes(&mut cur)?;
+                        ctx.register_element_memory(
+                            ::core::mem::size_of::<
+                                super::super::__buffa::view::CodeEnrollmentBearerProofView,
+                            >(),
+                        )?;
+                        view.candidates
+                            .push(
+                                <super::super::__buffa::view::CodeEnrollmentBearerProofView as ::buffa::MessageView>::decode_view_ctx(
+                                    sub,
+                                    __sub_ctx,
+                                )?,
+                            );
+                    }
+                    _ => {
+                        ::buffa::encoding::skip_field_depth(tag, &mut cur, ctx.depth())?;
+                        let span_len = before_tag.len() - cur.len();
+                        view.__buffa_unknown_fields
+                            .push_record(before_tag, span_len, ctx)?;
+                    }
+                }
+                ::core::result::Result::Ok(cur)
+            }
+            fn to_owned_message(
+                &self,
+            ) -> ::core::result::Result<
+                super::super::CompleteCodeEnrollmentRequest,
+                ::buffa::DecodeError,
+            > {
+                self.to_owned_from_source(None)
+            }
+            #[allow(clippy::useless_conversion, clippy::needless_update)]
+            fn to_owned_from_source(
+                &self,
+                __buffa_src: ::core::option::Option<&::buffa::bytes::Bytes>,
+            ) -> ::core::result::Result<
+                super::super::CompleteCodeEnrollmentRequest,
+                ::buffa::DecodeError,
+            > {
+                #[allow(unused_imports)]
+                use ::buffa::alloc::string::ToString as _;
+                let _ = __buffa_src;
+                ::core::result::Result::Ok(super::super::CompleteCodeEnrollmentRequest {
+                    proof: match self.proof.as_option() {
+                        Some(v) => {
+                            ::buffa::MessageField::<
+                                super::super::CodeEnrollmentProofRequest,
+                                ::buffa::Inline<super::super::CodeEnrollmentProofRequest>,
+                            >::some(v.to_owned_from_source(__buffa_src)?)
+                        }
+                        None => ::buffa::MessageField::none(),
+                    },
+                    candidates: self
+                        .candidates
+                        .iter()
+                        .map(|v| v.to_owned_from_source(__buffa_src))
+                        .collect::<::core::result::Result<_, ::buffa::DecodeError>>()?,
+                    __buffa_unknown_fields: self
+                        .__buffa_unknown_fields
+                        .to_owned()?
+                        .into(),
+                    ..::core::default::Default::default()
+                })
+            }
+        }
+        impl<'a> ::buffa::ViewEncode<'a> for CompleteCodeEnrollmentRequestView<'a> {
+            #[allow(clippy::needless_borrow, clippy::let_and_return)]
+            fn compute_size(&self, __cache: &mut ::buffa::SizeCache) -> u32 {
+                #[allow(unused_imports)]
+                use ::buffa::Enumeration as _;
+                let mut size = 0u64;
+                if self.proof.is_set() {
+                    let __slot = __cache.reserve();
+                    let inner_size = self.proof.compute_size(__cache);
+                    __cache.set(__slot, inner_size);
+                    size
+                        += 1u64 + ::buffa::encoding::varint_len(inner_size as u64) as u64
+                            + inner_size as u64;
+                }
+                for v in &self.candidates {
+                    let __slot = __cache.reserve();
+                    let inner_size = v.compute_size(__cache);
+                    __cache.set(__slot, inner_size);
+                    size
+                        += 1u64 + ::buffa::encoding::varint_len(inner_size as u64) as u64
+                            + inner_size as u64;
+                }
+                size += self.__buffa_unknown_fields.encoded_len() as u64;
+                ::buffa::saturate_size(size)
+            }
+            #[allow(clippy::needless_borrow)]
+            fn write_to(
+                &self,
+                __cache: &mut ::buffa::SizeCache,
+                buf: &mut impl ::buffa::EncodeSink,
+            ) {
+                #[allow(unused_imports)]
+                use ::buffa::Enumeration as _;
+                if self.proof.is_set() {
+                    ::buffa::types::put_len_delimited_header(
+                        1u32,
+                        u64::from(__cache.consume_next()),
+                        buf,
+                    );
+                    self.proof.write_to(__cache, buf);
+                }
+                for v in &self.candidates {
+                    ::buffa::types::put_len_delimited_header(
+                        2u32,
+                        u64::from(__cache.consume_next()),
+                        buf,
+                    );
+                    v.write_to(__cache, buf);
+                }
+                self.__buffa_unknown_fields.write_to(buf);
+            }
+        }
+        impl<'a> ::buffa::MessageName for CompleteCodeEnrollmentRequestView<'a> {
+            const PACKAGE: &'static str = "azami.v1";
+            const NAME: &'static str = "CompleteCodeEnrollmentRequest";
+            const FULL_NAME: &'static str = "azami.v1.CompleteCodeEnrollmentRequest";
+            const TYPE_URL: &'static str = "type.googleapis.com/azami.v1.CompleteCodeEnrollmentRequest";
+        }
+        ::buffa::impl_default_view_instance!(CompleteCodeEnrollmentRequestView);
+        ::buffa::impl_view_reborrow!(CompleteCodeEnrollmentRequestView);
+        /** Self-contained, `'static` owned view of a `CompleteCodeEnrollmentRequest` message.
+
+ Wraps [`::buffa::OwnedView`]`<`[`CompleteCodeEnrollmentRequestView`]`<'static>>`: the decoded view and the [`::buffa::bytes::Bytes`] buffer it borrows from travel together, so the handle is `'static` and `Send + Sync` — suitable for async handlers, spawned tasks, and anywhere a `'static` bound is required.
+
+ Field accessors return borrows tied to `&self`. Use [`Self::view`] to get the full [`CompleteCodeEnrollmentRequestView`] when you need struct patterns, iteration helpers, or to pass the view to lifetime-parameterised code.*/
+        #[derive(Clone, Debug)]
+        pub struct CompleteCodeEnrollmentRequestOwnedView(
+            ::buffa::OwnedView<CompleteCodeEnrollmentRequestView<'static>>,
+        );
+        impl CompleteCodeEnrollmentRequestOwnedView {
+            /// Decode an owned view from a [`::buffa::bytes::Bytes`] buffer.
+            ///
+            /// The view borrows directly from the buffer's data; the buffer is
+            /// retained inside the returned handle.
+            ///
+            /// # Errors
+            ///
+            /// Returns [`::buffa::DecodeError`] if the buffer contains invalid
+            /// protobuf data.
+            pub fn decode(
+                bytes: ::buffa::bytes::Bytes,
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                ::core::result::Result::Ok(
+                    CompleteCodeEnrollmentRequestOwnedView(
+                        ::buffa::OwnedView::decode(bytes)?,
+                    ),
+                )
+            }
+            /// Decode with custom [`::buffa::DecodeOptions`] (recursion limit,
+            /// max message size).
+            ///
+            /// # Errors
+            ///
+            /// Returns [`::buffa::DecodeError`] if the buffer is invalid or
+            /// exceeds the configured limits.
+            pub fn decode_with_options(
+                bytes: ::buffa::bytes::Bytes,
+                opts: &::buffa::DecodeOptions,
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                ::core::result::Result::Ok(
+                    CompleteCodeEnrollmentRequestOwnedView(
+                        ::buffa::OwnedView::decode_with_options(bytes, opts)?,
+                    ),
+                )
+            }
+            /// Build from an owned message via an encode → decode round-trip.
+            ///
+            /// # Errors
+            ///
+            /// Returns [`::buffa::DecodeError::MessageTooLarge`] if the
+            /// message's encoded size exceeds the 2 GiB protobuf limit, or
+            /// another [`::buffa::DecodeError`] if the re-encoded bytes are
+            /// somehow invalid (should not happen for well-formed messages).
+            pub fn from_owned(
+                msg: &super::super::CompleteCodeEnrollmentRequest,
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                ::core::result::Result::Ok(
+                    CompleteCodeEnrollmentRequestOwnedView(
+                        ::buffa::OwnedView::from_owned(msg)?,
+                    ),
+                )
+            }
+            /// Borrow the full [`CompleteCodeEnrollmentRequestView`] with its lifetime tied to `&self`.
+            #[must_use]
+            pub fn view(&self) -> &CompleteCodeEnrollmentRequestView<'_> {
+                self.0.reborrow()
+            }
+            /// Convert to the owned message type.
+            ///
+            /// Infallible: this type's constructors wire-decode their
+            /// buffer, and a view produced by wire decoding always
+            /// converts. Delegates to [`::buffa::OwnedView::to_owned_message`],
+            /// whose contract also governs handles converted from a raw
+            /// [`::buffa::OwnedView`].
+            #[must_use]
+            pub fn to_owned_message(
+                &self,
+            ) -> super::super::CompleteCodeEnrollmentRequest {
+                self.0.to_owned_message()
+            }
+            /// The underlying bytes buffer.
+            #[must_use]
+            pub fn bytes(&self) -> &::buffa::bytes::Bytes {
+                self.0.bytes()
+            }
+            /// Consume the handle, returning the underlying bytes buffer.
+            #[must_use]
+            pub fn into_bytes(self) -> ::buffa::bytes::Bytes {
+                self.0.into_bytes()
+            }
+            /// Field 1: `proof`
+            #[must_use]
+            pub fn proof(
+                &self,
+            ) -> &::buffa::MessageFieldView<
+                super::super::__buffa::view::CodeEnrollmentProofRequestView<'_>,
+            > {
+                &self.0.reborrow().proof
+            }
+            /// Supply every requested scope in one RPC. The server activates all or none.
+            ///
+            /// Field 2: `candidates`
+            #[must_use]
+            pub fn candidates(
+                &self,
+            ) -> &::buffa::RepeatedView<
+                '_,
+                super::super::__buffa::view::CodeEnrollmentBearerProofView<'_>,
+            > {
+                &self.0.reborrow().candidates
+            }
+        }
+        impl ::core::convert::From<
+            ::buffa::OwnedView<CompleteCodeEnrollmentRequestView<'static>>,
+        > for CompleteCodeEnrollmentRequestOwnedView {
+            fn from(
+                inner: ::buffa::OwnedView<CompleteCodeEnrollmentRequestView<'static>>,
+            ) -> Self {
+                CompleteCodeEnrollmentRequestOwnedView(inner)
+            }
+        }
+        impl ::core::convert::From<CompleteCodeEnrollmentRequestOwnedView>
+        for ::buffa::OwnedView<CompleteCodeEnrollmentRequestView<'static>> {
+            fn from(wrapper: CompleteCodeEnrollmentRequestOwnedView) -> Self {
+                wrapper.0
+            }
+        }
+        impl ::core::convert::AsRef<
+            ::buffa::OwnedView<CompleteCodeEnrollmentRequestView<'static>>,
+        > for CompleteCodeEnrollmentRequestOwnedView {
+            fn as_ref(
+                &self,
+            ) -> &::buffa::OwnedView<CompleteCodeEnrollmentRequestView<'static>> {
+                &self.0
+            }
+        }
+        impl ::buffa::HasMessageView for super::super::CompleteCodeEnrollmentRequest {
+            type View<'a> = CompleteCodeEnrollmentRequestView<'a>;
+            type ViewHandle = CompleteCodeEnrollmentRequestOwnedView;
+        }
+        #[derive(Clone, Default)]
+        pub struct CodeEnrollmentBearerProofView<'a> {
+            /// Field 1: `scope`
+            pub scope: ::buffa::EnumValue<super::super::EnrollmentScope>,
+            /// Secret exact bytes of the candidate bearer, never returned by the server.
+            ///
+            /// Field 2: `bearer`
+            pub bearer: &'a [u8],
+            pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
+        }
+        impl<'a> ::core::fmt::Debug for CodeEnrollmentBearerProofView<'a> {
+            fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+                f.debug_struct("CodeEnrollmentBearerProofView")
+                    .field("scope", &self.scope)
+                    .field("bearer", &::core::format_args!("[REDACTED]"))
+                    .finish()
+            }
+        }
+        impl<'a> ::buffa::MessageView<'a> for CodeEnrollmentBearerProofView<'a> {
+            type Owned = super::super::CodeEnrollmentBearerProof;
+            fn decode_view(
+                buf: &'a [u8],
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                let __limit = ::core::cell::Cell::new(
+                    ::buffa::DEFAULT_UNKNOWN_FIELD_LIMIT,
+                );
+                let __elem = ::core::cell::Cell::new(
+                    ::buffa::DEFAULT_ELEMENT_MEMORY_LIMIT,
+                );
+                <Self as ::buffa::MessageView>::decode_view_ctx(
+                    buf,
+                    ::buffa::DecodeContext::new(::buffa::RECURSION_LIMIT, &__limit)
+                        .with_element_memory(&__elem),
+                )
+            }
+            fn decode_view_with_ctx(
+                buf: &'a [u8],
+                ctx: ::buffa::DecodeContext<'_>,
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                <Self as ::buffa::MessageView>::decode_view_ctx(buf, ctx)
+            }
+            #[inline]
+            fn merge_view_field(
+                &mut self,
+                tag: ::buffa::encoding::Tag,
+                cur: &'a [u8],
+                before_tag: &'a [u8],
+                ctx: ::buffa::DecodeContext<'_>,
+            ) -> ::core::result::Result<&'a [u8], ::buffa::DecodeError> {
+                let _ = ctx;
+                #[allow(unused_variables)]
+                let view = self;
+                let mut cur = cur;
+                match tag.field_number() {
+                    1u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::Varint,
+                        )?;
+                        view.scope = ::buffa::EnumValue::from(
+                            ::buffa::types::decode_int32(&mut cur)?,
+                        );
+                    }
+                    2u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        view.bearer = ::buffa::types::borrow_bytes(&mut cur)?;
+                    }
+                    _ => {
+                        ::buffa::encoding::skip_field_depth(tag, &mut cur, ctx.depth())?;
+                        let span_len = before_tag.len() - cur.len();
+                        view.__buffa_unknown_fields
+                            .push_record(before_tag, span_len, ctx)?;
+                    }
+                }
+                ::core::result::Result::Ok(cur)
+            }
+            fn to_owned_message(
+                &self,
+            ) -> ::core::result::Result<
+                super::super::CodeEnrollmentBearerProof,
+                ::buffa::DecodeError,
+            > {
+                self.to_owned_from_source(None)
+            }
+            #[allow(clippy::useless_conversion, clippy::needless_update)]
+            fn to_owned_from_source(
+                &self,
+                __buffa_src: ::core::option::Option<&::buffa::bytes::Bytes>,
+            ) -> ::core::result::Result<
+                super::super::CodeEnrollmentBearerProof,
+                ::buffa::DecodeError,
+            > {
+                #[allow(unused_imports)]
+                use ::buffa::alloc::string::ToString as _;
+                let _ = __buffa_src;
+                ::core::result::Result::Ok(super::super::CodeEnrollmentBearerProof {
+                    scope: self.scope,
+                    bearer: (self.bearer).to_vec(),
+                    __buffa_unknown_fields: self
+                        .__buffa_unknown_fields
+                        .to_owned()?
+                        .into(),
+                    ..::core::default::Default::default()
+                })
+            }
+        }
+        impl<'a> ::buffa::ViewEncode<'a> for CodeEnrollmentBearerProofView<'a> {
+            #[allow(clippy::needless_borrow, clippy::let_and_return)]
+            fn compute_size(&self, _cache: &mut ::buffa::SizeCache) -> u32 {
+                #[allow(unused_imports)]
+                use ::buffa::Enumeration as _;
+                let mut size = 0u64;
+                {
+                    let val = self.scope.to_i32();
+                    if val != 0 {
+                        size += 1u64 + ::buffa::types::int32_encoded_len(val) as u64;
+                    }
+                }
+                if !self.bearer.is_empty() {
+                    size
+                        += 1u64 + ::buffa::types::bytes_encoded_len(&self.bearer) as u64;
+                }
+                size += self.__buffa_unknown_fields.encoded_len() as u64;
+                ::buffa::saturate_size(size)
+            }
+            #[allow(clippy::needless_borrow)]
+            fn write_to(
+                &self,
+                _cache: &mut ::buffa::SizeCache,
+                buf: &mut impl ::buffa::EncodeSink,
+            ) {
+                #[allow(unused_imports)]
+                use ::buffa::Enumeration as _;
+                {
+                    let val = self.scope.to_i32();
+                    if val != 0 {
+                        ::buffa::types::put_int32_field(1u32, val, buf);
+                    }
+                }
+                if !self.bearer.is_empty() {
+                    ::buffa::types::put_shared_bytes_field(2u32, &self.bearer, buf);
+                }
+                self.__buffa_unknown_fields.write_to(buf);
+            }
+        }
+        impl<'a> ::buffa::MessageName for CodeEnrollmentBearerProofView<'a> {
+            const PACKAGE: &'static str = "azami.v1";
+            const NAME: &'static str = "CodeEnrollmentBearerProof";
+            const FULL_NAME: &'static str = "azami.v1.CodeEnrollmentBearerProof";
+            const TYPE_URL: &'static str = "type.googleapis.com/azami.v1.CodeEnrollmentBearerProof";
+        }
+        ::buffa::impl_default_view_instance!(CodeEnrollmentBearerProofView);
+        ::buffa::impl_view_reborrow!(CodeEnrollmentBearerProofView);
+        /** Self-contained, `'static` owned view of a `CodeEnrollmentBearerProof` message.
+
+ Wraps [`::buffa::OwnedView`]`<`[`CodeEnrollmentBearerProofView`]`<'static>>`: the decoded view and the [`::buffa::bytes::Bytes`] buffer it borrows from travel together, so the handle is `'static` and `Send + Sync` — suitable for async handlers, spawned tasks, and anywhere a `'static` bound is required.
+
+ Field accessors return borrows tied to `&self`. Use [`Self::view`] to get the full [`CodeEnrollmentBearerProofView`] when you need struct patterns, iteration helpers, or to pass the view to lifetime-parameterised code.*/
+        #[derive(Clone, Debug)]
+        pub struct CodeEnrollmentBearerProofOwnedView(
+            ::buffa::OwnedView<CodeEnrollmentBearerProofView<'static>>,
+        );
+        impl CodeEnrollmentBearerProofOwnedView {
+            /// Decode an owned view from a [`::buffa::bytes::Bytes`] buffer.
+            ///
+            /// The view borrows directly from the buffer's data; the buffer is
+            /// retained inside the returned handle.
+            ///
+            /// # Errors
+            ///
+            /// Returns [`::buffa::DecodeError`] if the buffer contains invalid
+            /// protobuf data.
+            pub fn decode(
+                bytes: ::buffa::bytes::Bytes,
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                ::core::result::Result::Ok(
+                    CodeEnrollmentBearerProofOwnedView(
+                        ::buffa::OwnedView::decode(bytes)?,
+                    ),
+                )
+            }
+            /// Decode with custom [`::buffa::DecodeOptions`] (recursion limit,
+            /// max message size).
+            ///
+            /// # Errors
+            ///
+            /// Returns [`::buffa::DecodeError`] if the buffer is invalid or
+            /// exceeds the configured limits.
+            pub fn decode_with_options(
+                bytes: ::buffa::bytes::Bytes,
+                opts: &::buffa::DecodeOptions,
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                ::core::result::Result::Ok(
+                    CodeEnrollmentBearerProofOwnedView(
+                        ::buffa::OwnedView::decode_with_options(bytes, opts)?,
+                    ),
+                )
+            }
+            /// Build from an owned message via an encode → decode round-trip.
+            ///
+            /// # Errors
+            ///
+            /// Returns [`::buffa::DecodeError::MessageTooLarge`] if the
+            /// message's encoded size exceeds the 2 GiB protobuf limit, or
+            /// another [`::buffa::DecodeError`] if the re-encoded bytes are
+            /// somehow invalid (should not happen for well-formed messages).
+            pub fn from_owned(
+                msg: &super::super::CodeEnrollmentBearerProof,
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                ::core::result::Result::Ok(
+                    CodeEnrollmentBearerProofOwnedView(
+                        ::buffa::OwnedView::from_owned(msg)?,
+                    ),
+                )
+            }
+            /// Borrow the full [`CodeEnrollmentBearerProofView`] with its lifetime tied to `&self`.
+            #[must_use]
+            pub fn view(&self) -> &CodeEnrollmentBearerProofView<'_> {
+                self.0.reborrow()
+            }
+            /// Convert to the owned message type.
+            ///
+            /// Infallible: this type's constructors wire-decode their
+            /// buffer, and a view produced by wire decoding always
+            /// converts. Delegates to [`::buffa::OwnedView::to_owned_message`],
+            /// whose contract also governs handles converted from a raw
+            /// [`::buffa::OwnedView`].
+            #[must_use]
+            pub fn to_owned_message(&self) -> super::super::CodeEnrollmentBearerProof {
+                self.0.to_owned_message()
+            }
+            /// The underlying bytes buffer.
+            #[must_use]
+            pub fn bytes(&self) -> &::buffa::bytes::Bytes {
+                self.0.bytes()
+            }
+            /// Consume the handle, returning the underlying bytes buffer.
+            #[must_use]
+            pub fn into_bytes(self) -> ::buffa::bytes::Bytes {
+                self.0.into_bytes()
+            }
+            /// Field 1: `scope`
+            #[must_use]
+            pub fn scope(&self) -> ::buffa::EnumValue<super::super::EnrollmentScope> {
+                self.0.reborrow().scope
+            }
+            /// Secret exact bytes of the candidate bearer, never returned by the server.
+            ///
+            /// Field 2: `bearer`
+            #[must_use]
+            pub fn bearer(&self) -> &'_ [u8] {
+                self.0.reborrow().bearer
+            }
+        }
+        impl ::core::convert::From<
+            ::buffa::OwnedView<CodeEnrollmentBearerProofView<'static>>,
+        > for CodeEnrollmentBearerProofOwnedView {
+            fn from(
+                inner: ::buffa::OwnedView<CodeEnrollmentBearerProofView<'static>>,
+            ) -> Self {
+                CodeEnrollmentBearerProofOwnedView(inner)
+            }
+        }
+        impl ::core::convert::From<CodeEnrollmentBearerProofOwnedView>
+        for ::buffa::OwnedView<CodeEnrollmentBearerProofView<'static>> {
+            fn from(wrapper: CodeEnrollmentBearerProofOwnedView) -> Self {
+                wrapper.0
+            }
+        }
+        impl ::core::convert::AsRef<
+            ::buffa::OwnedView<CodeEnrollmentBearerProofView<'static>>,
+        > for CodeEnrollmentBearerProofOwnedView {
+            fn as_ref(
+                &self,
+            ) -> &::buffa::OwnedView<CodeEnrollmentBearerProofView<'static>> {
+                &self.0
+            }
+        }
+        impl ::buffa::HasMessageView for super::super::CodeEnrollmentBearerProof {
+            type View<'a> = CodeEnrollmentBearerProofView<'a>;
+            type ViewHandle = CodeEnrollmentBearerProofOwnedView;
+        }
+        #[derive(Clone, Debug, Default)]
+        pub struct CancelCodeEnrollmentByOperatorRequestView<'a> {
+            /// Field 1: `attempt_id`
+            pub attempt_id: &'a str,
+            pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
+        }
+        impl<'a> ::buffa::MessageView<'a>
+        for CancelCodeEnrollmentByOperatorRequestView<'a> {
+            type Owned = super::super::CancelCodeEnrollmentByOperatorRequest;
+            fn decode_view(
+                buf: &'a [u8],
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                let __limit = ::core::cell::Cell::new(
+                    ::buffa::DEFAULT_UNKNOWN_FIELD_LIMIT,
+                );
+                let __elem = ::core::cell::Cell::new(
+                    ::buffa::DEFAULT_ELEMENT_MEMORY_LIMIT,
+                );
+                <Self as ::buffa::MessageView>::decode_view_ctx(
+                    buf,
+                    ::buffa::DecodeContext::new(::buffa::RECURSION_LIMIT, &__limit)
+                        .with_element_memory(&__elem),
+                )
+            }
+            fn decode_view_with_ctx(
+                buf: &'a [u8],
+                ctx: ::buffa::DecodeContext<'_>,
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                <Self as ::buffa::MessageView>::decode_view_ctx(buf, ctx)
+            }
+            #[inline]
+            fn merge_view_field(
+                &mut self,
+                tag: ::buffa::encoding::Tag,
+                cur: &'a [u8],
+                before_tag: &'a [u8],
+                ctx: ::buffa::DecodeContext<'_>,
+            ) -> ::core::result::Result<&'a [u8], ::buffa::DecodeError> {
+                let _ = ctx;
+                #[allow(unused_variables)]
+                let view = self;
+                let mut cur = cur;
+                match tag.field_number() {
+                    1u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        view.attempt_id = ::buffa::types::borrow_str(&mut cur)?;
+                    }
+                    _ => {
+                        ::buffa::encoding::skip_field_depth(tag, &mut cur, ctx.depth())?;
+                        let span_len = before_tag.len() - cur.len();
+                        view.__buffa_unknown_fields
+                            .push_record(before_tag, span_len, ctx)?;
+                    }
+                }
+                ::core::result::Result::Ok(cur)
+            }
+            fn to_owned_message(
+                &self,
+            ) -> ::core::result::Result<
+                super::super::CancelCodeEnrollmentByOperatorRequest,
+                ::buffa::DecodeError,
+            > {
+                self.to_owned_from_source(None)
+            }
+            #[allow(clippy::useless_conversion, clippy::needless_update)]
+            fn to_owned_from_source(
+                &self,
+                __buffa_src: ::core::option::Option<&::buffa::bytes::Bytes>,
+            ) -> ::core::result::Result<
+                super::super::CancelCodeEnrollmentByOperatorRequest,
+                ::buffa::DecodeError,
+            > {
+                #[allow(unused_imports)]
+                use ::buffa::alloc::string::ToString as _;
+                let _ = __buffa_src;
+                ::core::result::Result::Ok(super::super::CancelCodeEnrollmentByOperatorRequest {
+                    attempt_id: self.attempt_id.to_string(),
+                    __buffa_unknown_fields: self
+                        .__buffa_unknown_fields
+                        .to_owned()?
+                        .into(),
+                    ..::core::default::Default::default()
+                })
+            }
+        }
+        impl<'a> ::buffa::ViewEncode<'a>
+        for CancelCodeEnrollmentByOperatorRequestView<'a> {
+            #[allow(clippy::needless_borrow, clippy::let_and_return)]
+            fn compute_size(&self, _cache: &mut ::buffa::SizeCache) -> u32 {
+                #[allow(unused_imports)]
+                use ::buffa::Enumeration as _;
+                let mut size = 0u64;
+                if !self.attempt_id.is_empty() {
+                    size
+                        += 1u64
+                            + ::buffa::types::string_encoded_len(&self.attempt_id)
+                                as u64;
+                }
+                size += self.__buffa_unknown_fields.encoded_len() as u64;
+                ::buffa::saturate_size(size)
+            }
+            #[allow(clippy::needless_borrow)]
+            fn write_to(
+                &self,
+                _cache: &mut ::buffa::SizeCache,
+                buf: &mut impl ::buffa::EncodeSink,
+            ) {
+                #[allow(unused_imports)]
+                use ::buffa::Enumeration as _;
+                if !self.attempt_id.is_empty() {
+                    ::buffa::types::put_string_field(1u32, &self.attempt_id, buf);
+                }
+                self.__buffa_unknown_fields.write_to(buf);
+            }
+        }
+        impl<'a> ::buffa::MessageName for CancelCodeEnrollmentByOperatorRequestView<'a> {
+            const PACKAGE: &'static str = "azami.v1";
+            const NAME: &'static str = "CancelCodeEnrollmentByOperatorRequest";
+            const FULL_NAME: &'static str = "azami.v1.CancelCodeEnrollmentByOperatorRequest";
+            const TYPE_URL: &'static str = "type.googleapis.com/azami.v1.CancelCodeEnrollmentByOperatorRequest";
+        }
+        ::buffa::impl_default_view_instance!(CancelCodeEnrollmentByOperatorRequestView);
+        ::buffa::impl_view_reborrow!(CancelCodeEnrollmentByOperatorRequestView);
+        /** Self-contained, `'static` owned view of a `CancelCodeEnrollmentByOperatorRequest` message.
+
+ Wraps [`::buffa::OwnedView`]`<`[`CancelCodeEnrollmentByOperatorRequestView`]`<'static>>`: the decoded view and the [`::buffa::bytes::Bytes`] buffer it borrows from travel together, so the handle is `'static` and `Send + Sync` — suitable for async handlers, spawned tasks, and anywhere a `'static` bound is required.
+
+ Field accessors return borrows tied to `&self`. Use [`Self::view`] to get the full [`CancelCodeEnrollmentByOperatorRequestView`] when you need struct patterns, iteration helpers, or to pass the view to lifetime-parameterised code.*/
+        #[derive(Clone, Debug)]
+        pub struct CancelCodeEnrollmentByOperatorRequestOwnedView(
+            ::buffa::OwnedView<CancelCodeEnrollmentByOperatorRequestView<'static>>,
+        );
+        impl CancelCodeEnrollmentByOperatorRequestOwnedView {
+            /// Decode an owned view from a [`::buffa::bytes::Bytes`] buffer.
+            ///
+            /// The view borrows directly from the buffer's data; the buffer is
+            /// retained inside the returned handle.
+            ///
+            /// # Errors
+            ///
+            /// Returns [`::buffa::DecodeError`] if the buffer contains invalid
+            /// protobuf data.
+            pub fn decode(
+                bytes: ::buffa::bytes::Bytes,
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                ::core::result::Result::Ok(
+                    CancelCodeEnrollmentByOperatorRequestOwnedView(
+                        ::buffa::OwnedView::decode(bytes)?,
+                    ),
+                )
+            }
+            /// Decode with custom [`::buffa::DecodeOptions`] (recursion limit,
+            /// max message size).
+            ///
+            /// # Errors
+            ///
+            /// Returns [`::buffa::DecodeError`] if the buffer is invalid or
+            /// exceeds the configured limits.
+            pub fn decode_with_options(
+                bytes: ::buffa::bytes::Bytes,
+                opts: &::buffa::DecodeOptions,
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                ::core::result::Result::Ok(
+                    CancelCodeEnrollmentByOperatorRequestOwnedView(
+                        ::buffa::OwnedView::decode_with_options(bytes, opts)?,
+                    ),
+                )
+            }
+            /// Build from an owned message via an encode → decode round-trip.
+            ///
+            /// # Errors
+            ///
+            /// Returns [`::buffa::DecodeError::MessageTooLarge`] if the
+            /// message's encoded size exceeds the 2 GiB protobuf limit, or
+            /// another [`::buffa::DecodeError`] if the re-encoded bytes are
+            /// somehow invalid (should not happen for well-formed messages).
+            pub fn from_owned(
+                msg: &super::super::CancelCodeEnrollmentByOperatorRequest,
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                ::core::result::Result::Ok(
+                    CancelCodeEnrollmentByOperatorRequestOwnedView(
+                        ::buffa::OwnedView::from_owned(msg)?,
+                    ),
+                )
+            }
+            /// Borrow the full [`CancelCodeEnrollmentByOperatorRequestView`] with its lifetime tied to `&self`.
+            #[must_use]
+            pub fn view(&self) -> &CancelCodeEnrollmentByOperatorRequestView<'_> {
+                self.0.reborrow()
+            }
+            /// Convert to the owned message type.
+            ///
+            /// Infallible: this type's constructors wire-decode their
+            /// buffer, and a view produced by wire decoding always
+            /// converts. Delegates to [`::buffa::OwnedView::to_owned_message`],
+            /// whose contract also governs handles converted from a raw
+            /// [`::buffa::OwnedView`].
+            #[must_use]
+            pub fn to_owned_message(
+                &self,
+            ) -> super::super::CancelCodeEnrollmentByOperatorRequest {
+                self.0.to_owned_message()
+            }
+            /// The underlying bytes buffer.
+            #[must_use]
+            pub fn bytes(&self) -> &::buffa::bytes::Bytes {
+                self.0.bytes()
+            }
+            /// Consume the handle, returning the underlying bytes buffer.
+            #[must_use]
+            pub fn into_bytes(self) -> ::buffa::bytes::Bytes {
+                self.0.into_bytes()
+            }
+            /// Field 1: `attempt_id`
+            #[must_use]
+            pub fn attempt_id(&self) -> &'_ str {
+                self.0.reborrow().attempt_id
+            }
+        }
+        impl ::core::convert::From<
+            ::buffa::OwnedView<CancelCodeEnrollmentByOperatorRequestView<'static>>,
+        > for CancelCodeEnrollmentByOperatorRequestOwnedView {
+            fn from(
+                inner: ::buffa::OwnedView<
+                    CancelCodeEnrollmentByOperatorRequestView<'static>,
+                >,
+            ) -> Self {
+                CancelCodeEnrollmentByOperatorRequestOwnedView(inner)
+            }
+        }
+        impl ::core::convert::From<CancelCodeEnrollmentByOperatorRequestOwnedView>
+        for ::buffa::OwnedView<CancelCodeEnrollmentByOperatorRequestView<'static>> {
+            fn from(wrapper: CancelCodeEnrollmentByOperatorRequestOwnedView) -> Self {
+                wrapper.0
+            }
+        }
+        impl ::core::convert::AsRef<
+            ::buffa::OwnedView<CancelCodeEnrollmentByOperatorRequestView<'static>>,
+        > for CancelCodeEnrollmentByOperatorRequestOwnedView {
+            fn as_ref(
+                &self,
+            ) -> &::buffa::OwnedView<
+                CancelCodeEnrollmentByOperatorRequestView<'static>,
+            > {
+                &self.0
+            }
+        }
+        impl ::buffa::HasMessageView
+        for super::super::CancelCodeEnrollmentByOperatorRequest {
+            type View<'a> = CancelCodeEnrollmentByOperatorRequestView<'a>;
+            type ViewHandle = CancelCodeEnrollmentByOperatorRequestOwnedView;
+        }
+        #[derive(Clone, Debug, Default)]
+        pub struct CodeEnrollmentResponseView<'a> {
+            pub outcome: ::core::option::Option<
+                super::super::__buffa::view::oneof::code_enrollment_response::Outcome<'a>,
+            >,
+            pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
+        }
+        impl<'a> ::buffa::MessageView<'a> for CodeEnrollmentResponseView<'a> {
+            type Owned = super::super::CodeEnrollmentResponse;
+            fn decode_view(
+                buf: &'a [u8],
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                let __limit = ::core::cell::Cell::new(
+                    ::buffa::DEFAULT_UNKNOWN_FIELD_LIMIT,
+                );
+                let __elem = ::core::cell::Cell::new(
+                    ::buffa::DEFAULT_ELEMENT_MEMORY_LIMIT,
+                );
+                <Self as ::buffa::MessageView>::decode_view_ctx(
+                    buf,
+                    ::buffa::DecodeContext::new(::buffa::RECURSION_LIMIT, &__limit)
+                        .with_element_memory(&__elem),
+                )
+            }
+            fn decode_view_with_ctx(
+                buf: &'a [u8],
+                ctx: ::buffa::DecodeContext<'_>,
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                <Self as ::buffa::MessageView>::decode_view_ctx(buf, ctx)
+            }
+            #[inline]
+            fn merge_view_field(
+                &mut self,
+                tag: ::buffa::encoding::Tag,
+                cur: &'a [u8],
+                before_tag: &'a [u8],
+                ctx: ::buffa::DecodeContext<'_>,
+            ) -> ::core::result::Result<&'a [u8], ::buffa::DecodeError> {
+                let _ = ctx;
+                #[allow(unused_variables)]
+                let view = self;
+                let mut cur = cur;
+                match tag.field_number() {
+                    1u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        let __sub_ctx = ctx.descend()?;
+                        let sub = ::buffa::types::borrow_bytes(&mut cur)?;
+                        if let Some(
+                            super::super::__buffa::view::oneof::code_enrollment_response::Outcome::Attempt(
+                                ref mut existing,
+                            ),
+                        ) = view.outcome
+                        {
+                            ::buffa::MessageView::merge_into_view(
+                                &mut **existing,
+                                sub,
+                                __sub_ctx,
+                            )?;
+                        } else {
+                            view.outcome = Some(
+                                super::super::__buffa::view::oneof::code_enrollment_response::Outcome::Attempt(
+                                    ::buffa::alloc::boxed::Box::new(
+                                        <super::super::__buffa::view::CodeEnrollmentAttemptView as ::buffa::MessageView>::decode_view_ctx(
+                                            sub,
+                                            __sub_ctx,
+                                        )?,
+                                    ),
+                                ),
+                            );
+                        }
+                    }
+                    2u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        let __sub_ctx = ctx.descend()?;
+                        let sub = ::buffa::types::borrow_bytes(&mut cur)?;
+                        if let Some(
+                            super::super::__buffa::view::oneof::code_enrollment_response::Outcome::Rejection(
+                                ref mut existing,
+                            ),
+                        ) = view.outcome
+                        {
+                            ::buffa::MessageView::merge_into_view(
+                                &mut **existing,
+                                sub,
+                                __sub_ctx,
+                            )?;
+                        } else {
+                            view.outcome = Some(
+                                super::super::__buffa::view::oneof::code_enrollment_response::Outcome::Rejection(
+                                    ::buffa::alloc::boxed::Box::new(
+                                        <super::super::__buffa::view::CodeEnrollmentRejectionView as ::buffa::MessageView>::decode_view_ctx(
+                                            sub,
+                                            __sub_ctx,
+                                        )?,
+                                    ),
+                                ),
+                            );
+                        }
+                    }
+                    _ => {
+                        ::buffa::encoding::skip_field_depth(tag, &mut cur, ctx.depth())?;
+                        let span_len = before_tag.len() - cur.len();
+                        view.__buffa_unknown_fields
+                            .push_record(before_tag, span_len, ctx)?;
+                    }
+                }
+                ::core::result::Result::Ok(cur)
+            }
+            fn to_owned_message(
+                &self,
+            ) -> ::core::result::Result<
+                super::super::CodeEnrollmentResponse,
+                ::buffa::DecodeError,
+            > {
+                self.to_owned_from_source(None)
+            }
+            #[allow(clippy::useless_conversion, clippy::needless_update)]
+            fn to_owned_from_source(
+                &self,
+                __buffa_src: ::core::option::Option<&::buffa::bytes::Bytes>,
+            ) -> ::core::result::Result<
+                super::super::CodeEnrollmentResponse,
+                ::buffa::DecodeError,
+            > {
+                #[allow(unused_imports)]
+                use ::buffa::alloc::string::ToString as _;
+                let _ = __buffa_src;
+                ::core::result::Result::Ok(super::super::CodeEnrollmentResponse {
+                    outcome: match self.outcome.as_ref() {
+                        ::core::option::Option::Some(v) => {
+                            ::core::option::Option::Some(
+                                match v {
+                                    super::super::__buffa::view::oneof::code_enrollment_response::Outcome::Attempt(
+                                        v,
+                                    ) => {
+                                        super::super::__buffa::oneof::code_enrollment_response::Outcome::Attempt(
+                                            ::buffa::alloc::boxed::Box::new(
+                                                v.to_owned_from_source(__buffa_src)?,
+                                            ),
+                                        )
+                                    }
+                                    super::super::__buffa::view::oneof::code_enrollment_response::Outcome::Rejection(
+                                        v,
+                                    ) => {
+                                        super::super::__buffa::oneof::code_enrollment_response::Outcome::Rejection(
+                                            ::buffa::alloc::boxed::Box::new(
+                                                v.to_owned_from_source(__buffa_src)?,
+                                            ),
+                                        )
+                                    }
+                                },
+                            )
+                        }
+                        ::core::option::Option::None => ::core::option::Option::None,
+                    },
+                    __buffa_unknown_fields: self
+                        .__buffa_unknown_fields
+                        .to_owned()?
+                        .into(),
+                    ..::core::default::Default::default()
+                })
+            }
+        }
+        impl<'a> ::buffa::ViewEncode<'a> for CodeEnrollmentResponseView<'a> {
+            #[allow(clippy::needless_borrow, clippy::let_and_return)]
+            fn compute_size(&self, __cache: &mut ::buffa::SizeCache) -> u32 {
+                #[allow(unused_imports)]
+                use ::buffa::Enumeration as _;
+                let mut size = 0u64;
+                if let ::core::option::Option::Some(ref v) = self.outcome {
+                    match v {
+                        super::super::__buffa::view::oneof::code_enrollment_response::Outcome::Attempt(
+                            x,
+                        ) => {
+                            let __slot = __cache.reserve();
+                            let inner = x.compute_size(__cache);
+                            __cache.set(__slot, inner);
+                            size
+                                += 1u64 + ::buffa::encoding::varint_len(inner as u64) as u64
+                                    + inner as u64;
+                        }
+                        super::super::__buffa::view::oneof::code_enrollment_response::Outcome::Rejection(
+                            x,
+                        ) => {
+                            let __slot = __cache.reserve();
+                            let inner = x.compute_size(__cache);
+                            __cache.set(__slot, inner);
+                            size
+                                += 1u64 + ::buffa::encoding::varint_len(inner as u64) as u64
+                                    + inner as u64;
+                        }
+                    }
+                }
+                size += self.__buffa_unknown_fields.encoded_len() as u64;
+                ::buffa::saturate_size(size)
+            }
+            #[allow(clippy::needless_borrow)]
+            fn write_to(
+                &self,
+                __cache: &mut ::buffa::SizeCache,
+                buf: &mut impl ::buffa::EncodeSink,
+            ) {
+                #[allow(unused_imports)]
+                use ::buffa::Enumeration as _;
+                if let ::core::option::Option::Some(ref v) = self.outcome {
+                    match v {
+                        super::super::__buffa::view::oneof::code_enrollment_response::Outcome::Attempt(
+                            x,
+                        ) => {
+                            ::buffa::types::put_len_delimited_header(
+                                1u32,
+                                u64::from(__cache.consume_next()),
+                                buf,
+                            );
+                            x.write_to(__cache, buf);
+                        }
+                        super::super::__buffa::view::oneof::code_enrollment_response::Outcome::Rejection(
+                            x,
+                        ) => {
+                            ::buffa::types::put_len_delimited_header(
+                                2u32,
+                                u64::from(__cache.consume_next()),
+                                buf,
+                            );
+                            x.write_to(__cache, buf);
+                        }
+                    }
+                }
+                self.__buffa_unknown_fields.write_to(buf);
+            }
+        }
+        impl<'a> ::buffa::MessageName for CodeEnrollmentResponseView<'a> {
+            const PACKAGE: &'static str = "azami.v1";
+            const NAME: &'static str = "CodeEnrollmentResponse";
+            const FULL_NAME: &'static str = "azami.v1.CodeEnrollmentResponse";
+            const TYPE_URL: &'static str = "type.googleapis.com/azami.v1.CodeEnrollmentResponse";
+        }
+        ::buffa::impl_default_view_instance!(CodeEnrollmentResponseView);
+        ::buffa::impl_view_reborrow!(CodeEnrollmentResponseView);
+        /** Self-contained, `'static` owned view of a `CodeEnrollmentResponse` message.
+
+ Wraps [`::buffa::OwnedView`]`<`[`CodeEnrollmentResponseView`]`<'static>>`: the decoded view and the [`::buffa::bytes::Bytes`] buffer it borrows from travel together, so the handle is `'static` and `Send + Sync` — suitable for async handlers, spawned tasks, and anywhere a `'static` bound is required.
+
+ Field accessors return borrows tied to `&self`. Use [`Self::view`] to get the full [`CodeEnrollmentResponseView`] when you need struct patterns, iteration helpers, or to pass the view to lifetime-parameterised code.*/
+        #[derive(Clone, Debug)]
+        pub struct CodeEnrollmentResponseOwnedView(
+            ::buffa::OwnedView<CodeEnrollmentResponseView<'static>>,
+        );
+        impl CodeEnrollmentResponseOwnedView {
+            /// Decode an owned view from a [`::buffa::bytes::Bytes`] buffer.
+            ///
+            /// The view borrows directly from the buffer's data; the buffer is
+            /// retained inside the returned handle.
+            ///
+            /// # Errors
+            ///
+            /// Returns [`::buffa::DecodeError`] if the buffer contains invalid
+            /// protobuf data.
+            pub fn decode(
+                bytes: ::buffa::bytes::Bytes,
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                ::core::result::Result::Ok(
+                    CodeEnrollmentResponseOwnedView(::buffa::OwnedView::decode(bytes)?),
+                )
+            }
+            /// Decode with custom [`::buffa::DecodeOptions`] (recursion limit,
+            /// max message size).
+            ///
+            /// # Errors
+            ///
+            /// Returns [`::buffa::DecodeError`] if the buffer is invalid or
+            /// exceeds the configured limits.
+            pub fn decode_with_options(
+                bytes: ::buffa::bytes::Bytes,
+                opts: &::buffa::DecodeOptions,
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                ::core::result::Result::Ok(
+                    CodeEnrollmentResponseOwnedView(
+                        ::buffa::OwnedView::decode_with_options(bytes, opts)?,
+                    ),
+                )
+            }
+            /// Build from an owned message via an encode → decode round-trip.
+            ///
+            /// # Errors
+            ///
+            /// Returns [`::buffa::DecodeError::MessageTooLarge`] if the
+            /// message's encoded size exceeds the 2 GiB protobuf limit, or
+            /// another [`::buffa::DecodeError`] if the re-encoded bytes are
+            /// somehow invalid (should not happen for well-formed messages).
+            pub fn from_owned(
+                msg: &super::super::CodeEnrollmentResponse,
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                ::core::result::Result::Ok(
+                    CodeEnrollmentResponseOwnedView(::buffa::OwnedView::from_owned(msg)?),
+                )
+            }
+            /// Borrow the full [`CodeEnrollmentResponseView`] with its lifetime tied to `&self`.
+            #[must_use]
+            pub fn view(&self) -> &CodeEnrollmentResponseView<'_> {
+                self.0.reborrow()
+            }
+            /// Convert to the owned message type.
+            ///
+            /// Infallible: this type's constructors wire-decode their
+            /// buffer, and a view produced by wire decoding always
+            /// converts. Delegates to [`::buffa::OwnedView::to_owned_message`],
+            /// whose contract also governs handles converted from a raw
+            /// [`::buffa::OwnedView`].
+            #[must_use]
+            pub fn to_owned_message(&self) -> super::super::CodeEnrollmentResponse {
+                self.0.to_owned_message()
+            }
+            /// The underlying bytes buffer.
+            #[must_use]
+            pub fn bytes(&self) -> &::buffa::bytes::Bytes {
+                self.0.bytes()
+            }
+            /// Consume the handle, returning the underlying bytes buffer.
+            #[must_use]
+            pub fn into_bytes(self) -> ::buffa::bytes::Bytes {
+                self.0.into_bytes()
+            }
+            /// Oneof `outcome`.
+            #[must_use]
+            pub fn outcome(
+                &self,
+            ) -> ::core::option::Option<
+                &super::super::__buffa::view::oneof::code_enrollment_response::Outcome<
+                    '_,
+                >,
+            > {
+                self.0.reborrow().outcome.as_ref()
+            }
+        }
+        impl ::core::convert::From<
+            ::buffa::OwnedView<CodeEnrollmentResponseView<'static>>,
+        > for CodeEnrollmentResponseOwnedView {
+            fn from(
+                inner: ::buffa::OwnedView<CodeEnrollmentResponseView<'static>>,
+            ) -> Self {
+                CodeEnrollmentResponseOwnedView(inner)
+            }
+        }
+        impl ::core::convert::From<CodeEnrollmentResponseOwnedView>
+        for ::buffa::OwnedView<CodeEnrollmentResponseView<'static>> {
+            fn from(wrapper: CodeEnrollmentResponseOwnedView) -> Self {
+                wrapper.0
+            }
+        }
+        impl ::core::convert::AsRef<
+            ::buffa::OwnedView<CodeEnrollmentResponseView<'static>>,
+        > for CodeEnrollmentResponseOwnedView {
+            fn as_ref(
+                &self,
+            ) -> &::buffa::OwnedView<CodeEnrollmentResponseView<'static>> {
+                &self.0
+            }
+        }
+        impl ::buffa::HasMessageView for super::super::CodeEnrollmentResponse {
+            type View<'a> = CodeEnrollmentResponseView<'a>;
+            type ViewHandle = CodeEnrollmentResponseOwnedView;
+        }
+        #[derive(Clone, Debug, Default)]
+        pub struct CodeEnrollmentAttemptView<'a> {
+            /// Field 1: `attempt_id`
+            pub attempt_id: &'a str,
+            /// Field 2: `origin`
+            pub origin: &'a str,
+            /// Field 3: `state`
+            pub state: ::buffa::EnumValue<super::super::code_enrollment_attempt::State>,
+            /// Current code or completion/resume deadline, in Unix milliseconds.
+            ///
+            /// Field 4: `expires_at_unix_ms`
+            pub expires_at_unix_ms: i64,
+            /// Field 5: `effects`
+            pub effects: ::buffa::RepeatedView<
+                'a,
+                super::super::__buffa::view::CodeEnrollmentEffectView<'a>,
+            >,
+            /// Server-directed delay before the next pending poll.
+            ///
+            /// Field 6: `poll_after_ms`
+            pub poll_after_ms: ::core::option::Option<u64>,
+            pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
+        }
+        impl<'a> ::buffa::MessageView<'a> for CodeEnrollmentAttemptView<'a> {
+            type Owned = super::super::CodeEnrollmentAttempt;
+            fn decode_view(
+                buf: &'a [u8],
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                let __limit = ::core::cell::Cell::new(
+                    ::buffa::DEFAULT_UNKNOWN_FIELD_LIMIT,
+                );
+                let __elem = ::core::cell::Cell::new(
+                    ::buffa::DEFAULT_ELEMENT_MEMORY_LIMIT,
+                );
+                <Self as ::buffa::MessageView>::decode_view_ctx(
+                    buf,
+                    ::buffa::DecodeContext::new(::buffa::RECURSION_LIMIT, &__limit)
+                        .with_element_memory(&__elem),
+                )
+            }
+            fn decode_view_with_ctx(
+                buf: &'a [u8],
+                ctx: ::buffa::DecodeContext<'_>,
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                <Self as ::buffa::MessageView>::decode_view_ctx(buf, ctx)
+            }
+            #[inline]
+            fn merge_view_field(
+                &mut self,
+                tag: ::buffa::encoding::Tag,
+                cur: &'a [u8],
+                before_tag: &'a [u8],
+                ctx: ::buffa::DecodeContext<'_>,
+            ) -> ::core::result::Result<&'a [u8], ::buffa::DecodeError> {
+                let _ = ctx;
+                #[allow(unused_variables)]
+                let view = self;
+                let mut cur = cur;
+                match tag.field_number() {
+                    1u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        view.attempt_id = ::buffa::types::borrow_str(&mut cur)?;
+                    }
+                    2u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        view.origin = ::buffa::types::borrow_str(&mut cur)?;
+                    }
+                    3u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::Varint,
+                        )?;
+                        view.state = ::buffa::EnumValue::from(
+                            ::buffa::types::decode_int32(&mut cur)?,
+                        );
+                    }
+                    4u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::Varint,
+                        )?;
+                        view.expires_at_unix_ms = ::buffa::types::decode_int64(
+                            &mut cur,
+                        )?;
+                    }
+                    6u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::Varint,
+                        )?;
+                        view.poll_after_ms = Some(
+                            ::buffa::types::decode_uint64(&mut cur)?,
+                        );
+                    }
+                    5u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        let __sub_ctx = ctx.descend()?;
+                        let sub = ::buffa::types::borrow_bytes(&mut cur)?;
+                        ctx.register_element_memory(
+                            ::core::mem::size_of::<
+                                super::super::__buffa::view::CodeEnrollmentEffectView,
+                            >(),
+                        )?;
+                        view.effects
+                            .push(
+                                <super::super::__buffa::view::CodeEnrollmentEffectView as ::buffa::MessageView>::decode_view_ctx(
+                                    sub,
+                                    __sub_ctx,
+                                )?,
+                            );
+                    }
+                    _ => {
+                        ::buffa::encoding::skip_field_depth(tag, &mut cur, ctx.depth())?;
+                        let span_len = before_tag.len() - cur.len();
+                        view.__buffa_unknown_fields
+                            .push_record(before_tag, span_len, ctx)?;
+                    }
+                }
+                ::core::result::Result::Ok(cur)
+            }
+            fn to_owned_message(
+                &self,
+            ) -> ::core::result::Result<
+                super::super::CodeEnrollmentAttempt,
+                ::buffa::DecodeError,
+            > {
+                self.to_owned_from_source(None)
+            }
+            #[allow(clippy::useless_conversion, clippy::needless_update)]
+            fn to_owned_from_source(
+                &self,
+                __buffa_src: ::core::option::Option<&::buffa::bytes::Bytes>,
+            ) -> ::core::result::Result<
+                super::super::CodeEnrollmentAttempt,
+                ::buffa::DecodeError,
+            > {
+                #[allow(unused_imports)]
+                use ::buffa::alloc::string::ToString as _;
+                let _ = __buffa_src;
+                ::core::result::Result::Ok(super::super::CodeEnrollmentAttempt {
+                    attempt_id: self.attempt_id.to_string(),
+                    origin: self.origin.to_string(),
+                    state: self.state,
+                    expires_at_unix_ms: self.expires_at_unix_ms,
+                    effects: self
+                        .effects
+                        .iter()
+                        .map(|v| v.to_owned_from_source(__buffa_src))
+                        .collect::<::core::result::Result<_, ::buffa::DecodeError>>()?,
+                    poll_after_ms: self.poll_after_ms,
+                    __buffa_unknown_fields: self
+                        .__buffa_unknown_fields
+                        .to_owned()?
+                        .into(),
+                    ..::core::default::Default::default()
+                })
+            }
+        }
+        impl<'a> ::buffa::ViewEncode<'a> for CodeEnrollmentAttemptView<'a> {
+            #[allow(clippy::needless_borrow, clippy::let_and_return)]
+            fn compute_size(&self, __cache: &mut ::buffa::SizeCache) -> u32 {
+                #[allow(unused_imports)]
+                use ::buffa::Enumeration as _;
+                let mut size = 0u64;
+                if !self.attempt_id.is_empty() {
+                    size
+                        += 1u64
+                            + ::buffa::types::string_encoded_len(&self.attempt_id)
+                                as u64;
+                }
+                if !self.origin.is_empty() {
+                    size
+                        += 1u64
+                            + ::buffa::types::string_encoded_len(&self.origin) as u64;
+                }
+                {
+                    let val = self.state.to_i32();
+                    if val != 0 {
+                        size += 1u64 + ::buffa::types::int32_encoded_len(val) as u64;
+                    }
+                }
+                if self.expires_at_unix_ms != 0i64 {
+                    size
+                        += 1u64
+                            + ::buffa::types::int64_encoded_len(self.expires_at_unix_ms)
+                                as u64;
+                }
+                for v in &self.effects {
+                    let __slot = __cache.reserve();
+                    let inner_size = v.compute_size(__cache);
+                    __cache.set(__slot, inner_size);
+                    size
+                        += 1u64 + ::buffa::encoding::varint_len(inner_size as u64) as u64
+                            + inner_size as u64;
+                }
+                if let Some(v) = self.poll_after_ms {
+                    size += 1u64 + ::buffa::types::uint64_encoded_len(v) as u64;
+                }
+                size += self.__buffa_unknown_fields.encoded_len() as u64;
+                ::buffa::saturate_size(size)
+            }
+            #[allow(clippy::needless_borrow)]
+            fn write_to(
+                &self,
+                __cache: &mut ::buffa::SizeCache,
+                buf: &mut impl ::buffa::EncodeSink,
+            ) {
+                #[allow(unused_imports)]
+                use ::buffa::Enumeration as _;
+                if !self.attempt_id.is_empty() {
+                    ::buffa::types::put_string_field(1u32, &self.attempt_id, buf);
+                }
+                if !self.origin.is_empty() {
+                    ::buffa::types::put_string_field(2u32, &self.origin, buf);
+                }
+                {
+                    let val = self.state.to_i32();
+                    if val != 0 {
+                        ::buffa::types::put_int32_field(3u32, val, buf);
+                    }
+                }
+                if self.expires_at_unix_ms != 0i64 {
+                    ::buffa::types::put_int64_field(4u32, self.expires_at_unix_ms, buf);
+                }
+                for v in &self.effects {
+                    ::buffa::types::put_len_delimited_header(
+                        5u32,
+                        u64::from(__cache.consume_next()),
+                        buf,
+                    );
+                    v.write_to(__cache, buf);
+                }
+                if let Some(v) = self.poll_after_ms {
+                    ::buffa::types::put_uint64_field(6u32, v, buf);
+                }
+                self.__buffa_unknown_fields.write_to(buf);
+            }
+        }
+        impl<'a> ::buffa::MessageName for CodeEnrollmentAttemptView<'a> {
+            const PACKAGE: &'static str = "azami.v1";
+            const NAME: &'static str = "CodeEnrollmentAttempt";
+            const FULL_NAME: &'static str = "azami.v1.CodeEnrollmentAttempt";
+            const TYPE_URL: &'static str = "type.googleapis.com/azami.v1.CodeEnrollmentAttempt";
+        }
+        ::buffa::impl_default_view_instance!(CodeEnrollmentAttemptView);
+        ::buffa::impl_view_reborrow!(CodeEnrollmentAttemptView);
+        /** Self-contained, `'static` owned view of a `CodeEnrollmentAttempt` message.
+
+ Wraps [`::buffa::OwnedView`]`<`[`CodeEnrollmentAttemptView`]`<'static>>`: the decoded view and the [`::buffa::bytes::Bytes`] buffer it borrows from travel together, so the handle is `'static` and `Send + Sync` — suitable for async handlers, spawned tasks, and anywhere a `'static` bound is required.
+
+ Field accessors return borrows tied to `&self`. Use [`Self::view`] to get the full [`CodeEnrollmentAttemptView`] when you need struct patterns, iteration helpers, or to pass the view to lifetime-parameterised code.*/
+        #[derive(Clone, Debug)]
+        pub struct CodeEnrollmentAttemptOwnedView(
+            ::buffa::OwnedView<CodeEnrollmentAttemptView<'static>>,
+        );
+        impl CodeEnrollmentAttemptOwnedView {
+            /// Decode an owned view from a [`::buffa::bytes::Bytes`] buffer.
+            ///
+            /// The view borrows directly from the buffer's data; the buffer is
+            /// retained inside the returned handle.
+            ///
+            /// # Errors
+            ///
+            /// Returns [`::buffa::DecodeError`] if the buffer contains invalid
+            /// protobuf data.
+            pub fn decode(
+                bytes: ::buffa::bytes::Bytes,
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                ::core::result::Result::Ok(
+                    CodeEnrollmentAttemptOwnedView(::buffa::OwnedView::decode(bytes)?),
+                )
+            }
+            /// Decode with custom [`::buffa::DecodeOptions`] (recursion limit,
+            /// max message size).
+            ///
+            /// # Errors
+            ///
+            /// Returns [`::buffa::DecodeError`] if the buffer is invalid or
+            /// exceeds the configured limits.
+            pub fn decode_with_options(
+                bytes: ::buffa::bytes::Bytes,
+                opts: &::buffa::DecodeOptions,
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                ::core::result::Result::Ok(
+                    CodeEnrollmentAttemptOwnedView(
+                        ::buffa::OwnedView::decode_with_options(bytes, opts)?,
+                    ),
+                )
+            }
+            /// Build from an owned message via an encode → decode round-trip.
+            ///
+            /// # Errors
+            ///
+            /// Returns [`::buffa::DecodeError::MessageTooLarge`] if the
+            /// message's encoded size exceeds the 2 GiB protobuf limit, or
+            /// another [`::buffa::DecodeError`] if the re-encoded bytes are
+            /// somehow invalid (should not happen for well-formed messages).
+            pub fn from_owned(
+                msg: &super::super::CodeEnrollmentAttempt,
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                ::core::result::Result::Ok(
+                    CodeEnrollmentAttemptOwnedView(::buffa::OwnedView::from_owned(msg)?),
+                )
+            }
+            /// Borrow the full [`CodeEnrollmentAttemptView`] with its lifetime tied to `&self`.
+            #[must_use]
+            pub fn view(&self) -> &CodeEnrollmentAttemptView<'_> {
+                self.0.reborrow()
+            }
+            /// Convert to the owned message type.
+            ///
+            /// Infallible: this type's constructors wire-decode their
+            /// buffer, and a view produced by wire decoding always
+            /// converts. Delegates to [`::buffa::OwnedView::to_owned_message`],
+            /// whose contract also governs handles converted from a raw
+            /// [`::buffa::OwnedView`].
+            #[must_use]
+            pub fn to_owned_message(&self) -> super::super::CodeEnrollmentAttempt {
+                self.0.to_owned_message()
+            }
+            /// The underlying bytes buffer.
+            #[must_use]
+            pub fn bytes(&self) -> &::buffa::bytes::Bytes {
+                self.0.bytes()
+            }
+            /// Consume the handle, returning the underlying bytes buffer.
+            #[must_use]
+            pub fn into_bytes(self) -> ::buffa::bytes::Bytes {
+                self.0.into_bytes()
+            }
+            /// Field 1: `attempt_id`
+            #[must_use]
+            pub fn attempt_id(&self) -> &'_ str {
+                self.0.reborrow().attempt_id
+            }
+            /// Field 2: `origin`
+            #[must_use]
+            pub fn origin(&self) -> &'_ str {
+                self.0.reborrow().origin
+            }
+            /// Field 3: `state`
+            #[must_use]
+            pub fn state(
+                &self,
+            ) -> ::buffa::EnumValue<super::super::code_enrollment_attempt::State> {
+                self.0.reborrow().state
+            }
+            /// Current code or completion/resume deadline, in Unix milliseconds.
+            ///
+            /// Field 4: `expires_at_unix_ms`
+            #[must_use]
+            pub fn expires_at_unix_ms(&self) -> i64 {
+                self.0.reborrow().expires_at_unix_ms
+            }
+            /// Field 5: `effects`
+            #[must_use]
+            pub fn effects(
+                &self,
+            ) -> &::buffa::RepeatedView<
+                '_,
+                super::super::__buffa::view::CodeEnrollmentEffectView<'_>,
+            > {
+                &self.0.reborrow().effects
+            }
+            /// Server-directed delay before the next pending poll.
+            ///
+            /// Field 6: `poll_after_ms`
+            #[must_use]
+            pub fn poll_after_ms(&self) -> ::core::option::Option<u64> {
+                self.0.reborrow().poll_after_ms
+            }
+        }
+        impl ::core::convert::From<
+            ::buffa::OwnedView<CodeEnrollmentAttemptView<'static>>,
+        > for CodeEnrollmentAttemptOwnedView {
+            fn from(
+                inner: ::buffa::OwnedView<CodeEnrollmentAttemptView<'static>>,
+            ) -> Self {
+                CodeEnrollmentAttemptOwnedView(inner)
+            }
+        }
+        impl ::core::convert::From<CodeEnrollmentAttemptOwnedView>
+        for ::buffa::OwnedView<CodeEnrollmentAttemptView<'static>> {
+            fn from(wrapper: CodeEnrollmentAttemptOwnedView) -> Self {
+                wrapper.0
+            }
+        }
+        impl ::core::convert::AsRef<
+            ::buffa::OwnedView<CodeEnrollmentAttemptView<'static>>,
+        > for CodeEnrollmentAttemptOwnedView {
+            fn as_ref(&self) -> &::buffa::OwnedView<CodeEnrollmentAttemptView<'static>> {
+                &self.0
+            }
+        }
+        impl ::buffa::HasMessageView for super::super::CodeEnrollmentAttempt {
+            type View<'a> = CodeEnrollmentAttemptView<'a>;
+            type ViewHandle = CodeEnrollmentAttemptOwnedView;
+        }
+        #[derive(Clone, Debug, Default)]
+        pub struct CodeEnrollmentEffectView<'a> {
+            /// Field 1: `scope`
+            pub scope: ::buffa::EnumValue<super::super::EnrollmentScope>,
+            /// Stable public credential ID, when assigned. Never a bearer.
+            ///
+            /// Field 2: `credential_id`
+            pub credential_id: ::core::option::Option<&'a str>,
+            /// Allocated or explicitly selected Node for a Worker effect.
+            ///
+            /// Field 3: `node_id`
+            pub node_id: ::core::option::Option<&'a str>,
+            /// Field 4: `replaces_existing_node`
+            pub replaces_existing_node: bool,
+            pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
+        }
+        impl<'a> ::buffa::MessageView<'a> for CodeEnrollmentEffectView<'a> {
+            type Owned = super::super::CodeEnrollmentEffect;
+            fn decode_view(
+                buf: &'a [u8],
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                let __limit = ::core::cell::Cell::new(
+                    ::buffa::DEFAULT_UNKNOWN_FIELD_LIMIT,
+                );
+                let __elem = ::core::cell::Cell::new(
+                    ::buffa::DEFAULT_ELEMENT_MEMORY_LIMIT,
+                );
+                <Self as ::buffa::MessageView>::decode_view_ctx(
+                    buf,
+                    ::buffa::DecodeContext::new(::buffa::RECURSION_LIMIT, &__limit)
+                        .with_element_memory(&__elem),
+                )
+            }
+            fn decode_view_with_ctx(
+                buf: &'a [u8],
+                ctx: ::buffa::DecodeContext<'_>,
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                <Self as ::buffa::MessageView>::decode_view_ctx(buf, ctx)
+            }
+            #[inline]
+            fn merge_view_field(
+                &mut self,
+                tag: ::buffa::encoding::Tag,
+                cur: &'a [u8],
+                before_tag: &'a [u8],
+                ctx: ::buffa::DecodeContext<'_>,
+            ) -> ::core::result::Result<&'a [u8], ::buffa::DecodeError> {
+                let _ = ctx;
+                #[allow(unused_variables)]
+                let view = self;
+                let mut cur = cur;
+                match tag.field_number() {
+                    1u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::Varint,
+                        )?;
+                        view.scope = ::buffa::EnumValue::from(
+                            ::buffa::types::decode_int32(&mut cur)?,
+                        );
+                    }
+                    2u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        view.credential_id = Some(::buffa::types::borrow_str(&mut cur)?);
+                    }
+                    3u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        view.node_id = Some(::buffa::types::borrow_str(&mut cur)?);
+                    }
+                    4u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::Varint,
+                        )?;
+                        view.replaces_existing_node = ::buffa::types::decode_bool(
+                            &mut cur,
+                        )?;
+                    }
+                    _ => {
+                        ::buffa::encoding::skip_field_depth(tag, &mut cur, ctx.depth())?;
+                        let span_len = before_tag.len() - cur.len();
+                        view.__buffa_unknown_fields
+                            .push_record(before_tag, span_len, ctx)?;
+                    }
+                }
+                ::core::result::Result::Ok(cur)
+            }
+            fn to_owned_message(
+                &self,
+            ) -> ::core::result::Result<
+                super::super::CodeEnrollmentEffect,
+                ::buffa::DecodeError,
+            > {
+                self.to_owned_from_source(None)
+            }
+            #[allow(clippy::useless_conversion, clippy::needless_update)]
+            fn to_owned_from_source(
+                &self,
+                __buffa_src: ::core::option::Option<&::buffa::bytes::Bytes>,
+            ) -> ::core::result::Result<
+                super::super::CodeEnrollmentEffect,
+                ::buffa::DecodeError,
+            > {
+                #[allow(unused_imports)]
+                use ::buffa::alloc::string::ToString as _;
+                let _ = __buffa_src;
+                ::core::result::Result::Ok(super::super::CodeEnrollmentEffect {
+                    scope: self.scope,
+                    credential_id: self.credential_id.map(|s| s.to_string()),
+                    node_id: self.node_id.map(|s| s.to_string()),
+                    replaces_existing_node: self.replaces_existing_node,
+                    __buffa_unknown_fields: self
+                        .__buffa_unknown_fields
+                        .to_owned()?
+                        .into(),
+                    ..::core::default::Default::default()
+                })
+            }
+        }
+        impl<'a> ::buffa::ViewEncode<'a> for CodeEnrollmentEffectView<'a> {
+            #[allow(clippy::needless_borrow, clippy::let_and_return)]
+            fn compute_size(&self, _cache: &mut ::buffa::SizeCache) -> u32 {
+                #[allow(unused_imports)]
+                use ::buffa::Enumeration as _;
+                let mut size = 0u64;
+                {
+                    let val = self.scope.to_i32();
+                    if val != 0 {
+                        size += 1u64 + ::buffa::types::int32_encoded_len(val) as u64;
+                    }
+                }
+                if let Some(ref v) = self.credential_id {
+                    size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
+                }
+                if let Some(ref v) = self.node_id {
+                    size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
+                }
+                if self.replaces_existing_node {
+                    size += 1u64 + ::buffa::types::BOOL_ENCODED_LEN as u64;
+                }
+                size += self.__buffa_unknown_fields.encoded_len() as u64;
+                ::buffa::saturate_size(size)
+            }
+            #[allow(clippy::needless_borrow)]
+            fn write_to(
+                &self,
+                _cache: &mut ::buffa::SizeCache,
+                buf: &mut impl ::buffa::EncodeSink,
+            ) {
+                #[allow(unused_imports)]
+                use ::buffa::Enumeration as _;
+                {
+                    let val = self.scope.to_i32();
+                    if val != 0 {
+                        ::buffa::types::put_int32_field(1u32, val, buf);
+                    }
+                }
+                if let Some(ref v) = self.credential_id {
+                    ::buffa::types::put_string_field(2u32, v, buf);
+                }
+                if let Some(ref v) = self.node_id {
+                    ::buffa::types::put_string_field(3u32, v, buf);
+                }
+                if self.replaces_existing_node {
+                    ::buffa::types::put_bool_field(
+                        4u32,
+                        self.replaces_existing_node,
+                        buf,
+                    );
+                }
+                self.__buffa_unknown_fields.write_to(buf);
+            }
+        }
+        impl<'a> ::buffa::MessageName for CodeEnrollmentEffectView<'a> {
+            const PACKAGE: &'static str = "azami.v1";
+            const NAME: &'static str = "CodeEnrollmentEffect";
+            const FULL_NAME: &'static str = "azami.v1.CodeEnrollmentEffect";
+            const TYPE_URL: &'static str = "type.googleapis.com/azami.v1.CodeEnrollmentEffect";
+        }
+        ::buffa::impl_default_view_instance!(CodeEnrollmentEffectView);
+        ::buffa::impl_view_reborrow!(CodeEnrollmentEffectView);
+        /** Self-contained, `'static` owned view of a `CodeEnrollmentEffect` message.
+
+ Wraps [`::buffa::OwnedView`]`<`[`CodeEnrollmentEffectView`]`<'static>>`: the decoded view and the [`::buffa::bytes::Bytes`] buffer it borrows from travel together, so the handle is `'static` and `Send + Sync` — suitable for async handlers, spawned tasks, and anywhere a `'static` bound is required.
+
+ Field accessors return borrows tied to `&self`. Use [`Self::view`] to get the full [`CodeEnrollmentEffectView`] when you need struct patterns, iteration helpers, or to pass the view to lifetime-parameterised code.*/
+        #[derive(Clone, Debug)]
+        pub struct CodeEnrollmentEffectOwnedView(
+            ::buffa::OwnedView<CodeEnrollmentEffectView<'static>>,
+        );
+        impl CodeEnrollmentEffectOwnedView {
+            /// Decode an owned view from a [`::buffa::bytes::Bytes`] buffer.
+            ///
+            /// The view borrows directly from the buffer's data; the buffer is
+            /// retained inside the returned handle.
+            ///
+            /// # Errors
+            ///
+            /// Returns [`::buffa::DecodeError`] if the buffer contains invalid
+            /// protobuf data.
+            pub fn decode(
+                bytes: ::buffa::bytes::Bytes,
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                ::core::result::Result::Ok(
+                    CodeEnrollmentEffectOwnedView(::buffa::OwnedView::decode(bytes)?),
+                )
+            }
+            /// Decode with custom [`::buffa::DecodeOptions`] (recursion limit,
+            /// max message size).
+            ///
+            /// # Errors
+            ///
+            /// Returns [`::buffa::DecodeError`] if the buffer is invalid or
+            /// exceeds the configured limits.
+            pub fn decode_with_options(
+                bytes: ::buffa::bytes::Bytes,
+                opts: &::buffa::DecodeOptions,
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                ::core::result::Result::Ok(
+                    CodeEnrollmentEffectOwnedView(
+                        ::buffa::OwnedView::decode_with_options(bytes, opts)?,
+                    ),
+                )
+            }
+            /// Build from an owned message via an encode → decode round-trip.
+            ///
+            /// # Errors
+            ///
+            /// Returns [`::buffa::DecodeError::MessageTooLarge`] if the
+            /// message's encoded size exceeds the 2 GiB protobuf limit, or
+            /// another [`::buffa::DecodeError`] if the re-encoded bytes are
+            /// somehow invalid (should not happen for well-formed messages).
+            pub fn from_owned(
+                msg: &super::super::CodeEnrollmentEffect,
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                ::core::result::Result::Ok(
+                    CodeEnrollmentEffectOwnedView(::buffa::OwnedView::from_owned(msg)?),
+                )
+            }
+            /// Borrow the full [`CodeEnrollmentEffectView`] with its lifetime tied to `&self`.
+            #[must_use]
+            pub fn view(&self) -> &CodeEnrollmentEffectView<'_> {
+                self.0.reborrow()
+            }
+            /// Convert to the owned message type.
+            ///
+            /// Infallible: this type's constructors wire-decode their
+            /// buffer, and a view produced by wire decoding always
+            /// converts. Delegates to [`::buffa::OwnedView::to_owned_message`],
+            /// whose contract also governs handles converted from a raw
+            /// [`::buffa::OwnedView`].
+            #[must_use]
+            pub fn to_owned_message(&self) -> super::super::CodeEnrollmentEffect {
+                self.0.to_owned_message()
+            }
+            /// The underlying bytes buffer.
+            #[must_use]
+            pub fn bytes(&self) -> &::buffa::bytes::Bytes {
+                self.0.bytes()
+            }
+            /// Consume the handle, returning the underlying bytes buffer.
+            #[must_use]
+            pub fn into_bytes(self) -> ::buffa::bytes::Bytes {
+                self.0.into_bytes()
+            }
+            /// Field 1: `scope`
+            #[must_use]
+            pub fn scope(&self) -> ::buffa::EnumValue<super::super::EnrollmentScope> {
+                self.0.reborrow().scope
+            }
+            /// Stable public credential ID, when assigned. Never a bearer.
+            ///
+            /// Field 2: `credential_id`
+            #[must_use]
+            pub fn credential_id(&self) -> ::core::option::Option<&'_ str> {
+                self.0.reborrow().credential_id
+            }
+            /// Allocated or explicitly selected Node for a Worker effect.
+            ///
+            /// Field 3: `node_id`
+            #[must_use]
+            pub fn node_id(&self) -> ::core::option::Option<&'_ str> {
+                self.0.reborrow().node_id
+            }
+            /// Field 4: `replaces_existing_node`
+            #[must_use]
+            pub fn replaces_existing_node(&self) -> bool {
+                self.0.reborrow().replaces_existing_node
+            }
+        }
+        impl ::core::convert::From<::buffa::OwnedView<CodeEnrollmentEffectView<'static>>>
+        for CodeEnrollmentEffectOwnedView {
+            fn from(
+                inner: ::buffa::OwnedView<CodeEnrollmentEffectView<'static>>,
+            ) -> Self {
+                CodeEnrollmentEffectOwnedView(inner)
+            }
+        }
+        impl ::core::convert::From<CodeEnrollmentEffectOwnedView>
+        for ::buffa::OwnedView<CodeEnrollmentEffectView<'static>> {
+            fn from(wrapper: CodeEnrollmentEffectOwnedView) -> Self {
+                wrapper.0
+            }
+        }
+        impl ::core::convert::AsRef<
+            ::buffa::OwnedView<CodeEnrollmentEffectView<'static>>,
+        > for CodeEnrollmentEffectOwnedView {
+            fn as_ref(&self) -> &::buffa::OwnedView<CodeEnrollmentEffectView<'static>> {
+                &self.0
+            }
+        }
+        impl ::buffa::HasMessageView for super::super::CodeEnrollmentEffect {
+            type View<'a> = CodeEnrollmentEffectView<'a>;
+            type ViewHandle = CodeEnrollmentEffectOwnedView;
+        }
+        #[derive(Clone, Debug, Default)]
+        pub struct CodeEnrollmentRejectionView<'a> {
+            /// Field 1: `code`
+            pub code: ::buffa::EnumValue<super::super::code_enrollment_rejection::Code>,
+            /// Delay before repeating the original request, when provided by the server.
+            ///
+            /// Field 2: `retry_after_ms`
+            pub retry_after_ms: ::core::option::Option<u64>,
+            pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
+        }
+        impl<'a> ::buffa::MessageView<'a> for CodeEnrollmentRejectionView<'a> {
+            type Owned = super::super::CodeEnrollmentRejection;
+            fn decode_view(
+                buf: &'a [u8],
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                let __limit = ::core::cell::Cell::new(
+                    ::buffa::DEFAULT_UNKNOWN_FIELD_LIMIT,
+                );
+                let __elem = ::core::cell::Cell::new(
+                    ::buffa::DEFAULT_ELEMENT_MEMORY_LIMIT,
+                );
+                <Self as ::buffa::MessageView>::decode_view_ctx(
+                    buf,
+                    ::buffa::DecodeContext::new(::buffa::RECURSION_LIMIT, &__limit)
+                        .with_element_memory(&__elem),
+                )
+            }
+            fn decode_view_with_ctx(
+                buf: &'a [u8],
+                ctx: ::buffa::DecodeContext<'_>,
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                <Self as ::buffa::MessageView>::decode_view_ctx(buf, ctx)
+            }
+            #[inline]
+            fn merge_view_field(
+                &mut self,
+                tag: ::buffa::encoding::Tag,
+                cur: &'a [u8],
+                before_tag: &'a [u8],
+                ctx: ::buffa::DecodeContext<'_>,
+            ) -> ::core::result::Result<&'a [u8], ::buffa::DecodeError> {
+                let _ = ctx;
+                #[allow(unused_variables)]
+                let view = self;
+                let mut cur = cur;
+                match tag.field_number() {
+                    1u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::Varint,
+                        )?;
+                        view.code = ::buffa::EnumValue::from(
+                            ::buffa::types::decode_int32(&mut cur)?,
+                        );
+                    }
+                    2u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::Varint,
+                        )?;
+                        view.retry_after_ms = Some(
+                            ::buffa::types::decode_uint64(&mut cur)?,
+                        );
+                    }
+                    _ => {
+                        ::buffa::encoding::skip_field_depth(tag, &mut cur, ctx.depth())?;
+                        let span_len = before_tag.len() - cur.len();
+                        view.__buffa_unknown_fields
+                            .push_record(before_tag, span_len, ctx)?;
+                    }
+                }
+                ::core::result::Result::Ok(cur)
+            }
+            fn to_owned_message(
+                &self,
+            ) -> ::core::result::Result<
+                super::super::CodeEnrollmentRejection,
+                ::buffa::DecodeError,
+            > {
+                self.to_owned_from_source(None)
+            }
+            #[allow(clippy::useless_conversion, clippy::needless_update)]
+            fn to_owned_from_source(
+                &self,
+                __buffa_src: ::core::option::Option<&::buffa::bytes::Bytes>,
+            ) -> ::core::result::Result<
+                super::super::CodeEnrollmentRejection,
+                ::buffa::DecodeError,
+            > {
+                #[allow(unused_imports)]
+                use ::buffa::alloc::string::ToString as _;
+                let _ = __buffa_src;
+                ::core::result::Result::Ok(super::super::CodeEnrollmentRejection {
+                    code: self.code,
+                    retry_after_ms: self.retry_after_ms,
+                    __buffa_unknown_fields: self
+                        .__buffa_unknown_fields
+                        .to_owned()?
+                        .into(),
+                    ..::core::default::Default::default()
+                })
+            }
+        }
+        impl<'a> ::buffa::ViewEncode<'a> for CodeEnrollmentRejectionView<'a> {
+            #[allow(clippy::needless_borrow, clippy::let_and_return)]
+            fn compute_size(&self, _cache: &mut ::buffa::SizeCache) -> u32 {
+                #[allow(unused_imports)]
+                use ::buffa::Enumeration as _;
+                let mut size = 0u64;
+                {
+                    let val = self.code.to_i32();
+                    if val != 0 {
+                        size += 1u64 + ::buffa::types::int32_encoded_len(val) as u64;
+                    }
+                }
+                if let Some(v) = self.retry_after_ms {
+                    size += 1u64 + ::buffa::types::uint64_encoded_len(v) as u64;
+                }
+                size += self.__buffa_unknown_fields.encoded_len() as u64;
+                ::buffa::saturate_size(size)
+            }
+            #[allow(clippy::needless_borrow)]
+            fn write_to(
+                &self,
+                _cache: &mut ::buffa::SizeCache,
+                buf: &mut impl ::buffa::EncodeSink,
+            ) {
+                #[allow(unused_imports)]
+                use ::buffa::Enumeration as _;
+                {
+                    let val = self.code.to_i32();
+                    if val != 0 {
+                        ::buffa::types::put_int32_field(1u32, val, buf);
+                    }
+                }
+                if let Some(v) = self.retry_after_ms {
+                    ::buffa::types::put_uint64_field(2u32, v, buf);
+                }
+                self.__buffa_unknown_fields.write_to(buf);
+            }
+        }
+        impl<'a> ::buffa::MessageName for CodeEnrollmentRejectionView<'a> {
+            const PACKAGE: &'static str = "azami.v1";
+            const NAME: &'static str = "CodeEnrollmentRejection";
+            const FULL_NAME: &'static str = "azami.v1.CodeEnrollmentRejection";
+            const TYPE_URL: &'static str = "type.googleapis.com/azami.v1.CodeEnrollmentRejection";
+        }
+        ::buffa::impl_default_view_instance!(CodeEnrollmentRejectionView);
+        ::buffa::impl_view_reborrow!(CodeEnrollmentRejectionView);
+        /** Self-contained, `'static` owned view of a `CodeEnrollmentRejection` message.
+
+ Wraps [`::buffa::OwnedView`]`<`[`CodeEnrollmentRejectionView`]`<'static>>`: the decoded view and the [`::buffa::bytes::Bytes`] buffer it borrows from travel together, so the handle is `'static` and `Send + Sync` — suitable for async handlers, spawned tasks, and anywhere a `'static` bound is required.
+
+ Field accessors return borrows tied to `&self`. Use [`Self::view`] to get the full [`CodeEnrollmentRejectionView`] when you need struct patterns, iteration helpers, or to pass the view to lifetime-parameterised code.*/
+        #[derive(Clone, Debug)]
+        pub struct CodeEnrollmentRejectionOwnedView(
+            ::buffa::OwnedView<CodeEnrollmentRejectionView<'static>>,
+        );
+        impl CodeEnrollmentRejectionOwnedView {
+            /// Decode an owned view from a [`::buffa::bytes::Bytes`] buffer.
+            ///
+            /// The view borrows directly from the buffer's data; the buffer is
+            /// retained inside the returned handle.
+            ///
+            /// # Errors
+            ///
+            /// Returns [`::buffa::DecodeError`] if the buffer contains invalid
+            /// protobuf data.
+            pub fn decode(
+                bytes: ::buffa::bytes::Bytes,
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                ::core::result::Result::Ok(
+                    CodeEnrollmentRejectionOwnedView(::buffa::OwnedView::decode(bytes)?),
+                )
+            }
+            /// Decode with custom [`::buffa::DecodeOptions`] (recursion limit,
+            /// max message size).
+            ///
+            /// # Errors
+            ///
+            /// Returns [`::buffa::DecodeError`] if the buffer is invalid or
+            /// exceeds the configured limits.
+            pub fn decode_with_options(
+                bytes: ::buffa::bytes::Bytes,
+                opts: &::buffa::DecodeOptions,
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                ::core::result::Result::Ok(
+                    CodeEnrollmentRejectionOwnedView(
+                        ::buffa::OwnedView::decode_with_options(bytes, opts)?,
+                    ),
+                )
+            }
+            /// Build from an owned message via an encode → decode round-trip.
+            ///
+            /// # Errors
+            ///
+            /// Returns [`::buffa::DecodeError::MessageTooLarge`] if the
+            /// message's encoded size exceeds the 2 GiB protobuf limit, or
+            /// another [`::buffa::DecodeError`] if the re-encoded bytes are
+            /// somehow invalid (should not happen for well-formed messages).
+            pub fn from_owned(
+                msg: &super::super::CodeEnrollmentRejection,
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                ::core::result::Result::Ok(
+                    CodeEnrollmentRejectionOwnedView(
+                        ::buffa::OwnedView::from_owned(msg)?,
+                    ),
+                )
+            }
+            /// Borrow the full [`CodeEnrollmentRejectionView`] with its lifetime tied to `&self`.
+            #[must_use]
+            pub fn view(&self) -> &CodeEnrollmentRejectionView<'_> {
+                self.0.reborrow()
+            }
+            /// Convert to the owned message type.
+            ///
+            /// Infallible: this type's constructors wire-decode their
+            /// buffer, and a view produced by wire decoding always
+            /// converts. Delegates to [`::buffa::OwnedView::to_owned_message`],
+            /// whose contract also governs handles converted from a raw
+            /// [`::buffa::OwnedView`].
+            #[must_use]
+            pub fn to_owned_message(&self) -> super::super::CodeEnrollmentRejection {
+                self.0.to_owned_message()
+            }
+            /// The underlying bytes buffer.
+            #[must_use]
+            pub fn bytes(&self) -> &::buffa::bytes::Bytes {
+                self.0.bytes()
+            }
+            /// Consume the handle, returning the underlying bytes buffer.
+            #[must_use]
+            pub fn into_bytes(self) -> ::buffa::bytes::Bytes {
+                self.0.into_bytes()
+            }
+            /// Field 1: `code`
+            #[must_use]
+            pub fn code(
+                &self,
+            ) -> ::buffa::EnumValue<super::super::code_enrollment_rejection::Code> {
+                self.0.reborrow().code
+            }
+            /// Delay before repeating the original request, when provided by the server.
+            ///
+            /// Field 2: `retry_after_ms`
+            #[must_use]
+            pub fn retry_after_ms(&self) -> ::core::option::Option<u64> {
+                self.0.reborrow().retry_after_ms
+            }
+        }
+        impl ::core::convert::From<
+            ::buffa::OwnedView<CodeEnrollmentRejectionView<'static>>,
+        > for CodeEnrollmentRejectionOwnedView {
+            fn from(
+                inner: ::buffa::OwnedView<CodeEnrollmentRejectionView<'static>>,
+            ) -> Self {
+                CodeEnrollmentRejectionOwnedView(inner)
+            }
+        }
+        impl ::core::convert::From<CodeEnrollmentRejectionOwnedView>
+        for ::buffa::OwnedView<CodeEnrollmentRejectionView<'static>> {
+            fn from(wrapper: CodeEnrollmentRejectionOwnedView) -> Self {
+                wrapper.0
+            }
+        }
+        impl ::core::convert::AsRef<
+            ::buffa::OwnedView<CodeEnrollmentRejectionView<'static>>,
+        > for CodeEnrollmentRejectionOwnedView {
+            fn as_ref(
+                &self,
+            ) -> &::buffa::OwnedView<CodeEnrollmentRejectionView<'static>> {
+                &self.0
+            }
+        }
+        impl ::buffa::HasMessageView for super::super::CodeEnrollmentRejection {
+            type View<'a> = CodeEnrollmentRejectionView<'a>;
+            type ViewHandle = CodeEnrollmentRejectionOwnedView;
+        }
         pub mod oneof {
             #[allow(unused_imports)]
             use super::*;
@@ -84306,6 +92842,78 @@ pub mod __buffa {
                     ManagedRestart(
                         ::buffa::alloc::boxed::Box<
                             super::super::super::super::__buffa::view::ManagedRestartStatusView<
+                                'a,
+                            >,
+                        >,
+                    ),
+                }
+            }
+            pub mod start_code_enrollment_response {
+                #[allow(unused_imports)]
+                use super::*;
+                #[derive(Clone, Debug)]
+                pub enum Outcome<'a> {
+                    Started(
+                        ::buffa::alloc::boxed::Box<
+                            super::super::super::super::__buffa::view::StartedCodeEnrollmentView<
+                                'a,
+                            >,
+                        >,
+                    ),
+                    Rejection(
+                        ::buffa::alloc::boxed::Box<
+                            super::super::super::super::__buffa::view::CodeEnrollmentRejectionView<
+                                'a,
+                            >,
+                        >,
+                    ),
+                }
+            }
+            pub mod code_enrollment_proof_request {
+                #[allow(unused_imports)]
+                use super::*;
+                #[derive(Clone, Debug)]
+                pub enum Attempt<'a> {
+                    AttemptId(&'a str),
+                    StartId(&'a str),
+                }
+            }
+            pub mod preview_code_enrollment_response {
+                #[allow(unused_imports)]
+                use super::*;
+                #[derive(Clone, Debug)]
+                pub enum Outcome<'a> {
+                    Preview(
+                        ::buffa::alloc::boxed::Box<
+                            super::super::super::super::__buffa::view::CodeEnrollmentPreviewView<
+                                'a,
+                            >,
+                        >,
+                    ),
+                    Rejection(
+                        ::buffa::alloc::boxed::Box<
+                            super::super::super::super::__buffa::view::CodeEnrollmentRejectionView<
+                                'a,
+                            >,
+                        >,
+                    ),
+                }
+            }
+            pub mod code_enrollment_response {
+                #[allow(unused_imports)]
+                use super::*;
+                #[derive(Clone, Debug)]
+                pub enum Outcome<'a> {
+                    Attempt(
+                        ::buffa::alloc::boxed::Box<
+                            super::super::super::super::__buffa::view::CodeEnrollmentAttemptView<
+                                'a,
+                            >,
+                        >,
+                    ),
+                    Rejection(
+                        ::buffa::alloc::boxed::Box<
+                            super::super::super::super::__buffa::view::CodeEnrollmentRejectionView<
                                 'a,
                             >,
                         >,
@@ -85209,6 +93817,136 @@ pub mod __buffa {
                 }
             }
         }
+        pub mod start_code_enrollment_response {
+            #[allow(unused_imports)]
+            use super::*;
+            #[derive(Clone, PartialEq, Debug)]
+            pub enum Outcome {
+                Started(
+                    ::buffa::alloc::boxed::Box<
+                        super::super::super::StartedCodeEnrollment,
+                    >,
+                ),
+                Rejection(
+                    ::buffa::alloc::boxed::Box<
+                        super::super::super::CodeEnrollmentRejection,
+                    >,
+                ),
+            }
+            impl ::buffa::Oneof for Outcome {}
+            impl From<super::super::super::StartedCodeEnrollment> for Outcome {
+                fn from(v: super::super::super::StartedCodeEnrollment) -> Self {
+                    Self::Started(::buffa::alloc::boxed::Box::new(v))
+                }
+            }
+            impl From<super::super::super::StartedCodeEnrollment>
+            for ::core::option::Option<Outcome> {
+                fn from(v: super::super::super::StartedCodeEnrollment) -> Self {
+                    Self::Some(Outcome::from(v))
+                }
+            }
+            impl From<super::super::super::CodeEnrollmentRejection> for Outcome {
+                fn from(v: super::super::super::CodeEnrollmentRejection) -> Self {
+                    Self::Rejection(::buffa::alloc::boxed::Box::new(v))
+                }
+            }
+            impl From<super::super::super::CodeEnrollmentRejection>
+            for ::core::option::Option<Outcome> {
+                fn from(v: super::super::super::CodeEnrollmentRejection) -> Self {
+                    Self::Some(Outcome::from(v))
+                }
+            }
+        }
+        pub mod code_enrollment_proof_request {
+            #[allow(unused_imports)]
+            use super::*;
+            #[derive(Clone, PartialEq, Debug)]
+            pub enum Attempt {
+                AttemptId(::buffa::alloc::string::String),
+                StartId(::buffa::alloc::string::String),
+            }
+            impl ::buffa::Oneof for Attempt {}
+        }
+        pub mod preview_code_enrollment_response {
+            #[allow(unused_imports)]
+            use super::*;
+            #[derive(Clone, PartialEq, Debug)]
+            pub enum Outcome {
+                Preview(
+                    ::buffa::alloc::boxed::Box<
+                        super::super::super::CodeEnrollmentPreview,
+                    >,
+                ),
+                Rejection(
+                    ::buffa::alloc::boxed::Box<
+                        super::super::super::CodeEnrollmentRejection,
+                    >,
+                ),
+            }
+            impl ::buffa::Oneof for Outcome {}
+            impl From<super::super::super::CodeEnrollmentPreview> for Outcome {
+                fn from(v: super::super::super::CodeEnrollmentPreview) -> Self {
+                    Self::Preview(::buffa::alloc::boxed::Box::new(v))
+                }
+            }
+            impl From<super::super::super::CodeEnrollmentPreview>
+            for ::core::option::Option<Outcome> {
+                fn from(v: super::super::super::CodeEnrollmentPreview) -> Self {
+                    Self::Some(Outcome::from(v))
+                }
+            }
+            impl From<super::super::super::CodeEnrollmentRejection> for Outcome {
+                fn from(v: super::super::super::CodeEnrollmentRejection) -> Self {
+                    Self::Rejection(::buffa::alloc::boxed::Box::new(v))
+                }
+            }
+            impl From<super::super::super::CodeEnrollmentRejection>
+            for ::core::option::Option<Outcome> {
+                fn from(v: super::super::super::CodeEnrollmentRejection) -> Self {
+                    Self::Some(Outcome::from(v))
+                }
+            }
+        }
+        pub mod code_enrollment_response {
+            #[allow(unused_imports)]
+            use super::*;
+            #[derive(Clone, PartialEq, Debug)]
+            pub enum Outcome {
+                Attempt(
+                    ::buffa::alloc::boxed::Box<
+                        super::super::super::CodeEnrollmentAttempt,
+                    >,
+                ),
+                Rejection(
+                    ::buffa::alloc::boxed::Box<
+                        super::super::super::CodeEnrollmentRejection,
+                    >,
+                ),
+            }
+            impl ::buffa::Oneof for Outcome {}
+            impl From<super::super::super::CodeEnrollmentAttempt> for Outcome {
+                fn from(v: super::super::super::CodeEnrollmentAttempt) -> Self {
+                    Self::Attempt(::buffa::alloc::boxed::Box::new(v))
+                }
+            }
+            impl From<super::super::super::CodeEnrollmentAttempt>
+            for ::core::option::Option<Outcome> {
+                fn from(v: super::super::super::CodeEnrollmentAttempt) -> Self {
+                    Self::Some(Outcome::from(v))
+                }
+            }
+            impl From<super::super::super::CodeEnrollmentRejection> for Outcome {
+                fn from(v: super::super::super::CodeEnrollmentRejection) -> Self {
+                    Self::Rejection(::buffa::alloc::boxed::Box::new(v))
+                }
+            }
+            impl From<super::super::super::CodeEnrollmentRejection>
+            for ::core::option::Option<Outcome> {
+                fn from(v: super::super::super::CodeEnrollmentRejection) -> Self {
+                    Self::Some(Outcome::from(v))
+                }
+            }
+        }
     }
 }
 #[doc(inline)]
@@ -85831,6 +94569,74 @@ pub use self::__buffa::view::FormationEntryStatusesOwnedView;
 pub use self::__buffa::view::ExecuteFormationEntryResponseView;
 #[doc(inline)]
 pub use self::__buffa::view::ExecuteFormationEntryResponseOwnedView;
+#[doc(inline)]
+pub use self::__buffa::view::CodeEnrollmentCandidateView;
+#[doc(inline)]
+pub use self::__buffa::view::CodeEnrollmentCandidateOwnedView;
+#[doc(inline)]
+pub use self::__buffa::view::StartCodeEnrollmentRequestView;
+#[doc(inline)]
+pub use self::__buffa::view::StartCodeEnrollmentRequestOwnedView;
+#[doc(inline)]
+pub use self::__buffa::view::StartCodeEnrollmentResponseView;
+#[doc(inline)]
+pub use self::__buffa::view::StartCodeEnrollmentResponseOwnedView;
+#[doc(inline)]
+pub use self::__buffa::view::StartedCodeEnrollmentView;
+#[doc(inline)]
+pub use self::__buffa::view::StartedCodeEnrollmentOwnedView;
+#[doc(inline)]
+pub use self::__buffa::view::CodeEnrollmentProofRequestView;
+#[doc(inline)]
+pub use self::__buffa::view::CodeEnrollmentProofRequestOwnedView;
+#[doc(inline)]
+pub use self::__buffa::view::PreviewCodeEnrollmentRequestView;
+#[doc(inline)]
+pub use self::__buffa::view::PreviewCodeEnrollmentRequestOwnedView;
+#[doc(inline)]
+pub use self::__buffa::view::PreviewCodeEnrollmentResponseView;
+#[doc(inline)]
+pub use self::__buffa::view::PreviewCodeEnrollmentResponseOwnedView;
+#[doc(inline)]
+pub use self::__buffa::view::CodeEnrollmentPreviewView;
+#[doc(inline)]
+pub use self::__buffa::view::CodeEnrollmentPreviewOwnedView;
+#[doc(inline)]
+pub use self::__buffa::view::DecideCodeEnrollmentRequestView;
+#[doc(inline)]
+pub use self::__buffa::view::DecideCodeEnrollmentRequestOwnedView;
+#[doc(inline)]
+pub use self::__buffa::view::CodeEnrollmentApprovalStatusRequestView;
+#[doc(inline)]
+pub use self::__buffa::view::CodeEnrollmentApprovalStatusRequestOwnedView;
+#[doc(inline)]
+pub use self::__buffa::view::CompleteCodeEnrollmentRequestView;
+#[doc(inline)]
+pub use self::__buffa::view::CompleteCodeEnrollmentRequestOwnedView;
+#[doc(inline)]
+pub use self::__buffa::view::CodeEnrollmentBearerProofView;
+#[doc(inline)]
+pub use self::__buffa::view::CodeEnrollmentBearerProofOwnedView;
+#[doc(inline)]
+pub use self::__buffa::view::CancelCodeEnrollmentByOperatorRequestView;
+#[doc(inline)]
+pub use self::__buffa::view::CancelCodeEnrollmentByOperatorRequestOwnedView;
+#[doc(inline)]
+pub use self::__buffa::view::CodeEnrollmentResponseView;
+#[doc(inline)]
+pub use self::__buffa::view::CodeEnrollmentResponseOwnedView;
+#[doc(inline)]
+pub use self::__buffa::view::CodeEnrollmentAttemptView;
+#[doc(inline)]
+pub use self::__buffa::view::CodeEnrollmentAttemptOwnedView;
+#[doc(inline)]
+pub use self::__buffa::view::CodeEnrollmentEffectView;
+#[doc(inline)]
+pub use self::__buffa::view::CodeEnrollmentEffectOwnedView;
+#[doc(inline)]
+pub use self::__buffa::view::CodeEnrollmentRejectionView;
+#[doc(inline)]
+pub use self::__buffa::view::CodeEnrollmentRejectionOwnedView;
 
 ///Shorthand for `OwnedView<HandshakeRequestView<'static>>`.
 pub type OwnedHandshakeRequestView = ::buffa::view::OwnedView<
@@ -86087,6 +94893,46 @@ pub type OwnedListActiveTeamsRequestView = ::buffa::view::OwnedView<
 ///Shorthand for `OwnedView<ListActiveTeamsResponseView<'static>>`.
 pub type OwnedListActiveTeamsResponseView = ::buffa::view::OwnedView<
     __buffa::view::ListActiveTeamsResponseView<'static>,
+>;
+///Shorthand for `OwnedView<StartCodeEnrollmentRequestView<'static>>`.
+pub type OwnedStartCodeEnrollmentRequestView = ::buffa::view::OwnedView<
+    __buffa::view::StartCodeEnrollmentRequestView<'static>,
+>;
+///Shorthand for `OwnedView<StartCodeEnrollmentResponseView<'static>>`.
+pub type OwnedStartCodeEnrollmentResponseView = ::buffa::view::OwnedView<
+    __buffa::view::StartCodeEnrollmentResponseView<'static>,
+>;
+///Shorthand for `OwnedView<CodeEnrollmentProofRequestView<'static>>`.
+pub type OwnedCodeEnrollmentProofRequestView = ::buffa::view::OwnedView<
+    __buffa::view::CodeEnrollmentProofRequestView<'static>,
+>;
+///Shorthand for `OwnedView<CodeEnrollmentResponseView<'static>>`.
+pub type OwnedCodeEnrollmentResponseView = ::buffa::view::OwnedView<
+    __buffa::view::CodeEnrollmentResponseView<'static>,
+>;
+///Shorthand for `OwnedView<PreviewCodeEnrollmentRequestView<'static>>`.
+pub type OwnedPreviewCodeEnrollmentRequestView = ::buffa::view::OwnedView<
+    __buffa::view::PreviewCodeEnrollmentRequestView<'static>,
+>;
+///Shorthand for `OwnedView<PreviewCodeEnrollmentResponseView<'static>>`.
+pub type OwnedPreviewCodeEnrollmentResponseView = ::buffa::view::OwnedView<
+    __buffa::view::PreviewCodeEnrollmentResponseView<'static>,
+>;
+///Shorthand for `OwnedView<DecideCodeEnrollmentRequestView<'static>>`.
+pub type OwnedDecideCodeEnrollmentRequestView = ::buffa::view::OwnedView<
+    __buffa::view::DecideCodeEnrollmentRequestView<'static>,
+>;
+///Shorthand for `OwnedView<CodeEnrollmentApprovalStatusRequestView<'static>>`.
+pub type OwnedCodeEnrollmentApprovalStatusRequestView = ::buffa::view::OwnedView<
+    __buffa::view::CodeEnrollmentApprovalStatusRequestView<'static>,
+>;
+///Shorthand for `OwnedView<CompleteCodeEnrollmentRequestView<'static>>`.
+pub type OwnedCompleteCodeEnrollmentRequestView = ::buffa::view::OwnedView<
+    __buffa::view::CompleteCodeEnrollmentRequestView<'static>,
+>;
+///Shorthand for `OwnedView<CancelCodeEnrollmentByOperatorRequestView<'static>>`.
+pub type OwnedCancelCodeEnrollmentByOperatorRequestView = ::buffa::view::OwnedView<
+    __buffa::view::CancelCodeEnrollmentByOperatorRequestView<'static>,
 >;
 impl ::connectrpc::Encodable<HandshakeResponse>
 for __buffa::view::HandshakeResponseView<'_> {
@@ -87098,6 +95944,102 @@ for __buffa::view::ListActiveTeamsResponseView<'_> {
 }
 impl ::connectrpc::Encodable<ListActiveTeamsResponse>
 for ::buffa::view::OwnedView<__buffa::view::ListActiveTeamsResponseView<'static>> {
+    fn encode(
+        &self,
+        codec: ::connectrpc::CodecFormat,
+    ) -> ::std::result::Result<::buffa::bytes::Bytes, ::connectrpc::ConnectError> {
+        ::connectrpc::__codegen::encode_view_body(self.reborrow(), codec)
+    }
+    /// An `OwnedView` still holds the buffer it was decoded from, so
+    /// its large fields can be handed to the response body by
+    /// reference count instead of copied. The bare view impl above
+    /// cannot do this: it has borrows but no buffer to name.
+    fn encode_segments(
+        &self,
+        codec: ::connectrpc::CodecFormat,
+    ) -> ::std::result::Result<::connectrpc::EncodedBody, ::connectrpc::ConnectError> {
+        ::connectrpc::__codegen::encode_view_body_segments(
+            self.reborrow(),
+            self.bytes(),
+            codec,
+        )
+    }
+}
+impl ::connectrpc::Encodable<StartCodeEnrollmentResponse>
+for __buffa::view::StartCodeEnrollmentResponseView<'_> {
+    fn encode(
+        &self,
+        codec: ::connectrpc::CodecFormat,
+    ) -> ::std::result::Result<::buffa::bytes::Bytes, ::connectrpc::ConnectError> {
+        ::connectrpc::__codegen::encode_view_body(self, codec)
+    }
+}
+impl ::connectrpc::Encodable<StartCodeEnrollmentResponse>
+for ::buffa::view::OwnedView<__buffa::view::StartCodeEnrollmentResponseView<'static>> {
+    fn encode(
+        &self,
+        codec: ::connectrpc::CodecFormat,
+    ) -> ::std::result::Result<::buffa::bytes::Bytes, ::connectrpc::ConnectError> {
+        ::connectrpc::__codegen::encode_view_body(self.reborrow(), codec)
+    }
+    /// An `OwnedView` still holds the buffer it was decoded from, so
+    /// its large fields can be handed to the response body by
+    /// reference count instead of copied. The bare view impl above
+    /// cannot do this: it has borrows but no buffer to name.
+    fn encode_segments(
+        &self,
+        codec: ::connectrpc::CodecFormat,
+    ) -> ::std::result::Result<::connectrpc::EncodedBody, ::connectrpc::ConnectError> {
+        ::connectrpc::__codegen::encode_view_body_segments(
+            self.reborrow(),
+            self.bytes(),
+            codec,
+        )
+    }
+}
+impl ::connectrpc::Encodable<CodeEnrollmentResponse>
+for __buffa::view::CodeEnrollmentResponseView<'_> {
+    fn encode(
+        &self,
+        codec: ::connectrpc::CodecFormat,
+    ) -> ::std::result::Result<::buffa::bytes::Bytes, ::connectrpc::ConnectError> {
+        ::connectrpc::__codegen::encode_view_body(self, codec)
+    }
+}
+impl ::connectrpc::Encodable<CodeEnrollmentResponse>
+for ::buffa::view::OwnedView<__buffa::view::CodeEnrollmentResponseView<'static>> {
+    fn encode(
+        &self,
+        codec: ::connectrpc::CodecFormat,
+    ) -> ::std::result::Result<::buffa::bytes::Bytes, ::connectrpc::ConnectError> {
+        ::connectrpc::__codegen::encode_view_body(self.reborrow(), codec)
+    }
+    /// An `OwnedView` still holds the buffer it was decoded from, so
+    /// its large fields can be handed to the response body by
+    /// reference count instead of copied. The bare view impl above
+    /// cannot do this: it has borrows but no buffer to name.
+    fn encode_segments(
+        &self,
+        codec: ::connectrpc::CodecFormat,
+    ) -> ::std::result::Result<::connectrpc::EncodedBody, ::connectrpc::ConnectError> {
+        ::connectrpc::__codegen::encode_view_body_segments(
+            self.reborrow(),
+            self.bytes(),
+            codec,
+        )
+    }
+}
+impl ::connectrpc::Encodable<PreviewCodeEnrollmentResponse>
+for __buffa::view::PreviewCodeEnrollmentResponseView<'_> {
+    fn encode(
+        &self,
+        codec: ::connectrpc::CodecFormat,
+    ) -> ::std::result::Result<::buffa::bytes::Bytes, ::connectrpc::ConnectError> {
+        ::connectrpc::__codegen::encode_view_body(self, codec)
+    }
+}
+impl ::connectrpc::Encodable<PreviewCodeEnrollmentResponse>
+for ::buffa::view::OwnedView<__buffa::view::PreviewCodeEnrollmentResponseView<'static>> {
     fn encode(
         &self,
         codec: ::connectrpc::CodecFormat,
@@ -92072,6 +101014,1301 @@ where
                 &self.transport,
                 &self.config,
                 FORMATION_SERVICE_LIST_ACTIVE_TEAMS_SPEC
+                    .with_origin(::connectrpc::SpecOrigin::Client),
+                request,
+                options,
+            )
+            .await
+    }
+}
+/// Full service name for this service.
+pub const CODE_ENROLLMENT_SERVICE_SERVICE_NAME: &str = "azami.v1.CodeEnrollmentService";
+/// Static [`Spec`](::connectrpc::Spec) for the `Start` RPC, as seen by the server; the generated client passes it with [`origin`](::connectrpc::Spec::origin) `Client` (compare across sides with [`Spec::same_method`](::connectrpc::Spec::same_method)).
+pub const CODE_ENROLLMENT_SERVICE_START_SPEC: ::connectrpc::Spec = ::connectrpc::Spec::server(
+        "/azami.v1.CodeEnrollmentService/Start",
+        ::connectrpc::StreamType::Unary,
+    )
+    .with_idempotency_level(::connectrpc::IdempotencyLevel::Unknown);
+/// Static [`Spec`](::connectrpc::Spec) for the `Poll` RPC, as seen by the server; the generated client passes it with [`origin`](::connectrpc::Spec::origin) `Client` (compare across sides with [`Spec::same_method`](::connectrpc::Spec::same_method)).
+pub const CODE_ENROLLMENT_SERVICE_POLL_SPEC: ::connectrpc::Spec = ::connectrpc::Spec::server(
+        "/azami.v1.CodeEnrollmentService/Poll",
+        ::connectrpc::StreamType::Unary,
+    )
+    .with_idempotency_level(::connectrpc::IdempotencyLevel::Unknown);
+/// Static [`Spec`](::connectrpc::Spec) for the `Resume` RPC, as seen by the server; the generated client passes it with [`origin`](::connectrpc::Spec::origin) `Client` (compare across sides with [`Spec::same_method`](::connectrpc::Spec::same_method)).
+pub const CODE_ENROLLMENT_SERVICE_RESUME_SPEC: ::connectrpc::Spec = ::connectrpc::Spec::server(
+        "/azami.v1.CodeEnrollmentService/Resume",
+        ::connectrpc::StreamType::Unary,
+    )
+    .with_idempotency_level(::connectrpc::IdempotencyLevel::Unknown);
+/// Static [`Spec`](::connectrpc::Spec) for the `Preview` RPC, as seen by the server; the generated client passes it with [`origin`](::connectrpc::Spec::origin) `Client` (compare across sides with [`Spec::same_method`](::connectrpc::Spec::same_method)).
+pub const CODE_ENROLLMENT_SERVICE_PREVIEW_SPEC: ::connectrpc::Spec = ::connectrpc::Spec::server(
+        "/azami.v1.CodeEnrollmentService/Preview",
+        ::connectrpc::StreamType::Unary,
+    )
+    .with_idempotency_level(::connectrpc::IdempotencyLevel::Unknown);
+/// Static [`Spec`](::connectrpc::Spec) for the `Decide` RPC, as seen by the server; the generated client passes it with [`origin`](::connectrpc::Spec::origin) `Client` (compare across sides with [`Spec::same_method`](::connectrpc::Spec::same_method)).
+pub const CODE_ENROLLMENT_SERVICE_DECIDE_SPEC: ::connectrpc::Spec = ::connectrpc::Spec::server(
+        "/azami.v1.CodeEnrollmentService/Decide",
+        ::connectrpc::StreamType::Unary,
+    )
+    .with_idempotency_level(::connectrpc::IdempotencyLevel::Unknown);
+/// Static [`Spec`](::connectrpc::Spec) for the `ApprovalStatus` RPC, as seen by the server; the generated client passes it with [`origin`](::connectrpc::Spec::origin) `Client` (compare across sides with [`Spec::same_method`](::connectrpc::Spec::same_method)).
+pub const CODE_ENROLLMENT_SERVICE_APPROVAL_STATUS_SPEC: ::connectrpc::Spec = ::connectrpc::Spec::server(
+        "/azami.v1.CodeEnrollmentService/ApprovalStatus",
+        ::connectrpc::StreamType::Unary,
+    )
+    .with_idempotency_level(::connectrpc::IdempotencyLevel::Unknown);
+/// Static [`Spec`](::connectrpc::Spec) for the `Complete` RPC, as seen by the server; the generated client passes it with [`origin`](::connectrpc::Spec::origin) `Client` (compare across sides with [`Spec::same_method`](::connectrpc::Spec::same_method)).
+pub const CODE_ENROLLMENT_SERVICE_COMPLETE_SPEC: ::connectrpc::Spec = ::connectrpc::Spec::server(
+        "/azami.v1.CodeEnrollmentService/Complete",
+        ::connectrpc::StreamType::Unary,
+    )
+    .with_idempotency_level(::connectrpc::IdempotencyLevel::Unknown);
+/// Static [`Spec`](::connectrpc::Spec) for the `Cancel` RPC, as seen by the server; the generated client passes it with [`origin`](::connectrpc::Spec::origin) `Client` (compare across sides with [`Spec::same_method`](::connectrpc::Spec::same_method)).
+pub const CODE_ENROLLMENT_SERVICE_CANCEL_SPEC: ::connectrpc::Spec = ::connectrpc::Spec::server(
+        "/azami.v1.CodeEnrollmentService/Cancel",
+        ::connectrpc::StreamType::Unary,
+    )
+    .with_idempotency_level(::connectrpc::IdempotencyLevel::Unknown);
+/// Static [`Spec`](::connectrpc::Spec) for the `CancelByOperator` RPC, as seen by the server; the generated client passes it with [`origin`](::connectrpc::Spec::origin) `Client` (compare across sides with [`Spec::same_method`](::connectrpc::Spec::same_method)).
+pub const CODE_ENROLLMENT_SERVICE_CANCEL_BY_OPERATOR_SPEC: ::connectrpc::Spec = ::connectrpc::Spec::server(
+        "/azami.v1.CodeEnrollmentService/CancelByOperator",
+        ::connectrpc::StreamType::Unary,
+    )
+    .with_idempotency_level(::connectrpc::IdempotencyLevel::Unknown);
+/// Short-code enrollment over verified HTTPS. Requires auth.code-enrollment.
+/// Handshake carries no credential. Approval RPCs use the deployment Operator
+/// bearer. Requester RPCs prove possession in their bodies.
+///
+/// # Implementing handlers
+///
+/// Implement methods with plain `async fn`; the returned future satisfies
+/// the `Send` bound automatically.
+///
+/// **Unary and server-streaming requests** arrive as
+/// [`ServiceRequest<'_, Req>`](::connectrpc::ServiceRequest): a zero-copy
+/// view of the request plus its body, valid for the duration of the call.
+/// Fields are read directly (`request.name` is a `&str` into the decoded
+/// buffer) and the borrow may be held across `.await` points. Anything
+/// that must outlive the call — `tokio::spawn`, channels, server state,
+/// or data captured by a returned response stream — takes owned data:
+/// call `request.to_owned_message()` (or copy the specific fields)
+/// first.
+///
+/// **Client-streaming and bidi requests** arrive as
+/// [`InboundStream<Req>`](::connectrpc::InboundStream) — a
+/// `ServiceStream` of [`StreamMessage`](::connectrpc::StreamMessage)s.
+/// Each item owns its decoded buffer and is `Send + 'static`, so items
+/// can be buffered or moved into spawned tasks; read fields zero-copy
+/// through the generated accessor methods (`item.name()`) or `.view()`,
+/// convert with `.to_owned_message()`, or yield an item back unchanged —
+/// `StreamMessage<M>` implements `Encodable<M>`.
+///
+/// Request types resolved through `extern_path` (e.g. well-known types
+/// from another crate) use the same wrappers; the crate that owns the
+/// type must be generated with buffa ≥ 0.9.0 and views enabled so the
+/// backing `HasMessageView` impl exists.
+///
+/// The `impl Encodable<Out>` return bound accepts the owned `Out`, the
+/// generated `OutView<'_>` / `OwnedOutView`,
+/// [`MaybeBorrowed`](::connectrpc::MaybeBorrowed), or
+/// [`PreEncoded`](::connectrpc::PreEncoded) for handlers that encode a
+/// non-`'static` view internally and pass the bytes across the handler
+/// boundary. View bodies are not emitted for output types mapped via
+/// `extern_path` (the impl would be an orphan); return owned for
+/// WKT/extern outputs.
+///
+/// Server-streaming and bidi-streaming methods return
+/// `ServiceStream<impl Encodable<Out> + Send + use<Self>>`. The
+/// `use<Self>` precise-capturing clause excludes `&self`'s lifetime and
+/// the request's lifetime (unary methods use `use<'a, Self>` and may
+/// borrow from `&self`), so stream items must be `'static` and cannot
+/// borrow from the request. To stream view-encoded data, encode each
+/// item inside the stream body and yield
+/// [`PreEncoded`](::connectrpc::PreEncoded) — see its `# Streaming
+/// example` doc.
+#[allow(clippy::type_complexity)]
+pub trait CodeEnrollmentService: ::std::marker::Send + ::std::marker::Sync + 'static {
+    /// Handle the Start RPC.
+    ///
+    /// `'a` lets the response body borrow from `&self` (e.g. server-resident state).
+    ///
+    /// `request` is borrowed from the request body and is valid for the
+    /// duration of the call; message fields are read directly on it
+    /// (zero-copy). The response cannot borrow from `request` — use
+    /// `.to_owned_message()` (or copy the specific fields) for anything
+    /// returned, stored, or moved into `tokio::spawn`.
+    fn start<'a>(
+        &'a self,
+        ctx: ::connectrpc::RequestContext,
+        request: ::connectrpc::ServiceRequest<'_, StartCodeEnrollmentRequest>,
+    ) -> impl ::std::future::Future<
+        Output = ::connectrpc::ServiceResult<
+            impl ::connectrpc::Encodable<
+                StartCodeEnrollmentResponse,
+            > + ::std::marker::Send + use<'a, Self>,
+        >,
+    > + ::std::marker::Send;
+    /// Handle the Poll RPC.
+    ///
+    /// `'a` lets the response body borrow from `&self` (e.g. server-resident state).
+    ///
+    /// `request` is borrowed from the request body and is valid for the
+    /// duration of the call; message fields are read directly on it
+    /// (zero-copy). The response cannot borrow from `request` — use
+    /// `.to_owned_message()` (or copy the specific fields) for anything
+    /// returned, stored, or moved into `tokio::spawn`.
+    fn poll<'a>(
+        &'a self,
+        ctx: ::connectrpc::RequestContext,
+        request: ::connectrpc::ServiceRequest<'_, CodeEnrollmentProofRequest>,
+    ) -> impl ::std::future::Future<
+        Output = ::connectrpc::ServiceResult<
+            impl ::connectrpc::Encodable<
+                CodeEnrollmentResponse,
+            > + ::std::marker::Send + use<'a, Self>,
+        >,
+    > + ::std::marker::Send;
+    /// Handle the Resume RPC.
+    ///
+    /// `'a` lets the response body borrow from `&self` (e.g. server-resident state).
+    ///
+    /// `request` is borrowed from the request body and is valid for the
+    /// duration of the call; message fields are read directly on it
+    /// (zero-copy). The response cannot borrow from `request` — use
+    /// `.to_owned_message()` (or copy the specific fields) for anything
+    /// returned, stored, or moved into `tokio::spawn`.
+    fn resume<'a>(
+        &'a self,
+        ctx: ::connectrpc::RequestContext,
+        request: ::connectrpc::ServiceRequest<'_, CodeEnrollmentProofRequest>,
+    ) -> impl ::std::future::Future<
+        Output = ::connectrpc::ServiceResult<
+            impl ::connectrpc::Encodable<
+                CodeEnrollmentResponse,
+            > + ::std::marker::Send + use<'a, Self>,
+        >,
+    > + ::std::marker::Send;
+    /// Handle the Preview RPC.
+    ///
+    /// `'a` lets the response body borrow from `&self` (e.g. server-resident state).
+    ///
+    /// `request` is borrowed from the request body and is valid for the
+    /// duration of the call; message fields are read directly on it
+    /// (zero-copy). The response cannot borrow from `request` — use
+    /// `.to_owned_message()` (or copy the specific fields) for anything
+    /// returned, stored, or moved into `tokio::spawn`.
+    fn preview<'a>(
+        &'a self,
+        ctx: ::connectrpc::RequestContext,
+        request: ::connectrpc::ServiceRequest<'_, PreviewCodeEnrollmentRequest>,
+    ) -> impl ::std::future::Future<
+        Output = ::connectrpc::ServiceResult<
+            impl ::connectrpc::Encodable<
+                PreviewCodeEnrollmentResponse,
+            > + ::std::marker::Send + use<'a, Self>,
+        >,
+    > + ::std::marker::Send;
+    /// Handle the Decide RPC.
+    ///
+    /// `'a` lets the response body borrow from `&self` (e.g. server-resident state).
+    ///
+    /// `request` is borrowed from the request body and is valid for the
+    /// duration of the call; message fields are read directly on it
+    /// (zero-copy). The response cannot borrow from `request` — use
+    /// `.to_owned_message()` (or copy the specific fields) for anything
+    /// returned, stored, or moved into `tokio::spawn`.
+    fn decide<'a>(
+        &'a self,
+        ctx: ::connectrpc::RequestContext,
+        request: ::connectrpc::ServiceRequest<'_, DecideCodeEnrollmentRequest>,
+    ) -> impl ::std::future::Future<
+        Output = ::connectrpc::ServiceResult<
+            impl ::connectrpc::Encodable<
+                CodeEnrollmentResponse,
+            > + ::std::marker::Send + use<'a, Self>,
+        >,
+    > + ::std::marker::Send;
+    /// Handle the ApprovalStatus RPC.
+    ///
+    /// `'a` lets the response body borrow from `&self` (e.g. server-resident state).
+    ///
+    /// `request` is borrowed from the request body and is valid for the
+    /// duration of the call; message fields are read directly on it
+    /// (zero-copy). The response cannot borrow from `request` — use
+    /// `.to_owned_message()` (or copy the specific fields) for anything
+    /// returned, stored, or moved into `tokio::spawn`.
+    fn approval_status<'a>(
+        &'a self,
+        ctx: ::connectrpc::RequestContext,
+        request: ::connectrpc::ServiceRequest<'_, CodeEnrollmentApprovalStatusRequest>,
+    ) -> impl ::std::future::Future<
+        Output = ::connectrpc::ServiceResult<
+            impl ::connectrpc::Encodable<
+                CodeEnrollmentResponse,
+            > + ::std::marker::Send + use<'a, Self>,
+        >,
+    > + ::std::marker::Send;
+    /// Handle the Complete RPC.
+    ///
+    /// `'a` lets the response body borrow from `&self` (e.g. server-resident state).
+    ///
+    /// `request` is borrowed from the request body and is valid for the
+    /// duration of the call; message fields are read directly on it
+    /// (zero-copy). The response cannot borrow from `request` — use
+    /// `.to_owned_message()` (or copy the specific fields) for anything
+    /// returned, stored, or moved into `tokio::spawn`.
+    fn complete<'a>(
+        &'a self,
+        ctx: ::connectrpc::RequestContext,
+        request: ::connectrpc::ServiceRequest<'_, CompleteCodeEnrollmentRequest>,
+    ) -> impl ::std::future::Future<
+        Output = ::connectrpc::ServiceResult<
+            impl ::connectrpc::Encodable<
+                CodeEnrollmentResponse,
+            > + ::std::marker::Send + use<'a, Self>,
+        >,
+    > + ::std::marker::Send;
+    /// Handle the Cancel RPC.
+    ///
+    /// `'a` lets the response body borrow from `&self` (e.g. server-resident state).
+    ///
+    /// `request` is borrowed from the request body and is valid for the
+    /// duration of the call; message fields are read directly on it
+    /// (zero-copy). The response cannot borrow from `request` — use
+    /// `.to_owned_message()` (or copy the specific fields) for anything
+    /// returned, stored, or moved into `tokio::spawn`.
+    fn cancel<'a>(
+        &'a self,
+        ctx: ::connectrpc::RequestContext,
+        request: ::connectrpc::ServiceRequest<'_, CodeEnrollmentProofRequest>,
+    ) -> impl ::std::future::Future<
+        Output = ::connectrpc::ServiceResult<
+            impl ::connectrpc::Encodable<
+                CodeEnrollmentResponse,
+            > + ::std::marker::Send + use<'a, Self>,
+        >,
+    > + ::std::marker::Send;
+    /// Handle the CancelByOperator RPC.
+    ///
+    /// `'a` lets the response body borrow from `&self` (e.g. server-resident state).
+    ///
+    /// `request` is borrowed from the request body and is valid for the
+    /// duration of the call; message fields are read directly on it
+    /// (zero-copy). The response cannot borrow from `request` — use
+    /// `.to_owned_message()` (or copy the specific fields) for anything
+    /// returned, stored, or moved into `tokio::spawn`.
+    fn cancel_by_operator<'a>(
+        &'a self,
+        ctx: ::connectrpc::RequestContext,
+        request: ::connectrpc::ServiceRequest<'_, CancelCodeEnrollmentByOperatorRequest>,
+    ) -> impl ::std::future::Future<
+        Output = ::connectrpc::ServiceResult<
+            impl ::connectrpc::Encodable<
+                CodeEnrollmentResponse,
+            > + ::std::marker::Send + use<'a, Self>,
+        >,
+    > + ::std::marker::Send;
+}
+/// Extension trait for registering a service implementation with a Router.
+///
+/// This trait is automatically implemented for all types that implement the service trait.
+/// Prefer [`Router::add_service`](::connectrpc::Router::add_service) for
+/// top-down registration; `register` remains available for compatibility
+/// and cases where the service-first call shape is more convenient.
+///
+/// # Example
+///
+/// ```rust,ignore
+/// use std::sync::Arc;
+///
+/// let service = Arc::new(MyServiceImpl);
+/// let router = service.register(Router::new());
+/// ```
+pub trait CodeEnrollmentServiceExt: CodeEnrollmentService {
+    /// Register this service implementation with a Router.
+    ///
+    /// Takes ownership of the `Arc<Self>` and returns a new Router with
+    /// this service's methods registered.
+    fn register(
+        self: ::std::sync::Arc<Self>,
+        router: ::connectrpc::Router,
+    ) -> ::connectrpc::Router;
+}
+impl<S: CodeEnrollmentService> CodeEnrollmentServiceExt for S {
+    fn register(
+        self: ::std::sync::Arc<Self>,
+        router: ::connectrpc::Router,
+    ) -> ::connectrpc::Router {
+        router
+            .route_view(
+                CODE_ENROLLMENT_SERVICE_SERVICE_NAME,
+                "Start",
+                {
+                    let svc = ::std::sync::Arc::clone(&self);
+                    ::connectrpc::view_handler_fn(move |
+                        ctx,
+                        req: ::buffa::view::OwnedView<
+                            __buffa::view::StartCodeEnrollmentRequestView<'static>,
+                        >,
+                        format|
+                    {
+                        let svc = ::std::sync::Arc::clone(&svc);
+                        async move {
+                            let sreq = ::connectrpc::ServiceRequest::<
+                                StartCodeEnrollmentRequest,
+                            >::from_parts(req.reborrow(), req.bytes());
+                            svc.start(ctx, sreq)
+                                .await?
+                                .encode::<StartCodeEnrollmentResponse>(format)
+                        }
+                    })
+                },
+            )
+            .with_spec(CODE_ENROLLMENT_SERVICE_START_SPEC)
+            .route_view(
+                CODE_ENROLLMENT_SERVICE_SERVICE_NAME,
+                "Poll",
+                {
+                    let svc = ::std::sync::Arc::clone(&self);
+                    ::connectrpc::view_handler_fn(move |
+                        ctx,
+                        req: ::buffa::view::OwnedView<
+                            __buffa::view::CodeEnrollmentProofRequestView<'static>,
+                        >,
+                        format|
+                    {
+                        let svc = ::std::sync::Arc::clone(&svc);
+                        async move {
+                            let sreq = ::connectrpc::ServiceRequest::<
+                                CodeEnrollmentProofRequest,
+                            >::from_parts(req.reborrow(), req.bytes());
+                            svc.poll(ctx, sreq)
+                                .await?
+                                .encode::<CodeEnrollmentResponse>(format)
+                        }
+                    })
+                },
+            )
+            .with_spec(CODE_ENROLLMENT_SERVICE_POLL_SPEC)
+            .route_view(
+                CODE_ENROLLMENT_SERVICE_SERVICE_NAME,
+                "Resume",
+                {
+                    let svc = ::std::sync::Arc::clone(&self);
+                    ::connectrpc::view_handler_fn(move |
+                        ctx,
+                        req: ::buffa::view::OwnedView<
+                            __buffa::view::CodeEnrollmentProofRequestView<'static>,
+                        >,
+                        format|
+                    {
+                        let svc = ::std::sync::Arc::clone(&svc);
+                        async move {
+                            let sreq = ::connectrpc::ServiceRequest::<
+                                CodeEnrollmentProofRequest,
+                            >::from_parts(req.reborrow(), req.bytes());
+                            svc.resume(ctx, sreq)
+                                .await?
+                                .encode::<CodeEnrollmentResponse>(format)
+                        }
+                    })
+                },
+            )
+            .with_spec(CODE_ENROLLMENT_SERVICE_RESUME_SPEC)
+            .route_view(
+                CODE_ENROLLMENT_SERVICE_SERVICE_NAME,
+                "Preview",
+                {
+                    let svc = ::std::sync::Arc::clone(&self);
+                    ::connectrpc::view_handler_fn(move |
+                        ctx,
+                        req: ::buffa::view::OwnedView<
+                            __buffa::view::PreviewCodeEnrollmentRequestView<'static>,
+                        >,
+                        format|
+                    {
+                        let svc = ::std::sync::Arc::clone(&svc);
+                        async move {
+                            let sreq = ::connectrpc::ServiceRequest::<
+                                PreviewCodeEnrollmentRequest,
+                            >::from_parts(req.reborrow(), req.bytes());
+                            svc.preview(ctx, sreq)
+                                .await?
+                                .encode::<PreviewCodeEnrollmentResponse>(format)
+                        }
+                    })
+                },
+            )
+            .with_spec(CODE_ENROLLMENT_SERVICE_PREVIEW_SPEC)
+            .route_view(
+                CODE_ENROLLMENT_SERVICE_SERVICE_NAME,
+                "Decide",
+                {
+                    let svc = ::std::sync::Arc::clone(&self);
+                    ::connectrpc::view_handler_fn(move |
+                        ctx,
+                        req: ::buffa::view::OwnedView<
+                            __buffa::view::DecideCodeEnrollmentRequestView<'static>,
+                        >,
+                        format|
+                    {
+                        let svc = ::std::sync::Arc::clone(&svc);
+                        async move {
+                            let sreq = ::connectrpc::ServiceRequest::<
+                                DecideCodeEnrollmentRequest,
+                            >::from_parts(req.reborrow(), req.bytes());
+                            svc.decide(ctx, sreq)
+                                .await?
+                                .encode::<CodeEnrollmentResponse>(format)
+                        }
+                    })
+                },
+            )
+            .with_spec(CODE_ENROLLMENT_SERVICE_DECIDE_SPEC)
+            .route_view(
+                CODE_ENROLLMENT_SERVICE_SERVICE_NAME,
+                "ApprovalStatus",
+                {
+                    let svc = ::std::sync::Arc::clone(&self);
+                    ::connectrpc::view_handler_fn(move |
+                        ctx,
+                        req: ::buffa::view::OwnedView<
+                            __buffa::view::CodeEnrollmentApprovalStatusRequestView<
+                                'static,
+                            >,
+                        >,
+                        format|
+                    {
+                        let svc = ::std::sync::Arc::clone(&svc);
+                        async move {
+                            let sreq = ::connectrpc::ServiceRequest::<
+                                CodeEnrollmentApprovalStatusRequest,
+                            >::from_parts(req.reborrow(), req.bytes());
+                            svc.approval_status(ctx, sreq)
+                                .await?
+                                .encode::<CodeEnrollmentResponse>(format)
+                        }
+                    })
+                },
+            )
+            .with_spec(CODE_ENROLLMENT_SERVICE_APPROVAL_STATUS_SPEC)
+            .route_view(
+                CODE_ENROLLMENT_SERVICE_SERVICE_NAME,
+                "Complete",
+                {
+                    let svc = ::std::sync::Arc::clone(&self);
+                    ::connectrpc::view_handler_fn(move |
+                        ctx,
+                        req: ::buffa::view::OwnedView<
+                            __buffa::view::CompleteCodeEnrollmentRequestView<'static>,
+                        >,
+                        format|
+                    {
+                        let svc = ::std::sync::Arc::clone(&svc);
+                        async move {
+                            let sreq = ::connectrpc::ServiceRequest::<
+                                CompleteCodeEnrollmentRequest,
+                            >::from_parts(req.reborrow(), req.bytes());
+                            svc.complete(ctx, sreq)
+                                .await?
+                                .encode::<CodeEnrollmentResponse>(format)
+                        }
+                    })
+                },
+            )
+            .with_spec(CODE_ENROLLMENT_SERVICE_COMPLETE_SPEC)
+            .route_view(
+                CODE_ENROLLMENT_SERVICE_SERVICE_NAME,
+                "Cancel",
+                {
+                    let svc = ::std::sync::Arc::clone(&self);
+                    ::connectrpc::view_handler_fn(move |
+                        ctx,
+                        req: ::buffa::view::OwnedView<
+                            __buffa::view::CodeEnrollmentProofRequestView<'static>,
+                        >,
+                        format|
+                    {
+                        let svc = ::std::sync::Arc::clone(&svc);
+                        async move {
+                            let sreq = ::connectrpc::ServiceRequest::<
+                                CodeEnrollmentProofRequest,
+                            >::from_parts(req.reborrow(), req.bytes());
+                            svc.cancel(ctx, sreq)
+                                .await?
+                                .encode::<CodeEnrollmentResponse>(format)
+                        }
+                    })
+                },
+            )
+            .with_spec(CODE_ENROLLMENT_SERVICE_CANCEL_SPEC)
+            .route_view(
+                CODE_ENROLLMENT_SERVICE_SERVICE_NAME,
+                "CancelByOperator",
+                {
+                    let svc = ::std::sync::Arc::clone(&self);
+                    ::connectrpc::view_handler_fn(move |
+                        ctx,
+                        req: ::buffa::view::OwnedView<
+                            __buffa::view::CancelCodeEnrollmentByOperatorRequestView<
+                                'static,
+                            >,
+                        >,
+                        format|
+                    {
+                        let svc = ::std::sync::Arc::clone(&svc);
+                        async move {
+                            let sreq = ::connectrpc::ServiceRequest::<
+                                CancelCodeEnrollmentByOperatorRequest,
+                            >::from_parts(req.reborrow(), req.bytes());
+                            svc.cancel_by_operator(ctx, sreq)
+                                .await?
+                                .encode::<CodeEnrollmentResponse>(format)
+                        }
+                    })
+                },
+            )
+            .with_spec(CODE_ENROLLMENT_SERVICE_CANCEL_BY_OPERATOR_SPEC)
+    }
+}
+/// Type-inference marker used by [`Router::add_service`](::connectrpc::Router::add_service).
+#[doc(hidden)]
+pub struct CodeEnrollmentServiceRegisterMarker;
+impl<
+    S: CodeEnrollmentService,
+> ::connectrpc::ServiceRegister<CodeEnrollmentServiceRegisterMarker>
+for ::std::sync::Arc<S> {
+    fn register_service(self, router: ::connectrpc::Router) -> ::connectrpc::Router {
+        <S as CodeEnrollmentServiceExt>::register(self, router)
+    }
+}
+/// Monomorphic dispatcher for `CodeEnrollmentService`.
+///
+/// Unlike `.register(Router)` which type-erases each method into an `Arc<dyn ErasedHandler>` stored in a `HashMap`, this struct dispatches via a compile-time `match` on method name: no vtable, no hash lookup.
+///
+/// # Example
+///
+/// ```rust,ignore
+/// use connectrpc::ConnectRpcService;
+///
+/// let server = CodeEnrollmentServiceServer::new(MyImpl);
+/// let service = ConnectRpcService::new(server);
+/// // hand `service` to axum/hyper as a fallback_service
+/// ```
+pub struct CodeEnrollmentServiceServer<T> {
+    inner: ::std::sync::Arc<T>,
+}
+impl<T: CodeEnrollmentService> CodeEnrollmentServiceServer<T> {
+    /// Wrap a service implementation in a monomorphic dispatcher.
+    pub fn new(service: T) -> Self {
+        Self {
+            inner: ::std::sync::Arc::new(service),
+        }
+    }
+    /// Wrap an already-`Arc`'d service implementation.
+    pub fn from_arc(inner: ::std::sync::Arc<T>) -> Self {
+        Self { inner }
+    }
+}
+impl<T> ::std::clone::Clone for CodeEnrollmentServiceServer<T> {
+    fn clone(&self) -> Self {
+        Self {
+            inner: ::std::sync::Arc::clone(&self.inner),
+        }
+    }
+}
+impl<T: CodeEnrollmentService> ::connectrpc::Dispatcher
+for CodeEnrollmentServiceServer<T> {
+    #[inline]
+    fn lookup(
+        &self,
+        path: &str,
+    ) -> ::std::option::Option<::connectrpc::dispatcher::codegen::MethodDescriptor> {
+        let method = path.strip_prefix("azami.v1.CodeEnrollmentService/")?;
+        match method {
+            "Start" => {
+                ::std::option::Option::Some(
+                    ::connectrpc::dispatcher::codegen::MethodDescriptor::unary(false)
+                        .with_spec(CODE_ENROLLMENT_SERVICE_START_SPEC),
+                )
+            }
+            "Poll" => {
+                ::std::option::Option::Some(
+                    ::connectrpc::dispatcher::codegen::MethodDescriptor::unary(false)
+                        .with_spec(CODE_ENROLLMENT_SERVICE_POLL_SPEC),
+                )
+            }
+            "Resume" => {
+                ::std::option::Option::Some(
+                    ::connectrpc::dispatcher::codegen::MethodDescriptor::unary(false)
+                        .with_spec(CODE_ENROLLMENT_SERVICE_RESUME_SPEC),
+                )
+            }
+            "Preview" => {
+                ::std::option::Option::Some(
+                    ::connectrpc::dispatcher::codegen::MethodDescriptor::unary(false)
+                        .with_spec(CODE_ENROLLMENT_SERVICE_PREVIEW_SPEC),
+                )
+            }
+            "Decide" => {
+                ::std::option::Option::Some(
+                    ::connectrpc::dispatcher::codegen::MethodDescriptor::unary(false)
+                        .with_spec(CODE_ENROLLMENT_SERVICE_DECIDE_SPEC),
+                )
+            }
+            "ApprovalStatus" => {
+                ::std::option::Option::Some(
+                    ::connectrpc::dispatcher::codegen::MethodDescriptor::unary(false)
+                        .with_spec(CODE_ENROLLMENT_SERVICE_APPROVAL_STATUS_SPEC),
+                )
+            }
+            "Complete" => {
+                ::std::option::Option::Some(
+                    ::connectrpc::dispatcher::codegen::MethodDescriptor::unary(false)
+                        .with_spec(CODE_ENROLLMENT_SERVICE_COMPLETE_SPEC),
+                )
+            }
+            "Cancel" => {
+                ::std::option::Option::Some(
+                    ::connectrpc::dispatcher::codegen::MethodDescriptor::unary(false)
+                        .with_spec(CODE_ENROLLMENT_SERVICE_CANCEL_SPEC),
+                )
+            }
+            "CancelByOperator" => {
+                ::std::option::Option::Some(
+                    ::connectrpc::dispatcher::codegen::MethodDescriptor::unary(false)
+                        .with_spec(CODE_ENROLLMENT_SERVICE_CANCEL_BY_OPERATOR_SPEC),
+                )
+            }
+            _ => ::std::option::Option::None,
+        }
+    }
+    fn call_unary(
+        &self,
+        path: &str,
+        ctx: ::connectrpc::RequestContext,
+        request: ::connectrpc::Payload,
+        format: ::connectrpc::CodecFormat,
+    ) -> ::connectrpc::dispatcher::codegen::UnaryResult {
+        let ::std::option::Option::Some(method) = path
+            .strip_prefix("azami.v1.CodeEnrollmentService/") else {
+            return ::connectrpc::dispatcher::codegen::unimplemented_unary(path);
+        };
+        let _ = (&ctx, &request, &format);
+        match method {
+            "Start" => {
+                let svc = ::std::sync::Arc::clone(&self.inner);
+                ::std::boxed::Box::pin(async move {
+                    let body = ::connectrpc::dispatcher::codegen::request_proto_bytes::<
+                        StartCodeEnrollmentRequest,
+                    >(request.encoded()?, format)?;
+                    let req: __buffa::view::StartCodeEnrollmentRequestView<'_> = ::connectrpc::dispatcher::codegen::decode_borrowed_request_view(
+                        &body,
+                        ctx.decode_options(),
+                    )?;
+                    let req = ::connectrpc::ServiceRequest::<
+                        StartCodeEnrollmentRequest,
+                    >::from_parts(&req, &body);
+                    svc.start(ctx, req)
+                        .await?
+                        .encode::<StartCodeEnrollmentResponse>(format)
+                })
+            }
+            "Poll" => {
+                let svc = ::std::sync::Arc::clone(&self.inner);
+                ::std::boxed::Box::pin(async move {
+                    let body = ::connectrpc::dispatcher::codegen::request_proto_bytes::<
+                        CodeEnrollmentProofRequest,
+                    >(request.encoded()?, format)?;
+                    let req: __buffa::view::CodeEnrollmentProofRequestView<'_> = ::connectrpc::dispatcher::codegen::decode_borrowed_request_view(
+                        &body,
+                        ctx.decode_options(),
+                    )?;
+                    let req = ::connectrpc::ServiceRequest::<
+                        CodeEnrollmentProofRequest,
+                    >::from_parts(&req, &body);
+                    svc.poll(ctx, req).await?.encode::<CodeEnrollmentResponse>(format)
+                })
+            }
+            "Resume" => {
+                let svc = ::std::sync::Arc::clone(&self.inner);
+                ::std::boxed::Box::pin(async move {
+                    let body = ::connectrpc::dispatcher::codegen::request_proto_bytes::<
+                        CodeEnrollmentProofRequest,
+                    >(request.encoded()?, format)?;
+                    let req: __buffa::view::CodeEnrollmentProofRequestView<'_> = ::connectrpc::dispatcher::codegen::decode_borrowed_request_view(
+                        &body,
+                        ctx.decode_options(),
+                    )?;
+                    let req = ::connectrpc::ServiceRequest::<
+                        CodeEnrollmentProofRequest,
+                    >::from_parts(&req, &body);
+                    svc.resume(ctx, req).await?.encode::<CodeEnrollmentResponse>(format)
+                })
+            }
+            "Preview" => {
+                let svc = ::std::sync::Arc::clone(&self.inner);
+                ::std::boxed::Box::pin(async move {
+                    let body = ::connectrpc::dispatcher::codegen::request_proto_bytes::<
+                        PreviewCodeEnrollmentRequest,
+                    >(request.encoded()?, format)?;
+                    let req: __buffa::view::PreviewCodeEnrollmentRequestView<'_> = ::connectrpc::dispatcher::codegen::decode_borrowed_request_view(
+                        &body,
+                        ctx.decode_options(),
+                    )?;
+                    let req = ::connectrpc::ServiceRequest::<
+                        PreviewCodeEnrollmentRequest,
+                    >::from_parts(&req, &body);
+                    svc.preview(ctx, req)
+                        .await?
+                        .encode::<PreviewCodeEnrollmentResponse>(format)
+                })
+            }
+            "Decide" => {
+                let svc = ::std::sync::Arc::clone(&self.inner);
+                ::std::boxed::Box::pin(async move {
+                    let body = ::connectrpc::dispatcher::codegen::request_proto_bytes::<
+                        DecideCodeEnrollmentRequest,
+                    >(request.encoded()?, format)?;
+                    let req: __buffa::view::DecideCodeEnrollmentRequestView<'_> = ::connectrpc::dispatcher::codegen::decode_borrowed_request_view(
+                        &body,
+                        ctx.decode_options(),
+                    )?;
+                    let req = ::connectrpc::ServiceRequest::<
+                        DecideCodeEnrollmentRequest,
+                    >::from_parts(&req, &body);
+                    svc.decide(ctx, req).await?.encode::<CodeEnrollmentResponse>(format)
+                })
+            }
+            "ApprovalStatus" => {
+                let svc = ::std::sync::Arc::clone(&self.inner);
+                ::std::boxed::Box::pin(async move {
+                    let body = ::connectrpc::dispatcher::codegen::request_proto_bytes::<
+                        CodeEnrollmentApprovalStatusRequest,
+                    >(request.encoded()?, format)?;
+                    let req: __buffa::view::CodeEnrollmentApprovalStatusRequestView<
+                        '_,
+                    > = ::connectrpc::dispatcher::codegen::decode_borrowed_request_view(
+                        &body,
+                        ctx.decode_options(),
+                    )?;
+                    let req = ::connectrpc::ServiceRequest::<
+                        CodeEnrollmentApprovalStatusRequest,
+                    >::from_parts(&req, &body);
+                    svc.approval_status(ctx, req)
+                        .await?
+                        .encode::<CodeEnrollmentResponse>(format)
+                })
+            }
+            "Complete" => {
+                let svc = ::std::sync::Arc::clone(&self.inner);
+                ::std::boxed::Box::pin(async move {
+                    let body = ::connectrpc::dispatcher::codegen::request_proto_bytes::<
+                        CompleteCodeEnrollmentRequest,
+                    >(request.encoded()?, format)?;
+                    let req: __buffa::view::CompleteCodeEnrollmentRequestView<'_> = ::connectrpc::dispatcher::codegen::decode_borrowed_request_view(
+                        &body,
+                        ctx.decode_options(),
+                    )?;
+                    let req = ::connectrpc::ServiceRequest::<
+                        CompleteCodeEnrollmentRequest,
+                    >::from_parts(&req, &body);
+                    svc.complete(ctx, req)
+                        .await?
+                        .encode::<CodeEnrollmentResponse>(format)
+                })
+            }
+            "Cancel" => {
+                let svc = ::std::sync::Arc::clone(&self.inner);
+                ::std::boxed::Box::pin(async move {
+                    let body = ::connectrpc::dispatcher::codegen::request_proto_bytes::<
+                        CodeEnrollmentProofRequest,
+                    >(request.encoded()?, format)?;
+                    let req: __buffa::view::CodeEnrollmentProofRequestView<'_> = ::connectrpc::dispatcher::codegen::decode_borrowed_request_view(
+                        &body,
+                        ctx.decode_options(),
+                    )?;
+                    let req = ::connectrpc::ServiceRequest::<
+                        CodeEnrollmentProofRequest,
+                    >::from_parts(&req, &body);
+                    svc.cancel(ctx, req).await?.encode::<CodeEnrollmentResponse>(format)
+                })
+            }
+            "CancelByOperator" => {
+                let svc = ::std::sync::Arc::clone(&self.inner);
+                ::std::boxed::Box::pin(async move {
+                    let body = ::connectrpc::dispatcher::codegen::request_proto_bytes::<
+                        CancelCodeEnrollmentByOperatorRequest,
+                    >(request.encoded()?, format)?;
+                    let req: __buffa::view::CancelCodeEnrollmentByOperatorRequestView<
+                        '_,
+                    > = ::connectrpc::dispatcher::codegen::decode_borrowed_request_view(
+                        &body,
+                        ctx.decode_options(),
+                    )?;
+                    let req = ::connectrpc::ServiceRequest::<
+                        CancelCodeEnrollmentByOperatorRequest,
+                    >::from_parts(&req, &body);
+                    svc.cancel_by_operator(ctx, req)
+                        .await?
+                        .encode::<CodeEnrollmentResponse>(format)
+                })
+            }
+            _ => ::connectrpc::dispatcher::codegen::unimplemented_unary(path),
+        }
+    }
+    fn call_server_streaming(
+        &self,
+        path: &str,
+        ctx: ::connectrpc::RequestContext,
+        request: ::buffa::bytes::Bytes,
+        format: ::connectrpc::CodecFormat,
+    ) -> ::connectrpc::dispatcher::codegen::StreamingResult {
+        let ::std::option::Option::Some(method) = path
+            .strip_prefix("azami.v1.CodeEnrollmentService/") else {
+            return ::connectrpc::dispatcher::codegen::unimplemented_streaming(path);
+        };
+        let _ = (&ctx, &request, &format);
+        match method {
+            _ => ::connectrpc::dispatcher::codegen::unimplemented_streaming(path),
+        }
+    }
+    fn call_client_streaming(
+        &self,
+        path: &str,
+        ctx: ::connectrpc::RequestContext,
+        requests: ::connectrpc::dispatcher::codegen::RequestStream,
+        format: ::connectrpc::CodecFormat,
+    ) -> ::connectrpc::dispatcher::codegen::UnaryResult {
+        let ::std::option::Option::Some(method) = path
+            .strip_prefix("azami.v1.CodeEnrollmentService/") else {
+            return ::connectrpc::dispatcher::codegen::unimplemented_unary(path);
+        };
+        let _ = (&ctx, &requests, &format);
+        match method {
+            _ => ::connectrpc::dispatcher::codegen::unimplemented_unary(path),
+        }
+    }
+    fn call_bidi_streaming(
+        &self,
+        path: &str,
+        ctx: ::connectrpc::RequestContext,
+        requests: ::connectrpc::dispatcher::codegen::RequestStream,
+        format: ::connectrpc::CodecFormat,
+    ) -> ::connectrpc::dispatcher::codegen::StreamingResult {
+        let ::std::option::Option::Some(method) = path
+            .strip_prefix("azami.v1.CodeEnrollmentService/") else {
+            return ::connectrpc::dispatcher::codegen::unimplemented_streaming(path);
+        };
+        let _ = (&ctx, &requests, &format);
+        match method {
+            _ => ::connectrpc::dispatcher::codegen::unimplemented_streaming(path),
+        }
+    }
+}
+/// Client for this service.
+///
+/// Generic over `T: ClientTransport` whose response body error type
+/// converts into `Box<dyn std::error::Error + Send + Sync>` (both built-in
+/// transports qualify; a function generic over this client must repeat that
+/// bound as `<T::ResponseBody as connectrpc::http_body::Body>::Error:
+/// Into<Box<dyn std::error::Error + Send + Sync>>`). For
+/// **gRPC** (HTTP/2), use `Http2Connection` — it has honest `poll_ready`
+/// and composes with `tower::balance` for multi-connection load balancing.
+/// For **Connect over HTTP/1.1** (or unknown protocol), use `HttpClient`.
+///
+/// # Example (gRPC / HTTP/2)
+///
+/// ```rust,ignore
+/// use connectrpc::client::{Http2Connection, ClientConfig};
+/// use connectrpc::Protocol;
+///
+/// let uri: http::Uri = "http://localhost:8080".parse()?;
+/// let conn = Http2Connection::connect_plaintext(uri.clone()).await?.shared(1024);
+/// let config = ClientConfig::new(uri).with_protocol(Protocol::Grpc);
+///
+/// let client = CodeEnrollmentServiceClient::new(conn, config);
+/// let response = client.start(request).await?;
+/// ```
+///
+/// # Example (Connect / HTTP/1.1 or ALPN)
+///
+/// ```rust,ignore
+/// use connectrpc::client::{HttpClient, ClientConfig};
+///
+/// let http = HttpClient::plaintext();  // cleartext http:// only
+/// let config = ClientConfig::new("http://localhost:8080".parse()?);
+///
+/// let client = CodeEnrollmentServiceClient::new(http, config);
+/// let response = client.start(request).await?;
+/// ```
+///
+/// # Working with the response
+///
+/// Unary calls return [`UnaryResponse<OwnedView<FooView>>`](::connectrpc::client::UnaryResponse).
+/// [`view()`](::connectrpc::client::UnaryResponse::view) borrows the response
+/// message, so field access is zero-copy:
+///
+/// ```rust,ignore
+/// let resp = client.start(request).await?;
+/// let name: &str = resp.view().name;  // borrow into the response buffer
+/// ```
+///
+/// If you need the owned struct (e.g. to store or pass by value), use
+/// [`into_owned()`](::connectrpc::client::UnaryResponse::into_owned):
+///
+/// ```rust,ignore
+/// let owned = client.start(request).await?.into_owned();
+/// ```
+///
+/// [`into_view()`](::connectrpc::client::UnaryResponse::into_view) keeps the
+/// zero-copy decoded body (an `OwnedView`) without copying; field access on it
+/// goes through `.reborrow()`. Streaming responses yield one
+/// [`StreamMessage`](::connectrpc::StreamMessage) per received message from
+/// `.message().await` — read fields zero-copy through the generated accessor
+/// methods (`msg.name()`) or `.view()`, or convert with `.to_owned_message()`.
+#[derive(Clone)]
+pub struct CodeEnrollmentServiceClient<T> {
+    transport: T,
+    config: ::connectrpc::client::ClientConfig,
+}
+impl<T> CodeEnrollmentServiceClient<T>
+where
+    T: ::connectrpc::client::ClientTransport,
+    <T::ResponseBody as ::connectrpc::http_body::Body>::Error: ::std::convert::Into<
+        ::std::boxed::Box<
+            dyn ::std::error::Error + ::std::marker::Send + ::std::marker::Sync,
+        >,
+    >,
+{
+    /// Create a new client with the given transport and configuration.
+    pub fn new(transport: T, config: ::connectrpc::client::ClientConfig) -> Self {
+        Self { transport, config }
+    }
+    /// Get the client configuration.
+    pub fn config(&self) -> &::connectrpc::client::ClientConfig {
+        &self.config
+    }
+    /// Get a mutable reference to the client configuration.
+    pub fn config_mut(&mut self) -> &mut ::connectrpc::client::ClientConfig {
+        &mut self.config
+    }
+    /// Call the Start RPC. Sends a request to /azami.v1.CodeEnrollmentService/Start.
+    pub async fn start(
+        &self,
+        request: StartCodeEnrollmentRequest,
+    ) -> ::std::result::Result<
+        ::connectrpc::client::UnaryResponse<
+            ::buffa::view::OwnedView<
+                __buffa::view::StartCodeEnrollmentResponseView<'static>,
+            >,
+        >,
+        ::connectrpc::ConnectError,
+    > {
+        self.start_with_options(request, ::connectrpc::client::CallOptions::default())
+            .await
+    }
+    /// Call the Start RPC with explicit per-call options. Options override [`ClientConfig`](::connectrpc::client::ClientConfig) defaults.
+    pub async fn start_with_options(
+        &self,
+        request: StartCodeEnrollmentRequest,
+        options: ::connectrpc::client::CallOptions,
+    ) -> ::std::result::Result<
+        ::connectrpc::client::UnaryResponse<
+            ::buffa::view::OwnedView<
+                __buffa::view::StartCodeEnrollmentResponseView<'static>,
+            >,
+        >,
+        ::connectrpc::ConnectError,
+    > {
+        ::connectrpc::client::call_unary(
+                &self.transport,
+                &self.config,
+                CODE_ENROLLMENT_SERVICE_START_SPEC
+                    .with_origin(::connectrpc::SpecOrigin::Client),
+                request,
+                options,
+            )
+            .await
+    }
+    /// Call the Poll RPC. Sends a request to /azami.v1.CodeEnrollmentService/Poll.
+    pub async fn poll(
+        &self,
+        request: CodeEnrollmentProofRequest,
+    ) -> ::std::result::Result<
+        ::connectrpc::client::UnaryResponse<
+            ::buffa::view::OwnedView<__buffa::view::CodeEnrollmentResponseView<'static>>,
+        >,
+        ::connectrpc::ConnectError,
+    > {
+        self.poll_with_options(request, ::connectrpc::client::CallOptions::default())
+            .await
+    }
+    /// Call the Poll RPC with explicit per-call options. Options override [`ClientConfig`](::connectrpc::client::ClientConfig) defaults.
+    pub async fn poll_with_options(
+        &self,
+        request: CodeEnrollmentProofRequest,
+        options: ::connectrpc::client::CallOptions,
+    ) -> ::std::result::Result<
+        ::connectrpc::client::UnaryResponse<
+            ::buffa::view::OwnedView<__buffa::view::CodeEnrollmentResponseView<'static>>,
+        >,
+        ::connectrpc::ConnectError,
+    > {
+        ::connectrpc::client::call_unary(
+                &self.transport,
+                &self.config,
+                CODE_ENROLLMENT_SERVICE_POLL_SPEC
+                    .with_origin(::connectrpc::SpecOrigin::Client),
+                request,
+                options,
+            )
+            .await
+    }
+    /// Call the Resume RPC. Sends a request to /azami.v1.CodeEnrollmentService/Resume.
+    pub async fn resume(
+        &self,
+        request: CodeEnrollmentProofRequest,
+    ) -> ::std::result::Result<
+        ::connectrpc::client::UnaryResponse<
+            ::buffa::view::OwnedView<__buffa::view::CodeEnrollmentResponseView<'static>>,
+        >,
+        ::connectrpc::ConnectError,
+    > {
+        self.resume_with_options(request, ::connectrpc::client::CallOptions::default())
+            .await
+    }
+    /// Call the Resume RPC with explicit per-call options. Options override [`ClientConfig`](::connectrpc::client::ClientConfig) defaults.
+    pub async fn resume_with_options(
+        &self,
+        request: CodeEnrollmentProofRequest,
+        options: ::connectrpc::client::CallOptions,
+    ) -> ::std::result::Result<
+        ::connectrpc::client::UnaryResponse<
+            ::buffa::view::OwnedView<__buffa::view::CodeEnrollmentResponseView<'static>>,
+        >,
+        ::connectrpc::ConnectError,
+    > {
+        ::connectrpc::client::call_unary(
+                &self.transport,
+                &self.config,
+                CODE_ENROLLMENT_SERVICE_RESUME_SPEC
+                    .with_origin(::connectrpc::SpecOrigin::Client),
+                request,
+                options,
+            )
+            .await
+    }
+    /// Call the Preview RPC. Sends a request to /azami.v1.CodeEnrollmentService/Preview.
+    pub async fn preview(
+        &self,
+        request: PreviewCodeEnrollmentRequest,
+    ) -> ::std::result::Result<
+        ::connectrpc::client::UnaryResponse<
+            ::buffa::view::OwnedView<
+                __buffa::view::PreviewCodeEnrollmentResponseView<'static>,
+            >,
+        >,
+        ::connectrpc::ConnectError,
+    > {
+        self.preview_with_options(request, ::connectrpc::client::CallOptions::default())
+            .await
+    }
+    /// Call the Preview RPC with explicit per-call options. Options override [`ClientConfig`](::connectrpc::client::ClientConfig) defaults.
+    pub async fn preview_with_options(
+        &self,
+        request: PreviewCodeEnrollmentRequest,
+        options: ::connectrpc::client::CallOptions,
+    ) -> ::std::result::Result<
+        ::connectrpc::client::UnaryResponse<
+            ::buffa::view::OwnedView<
+                __buffa::view::PreviewCodeEnrollmentResponseView<'static>,
+            >,
+        >,
+        ::connectrpc::ConnectError,
+    > {
+        ::connectrpc::client::call_unary(
+                &self.transport,
+                &self.config,
+                CODE_ENROLLMENT_SERVICE_PREVIEW_SPEC
+                    .with_origin(::connectrpc::SpecOrigin::Client),
+                request,
+                options,
+            )
+            .await
+    }
+    /// Call the Decide RPC. Sends a request to /azami.v1.CodeEnrollmentService/Decide.
+    pub async fn decide(
+        &self,
+        request: DecideCodeEnrollmentRequest,
+    ) -> ::std::result::Result<
+        ::connectrpc::client::UnaryResponse<
+            ::buffa::view::OwnedView<__buffa::view::CodeEnrollmentResponseView<'static>>,
+        >,
+        ::connectrpc::ConnectError,
+    > {
+        self.decide_with_options(request, ::connectrpc::client::CallOptions::default())
+            .await
+    }
+    /// Call the Decide RPC with explicit per-call options. Options override [`ClientConfig`](::connectrpc::client::ClientConfig) defaults.
+    pub async fn decide_with_options(
+        &self,
+        request: DecideCodeEnrollmentRequest,
+        options: ::connectrpc::client::CallOptions,
+    ) -> ::std::result::Result<
+        ::connectrpc::client::UnaryResponse<
+            ::buffa::view::OwnedView<__buffa::view::CodeEnrollmentResponseView<'static>>,
+        >,
+        ::connectrpc::ConnectError,
+    > {
+        ::connectrpc::client::call_unary(
+                &self.transport,
+                &self.config,
+                CODE_ENROLLMENT_SERVICE_DECIDE_SPEC
+                    .with_origin(::connectrpc::SpecOrigin::Client),
+                request,
+                options,
+            )
+            .await
+    }
+    /// Call the ApprovalStatus RPC. Sends a request to /azami.v1.CodeEnrollmentService/ApprovalStatus.
+    pub async fn approval_status(
+        &self,
+        request: CodeEnrollmentApprovalStatusRequest,
+    ) -> ::std::result::Result<
+        ::connectrpc::client::UnaryResponse<
+            ::buffa::view::OwnedView<__buffa::view::CodeEnrollmentResponseView<'static>>,
+        >,
+        ::connectrpc::ConnectError,
+    > {
+        self.approval_status_with_options(
+                request,
+                ::connectrpc::client::CallOptions::default(),
+            )
+            .await
+    }
+    /// Call the ApprovalStatus RPC with explicit per-call options. Options override [`ClientConfig`](::connectrpc::client::ClientConfig) defaults.
+    pub async fn approval_status_with_options(
+        &self,
+        request: CodeEnrollmentApprovalStatusRequest,
+        options: ::connectrpc::client::CallOptions,
+    ) -> ::std::result::Result<
+        ::connectrpc::client::UnaryResponse<
+            ::buffa::view::OwnedView<__buffa::view::CodeEnrollmentResponseView<'static>>,
+        >,
+        ::connectrpc::ConnectError,
+    > {
+        ::connectrpc::client::call_unary(
+                &self.transport,
+                &self.config,
+                CODE_ENROLLMENT_SERVICE_APPROVAL_STATUS_SPEC
+                    .with_origin(::connectrpc::SpecOrigin::Client),
+                request,
+                options,
+            )
+            .await
+    }
+    /// Call the Complete RPC. Sends a request to /azami.v1.CodeEnrollmentService/Complete.
+    pub async fn complete(
+        &self,
+        request: CompleteCodeEnrollmentRequest,
+    ) -> ::std::result::Result<
+        ::connectrpc::client::UnaryResponse<
+            ::buffa::view::OwnedView<__buffa::view::CodeEnrollmentResponseView<'static>>,
+        >,
+        ::connectrpc::ConnectError,
+    > {
+        self.complete_with_options(request, ::connectrpc::client::CallOptions::default())
+            .await
+    }
+    /// Call the Complete RPC with explicit per-call options. Options override [`ClientConfig`](::connectrpc::client::ClientConfig) defaults.
+    pub async fn complete_with_options(
+        &self,
+        request: CompleteCodeEnrollmentRequest,
+        options: ::connectrpc::client::CallOptions,
+    ) -> ::std::result::Result<
+        ::connectrpc::client::UnaryResponse<
+            ::buffa::view::OwnedView<__buffa::view::CodeEnrollmentResponseView<'static>>,
+        >,
+        ::connectrpc::ConnectError,
+    > {
+        ::connectrpc::client::call_unary(
+                &self.transport,
+                &self.config,
+                CODE_ENROLLMENT_SERVICE_COMPLETE_SPEC
+                    .with_origin(::connectrpc::SpecOrigin::Client),
+                request,
+                options,
+            )
+            .await
+    }
+    /// Call the Cancel RPC. Sends a request to /azami.v1.CodeEnrollmentService/Cancel.
+    pub async fn cancel(
+        &self,
+        request: CodeEnrollmentProofRequest,
+    ) -> ::std::result::Result<
+        ::connectrpc::client::UnaryResponse<
+            ::buffa::view::OwnedView<__buffa::view::CodeEnrollmentResponseView<'static>>,
+        >,
+        ::connectrpc::ConnectError,
+    > {
+        self.cancel_with_options(request, ::connectrpc::client::CallOptions::default())
+            .await
+    }
+    /// Call the Cancel RPC with explicit per-call options. Options override [`ClientConfig`](::connectrpc::client::ClientConfig) defaults.
+    pub async fn cancel_with_options(
+        &self,
+        request: CodeEnrollmentProofRequest,
+        options: ::connectrpc::client::CallOptions,
+    ) -> ::std::result::Result<
+        ::connectrpc::client::UnaryResponse<
+            ::buffa::view::OwnedView<__buffa::view::CodeEnrollmentResponseView<'static>>,
+        >,
+        ::connectrpc::ConnectError,
+    > {
+        ::connectrpc::client::call_unary(
+                &self.transport,
+                &self.config,
+                CODE_ENROLLMENT_SERVICE_CANCEL_SPEC
+                    .with_origin(::connectrpc::SpecOrigin::Client),
+                request,
+                options,
+            )
+            .await
+    }
+    /// Call the CancelByOperator RPC. Sends a request to /azami.v1.CodeEnrollmentService/CancelByOperator.
+    pub async fn cancel_by_operator(
+        &self,
+        request: CancelCodeEnrollmentByOperatorRequest,
+    ) -> ::std::result::Result<
+        ::connectrpc::client::UnaryResponse<
+            ::buffa::view::OwnedView<__buffa::view::CodeEnrollmentResponseView<'static>>,
+        >,
+        ::connectrpc::ConnectError,
+    > {
+        self.cancel_by_operator_with_options(
+                request,
+                ::connectrpc::client::CallOptions::default(),
+            )
+            .await
+    }
+    /// Call the CancelByOperator RPC with explicit per-call options. Options override [`ClientConfig`](::connectrpc::client::ClientConfig) defaults.
+    pub async fn cancel_by_operator_with_options(
+        &self,
+        request: CancelCodeEnrollmentByOperatorRequest,
+        options: ::connectrpc::client::CallOptions,
+    ) -> ::std::result::Result<
+        ::connectrpc::client::UnaryResponse<
+            ::buffa::view::OwnedView<__buffa::view::CodeEnrollmentResponseView<'static>>,
+        >,
+        ::connectrpc::ConnectError,
+    > {
+        ::connectrpc::client::call_unary(
+                &self.transport,
+                &self.config,
+                CODE_ENROLLMENT_SERVICE_CANCEL_BY_OPERATOR_SPEC
                     .with_origin(::connectrpc::SpecOrigin::Client),
                 request,
                 options,

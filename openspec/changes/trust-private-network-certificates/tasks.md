@@ -14,6 +14,12 @@ develop.
 | 5 | **Thin setup.** Own component orchestration and diagnostics. Existing installers retain ownership of their operations. | Local component setup can land independently. The optional registration handoff uses the CLI flow from 4 and lands after it. | Exercise the [setup spec](specs/local-machine-setup/spec.md) with preinstalled components, an optional failure, independent repair, grouped TTY checklist with checked defaults, keyboard toggling, final review and cancellation before submission, no-TTY refusal even in CI, `--yes` and `-y` with and without `--agent`, component-specific consent, interactive language selection and confirmed persistence, unchanged settings for --lang and --yes, and locale-independent JSON, same-build no-write repeats, and a package upgrade. Verify the optional registration handoff for each scope choice, an already registered role, skipping, failure and standalone retry, and command guidance without enrollment in non-interactive mode. Registration works with the individual installers. | None. No setup database or state file. |
 | 6 | **Release N interoperability and default switch.** Own the interactive default, compatibility fixtures, and release guidance. Retain legacy issue and redemption. | Prepare fixtures and guidance in parallel. Merge the default switch after 1–5. Retire old inputs in a separate N+1 change. | Exercise an older CLI with legacy input and the current CLI with both legacy input and code approval. Verify capability absence is distinct from TLS or approval failure. Run install then register on verified origins, and check that Task, Message, reconnect and restart keep their existing paths when enrollment is unavailable. | None. |
 
+## Provisioned private CA
+
+- [x] Verify export, import, and existing Worker pairing on a private HTTPS
+  origin. Verify restart keeps the same Node, and that the wrong CA,
+  endpoint identity, port, or certificate validity prevents enrollment.
+
 ## Migration policy for the registry unit
 
 At planning time both this branch and `origin/develop` end at SQLite
@@ -35,8 +41,22 @@ existing Events and Worker authorization, and transactional rejection of
 conflicting digests. Justify any later change to startup migration using
 the actual SQL.
 
-- [ ] Verify each unit with its focused checks, including regenerated
-  bindings when applicable.
+- [x] Verify unit 1 with regenerated bindings, legacy wire fixtures,
+  capability negotiation, and the workspace check.
+- [x] Verify unit 4 against the shared-client contract with a fake registry.
+- [x] Exercise the short-code CLI over private TLS with an imported CA and
+  a contract fixture. Verify the anonymous handshake and the subsequent RPCs
+  use the same exact-origin trust, including the port.
+- [x] Exercise the short-code CLI against the reviewed SQLite registry with
+  an explicitly configured enrollment code key and a private CA. Worker-only
+  registration passed using the standard executable. Operator-only and
+  combined registration passed using the protected-file path with a
+  disposable keyring fixture.
+- [ ] Exercise Operator registration with an accessible native keyring.
+- [x] Verify unit 3 with the SQLite and PostgreSQL registry contracts,
+  migration backfill, protected recovery mode, and Server RPC fixtures.
+- [ ] Verify the remaining work units with their focused checks.
 - [ ] Before shipping N, run strict OpenSpec validation and workspace
   verification with disposable PostgreSQL. Test planned replacement and
-  backup restore separately using the [deployment recovery procedure](../../../docs/operations/server.md#enrollment-after-server-replacement-or-restore).
+  backup restore separately against the
+  [enrollment recovery gate](specs/central-server-deployment/spec.md#requirement-close-enrollment-authority-during-backup-recovery).

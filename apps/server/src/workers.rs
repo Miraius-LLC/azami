@@ -75,7 +75,9 @@ use crate::{
 };
 
 #[derive(Clone)]
-struct RequestOrigin(String);
+pub(crate) struct RequestOrigin(pub(crate) String);
+
+mod code_enrollment;
 
 #[derive(Debug)]
 pub(crate) enum MemberAuthFailure {
@@ -143,7 +145,9 @@ pub(crate) struct WorkerTransport {
     delivery_input_timing: DeliveryInputTiming,
     hashes: crate::config::TokenHashes,
     rebind_epoch: Option<String>,
-    admission: tokio::sync::Mutex<()>,
+    code_enrollment_key: Option<crate::config::TokenHash>,
+    pub(crate) enrollment_recovery_required: bool,
+    admission: Arc<tokio::sync::Mutex<()>>,
     server_phase: Option<tokio::sync::watch::Receiver<crate::ServerPhase>>,
 }
 
@@ -165,7 +169,9 @@ impl WorkerTransport {
             delivery_input_timing: DeliveryInputTiming::default(),
             hashes,
             rebind_epoch: random_identifier().ok(),
-            admission: tokio::sync::Mutex::new(()),
+            code_enrollment_key: None,
+            enrollment_recovery_required: false,
+            admission: Arc::new(tokio::sync::Mutex::new(())),
             server_phase: None,
         }
     }
@@ -244,11 +250,78 @@ impl WorkerTransport {
         self
     }
 
+    pub(crate) fn with_code_enrollment(
+        mut self,
+        key: Option<crate::config::TokenHash>,
+        recovery: bool,
+    ) -> Self {
+        self.code_enrollment_key = key;
+        self.enrollment_recovery_required = recovery;
+        self
+    }
+
+    pub(crate) async fn enrolled_operator(
+        &self,
+        headers: &HeaderMap,
+        extensions: &axum::http::Extensions,
+    ) -> Result<RunPrincipal, MemberAuthFailure> {
+        let origin = extensions
+            .get::<RequestOrigin>()
+            .ok_or(MemberAuthFailure::Rejected)?;
+        let token = crate::bearer_token(headers).ok_or(MemberAuthFailure::Rejected)?;
+        let credential = digest(token);
+        if self
+            .storage
+            .authenticate_enrolled_client(&origin.0, &credential)
+            .await
+            == Ok(true)
+        {
+            Ok(RunPrincipal::deployment_operator())
+        } else {
+            Err(MemberAuthFailure::Rejected)
+        }
+    }
+
+    async fn operator_for_context(
+        &self,
+        ctx: &RequestContext,
+    ) -> Result<RunPrincipal, MemberAuthFailure> {
+        match crate::bearer_principal(self.hashes, ctx.headers()) {
+            Ok(principal @ RunPrincipal::Operator { .. }) => Ok(principal),
+            Ok(_) => Err(MemberAuthFailure::Rejected),
+            Err(_) => {
+                self.enrolled_operator(ctx.headers(), ctx.extensions())
+                    .await
+            }
+        }
+    }
+
+    pub(crate) async fn context_principal(
+        &self,
+        headers: &HeaderMap,
+        extensions: &axum::http::Extensions,
+        allow_ended: bool,
+    ) -> Result<RunPrincipal, MemberAuthFailure> {
+        match self.authenticate_member(headers, allow_ended).await {
+            Err(MemberAuthFailure::Rejected) => self.enrolled_operator(headers, extensions).await,
+            outcome => outcome,
+        }
+    }
+
     pub(crate) fn router(self: Arc<Self>, tls: bool) -> Router {
         let service = HandshakeServiceExt::register(Arc::clone(&self), connectrpc::Router::new());
         let service = EnrollmentServiceExt::register(Arc::clone(&self), service);
         let service = WorkerServiceExt::register(Arc::clone(&self), service);
-        let service = service.into_axum_service();
+        let enable_codes = tls && self.code_enrollment_key.is_some();
+        let service = if enable_codes {
+            azami_protocol::azami::v1::CodeEnrollmentServiceExt::register(
+                Arc::clone(&self),
+                service,
+            )
+        } else {
+            service
+        }
+        .into_axum_service();
         let manager = crate::authenticated_api(
             Router::new()
                 .route("/worker/pairing", axum::routing::post(grant_pairing))
@@ -259,10 +332,21 @@ impl WorkerTransport {
                 .with_state(Arc::clone(&self)),
             self.hashes,
         );
+        let router = Router::new()
+            .route_service("/azami.v1.HandshakeService/Handshake", service.clone())
+            .route_service("/azami.v1.EnrollmentService/Enroll", service.clone());
+        let router = if enable_codes {
+            router.route_service("/azami.v1.CodeEnrollmentService/{method}", service.clone())
+        } else {
+            router
+        };
+        let router = if tls {
+            router.merge(Arc::clone(&self).enrollment_management())
+        } else {
+            router
+        };
         with_request_origin(
-            Router::new()
-                .route_service("/azami.v1.HandshakeService/Handshake", service.clone())
-                .route_service("/azami.v1.EnrollmentService/Enroll", service.clone())
+            router
                 .route_service("/azami.v1.WorkerService/{method}", service)
                 .merge(manager),
             tls,
@@ -273,16 +357,18 @@ impl WorkerTransport {
         &self,
         _: &WorkerManagement,
         origin: &str,
+        authority: &[u8; 32],
     ) -> Result<(String, SecretString), ConnectError> {
         let node_id = random_identifier()?;
         let pairing = SecretString::from(random_identifier()?);
         let created = self
             .storage
-            .create_worker_pairing(
+            .create_worker_pairing_with_authority(
                 &node_id,
                 origin,
                 &digest(pairing.expose_secret()),
                 self.lifetimes.worker_pairing_link(),
+                Some(authority),
             )
             .await
             .map_err(|_| registry_unavailable())?;
@@ -296,11 +382,12 @@ impl WorkerTransport {
         &self,
         _: &WorkerManagement,
         node_id: &str,
+        authority: Option<&[u8; 32]>,
     ) -> Result<bool, ConnectError> {
         let _admission = self.admission.lock().await;
         let changed = self
             .storage
-            .revoke_worker_registration(node_id)
+            .revoke_worker_registration_with_authority(node_id, authority)
             .await
             .map_err(|_| registry_unavailable())?;
         if changed {
@@ -566,10 +653,19 @@ impl HandshakeService for WorkerTransport {
     ) -> ServiceResult<impl Encodable<HandshakeResponse> + Send + use<'a>> {
         let request = request.to_owned_message();
         let offered = request.peer.into_option().unwrap_or_default();
-        let peer = worker_peer(
+        let mut peer = worker_peer(
             self.storage.supports_member_credentials(),
             self.storage.supports_delivery_receipts(),
         );
+        if self.code_enrollment_key.is_some()
+            && ctx
+                .extensions()
+                .get::<RequestOrigin>()
+                .is_some_and(|origin| origin.0.starts_with("https://"))
+        {
+            peer.capabilities
+                .push(azami_protocol::CODE_ENROLLMENT_CAPABILITY.into());
+        }
         if request.worker.as_option().is_none() {
             if offered.capabilities.iter().any(|capability| {
                 capability == MEMBER_CREDENTIAL_CAPABILITY
@@ -586,7 +682,7 @@ impl HandshakeService for WorkerTransport {
             {
                 // Negotiation carries no Run data. The ReadRunStatus route
                 // alone can use an ended coordinator credential afterward.
-                self.authenticate_member(ctx.headers(), true)
+                self.context_principal(ctx.headers(), ctx.extensions(), true)
                     .await
                     .map_err(MemberAuthFailure::rpc_error)?;
             }
@@ -620,7 +716,8 @@ impl HandshakeService for WorkerTransport {
         };
         if let Some(worker) = request.worker.into_option() {
             let _admission = self.admission.lock().await;
-            let node_id = self.authenticate(&ctx).await?;
+            let (origin, credential) = request_credential(&ctx)?;
+            let node_id = self.authenticate_credential(origin, &credential).await?;
             let heartbeat = Duration::from_millis(worker.heartbeat_interval_ms);
             if !offered
                 .capabilities
@@ -638,9 +735,10 @@ impl HandshakeService for WorkerTransport {
             let generation = random_identifier()?;
             let _observations = self.connections.create_observations.write().await;
             let _ready = self.worker_connection_phase()?;
-            self.connections.connect(
+            self.connections.connect_generation(
                 &node_id,
                 &generation,
+                Some(credential),
                 worker.resources.into_option().unwrap_or_default(),
                 offered.capabilities,
             );
@@ -1643,12 +1741,18 @@ fn delivery_receipt_error(error: DeliveryReceiptError) -> ConnectError {
 
 async fn grant_pairing(
     axum::extract::State(transport): axum::extract::State<Arc<WorkerTransport>>,
-    axum::Extension(principal): axum::Extension<azami_application::RunPrincipal>,
+    headers: HeaderMap,
     axum::Extension(origin): axum::Extension<RequestOrigin>,
 ) -> Result<axum::response::Response, ConnectError> {
     use axum::response::IntoResponse as _;
+    let principal = crate::bearer_principal(transport.hashes, &headers).map_err(|_| {
+        ConnectError::permission_denied("Worker management requires a deployment Operator")
+    })?;
     let manager = worker_manager(&principal)?;
-    let (node, pairing) = transport.grant_pairing(&manager, &origin.0).await?;
+    let authority = transport.hashes.client.ok_or_else(registry_unavailable)?;
+    let (node, pairing) = transport
+        .grant_pairing(&manager, &origin.0, &authority)
+        .await?;
     let mut secret =
         HeaderValue::from_str(pairing.expose_secret()).map_err(|_| registry_unavailable())?;
     secret.set_sensitive(true);
@@ -1669,12 +1773,16 @@ async fn grant_pairing(
 
 async fn revoke_worker(
     axum::extract::State(transport): axum::extract::State<Arc<WorkerTransport>>,
-    axum::Extension(principal): axum::Extension<azami_application::RunPrincipal>,
+    headers: HeaderMap,
     axum::extract::Path(node): axum::extract::Path<String>,
 ) -> Result<axum::http::StatusCode, ConnectError> {
+    let principal = crate::bearer_principal(transport.hashes, &headers).map_err(|_| {
+        ConnectError::permission_denied("Worker management requires a deployment Operator")
+    })?;
     let manager = worker_manager(&principal)?;
     // Revocation is idempotent for a Node that has already been revoked or removed.
-    transport.revoke(&manager, &node).await?;
+    let authority = transport.hashes.client.ok_or_else(registry_unavailable)?;
+    transport.revoke(&manager, &node, Some(&authority)).await?;
     Ok(axum::http::StatusCode::NO_CONTENT)
 }
 

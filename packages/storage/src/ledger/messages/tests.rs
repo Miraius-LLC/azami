@@ -2250,7 +2250,20 @@ async fn message_name_upgrade(storage: Storage, through: i64, naming: i64) {
             .unwrap(),
     }
 
-    worker(&storage, "node-upgrade", 1).await;
+    // Seed the historical row with the columns available at this prefix.
+    // Production pairing writes now reserve a digest in the newer registry.
+    let mut tx = storage.begin_ledger_write().await.unwrap();
+    let result = query!(&mut tx, |conn| {
+        sqlx::query_scalar::<_, String>(
+            "INSERT INTO azami_worker_registrations (node_id, origin, worker_digest, pairing_expires_at_ms)
+             VALUES ('node-upgrade', $1, $2, 0) RETURNING node_id"
+        )
+        .bind(ORIGIN)
+        .bind(&[65_u8; 32][..])
+        .fetch_one(conn)
+    });
+    assert_eq!(result.unwrap(), "node-upgrade");
+    tx.finish(Ok(())).await.unwrap();
     let [lead, _] = seed_team(&storage, "run:legacy-team", "owner", "node-upgrade", 1).await;
     let before = storage.read_run_events(&lead.team()).await.unwrap();
 

@@ -2,6 +2,7 @@
 
 mod credentials;
 mod explain;
+mod protected_file;
 mod resolve;
 mod schema;
 mod verification;
@@ -17,8 +18,8 @@ use std::{
 pub use credentials::{
     CLIENT_TOKEN_ENV, ClientCredentialSave, CredentialError, CredentialKeyring, CredentialRemoval,
     CredentialScope, CredentialSource, CredentialStore, CredentialTarget, EnrollmentRejected,
-    ExposeSecret, KeyringError, MacKeychainStage, OsKeyring, RemovalStatus, ResolvedCredential,
-    SecretString, credential_directory,
+    ExposeSecret, KeyringError, MacKeychainStage, OsKeyring, PendingEnrollmentSlot, RemovalStatus,
+    ResolvedCredential, SecretString, credential_directory,
 };
 pub use explain::{
     ConfigExplanation, ExplainedLock, ExplainedSetting, ExplainedSource, PublicValue, SourceKind,
@@ -39,8 +40,8 @@ use serde::{Deserialize, de::DeserializeOwned};
 use toml::Spanned;
 pub use verification::{FullSuite, FullSuiteError, FullSuiteOrigin};
 pub use worker_deployment::{
-    WorkerDeployment, WorkerTiming, canonical_worker_origin, load_worker_origin,
-    save_worker_origin, worker_lease_timeout,
+    WorkerDeployment, WorkerTiming, canonical_worker_origin, load_worker_origin, load_worker_trust,
+    save_worker_origin, save_worker_trust, worker_lease_timeout, worker_trust_path,
 };
 
 const SCHEMA_VERSION: i64 = 1;
@@ -249,6 +250,7 @@ impl ServerFileConfig {
                 health_port: server.health_port.map(NonZeroU16::get),
                 tls_cert: server.tls_cert,
                 tls_key: server.tls_key,
+                tls_ca: server.tls_ca,
                 ..Self::default()
             }),
         }
@@ -273,6 +275,12 @@ impl ServerFileConfig {
     }
 
     fn overlay(&mut self, newer: Self) {
+        self.enrollment_code_key = newer
+            .enrollment_code_key
+            .or(self.enrollment_code_key.take());
+        self.enrollment_recovery_required = newer
+            .enrollment_recovery_required
+            .or(self.enrollment_recovery_required);
         self.formation_entry_capacity = newer
             .formation_entry_capacity
             .or(self.formation_entry_capacity);
@@ -296,6 +304,7 @@ impl ServerFileConfig {
         self.database_url = newer.database_url.or(self.database_url.take());
         self.tls_cert = newer.tls_cert.or(self.tls_cert.take());
         self.tls_key = newer.tls_key.or(self.tls_key.take());
+        self.tls_ca = newer.tls_ca.or(self.tls_ca.take());
         self.client_token_sha256 = newer
             .client_token_sha256
             .or(self.client_token_sha256.take());
