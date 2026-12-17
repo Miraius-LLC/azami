@@ -21,6 +21,17 @@ session marker. The trial exercised real Claude and the OS peer
 checks. The Worker, Server, and both Ledger backends remain separate
 acceptance checks for the feature.
 
+A follow-up inspected the first UserPromptSubmit in B after clear.
+Before the fixture explicitly submitted any input to B, releasing the
+retained A Bash caused Claude to generate a background-command completion
+notification in B. Its hook had a prompt ID, B's session marker and no
+Azami Delivery marker. The model only processed Bash probes, so this
+did not cause an extra model write. Under the current unmarked-input
+rule, this notification would count as use. The probe established the
+case for a Claude-generated completion notification in the foreground.
+It did not establish a general discriminator for provider-generated
+notifications.
+
 ## Submission origin comparison
 
 Use the disposable macOS setup from the
