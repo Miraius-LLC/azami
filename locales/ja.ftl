@@ -103,7 +103,7 @@ cli-inbox-allowed-paths = 作業可能なパス:
 cli-inbox-acceptance = 受け入れ条件:
 cli-command-status = Team の現在の状態を表示します。
 cli-command-abandon-input = 結果が不明な Delivery の入力を記録します。入力許可の有効期間と猶予期間の満了後に実行できます。
-cli-option-delivery = Delivery を ID で指定します。
+cli-option-delivery = Delivery の ID または 8 桁の短い参照を指定します。
 cli-option-reason = 入力の結果が不明なままである理由を記録します。
 cli-option-abandon-input-command-id = コマンド ID を指定します。
 cli-delivery-input-abandoned = Delivery { $id } の入力結果を不明として記録しました（command { $command }）。
@@ -147,6 +147,7 @@ cli-delivery-reason = { $reason ->
     [payload_too_large] 組み立てたメッセージが Codex キューの上限を超えています
     [worker_at_capacity] Worker の配送キューが満杯です
     [operator_reported_unknown_outcome] Operator が入力結果を不明として記録しました
+    [coordinator_reported_unknown_outcome] 司令塔が不明な入力結果を記録しました
     [unspecified] 入力結果を不明として記録しました
    *[other] 理由は不明です
     }
@@ -166,7 +167,7 @@ cli-delivery-pending = Task { $assignment } の Delivery { $delivery } は、{ c
 cli-delivery-pending-guidance =
     対象が Claude Code のペインなら、保留中に元のメッセージ1件だけを承認してください。メッセージが見当たらなければ、承認ダイアログの期限（既定は5分）が切れた可能性があります。
     この Delivery の Receipt を確認してください。応答がないことだけを根拠に再送しないでください。
-    結果が未解決なら、入力リースと猶予期間の満了後に Operator が azami team abandon-input で理由を記録できます。
+    結果が未解決なら、入力リースと猶予期間の満了後に Team の司令塔が azami team abandon-input で理由を記録できます。
     作業がまだ必要なら、Assignee は azami task list で同じ Task を読み、手動で進めて azami task write で報告できます。
 cli-delivery-deferred = Task { $assignment } の Delivery { $delivery } は延期されました。{ cli-delivery-reason }。
 cli-delivery-check-native-route = { $command } で対象ペインと binding を確認し、Worker ログで経路が使えなかった理由を確認してください。
@@ -320,8 +321,8 @@ cli-error-run-not-found = Team が見つかりません。Team ID とサーバ�
 cli-error-run-actor-required = この Team の操作を許可された資格情報を使用してください。
 cli-error-run-ended = この Team はすでに終了しています。
 cli-error-run-has-open-tasks = Team を終了する前に、未完了の Task に対処してください。
-cli-error-delivery-input-unresolved = Delivery の入力結果が未確定です。Team の状態で対応する Receipt を確認し、入力結果が確定してからやり直してください。入力リースと猶予期間が終わっても不明なら、Team を所有する Operator に azami team abandon-input --operator で結果を記録するよう依頼してください。
-cli-error-delivery-input-lease-active = Delivery の入力を放棄するには、入力許可の有効期間が過ぎるまで待ってください。
+cli-error-delivery-input-unresolved = Delivery の入力結果が未確定です。Team の状態で対応する Receipt を確認し、入力結果が確定してからやり直してください。入力リースと猶予期間が終わっても不明なら、Team の司令塔が azami team abandon-input で結果を記録できます。
+cli-error-delivery-input-lease-active = Delivery の入力を放棄するには、入力リースと猶予期間が終わるまで待ってください。
 cli-error-delivery-input-already-admitted = この Delivery には入力許可がすでに発行されています。
 cli-error-delivery-invalid-transition = Delivery の現在の状態では、この操作を実行できません。
 cli-error-ledger-command-conflict = このコマンド ID は別の操作で使用されています。新しい ID を選ぶ前に、元の操作を確認してください。
@@ -990,7 +991,7 @@ herdr-picker-keyless = コマンドで開く　herdr plugin action invoke azami.
 herdr-picker-binding = キーを割り当てる場合は Herdr で未使用のキーに azami.open を指定してください。
 cli-error-task-close-input-unresolved =
     まだ閉じられません。この Task がメンバーの窓に届いたかを確認できていません。下のコマンドで Receipt を確かめ、記録されていたら同じコマンドをもう一度実行してください。
-    記録されないままなら、Operator に azami team abandon-input --help の手順を頼んでください。
+    入力リースと猶予期間が終わっても結果が不明なら、Team の司令塔は azami team abandon-input --help の手順で記録できます。
 cli-error-task-close-input-active = 結果は届いています。入力の期限と猶予が過ぎたら、同じ task close をもう一度実行してください。
 cli-delivery-deferral-history = 過去の延期記録。Task { $assignment }、Delivery { $delivery }。{ cli-delivery-reason }。
 cli-service-install-unchanged = Worker は選択済みの実行ファイルで動作しています。

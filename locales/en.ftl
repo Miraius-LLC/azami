@@ -103,7 +103,7 @@ cli-inbox-allowed-paths = Allowed paths:
 cli-inbox-acceptance = Acceptance criteria:
 cli-command-status = Inspect the current state of a Team.
 cli-command-abandon-input = Record an unknown Delivery input outcome after its lease and grace period expire.
-cli-option-delivery = Select the Delivery by its ID.
+cli-option-delivery = Select the Delivery by its ID or eight-character reference.
 cli-option-reason = Record why the input outcome remains unknown.
 cli-option-abandon-input-command-id = Use a caller-chosen command ID.
 cli-delivery-input-abandoned = Recorded an unknown input outcome for Delivery { $id } (command { $command }).
@@ -147,6 +147,7 @@ cli-delivery-reason = { $reason ->
     [payload_too_large] the rendered message exceeds the Codex queue limit
     [worker_at_capacity] the Worker delivery queue is full
     [operator_reported_unknown_outcome] the Operator recorded an unknown input outcome
+    [coordinator_reported_unknown_outcome] the coordinator recorded an unknown input outcome
     [unspecified] the input outcome was recorded as unknown
    *[other] the reason is unknown
     }
@@ -166,7 +167,7 @@ cli-delivery-pending = Delivery { $delivery } for Task { $assignment } is pendin
 cli-delivery-pending-guidance =
     If the target is a Claude Code pane, approve the original message once while it is held. If the message is gone, the approval dialog may have expired (5 minutes by default).
     Check Receipts for this Delivery. Do not resend based on silence.
-    If the outcome is still unresolved, the Operator can record the reason with azami team abandon-input after the input lease and grace period expire.
+    If the outcome is still unresolved, the Team coordinator can record the reason with azami team abandon-input after the input lease and grace period expire.
     If work is still needed, the Assignee can read the same Task with azami task list, do the work manually, and submit azami task write.
 cli-delivery-deferred = Delivery { $delivery } for Task { $assignment } was deferred: { cli-delivery-reason }.
 cli-delivery-check-native-route = Use { $command } to check the target pane and its binding. Check the Worker log for the route rejection.
@@ -320,8 +321,8 @@ cli-error-run-not-found = The Team does not exist. Verify the Team ID and server
 cli-error-run-actor-required = Use a credential authorized for this Team operation.
 cli-error-run-ended = The Team has already ended.
 cli-error-run-has-open-tasks = Resolve the Team's open Tasks before ending it.
-cli-error-delivery-input-unresolved = The outcome of the Delivery is unresolved. Check Team status for a matching Receipt and retry once the input is resolved. If the outcome is still unknown after the input lease and grace period expire, ask the owning Operator to record it with azami team abandon-input --operator.
-cli-error-delivery-input-lease-active = Wait until the Delivery input lease expires before abandoning it.
+cli-error-delivery-input-unresolved = The outcome of the Delivery is unresolved. Check Team status for a matching Receipt and retry once the input is resolved. If the outcome is still unknown after the input lease and grace period expire, the Team coordinator can record it with azami team abandon-input.
+cli-error-delivery-input-lease-active = Wait until the Delivery input lease and grace period expire before abandoning it.
 cli-error-delivery-input-already-admitted = An input permit has already been issued for this Delivery.
 cli-error-delivery-invalid-transition = The current Delivery state does not allow this operation.
 cli-error-ledger-command-conflict = This command ID belongs to different work. Verify the original operation before choosing a new ID.
@@ -990,7 +991,7 @@ herdr-picker-keyless = Open without a binding: herdr plugin action invoke azami.
 herdr-picker-binding = To add a shortcut, bind azami.open to an unused key in Herdr.
 cli-error-task-close-input-unresolved =
     This Task cannot be closed yet. Azami has not confirmed that it reached the member's window. Check the Receipt with the command below, then run the same command again once it is recorded.
-    If it is never recorded, ask the Operator to follow azami team abandon-input --help.
+    If the outcome remains unknown after the input lease and grace period expire, the Team coordinator can follow azami team abandon-input --help.
 cli-error-task-close-input-active = The Result is recorded. Repeat the same task close command after the input lease and grace period expire.
 cli-delivery-deferral-history = Past deferral for Task { $assignment }, Delivery { $delivery }: { cli-delivery-reason }.
 cli-service-install-unchanged = The Worker is already running the selected executable.
