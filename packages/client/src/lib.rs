@@ -160,6 +160,8 @@ pub enum ClientError {
     RunRejected(RunRejection),
     MessageRateLimited(Option<u64>),
     DeadlineExceeded,
+    /// The local deadline for preparing a Task wait or opening its Reader expired.
+    WaitPreparationDeadlineExceeded(std::time::Instant),
     Unavailable,
     LedgerReaderUnavailable,
     LedgerReaderDeadlineExceeded,
@@ -529,9 +531,9 @@ impl ClientError {
             Self::ServerErrorUnknown => "client_server_error_unknown",
             Self::RunRejected(rejection) => rejection.code,
             Self::MessageRateLimited(_) => "message_rate_limited",
-            Self::DeadlineExceeded | Self::FormationReportReaderExpired => {
-                "client_deadline_exceeded"
-            }
+            Self::DeadlineExceeded
+            | Self::WaitPreparationDeadlineExceeded(_)
+            | Self::FormationReportReaderExpired => "client_deadline_exceeded",
             Self::Unavailable => "client_unavailable",
             Self::LedgerReaderUnavailable => "client_ledger_reader_unavailable",
             Self::LedgerReaderDeadlineExceeded => "client_ledger_reader_deadline_exceeded",
@@ -549,6 +551,7 @@ impl ClientError {
             _ => matches!(
                 self,
                 Self::DeadlineExceeded
+                    | Self::WaitPreparationDeadlineExceeded(_)
                     | Self::Unavailable
                     | Self::LedgerReaderUnavailable
                     | Self::LedgerReaderDeadlineExceeded
@@ -561,6 +564,7 @@ impl ClientError {
         match self {
             Self::InvalidConfiguration => 78,
             Self::DeadlineExceeded
+            | Self::WaitPreparationDeadlineExceeded(_)
             | Self::LedgerReaderDeadlineExceeded
             | Self::FormationReportReaderExpired => 7,
             Self::Unavailable | Self::LedgerReaderUnavailable => 8,
@@ -603,6 +607,7 @@ impl ClientError {
                 RecoveryAction::CheckVersion
             }
             Self::DeadlineExceeded
+            | Self::WaitPreparationDeadlineExceeded(_)
             | Self::FormationReportReaderExpired
             | Self::Unavailable
             | Self::LedgerReaderUnavailable
