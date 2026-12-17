@@ -69,3 +69,32 @@ The reported background-app case fits the proposed rule: a verified
 unframed prompt in B can move the seat while A remains alive, without
 evidence that the prompt was entered by a person. The historical input
 and a product seat transfer remain unverified.
+
+The wrong-token control above exercised the earlier classifier. Under
+the current specification all marked inputs leave the seat where it is.
+The control's rejected Receipt remains relevant.
+
+## Initial background hook
+
+Two follow-up runs used Claude Code 2.1.348 with a disposable
+`bg-spare` fork and no Herdr. For the first unmarked B prompt, a
+diagnostic hook opened a scratch Unix socket and forwarded only the
+prompt ID and session claims. The scratch listener assigned an ingress
+sequence, checked the kernel caller UID and process ancestry, looked
+up B's PID registration, and connected to its registered native socket
+to validate the peer. The installed Azami hook ran separately against
+the scratch Receipt listener.
+
+Both runs received B's first prompt ID and matching session marker.
+B's registered PID, native socket peer and the hook's ancestry agreed.
+The copied seed marker used as the fixture's lineage indicator was
+absent from the first transcript read and available on a later read.
+The fixture retained the original prompt ID and ingress sequence
+without waiting for another prompt. The stock hook sent no report to
+the Receipt listener for this unmarked input.
+
+The copied marker was a fixture indicator. The scratch relay was not
+a product Worker and the runs did not measure the time from hook
+ingress to sufficient production evidence. The real Worker must
+verify the bounded hold, cross-Team placement scope, and native
+delivery with both Ledger backends.

@@ -1,12 +1,13 @@
 # Tasks
 
-## 1. Verify use and transfer with the real Worker
+## 1. Verify the hook and background binding
 
-- [ ] 1.1 From a real Claude Code background fork, mix correlated Task, Message and move-notification inputs with unframed app input, peer input, mismatched frames and delayed Receipts. Verify only non-Azami inputs count as use, through the actual Worker and Server. Prove B's live binding and one ordinary Member command after moving. Require an equivalent provider trial before claiming Herdr-free support.
-- [ ] 1.2 Test A→B→A→B, racing forks, delayed correlation lookups, duplicate hooks and a same-branch event that updates the winning order. Exercise same-UUID resume, bg-spare and B replacement immediately before final confirmation. Reject stale evidence after Worker reconnect or restart.
-- [ ] 1.3 Reconcile lost responses on both sides of commit with the original Command ID and exact intent. Verify one transition and one coordinator notice per committed move, including when the coordinator's seat moves. Verify the notification does not move the seat.
+- [ ] 1.1 Extend the existing hook ingress with body-free use evidence and peer verification. Through a real Worker and Server without Herdr, test the first unmarked input to an actual Claude background fork, seating, a normal Member Execute, and native Task and Message delivery with matching Receipts.
+- [ ] 1.2 Use actual Worker rendering for Task, Message and move notices. Verify each marked prompt correlates to the original Bind and admission, does not move a seat, and records its Receipt only on the original Delivery. Reject fake, malformed and correlation-unavailable frames as use. Verify an unmarked peer input can trigger the move.
+- [ ] 1.3 Test first hooks with immediately available, delayed and missing PID, peer and lineage. Keep the original prompt ID and ingress order on recovery within the bounded window. Require a fresh prompt after expiry or generation replacement. Reject wrong peers, another Node, another UID and an unrelated same-UID target.
 
-## 2. Verify delivery on both databases
+## 2. Verify cross-Team move and Delivery on both databases
 
-- [ ] 2.1 On SQLite and PostgreSQL, race old CLI access and input admission with commit through the real Worker and Server. Verify accepted, started and uncertain work stays at the original attempt and late Receipts match only the original Delivery.
-- [ ] 2.2 Verify proven-unsent Task successors and unadmitted pending notices with the shared writer. Check the deadline, slot, retry state, admission-winning and expired cases, and one matching native Receipt. Confirm Ordinary Coordinator authority and Owner eligibility stay as before.
+- [ ] 2.1 Run SQLite and PostgreSQL acceptance with the same conversation seated in several Teams. Move every eligible seat together, preserve Member and Role, and leave a Team-local conflict unchanged while notifying its coordinator. Reject changed source or target bindings, placement Events, generation or revisions under the writer.
+- [ ] 2.2 Test racing forks, A→B→A, delayed hooks, same-branch use advancing the watermark and Worker reconnect or restart. Reconcile lost responses before and after commit without expanding the committed scope or duplicating notices.
+- [ ] 2.3 Race old CLI and old input admission with the commit. Verify proven-unsent successors, admitted or uncertain attempts remaining on the original Delivery, and late Receipts staying there. Check the original Message deadline, slot and retry state, and verify Coordinator and Owner behavior stays within its original scope.

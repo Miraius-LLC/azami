@@ -2,65 +2,97 @@
 
 ## Purpose
 
-Keep a Member's seat on the most recently used branch of its verified
-conversation lineage while excluding Azami deliveries from that choice.
+Keep a conversation's seats on the most recently verified branch in
+use while excluding Azami-framed inputs from that choice.
 
 ## ADDED Requirements
 
-### Requirement: Derive use from verified non-Azami prompts
+### Requirement: Count only unmarked prompts as use
 
-A move SHALL require UserPromptSubmit from a verified live session in
-the seated lineage, on the same enrolled Node and OS user. An input
-whose frame matches durable Bind and admission evidence SHALL NOT
-count as use. No Receipt need have committed yet. An unframed prompt
-or a definitively mismatched frame SHALL count as use.
+A move SHALL require an unmarked UserPromptSubmit from a verified
+session in the seated lineage on the same enrolled Node and OS user.
+A prompt with an Azami marker SHALL NOT count as use, including an
+invalid frame, unmatched correlation or failed correlation lookup.
+Genuine reports SHALL use the existing Delivery evidence checks.
 
-#### Scenario: The background branch receives app or peer input
+#### Scenario: A verified background branch receives peer input
 
-- **WHEN** the verified B receives a non-Azami prompt from direct input, Remote Control, attach, an app or another Claude session
-- **THEN** the prompt counts as use and may move the seat to B
-- **AND** a fake frame with no matching correlation counts as use as well
+- **WHEN** the verified B receives an unmarked prompt from an app, interactive client or another Claude session
+- **THEN** the prompt counts as use
+- **AND** the hook forwards only evidence and does not store the prompt body
 
-#### Scenario: The background branch receives Azami delivery
+#### Scenario: A move notification, Task, Message or forged frame is received
 
-- **WHEN** a Task, Message notice or move notification fires the hook with matching Delivery correlation
-- **THEN** the prompt does not move the seat, including before its Receipt commits or when the Hook is replayed
+- **WHEN** UserPromptSubmit contains an Azami marker
+- **THEN** it does not move the seat even before its Receipt commits or when the correlation cannot be verified
+- **AND** any genuine Receipt is recorded on its original Delivery
 
-#### Scenario: Use alternates between live branches
+### Requirement: Move every seat of the source conversation
 
-- **WHEN** qualifying prompts arrive in verified submission order from B, then A, then B
-- **THEN** the seat follows each prompt without reviving old authority or reservations
-- **AND** delayed processing or duplicate events cannot displace the latest use
+Under the shared writer, the Server SHALL expand the verified source
+binding to its active placements across Teams. It SHALL recheck their
+bindings and placement Events, the Worker generation and observation
+revisions before moving them. Each moved seat SHALL keep its Member and
+Role.
 
-### Requirement: Fence retirement and notify once
+#### Scenario: The source conversation coordinates two Teams
 
-The shared writer SHALL commit placement, old CLI and dispatch
-retirement and one coordinator notification together. It SHALL recheck
-the latest use and full replacement evidence before commit. Lookup by
-original Command ID and intent SHALL report the durable outcome
-without moving the seat or notifying again.
+- **WHEN** a verified related branch B shows use while A coordinates two Teams
+- **THEN** both placements move to B in the same write
+- **AND** old CLI access and reservations are retired for both placements
 
-#### Scenario: The coordinator moves
+#### Scenario: A Team has conflicting occupancy
 
-- **WHEN** the moving Member is the coordinator
-- **THEN** the move notification uses the new coordinator placement and its delivery does not cause another move
+- **WHEN** B already seats a different Member in one affected Team
+- **THEN** the Server leaves that Team unchanged, notifies its coordinator and moves otherwise eligible seats
 
-#### Scenario: The target changes or the response is lost
+#### Scenario: A caller outside the verified lineage provides evidence
 
-- **WHEN** the observed target revision changes before the final check, or a replaced Worker presents old evidence
-- **THEN** the writer refuses the stale move
-- **AND** a lost reply after commit can be reconciled without another write
+- **WHEN** an event is from another Node, another UID or an unrelated window on the same account
+- **THEN** it cannot move any of the source seats
+
+### Requirement: Keep first-hook identity and Worker ingress order
+
+The Worker SHALL retain the prompt ID and ingress order while waiting
+within a bounded window for the peer and lineage evidence. The writer
+SHALL compare and record the highest accepted use in the current
+Worker generation, including use on the current branch.
+
+#### Scenario: Initial background hook precedes evidence
+
+- **WHEN** PID, peer and lineage become verifiable within the window
+- **THEN** the original hook can be evaluated at its original order
+- **AND** if evidence stays incomplete, only a later unmarked hook can trigger a move
+
+#### Scenario: Branches alternate or an earlier hook is delayed
+
+- **WHEN** qualifying prompts arrive in Worker order from B, then A, then B
+- **THEN** the seats follow that order and a delayed older prompt or retired generation cannot overwrite the committed use
+
+### Requirement: Fence retirement and notify each affected Team once
+
+The writer SHALL commit placement and old CLI and dispatch retirement
+atomically. It SHALL record the affected Team outcomes with the use
+event and notify each coordinator once. Lookup of the original
+committed intent SHALL return those outcomes without expanding the
+seats or committing again.
+
+#### Scenario: An affected coordinator moves
+
+- **WHEN** the moving Member is a coordinator
+- **THEN** the move notification uses the new coordinator placement
+- **AND** the notification's marked prompt cannot cause another move
 
 ### Requirement: Restrict successors to proven-unsent work
 
 Accepted, unresolved or started attempts and late Receipts SHALL stay
 with the original Delivery. Only definitively unsent Task work and
-eligible unadmitted Message notices SHALL move once. Notice handoff
+eligible unadmitted pending notices SHALL move once. Notice handoff
 SHALL preserve the original Message, deadline, slot and retry state.
 Ordinary Coordinator rebind SHALL NOT gain Owner notice authority.
 
-#### Scenario: Old input admission or transfer wins first
+#### Scenario: Old admission races the move
 
 - **WHEN** old input admission commits first
-- **THEN** that attempt stays on its original Delivery
-- **AND** if the move commits first, old admission fails and eligible successor work is offered only at the new placement
+- **THEN** the attempt stays on its original Delivery
+- **AND** when the move commits first, old admission fails and eligible successor work is offered only at the new placement
