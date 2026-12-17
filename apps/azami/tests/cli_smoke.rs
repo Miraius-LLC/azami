@@ -4438,12 +4438,13 @@ mod worker_connection {
             azami_config::CredentialScope::Worker,
         )
         .unwrap();
-        azami_config::CredentialStore::new(
+        let store = azami_config::CredentialStore::new(
             Some(fixture.directory.0.join("data/azami/credentials")),
             azami_config::OsKeyring,
-        )
-        .save_enrollment(&target, Ok(enrolled.credential))
-        .unwrap();
+        );
+        store
+            .save_enrollment(&target, Ok(enrolled.credential.clone()))
+            .unwrap();
         azami_config::save_worker_origin(
             &fixture.directory.0.join("xdg/azami/worker-origin"),
             &fixture.origin,
@@ -4498,6 +4499,31 @@ mod worker_connection {
         let socket = socket_dir.path().join("herdr.sock");
         let listener = tokio::net::UnixListener::bind(&socket).unwrap();
         let withhold_prompt_reply = matches!(popup, Some(picker::Scenario::Create("ja")));
+        let proxy = if withhold_prompt_reply {
+            let proxy =
+                response_loss::Proxy::preserving_backend_origin(fixture.listeners.api_address())
+                    .await;
+            let target = azami_config::CredentialTarget::new(
+                &proxy.origin,
+                azami_config::CredentialScope::Worker,
+            )
+            .unwrap();
+            store
+                .save_enrollment(&target, Ok(enrolled.credential))
+                .unwrap();
+            azami_config::save_worker_origin(
+                &fixture.directory.0.join("xdg/azami/worker-origin"),
+                &proxy.origin,
+            )
+            .unwrap();
+            fixture.directory.write(
+                "xdg/azami/config.toml",
+                "version = 1\n[client]\nunary_deadline_ms = 2000\n",
+            );
+            Some(proxy)
+        } else {
+            None
+        };
         let prompts = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let captured = prompts.clone();
         let herdr = tokio::spawn(async move {
@@ -4541,9 +4567,17 @@ mod worker_connection {
         if let Some(scenario) = popup {
             match scenario {
                 picker::Scenario::Create(language) => {
-                    picker::exercise(&fixture, &socket, &operator, language, &prompts, || async {
-                        report_panes(2, Some("replacement-session"), false).await;
-                    })
+                    picker::exercise(
+                        &fixture,
+                        &socket,
+                        &operator,
+                        language,
+                        &prompts,
+                        proxy.as_ref(),
+                        || async {
+                            report_panes(2, Some("replacement-session"), false).await;
+                        },
+                    )
                     .await;
                 }
                 picker::Scenario::ShortReview => {

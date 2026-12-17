@@ -106,7 +106,7 @@ prevented creation and what the user can do next in English and Japanese.
 
 - **WHEN** creation is confirmed directly or by lookup in the open popup
 - **THEN** Picker offers the localized guide once to the original coordinator pane if its captured session still matches
-- **AND** the guide names the creating Worker as its source, identifies the Team, and points to azami skills show coordinator
+- **AND** the guide names the creating Worker and Team, and asks the coordinator to verify the seat with `azami member show` and read `azami skills show coordinator`
 - **AND** the committed Team name and ID remain visible with a separate Herdr acceptance or unconfirmed prompt status
 - **AND** an unconfirmed prompt tells the user to ask the agent in that pane to read the coordinator skill
 - **AND** the popup never retries a prompt or sends one while creation is unconfirmed

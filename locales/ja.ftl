@@ -1021,9 +1021,8 @@ herdr-picker-prompt-accepted = この窓に手順を送りました（Herdr 受�
 herdr-picker-prompt-unconfirmed = 案内未確認。窓に案内がなければ、 azami skills show coordinator を読むよう頼んでください。
 herdr-picker-coordinator-prompt =
     { $team }（{ $run }）を作成した Worker が、この窓を司令塔に着席させました。
-    まず `azami skills show coordinator` を実行し、手順を読んでください。
-    この Team の仕事をまだ人から頼まれていなければ、「この Team で何をしますか？」と聞き、返事を待ってください。
-    依頼を受けたら `azami team show --team='{ $run }'` で担当者の Member ID を確認し、この Team に最初の Task を出してください。
+    `azami member show` で自分の席を確かめ、`azami skills show coordinator` で手引きを読んでください。
+    まだ仕事を頼まれていなければ、この Team で何をするか聞いてください。
 herdr-picker-unknown = チームの作成結果を確認できません
 herdr-picker-unknown-next = 別のチームを作る前に、このチーム ID を確認してください。
 herdr-picker-unknown-help = Enter 元の結果を確認  ·  Esc 閉じる
