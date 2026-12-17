@@ -30,7 +30,7 @@
 
 ## Stage 2 follow-up (not Stage 1 implementation tasks)
 
-- Review [Team naming](../name-teams/proposal.md) separately. Prepare individual Machine rename and Task title changes using the retained design constraints.
+- Review [Team naming](../archive/2026-12-17-name-teams/proposal.md) separately. Prepare individual Machine rename and Task title changes using the retained design constraints.
 - Move all questions/replies/cross-Team communication to message write/read; coordinator remains lookup-only.
 - Add Stage 2 help only alongside its working implementation and tests.
 
