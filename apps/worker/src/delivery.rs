@@ -4421,6 +4421,72 @@ pub mod hook_receipts {
         correlation_token: Cow<'a, str>,
     }
 
+    /// Untrusted identity from an unmarked submission. The prompt never crosses the socket.
+    #[derive(Debug, Deserialize, Serialize)]
+    #[serde(deny_unknown_fields)]
+    pub struct HookUseReport {
+        session_id: String,
+        prompt_id: String,
+    }
+
+    impl HookUseReport {
+        /// Build a report only for the locally classified explicit input.
+        pub fn from_prompt(session_id: String, prompt_id: String, prompt: &str) -> Option<Self> {
+            let report = Self {
+                session_id,
+                prompt_id,
+            };
+            (matches!(classify_hook_prompt(prompt), HookPrompt::Unmarked) && report.valid())
+                .then_some(report)
+        }
+
+        fn valid(&self) -> bool {
+            [&self.session_id, &self.prompt_id].iter().all(|id| {
+                id.len() == 36
+                    && id.bytes().enumerate().all(|(index, byte)| match index {
+                        8 | 13 | 18 | 23 => byte == b'-',
+                        _ => byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte),
+                    })
+            })
+        }
+
+        pub fn prompt_id(&self) -> &str {
+            &self.prompt_id
+        }
+
+        /// Verify a bounded, same-user hook call with the foreground provider.
+        pub async fn verify(
+            &self,
+            provider: &dyn azami_plugin::WorkerHost,
+            peer: &UnixStream,
+            budget: Duration,
+        ) -> Option<azami_plugin::worker::ForegroundClaudePrompt> {
+            if !self.valid() || !is_same_user(peer, local_uid()) {
+                return None;
+            }
+            let pid = hook_peer_pid(peer)?;
+            timeout(
+                budget,
+                provider.verify_foreground_claude_prompt(&self.session_id, pid),
+            )
+            .await
+            .ok()?
+            .ok()?
+        }
+    }
+
+    #[derive(Deserialize)]
+    #[serde(untagged, deny_unknown_fields)]
+    enum HookWireReport<'a> {
+        Receipt(#[serde(borrow)] HookReport<'a>),
+        Use { seat_use: HookUseReport },
+    }
+
+    pub enum LocalHookReport {
+        Receipt(RecordDeliveryReceiptRequest),
+        Use(HookUseReport),
+    }
+
     /// Why a framed receipt did not receive a durable acknowledgement.
     #[derive(Debug, thiserror::Error)]
     pub enum HookForwardFailure {
@@ -4550,7 +4616,31 @@ pub mod hook_receipts {
             session_id: Cow::Borrowed(session_id),
             correlation_token: Cow::Borrowed(frame.correlation_token()),
         };
-        let bytes = serde_json::to_vec(&report).map_err(|_| HookForwardFailure::Encode)?;
+        forward_payload(&report, deadline, connect).await
+    }
+
+    /// Submit only the hook identity and explicit-use classification.
+    pub async fn forward_use_until(
+        path: &Path,
+        report: &HookUseReport,
+        deadline: Instant,
+    ) -> Result<(), HookForwardFailure> {
+        #[derive(Serialize)]
+        struct Use<'a> {
+            seat_use: &'a HookUseReport,
+        }
+        forward_payload(&Use { seat_use: report }, deadline, async || {
+            connect_to_worker(path).await
+        })
+        .await
+    }
+
+    async fn forward_payload(
+        report: &impl Serialize,
+        deadline: Instant,
+        connect: impl AsyncFnOnce() -> io::Result<UnixStream>,
+    ) -> Result<(), HookForwardFailure> {
+        let bytes = serde_json::to_vec(report).map_err(|_| HookForwardFailure::Encode)?;
         if bytes.len() > MAX_REPORT_BYTES {
             return Err(HookForwardFailure::TooLarge);
         }
@@ -5241,6 +5331,20 @@ pub mod hook_receipts {
             read_budget: Duration,
         ) -> io::Result<(RecordDeliveryReceiptRequest, UnixStream)> {
             loop {
+                if let (LocalHookReport::Receipt(request), stream) =
+                    self.receive_hook(read_budget).await?
+                {
+                    return Ok((request, stream));
+                }
+            }
+        }
+
+        /// Receive same-user hook evidence while retaining the live caller socket.
+        pub async fn receive_hook(
+            &self,
+            read_budget: Duration,
+        ) -> io::Result<(LocalHookReport, UnixStream)> {
+            loop {
                 let (mut stream, _) = self.socket.accept().await.inspect_err(|error| {
                     log_intake_failure("read_report", "accept_failed", None, Some(error.kind()));
                 })?;
@@ -5248,7 +5352,7 @@ pub mod hook_receipts {
                     log_intake_failure("read_report", "peer_rejected", None, None);
                     continue;
                 }
-                match timeout(read_budget, read_report(&mut stream)).await {
+                match timeout(read_budget, read_hook_report(&mut stream)).await {
                     Ok(Ok(request)) => return Ok((request, stream)),
                     Ok(Err(error)) => error.log(),
                     Err(_) => log_intake_failure("read_report", "read_timed_out", None, None),
@@ -5295,9 +5399,9 @@ pub mod hook_receipts {
         u32::try_from(pid).ok()
     }
 
-    async fn read_report(
+    async fn read_hook_report(
         stream: &mut (impl AsyncRead + Unpin),
-    ) -> Result<RecordDeliveryReceiptRequest, ReportReadError> {
+    ) -> Result<LocalHookReport, ReportReadError> {
         let mut bytes = Vec::new();
         stream
             .take((MAX_REPORT_BYTES + 1) as u64)
@@ -5306,8 +5410,25 @@ pub mod hook_receipts {
         if bytes.len() > MAX_REPORT_BYTES {
             return Err(ReportReadError::TooLarge);
         }
-        let report = serde_json::from_slice(&bytes).map_err(|_| ReportReadError::Malformed)?;
-        request_from_report(report).ok_or(ReportReadError::Malformed)
+        match serde_json::from_slice(&bytes).map_err(|_| ReportReadError::Malformed)? {
+            HookWireReport::Receipt(report) => request_from_report(report)
+                .map(LocalHookReport::Receipt)
+                .ok_or(ReportReadError::Malformed),
+            HookWireReport::Use { seat_use } if seat_use.valid() => {
+                Ok(LocalHookReport::Use(seat_use))
+            }
+            HookWireReport::Use { .. } => Err(ReportReadError::Malformed),
+        }
+    }
+
+    #[cfg(test)]
+    async fn read_report(
+        stream: &mut (impl AsyncRead + Unpin),
+    ) -> Result<RecordDeliveryReceiptRequest, ReportReadError> {
+        match read_hook_report(stream).await? {
+            LocalHookReport::Receipt(report) => Ok(report),
+            LocalHookReport::Use(_) => Err(ReportReadError::Malformed),
+        }
     }
 
     fn request_from_report(report: HookReport<'_>) -> Option<RecordDeliveryReceiptRequest> {
@@ -5384,6 +5505,37 @@ pub mod hook_receipts {
             for prompt in ["<task-notification id=\"new-format\">", "<unknown>", " "] {
                 assert_eq!(classify_hook_prompt(prompt), HookPrompt::Unknown);
             }
+        }
+
+        #[tokio::test]
+        async fn prompt_use_crosses_the_receipt_socket_without_its_body() {
+            let root = tempfile::tempdir_in("/tmp").unwrap();
+            let path = root.path().join("worker/receipt.sock");
+            let listener = Listener::bind(&path).unwrap();
+            let budget = Duration::from_secs(2);
+            let session = "10000000-0000-4000-8000-000000000000";
+            let prompt = "20000000-0000-4000-8000-000000000000";
+            let report =
+                HookUseReport::from_prompt(session.into(), prompt.into(), "private prompt body")
+                    .unwrap();
+            assert_eq!(
+                serde_json::to_value(&report).unwrap(),
+                serde_json::json!({"session_id": session, "prompt_id": prompt}),
+            );
+            let (sent, ()) = tokio::join!(
+                forward_use_until(&path, &report, Instant::now() + budget),
+                async {
+                    let (LocalHookReport::Use(received), mut peer) =
+                        listener.receive_hook(budget).await.unwrap()
+                    else {
+                        panic!("expected use evidence");
+                    };
+                    assert_eq!(received.prompt_id(), prompt);
+                    assert_eq!(hook_peer_pid(&peer), Some(std::process::id()));
+                    acknowledge_intake(&mut peer).await;
+                }
+            );
+            sent.unwrap();
         }
 
         const TOKEN: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";

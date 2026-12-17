@@ -115,6 +115,17 @@ pub trait WorkerHost: Send + Sync {
         self.native_sessions()
     }
 
+    /// Verify the foreground Claude runtime that issued a use hook.
+    ///
+    /// Providers that cannot corroborate the caller and runtime return no identity.
+    fn verify_foreground_claude_prompt<'a>(
+        &'a self,
+        _session: &'a str,
+        _peer_pid: u32,
+    ) -> HostFuture<'a, Result<Option<ForegroundClaudePrompt>, HostUnavailable>> {
+        Box::pin(std::future::ready(Ok(None)))
+    }
+
     /// Verify that a known native agent process is still foreground in the target.
     fn is_foreground_process<'a>(
         &'a self,
@@ -293,6 +304,14 @@ pub struct NativeSessionIdentity {
     pub agent_label: String,
     /// The runtime-issued session ID, as reported by the native hook.
     pub id: String,
+}
+
+/// Live foreground identity and process start marker for a verified use hook.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ForegroundClaudePrompt {
+    pub identity: NativeSessionIdentity,
+    pub process_id: u32,
+    pub process_generation: NonZeroU64,
 }
 
 /// A fixed-code diagnostic for a rejected native route.
