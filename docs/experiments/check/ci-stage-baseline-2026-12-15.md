@@ -228,7 +228,7 @@ For local follow-up, use the approved shared queue and the same
 cancellation (49377608522) with the three newest successful develop pushes
 returned by the run listing at selection (49425473535, 49423204086, and
 49376196939). This is a retrospective diagnosis with one selected failure
-and three successes. The original Do 8 cohort remains fixed.
+and three successes. The original CI timing baseline cohort remains fixed.
 
 Use GitHub's Rust job and step timestamps for total wall time, creation to
 job start, signed headroom against 900 s, time remaining when workspace

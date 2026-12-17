@@ -213,7 +213,7 @@ the intended panes have current observations before assigning new work.
 A running process in `azami worker status` does not establish connectivity.
 Use its log guidance to find `worker_reconnected` after
 `worker_connection_lost` for the same process and incident. Then use
-`azami --json pane list` from the Operator terminal to check current
+`azami --json pane list --operator` from the Operator terminal to check current
 observations. Check Delivery evidence separately for any work in flight.
 
 ### Start with PostgreSQL
@@ -309,46 +309,77 @@ the counter names and labels.
 
 A non-loopback API listener requires TLS and bearer authentication. Use a
 full PEM certificate chain and its matching private key. The certificate
-must cover the DNS name in the client's origin and chain to a public CA
-trusted by Azami. Keep the API and loopback health listeners on separate
-ports.
+must cover the DNS name in the client's origin. Keep the API and loopback
+health listeners on separate ports.
 
 ### Connect a Worker on another machine
 
-1. On the server host, choose the API address reachable from the Worker
-   machine. In the protected server configuration, set `listen` to that
-   address and port, set `tls_cert` and `tls_key` to the PEM file paths,
-   and set `client_token_sha256` to the
-   [Operator token digest](../getting-started.md#start-a-local-server).
-   Set `database_url` explicitly for this server. Start it and check
-   readiness on the server host.
-2. In the Operator terminal, replace the example origin with the
-   certificate's DNS name and the API port. Use your private token file
-   and keep standard output attached to the terminal.
+Install matching Azami builds on the Server and for each OS account
+that will request or approve enrollment or connect to the Server.
+
+1. On the Server host, set the reachable API address and port in `listen`,
+   the certificate and private key paths in `tls_cert` and `tls_key`, and
+   the [bootstrap Operator token digest](../getting-started.md#start-a-local-server)
+   in `client_token_sha256`. Set `database_url` explicitly. Start the Server and
+   [check readiness](#check-readiness) on its host. Use the same HTTPS
+   origin, including any nondefault port, on the requesting and approving
+   machines. The commands below use `https://server.example.com:7420`.
+2. For a certificate issued by a trusted public CA, continue to enrollment.
+   For a private CA, set `tls_ca` to the PEM file containing the CA
+   certificate in the Server deployment configuration. On the Server host,
+   export the CA certificate with the canonical HTTPS origin.
 
    ```sh
-   origin=https://server.example.com:7420
-   azami worker pairing "$origin" < operator-token
+   azami server trust-export https://server.example.com:7420 --config server.toml > azami-trust.json
    ```
 
-   Transfer the one-time pairing input to the Worker securely.
-3. On the second machine, install Azami and
-   [prepare the agent and Herdr](../getting-started.md#enroll-and-start-a-worker).
-   Set `origin` in the Worker terminal to the same HTTPS origin. Run
-   `azami worker join "$origin"` and give the pairing input on standard
-   input. Start the Worker, then check
-   `azami --json pane list` from the Operator terminal with the same
-   origin and the Client token. Match the pane's Node ID to the one
-   printed during pairing.
+   Transfer the export over a trusted channel. Import it as each OS
+   account requesting or approving enrollment or connecting to the
+   Server, including the Worker service account.
 
-See the [release acceptance status](../release/v0-0-2.md#second-machine-acceptance-status)
-for the direct TLS results by database and placement.
+   ```sh
+   azami worker trust-import azami-trust.json
+   ```
+3. Prepare [the agent and Herdr](../getting-started.md). Clear any inherited
+   `AZAMI_TOKEN` in the requesting terminal before enrollment so an
+   Operator login can select the newly enrolled credential. To register a
+   Worker, start code enrollment in a terminal for its account.
 
-If TLS verification fails, check the DNS name, certificate validity, and
-full certificate chain. If enrollment fails, confirm the origin matches
-the one used for pairing, including its port, and check whether the
-pairing input expired or was already used. See
-[CLI failure codes and recovery](../conventions/cli.md#failure-codes-and-recovery).
+   ```sh
+   azami worker join https://server.example.com:7420 --code
+   ```
+
+   For an Operator Client, use `azami login https://server.example.com:7420`.
+   Add `--with-worker` when the same OS account needs both credentials.
+
+   In the approving terminal, set `operator_token_file` to the protected
+   file holding the token that matches the Server's `client_token_sha256`.
+   Pass the token to the approval command for that invocation only.
+
+   ```sh
+   AZAMI_TOKEN="$(cat "$operator_token_file")" azami approve https://server.example.com:7420
+   ```
+
+   Enter the code, review the origin and each requested effect, then read
+   the verification phrase from the live screen of the verified requesting
+   terminal and enter it at the approval prompt. Confirm the approval and
+   let the requester finish registration.
+4. Start the registered Worker using one foreground or
+   [managed service](../worker-service.md#install-and-inspect) path.
+   In a terminal with the enrolled Operator credential, select the
+   same origin and check the observed panes.
+
+   ```sh
+   AZAMI_SERVER_URL=https://server.example.com:7420 azami --json pane list --operator
+   ```
+
+   Match the pane's Node ID to the one reported during enrollment. Check
+   [Worker logs](#read-worker-logs) if the expected pane does not appear.
+
+For TLS failures, check the DNS name, certificate validity, certificate
+chain, and private CA import for the exact origin. For supported legacy
+pairing paths, see the
+[CLI conventions](../conventions/cli.md#legacy-worker-pairing).
 
 #### Worker connection notices
 
@@ -464,11 +495,26 @@ After readiness succeeds, set `AZAMI_SERVER_URL` in the Operator terminal
 to an HTTPS origin using the certificate's DNS name and the client-facing
 port. Use the same origin for the Worker. When publishing on loopback,
 arrange for the certificate name to reach that bind from the local
-client or use a TCP forwarder. With `operator_token_file` set to the
-private token file on the Operator machine, verify authenticated access.
+client or use a TCP forwarder.
+
+For a private CA, set `tls_ca` to its mounted certificate path in the
+container, such as `/run/azami/tls/ca.pem`. From a shell on the Docker
+host with `AZAMI_SERVER_URL` set to the same origin, run the CLI inside
+the running Server container as with the readiness probe. Save the output
+on the host and import the file as described in
+[Worker enrollment](#connect-a-worker-on-another-machine).
 
 ```sh
-AZAMI_TOKEN="$(cat "$operator_token_file")" azami --json pane list
+docker exec CONTAINER_ID azami server trust-export "$AZAMI_SERVER_URL" \
+  --config /run/azami/server.toml > azami-trust.json
+```
+
+With `operator_token_file` set to the private bootstrap token file on the
+Operator machine, verify authenticated access before approving the first
+registration.
+
+```sh
+AZAMI_TOKEN="$(cat "$operator_token_file")" azami --json pane list --operator
 ```
 
 An empty pane list is expected before enrolling a Worker.

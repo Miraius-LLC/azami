@@ -87,6 +87,9 @@ fn fixture(scenario: &str) {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();
     fs::create_dir(root.join("apps")).unwrap();
+    let brand_asset = root.join("assets/brand/logo.svg");
+    fs::create_dir_all(brand_asset.parent().unwrap()).unwrap();
+    fs::write(&brand_asset, "<svg/>\n").unwrap();
     fs::write(root.join(".gitignore"), "/target\n").unwrap();
     fs::write(root.join("Cargo.toml"), "[package]\nname='identity-fixture'\nversion='0.0.3-dev'\nedition='2024'\n[workspace]\n[[bin]]\nname='identity-fixture'\npath='apps/main.rs'\n[dependencies]\nidentity-lib={path='packages/identity'}\n").unwrap();
     let source = "fn main(){println!(\"{}\", identity_lib::DISPLAY_VERSION);}\n";
@@ -210,6 +213,13 @@ fn main() {
     assert!(build(root).1.contains("source dirty"));
     fs::remove_file(root.join("apps/untracked.rs")).unwrap();
     assert!(build(root).1.contains("source clean"));
+
+    if scenario == "ordinary" {
+        fs::write(&brand_asset, "<svg><title>Edited</title></svg>\n").unwrap();
+        assert!(build(root).1.contains("source dirty"), "brand asset edit");
+        fs::write(&brand_asset, "<svg/>\n").unwrap();
+        assert!(build(root).1.contains("source clean"), "brand asset revert");
+    }
     fs::write(root.join("README.md"), "Documentation only.\n").unwrap();
     assert!(build(root).0);
     let linked = temp.path().join("linked");

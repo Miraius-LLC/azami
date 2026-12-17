@@ -72,7 +72,7 @@ mechanisms.
 These are criteria for the broader Phase 1 milestone. The
 [v0.0.2 roadmap](../roadmap/v0-0-2.md#acceptance-and-latency) owns the
 single-host and second-machine release checks. Use one deployment with
-a SQLite Ledger and one Team across three Nodes on the same tailnet for
+a SQLite Ledger and one Team across three Nodes on the same Tailscale network (tailnet) for
 this milestone.
 
 | Check | Passing evidence |

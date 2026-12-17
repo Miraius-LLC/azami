@@ -13,11 +13,11 @@ Numbered RCs SHALL use MAJOR.MINOR.PATCH-rc.N with positive N and no leading zer
 
 ### Requirement: Promote only verified candidates
 
-Stable promotion SHALL require recorded daily-use evidence from the maintainer on develop and the numbered RC, review and required verification, channel isolation and explicit stable approval. Stable artifacts SHALL be rebuilt with the stable version rather than relabeling candidate artifacts.
+Stable promotion SHALL require a maintainer’s record of routine use and its outcomes on both the tested `develop` revision and the exact numbered RC, review and required verification, channel isolation and explicit stable approval. Stable artifacts SHALL be rebuilt with the stable version rather than relabeling candidate artifacts.
 
 #### Scenario: Candidate has missing evidence
 
-- **WHEN** required compatibility, platform, daily-use or channel-isolation evidence is missing or a release-blocking defect remains
+- **WHEN** required compatibility, platform, routine-use or channel-isolation evidence is missing or a release-blocking defect remains
 - **THEN** promotion stops and the candidate record identifies the missing or failed checks
 
 #### Scenario: Accept a candidate

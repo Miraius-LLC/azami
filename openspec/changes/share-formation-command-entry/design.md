@@ -192,8 +192,9 @@ that placement. An occupant who returns to the same pane and session
 under a later placement cannot continue the old cursor.
 
 cannot trigger a singleton fallback that bypasses the check.
-The batch proposal in `worktree-wait-batch-eval` should consume this
-contract instead of adding independent batch negotiation.
+[Batched Task wait reads](../batch-task-wait-reads/proposal.md) use this
+contract for batch negotiation. That design records the inspected baseline,
+`67cc2684`.
 
 Use the [registered fixture and attribution rules](../../../docs/experiments/storage/postgres-cli-round-trips.md).
 One shared counter at the storage execution boundary counts the real

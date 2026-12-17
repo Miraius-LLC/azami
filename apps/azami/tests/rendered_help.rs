@@ -48,6 +48,41 @@ fn task_wait_help_explains_resume_in_either_mode() {
 }
 
 #[test]
+fn setup_help_shows_code_enrollment_and_trust_in_both_languages() {
+    for (language, export, import) in [
+        (
+            "en",
+            "HTTPS origin used by the Worker",
+            "Trust export file received",
+        ),
+        (
+            "ja",
+            "Worker と Operator が使う HTTPS origin",
+            "信頼情報のファイル",
+        ),
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_azami"))
+            .env_clear()
+            .args(["--lang", language, "help", "setup"])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let help = String::from_utf8(output.stdout).unwrap();
+        for expected in [
+            "azami login",
+            "azami approve",
+            "azami server trust-export",
+            "azami worker trust-import",
+            "--with-worker",
+            export,
+            import,
+        ] {
+            assert!(help.contains(expected), "{language}: missing {expected}");
+        }
+    }
+}
+
+#[test]
 fn rendered_help_has_no_removed_command_forms() {
     let isolated = tempfile::tempdir().unwrap();
     let mut root = command_definition();

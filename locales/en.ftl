@@ -11,9 +11,18 @@ cli-command-explain = Show effective public settings and their sources.
     Set client.unary_deadline_ms in the user or system configuration to override the unary deadline. Defaults are 30 seconds for replayable calls and 10 seconds for other calls.
 cli-command-server = Start the central server.
 cli-command-worker = Start the enrolled Node Worker.
-cli-command-join = Enroll this Worker using a one-time pairing input from stdin. Use --code for live approval. Legacy terminal input is hidden; paste the input and press Enter. Pipes and files keep first-line input. JSON mode suppresses prompts. Replacing an existing enrollment requires confirmation or --replace.
+cli-command-join =
+    Code approval: use --code in a terminal on a compatible HTTPS Server. JSON mode is unavailable. Use --replace to replace an existing enrollment.
+
+    Legacy pairing: supply the one-time input on stdin. Terminal input is hidden. Pipes and files supply the first line. JSON mode suppresses prompts. Confirm an existing enrollment's replacement in the terminal or use --replace.
 cli-command-pairing = Issue a one-time Worker pairing input as an Operator. Read the Client token from stdin; display labeled Node ID and pairing input on terminal stdout, with the next join command on stderr.
 cli-command-revoke = Revoke a Worker registration as an Operator.
+cli-command-trust-export = Export the deployment's CA certificate and exact HTTPS origin.
+cli-option-trust-export-origin = HTTPS origin used by the Worker and Operator, including any nondefault port.
+cli-command-trust-import = Import a CA certificate and its HTTPS origin from a trusted export file.
+cli-option-trust-import-file = Trust export file received from the Server administrator.
+cli-command-recover = Verify the saved Worker credential and restore its Server origin.
+cli-option-recover-origin = Original Server origin for the saved Worker credential.
 cli-command-migrate = Apply pending ledger migrations using the server's database settings.
 cli-command-install = Install local agent integrations.
 cli-command-uninstall = Remove local agent integrations.
@@ -258,8 +267,8 @@ cli-service-readiness-ready = Server ready.
 cli-service-connection-log-evidence = Check the Worker logs for worker_connection_lost and worker_reconnected. Match events to the same process and incident.
 cli-error-readiness-starting = The server is starting. Wait for Server listening in the server log, then retry with the same settings.
 cli-error-worker-credential-store = The Worker credential store could not be accessed. Check the Worker account's HOME or XDG_DATA_HOME and ensure that the credential file and directory are owner-only.
-cli-error-worker-enrollment-missing = No saved Worker enrollment is available for startup. Check the configured server and this account's HOME or XDG_DATA_HOME, then get fresh pairing input from the Operator and run azami worker join SERVER.
-cli-error-worker-saved-credential-rejected = The server rejected this Worker's saved credential. If you are switching deployments, finish the server cutover and check the configured server in the Worker's environment. For the intended server, get fresh pairing input from the Operator and run azami worker join SERVER. See azami worker join --help before replacing an existing enrollment.
+cli-error-worker-enrollment-missing = No saved Worker enrollment is available for startup. Check the configured Server and this account's HOME or XDG_DATA_HOME. For HTTPS code enrollment, run azami worker join SERVER --code and ask a deployment Operator to approve it. For legacy enrollment, get a one-time pairing input and run azami worker join SERVER.
+cli-error-worker-saved-credential-rejected = The server rejected this Worker's saved credential. Verify the exact Server origin and the effective configuration in the Worker's launch environment. If the credential has been revoked, ask a deployment Operator to issue a fresh input with azami worker pairing SERVER. Review the replacement guidance in azami worker join --help, then use the input with azami worker join SERVER.
 cli-error-worker-credential-save-failed = The server enrolled Node { $node_id }, but this machine could not save its new Worker credential. The pairing input has been used. Fix the local credential store and have an Operator revoke that Node with their token on standard input before issuing fresh pairing input.
 cli-error-worker-enrollment-origin-save-failed = The server enrolled Node { $node_id } and its Worker credential was saved, but this machine could not save its server origin. Fix the Worker configuration directory and use the recovery command for the same server.
 cli-error-worker-origin-save-failed = The Worker credential is saved, but its server origin could not be saved. Fix the Worker configuration directory and run azami worker recover with the same server.
@@ -297,7 +306,7 @@ cli-error-report-retry-stdin = When retrying, pass the original Report body on s
 cli-error-client-endpoint-rejected = The server origin was rejected.
 cli-error-client-tls-failed = The server TLS connection could not be verified.
 cli-error-trust-origin-invalid = Use the exact HTTPS origin, including a nondefault port.
-cli-error-trust-export-failed = Configure tls_ca with the public CA PEM file and rerun trust export.
+cli-error-trust-export-failed = Set tls_ca to the PEM file containing the CA certificate and rerun trust export.
 cli-error-trust-import-invalid = Read a trust export from the Server administrator and check the file.
 cli-error-trust-save-failed = Check access to the local Worker configuration and import the trust file again.
 cli-error-trust-load-failed = The saved CA could not be loaded. Import a verified trust export for this origin.

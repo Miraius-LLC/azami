@@ -1,8 +1,8 @@
 # Agent and shell integration
 
-See the [README quick start](../../README.md#quick-start) for the current
-build and CLI entry points. This document describes the available agent
-integration and the planned setup flow.
+Follow [Getting started](../getting-started.md) for the first-run workflow.
+This document describes how the CLI, Worker, agent hooks, and Herdr picker
+work together.
 
 ## One executable
 
@@ -10,7 +10,7 @@ Install and update a single `azami` executable. Run the central service
 with `azami server start` and the Worker on a Node with
 `azami worker start`. The
 [application boundaries](../adr/0002-layout-and-boundaries.md#one-executable)
-describe the planned Web UI and MCP surfaces.
+describe the planned Web UI and Model Context Protocol (MCP) surfaces.
 
 ## Member pane inventory API
 
@@ -49,16 +49,15 @@ resolvable.
 
 ## CLI, skills, and MCP
 
-The Stage 1 CLI is the interface for agents. See
+The CLI is the current interface for agents. See
 [Agent-first interface](../conventions/cli.md#agent-first-interface)
 for the command conventions and [Delivery receipt hooks](#delivery-receipt-hooks)
 for installation and removal.
 
-Interactive provider setup, skill installation, and MCP registration are
-planned. See [ADR 0006](../adr/0006-plugins.md#installation-and-updates)
-for the installation and update lifecycle and the
+[First-run setup](#first-run-setup) installs agent skills and hooks.
+MCP tools and registration are deferred. See the
 [MCP specification](../../openspec/changes/define-mcp-tools/specs/mcp-tools/spec.md)
-for the deferred tools.
+and the [plugin installation and update lifecycle](../adr/0006-plugins.md#installation-and-updates).
 
 ## Delivery receipt hooks
 
@@ -284,24 +283,17 @@ that can verify the session, the launcher can run Claude Code locally.
 
 ## Shell startup and completion
 
-v0.0.2 has no shell startup editor, completion generator, or `doctor`
-command. Use the [getting-started guide](../getting-started.md) to build and
-run the executable, and [credential storage](../configuration.md#keep-credentials-separate)
-to configure access.
-
-The setup design leaves shell startup files untouched by default. It
-proposes an opt-in, managed block for zsh and bash, with an explicit flag for
-non-interactive setup. See the
+`azami setup` leaves shell startup files untouched. The
 [planned shell integration conventions](../conventions/cli.md#shell-integration)
-for command names and consent behavior.
+describe a deferred opt-in managed block for zsh and bash, completion
+generation, and diagnostics.
 
 ## First-run setup
 
 Run `azami setup` to select local skills, receipt hooks, the Herdr plugin,
-and the Worker service. The
-[CLI conventions](../conventions/cli.md#installation-and-updates) describe
-non-interactive setup and provider selection. The
-[backlog](../../TODO.md#later-releases) tracks MCP and shell setup separately.
+and the Worker service. Follow [Getting started](../getting-started.md) for
+the end-to-end flow. The [CLI conventions](../conventions/cli.md#installation-and-updates)
+describe non-interactive setup and provider selection.
 
 ## Herdr Formation picker
 

@@ -95,14 +95,13 @@ has been checked, a missing reply is insufficient evidence to resend.
 No file other than this note was changed. No build, test, commit or push
 was performed. The development observations used read-only queries.
 
-## Addendum: coordinator's conversation ID and source of truth
+## Addendum: uncorrelated conversation observations
 
-The coordinator reports seeing Claude conversation prefix
-`session C` while Herdr reported `session A`. This adds a third
-observed or reported value. At the prior read-only snapshot, the registry
-record for the single foreground Claude PID said `session B`. The
-coordinator's value is not yet correlated to that PID, the same observation
-time or the same registry. Treat the three values separately. The development deployment
+A deployment report for the 2026-12-14 investigation described Claude
+conversation prefix `session C` while Herdr reported `session A`. At the prior read-only
+snapshot, the registry record for the single foreground Claude process said
+`session B`. The reported value is not correlated to that process, observation
+time or registry. Treat the three values separately. The development deployment
 Herdr executable reports version 0.9.5; the installed hook revision and
 the specific historical hook event were not verified.
 

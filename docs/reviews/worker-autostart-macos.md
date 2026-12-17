@@ -1,6 +1,8 @@
 # macOS Worker autostart verification
 
-Scope: `autostart-services`, stage 1 only. Worktree base was `3698932`.
+Scope: macOS Worker login service from the
+[service autostart proposal](../../openspec/changes/autostart-services/proposal.md).
+Base revision: `3698932`.
 This record distinguishes a disposable service-manager fixture from a real
 Worker connected to a server. No daily Worker, server, Herdr, user
 configuration, or existing LaunchAgent file was changed. No reboot or push was performed. The work was committed as `fb0ed59`,
@@ -147,7 +149,8 @@ also caught the merged language rename and the macOS pipe API difference;
 those were fixed before the passing checks. The version record is saved
 outside the lossy log queue, with no-clobber replacement protection.
 
-Unexecuted: daily-user reboot/login and end-to-end Formation acceptance,
+Unexecuted: reboot/login with the existing user configuration and end-to-end
+Formation acceptance,
 Linux/service-server stages, and PostgreSQL-specific ignored tests. The
 foreground-return procedure is in
 [Worker service](../worker-service.md#return-to-a-foreground-worker).
