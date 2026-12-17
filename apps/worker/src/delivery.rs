@@ -4500,11 +4500,7 @@ pub mod hook_receipts {
         deadline: Instant,
         connect: impl AsyncFnOnce() -> io::Result<UnixStream>,
     ) -> Result<(), (&'a str, HookForwardFailure)> {
-        let message = prompt
-            .strip_prefix(super::native_input::CLAUDE_MESSAGE_PREFIX)
-            .and_then(|body| body.strip_suffix(super::native_input::CLAUDE_MESSAGE_SUFFIX))
-            .unwrap_or(prompt);
-        let Some(frame) = DeliveryFrame::parse(message) else {
+        let HookPrompt::Receipt(frame) = classify_hook_prompt(prompt) else {
             return Ok(());
         };
         if session_id.trim().is_empty() {
@@ -4513,6 +4509,26 @@ pub mod hook_receipts {
         forward_report(frame, session_id, deadline, connect)
             .await
             .map_err(|failure| (frame.delivery_id(), failure))
+    }
+
+    /// Classify provider input without returning its body.
+    #[derive(Debug, PartialEq, Eq)]
+    enum HookPrompt<'a> {
+        Receipt(DeliveryFrame<'a>),
+        UnreadableMarker,
+        Unmarked,
+    }
+
+    fn classify_hook_prompt(prompt: &str) -> HookPrompt<'_> {
+        let message = prompt
+            .strip_prefix(super::native_input::CLAUDE_MESSAGE_PREFIX)
+            .and_then(|body| body.strip_suffix(super::native_input::CLAUDE_MESSAGE_SUFFIX))
+            .unwrap_or(prompt);
+        match DeliveryFrame::parse(message) {
+            Some(frame) => HookPrompt::Receipt(frame),
+            None if DeliveryFrame::contains_marker(prompt) => HookPrompt::UnreadableMarker,
+            None => HookPrompt::Unmarked,
+        }
     }
 
     async fn forward_report(
@@ -5314,6 +5330,28 @@ pub mod hook_receipts {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        #[test]
+        fn separates_unmarked_use_from_unreadable_and_valid_delivery_markers() {
+            assert_eq!(classify_hook_prompt("ordinary input"), HookPrompt::Unmarked);
+            for prompt in [
+                "body\n\n[azami-delivery:v1 delivery:bad invalid]",
+                "body\n\n[azami-delivery:v2 unknown]",
+                "body mentions [azami-delivery:v1",
+            ] {
+                assert_eq!(classify_hook_prompt(prompt), HookPrompt::UnreadableMarker);
+            }
+
+            let frame = DeliveryFrame::new("delivery:42", TOKEN).unwrap();
+            let prompt = frame.append_to("body");
+            assert_eq!(classify_hook_prompt(&prompt), HookPrompt::Receipt(frame));
+            let wrapped = format!(
+                "{}{prompt}{}",
+                crate::native_input::CLAUDE_MESSAGE_PREFIX,
+                crate::native_input::CLAUDE_MESSAGE_SUFFIX,
+            );
+            assert_eq!(classify_hook_prompt(&wrapped), HookPrompt::Receipt(frame));
+        }
 
         const TOKEN: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 
