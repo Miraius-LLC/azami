@@ -1099,7 +1099,7 @@ cli-command-operator = Manage the local Operator token for the configured server
 cli-command-operator-save = Save the token from standard input for the configured server. Terminal input is hidden.
 cli-command-operator-forget = Remove the saved token for the configured server.
 cli-operator-saved = Saved the Operator token for { $origin } in the keyring.
-cli-operator-saved-cleanup-unconfirmed = Saved the Operator token for { $origin } in the keyring. Cleanup of the old protected file is unconfirmed. An older token may be used if the keyring becomes unavailable. Check HOME or an absolute XDG_DATA_HOME and the credential directory, then repeat azami operator save with keyring access.
+cli-operator-saved-cleanup-unconfirmed = Saved the Operator token for { $origin } in the keyring. Cleanup of the old protected file is unconfirmed. An older token may be used if the saved keyring value cannot be read. Check keyring access, HOME or an absolute XDG_DATA_HOME, and the credential directory before repeating azami operator save.
 cli-operator-saved-protected-file = Saved the Operator token for { $origin } in the protected file. An older keyring entry can take precedence once the keyring is available. To replace it, run azami operator save from a session with keyring access.
 cli-operator-forgotten = Cleared the saved Operator token for { $origin } from the keyring and protected file.
 cli-error-operator-token-invalid = Enter a token without whitespace or control characters.
@@ -1118,8 +1118,8 @@ cli-error-macos-keychain-save =
     } (OSStatus { $status }). { $cause ->
         [interaction_denied] macOS did not allow user interaction. Check that the default Keychain is unlocked, then retry from a terminal in your macOS login session.
         [missing_default] Use your usual macOS account with its normal HOME and a default Keychain.
-        [authentication_failed] Keychain authentication failed. Unlock the default Keychain in Keychain Access and check any authorization prompt.
-        [permission_denied] macOS denied access to the Keychain or item. Check its access settings in Keychain Access.
+        [authentication_failed] Keychain authentication failed. Check the default Keychain's lock state and any macOS authentication prompt.
+        [permission_denied] macOS denied the write. Check that the Keychain is writable and that this Azami process has permission to save the item.
         [cancelled] The Keychain request was cancelled. Retry from a terminal and respond to the macOS prompt.
        *[other] Check Keychain access in this session.
     } { $registration ->

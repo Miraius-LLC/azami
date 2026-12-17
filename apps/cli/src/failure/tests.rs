@@ -1300,9 +1300,28 @@ fn macos_keychain_save_distinguishes_authentication_from_permissions() {
         (
             -25293,
             "authentication_failed",
-            "Unlock the default Keychain",
+            "Check the default Keychain's lock state",
         ),
-        (-25292, "permission_denied", "Check its access settings"),
+        (
+            -61,
+            "permission_denied",
+            "Check that the Keychain is writable",
+        ),
+        (
+            -25244,
+            "permission_denied",
+            "Check that the Keychain is writable",
+        ),
+        (
+            -25292,
+            "permission_denied",
+            "Check that the Keychain is writable",
+        ),
+        (
+            -34018,
+            "permission_denied",
+            "Check that the Keychain is writable",
+        ),
     ] {
         let failure = Failure::OperatorCredentialSave {
             error: CredentialError::Keyring(KeyringError::MacWrite {

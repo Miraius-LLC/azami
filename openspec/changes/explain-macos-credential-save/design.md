@@ -9,3 +9,8 @@ unlock a Keychain or change its access controls. Keep the failure stage and
 OSStatus and classify the reason once for the terminal and JSON reports.
 An interaction refusal can indicate a locked Keychain or a session that
 cannot present a request, so the diagnostic guides both checks.
+
+When a protected-file credential exists, remove it only if normal interactive
+selection returns the exact new credential from the Keychain. If selection
+fails or still chooses an older value, keep the protected file and report
+cleanup as unconfirmed. A save with no protected file needs no read-back.
