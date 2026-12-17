@@ -97,8 +97,8 @@ was performed. The development observations used read-only queries.
 
 ## Addendum: uncorrelated conversation observations
 
-For the 2026-12-14 investigation, an operator reported Claude conversation
-prefix `session C` while Herdr reported `session A`. At the prior read-only
+A deployment report for the 2026-12-14 investigation described Claude
+conversation prefix `session C` while Herdr reported `session A`. At the prior read-only
 snapshot, the registry record for the single foreground Claude process said
 `session B`. The reported value is not correlated to that process, observation
 time or registry. Treat the three values separately. The development deployment

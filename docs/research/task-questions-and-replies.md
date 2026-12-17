@@ -49,9 +49,9 @@ No fresh workflow, Herdr input, benchmark, build, or test was executed.
   write to a canceled proposal Task returned `task_already_closed`, exit 5.
   The inbox showed a replacement Task with deliberately different scope.
   This case does not establish that sending a reply alone required cancellation.
-  An operator separately reported repeated Task recreation just to send answers,
-  but supplied no count, denominator,
-  elapsed times, or preserved sample set. Frequency and labor time are unmeasured;
+  A separate deployment report described repeated Task recreation just to send
+  answers. It included no count, denominator, elapsed times, or preserved
+  sample set. Frequency and labor time are unmeasured;
   the two-invocation minimum above is code-derived, not timed.
 
 ## Inferences and alternatives for review (not tested)
