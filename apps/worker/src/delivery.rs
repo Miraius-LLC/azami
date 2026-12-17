@@ -4483,7 +4483,7 @@ pub mod hook_receipts {
     }
 
     pub enum LocalHookReport {
-        Receipt(RecordDeliveryReceiptRequest),
+        Receipt(Box<RecordDeliveryReceiptRequest>),
         Use(HookUseReport),
     }
 
@@ -5334,7 +5334,7 @@ pub mod hook_receipts {
                 if let (LocalHookReport::Receipt(request), stream) =
                     self.receive_hook(read_budget).await?
                 {
-                    return Ok((request, stream));
+                    return Ok((*request, stream));
                 }
             }
         }
@@ -5412,6 +5412,7 @@ pub mod hook_receipts {
         }
         match serde_json::from_slice(&bytes).map_err(|_| ReportReadError::Malformed)? {
             HookWireReport::Receipt(report) => request_from_report(report)
+                .map(Box::new)
                 .map(LocalHookReport::Receipt)
                 .ok_or(ReportReadError::Malformed),
             HookWireReport::Use { seat_use } if seat_use.valid() => {
@@ -5426,7 +5427,7 @@ pub mod hook_receipts {
         stream: &mut (impl AsyncRead + Unpin),
     ) -> Result<RecordDeliveryReceiptRequest, ReportReadError> {
         match read_hook_report(stream).await? {
-            LocalHookReport::Receipt(report) => Ok(report),
+            LocalHookReport::Receipt(report) => Ok(*report),
             LocalHookReport::Use(_) => Err(ReportReadError::Malformed),
         }
     }
