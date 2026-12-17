@@ -443,13 +443,10 @@ impl WorkerTransport {
                 .pane(&binding.pane_id)
             {
                 PaneView::Current(pane) => {
-                    if pane
-                        .observation
-                        .session
-                        .as_ref()
-                        .map(|session| session.session_id.as_str())
-                        != Some(binding.session_id.as_str())
-                    {
+                    let Some(session) = &pane.observation.session else {
+                        return Ok(None);
+                    };
+                    if session.session_id != binding.session_id {
                         return Err(super::member_binding_rejected());
                     }
                     Ok(Some((generation.to_owned(), pane.revision.opaque_token())))
@@ -510,12 +507,22 @@ impl WorkerTransport {
                 .as_ref()
                 .is_none_or(|scope| scope.permits_named_team(run, member, role, &binding))
         };
+        let short_targets = matches!(
+            scope.route,
+            Route::TaskRead | Route::TaskWrite | Route::TaskWait
+        ) && scope
+            .targets
+            .iter()
+            .any(|id| azami_formation::ShortReference::parse(id).is_some());
         let query = MemberEntryQuery {
             binding: &binding,
-            authorize: team_name.as_ref().map(|_| match scope.route {
-                Route::TaskWait => MemberEntryAuthorization::Prefer(&authorize),
-                _ => MemberEntryAuthorization::Require(&authorize),
-            }),
+            authorize: team_name
+                .as_ref()
+                .filter(|_| !short_targets)
+                .map(|_| match scope.route {
+                    Route::TaskWait => MemberEntryAuthorization::Prefer(&authorize),
+                    _ => MemberEntryAuthorization::Require(&authorize),
+                }),
             team_name: team_name.as_ref(),
             team: selected_team.as_ref(),
             allow_ended_coordinator: scope.route == Route::TeamShow,
@@ -684,15 +691,48 @@ impl WorkerTransport {
                         | Route::TeamList
                         | Route::PaneList
                 );
+                use std::sync::atomic::{AtomicBool, Ordering};
+                let has_directory_owner = AtomicBool::new(false);
                 self.storage
-                    .with_member_entry_authority(
-                        query,
+                    .with_member_entry_task_targets(
+                        (query, if short_targets { &scope.targets } else { &[] }),
                         (origin, &digest),
                         placement_access(scope.route),
                         distinguish_unseated,
-                        |run, placement| operation_authorized(&scope, run, placement, &binding),
-                        |placements, unseated, authorized| {
-                            issue(scope.clone(), placements, unseated, authorized)
+                        |run, placement, short_targets| {
+                            if scope.route == Route::TeamList {
+                                let Ok((_, coordinator)) =
+                                    azami_application::member_team_directory_owner(
+                                        run,
+                                        &placement.seat.role,
+                                    )
+                                else {
+                                    return false;
+                                };
+                                has_directory_owner.fetch_or(coordinator, Ordering::Relaxed);
+                                true
+                            } else {
+                                operation_authorized(
+                                    &scope,
+                                    run,
+                                    placement,
+                                    &binding,
+                                    short_targets,
+                                )
+                            }
+                        },
+                        |placements, unseated, authorized, targets| {
+                            let authorized = authorized
+                                && (scope.route != Route::TeamList
+                                    || has_directory_owner.load(Ordering::Relaxed));
+                            let mut scope = scope.clone();
+                            if let Some(targets) = targets {
+                                scope.targets = targets;
+                                scope.team = placements
+                                    .first()
+                                    .map(|placement| placement.seat.run.0.clone());
+                            }
+                            issue(scope, placements, unseated, authorized)
                         },
                     )
                     .await
@@ -821,6 +861,7 @@ fn operation_authorized(
     run: &azami_formation::Run,
     placement: &MemberPlacement,
     binding: &SeatBinding,
+    short_targets: Option<&[String]>,
 ) -> bool {
     use azami_application::RunIntent;
     use azami_formation::{MemberId, TaskId};
@@ -833,12 +874,13 @@ fn operation_authorized(
         binding: binding.clone(),
     };
     let permits = |intent| principal.authorize(run, intent).is_ok();
+    let targets = short_targets.unwrap_or(&scope.targets);
     match scope.route {
         Route::TaskCreate => permits(RunIntent::CreateTask {
             assignee: &MemberId(scope.targets[0].clone()),
         }),
         Route::TaskRead | Route::TaskWrite => {
-            let target = match (scope.targets.as_slice(), &placement.inferred_task) {
+            let target = match (targets, &placement.inferred_task) {
                 ([task], _) => TaskId(task.clone()),
                 ([], Some(MemberTaskSelection::One(task))) => task.clone(),
                 _ => return false,
@@ -849,7 +891,7 @@ fn operation_authorized(
                 permits(RunIntent::ReadReports { task: &target })
             }
         }
-        Route::TaskWait => scope.targets.iter().all(|target| {
+        Route::TaskWait => targets.iter().all(|target| {
             principal
                 .authorize(
                     run,
@@ -859,21 +901,20 @@ fn operation_authorized(
                 )
                 .is_ok()
         }),
-        Route::TaskWaitOpen => permits(RunIntent::CloseTask),
+        Route::TaskWaitOpen | Route::TaskClose => permits(RunIntent::CloseTask),
+        Route::TaskCancel => permits(RunIntent::CancelTask),
         Route::MemberRebind | Route::MemberRebindPreview => permits(RunIntent::Seat),
         Route::TaskList => permits(RunIntent::Inbox {
             recipient: &seat.member,
         }),
         Route::TeamShow if placement.ended => permits(RunIntent::ReadLateDeliveryReceipts),
-        Route::TeamShow
-        | Route::MemberShow
-        | Route::MemberList
-        | Route::TeamList
-        | Route::PaneList => permits(RunIntent::Status),
+        Route::TeamShow | Route::MemberShow | Route::MemberList | Route::PaneList => {
+            permits(RunIntent::Status)
+        }
+        // TeamList aggregates the coordinator's owner across matching seats.
+        Route::TeamList => false,
         Route::MessageRead
         | Route::MessageWrite
-        | Route::TaskClose
-        | Route::TaskCancel
         | Route::TeamRename
         | Route::TeamClose
         | Route::MemberRestart => true,
@@ -1305,10 +1346,20 @@ impl WorkerTransport {
         let consume = |placements: &[MemberPlacement]| {
             let result = (|| {
                 let current = PreparedEntry {
-                    observation: recheck_observation()?,
                     placements: placements.to_vec(),
                     ..pending.clone()
                 };
+                if !pending.request.reconcile_only
+                    && matches!(
+                        pending.request.route,
+                        Route::TaskCreate | Route::TaskClose | Route::TaskCancel
+                    )
+                    && pending.same_scope(&current)
+                {
+                    self.confirm_recoverable_observation(&current)?;
+                } else {
+                    recheck_observation()?;
+                }
                 self.consume_entry_proof(&current, token)
                     .map_err(|_| LedgerError::SeatBindingChanged)
             })();
@@ -1574,15 +1625,15 @@ impl WorkerTransport {
         }
     }
 
-    fn confirm_wait_observation(&self, pending: &PreparedEntry) -> Result<(), LedgerError> {
+    pub(super) fn confirm_recoverable_observation(
+        &self,
+        pending: &PreparedEntry,
+    ) -> Result<(), LedgerError> {
         match self.formation_observation(&pending.binding) {
             Ok(Some(observation)) if observation == pending.observation => Ok(()),
-            // The session still matches, but this Reader predates the Worker connection.
-            Ok(Some((generation, _))) if generation != pending.observation.0 => {
-                Err(LedgerError::MemberObservationUnavailable)
-            }
-            Ok(None) => Err(LedgerError::MemberObservationUnavailable),
-            _ => Err(LedgerError::SeatBindingChanged),
+            // A matching session with newer evidence still requires a fresh proof.
+            Ok(_) => Err(LedgerError::MemberObservationUnavailable),
+            Err(_) => Err(LedgerError::SeatBindingChanged),
         }
     }
 
@@ -1607,6 +1658,10 @@ impl WorkerTransport {
             .team
             .as_ref()
             .map(|team| RunId(team.clone()));
+        let report_read = matches!(
+            pending.request.route,
+            Route::TaskRead | Route::TaskWait | Route::TaskWaitOpen
+        );
         let result = self
             .storage
             .with_member_entry_authority(
@@ -1621,13 +1676,29 @@ impl WorkerTransport {
                 (&pending.origin, &pending.worker_digest),
                 placement_access(pending.request.route),
                 false,
-                |_, _| true,
-                |placements, _, _| {
+                |run, placement| {
+                    // Prepare has already resolved any short references in this scope.
+                    !report_read
+                        || operation_authorized(
+                            &pending.request,
+                            run,
+                            placement,
+                            &pending.binding,
+                            None,
+                        )
+                },
+                |placements, _, authorized| {
                     let current = PreparedEntry {
                         placements,
                         ..pending.clone()
                     };
-                    self.consume_read_proof(&current, token)
+                    if report_read && authorized && pending.same_scope(&current) {
+                        self.confirm_recoverable_observation(&current)?;
+                        self.consume_entry_proof(&current, token)
+                            .map_err(|_| LedgerError::SeatBindingChanged)
+                    } else {
+                        self.consume_read_proof(&current, token)
+                    }
                 },
             )
             .await
@@ -1637,6 +1708,7 @@ impl WorkerTransport {
                 | LedgerError::Read
                 | LedgerError::InvalidEvent
                 | LedgerError::UnsupportedSchemaVersion(_) => EntryError::Rejected.rpc_error(),
+                LedgerError::MemberObservationUnavailable => wait_observation_error(error),
                 _ => super::registry_unavailable(),
             });
         self.finish_prepared_attempt(pending, token, result)
@@ -2009,7 +2081,7 @@ impl WorkerTransport {
         let [placement] = pending.placements.as_slice() else {
             return Err(EntryError::Rejected.rpc_error());
         };
-        let live = || self.confirm_wait_observation(pending);
+        let live = || self.confirm_recoverable_observation(pending);
         let (has_open_tasks, matched) = self
             .lifecycle
             .read_open_task_wait(
@@ -2140,12 +2212,12 @@ impl WorkerTransport {
                 &placement.seat.run,
                 &visits,
                 read_scope(pending, placement, &|| {
-                    self.confirm_wait_observation(pending)
+                    self.confirm_recoverable_observation(pending)
                 }),
             )
             .await
             .map_err(crate::formation_reads::read_error)?;
-        self.confirm_wait_observation(pending)
+        self.confirm_recoverable_observation(pending)
             .map_err(wait_observation_error)?;
         let mut result = WaitReportBatch::default();
         let mut remaining = WAIT_BATCH_RESPONSE_BYTES - 6;
@@ -2201,13 +2273,7 @@ impl WorkerTransport {
         {
             return Err(EntryError::Rejected.rpc_error());
         }
-        let live = || {
-            if pending.request.route == Route::TaskWait {
-                self.confirm_wait_observation(pending)
-            } else {
-                self.confirm_entry_live(pending)
-            }
-        };
+        let live = || self.confirm_recoverable_observation(pending);
         let response = crate::formation_reads::list_reports_with_entry(
             &self.lifecycle,
             &prepared_principal(pending, placement),
@@ -2332,6 +2398,7 @@ fn member_selection_no_match() -> ConnectError {
 
 fn preparation_storage_error(error: LedgerError) -> ConnectError {
     match error {
+        LedgerError::TaskFullIdRequired => ConnectError::failed_precondition(error.code()),
         LedgerError::Read
         | LedgerError::InvalidEvent
         | LedgerError::UnsupportedSchemaVersion(_) => member_selection_no_match(),

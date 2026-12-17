@@ -3,7 +3,10 @@ use azami_formation::{
     RunId, RunStart, RunTransition, SeatBinding, SeatingActor, SeatingChange, Task, TaskId,
     TeamName,
 };
-use azami_storage::{LedgerActor, LedgerError, MigrationMode, NewLedgerEvent, Storage, TeamRename};
+use azami_storage::{
+    LedgerActor, LedgerError, MigrationFailure, MigrationMode, NewLedgerEvent, Storage,
+    StorageError, TeamRename,
+};
 use sqlx::{Connection, PgConnection, SqliteConnection};
 
 struct Fixture {
@@ -194,9 +197,9 @@ const PRE_NAMING_ASSIGNMENT: &str = r#"
     INSERT INTO azami_ledger_events
         (event_id, run_id, assignment_id, event_type, schema_version, occurred_at,
          actor_member_id, actor_role_id, actor_session_id, command_id, transition)
-    VALUES ('assign', 'run:pre-naming-team', 'assignment', 'assignment_issued', 1, 1,
+    VALUES ('assign', 'run:pre-naming-team', 'task:assign-1a2b3c4d000000000000000000000000', 'assignment_issued', 1, 1,
             'lead', 'coordinator', 'session-lead', 'assign',
-            '{"issue_assignment":{"by":"lead","assignment":{"id":"assignment","member":"worker",
+            '{"issue_assignment":{"by":"lead","assignment":{"id":"task:assign-1a2b3c4d000000000000000000000000","member":"worker",
              "summary":"Check the example","touching":[],"acceptance":["The example runs"]}}}');
     INSERT INTO azami_ledger_command_results
         (command_id, run_id, first_sequence, last_sequence)
@@ -228,7 +231,7 @@ async fn resume_active_team_from_develop_ledger(url: &str) {
             .unwrap();
     }
     let before = f.storage.read_run_events(&f.run).await.unwrap();
-    let task = TaskId("assignment".into());
+    let task = TaskId("task:assign-1a2b3c4d000000000000000000000000".into());
     let report = f.event(
         "report-after-restart",
         "report-after-restart",
@@ -266,7 +269,28 @@ async fn resume_active_team_from_develop_ledger(url: &str) {
     let startup = MigrationMode::Startup {
         budget: std::time::Duration::from_secs(10),
     };
+    assert!(matches!(
+        Storage::open_ledger(url, startup).await,
+        Err(StorageError::Migrate(
+            _,
+            MigrationFailure::RequiresMigration
+        ))
+    ));
+    let still_previous = Storage::connect(url).await.unwrap();
+    assert_eq!(still_previous.read_run_events(&run).await.unwrap(), before);
+    still_previous
+        .migrate(MigrationMode::Explicit)
+        .await
+        .unwrap();
+    drop(still_previous);
+
     let replacement = Storage::open_ledger(url, startup).await.unwrap();
+    let reference = replacement
+        .task_delivery_reference(&run, &task, &MemberId("worker".into()), &worker_binding)
+        .await
+        .unwrap()
+        .expect("the existing Task is immediately available through the new index");
+    assert_eq!(reference.to_string(), "1a2b3c4d");
     let reader = replacement.register_ledger_reader().await.unwrap();
     assert_eq!(replacement.read_run_events(&run).await.unwrap(), before);
     let teams = replacement.read_team_directory_snapshot().await.unwrap();

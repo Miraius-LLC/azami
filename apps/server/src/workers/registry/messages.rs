@@ -59,6 +59,12 @@ impl DeliveryRecovery {
             }
             #[cfg(test)]
             self.connections.pause_after_recovery_commit().await;
+            let short_reference = self
+                .storage
+                .message_notice_reference(&offer)
+                .await
+                .unwrap_or_default()
+                .map_or_else(String::new, |reference| reference.to_string());
             if let Err(binding_lost) = confirm() {
                 // The offer is still local to the Server. Release the reservation
                 // without interrupting other deliveries on this Worker stream.
@@ -98,9 +104,12 @@ impl DeliveryRecovery {
                 action: DeliveryAction::HandOff.into(),
                 purpose: DeliveryPurpose::TeamMessage.into(),
                 notice_attempt: offer.attempt,
+                short_reference,
+                destination_team_name: offer.destination_team_name.unwrap_or_default(),
                 message: Message {
                     message_id: offer.message_id,
                     source_team_id: offer.source_team_id,
+                    source_team_name: offer.source_team_name.unwrap_or_default(),
                     source_member_id: offer.source_member_id,
                     operator_sender: offer.operator_sender,
                     announcement: offer.announcement,

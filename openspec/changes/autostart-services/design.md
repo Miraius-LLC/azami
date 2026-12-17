@@ -26,7 +26,7 @@ Recommend `status`, not `current` or `check`: this inspects a managed service, n
 | `azami server uninstall` | Gracefully stop and unregister the owned service; preserve all deployment data. |
 | `azami worker install/status/restart/uninstall` | Worker macOS stage 1; install accepts the same three optional path overrides and uses existing enrollment/provider settings. |
 
-Do not add a daemonizing flag to foreground `start`. Stage 1 ships macOS Worker and only its required shared foundations. Stage 2 adds Linux Worker, stage 3 Linux server, and stage 4 macOS server. Unsupported platform actions remain absent until their stage ships. Identical install is a no-op (no restart); report current status and offer restart if stopped. Changed inputs require uninstall then install, not an implicit restart or overwrite.
+Do not add a daemonizing flag to foreground `start`. Stage 1 ships macOS Worker and only its required shared foundations. Stage 2 adds Linux Worker, stage 3 Linux server, and stage 4 macOS server. Unsupported platform actions remain absent until their stage ships. Identical install is a no-op (no restart); report current status and offer restart if stopped. Changed explicit inputs require uninstall then install. A changed invoking PATH refreshes the owned Worker registration.
 
 ### Ownership, platform and failure boundaries
 
@@ -364,10 +364,14 @@ documentation distinguishes this from the unit's own TimeoutStopSec=30.
 
 Persist only absolute PATH entries in their original order, dropping empty,
 relative and control-containing entries. Keep the environment allowlist; do
-not copy secrets or source shell profiles. Repeated identical installation
-compares every other saved input, retains saved PATH even if the invoking
-terminal differs, and explains uninstall/install for changes. Existing
-schema-1 manifests with minimal system PATH remain valid and unmodified.
+not copy secrets or source shell profiles. On repeat install, verify ownership
+and preserve every other saved input. Reject an empty filtered PATH. Publish
+the changed PATH with a single atomic manifest replacement. Keep the original
+launch arguments for ownership checks and use the saved override when starting
+the managed delivery child. Both the old and new manifest match the same
+manager definition, so an interrupted write needs only another install. The
+CLI guides a running Worker to explicit restart. Existing schema-1 manifests
+without an override keep their original PATH.
 
 Install/status use the same Codex queue-capability resolver as native Delivery,
 with the saved environment (including service-state path) and working directory.

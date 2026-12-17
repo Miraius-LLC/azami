@@ -19,16 +19,16 @@ use std::{
 
 use azami_cli::{
     Command, ConfigCommand, Failure, HookSettingsResult, Language, LocalConfig, MemberArgs,
-    OperatorRead, ServerCommand, SuccessReport, TaskCommand, WorkerCommand, explain_config,
-    member_client, operator_client, quote_shell_word, write_json, write_member_status,
-    write_run_status,
+    OperatorCommand, OperatorRead, ServerCommand, SuccessReport, TaskCommand, WorkerCommand,
+    explain_config, member_client, operator_client, quote_shell_word, write_json,
+    write_member_status, write_run_status,
 };
 use azami_client::{Client, ClientError, Credential, MemberBindingFailure};
 use azami_config::{
-    CLIENT_TOKEN_ENV, CredentialScope, CredentialStore, CredentialTarget, Environment, FileLayer,
-    Invocation, Origin, Resolved, ResolvedSettings, WORKER_PROVIDER_SOCKET_ENV, WorkerDeployment,
-    load_worker_deployment, load_worker_origin, resolve, resolve_worker, save_worker_origin,
-    user_config_path,
+    CLIENT_TOKEN_ENV, CredentialScope, CredentialSource, CredentialStore, CredentialTarget,
+    Environment, FileLayer, Invocation, Origin, RemovalStatus, Resolved, ResolvedSettings,
+    WORKER_PROVIDER_SOCKET_ENV, WorkerDeployment, load_worker_deployment, load_worker_origin,
+    resolve, resolve_worker, save_worker_origin, user_config_path,
 };
 use azami_plugin::{SessionId, TargetId, WorkerHost};
 use azami_server::{
@@ -190,6 +190,7 @@ async fn run_invocation(
                     ..
                 }
                 | Command::Config { .. }
+                | Command::Operator { .. }
                 | Command::Run { .. }
                 | Command::Pane { .. }
                 | Command::Task(_)
@@ -649,6 +650,14 @@ async fn run_with_context(
             if preparation.is_none() && args.tasks.is_empty() {
                 return Err(Failure::OpenTaskWaitUnsupported);
             }
+            if preparation.is_none()
+                && args
+                    .tasks
+                    .iter()
+                    .any(|task| azami_formation::ShortReference::parse(task).is_some())
+            {
+                return Err(Failure::task_full_id_required(&args.actor.run));
+            }
             match preparation {
                 Some((actor, ReportWaitStart::Match(report))) => {
                     args.actor = actor;
@@ -656,6 +665,13 @@ async fn run_with_context(
                 }
                 Some((actor, ReportWaitStart::Reader(reader, open))) => {
                     args.actor = actor;
+                    if args
+                        .tasks
+                        .iter()
+                        .any(|task| azami_formation::ShortReference::parse(task).is_some())
+                    {
+                        args.tasks = reader.target_ids().to_vec();
+                    }
                     (
                         Some(TaskWaitReader {
                             reader: TaskWaitChannel::Prepared(reader),
@@ -1073,7 +1089,10 @@ async fn run_command(
         }
         Command::Config {
             action: ConfigCommand::Explain,
-        } => explain_config(json, language_option, &mut *output),
+        } => explain_config(json, language_option, stdin_is_terminal(), &mut *output),
+        Command::Operator { action } => {
+            manage_operator_credential(action, json, language, output).await
+        }
         Command::Run {
             action:
                 azami_cli::RunSubcommand::Status {
@@ -1822,12 +1841,19 @@ fn capture_config_environment_with<T>(
     Ok((prepared, Environment::capture(read)))
 }
 
-fn configured_operator_client() -> Result<Client, Failure> {
-    use std::io::IsTerminal as _;
-
-    let (local, environment) = capture_config_environment(|xdg, home| {
+fn operator_configuration() -> Result<(LocalConfig, Environment), Failure> {
+    capture_config_environment(|xdg, home| {
         LocalConfig::load(xdg.as_deref(), home.as_deref()).map_err(formation_configuration_failure)
-    })?;
+    })
+}
+
+fn stdin_is_terminal() -> bool {
+    use std::io::IsTerminal as _;
+    io::stdin().is_terminal()
+}
+
+fn configured_operator_client() -> Result<Client, Failure> {
+    let (local, environment) = operator_configuration()?;
     let settings = resolve(local.inputs(), &environment, &Invocation::default())
         .map_err(formation_configuration_failure)?;
     operator_client(
@@ -1835,8 +1861,83 @@ fn configured_operator_client() -> Result<Client, Failure> {
         &CredentialStore::from_environment(),
         None,
         std::env::var_os(CLIENT_TOKEN_ENV),
-        io::stdin().is_terminal(),
+        stdin_is_terminal(),
     )
+}
+
+async fn manage_operator_credential(
+    action: OperatorCommand,
+    json: bool,
+    language: Language,
+    mut output: impl Write,
+) -> Result<(), Failure> {
+    let (local, environment) = operator_configuration()?;
+    let settings = resolve(local.inputs(), &environment, &Invocation::default())
+        .map_err(formation_configuration_failure)?;
+    let origin = settings
+        .server_url
+        .ok_or(Failure::MissingFormationServerOrigin)?;
+    let origin = origin.value.as_str();
+    let store = CredentialStore::from_environment();
+    let (key, result) = match action {
+        OperatorCommand::Save => {
+            const SAVE_HELP: &str = "azami operator save --help";
+            let prompt = (!json).then(|| azami_cli::worker_pairing_operator_prompt(language));
+            let token =
+                worker_pairing::read_operator_credential(prompt.as_deref(), SAVE_HELP).await?;
+            if token.expose_secret().starts_with("op://") {
+                return Err(Failure::OperatorTokenInvalid {
+                    reference: true,
+                    next_command: SAVE_HELP,
+                });
+            }
+            let saved = store
+                .save_client(origin, token)
+                .map_err(Failure::OperatorCredentialSave)?;
+            let keyring_may_override = saved.source == CredentialSource::ProtectedFile;
+            let key = if keyring_may_override {
+                "cli-operator-saved-protected-file"
+            } else if saved.protected_file_cleanup == Some(RemovalStatus::Unconfirmed) {
+                "cli-operator-saved-cleanup-unconfirmed"
+            } else {
+                "cli-operator-saved"
+            };
+            (
+                key,
+                serde_json::json!({
+                    "origin": origin, "operation": "saved", "source": saved.source,
+                    "protected_file_cleanup": saved.protected_file_cleanup,
+                    "keyring_may_override": keyring_may_override
+                }),
+            )
+        }
+        OperatorCommand::Forget => {
+            let removal = store
+                .forget_client(origin)
+                .map_err(formation_configuration_failure)?;
+            if !removal.confirmed() {
+                return Err(Failure::OperatorCredentialForget(removal));
+            }
+            (
+                "cli-operator-forgotten",
+                serde_json::json!({
+                    "origin": origin, "operation": "forgotten", "credential_removal": removal
+                }),
+            )
+        }
+    };
+    if json {
+        write_json(output, &SuccessReport { result })
+    } else {
+        let message = azami_cli::product_catalog(language)
+            .and_then(|catalog| {
+                catalog.render(key, &[("origin", azami_i18n::MessageValue::Text(origin))])
+            })
+            .map_err(io::Error::other)
+            .map_err(Failure::OutputFailed)?;
+        writeln!(output, "{message}")
+    }
+    .map_err(Failure::OutputFailed)
 }
 
 fn operator_create_origin(error: Failure, action: &azami_cli::RunSubcommand) -> Failure {
@@ -3742,7 +3843,10 @@ async fn task_wait_read<C, T>(
             }
             Err(failure)
                 if match failure {
-                    Failure::MemberPreparationTimedOut => true,
+                    Failure::MemberPreparationTimedOut
+                    | Failure::MemberConnection(ClientError::MemberBinding(
+                        MemberBindingFailure::ObservationMissing,
+                    )) => true,
                     Failure::MemberConnection(error)
                     | Failure::TaskWaitReportsRead { error, .. } => error.retry_safe(),
                     _ => false,

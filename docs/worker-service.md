@@ -64,13 +64,13 @@ shell-only server/credential overrides.
 The LaunchAgent is `~/Library/LaunchAgents/org.azami.worker.plist`.
 It starts once now and once at each GUI login. It does not start before
 login, start Herdr, install hooks, or automatically restart after a crash.
-Repeating install for an owned registration uses its saved executable entry,
-configuration, working directory, Herdr socket, and environment. It keeps a
-stopped registration stopped and leaves a running child of the same build in
-place. Use `azami worker restart` to start a stopped registration. If the executable at that entry is missing
-or unusable, restore it at the same path and repeat install. Conflicting
-explicit inputs require uninstall then install. An interrupted install retains its ownership record for repair. Unknown, edited or symlinked service files are conflicts;
-Azami never adopts them automatically.
+Repeating install for an owned registration preserves its executable entry,
+configuration, working directory, and Herdr socket. It refreshes the saved
+PATH from the invoking terminal. Use `azami worker restart` to start a stopped
+registration. If the executable at the saved entry is missing or unusable,
+restore it there and repeat install. Conflicting explicit inputs require
+uninstall then install. An interrupted install retains its ownership record
+for repair. Azami refuses unknown, edited, or symlinked service files.
 
 ## Replace a daily development build
 
@@ -295,12 +295,11 @@ Only the existing non-secret environment allowlist is persisted. This keeps
 Codex and dependencies such as node available to both LaunchAgent and systemd
 Workers without importing shell profiles or credential variables.
 
-A repeat install from another terminal keeps the saved PATH and says so.
-To change it, finish active work, run `azami worker uninstall`, then run
-`azami worker install` from the terminal whose PATH can run Codex, preserving
-the intended Herdr socket/configuration. Restart alone does not change PATH.
-Older registrations with only system directories remain readable and receive
-minimal-PATH guidance; their files are not rewritten automatically.
+Run `azami worker install` from the terminal whose PATH can run Codex. A
+changed PATH is saved for the next Worker start without stopping the service.
+Run `azami worker restart` to apply it to a running Worker. A stopped Worker
+uses it at the next start. The Herdr socket and other settings stay as saved.
+Install refuses a PATH with no usable absolute entries.
 
 Install/status show the Codex executable found with the saved environment
 and working directory, using delivery's `codex queue --help` capability check.

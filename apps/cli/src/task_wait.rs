@@ -11,6 +11,7 @@ use crate::{Failure, Language, MemberArgs, SuccessReport, quote_shell_word, writ
 pub struct TaskWaitArgs {
     #[command(flatten)]
     pub actor: MemberArgs,
+    /// Select Tasks by full ID or eight hex digits.
     #[arg(value_name = "TASK")]
     pub tasks: Vec<String>,
     #[arg(long = "task", value_name = "TASK", num_args = 1.., action = clap::ArgAction::Append)]
@@ -19,7 +20,7 @@ pub struct TaskWaitArgs {
     #[arg(long, default_value_t = 300, value_parser = clap::value_parser!(u64).range(1..))]
     pub timeout: u64,
     /// Also return on unseen progress; this does not mean the Task is complete.
-    #[arg(long)]
+    #[arg(short = 'p', long)]
     pub progress: bool,
     /// Resume from next_cursor. When Task IDs are omitted, skip already returned Results too.
     #[arg(long)]

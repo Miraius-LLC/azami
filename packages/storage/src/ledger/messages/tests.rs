@@ -240,6 +240,246 @@ async fn postgres_message_storage_contract() {
         .unwrap();
 }
 
+async fn short_message_references(storage: &Storage) {
+    async fn relocate(storage: &Storage, seat: &mut Seat, destination: SeatBinding, command: &str) {
+        let team = seat.team();
+        let member = &seat.placement.seat.member;
+        storage
+            .rebind_member(
+                crate::MemberRebind {
+                    run: &team,
+                    member,
+                    previous_placement: &seat.placement.event_id,
+                    destination: &destination,
+                    binding_revision: command,
+                    command_id: command,
+                    occurred_at: 2,
+                },
+                crate::RebindAuthority::Owner("owner"),
+                async |_| Ok(((), Ok(()))),
+            )
+            .await
+            .unwrap();
+        let (_, placement) = storage
+            .read_rebind_placement(&team, &crate::RebindAuthority::Owner("owner"), member)
+            .await
+            .unwrap();
+        seat.placement.event_id = placement;
+        seat.binding = destination;
+    }
+
+    worker(storage, "node-short-a", 41).await;
+    worker(storage, "node-short-b", 42).await;
+    let [sender, local] = seed_team(storage, "run:short-source", "owner", "node-short-a", 41).await;
+    let [mut recipient, _] = seed_team(
+        storage,
+        "run:short-destination",
+        "owner",
+        "node-short-b",
+        42,
+    )
+    .await;
+    let cross_team = MessageRoute::TeamCoordinator(recipient.team());
+    let first = send(
+        storage,
+        &sender,
+        cross_team.clone(),
+        "Original short Message",
+    )
+    .await;
+    let original = first.id.strip_prefix("message:").unwrap();
+    let reference = original
+        .strip_prefix("message-write-")
+        .unwrap()
+        .get(..8)
+        .unwrap();
+    let mut offers = storage
+        .message_notice_candidates(&recipient.binding.node_id, "generation")
+        .await
+        .unwrap();
+    let mut offer = offers.pop().expect("original native Message notice");
+    assert_eq!(offer.message_id, first.id);
+    assert_eq!(
+        storage
+            .message_notice_reference(&offer)
+            .await
+            .unwrap()
+            .unwrap()
+            .to_string(),
+        reference
+    );
+    let original_destination = offer.destination.clone();
+    offer.destination.pane_id = "unseated-pane".into();
+    assert_eq!(
+        storage.message_notice_reference(&offer).await.unwrap(),
+        None
+    );
+    offer.destination = sender.binding.clone();
+    assert_eq!(
+        storage.message_notice_reference(&offer).await.unwrap(),
+        None
+    );
+    offer.destination = original_destination;
+    for seat in [&sender, &recipient] {
+        let short = storage
+            .read_message(seat.scope(), &reference.to_ascii_uppercase())
+            .await
+            .unwrap();
+        assert_eq!(short.receipt, first);
+    }
+    assert!(matches!(
+        storage.read_message(local.scope(), reference).await,
+        Err(MessageError::FullIdRequired)
+    ));
+    assert!(matches!(
+        storage.lookup_message(sender.scope(), reference).await.unwrap(),
+        MessageOutcome::Recorded(result) if result.receipt == first
+    ));
+    assert!(matches!(
+        storage.lookup_message(recipient.scope(), reference).await,
+        Err(MessageError::FullIdRequired)
+    ));
+    let later = send(storage, &sender, cross_team, "A later Message").await;
+    let body = "A colliding Message for a different recipient";
+    let prepared = existing_prepare(
+        storage,
+        &sender,
+        MessageRoute::OwnMember(local.placement.seat.member.clone()),
+        body,
+    )
+    .await;
+    let fill = if original.ends_with(&"f".repeat(56)) {
+        "0"
+    } else {
+        "f"
+    };
+    let collision = format!("message-write-{reference}{}", fill.repeat(56));
+    let mut writer = storage.begin_ledger_write().await.unwrap();
+    let mut intent = decode_intent(
+        &preparation(&mut writer.0, &prepared.command_id)
+            .await
+            .unwrap()
+            .unwrap()
+            .intent,
+    )
+    .unwrap();
+    intent.digest = intent_digest(&collision, Sha256::digest(body.as_bytes()).into());
+    let sealed = encode(&intent).unwrap();
+    execute!(&mut writer.0, |conn| sqlx::query(
+        "UPDATE azami_message_preparations SET command_id = $1, intent = $2 WHERE command_id = $3"
+    )
+    .bind(&collision)
+    .bind(&sealed)
+    .bind(&prepared.command_id)
+    .execute(conn))
+    .unwrap();
+    writer.finish(Ok(())).await.unwrap();
+    storage
+        .submit_message(sender.scope(), &collision, body)
+        .await
+        .unwrap();
+    let mut writer = storage.begin_ledger_write().await.unwrap();
+    execute!(&mut writer.0, |conn| sqlx::query(
+        "UPDATE azami_messages SET expires_ms = accepted_ms WHERE command_id = $1"
+    )
+    .bind(&collision)
+    .execute(conn))
+    .unwrap();
+    writer.finish(Ok(())).await.unwrap();
+    assert!(matches!(
+        storage.read_message(recipient.scope(), reference).await,
+        Err(MessageError::FullIdRequired)
+    ));
+    assert_eq!(
+        storage.message_notice_reference(&offer).await.unwrap(),
+        None
+    );
+    let also_pending = storage
+        .message_notice_candidates(&recipient.binding.node_id, "generation")
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|offer| offer.message_id == later.id)
+        .expect("later native Message notice");
+    assert!(
+        storage
+            .message_notice_reference(&also_pending)
+            .await
+            .unwrap()
+            .is_some()
+    );
+    let other_team = RunId("run:short-second-seat".into());
+    let mut placement = recipient.placement.clone();
+    placement.seat.run = other_team.clone();
+    placement.event_id = "short-second-seat-lead".into();
+    let other = Seat {
+        placement,
+        binding: recipient.binding.clone(),
+        digest: recipient.digest,
+    };
+    seed_team_seats(
+        storage,
+        &other_team,
+        "owner",
+        None,
+        std::slice::from_ref(&other),
+    )
+    .await;
+    assert_eq!(
+        storage
+            .message_notice_reference(&also_pending)
+            .await
+            .unwrap(),
+        None
+    );
+    assert!(matches!(
+        storage.lookup_message(sender.scope(), reference).await,
+        Err(MessageError::FullIdRequired)
+    ));
+    let original_binding = recipient.binding.clone();
+    let moved = SeatBinding {
+        session_id: "short-destination-other-session".into(),
+        ..original_binding.clone()
+    };
+    relocate(storage, &mut recipient, moved, "move-short-destination").await;
+    assert!(matches!(
+        storage.read_message(other.scope(), reference).await,
+        Err(MessageError::FullIdRequired)
+    ));
+    assert!(matches!(
+        storage.read_message(other.scope(), &first.id).await,
+        Err(MessageError::NotFound)
+    ));
+    relocate(
+        storage,
+        &mut recipient,
+        original_binding,
+        "restore-short-destination",
+    )
+    .await;
+    let page = storage
+        .message_inbox(recipient.scope(), None, Some(1))
+        .await
+        .unwrap();
+    let next = storage
+        .message_inbox(recipient.scope(), page.next.as_deref(), Some(1))
+        .await
+        .unwrap();
+    assert_eq!(next.messages[0].receipt.id, first.id);
+    assert_eq!(
+        storage
+            .read_message(recipient.scope(), &first.id)
+            .await
+            .unwrap()
+            .receipt,
+        first
+    );
+    assert!(
+        matches!(storage.lookup_message(sender.scope(), original).await.unwrap(),
+        MessageOutcome::Recorded(receipt) if receipt.receipt == first)
+    );
+}
+
 async fn contract(storage: Storage) {
     storage.migrate(MigrationMode::Explicit).await.unwrap();
     let _reader = storage.register_ledger_reader().await.unwrap();
@@ -841,6 +1081,9 @@ async fn contract(storage: Storage) {
     member_announcement_excludes_all_seats_on_the_same_binding(&storage).await;
     coordinator_notice_rebind_preserves_schedule(&storage).await;
     rebind_writer_order(&storage).await;
+    // The announcement fixture leaves an unreadable Team on another pane.
+    // It must not prevent short notices for the valid recipient binding.
+    short_message_references(&storage).await;
 }
 
 async fn member_announcement_excludes_all_seats_on_the_same_binding(storage: &Storage) {
@@ -2161,6 +2404,13 @@ async fn coordinator_notice_rebind_preserves_schedule(storage: &Storage) {
             .await
             .unwrap()
     );
+    assert_eq!(
+        storage
+            .admitted_message_notice_body(&admitted_id, node)
+            .await
+            .unwrap(),
+        None
+    );
     let bind = fixture_event(
         &format!("worker-bind:{}:old-generation:1", admitted_id.0),
         &admitted_id,
@@ -2192,6 +2442,83 @@ async fn coordinator_notice_rebind_preserves_schedule(storage: &Storage) {
             .is_some()
     );
 
+    assert_eq!(
+        storage
+            .admitted_message_notice_body(&admitted_id, node)
+            .await
+            .unwrap()
+            .map(|(body, _)| body)
+            .as_deref(),
+        Some("Admitted")
+    );
+    assert_eq!(
+        storage
+            .admitted_message_notice_body(&admitted_id, "different-node")
+            .await
+            .unwrap(),
+        None
+    );
+    for (set_expiry, reset_expiry) in [
+        (
+            "UPDATE azami_message_notices SET deadline_ms = $1 WHERE delivery_id = $2",
+            "SELECT deadline_ms FROM azami_message_notices WHERE delivery_id = $1",
+        ),
+        (
+            "UPDATE azami_messages SET expires_ms = $1 WHERE command_id = (SELECT command_id FROM azami_message_notices WHERE delivery_id = $2)",
+            "SELECT expires_ms FROM azami_messages WHERE command_id = (SELECT command_id FROM azami_message_notices WHERE delivery_id = $1)",
+        ),
+    ] {
+        let mut tx = storage.begin_ledger_write().await.unwrap();
+        let original: i64 = query!(&mut tx, |connection| sqlx::query_scalar::<_, i64>(
+            sqlx::AssertSqlSafe(reset_expiry)
+        )
+        .bind(&admitted_id.0)
+        .fetch_one(connection))
+        .unwrap();
+        let now = crate::ledger::database_time_ms(&mut tx).await.unwrap();
+        execute!(&mut tx, |connection| sqlx::query(sqlx::AssertSqlSafe(
+            set_expiry
+        ))
+        .bind(now + 10_000)
+        .bind(&admitted_id.0)
+        .execute(connection))
+        .unwrap();
+        tx.finish(Ok(())).await.unwrap();
+        let (_, remaining) = storage
+            .admitted_message_notice_body(&admitted_id, node)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            (1..=10_000).contains(&remaining),
+            "unexpected private body lease {remaining}"
+        );
+        let mut tx = storage.begin_ledger_write().await.unwrap();
+        execute!(&mut tx, |connection| sqlx::query(sqlx::AssertSqlSafe(
+            set_expiry
+        ))
+        .bind(1_i64)
+        .bind(&admitted_id.0)
+        .execute(connection))
+        .unwrap();
+        tx.finish(Ok(())).await.unwrap();
+        assert!(
+            storage
+                .admitted_message_notice_body(&admitted_id, node)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        let mut tx = storage.begin_ledger_write().await.unwrap();
+        execute!(&mut tx, |connection| sqlx::query(sqlx::AssertSqlSafe(
+            set_expiry
+        ))
+        .bind(original)
+        .bind(&admitted_id.0)
+        .execute(connection))
+        .unwrap();
+        tx.finish(Ok(())).await.unwrap();
+    }
     let mut tx = storage.begin_ledger_write().await.unwrap();
     for (sql, arg) in [
         (

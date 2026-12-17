@@ -1,12 +1,9 @@
 cli-about = コーディングエージェントのフォーメーションを調整します。
 worker-member-guidance = { $role } ロールの指示に従ってください。
 worker-task-delivery =
-    Team: { $run } | メンバー: { $member } | Azami の Task: { $task }
+    Task { $task }{ $scope }
     報告（標準入力）: { $command }
     作業範囲と受け入れ条件: { $task_list } --json
-    作業前に範囲を確認してください。手動の受領操作は不要です。
-    実際の結果を標準入力で報告してください。途中経過や行き詰まりは --kind progress を使い、必要な助けを伝えてください。
-    エラーに表示された次のコマンドに従ってください。成否不明なら再試行前に記録を確認してください。報告できないときは、この会話で司令塔に伝えてください。
 
 cli-command-config = 共有設定を確認します。
 cli-command-explain = 有効な公開設定とその出どころを表示します。
@@ -62,6 +59,7 @@ cli-option-summary = 依頼を受け取る Member が行う作業を説明しま
 cli-option-touching = 編集を許可するリポジトリ相対パスです。複数回指定できます。
 cli-option-acceptance = 結果を受け入れるための条件を示します。条件ごとに --acceptance を指定します。
 cli-option-task = Task を ID で指定します。
+cli-option-task-reference = 完全な Task ID または16進8桁で Task を指定します。
 cli-option-kind = 進捗または結果を選びます。本文は標準入力から読み取ります。
 cli-option-task-wait-after = 通常の待機と --progress のどちらでも next_cursor から続けます。Task を省いた待機では、受け取り済みの Result も飛ばします。
 cli-option-after = 前のページが返したシーケンスの次から読み取ります。
@@ -281,7 +279,7 @@ cli-member-no-pane = この端末には Herdr の窓情報がなく、観察に�
 cli-read-unseated-operator = この端末には、この読み取りに使える確認済みの Member の席がありません。着席しているエージェントの窓で実行するか、Operator の資格情報を設定した端末で --operator を指定してください。
 cli-read-unseated-operator-team = この端末には、この読み取りに使える確認済みの Member の席がありません。着席しているエージェントの窓で実行するか、Operator の資格情報を設定した端末で --operator と Team を明示してください。
 cli-read-unseated-operator-member = この端末には、この読み取りに使える確認済みの Member の席がありません。着席しているエージェントの窓で実行するか、Operator の資格情報を設定した端末で --operator、Team、self 以外の Member を明示してください。
-cli-member-observation-unavailable = 窓とエージェントのセッションの最新の観察がないため、Member の着席確認は観察段階で止まりました。この機械の管理下の Worker は azami worker status で、手動で起動した Worker はその出力で確認してください。
+cli-member-observation-unavailable = 窓とエージェントのセッションの最新の観察がないため、Member の着席確認は観察段階で止まりました。この機械の管理下の Worker は azami worker status で、手動で起動した Worker はその出力で確認してください。観測が戻ったら同じコマンドを再実行してください。
 cli-member-observation-missing = 選択した Herdr の観察で、この窓を確認できませんでした。azami worker status を実行し、表示された Herdr の socket と、この窓があるセッションの socket を比べてください。
 cli-member-binding-changed = 確認中に観察された結び付きが変わったため、Member の席の確認が止まりました。その窓でエージェントと一度やり取りしてから、azami member show で席を確認してください。
 cli-member-caller-session-mismatch = この Claude Code の会話が、Herdr が窓で観測した会話と異なるため、席を選べません。正しい窓にいる場合は、Herdr の観測が更新されるのを待ち、同じ窓で azami member show を実行してください。窓が違う場合は、人に正しい窓から会話を再開してもらってください。
@@ -342,6 +340,7 @@ cli-error-coordinator-role-required = 配席案では Coordinator Role に担当
 
 cli-error-service-manager-unavailable = ログイン用のサービス管理機能を利用できません。サービス管理機能が利用できる、ログインした本人のセッションで実行してください。
 
+cli-error-service-worker-path-empty = この端末の PATH には利用できる絶対パスがありません。Worker に使わせたい PATH の端末で azami worker install を実行してください。
 cli-error-service-configuration-invalid = サービスの設定が正しくありません。実行ファイル、設定、実行時ファイルの絶対パスを確認してください。
 
 cli-error-service-definition-conflict = サービスのファイルまたは登録内容が所有記録と一致しません。変更する前に確認してください。 worker start への切り替え前に登録した場合は、以前の binary で azami worker uninstall を実行し、今の binary で azami worker install を実行してください。この確認を避けるために登録ファイルを編集しないでください。
@@ -362,7 +361,7 @@ cli-error-service-foreground-worker = 手動で起動した Worker が動いて�
 cli-error-service-provider-unavailable = 選んだ Herdr socket が利用できないか、Herdr として応答しませんでした。その場所で Herdr を起動してから登録してください。
 cli-error-service-provider-pane-unverified = 既定の Herdr socket で現在の窓を確認できなかったため、Worker の登録前に停止しました。この窓がある Herdr セッションの socket を確認し、そのパスを AZAMI_WORKER_PROVIDER_SOCKET に指定して azami worker install を実行してください。
 
-cli-command-worker-install = ユーザーセッションへのログイン時に登録済みの Worker を起動します。
+cli-command-worker-install = ログイン時の Worker 起動を登録するか、保存済みの PATH を更新します。
 
 cli-command-worker-status = 登録したサービス、プロセス、ログを確認します。
 
@@ -535,9 +534,11 @@ cli-error-member-add-missing-target = 空き Role を埋めるには ROLE@LABEL 
 cli-option-add = 空いた Role だけに、自動生成した Member ID で追加します。ROLE@LABEL を複数指定できます。
 
 cli-service-codex = Codex の場所（保存済みの service 環境）
-cli-service-saved-path = 保存済みの PATH を使います。変更するには azami worker uninstall の後、使いたい端末で azami worker install を実行してください。
-cli-service-codex-unavailable = 保存済み PATH に利用できる Codex queue コマンドがありません。登録は続けられますが、Codex の窓へは届きません。codex と必要な実行ファイルを PATH で使えるようにして、azami worker uninstall、azami worker install を実行してください。
-cli-service-minimal-path = 保存済み PATH はシステムのディレクトリだけです。それ以外の場所のツールを使うには、azami worker uninstall の後、使いたい端末で azami worker install を実行してください。
+cli-service-path-restart = 新しい PATH を保存しました。稼働中の Worker に反映するには azami worker restart を実行してください。
+cli-service-path-next-start = 新しい PATH を保存しました。次に Worker を起動したときに反映します。
+cli-service-saved-path = 保存済みの PATH を使います。変更するには、使いたい端末で azami worker install を実行してください。
+cli-service-codex-unavailable = 保存済み PATH に利用できる Codex queue コマンドがありません。登録は続けられますが、Codex の窓へは届きません。codex と必要な実行ファイルを PATH で使えるようにして、azami worker install を実行してください。
+cli-service-minimal-path = 保存済み PATH はシステムのディレクトリだけです。それ以外の場所のツールを使うには、使いたい端末で azami worker install を実行してください。
 
 cli-error-team-not-found = Team が見つかりません。Team ID とサーバーの接続先を確認してください。
 
@@ -587,7 +588,7 @@ cli-delivery-recovery = Task { $task }: Delivery { $delivery }、試行 { $attem
     }。理由: { cli-delivery-reason }（{ $reason }）。次回確認（Unix ms、— は予定なし）: { $next }。
 cli-recovery-more-in-task-list = 続きの復旧状況は { $command } を開き、ページの続きを確認してください。
 
-worker-task-cancellation = Team: { $run } | メンバー: { $member } | 取り消した Azami の Task: { $task }
+worker-task-cancellation = 取り消した Task { $task }{ $scope }
     この Task は取り消されました。この Task の作業や Report は不要です。許可済みの後続の仕事はそのままです。取り消しの履歴を確認: { $task_list } --all
     この通知は実行中のツールを停止したり変更を巻き戻したりしません。理由:
 
@@ -597,6 +598,7 @@ cli-cancellation-worker-unsupported = この Worker は取り消し通知に対�
 
 cli-error-task-selection-no-match = 自分が持つ未完了の Task がありません。azami task list で確認し、--task を指定してください。
 cli-error-task-selection-ambiguous = 自分が持つ未完了の Task が複数あります。azami task list で確認し、--task を指定してください。
+cli-error-task-full-id-required = 短い Task 参照を使えません。元の Team を選び直し（分からなければ送り主に確認し）、azami task list --team TEAM --all --json で履歴を開いて完全な Task ID を指定してください。
 
 cli-self-default = 省いたら自分。席が2つ以上なら --team（team list と pane list は例外）。
 
@@ -810,23 +812,24 @@ cli-command-message-read = 受信一覧か送受信した 1 件を読みます�
 cli-example-message-write =
     司令塔は、別 Team の司令塔への宛先を azami team list の team_name または team_id 列から選べます。
     位置引数に宛先 Team の名前か ID を指定します。--team は自分の送信元 Team を選びます。
-    送信: cat message.txt | azami message write target --team source
-    保存した宛先や、名前が coordinator または member の Team には Team ID を使います。cat message.txt | azami message write run:target --team run:source
+    送信: azami message write target < message.txt
+    保存した宛先や、名前が coordinator または member の Team には Team ID を使います。azami message write run:target < message.txt
     自分以外の全司令塔へ: azami message write --all < notice.txt（Operator は --operator を足すと全員に送れます）。
-    着席中の Member は、同じ稼働中の Team の別の着席 Member に送れます。cat reply.txt | azami message write member --team run:source --member MEMBER_ID
-    宛先の ID は azami member list --team run:source で確認できます。返信には azami message read に表示される送信元 ID を使えます。
-    送信結果の照合: azami message write --team run:source --command-id COMMAND </dev/null
+    着席中の Member は、同じ稼働中の Team の別の着席 Member に送れます。azami message write member MEMBER_ID < reply.txt
+    宛先の ID は azami member list で確認できます。返信には azami message read に表示される送信元 ID を使えます。
+    送信結果の照合: azami message write --team run:source -c COMMAND </dev/null
 cli-example-message-read =
+    席から読む: azami message read 1a2b3c4d
     別 Team への返信は、左側に表示された送信元 Team ID を宛先に指定します。
-    cat reply.txt | azami message write run:original-source --team run:your-team
-    返信先はその Team の司令塔です。同じ Team の Member への返信は、表示された送信元 Member ID を message write member --member MEMBER_ID に指定します。
+    azami message write run:original-source < reply.txt
+    返信先はその Team の司令塔です。同じ Team の Member への返信は、表示された送信元 Member ID を message write member MEMBER_ID に指定します。
 cli-example-team-list-message =
     team_name と team_id 列の値を azami message write の宛先に指定できます。
     coordinator_node_id が空欄の Team には、メッセージを受け取る司令塔の席がありません。
 cli-option-message-page-size = 1 ページに 1〜50 件を返します。既定は 20 件です。
-cli-option-message-destination = 宛先の Team 名か ID、coordinator、または member と --member を指定します。
-cli-option-message-id = 変更されない Message ID を指定して 1 件を読みます。省略すると受信一覧を表示します。
-cli-option-message-command-id = 元の送信元 Team と Command ID を指定して、以前の書き込みを照合します。宛先を省き、標準入力は </dev/null にします。新規送信では --command-id を外してください。
+cli-option-message-destination = 宛先の Team 名か ID、coordinator、または member に続けて Member ID を指定します。
+cli-option-message-id = 完全な Message ID か16進8桁を指定して1件を読みます。省略すると受信一覧を表示します。
+cli-option-message-command-id = 元の送信元 Team と Command ID で以前の書き込みを照合します。席に着いた送り主は、記録済みの 1 件を 8 桁の 16 進数でも照合できます。宛先を省き、標準入力は </dev/null にします。新規送信では --command-id を外してください。
 cli-message-lookup-with-write-input =
     メッセージは送信されていません。--command-id は以前の書き込みの照合専用で、宛先や本文の入力と一緒には使えません。
     本文を送るには --command-id を外してください。
@@ -847,6 +850,8 @@ cli-message-conflict = Command ID が記録済みの送信内容と一致しま�
 cli-message-unknown = サーバーが記録したか確認できませんでした。再送するか判断する前に照合してください。
 cli-message-unavailable-outcome = 元の結果を確認できませんでした。すでに記録された可能性があります。再送するか決める前に、権限のある連絡手段で宛先に確認してください。
 cli-message-not-found = この Member は指定のメッセージを利用できません。確認済みの席で受信箱を読んでください。
+cli-message-lookup-full-id-required = 短い参照から送信記録を特定できません。送信結果にある完全な Command ID と元の Team を指定してください。
+cli-message-full-id-required = 短い Message 参照を使えません。元の Team を選び直し（分からなければ送り主に確認し）、azami message read --team TEAM --json で受信一覧を開いてください。必要なら次のページに進み、完全な Message ID を指定してください。
 cli-message-page-invalid = このページトークンは現在の受信箱で使えません。最初のページから読み直してください。
 cli-message-rate-after = 送信回数の上限に達し、記録されませんでした。新たに送るか判断する前に、少なくとも { $seconds } 秒待ってください。
 cli-message-rate = 送信回数の上限に達し、記録されませんでした。新たに送るか判断する前に待ってください。
@@ -861,10 +866,8 @@ cli-message-recipient-can-read = 本文の保存期限内であれば、受信�
 cli-message-none = 受信したメッセージはありません。
 cli-message-expired = サーバーに保存された本文は期限切れです。
 cli-message-continue = 続きを読むには
-worker-team-message-sender = 送信元 { $team } / { $member }
-worker-team-message = { $run } の { $member } 宛てに非公開メッセージが届いています。
+worker-team-message = 非公開メッセージ · { $address }
     { $command }
-    読んだら、指示が変わらない限り今の作業を続けてください。返事は必要なときだけ Message で送り、Task の Result には仕事の結果を書いてください。
 cli-message-notice-pending = 宛先の窓への通知を待っています。
 cli-message-notice-capacity = 通知の待ち行列が満杯のため省略しました。
 cli-message-notice-expired = 通知の期限が切れました。
@@ -938,11 +941,11 @@ herdr-picker-edit-help = Enter 適用  ·  Esc 戻る
 herdr-picker-review-help = Esc 戻る
 herdr-picker-review-resize = すべての席を確認できるよう、窓を広げてください。
 herdr-picker-teams-help = ↑↓ 選択  Enter 詳細  R 更新  M 続き  Tab タブ  Esc 閉じる
-herdr-picker-file = Formation TOML
+herdr-picker-file = チームの定義ファイル
 herdr-picker-name = チーム名
 herdr-picker-team-id = チーム ID
 herdr-picker-roles = 役割
-herdr-picker-workspace = ワークスペース
+herdr-picker-workspace = 開いている場所
 herdr-picker-coordinator = 司令塔
 herdr-picker-ready = 準備完了
 herdr-picker-identity-pending = 識別待ち
@@ -955,13 +958,12 @@ herdr-picker-no-panes = 窓の観測がありません。Worker の接続を確�
 herdr-picker-pending-help = この窓のエージェントを一度操作し、R を押してください。
 herdr-picker-stale-help = この窓の Worker の接続を確かめて R を押してください。
 herdr-picker-unavailable-help = この窓の Worker とエージェントを確かめて R を押してください。
-herdr-picker-connect = Operator で接続できません。設定と Azami の Operator の準備を確認し、開き直してください。
 herdr-picker-incompatible = サーバーがこの読み取りに対応していません。Azami の版を揃えて R を押してください。
 herdr-picker-denied = この Operator に読み取り権限がありません。再試行の前に設定したアカウントを確かめてください。
 herdr-picker-read-error = サーバーから一覧を読み取れませんでした。接続を確かめて R を押してください。
 herdr-picker-changed = 選んだ席の観測が変わりました。変わっていない選択は残っています。席を確認してください。
-herdr-picker-file-error = 有効な Formation TOML を読み込めません。F を押し、ファイルと役割の定義を確認してください。
-herdr-picker-required = Formation TOML とチーム名が必要です。F と N を使ってください。
+herdr-picker-file-error = 有効なチームの定義ファイルを読み込めません。F を押し、ファイルと役割の定義を確認してください。
+herdr-picker-required = チームの定義ファイルと名前が必要です。F と N を使ってください。
 herdr-picker-conflict = 同じ役割か窓が複数選ばれています。重複する選択を直してください。
 herdr-picker-coordinator-required = 司令塔が空席です。準備済みの窓を割り当ててください。
 herdr-picker-review = 最初の着席を確認
@@ -970,15 +972,21 @@ herdr-picker-secret = チーム名か Formation に含まれる資格情報を�
 herdr-picker-empty-teams = この一覧に稼働中のチームはありません。
 herdr-picker-teams-unavailable = チーム一覧を取得できません。
 herdr-picker-settings-readonly = 実効設定 · 読み取り専用
-herdr-picker-settings-error = 設定を読み取れません。手元の Azami の設定を確かめ、開き直してください。
+herdr-picker-settings-error = Azami の設定を読めません。azami config explain で確認してください。
 herdr-picker-endpoint = サーバー
-herdr-picker-endpoint-help = Azami の利用者設定で server_url を設定するか、AZAMI_SERVER_URL を設定して開き直してください。
+herdr-picker-endpoint-help = サーバーが未設定です。server_url を設定し、開き直してください。
 herdr-picker-source = サーバー設定元
 herdr-picker-language = 表示言語
-herdr-picker-authority = 権限
+herdr-picker-language-en = 英語
+herdr-picker-language-ja = 日本語
+herdr-picker-shortcut = 開くキー（Herdr の設定）
+herdr-picker-shortcut-unknown = Herdr のキー設定を読み取れません。
+herdr-picker-authority = 接続に使う資格
 herdr-picker-operator = Operator
-herdr-picker-operator-missing = Operator の準備が必要
-herdr-picker-keyless = キーなしで開く: herdr plugin action invoke azami.open
+herdr-picker-operator-missing = 端末で azami operator save を実行し、開き直してください。
+herdr-picker-operator-unreadable = Operator の資格を読めません。キーリングか資格ファイルを確認してください。
+herdr-picker-operator-endpoint = Azami のサーバー URL を確認し、開き直してください。
+herdr-picker-keyless = コマンドで開く　herdr plugin action invoke azami.open
 herdr-picker-binding = キーを割り当てる場合は Herdr で未使用のキーに azami.open を指定してください。
 cli-error-task-close-input-unresolved =
     まだ閉じられません。この Task がメンバーの窓に届いたかを確認できていません。下のコマンドで Receipt を確かめ、記録されていたら同じコマンドをもう一度実行してください。
@@ -1022,8 +1030,8 @@ cli-message-announcement-recorded = メッセージを { $count } 件記録し�
 cli-message-operator = Operator
 cli-message-announcement-relay = 司令塔に中継を頼んでください。
 cli-message-announcement-individual = 一覧で確認し、Team ごとに送ってください。
-worker-team-message-operator = 送信元 Operator
-worker-team-announcement = { $run } の { $member } 宛てのお知らせです。
+worker-team-message-operator = Operator
+worker-team-announcement = お知らせ · { $address }
     { $command }
 cli-message-audience-empty = 記録は0件です。お知らせを受け取れる司令塔がいません。
 cli-message-announcement-expired = 記録は0件です。準備は期限切れで閉じました。書き直す前に宛先を確認してください。
@@ -1065,3 +1073,28 @@ cli-error-managed-restart-work-unresolved = この席に未完了の仕事か結
 cli-details-agent = 対象と権限: agent run は今の端末で Claude Code を起動します。Team の席は不要です。
 cli-command-member-restart = 利用者が Claude Code を終了した後、新しい会話を開きます。
 cli-option-restart-command-id = 選んだ Team の元の依頼を照会します。新しい会話は起動しません。
+
+cli-command-operator = 設定したサーバーの Operator トークンを手元で管理します。
+cli-command-operator-save = 標準入力からトークンを読み、設定したサーバー用に保存します。端末での入力は表示しません。
+cli-command-operator-forget = 設定したサーバー用に保存したトークンを削除します。
+cli-operator-saved = { $origin } の Operator トークンをキーリングに保存しました。
+cli-operator-saved-cleanup-unconfirmed = { $origin } の Operator トークンをキーリングに保存しました。古い保護ファイルの片付けは未確認です。キーリングを使えないときは古い値が選ばれる場合があります。HOME または絶対パスの XDG_DATA_HOME と保存先を確認し、キーリングにアクセスできる状態で azami operator save を再実行してください。
+cli-operator-saved-protected-file = { $origin } の Operator トークンを保護ファイルに保存しました。キーリングに再びアクセスできると、古いキーリングの値が優先される場合があります。置き換えるには、キーリングにアクセスできるセッションで azami operator save を実行してください。
+cli-operator-forgotten = { $origin } の保存済み Operator トークンをキーリングと保護ファイルから削除しました。
+cli-error-operator-token-invalid = 空白や制御文字を含まないトークンを入力してください。
+cli-error-operator-credential-save-unconfirmed = キーリングへの保存を確認できませんでした。再試行する前にキーリングを確認してください。
+cli-error-operator-credential-save-failed = Operator トークンを保存できませんでした。キーリングへのアクセスと、手元の資格情報の保存先の権限を確認してください。
+cli-error-operator-keyring-removal-unconfirmed = 保護ファイルは削除済みです。キーリングからの削除は未確認です。キーリングにアクセスできるセッションで azami operator forget を再実行してください。
+cli-error-operator-file-removal-unconfirmed = キーリングは削除済みです。保護ファイルの削除は未確認です。HOME または絶対パスの XDG_DATA_HOME と保存先を確認し、azami operator forget を再実行してください。
+cli-error-operator-credential-forget-unconfirmed = キーリングと保護ファイルの両方で削除は未確認です。HOME または絶対パスの XDG_DATA_HOME と保存先を確認し、キーリングにアクセスできる状態で azami operator forget を再実行してください。
+
+cli-error-macos-keychain-save =
+    Operator トークンを保存できませんでした。{ $stage ->
+        [open] 既定のキーリングを開く
+        [find] 項目を検索する
+        [add] 項目を追加する
+       *[update] 項目を更新する
+    }段階で失敗しました（OSStatus { $status }）。{ $interaction_denied ->
+        [true] macOS が認証のための対話を許可しませんでした。GUI の端末からキーリングを確認してください。
+       *[false] このセッションからキーリングを利用できるか確認してください。
+    } 再試行する前に azami config explain で選ばれる資格情報を確認してください。

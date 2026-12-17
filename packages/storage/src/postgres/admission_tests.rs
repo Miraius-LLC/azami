@@ -41,16 +41,16 @@ async fn postgres_guard_refuses_unknown_targets_and_restarts_then_upgrades() {
         .await
         .unwrap();
 
-    let prefix = Migrator {
+    let through = |version| Migrator {
         migrations: MIGRATIONS
             .iter()
-            .take(MIGRATIONS.iter().count() - 1)
+            .filter(|migration| migration.version <= version)
             .cloned()
             .collect::<Vec<_>>()
             .into(),
         ..Migrator::DEFAULT
     };
-    migrate_with(&pool, &prefix, None).await.unwrap();
+    migrate_with(&pool, &through(7), None).await.unwrap();
     sqlx::raw_sql(
         "CREATE TABLE upgrade_fixture (id INTEGER); INSERT INTO upgrade_fixture VALUES (42)",
     )
@@ -58,6 +58,32 @@ async fn postgres_guard_refuses_unknown_targets_and_restarts_then_upgrades() {
     .await
     .unwrap();
 
+    migrate_with(
+        &pool,
+        &through(8),
+        Some(Instant::now() + Duration::from_secs(10)),
+    )
+    .await
+    .unwrap();
+    assert!(matches!(
+        Storage::open_ledger(url.as_str(), STARTUP).await,
+        Err(StorageError::Migrate(
+            _,
+            MigrationFailure::RequiresMigration
+        ))
+    ));
+    let after_refusal: (i32, i64, bool) = sqlx::query_as(
+        "SELECT id, (SELECT MAX(version) FROM _sqlx_migrations),
+         to_regclass('azami_ledger_events_task_reference') IS NULL FROM upgrade_fixture",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(after_refusal, (42, 8, true));
+
+    Storage::open_ledger(url.as_str(), MigrationMode::Explicit)
+        .await
+        .unwrap();
     for _ in 0..2 {
         let opened = Storage::open_ledger(url.as_str(), STARTUP).await.unwrap();
         assert!(opened.is_reachable().await);

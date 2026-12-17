@@ -283,6 +283,15 @@ With the manifest linked in a development Herdr session, use
 Escape backs out of editing and review or closes the popup. An optional
 shortcut can bind the `azami.open` plugin action to any unused Herdr key.
 
+The picker is for human operation. Teams can read using the saved
+Operator credential. Opening the picker only reads, and any Operator
+write offered in the picker requires a person to confirm with a key
+inside the screen. An agent can invoke the Herdr action, and Herdr can
+instead open the picker as a regular pane that its pane API can inspect
+and control. Agents must follow Azami's rule against typing into
+windows, including driving either form of the picker with send-keys.
+The picker relies on that rule for the origin of keystrokes.
+
 ### Create a Team from Picker
 
 Open Picker from a vacant agent window on a machine with an active Worker
@@ -363,21 +372,26 @@ standard personal roots and the current directory's ancestors through the reposi
 root, not every future workspace or cloud distribution. Use separate standard
 folders or `skills show`; check the menu once in the intended fresh provider session.
 Mutations lock each selected root and recheck hashes. Finish manual editing before
-updating; unrelated editors do not participate in the lock. Updates and uninstall
-never delete old skills. They rename the whole installed directory into
+updating because editors do not participate in the lock. Updates and uninstall
+rename the whole installed directory into
 `~/.azami-skill-backups/<agent>-<skill>-unix-ms-<timestamp>-<random>/previous`,
-outside provider discovery, and report that location. The timestamp is UTC Unix
-milliseconds. Late edits travel with the retained directory. Changed parents stop
+outside provider discovery. The timestamp is UTC Unix milliseconds.
+Edits detected in the renamed directory keep it out of cleanup. Changed parents stop
 the operation. Skill locations on a different disk/filesystem from HOME backups
 are unsupported: rename fails without deleting files or falling back to copying.
 Keep both locations on the same filesystem, or read `azami skills show` instead.
 
 Replacement files and their ownership manifest are staged together under `new`
 in that same unique directory, then published with one rename. Interrupted staging
-with material is left untouched. The next install reports retained paths and starts
-fresh. An operation removes its own workspace if it is empty. Status and JSON
-output include `retained_paths` and omit older empty directories. Users decide when
-to remove existing backups manually. Legacy staging remnants
+with material is left untouched. After a successful install, Azami removes completed
+backups for the selected skills only when the backup contains just `previous`
+and its ownership manifest and both files match a known bundled revision.
+Azami moves each candidate aside before checking it again. If the contents
+changed, it restores the backup or reports where it was retained. Finish editing
+before running install, including through files already open in an editor.
+This also removes the temporary `previous` of a successful stock update.
+Status and JSON output include remaining `retained_paths` and omit older empty
+directories. Legacy staging remnants
 are preserved with instructions to inspect and move them aside. Default uninstall
 selects providers with installed ownership records, even without their executable.
 
