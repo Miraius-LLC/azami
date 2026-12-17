@@ -6,9 +6,9 @@ name describes one active Team and can change while its identity stays fixed.
 
 ## Why the existing commands fall short
 
-The supplied daily-use case is repeatedly copying or typing
-`run:rebuild-azami-1214b` and working out which Team a liaison intends to
-contact. The identifier already targets the correct record when the caller
+The supplied daily-use case is repeatedly copying or typing an opaque Team
+ID such as `run:example-team-001` and working out which Team a liaison intends
+to contact. The identifier already targets the correct record when the caller
 knows it. It carries no dependable clue about the Team's purpose. Two Teams
 can work in the same repository from the same Formation, on the same Node,
 with distinct work such as `release-acceptance` and `delivery-review`. Those
