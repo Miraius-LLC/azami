@@ -583,11 +583,12 @@ async fn sqlite_applies_team_naming_migration_on_an_existing_ledger() {
     };
     let mut expected = history().await.unwrap();
     assert_eq!(expected.last().unwrap().0, 14);
-    let rebind = MIGRATIONS
-        .iter()
-        .find(|migration| migration.version == 15)
-        .unwrap();
-    expected.push((15, rebind.checksum.to_vec()));
+    expected.extend(
+        MIGRATIONS
+            .iter()
+            .filter(|migration| migration.version > 14)
+            .map(|migration| (migration.version, migration.checksum.to_vec())),
+    );
     migrate(&pool, startup_deadline()).await.unwrap();
     assert_eq!(history().await.unwrap(), expected);
     migrate(&pool, startup_deadline()).await.unwrap();
