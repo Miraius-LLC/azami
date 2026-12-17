@@ -2,7 +2,7 @@
 
 By participating, you agree to our [Code of Conduct](CODE_OF_CONDUCT.md).
 
-1. [Set up your checkout](#set-up-your-checkout).
+1. [Prepare and verify your checkout](#set-up-your-checkout).
 2. For a typo, documentation correction, or behavior-preserving refactor, make
    the change on your branch. For a user-visible behavior change,
    [propose it first](#propose-a-change).
@@ -21,14 +21,15 @@ git switch -c clarify-setup-docs
 ```
 
 Follow the [development setup](docs/development.md#set-up-and-check-a-checkout)
-in order to install the required tools and enable the Git hooks.
+to install the tools, enable the Git hooks, and run the initial workspace check.
 
 ## Check your work and open a pull request
 
 Write code comments, documentation, and commit messages in English.
 Follow the [naming conventions](docs/conventions/naming.md) and run the
-[workspace check](docs/development.md#set-up-and-check-a-checkout)
-before pushing.
+workspace check with `mise run check` before pushing. See the
+[checkout verification procedure](docs/development.md#set-up-and-check-a-checkout)
+for the full check and shared queue options.
 For changes that affect the Ledger, test with SQLite and
 [PostgreSQL 19](docs/development.md#continuous-integration) and report the
 number of passing tests separately for each backend.
