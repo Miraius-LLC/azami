@@ -140,6 +140,12 @@ pub enum Failure {
     MemberAddMixedModes,
     MemberAddMissingTarget,
     TaskSelection(crate::task_selection::SelectionError),
+    ReadTaskAmbiguous {
+        candidates: String,
+    },
+    ReadSeatAmbiguous {
+        candidates: String,
+    },
     TaskFullIdRequired {
         next: String,
     },
@@ -682,6 +688,12 @@ impl Failure {
                 2,
             ),
             Self::TaskFullIdRequired { next } => ("task_full_id_required", false, next.as_str(), 5),
+            Self::ReadTaskAmbiguous { .. } => {
+                ("task_selection_ambiguous", false, "azami task list", 2)
+            }
+            Self::ReadSeatAmbiguous { .. } => {
+                ("member_selection_ambiguous", false, "azami member show", 2)
+            }
             Self::TaskSelection(error) => (error.code(), false, "azami task list", 2),
             Self::MemberSelection(error) => (error.code(), false, "azami member show", 2),
             Self::UnseatedRead {
@@ -1502,6 +1514,14 @@ impl Failure {
             Self::SeatingIdentityPending { seats, .. } => Some((
                 "cli-error-selected-seat-identity-pending",
                 vec![("seats", MessageValue::Text(seats))],
+            )),
+            Self::ReadTaskAmbiguous { candidates } => Some((
+                "cli-error-task-selection-candidates",
+                vec![("candidates", MessageValue::Text(candidates))],
+            )),
+            Self::ReadSeatAmbiguous { candidates } => Some((
+                "cli-error-member-selection-candidates",
+                vec![("candidates", MessageValue::Text(candidates))],
             )),
             Self::TeamNameAmbiguous { candidates } => Some((
                 "cli-error-team-name-ambiguous-candidates",

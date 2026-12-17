@@ -8,8 +8,8 @@ filter, and sequence but no proof of the Ledger that produced it.
 
 Replace the coordinator's repeated Task ID list and cursor file with the
 existing command. Preserve explicit continuation, body limits, authorization,
-and one-result-per-invocation output. Leave latest Report and unread Message
-behavior unchanged in this change.
+and one-result-per-invocation output. Resolve the authorized target before
+choosing a Report or a Message.
 
 ## Decisions
 
@@ -39,18 +39,24 @@ behavior unchanged in this change.
   at zero for replay. Never feed a local position into the explicit cursor
   field. A Report printed by wait stays open until explicitly closed.
 
-## Follow-up Designs
+## Default reads
 
-- Latest Report: resolve the existing unique held open Task, then order
-  Reports within that Task by Ledger sequence. First expose an explicit
-  latest mode while preserving paged history, authorization and JSON
-  contracts. Never use recency to pick among Tasks.
-- Unread Message: keep the exact read and paged inbox. A separate newest
-  unread mode can track recipient-side successful body output, independently
-  of Delivery Receipts. Reading a recent Message cannot mark older ones
-  read, and expired bodies need an explicit state. Start with a local scope
-  and determine whether cross-machine read synchronization is necessary
-  before introducing server-side state.
+- Resolve a unique verified Team seat before inferring a Task. A Task ID is
+  optional only when the selected Member holds one open Task. List a bounded
+  set of authorized candidates on ambiguity. Use Ledger sequence to select the
+  latest Progress or Result within the resolved Task. Explicit history via
+  `--history`, `--page-size`, or `--page-token` preserves ascending paging.
+- For a single verified recipient, page newest-first through received Message
+  metadata and read the first unread item by its exact Message ID. Pin the
+  origin, Team, Member and current placement through selection and body read.
+  Exact IDs and explicit inbox history remain available.
+- Record each successfully displayed received Message, including expired
+  metadata, independently in private local storage. Scope the marker by the
+  verified origin and recipient and the immutable receipt fields. Reading one
+  Message leaves the read status of other Messages untouched. Commit markers
+  after stdout flush. An unavailable store can cause repeats. Read markers
+  apply on this machine and survive rebinds of the same Member. Delivery
+  Receipts and the Ledger remain independent of local read state.
 
 ## Risks / Trade-offs
 

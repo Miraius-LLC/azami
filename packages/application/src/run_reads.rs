@@ -14,6 +14,11 @@ use crate::{LoadRunError, RunIntent, RunLifecycle, RunPrincipal};
 
 const INBOX_PAGE_SIZE: usize = 50;
 
+enum TaskReportSelection {
+    History { after: i64, page_size: usize },
+    Latest,
+}
+
 /// One authorized open-Task wait snapshot and the proof for its returned position.
 pub struct OpenTaskWaitSnapshot {
     pub has_open_tasks: bool,
@@ -615,6 +620,59 @@ impl RunLifecycle {
         page_size: usize,
         entry: Option<MemberReadScope<'_>>,
     ) -> Result<TaskReportPage, ReadRunError> {
+        self.read_selected_task_reports(
+            principal,
+            id,
+            task,
+            TaskReportSelection::History { after, page_size },
+            entry,
+        )
+        .await
+    }
+
+    /// Read at most the latest Report in one authorized Task.
+    ///
+    /// # Errors
+    /// Returns a read or authorization failure without exposing a body.
+    pub async fn read_latest_task_report(
+        &self,
+        principal: &RunPrincipal,
+        id: &RunId,
+        task: &TaskId,
+        entry: Option<MemberReadScope<'_>>,
+    ) -> Result<TaskReportPage, ReadRunError> {
+        self.read_selected_task_reports(principal, id, task, TaskReportSelection::Latest, entry)
+            .await
+    }
+
+    async fn read_selected_task_reports(
+        &self,
+        principal: &RunPrincipal,
+        id: &RunId,
+        task: &TaskId,
+        selection: TaskReportSelection,
+        entry: Option<MemberReadScope<'_>>,
+    ) -> Result<TaskReportPage, ReadRunError> {
+        let TaskReportSelection::History { after, page_size } = selection else {
+            let (_, events) = self
+                .read_projection(principal, id, RunIntent::ReadReports { task }, entry)
+                .await?;
+            let latest = events
+                .into_iter()
+                .rev()
+                .filter_map(report_entry)
+                .find_map(|(id, entry)| (&id == task).then_some(entry));
+            return self
+                .read_selected_report_bodies(
+                    principal,
+                    id,
+                    task,
+                    latest.into_iter().collect(),
+                    None,
+                    entry,
+                )
+                .await;
+        };
         if after < 0 {
             return Err(ReadRunError::InvalidCursor);
         }
@@ -643,10 +701,23 @@ impl RunLifecycle {
         } else {
             page_size.min(INBOX_PAGE_SIZE)
         };
-        let mut entries: Vec<_> = reports.by_ref().take(limit).collect();
+        let entries: Vec<_> = reports.by_ref().take(limit).collect();
         let next_after = reports
             .next()
             .and_then(|_| entries.last().map(|entry| entry.sequence));
+        self.read_selected_report_bodies(principal, id, task, entries, next_after, entry)
+            .await
+    }
+
+    async fn read_selected_report_bodies(
+        &self,
+        principal: &RunPrincipal,
+        id: &RunId,
+        task: &TaskId,
+        mut entries: Vec<TaskReportEntry>,
+        next_after: Option<i64>,
+        entry: Option<MemberReadScope<'_>>,
+    ) -> Result<TaskReportPage, ReadRunError> {
         let sequences: Vec<_> = entries.iter().map(|entry| entry.sequence).collect();
         let mut bodies = match entry {
             Some(scope) => {

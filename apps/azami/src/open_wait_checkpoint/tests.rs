@@ -2,6 +2,7 @@ use super::*;
 use std::{
     fs::{self as std_fs, Permissions},
     os::unix::fs::{PermissionsExt as _, symlink},
+    path::PathBuf,
     process::Command,
 };
 

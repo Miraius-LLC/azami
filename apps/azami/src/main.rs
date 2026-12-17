@@ -6,7 +6,11 @@ mod formation_entry;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 mod herdr_picker;
 mod open_wait_checkpoint;
+#[cfg(unix)]
+mod private_state;
 mod team_messages;
+#[cfg(unix)]
+mod unread_messages;
 mod worker_notices;
 mod worker_output;
 mod worker_pairing;
@@ -346,12 +350,16 @@ fn ambiguous_team_ids(mut ids: Vec<String>) -> Failure {
     ids.sort();
     ids.dedup();
     Failure::TeamNameAmbiguous {
-        candidates: ids
-            .iter()
-            .map(|id| id.escape_debug().to_string())
-            .collect::<Vec<_>>()
-            .join(", "),
+        candidates: format_candidates(&ids),
     }
+}
+
+fn format_candidates(ids: &[String]) -> String {
+    ids.iter()
+        .take(5)
+        .map(|id| id.escape_debug().to_string())
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 fn select_team_seats(

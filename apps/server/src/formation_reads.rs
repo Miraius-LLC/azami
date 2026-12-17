@@ -515,23 +515,36 @@ pub(super) async fn list_reports_with_entry(
     let id = run_id(request.run_id)?;
     let task = TaskId(request.assignment_id);
     let after = report_page_position(&request.page_token)?;
-    let page = lifecycle
-        .read_task_reports_with_entry(
-            principal,
-            &id,
-            &task,
-            after,
-            request.page_size as usize,
-            entry,
-        )
-        .await
-        .map_err(|error| match error {
-            ReadRunError::InvalidCursor => {
-                ConnectError::invalid_argument("invalid_task_report_page_token")
-            }
-            error => read_error(error),
-        })?;
-    Response::ok(report_page(task, page, request.page_size)?)
+    let page = if request.latest {
+        if !request.page_token.is_empty() || request.page_size != 0 {
+            return Err(ConnectError::invalid_argument(
+                "invalid_task_report_page_token",
+            ));
+        }
+        lifecycle
+            .read_latest_task_report(principal, &id, &task, entry)
+            .await
+    } else {
+        lifecycle
+            .read_task_reports_with_entry(
+                principal,
+                &id,
+                &task,
+                after,
+                request.page_size as usize,
+                entry,
+            )
+            .await
+    }
+    .map_err(|error| match error {
+        ReadRunError::InvalidCursor => {
+            ConnectError::invalid_argument("invalid_task_report_page_token")
+        }
+        error => read_error(error),
+    })?;
+    let mut response = report_page(task, page, request.page_size)?;
+    response.latest = request.latest;
+    Response::ok(response)
 }
 
 pub(super) fn report_page_position(token: &str) -> Result<i64, ConnectError> {

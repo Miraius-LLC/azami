@@ -11,7 +11,7 @@ pub use azami_formation::message::{MESSAGE_BODY_LIMIT, MessageBodyError};
 pub enum MessageCommand {
     /// Send private text from standard input, or look up one previous write.
     Write(MessageWriteArgs),
-    /// Read received Messages, or one Message you sent or received.
+    /// Read the newest unread Message, browse history, or read one Message by ID.
     Read(MessageReadArgs),
 }
 
@@ -48,7 +48,10 @@ pub struct MessageReadArgs {
     /// Choose the acting Team by name or ID.
     #[arg(long, value_name = "TEAM")]
     pub team: Option<String>,
-    /// Continue the same inbox traversal.
+    /// Browse received Messages in newest-first order.
+    #[arg(long, conflicts_with = "message")]
+    pub history: bool,
+    /// Continue the same inbox history traversal.
     #[arg(long, conflicts_with = "message")]
     pub page_token: Option<String>,
     /// Return 1 to 50 Messages. The default is 20.
@@ -91,7 +94,17 @@ impl MessageCommand {
                 }
                 (args.team.as_deref(), "azami message write --help")
             }
-            Self::Read(args) => (args.team.as_deref(), "azami message read --help"),
+            Self::Read(args) => {
+                let next = "azami message read --help";
+                if args
+                    .message
+                    .as_deref()
+                    .is_some_and(|message| !identifier(message))
+                {
+                    return Err(message_failure(MessageCallError::InvalidInput, next));
+                }
+                (args.team.as_deref(), next)
+            }
         };
         if team.is_some_and(|team| !team_selector(team)) {
             return Err(message_failure(MessageCallError::InvalidInput, next));

@@ -39,3 +39,31 @@ Explicit Task targets and explicit continuation cursors SHALL remain independent
 #### Scenario: The coordinator starts another conversation
 - **WHEN** a new conversation has a new placement
 - **THEN** help and the coordinator skill SHALL explain that wait starts from the beginning and give the replay command for a conversation that keeps its placement
+
+### Requirement: Default to the latest authorized Task Report
+Task read SHALL select a verified Team and a Task before ordering Reports.
+An omitted Task ID is allowed for a single open Task held by the selected
+Member. Ambiguous selections SHALL stop and include a bounded list of
+authorized candidates.
+
+#### Scenario: Select the latest within one Task
+- **WHEN** a Task read has one authorized target and no explicit history option
+- **THEN** it SHALL return the single latest Report by Ledger sequence, with unavailable body metadata preserved
+
+#### Scenario: Read paged Report history
+- **WHEN** the caller selects history or specifies a paging option
+- **THEN** the read SHALL use the existing ascending history and continuation contract
+
+### Requirement: Default to the newest unread received Message
+Message read without an ID or explicit history option SHALL read the newest
+unread received Message for one verified recipient. Multiple applicable
+seats SHALL stop with bounded authorized Team candidates.
+
+#### Scenario: Read Messages independently
+- **WHEN** an exact, historical or default read successfully publishes received Messages
+- **THEN** only the displayed Messages SHALL be marked read for that local recipient after successful output
+- **AND** the CLI SHALL continue to expose exact IDs, paged history and expired body state
+
+#### Scenario: Display of a Message fails
+- **WHEN** rendering, writing or flushing output fails
+- **THEN** the affected Message SHALL remain unread
