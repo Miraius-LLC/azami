@@ -2850,6 +2850,41 @@ async fn operator_status_obeys_its_unary_deadline() {
 }
 
 #[cfg(unix)]
+#[test]
+fn member_status_explains_how_to_correct_an_invalid_herdr_session() {
+    let fixture = ServerConfigFixture::new("member-status-invalid-herdr-session");
+    let runtime = tempfile::tempdir_in("/tmp").unwrap();
+    fixture.write(
+        "xdg/azami/config.toml",
+        "version = 1\nserver_url = 'http://127.0.0.1:1'\n",
+    );
+    let output = fixture
+        .azami()
+        .args(["--json", "team", "show", "--team", "fixture-run"])
+        .env("HERDR_PANE_ID", "fixture-pane")
+        .env("HERDR_SESSION", "../main")
+        .env("XDG_RUNTIME_DIR", runtime.path())
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(78), "{output:?}");
+    assert!(output.stdout.is_empty(), "{output:?}");
+    let diagnostic: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
+    assert_eq!(diagnostic["code"], "invalid_configuration", "{diagnostic}");
+    assert_eq!(diagnostic["retry_safe"], false, "{diagnostic}");
+    assert_eq!(
+        diagnostic["next_commands"][0], "azami config explain",
+        "{diagnostic}"
+    );
+    assert!(
+        diagnostic["message"]
+            .as_str()
+            .unwrap()
+            .contains("Correct or unset HERDR_SESSION"),
+        "{diagnostic}"
+    );
+}
+
+#[cfg(unix)]
 #[tokio::test]
 async fn member_status_bounds_a_stalled_herdr_observation() {
     use std::time::Duration;

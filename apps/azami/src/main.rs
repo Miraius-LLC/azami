@@ -2390,7 +2390,7 @@ fn member_host(
                 .as_ref()
                 .map(|socket| socket.value.as_path()),
         )
-        .map_err(|_| unavailable())
+        .map_err(formation_configuration_failure)
 }
 
 #[cfg(not(unix))]
