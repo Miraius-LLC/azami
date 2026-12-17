@@ -307,7 +307,6 @@ pub enum NativeRouteRejection {
     AgentSessionMismatch,
     AgentUnsupported,
     ExecutableMissing,
-    CodexThreadMissing,
     PaneMissing,
     /// Pane observation returned inconsistent or ambiguous data.
     PaneMismatch,
@@ -335,6 +334,7 @@ pub enum NativeRouteRejection {
     PeerPidMismatch,
     DeadlineExpired,
     NoBytesWritten,
+    CodexThreadMissing,
 }
 
 impl NativeRouteRejection {
