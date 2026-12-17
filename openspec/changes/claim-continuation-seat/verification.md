@@ -38,6 +38,13 @@ origin comparison, a prompt ID, and a shell session marker matching
 the hook session. The completion type was visible in the prompt text.
 The hook supplied no separate origin field.
 
+In another isolated run, B's PID registration contained the field
+`version` with value `2.1.348` after the socket peer PID was
+rechecked. This puts a version claim on the same registration already
+checked for session and socket identity. Azami still needs to compare
+that claim with the live foreground runtime before accepting the local
+classification.
+
 ## Submission origin comparison
 
 Use the disposable macOS setup from the
