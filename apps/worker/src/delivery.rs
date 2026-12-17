@@ -1893,18 +1893,31 @@ pub mod native_input {
         ) -> HostFuture<'a, SubmissionOutcome> {
             Box::pin(async move {
                 let expired = || permit.is_expired();
-                let Some(Ok(sessions)) = until(
+                let sessions = match until(
                     request.deadline,
                     self.host.native_sessions_at(request.target),
                 )
                 .await
-                else {
-                    log_native_deferral(
-                        self.offer,
-                        "before_input",
-                        NativeRouteRejection::ObservationUnavailable,
-                    );
-                    return SubmissionOutcome::Unavailable;
+                {
+                    Some(Ok(sessions)) => sessions,
+                    Some(Err(_)) => {
+                        log_native_deferral(
+                            self.offer,
+                            "before_input",
+                            NativeRouteRejection::ObservationUnavailable,
+                        );
+                        return SubmissionOutcome::Unavailable;
+                    }
+                    None => {
+                        log_native_deferral(
+                            self.offer,
+                            "before_input",
+                            NativeRouteRejection::DeadlineExpired,
+                        );
+                        return SubmissionOutcome::DefinitiveNonSubmission(
+                            NonSubmissionReason::DeadlineExpired,
+                        );
+                    }
                 };
                 let live_identity =
                     bound_session(sessions, request.target, request.expected_session);
@@ -2173,9 +2186,10 @@ pub mod native_input {
         permit_expired: impl Fn() -> bool,
     ) -> SubmissionOutcome {
         use tokio::{io::AsyncWriteExt as _, net::UnixStream};
-        let Some(Ok(mut stream)) = until(request.deadline, UnixStream::connect(&socket.path)).await
-        else {
-            return SubmissionOutcome::Unavailable;
+        let mut stream = match until(request.deadline, UnixStream::connect(&socket.path)).await {
+            Some(Ok(stream)) => stream,
+            Some(Err(_)) => return SubmissionOutcome::Unavailable,
+            None => return defer_claude_input(offer, NativeRouteRejection::DeadlineExpired),
         };
         let peer_matches = UnixStream::pair()
             .ok()
@@ -2200,7 +2214,10 @@ pub mod native_input {
                 }
             }
             Some(Err(reason)) => return defer_claude_input(offer, reason),
-            _ => return defer_claude_input(offer, NativeRouteRejection::ObservationUnavailable),
+            Some(Ok(_)) => {
+                return defer_claude_input(offer, NativeRouteRejection::ObservationUnavailable);
+            }
+            None => return defer_claude_input(offer, NativeRouteRejection::DeadlineExpired),
         }
         let payload = claude_payload(&identity.id, request.text);
         if Instant::now() >= request.deadline || permit_expired() {
@@ -4315,6 +4332,174 @@ azami message read 1a2b3c4d
 [azami-delivery:v3 {receipt}]"
                 )
             );
+        }
+
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        #[tokio::test]
+        async fn claude_notice_records_observation_timeout_after_admission() {
+            use tokio::{io::AsyncReadExt as _, net::UnixListener};
+
+            let mut offer = offer();
+            offer.assignment_id.clear();
+            offer.purpose = DeliveryPurpose::TeamMessage.into();
+            let target = TargetId("pane".into());
+            let binding = SessionId(BINDING.into());
+            let identity = NativeSessionIdentity {
+                target: target.clone(),
+                binding: binding.clone(),
+                id: SESSION.into(),
+                agent_label: "claude".into(),
+            };
+            for first_observation in [true, false] {
+                for times_out in [true, false] {
+                    let directory = tempfile::tempdir_in("/tmp").unwrap();
+                    let path = directory.path().join("peer.sock");
+                    let listener = UnixListener::bind(&path).unwrap();
+                    let socket = NativeSocket {
+                        path,
+                        process_id: std::process::id(),
+                        #[cfg(target_os = "macos")]
+                        process_generation: std::num::NonZeroU64::MIN,
+                        #[cfg(target_os = "macos")]
+                        identity: identity.clone(),
+                    };
+                    let host = Host {
+                        agent: "claude",
+                        socket: Some(socket.clone()),
+                        changes: AtomicUsize::new(0),
+                        replace_after_selection: false,
+                        failed_lookups: usize::from(first_observation && !times_out),
+                        lookup_delay: if first_observation && times_out {
+                            Duration::from_secs(60)
+                        } else {
+                            Duration::ZERO
+                        },
+                    };
+                    let observer = TransientHost {
+                        host: &host,
+                        socket_checks: AtomicUsize::new(0),
+                        failed_socket_checks: usize::from(!first_observation),
+                        failure: (!times_out)
+                            .then_some(NativeRouteRejection::ObservationUnavailable),
+                    };
+                    let selected = SelectedInput {
+                        offer: &offer,
+                        host: &observer,
+                        identity: identity.clone(),
+                        endpoint: Endpoint::Claude(socket),
+                    };
+                    let (worker, server) =
+                        connect_fixture_worker(vec![admit(), deferral_ack()]).await;
+                    let permit = worker
+                        .begin_delivery_input("delivery", BINDING, "bind")
+                        .await
+                        .unwrap();
+                    let disposition = route_delivery(
+                        &DeliveryInputGate::for_offer(&offer, "generation"),
+                        &selected,
+                        NativeRoute::SessionSocket,
+                        Submission {
+                            target: &target,
+                            expected_session: &binding,
+                            text: "Private Message · fixture/member",
+                            deadline: Instant::now() + Duration::from_secs(1),
+                        },
+                        std::future::ready(Ok(permit)),
+                    )
+                    .await
+                    .unwrap()
+                    .unwrap();
+                    let (reason, wire_reason) = if times_out {
+                        (DeferralReason::DeadlineExpired, 1)
+                    } else {
+                        (DeferralReason::Unavailable, 4)
+                    };
+                    assert_eq!(
+                        disposition,
+                        DeliveryDisposition::Deferred {
+                            route: NativeRoute::SessionSocket,
+                            reason,
+                            delivery_id: "delivery".into(),
+                            admission_event_id: Some("admission".into()),
+                        }
+                    );
+                    if first_observation {
+                        assert_eq!(
+                            listener.into_std().unwrap().accept().unwrap_err().kind(),
+                            std::io::ErrorKind::WouldBlock
+                        );
+                    } else {
+                        let (mut peer, _) =
+                            tokio::time::timeout(Duration::from_secs(1), listener.accept())
+                                .await
+                                .unwrap()
+                                .unwrap();
+                        let mut bytes = Vec::new();
+                        peer.read_to_end(&mut bytes).await.unwrap();
+                        assert!(bytes.is_empty());
+                    }
+                    assert_eq!(
+                        disposition.persist_deferral(&worker).await,
+                        Ok(Some("deferred".into()))
+                    );
+                    let requests = server.await.unwrap();
+                    assert_eq!(requests[0], begin_input_request(false));
+                    let mut detail = b"\x20\x03\x2a\x09admission\x32\x04\x08\x02\x10".to_vec();
+                    detail.push(wire_reason);
+                    assert_eq!(requests[1], delivery_deferral_request(&detail));
+                }
+            }
+        }
+
+        #[cfg(target_os = "linux")]
+        #[tokio::test]
+        async fn linux_claude_socket_deadline_is_distinct_from_a_connection_failure() {
+            let offer = offer();
+            let identity = NativeSessionIdentity {
+                target: TargetId("pane".into()),
+                binding: SessionId(BINDING.into()),
+                id: SESSION.into(),
+                agent_label: "claude".into(),
+            };
+            let directory = tempfile::tempdir_in("/tmp").unwrap();
+            let socket = NativeSocket {
+                path: directory.path().join("missing.sock"),
+                process_id: std::process::id(),
+            };
+            let host = Host {
+                agent: "claude",
+                socket: None,
+                changes: AtomicUsize::new(0),
+                replace_after_selection: false,
+                failed_lookups: 0,
+                lookup_delay: Duration::ZERO,
+            };
+            for (budget, expected) in [
+                (
+                    Duration::ZERO,
+                    SubmissionOutcome::DefinitiveNonSubmission(
+                        NonSubmissionReason::DeadlineExpired,
+                    ),
+                ),
+                (Duration::from_secs(1), SubmissionOutcome::Unavailable),
+            ] {
+                let outcome = submit_claude(
+                    &offer,
+                    &host,
+                    &socket,
+                    &identity,
+                    Submission {
+                        target: &identity.target,
+                        expected_session: &identity.binding,
+                        text: "fixture",
+                        deadline: Instant::now() + budget,
+                    },
+                    || false,
+                )
+                .await;
+                assert_eq!(outcome, expected);
+                assert_eq!(host.changes.load(Ordering::Relaxed), 0);
+            }
         }
 
         #[cfg(any(target_os = "linux", target_os = "macos"))]
