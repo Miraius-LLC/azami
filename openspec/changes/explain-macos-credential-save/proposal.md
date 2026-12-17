@@ -4,7 +4,8 @@ macOS can refuse creation of an Operator Keychain item when interaction is unava
 
 ## What Changes
 
-- Report the operation and OSStatus when macOS refuses a Keychain save.
+- Find the item without reading its old password before updating it.
+- Report the operation, OSStatus, and reason when macOS refuses a Keychain save.
 - Use the existing protected file if the item is absent and Keychain explicitly denies interaction during creation.
 
 ## Capabilities

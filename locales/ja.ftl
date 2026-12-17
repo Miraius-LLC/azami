@@ -1116,8 +1116,11 @@ cli-error-macos-keychain-save =
         [add] 項目を追加する
        *[update] 項目を更新する
     }段階で失敗しました（OSStatus { $status }）。{ $cause ->
-        [interaction_denied] macOS が認証のための対話を許可しませんでした。GUI の端末からキーリングを確認してください。
-        [missing_default] 通常の HOME と既定のキーリングが利用できる、普段の macOS アカウントから実行してください。
+        [interaction_denied] macOS が対話を許可しませんでした。既定のキーチェーンのロックを確認し、macOS にログインしている端末からやり直してください。
+        [missing_default] 普段の macOS アカウントと通常の HOME、既定のキーチェーンが使える端末で実行してください。
+        [authentication_failed] キーチェーンの認証に失敗しました。「キーチェーンアクセス」で既定のキーチェーンをロック解除し、認証の確認画面を確かめてください。
+        [permission_denied] macOS がキーチェーンまたは項目へのアクセスを拒否しました。「キーチェーンアクセス」でアクセス設定を確認してください。
+        [cancelled] キーチェーンの要求がキャンセルされました。端末でやり直し、macOS の確認画面に応答してください。
        *[other] このセッションからキーリングを利用できるか確認してください。
     } { $registration ->
         [true] その後、同じコマンドで登録を再開してください。

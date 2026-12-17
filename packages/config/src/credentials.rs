@@ -169,7 +169,8 @@ pub enum KeyringError {
     },
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum MacKeychainStage {
     Open,
     Find,
@@ -185,6 +186,63 @@ impl MacKeychainStage {
             Self::Add => "add",
             Self::Update => "update",
         }
+    }
+}
+
+/// The redacted native result for an unsuccessful macOS save.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+pub struct MacKeychainDiagnostic {
+    pub stage: MacKeychainStage,
+    pub os_status: i32,
+    pub reason: MacKeychainReason,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MacKeychainReason {
+    MissingDefault,
+    AuthenticationFailed,
+    PermissionDenied,
+    InteractionDenied,
+    Cancelled,
+    Other,
+}
+
+impl MacKeychainReason {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::MissingDefault => "missing_default",
+            Self::AuthenticationFailed => "authentication_failed",
+            Self::PermissionDenied => "permission_denied",
+            Self::InteractionDenied => "interaction_denied",
+            Self::Cancelled => "cancelled",
+            Self::Other => "other",
+        }
+    }
+}
+
+impl KeyringError {
+    pub fn macos_diagnostic(&self) -> Option<MacKeychainDiagnostic> {
+        let Self::MacWrite { stage, status } = *self else {
+            return None;
+        };
+        let reason = match status {
+            -25307 => MacKeychainReason::MissingDefault,
+            -25293 => MacKeychainReason::AuthenticationFailed,
+            -25292 | -25243 | -25309 | -25317 | -34018 | -34020 => {
+                MacKeychainReason::PermissionDenied
+            }
+            ERR_SEC_INTERACTION_NOT_ALLOWED | -25315 | -25320 => {
+                MacKeychainReason::InteractionDenied
+            }
+            -128 => MacKeychainReason::Cancelled,
+            _ => MacKeychainReason::Other,
+        };
+        Some(MacKeychainDiagnostic {
+            stage,
+            os_status: status,
+            reason,
+        })
     }
 }
 
@@ -231,20 +289,7 @@ impl CredentialKeyring for OsKeyring {
 
         let store = SecKeychain::default_for_domain(SecPreferencesDomain::User)
             .map_err(|error| mac_keychain_write_error(MacKeychainStage::Open, error.code()))?;
-        let account = target.account();
-        let bytes = secret.expose_secret().as_bytes();
-        match store.find_generic_password(KEYRING_SERVICE, &account) {
-            Ok((_, mut item)) => item
-                .set_password(bytes)
-                .map_err(|error| mac_keychain_write_error(MacKeychainStage::Update, error.code())),
-            Err(error) if error.code() == ERR_SEC_ITEM_NOT_FOUND => store
-                .add_generic_password(KEYRING_SERVICE, &account, bytes)
-                .map_err(|error| mac_keychain_write_error(MacKeychainStage::Add, error.code())),
-            Err(error) => Err(mac_keychain_write_error(
-                MacKeychainStage::Find,
-                error.code(),
-            )),
-        }
+        save_in_macos_keychain(&store, &target.account(), secret)
     }
 
     #[cfg(not(target_os = "macos"))]
@@ -274,8 +319,44 @@ fn keyring_access_error(error: keyring::Error) -> KeyringError {
 
 #[cfg(target_os = "macos")]
 const ERR_SEC_ITEM_NOT_FOUND: i32 = -25300;
-#[cfg(target_os = "macos")]
 const ERR_SEC_INTERACTION_NOT_ALLOWED: i32 = -25308;
+
+#[cfg(target_os = "macos")]
+fn save_in_macos_keychain(
+    store: &security_framework::os::macos::keychain::SecKeychain,
+    account: &str,
+    secret: &SecretString,
+) -> Result<(), KeyringError> {
+    use security_framework::item::{ItemClass, ItemSearchOptions, Reference, SearchResult};
+
+    // An update needs the item reference. Reading its old password could
+    // require separate authorization before macOS considers the write.
+    let item = ItemSearchOptions::new()
+        .keychains(std::slice::from_ref(store))
+        .class(ItemClass::generic_password())
+        .service(KEYRING_SERVICE)
+        .account(account)
+        .load_refs(true)
+        .limit(1)
+        .search();
+    let bytes = secret.expose_secret().as_bytes();
+    match item {
+        Ok(mut items) => {
+            let Some(SearchResult::Ref(Reference::KeychainItem(mut item))) = items.pop() else {
+                return Err(KeyringError::Failed);
+            };
+            item.set_password(bytes)
+                .map_err(|error| mac_keychain_write_error(MacKeychainStage::Update, error.code()))
+        }
+        Err(error) if error.code() == ERR_SEC_ITEM_NOT_FOUND => store
+            .add_generic_password(KEYRING_SERVICE, account, bytes)
+            .map_err(|error| mac_keychain_write_error(MacKeychainStage::Add, error.code())),
+        Err(error) => Err(mac_keychain_write_error(
+            MacKeychainStage::Find,
+            error.code(),
+        )),
+    }
+}
 
 #[cfg(target_os = "macos")]
 fn mac_keychain_write_error(stage: MacKeychainStage, status: i32) -> KeyringError {
@@ -319,6 +400,45 @@ fn only_creation_denied_for_lack_of_interaction_can_use_the_protected_file() {
                 if (actual_stage, actual_status) == (stage, status)
         ));
     }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+#[test]
+fn macos_save_creates_and_replaces_an_item_in_a_temporary_keychain() {
+    use security_framework::os::macos::keychain::CreateOptions;
+
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("fixture.keychain");
+    let fixture_password = "temporary-keychain-fixture";
+    let mut store = CreateOptions::new()
+        .password(fixture_password)
+        .create(&path)
+        .expect("create the temporary Keychain");
+
+    let result = (|| -> Result<(), Box<dyn std::error::Error>> {
+        store.unlock(Some(fixture_password))?;
+        let account = "credential-fixture";
+        for value in ["first-fixture-value", "replacement-fixture-value"] {
+            save_in_macos_keychain(&store, account, &value.into())?;
+        }
+        let (password, _) = store.find_generic_password(KEYRING_SERVICE, account)?;
+        if &*password != b"replacement-fixture-value" {
+            return Err("the temporary Keychain did not contain the replacement".into());
+        }
+        Ok(())
+    })();
+    drop(store);
+
+    let cleanup = std::process::Command::new("/usr/bin/security")
+        .arg("delete-keychain")
+        .arg(&path)
+        .output()
+        .expect("remove the temporary Keychain");
+    assert!(
+        cleanup.status.success(),
+        "temporary Keychain cleanup failed"
+    );
+    result.expect("save and replace in the temporary Keychain");
 }
 
 #[cfg(test)]
