@@ -58,13 +58,13 @@ SHALL keep canonical IDs.
 
 #### Scenario: Send a short native Message notice
 
-- **WHEN** a Message reference is unique, the recipient window has one verified Team and it is the destination Team, and the receiving CLI is known to support short reads
+- **WHEN** a Message reference is unique, the recipient window has one verified Team and it is the destination Team
 - **THEN** the notice includes `azami message read 1a2b3c4d` without a Team flag, type prefix, or body
 - **AND** the offer and handoff correlation frame keep the original canonical IDs
 
 #### Scenario: A short reference is unavailable for display
 
-- **WHEN** the reference is ambiguous or the unique recipient Team or receiving CLI support cannot be established
+- **WHEN** the reference is ambiguous or the unique recipient Team cannot be established
 - **THEN** a copyable notice uses the full ID and explicit immutable Team
 - **AND** canonical JSON identity fields keep their original values in either case
 
@@ -76,7 +76,7 @@ SHALL keep canonical IDs.
 
 #### Scenario: Shorten routine Task Delivery instructions
 
-- **WHEN** a Task reference is unique, the receiving window selects the destination Team uniquely, and the CLI is known to support the short forms
+- **WHEN** a Task reference is unique and the receiving window selects the destination Team uniquely
 - **THEN** the Result and scope commands omit the Team and the Result command uses the short Task reference
 - **AND** when these conditions cannot be confirmed, the commands use full IDs and explicit Team
 

@@ -4,7 +4,7 @@
 
 ## Unreleased
 
-- **Use eight-digit Message and Task references**: From a verified seat, read a private Message or read, wait for, or report on a Task with a unique short ID. Full IDs continue to work. Use full Task IDs while an existing Ledger's reference index catches up.
+- **Use eight-digit Message and Task references**: From a verified seat, read a private Message or read, wait for, or report on a Task with a unique short ID. Native notices and Task Delivery instructions use short commands when the recipient Team and reference are unambiguous. Full IDs continue to work. Use full Task IDs while an existing Ledger's reference index catches up.
 - **Restart managed Claude Code after exit**: A seated coordinator can start one fresh conversation in the same terminal and seat a new Member in the original Role after the Worker verifies it.
 - **Recover Delivery after a brief observation gap**: Keep verified pane observations when a refresh reaches its deadline. A bound Message notice can wait for its destination observation to return within the original admission deadline.
 - **Resume Delivery after a Worker retirement pause**: An offered Task or bound Message notice can be delivered after the same Worker generation resumes.

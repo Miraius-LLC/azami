@@ -188,37 +188,7 @@ async fn resolve_task_targets(
     let mut seen = std::collections::HashSet::new();
     for target in targets {
         let target = if let Some(reference) = azami_formation::ShortReference::parse(target) {
-            let low = format!("task:assign-{reference}");
-            let high = format!("{low}g");
-            let connection = transaction.connection();
-            let suffix_filter = match &connection {
-                LedgerConnection::Sqlite(_) => "substr(task_id, 13) NOT GLOB '*[^0-9a-f]*'",
-                LedgerConnection::Postgres(_) => "substring(task_id from 13) !~ '[^0-9a-f]'",
-            };
-            let sql = format!(
-                "SELECT task_id, run_id FROM azami_task_references
-                 WHERE task_id >= $1 AND task_id < $2 AND length(task_id) = 44 AND {suffix_filter}
-                   AND EXISTS (SELECT 1 FROM azami_task_reference_backfill
-                     WHERE singleton = 1 AND indexed_sequence >= target_sequence)
-                 ORDER BY task_id, run_id LIMIT 2"
-            );
-            let candidates = match connection {
-                LedgerConnection::Sqlite(conn) => {
-                    sqlx::query_as::<_, (String, String)>(sqlx::AssertSqlSafe(sql.as_str()))
-                        .bind(&low)
-                        .bind(&high)
-                        .fetch_all(conn)
-                        .await
-                }
-                LedgerConnection::Postgres(conn) => {
-                    sqlx::query_as::<_, (String, String)>(sqlx::AssertSqlSafe(sql.as_str()))
-                        .bind(&low)
-                        .bind(&high)
-                        .fetch_all(conn)
-                        .await
-                }
-            }
-            .map_err(|_| LedgerError::Read)?;
+            let candidates = task_reference_candidates(transaction, reference).await?;
             let [(id, run)] = candidates.as_slice() else {
                 return Err(LedgerError::TaskFullIdRequired);
             };
@@ -737,4 +707,41 @@ async fn committed_member_command(
         _ => return Ok(None),
     };
     Ok(Some((placement, record)))
+}
+
+pub(super) async fn task_reference_candidates(
+    transaction: &mut LedgerTransaction,
+    reference: azami_formation::ShortReference,
+) -> Result<Vec<(String, String)>, LedgerError> {
+    let low = format!("task:assign-{reference}");
+    let high = format!("{low}g");
+    let connection = transaction.connection();
+    let suffix_filter = match &connection {
+        LedgerConnection::Sqlite(_) => "substr(task_id, 13) NOT GLOB '*[^0-9a-f]*'",
+        LedgerConnection::Postgres(_) => "substring(task_id from 13) !~ '[^0-9a-f]'",
+    };
+    let sql = format!(
+        "SELECT task_id, run_id FROM azami_task_references
+         WHERE task_id >= $1 AND task_id < $2 AND length(task_id) = 44 AND {suffix_filter}
+           AND EXISTS (SELECT 1 FROM azami_task_reference_backfill
+             WHERE singleton = 1 AND indexed_sequence >= target_sequence)
+         ORDER BY task_id, run_id LIMIT 2"
+    );
+    match connection {
+        LedgerConnection::Sqlite(conn) => {
+            sqlx::query_as::<_, (String, String)>(sqlx::AssertSqlSafe(sql.as_str()))
+                .bind(&low)
+                .bind(&high)
+                .fetch_all(conn)
+                .await
+        }
+        LedgerConnection::Postgres(conn) => {
+            sqlx::query_as::<_, (String, String)>(sqlx::AssertSqlSafe(sql.as_str()))
+                .bind(&low)
+                .bind(&high)
+                .fetch_all(conn)
+                .await
+        }
+    }
+    .map_err(|_| LedgerError::Read)
 }
