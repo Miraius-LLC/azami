@@ -536,7 +536,12 @@ For automation, use `azami setup --yes` (`-y`). With no terminal, setup
 requires that explicit choice before writing. `--agent codex` or
 `--agent claude` selects just that agent's skills and receipt hooks.
 Setup reports the outcome for each component and shows existing
-registration commands for missing credentials. Enabling the Herdr
+registration commands for missing credentials. A component whose status
+cannot be checked stays visible and cannot be selected. A check or
+installation failure yields `setup_incomplete` with exit status 5
+and `retry_safe: false`. With `--json`, its standard error report includes `setup.steps` with component outcomes
+and the original diagnostics of failed steps. Use the reported next
+commands to handle those steps individually. Enabling the Herdr
 plugin takes an explicit interactive choice or `herdr plugin enable azami`.
 
 Update the binary through its original package channel. Run

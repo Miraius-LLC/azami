@@ -41,6 +41,35 @@ impl OperatorRead {
     }
 }
 
+#[derive(Debug, Error)]
+pub enum SetupHerdrError {
+    #[error("Herdr did not respond within {0} seconds.")]
+    Timeout(u64),
+    #[error("Herdr returned {0}.")]
+    Exit(std::process::ExitStatus),
+    #[error("Herdr could not connect to its service ({0}).")]
+    Connection(std::process::ExitStatus),
+    #[error("Herdr returned invalid plugin status JSON (line {line}, column {column}).")]
+    InvalidStatus { line: usize, column: usize },
+    #[error("The Herdr operation could not access its target: {0}.")]
+    Io(#[from] std::io::Error),
+}
+
+impl SetupHerdrError {
+    fn message(&self, language: Language) -> String {
+        let (key, detail) = match self {
+            Self::Timeout(seconds) => ("cli-error-setup-herdr-timeout", seconds.to_string()),
+            Self::Exit(status) => ("cli-error-setup-herdr-exit", status.to_string()),
+            Self::Connection(status) => ("cli-error-setup-herdr-connection", status.to_string()),
+            Self::InvalidStatus { line, column } => {
+                ("cli-error-setup-herdr-status", format!("{line}:{column}"))
+            }
+            Self::Io(error) => ("cli-error-setup-herdr-io", error.to_string()),
+        };
+        crate::diagnostics::render(language, key, &[("detail", MessageValue::Text(&detail))])
+    }
+}
+
 /// Failure categories shared by CLI commands.
 #[derive(Debug, Error)]
 #[error("{}", self.report().message)]
@@ -321,7 +350,17 @@ pub enum Failure {
     #[error("The selected agent was not detected.")]
     SetupAgentUnavailable,
     #[error("Herdr could not configure the Azami plugin.")]
-    SetupHerdrFailed,
+    SetupHerdrFailed {
+        path: std::path::PathBuf,
+        next: String,
+        #[source]
+        reason: SetupHerdrError,
+    },
+    #[error("Some setup components could not be checked or installed.")]
+    SetupIncomplete {
+        setup: Box<serde_json::Value>,
+        next_commands: Vec<String>,
+    },
     #[error("This installation does not contain the Azami Herdr manifest.")]
     SetupHerdrManifestMissing,
     #[error("The recorded Message could not be displayed.")]
@@ -406,6 +445,8 @@ pub struct FailureReport<'a> {
     pub next_commands: Vec<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub diagnostic: Option<crate::Diagnostic>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub setup: Option<&'a serde_json::Value>,
     pub exit_code: u8,
     /// Typed manual recovery that cannot be expressed as a CLI command.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -579,6 +620,11 @@ impl Failure {
             } else {
                 message
             };
+            if let crate::hook_settings::SettingsFailure::Read(error)
+            | crate::hook_settings::SettingsFailure::WriteIo(error) = cause
+            {
+                report.message.push_str(&format!(" {error}."));
+            }
             return report;
         }
         if let Self::SelectedMember { run, member, error } = self {
@@ -1066,12 +1112,8 @@ impl Failure {
             Self::SetupAgentUnavailable => {
                 ("setup_agent_unavailable", false, "azami setup --help", 2)
             }
-            Self::SetupHerdrFailed => (
-                "setup_herdr_failed",
-                false,
-                "herdr plugin list --plugin azami",
-                5,
-            ),
+            Self::SetupHerdrFailed { next, .. } => ("setup_herdr_failed", false, next.as_str(), 5),
+            Self::SetupIncomplete { .. } => ("setup_incomplete", false, "azami setup --help", 5),
             Self::SetupHerdrManifestMissing => (
                 "setup_herdr_manifest_missing",
                 false,
@@ -1310,6 +1352,9 @@ impl Failure {
             },
             retry_safe,
             next_commands: match self {
+                Self::SetupIncomplete { next_commands, .. } => {
+                    next_commands.iter().map(String::as_str).collect()
+                }
                 Self::TaskWaitTimeout {
                     open: Some((_, list)),
                     ..
@@ -1358,6 +1403,10 @@ impl Failure {
                             .then_some(crate::DiagnosticReason::MemberBindingRejected)
                     })
                     .map(crate::Diagnostic::credential),
+            },
+            setup: match self {
+                Self::SetupIncomplete { setup, .. } => Some(setup),
+                _ => None,
             },
             exit_code,
             abandon_after_unix_ms,
@@ -1765,6 +1814,9 @@ impl Failure {
             .or_else(|| product_message(Language::English, &key))
             .unwrap_or_else(|| format!("Command failed ({code})."));
         match self {
+            Self::SetupHerdrFailed { reason, .. } => {
+                format!("{message} {}", reason.message(language))
+            }
             Self::InvalidConfiguration { diagnostic } | Self::AgentLaunch { diagnostic } => {
                 format!("{message} {diagnostic}")
             }

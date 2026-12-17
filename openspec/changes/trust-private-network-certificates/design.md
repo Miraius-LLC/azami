@@ -123,6 +123,16 @@ keep binary acquisition with the package channel. The
 [stable update TODO](../../../TODO.md) remains open: it requires hooks
 and skills to converge without a user command, beyond this explicit setup.
 
+**Component diagnostics.** Check available providers and their readable
+local state before showing the checklist. If a check fails, keep the
+component visible with the cause and prevent selection. Use the read-only
+Herdr executable probe before confirmation and read the plugin registry
+only when applying the plan because Herdr may create its registry lock
+during offline lookup. Installation errors carry the existing typed
+diagnostic, failed operation, target when known, and the standalone next
+command. Keep independent successes and return one failed setup result if
+any component check or installation fails.
+
 ### Setup arguments
 
 The [installer comparison](../../../docs/research/operator-code-authentication.md#setup-argument-precedents)

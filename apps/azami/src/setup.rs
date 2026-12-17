@@ -6,7 +6,7 @@ use std::{
 };
 
 use azami_cli::{
-    Failure, Language, SuccessReport, setup_message,
+    Failure, Language, SetupHerdrError, SuccessReport, setup_message,
     skills::{self, Agent, SkillsCommand},
     write_json,
 };
@@ -58,40 +58,79 @@ impl Component {
         }
     }
 
+    fn path(self, herdr: Option<&Path>, operation: Operation) -> Option<PathBuf> {
+        match self {
+            Self::Hooks(agent) => azami_cli::agent_hook_settings_path(agent),
+            Self::HerdrPlugin if matches!(operation, Operation::Detect) => {
+                herdr.map(Path::to_owned)
+            }
+            Self::HerdrPlugin => bundled_manifest(),
+            Self::Skills(_) | Self::WorkerService => None,
+        }
+    }
+
+    async fn inspect(self, herdr: Option<&Path>) -> Result<(), Failure> {
+        match self {
+            Self::Skills(agent) => skills::inspect_agent_skills(agent).map_err(Failure::from),
+            Self::Hooks(agent) => azami_cli::inspect_agent_hook_settings(agent),
+            Self::HerdrPlugin => {
+                let herdr = herdr.expect("detected Herdr executable");
+                let mut process = herdr_process(herdr);
+                // The offline plugin list can create the Herdr lock file.
+                // The executable probe is read-only before setup is confirmed.
+                herdr_action(process.arg("--version"), herdr, "herdr --version")
+                    .await
+                    .map(|_| ())
+            }
+            Self::WorkerService => {
+                #[cfg(any(target_os = "macos", target_os = "linux"))]
+                if !worker_needs_enrollment()? {
+                    super::worker_service::inspect_setup_state()?;
+                }
+                Ok(())
+            }
+        }
+    }
+
     async fn install(
         self,
         non_interactive: bool,
         herdr: Option<&Path>,
         json: bool,
         language: Language,
-    ) -> Result<Outcome, Failure> {
+    ) -> Result<Outcome, (Operation, Box<Failure>)> {
+        let install_error = |error| (Operation::Install, Box::new(error));
         match self {
             Self::Skills(agent) => skills::execute_to(
                 SkillsCommand::Install { agent: Some(agent) },
                 json,
                 if json { Language::English } else { language },
                 io::sink(),
-            )?,
+                !json,
+            )
+            .map_err(install_error)?,
             Self::Hooks(agent) => {
-                let outcome = super::install_hooks(Some(agent))?;
+                let outcome = super::install_hooks(Some(agent)).map_err(install_error)?;
                 if !json {
                     outcome
                         .write(io::stderr().lock(), false, language)
-                        .map_err(Failure::OutputFailed)?;
+                        .map_err(|error| install_error(Failure::OutputFailed(error)))?;
                 }
             }
             Self::HerdrPlugin => {
-                return install_herdr(
-                    herdr.expect("Herdr plugin selection requires detected Herdr"),
-                    non_interactive,
-                )
-                .await;
+                let herdr = herdr.expect("Herdr plugin selection requires detected Herdr");
+                let plugins = inspect_herdr(herdr)
+                    .await
+                    .map_err(|error| (Operation::Detect, Box::new(error)))?;
+                return install_herdr(herdr, plugins, non_interactive)
+                    .await
+                    .map_err(install_error);
             }
             Self::WorkerService => {
                 #[cfg(any(target_os = "macos", target_os = "linux"))]
                 {
                     use azami_cli::WorkerCommand;
-                    if worker_needs_enrollment()? {
+                    if worker_needs_enrollment().map_err(install_error)? {
                         return Ok(Outcome::Deferred);
                     }
                     super::worker_service::run_with_output(
@@ -104,7 +143,8 @@ impl Component {
                         language,
                         false,
                     )
-                    .await?;
+                    .await
+                    .map_err(install_error)?;
                 }
             }
         }
@@ -120,6 +160,7 @@ enum Outcome {
     Disabled,
     Deferred,
     Failed,
+    Unavailable,
 }
 impl Outcome {
     fn key(self) -> &'static str {
@@ -129,8 +170,16 @@ impl Outcome {
             Self::Disabled => "disabled",
             Self::Deferred => "deferred",
             Self::Failed => "failed",
+            Self::Unavailable => "unavailable",
         }
     }
+}
+
+#[derive(Clone, Copy, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum Operation {
+    Detect,
+    Install,
 }
 
 #[derive(Serialize)]
@@ -139,9 +188,75 @@ struct Step {
     component: Component,
     outcome: Outcome,
     #[serde(skip_serializing_if = "Option::is_none")]
-    diagnostic: Option<serde_json::Value>,
+    operation: Option<Operation>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    path: Option<String>,
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "serialize_diagnostic"
+    )]
+    diagnostic: Option<Failure>,
     #[serde(skip_serializing_if = "Option::is_none")]
     next_command: Option<String>,
+}
+
+fn serialize_diagnostic<S: serde::Serializer>(
+    error: &Option<Failure>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    error.as_ref().map(Failure::report).serialize(serializer)
+}
+
+impl Step {
+    fn new(component: Component) -> Self {
+        Self {
+            component,
+            outcome: Outcome::Skipped,
+            operation: None,
+            path: None,
+            diagnostic: None,
+            next_command: None,
+        }
+    }
+
+    fn available(&self) -> bool {
+        !matches!(self.outcome, Outcome::Unavailable)
+    }
+
+    fn fail(&mut self, operation: Operation, error: Failure, herdr: Option<&Path>) {
+        self.outcome = match operation {
+            Operation::Detect => Outcome::Unavailable,
+            Operation::Install => Outcome::Failed,
+        };
+        self.operation = Some(operation);
+        self.path = match &error {
+            Failure::SetupHerdrFailed { path, .. } => Some(path.clone()),
+            Failure::Skills(error) => error.path().map(Path::to_owned),
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            Failure::Service(_) if matches!(self.component, Component::WorkerService) => {
+                super::worker_service::setup_definition()
+            }
+            _ => self.component.path(herdr, operation),
+        }
+        .map(|path| path.to_string_lossy().into_owned());
+        self.next_command = Some(match (&error, self.component, operation) {
+            (Failure::SetupHerdrFailed { next, .. }, _, _) => next.clone(),
+            (_, Component::Skills(_), Operation::Detect) => "azami skills status".into(),
+            (_, Component::WorkerService, Operation::Detect) => "azami worker status".into(),
+            _ => self.component.retry(),
+        });
+        self.diagnostic = Some(error);
+    }
+
+    fn reason(&self, language: Language) -> Option<String> {
+        let diagnostic = self.diagnostic.as_ref()?.terminal_report(language);
+        Some(match (&self.path, self.diagnostic.as_ref()?) {
+            (Some(path), error) if !matches!(error, Failure::Skills(_)) => {
+                format!("{} ({path:?})", diagnostic.message)
+            }
+            _ => diagnostic.message,
+        })
+    }
 }
 
 #[derive(Serialize)]
@@ -172,51 +287,67 @@ pub(super) async fn run(
     if !yes && (json || !io::stdin().is_terminal() || !io::stderr().is_terminal()) {
         return Err(Failure::SetupTerminalRequired);
     }
-    let detected_agents = skills::detected_agents();
-    if agent.is_some_and(|agent| !detected_agents.contains(&agent)) {
-        return Err(Failure::SetupAgentUnavailable);
-    }
     let herdr = skills::executable_on_path("herdr");
     let mut report = Report {
         os: std::env::consts::OS,
         service_manager: SERVICE_MANAGER,
-        detected_agents,
+        detected_agents: Vec::new(),
         herdr_detected: herdr.is_some(),
         steps: Vec::new(),
         registration_commands: Vec::new(),
     };
-    let mut components = Vec::new();
     for provider in [Agent::Claude, Agent::Codex]
         .into_iter()
-        .filter(|provider| {
-            report.detected_agents.contains(provider)
-                && agent.is_none_or(|agent| *provider == agent)
-        })
+        .filter(|provider| agent.is_none_or(|agent| *provider == agent))
     {
-        components.extend([Component::Skills(provider), Component::Hooks(provider)]);
+        match skills::probe_agent(provider) {
+            Ok(true) => {
+                report.detected_agents.push(provider);
+                report.steps.extend([
+                    Step::new(Component::Skills(provider)),
+                    Step::new(Component::Hooks(provider)),
+                ]);
+            }
+            Ok(false) if agent.is_some() => return Err(Failure::SetupAgentUnavailable),
+            Ok(false) => {}
+            Err(error) => {
+                // An inaccessible configuration is different from an absent provider.
+                let mut step = Step::new(Component::Skills(provider));
+                step.fail(Operation::Detect, error.into(), None);
+                report.steps.push(step);
+                report.steps.push(Step::new(Component::Hooks(provider)));
+            }
+        }
     }
     if agent.is_none() {
         if herdr.is_some() && SERVICE_MANAGER.is_some() {
-            components.push(Component::HerdrPlugin);
+            report.steps.push(Step::new(Component::HerdrPlugin));
         }
         if SERVICE_MANAGER.is_some() {
-            components.push(Component::WorkerService);
+            report.steps.push(Step::new(Component::WorkerService));
+        }
+    }
+    for step in &mut report.steps {
+        if step.available()
+            && let Err(error) = step.component.inspect(herdr.as_deref()).await
+        {
+            step.fail(Operation::Detect, error, herdr.as_deref());
         }
     }
     let selected = if yes {
         if !json {
             show_detection(&report, language);
         }
-        vec![true; components.len()]
+        report.steps.iter().map(Step::available).collect()
     } else {
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         {
             let mut preferences = preferences::editable(language, language_explicit);
-            let selected = if components.is_empty() && preferences.is_empty() {
+            let selected = if report.steps.is_empty() && preferences.is_empty() {
                 show_detection(&report, language);
                 Vec::new()
             } else {
-                let Some(selected) = terminal::select(&components, &mut preferences, language)
+                let Some(selected) = terminal::select(&report.steps, &mut preferences, language)
                     .map_err(Failure::OutputFailed)?
                 else {
                     return Ok(());
@@ -235,45 +366,51 @@ pub(super) async fn run(
         #[cfg(not(any(target_os = "macos", target_os = "linux")))]
         return Err(Failure::SetupTerminalRequired);
     };
-    for (component, selected) in components.into_iter().zip(selected) {
-        let mut step = Step {
-            component,
-            outcome: Outcome::Skipped,
-            diagnostic: None,
-            next_command: None,
-        };
-        if selected {
-            if !yes {
-                eprintln!("  … {}", component.label(language));
-            }
-            match component
-                .install(yes, herdr.as_deref(), json, language)
-                .await
-            {
-                Ok(outcome) => {
-                    step.outcome = outcome;
-                    if matches!(outcome, Outcome::Disabled) {
-                        step.next_command = Some("herdr plugin enable azami".into());
-                    }
-                }
-                Err(error) => {
-                    step.outcome = Outcome::Failed;
-                    step.next_command = Some(component.retry());
-                    if json {
-                        step.diagnostic = Some(
-                            serde_json::to_value(error.report())
-                                .map_err(|error| Failure::OutputFailed(error.into()))?,
-                        );
-                    } else {
-                        eprintln!("{}", error.terminal_report(language));
-                    }
-                }
-            }
+    for (step, selected) in report.steps.iter_mut().zip(selected) {
+        if !selected || !step.available() {
+            continue;
         }
-        report.steps.push(step);
+        let component = step.component;
+        if !yes {
+            eprintln!("  … {}", component.label(language));
+        }
+        match component
+            .install(yes, herdr.as_deref(), json, language)
+            .await
+        {
+            Ok(outcome) => {
+                step.outcome = outcome;
+                if matches!(outcome, Outcome::Disabled) {
+                    step.next_command = Some("herdr plugin enable azami".into());
+                }
+            }
+            Err((operation, error)) => step.fail(operation, *error, herdr.as_deref()),
+        }
     }
     report.registration_commands = registration_commands();
+    let mut next_commands = Vec::new();
+    for step in &report.steps {
+        if step.diagnostic.is_some()
+            && let Some(command) = &step.next_command
+            && !next_commands.contains(command)
+        {
+            next_commands.push(command.clone());
+        }
+    }
+    let failure = if next_commands.is_empty() {
+        None
+    } else {
+        Some(Failure::SetupIncomplete {
+            setup: serde_json::to_value(&report)
+                .map_err(|error| Failure::OutputFailed(error.into()))?
+                .into(),
+            next_commands,
+        })
+    };
     if json {
+        if let Some(failure) = failure {
+            return Err(failure);
+        }
         return write_json(io::stdout().lock(), &SuccessReport { result: report })
             .map_err(Failure::OutputFailed);
     }
@@ -290,7 +427,30 @@ pub(super) async fn run(
             setup_message(language, step.outcome.key())
         )
         .map_err(Failure::OutputFailed)?;
-        if let Some(command) = step.next_command {
+        if let (Some(operation), Some(error), Some(reason)) = (
+            step.operation,
+            step.diagnostic.as_ref(),
+            step.reason(language),
+        ) {
+            let key = match operation {
+                Operation::Detect => "detect-operation",
+                Operation::Install => "install-operation",
+            };
+            writeln!(output, "  {}", setup_message(language, key))
+                .map_err(Failure::OutputFailed)?;
+            let mut diagnostic = error.terminal_report(language);
+            diagnostic.message = reason;
+            if let Some(next) = step.next_command.as_deref()
+                && !diagnostic.next_commands.contains(&next)
+            {
+                diagnostic.next_commands.insert(0, next);
+            }
+            for line in diagnostic.to_string().lines() {
+                writeln!(output, "    {line}").map_err(Failure::OutputFailed)?;
+            }
+            writeln!(output, "    exit_code: {}", diagnostic.exit_code)
+                .map_err(Failure::OutputFailed)?;
+        } else if let Some(command) = step.next_command {
             writeln!(output, "  {}: {command}", setup_message(language, "next"))
                 .map_err(Failure::OutputFailed)?;
         }
@@ -302,7 +462,7 @@ pub(super) async fn run(
             writeln!(output, "  {command}").map_err(Failure::OutputFailed)?;
         }
     }
-    Ok(())
+    failure.map_or(Ok(()), Err)
 }
 
 fn show_detection(report: &Report, language: Language) {
@@ -361,7 +521,7 @@ fn worker_needs_enrollment() -> Result<bool, Failure> {
     let home = std::env::var_os("HOME").map(PathBuf::from);
     let xdg = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from);
     let local = azami_cli::LocalConfig::load(xdg.as_deref(), home.as_deref())
-        .map_err(super::worker_config_failure)?;
+        .map_err(super::formation_configuration_failure)?;
     let environment = Environment::capture(|_| None);
     let origin_file = super::worker_origin_path(xdg.as_deref(), home.as_deref());
     let mut settings = resolve_worker(
@@ -402,24 +562,40 @@ struct HerdrPlugin {
     enabled: bool,
 }
 
-async fn install_herdr(herdr: &Path, non_interactive: bool) -> Result<Outcome, Failure> {
-    let output = tokio::process::Command::new(herdr)
-        .args(["plugin", "list", "--plugin", "azami", "--json"])
+const HERDR_STATUS_COMMAND: &str = "herdr plugin list --plugin azami --json";
+const HERDR_TIMEOUT_SECS: u64 = 5;
+
+async fn inspect_herdr(herdr: &Path) -> Result<PluginList, Failure> {
+    let mut process = herdr_process(herdr);
+    process.args(["plugin", "list", "--plugin", "azami", "--json"]);
+    let output = herdr_action(&mut process, herdr, HERDR_STATUS_COMMAND).await?;
+    serde_json::from_slice(&output.stdout).map_err(|error| Failure::SetupHerdrFailed {
+        path: herdr.to_owned(),
+        next: HERDR_STATUS_COMMAND.into(),
+        reason: SetupHerdrError::InvalidStatus {
+            line: error.line(),
+            column: error.column(),
+        },
+    })
+}
+
+fn herdr_process(executable: &Path) -> tokio::process::Command {
+    let mut process = tokio::process::Command::new(executable);
+    process
         .stdin(std::process::Stdio::null())
-        .output()
-        .await
-        .map_err(|_| Failure::SetupHerdrFailed)?;
-    if !output.status.success() {
-        return Err(Failure::SetupHerdrFailed);
-    }
-    let list: PluginList =
-        serde_json::from_slice(&output.stdout).map_err(|_| Failure::SetupHerdrFailed)?;
+        .kill_on_drop(true);
+    process
+}
+
+async fn install_herdr(
+    herdr: &Path,
+    list: PluginList,
+    non_interactive: bool,
+) -> Result<Outcome, Failure> {
     let manifest = bundled_manifest();
     let action = |command: &'static str| {
-        let mut process = tokio::process::Command::new(herdr);
-        process
-            .args(["plugin", command])
-            .stdin(std::process::Stdio::null());
+        let mut process = herdr_process(herdr);
+        process.args(["plugin", command]);
         process
     };
     let enabled = if let Some(plugin) = list.result.plugins.first() {
@@ -428,8 +604,18 @@ async fn install_herdr(herdr: &Path, non_interactive: bool) -> Result<Outcome, F
                 && same_homebrew_package(&plugin.manifest_path, manifest)
         });
         if !replace {
-            if !plugin.manifest_path.is_file() {
-                return Err(Failure::SetupHerdrFailed);
+            let inaccessible = |error| Failure::SetupHerdrFailed {
+                path: plugin.manifest_path.clone(),
+                next: HERDR_STATUS_COMMAND.into(),
+                reason: SetupHerdrError::Io(error),
+            };
+            if !plugin
+                .manifest_path
+                .metadata()
+                .map_err(inaccessible)?
+                .is_file()
+            {
+                return Err(inaccessible(io::Error::from(io::ErrorKind::InvalidData)));
             }
             if plugin.enabled {
                 return Ok(Outcome::Ready);
@@ -437,7 +623,12 @@ async fn install_herdr(herdr: &Path, non_interactive: bool) -> Result<Outcome, F
             if non_interactive {
                 return Ok(Outcome::Disabled);
             }
-            herdr_action(action("enable").arg("azami")).await?;
+            herdr_action(
+                action("enable").arg("azami"),
+                &plugin.manifest_path,
+                "herdr plugin enable azami",
+            )
+            .await?;
             return Ok(Outcome::Ready);
         }
         plugin.enabled || !non_interactive
@@ -446,7 +637,11 @@ async fn install_herdr(herdr: &Path, non_interactive: bool) -> Result<Outcome, F
     };
     let manifest = manifest.ok_or(Failure::SetupHerdrManifestMissing)?;
     let flag = if enabled { "--enabled" } else { "--disabled" };
-    herdr_action(action("link").arg(manifest).arg(flag)).await?;
+    let next = format!(
+        "herdr plugin link {} {flag}",
+        azami_cli::quote_shell_word(&manifest.to_string_lossy())
+    );
+    herdr_action(action("link").arg(&manifest).arg(flag), &manifest, &next).await?;
     Ok(if enabled {
         Outcome::Ready
     } else {
@@ -465,16 +660,35 @@ fn same_homebrew_package(previous: &Path, current: &Path) -> bool {
     cellar_formula(previous).is_some_and(|formula| cellar_formula(current) == Some(formula))
 }
 
-async fn herdr_action(process: &mut tokio::process::Command) -> Result<(), Failure> {
-    let output = process
-        .output()
-        .await
-        .map_err(|_| Failure::SetupHerdrFailed)?;
-    output
-        .status
-        .success()
-        .then_some(())
-        .ok_or(Failure::SetupHerdrFailed)
+async fn herdr_action(
+    process: &mut tokio::process::Command,
+    path: &Path,
+    next: &str,
+) -> Result<std::process::Output, Failure> {
+    let failed = |reason| Failure::SetupHerdrFailed {
+        path: path.to_owned(),
+        next: next.into(),
+        reason,
+    };
+    let output = tokio::time::timeout(
+        std::time::Duration::from_secs(HERDR_TIMEOUT_SECS),
+        process.output(),
+    )
+    .await
+    .map_err(|_| failed(SetupHerdrError::Timeout(HERDR_TIMEOUT_SECS)))?
+    .map_err(|error| failed(error.into()))?;
+    if output.status.success() {
+        return Ok(output);
+    }
+    // Manager output can contain inherited environment values. Classify known
+    // connection errors without relaying the child output.
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let reason = if stderr.contains("Connection refused") || stderr.contains("failed to connect") {
+        SetupHerdrError::Connection(output.status)
+    } else {
+        SetupHerdrError::Exit(output.status)
+    };
+    Err(failed(reason))
 }
 
 fn bundled_manifest() -> Option<PathBuf> {

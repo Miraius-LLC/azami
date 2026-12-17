@@ -244,8 +244,7 @@ async fn repeat_worker_install_keeps_running_pid_and_leaves_stopped_jobs_alone()
             &manager,
             None,
             &command,
-            false,
-            Language::English,
+            Some((false, Language::English)),
             Some(OsStr::new(MINIMAL_PATH)),
         )
         .await
