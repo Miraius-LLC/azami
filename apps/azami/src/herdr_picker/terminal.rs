@@ -14,7 +14,7 @@ use crossterm::{
 };
 use unicode_width::UnicodeWidthChar;
 
-use crate::terminal_screen::{Screen, clip, plain};
+use crate::terminal_screen::{Screen, clip, plain, wrap};
 
 use super::{Edit, Outcome, PaneState, Popup, Tab, label};
 
@@ -185,36 +185,6 @@ pub(super) fn draw(
         )?;
     }
     output.flush()
-}
-
-fn wrap(value: &str, width: u16) -> Vec<String> {
-    let mut lines = Vec::new();
-    let mut line = String::new();
-    let mut columns = 0;
-    for word in value.split_whitespace() {
-        let length: usize = word.chars().filter_map(UnicodeWidthChar::width).sum();
-        if !line.is_empty() && columns + 1 + length > usize::from(width) {
-            lines.push(std::mem::take(&mut line));
-            columns = 0;
-        }
-        if !line.is_empty() {
-            line.push(' ');
-            columns += 1;
-        }
-        for character in plain(word).chars() {
-            let size = character.width().unwrap_or(0);
-            if columns + size > usize::from(width) && !line.is_empty() {
-                lines.push(std::mem::take(&mut line));
-                columns = 0;
-            }
-            if size <= usize::from(width) {
-                line.push(character);
-                columns += size;
-            }
-        }
-    }
-    lines.push(line);
-    lines
 }
 
 fn pane_identity(index: Option<usize>, node: &str, pane: &str) -> String {

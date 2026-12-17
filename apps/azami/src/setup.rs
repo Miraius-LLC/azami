@@ -47,12 +47,7 @@ impl Component {
             Self::Hooks(agent) => format!("azami hooks install --agent {}", agent.name()),
             Self::HerdrPlugin => bundled_manifest().map_or_else(
                 || "herdr plugin link --help".into(),
-                |manifest| {
-                    format!(
-                        "herdr plugin link {} --disabled",
-                        azami_cli::quote_shell_word(&manifest.to_string_lossy())
-                    )
-                },
+                |manifest| herdr_link_command(&manifest, "--disabled"),
             ),
             Self::WorkerService => "azami worker install".into(),
         }
@@ -98,7 +93,7 @@ impl Component {
         herdr: Option<&Path>,
         json: bool,
         language: Language,
-    ) -> Result<Outcome, (Operation, Box<Failure>)> {
+    ) -> Result<(Outcome, Option<String>), (Operation, Box<Failure>)> {
         let install_error = |error| (Operation::Install, Box::new(error));
         match self {
             Self::Skills(agent) => skills::execute_to(
@@ -131,7 +126,7 @@ impl Component {
                 {
                     use azami_cli::WorkerCommand;
                     if worker_needs_enrollment().map_err(install_error)? {
-                        return Ok(Outcome::Deferred);
+                        return Ok((Outcome::Deferred, None));
                     }
                     super::worker_service::run_with_output(
                         None,
@@ -148,7 +143,7 @@ impl Component {
                 }
             }
         }
-        Ok(Outcome::Ready)
+        Ok((Outcome::Ready, None))
     }
 }
 
@@ -378,11 +373,9 @@ pub(super) async fn run(
             .install(yes, herdr.as_deref(), json, language)
             .await
         {
-            Ok(outcome) => {
+            Ok((outcome, next_command)) => {
                 step.outcome = outcome;
-                if matches!(outcome, Outcome::Disabled) {
-                    step.next_command = Some("herdr plugin enable azami".into());
-                }
+                step.next_command = next_command;
             }
             Err((operation, error)) => step.fail(operation, *error, herdr.as_deref()),
         }
@@ -560,6 +553,12 @@ struct Plugins {
 struct HerdrPlugin {
     manifest_path: PathBuf,
     enabled: bool,
+    source: Option<HerdrPluginSource>,
+}
+
+#[derive(serde::Deserialize)]
+struct HerdrPluginSource {
+    kind: String,
 }
 
 const HERDR_STATUS_COMMAND: &str = "herdr plugin list --plugin azami --json";
@@ -591,7 +590,7 @@ async fn install_herdr(
     herdr: &Path,
     list: PluginList,
     non_interactive: bool,
-) -> Result<Outcome, Failure> {
+) -> Result<(Outcome, Option<String>), Failure> {
     let manifest = bundled_manifest();
     let action = |command: &'static str| {
         let mut process = herdr_process(herdr);
@@ -599,10 +598,15 @@ async fn install_herdr(
         process
     };
     let enabled = if let Some(plugin) = list.result.plugins.first() {
-        let replace = manifest.as_ref().is_some_and(|manifest| {
-            manifest != &plugin.manifest_path
-                && same_homebrew_package(&plugin.manifest_path, manifest)
-        });
+        let local = plugin
+            .source
+            .as_ref()
+            .is_some_and(|source| source.kind == "local");
+        let replace = (local || plugin.source.is_none())
+            && manifest.as_ref().is_some_and(|manifest| {
+                manifest != &plugin.manifest_path
+                    && same_homebrew_package(&plugin.manifest_path, manifest)
+            });
         if !replace {
             let inaccessible = |error| Failure::SetupHerdrFailed {
                 path: plugin.manifest_path.clone(),
@@ -618,18 +622,26 @@ async fn install_herdr(
                 return Err(inaccessible(io::Error::from(io::ErrorKind::InvalidData)));
             }
             if plugin.enabled {
-                return Ok(Outcome::Ready);
+                return Ok((Outcome::Ready, None));
             }
-            if non_interactive {
-                return Ok(Outcome::Disabled);
+            if local
+                || (plugin.source.is_none() && manifest.as_ref() == Some(&plugin.manifest_path))
+            {
+                if non_interactive {
+                    return Ok((
+                        Outcome::Disabled,
+                        Some(herdr_link_command(&plugin.manifest_path, "--enabled")),
+                    ));
+                }
+                link_herdr(herdr, &plugin.manifest_path, "--enabled").await?;
+            } else {
+                const ENABLE: &str = "herdr plugin enable azami";
+                if non_interactive {
+                    return Ok((Outcome::Disabled, Some(ENABLE.into())));
+                }
+                herdr_action(action("enable").arg("azami"), &plugin.manifest_path, ENABLE).await?;
             }
-            herdr_action(
-                action("enable").arg("azami"),
-                &plugin.manifest_path,
-                "herdr plugin enable azami",
-            )
-            .await?;
-            return Ok(Outcome::Ready);
+            return Ok((Outcome::Ready, None));
         }
         plugin.enabled || !non_interactive
     } else {
@@ -637,16 +649,29 @@ async fn install_herdr(
     };
     let manifest = manifest.ok_or(Failure::SetupHerdrManifestMissing)?;
     let flag = if enabled { "--enabled" } else { "--disabled" };
-    let next = format!(
+    link_herdr(herdr, &manifest, flag).await?;
+    Ok(if enabled {
+        (Outcome::Ready, None)
+    } else {
+        (
+            Outcome::Disabled,
+            Some(herdr_link_command(&manifest, "--enabled")),
+        )
+    })
+}
+
+fn herdr_link_command(manifest: &Path, flag: &str) -> String {
+    format!(
         "herdr plugin link {} {flag}",
         azami_cli::quote_shell_word(&manifest.to_string_lossy())
-    );
-    herdr_action(action("link").arg(&manifest).arg(flag), &manifest, &next).await?;
-    Ok(if enabled {
-        Outcome::Ready
-    } else {
-        Outcome::Disabled
-    })
+    )
+}
+
+async fn link_herdr(herdr: &Path, manifest: &Path, flag: &str) -> Result<(), Failure> {
+    let mut process = herdr_process(herdr);
+    process.args(["plugin", "link"]).arg(manifest).arg(flag);
+    herdr_action(&mut process, manifest, &herdr_link_command(manifest, flag)).await?;
+    Ok(())
 }
 
 fn same_homebrew_package(previous: &Path, current: &Path) -> bool {
@@ -683,7 +708,10 @@ async fn herdr_action(
     // Manager output can contain inherited environment values. Classify known
     // connection errors without relaying the child output.
     let stderr = String::from_utf8_lossy(&output.stderr);
-    let reason = if stderr.contains("Connection refused") || stderr.contains("failed to connect") {
+    let reason = if stderr.contains("Connection refused")
+        || stderr.contains("failed to connect")
+        || stderr.contains("server_not_running")
+    {
         SetupHerdrError::Connection(output.status)
     } else {
         SetupHerdrError::Exit(output.status)

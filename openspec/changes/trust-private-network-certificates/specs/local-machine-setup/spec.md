@@ -89,6 +89,12 @@ substitute for explicit consent.
 - **AND** setup leaves settings and installations unchanged until the person presses Enter on the review
 - **AND** after submission, setup saves the indicated changes and runs only the checked installers in dependency order, subject to their consent and ownership rules
 
+#### Scenario: Review the plan in a narrow terminal
+
+- **WHEN** the terminal is too narrow for the controls or plan to fit on one line
+- **THEN** setup wraps the controls and the review text
+- **AND** the person can scroll the review to see the selected components and preference changes
+
 #### Scenario: Cancel before submission
 
 - **WHEN** the person presses Esc or Ctrl-C on the checklist or review
@@ -104,6 +110,12 @@ substitute for explicit consent.
 - **WHEN** a script runs `azami setup --yes --agent codex`
 - **THEN** setup reports the plan and invokes only applicable Codex component installers without prompting
 - **AND** a component that still requires separate consent is reported for individual resolution
+
+#### Scenario: Enable a locally linked Herdr plugin before starting Herdr
+
+- **WHEN** setup has linked the plugin in disabled mode and Herdr is not running
+- **THEN** the explicit enablement command in the setup result works offline
+- **AND** accepting the same enablement in interactive setup works offline
 
 ### Requirement: Report component check and installation failures
 
