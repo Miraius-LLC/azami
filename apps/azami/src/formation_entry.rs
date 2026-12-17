@@ -104,12 +104,22 @@ async fn prepare_entry(
                 "member_selection_no_match" => {
                     Failure::MemberSelection(member_selection::SelectionError::NoMatch)
                 }
+                "member_selection_ambiguous" if !candidates.is_empty() => {
+                    Failure::ReadSeatAmbiguous {
+                        candidates: format_candidates(&candidates),
+                    }
+                }
                 "member_selection_ambiguous" => {
                     Failure::MemberSelection(member_selection::SelectionError::Ambiguous)
                 }
                 "task_full_id_required" => Failure::task_full_id_required(&actor.run),
                 "task_selection_no_match" => {
                     Failure::TaskSelection(task_selection::SelectionError::NoMatch)
+                }
+                "task_selection_ambiguous" if !candidates.is_empty() => {
+                    Failure::ReadTaskAmbiguous {
+                        candidates: format_candidates(&candidates),
+                    }
                 }
                 "task_selection_ambiguous" => {
                     Failure::TaskSelection(task_selection::SelectionError::Ambiguous)
@@ -276,10 +286,12 @@ impl MessageSender<'_> {
             ..Default::default()
         };
         let result = match self {
-            Self::Member(actor, binding) => read_message_from(actor, &request, binding, deadline)
-                .await
-                .and_then(|(_, outcome)| outcome)
-                .map_err(|_| MessageCallError::Unknown)?,
+            Self::Member(actor, binding) => {
+                read_message_from(actor, &request, binding, deadline, &mut None)
+                    .await
+                    .and_then(|(_, outcome)| outcome)
+                    .map_err(|_| MessageCallError::Unknown)?
+            }
             Self::Operator(client) => {
                 let proof = Self::prepare_operator(
                     client,
@@ -948,7 +960,7 @@ pub(super) async fn dispatch_single_task(
                         subcommand: "report",
                         command_id: Some(id.clone()),
                         inspect_command: Some(format!(
-                            "azami task read {} --team={}",
+                            "azami task read {} --team={} --history",
                             azami_cli::quote_shell_word(&target),
                             azami_cli::quote_shell_word(&selected.run)
                         )),
@@ -980,6 +992,7 @@ pub(super) async fn dispatch_single_task(
                     task: Some(&request.assignment_id),
                     after,
                     page_size: request.page_size,
+                    latest: request.latest,
                 },
                 None,
                 false,
@@ -1000,6 +1013,16 @@ pub(super) async fn dispatch_single_task(
                 }
                 return Ok(false);
             };
+            if request.latest
+                && !prepared.scope.capabilities.iter().any(|capability| {
+                    capability == azami_client::formation_entry::LATEST_TASK_REPORT_CAPABILITY
+                })
+            {
+                return Err(azami_cli::TaskReportsArgs::read_failure(
+                    &request,
+                    ClientError::ProtocolIncompatible,
+                ));
+            }
             let selected = actor(&prepared)?;
             request.run_id.clone_from(&selected.run);
             let [task] = prepared.scope.target_ids.as_slice() else {
@@ -1014,6 +1037,7 @@ pub(super) async fn dispatch_single_task(
                     task: Some(&request.assignment_id),
                     after,
                     page_size: request.page_size,
+                    latest: request.latest,
                 },
                 binding,
                 deadline,
@@ -1031,6 +1055,7 @@ pub(super) async fn dispatch_single_task(
             let WireResult::TaskReports(result) = outcome else {
                 return Err(incompatible());
             };
+            azami_cli::TaskReportsArgs::check_reply(&request, &result)?;
             azami_cli::write_task_reports(&mut output, *result, json, language)?;
             (selected, None)
         }
@@ -1127,7 +1152,7 @@ fn shared_task_writes_keep_inspection_context_when_stdout_fails() {
                 report,
                 written,
                 "report-command",
-                "azami task read 'task:fixture' --team='run:fixture'",
+                "azami task read 'task:fixture' --team='run:fixture' --history",
             ),
             (
                 created_output,
@@ -1151,16 +1176,64 @@ fn shared_task_writes_keep_inspection_context_when_stdout_fails() {
     }
 }
 
-pub(super) async fn read_message(
-    team: Option<&str>,
-    request: &azami_client::team_messages::TeamMessageRequest,
-) -> Result<(MemberArgs, Result<WireResult, Failure>), Failure> {
-    let selector = MemberArgs {
-        run: team.unwrap_or_default().into(),
-        as_member: String::new(),
-    };
-    let deadline = deadline()?;
-    read_message_from(&selector, request, &mut None, deadline).await
+#[derive(PartialEq, Eq)]
+pub(super) struct MessageReadContext {
+    pub(super) origin: String,
+    pub(super) team: String,
+    pub(super) member: String,
+    placement: String,
+}
+
+pub(super) struct MessageReader {
+    team: Option<String>,
+    binding: Option<MemberConnectionBinding>,
+    deadline: Instant,
+    context: Option<MessageReadContext>,
+}
+
+impl MessageReader {
+    pub(super) fn new(team: Option<String>) -> Result<Self, Failure> {
+        Ok(Self {
+            team,
+            binding: None,
+            deadline: deadline()?,
+            context: None,
+        })
+    }
+
+    pub(super) fn context(&self) -> &MessageReadContext {
+        self.context
+            .as_ref()
+            .expect("a Message read verified its context")
+    }
+
+    pub(super) async fn read(
+        &mut self,
+        request: &TeamMessageRequest,
+    ) -> Result<(MemberArgs, Result<WireResult, Failure>), Failure> {
+        let selector = MemberArgs {
+            run: self
+                .context
+                .as_ref()
+                .map(|context| &context.team)
+                .or(self.team.as_ref())
+                .cloned()
+                .unwrap_or_default(),
+            as_member: self
+                .context
+                .as_ref()
+                .map(|context| context.member.clone())
+                .unwrap_or_default(),
+        };
+        read_message_from(
+            &selector,
+            request,
+            &mut self.binding,
+            self.deadline,
+            &mut self.context,
+        )
+        .await
+    }
 }
 
 async fn read_message_from(
@@ -1168,12 +1241,31 @@ async fn read_message_from(
     request: &TeamMessageRequest,
     binding: &mut Option<MemberConnectionBinding>,
     deadline: Instant,
+    context: &mut Option<MessageReadContext>,
 ) -> Result<(MemberArgs, Result<WireResult, Failure>), Failure> {
     let intent = Intent::MessageRead(request);
     let Some(proof) = prepare(selector, intent, None, false, binding, deadline).await? else {
         return Err(incompatible());
     };
     let actor = actor(&proof)?;
+    let [placement] = proof.scope.actors.as_slice() else {
+        return Err(incompatible());
+    };
+    let verified = MessageReadContext {
+        origin: binding.as_ref().ok_or_else(incompatible)?.origin.clone(),
+        team: actor.run.clone(),
+        member: actor.as_member.clone(),
+        placement: placement.placement_event_id.clone(),
+    };
+    if context
+        .as_ref()
+        .is_some_and(|previous| previous != &verified)
+    {
+        return Err(Failure::MemberConnection(ClientError::MemberBinding(
+            MemberBindingFailure::BindingChanged,
+        )));
+    }
+    *context = Some(verified);
     let command = WireCommand::ReadMessage(Box::new(request.clone()));
     let result = execute_read(proof, &actor, command, intent, binding, deadline).await;
     Ok((actor, result))
@@ -1700,7 +1792,7 @@ pub(super) async fn rebind_member(
             let seat = result.restored.as_option().ok_or_else(incompatible)?;
             let next = format!("azami task list --team {team}");
             let guidance = rebind_message(language, "continue");
-            let messages = format!("azami message read --team {team}");
+            let messages = format!("azami message read --team {team} --history");
             let inspect = azami_cli::team_inspection_command(&selected.run, args.operator);
             let registrations = &result.registered_deliveries;
             let mut next_commands = vec![&next];

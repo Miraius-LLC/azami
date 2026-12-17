@@ -404,7 +404,7 @@ fn select_named_team(
         placements.retain(|placement| {
             matches!(
                 placement.inferred_task,
-                Some(MemberTaskSelection::One(_) | MemberTaskSelection::Ambiguous)
+                Some(MemberTaskSelection::One(_) | MemberTaskSelection::Ambiguous(_))
             )
         });
         if placements.is_empty() {
@@ -420,6 +420,7 @@ fn select_named_team(
     if candidates.len() == 1 {
         return Ok(candidates.remove(0));
     }
+    candidates.truncate(5);
     let detail = azami_protocol::azami::v1::TeamNameCandidates {
         team_ids: candidates,
         ..Default::default()
@@ -617,7 +618,11 @@ impl WorkerTransport {
                 }));
             };
             if let Some(name) = &team_name {
-                match select_named_team(name, &mut placements, query.infer_task) {
+                match select_named_team(
+                    name,
+                    &mut placements,
+                    scope.route == Route::TaskWrite && query.infer_task,
+                ) {
                     Ok(team) => scope.team = Some(team),
                     Err(error) => return Ok(Err(error)),
                 }
@@ -767,10 +772,17 @@ impl WorkerTransport {
             PrepareFormationEntryResponse {
                 actors,
                 target_ids: scope.targets,
-                capabilities: if matches!(scope.route, Route::TaskWait | Route::TaskWaitOpen) {
-                    vec![azami_protocol::formation_entry::WAIT_BATCH_CAPABILITY.to_owned()]
-                } else {
-                    Vec::new()
+                capabilities: match scope.route {
+                    Route::TaskWait | Route::TaskWaitOpen => {
+                        vec![azami_protocol::formation_entry::WAIT_BATCH_CAPABILITY.to_owned()]
+                    }
+                    Route::TaskRead => {
+                        vec![
+                            azami_protocol::formation_entry::LATEST_TASK_REPORT_CAPABILITY
+                                .to_owned(),
+                        ]
+                    }
+                    _ => Vec::new(),
                 },
                 ..Default::default()
             },
@@ -811,9 +823,17 @@ fn resolve_entry_targets(
     }
     if matches!(authority, Authority::SingleSeat | Authority::ReportReader) && placements.len() > 1
     {
-        return Err(ConnectError::failed_precondition(
-            "member_selection_ambiguous",
-        ));
+        let code = "member_selection_ambiguous";
+        if matches!(scope.route, Route::TaskRead | Route::MessageRead) {
+            let mut teams = placements
+                .iter()
+                .map(|placement| placement.seat.run.0.clone())
+                .collect::<Vec<_>>();
+            teams.sort_unstable();
+            teams.dedup();
+            return Err(read_selection_ambiguous(code, teams));
+        }
+        return Err(ConnectError::failed_precondition(code));
     }
     if scope.targets.is_empty() && matches!(scope.route, Route::TaskRead | Route::TaskWrite) {
         match placements[0].inferred_task.take() {
@@ -821,15 +841,32 @@ fn resolve_entry_targets(
             Some(MemberTaskSelection::None) => {
                 return Err(ConnectError::failed_precondition("task_selection_no_match"));
             }
-            Some(MemberTaskSelection::Ambiguous) => {
-                return Err(ConnectError::failed_precondition(
-                    "task_selection_ambiguous",
-                ));
+            Some(MemberTaskSelection::Ambiguous(tasks)) => {
+                let code = "task_selection_ambiguous";
+                if scope.route == Route::TaskRead {
+                    return Err(read_selection_ambiguous(
+                        code,
+                        tasks.into_iter().map(|task| task.0).collect(),
+                    ));
+                }
+                return Err(ConnectError::failed_precondition(code));
             }
             None => return Err(EntryError::InvalidScope.rpc_error()),
         }
     }
     Ok(())
+}
+
+fn read_selection_ambiguous(code: &'static str, mut ids: Vec<String>) -> ConnectError {
+    ids.truncate(5);
+    let detail = azami_protocol::azami::v1::ReadSelectionCandidates {
+        ids,
+        ..Default::default()
+    };
+    ConnectError::failed_precondition(code).with_detail(connectrpc::ErrorDetail::from_message(
+        "azami.v1.ReadSelectionCandidates",
+        &detail,
+    ))
 }
 
 fn operation_authorized(
@@ -1821,6 +1858,7 @@ impl WorkerTransport {
                     task: Some(&request.assignment_id),
                     after,
                     page_size: request.page_size,
+                    latest: request.latest,
                 })?;
                 if pending.request.targets.as_slice() != [request.assignment_id.as_str()] {
                     return Err(EntryError::Rejected.rpc_error());
@@ -2650,14 +2688,18 @@ mod tests {
                     (NAMED_ORIGIN, &NAMED_CREDENTIAL),
                     |mut placements| {
                         assert_eq!(placements.len(), 2);
-                        Ok(select_named_team(&name, &mut placements, query.infer_task)
-                            .map(|team| (team, placements)))
+                        Ok(select_named_team(
+                            &name,
+                            &mut placements,
+                            route == Route::TaskWrite && query.infer_task,
+                        )
+                        .map(|team| (team, placements)))
                     },
                 )
                 .await
                 .unwrap()
         };
-        let routes = [Route::TaskRead, Route::TaskWrite];
+        let routes = [Route::TaskWrite];
         create(
             &review,
             "named-for-someone-else",
@@ -2672,6 +2714,14 @@ mod tests {
         }
 
         create(&lead, "named-lead-first", &actor).await;
+        assert_eq!(
+            select(Route::TaskRead)
+                .await
+                .unwrap_err()
+                .message
+                .as_deref(),
+            Some("team_name_ambiguous")
+        );
         for route in routes {
             let (team, placements) = select(route).await.unwrap();
             assert_eq!(team, lead.0);
@@ -2690,7 +2740,10 @@ mod tests {
             assert_eq!(team, lead.0);
             assert_eq!(
                 placements[0].inferred_task,
-                Some(MemberTaskSelection::Ambiguous)
+                Some(MemberTaskSelection::Ambiguous(vec![
+                    TaskId("task:named-lead-first".into()),
+                    TaskId("task:named-lead-second".into()),
+                ]))
             );
         }
 

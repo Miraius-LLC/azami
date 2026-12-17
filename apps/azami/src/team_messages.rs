@@ -15,6 +15,11 @@ use sha2::{Digest as _, Sha256};
 use std::io::{IsTerminal as _, Read as _};
 
 use super::*;
+#[cfg(unix)]
+use crate::{
+    formation_entry::{MessageReadContext, MessageReader},
+    unread_messages::UnreadMessages,
+};
 
 const WRITE_HELP: &str = "azami message write --help";
 const READ_HELP: &str = "azami message read --help";
@@ -58,7 +63,8 @@ pub(super) async fn run(
                     command_id: command_id.clone(),
                     ..Default::default()
                 }));
-                let (actor, result) = shared_read(action, args.team.as_deref()).await?;
+                let (actor, result) =
+                    shared_read(action, &mut MessageReader::new(args.team)?).await?;
                 let recovery = lookup_command(&actor.run, &command_id);
                 let result = result.map_err(|error| lookup_failure(error, &recovery))?;
                 return match result {
@@ -80,45 +86,7 @@ pub(super) async fn run(
                     )),
                 };
             }
-            MessageCommand::Read(args) => {
-                let action = Action::Read(Box::new(ReadTeamMessage {
-                    message_id: args.message.unwrap_or_default(),
-                    page_token: args.page_token.unwrap_or_default(),
-                    page_size: args.page_size.unwrap_or_default(),
-                    ..Default::default()
-                }));
-                let (actor, result) = shared_read(action, args.team.as_deref()).await?;
-                let read_command =
-                    format!("azami message read --team={}", quote_shell_word(&actor.run));
-                let result = result.map_err(|error| {
-                    let next = match error {
-                        MessageCallError::FullIdRequired => {
-                            return message_full_id_required(
-                                args.team.as_ref().and(Some(actor.run.as_str())),
-                            );
-                        }
-                        MessageCallError::Source => "azami member show",
-                        MessageCallError::NotFound | MessageCallError::Page => &read_command,
-                        MessageCallError::BodyMissing => "",
-                        _ => READ_HELP,
-                    };
-                    message_failure(error, next)
-                })?;
-                let WireResult::Page(page) = result else {
-                    return Err(message_failure(
-                        ClientError::ProtocolIncompatible.into(),
-                        READ_HELP,
-                    ));
-                };
-                return write_page(
-                    io::stdout().lock(),
-                    &page,
-                    &read_command,
-                    args.page_size,
-                    json,
-                    language,
-                );
-            }
+            MessageCommand::Read(args) => return read_messages(args, json, language).await,
         };
         send(
             args,
@@ -131,15 +99,170 @@ pub(super) async fn run(
 }
 
 #[cfg(unix)]
+async fn read_messages(
+    args: azami_cli::team_messages::MessageReadArgs,
+    json: bool,
+    language: Language,
+) -> Result<(), Failure> {
+    let explicit_team = args.team.is_some();
+    let newest_unread = args.message.is_none()
+        && !args.history
+        && args.page_size.is_none()
+        && args.page_token.is_none();
+    let mut reader = MessageReader::new(args.team)?;
+    let state = UnreadMessages::open();
+    let page = if newest_unread {
+        read_newest_unread(&mut reader, state.as_ref(), explicit_team).await?
+    } else {
+        read_page(
+            &mut reader,
+            ReadTeamMessage {
+                message_id: args.message.unwrap_or_default(),
+                page_token: args.page_token.unwrap_or_default(),
+                page_size: args.page_size.unwrap_or_default(),
+                ..Default::default()
+            },
+            explicit_team,
+        )
+        .await?
+    };
+
+    let context = reader.context();
+    let command = message_history_command(&context.team);
+    crate::private_state::writable_stdout().map_err(Failure::OutputFailed)?;
+    let mut output = io::stdout().lock();
+    write_page(
+        &mut output,
+        &page,
+        &command,
+        args.page_size,
+        newest_unread,
+        json,
+        language,
+    )?;
+    output.flush().map_err(Failure::OutputFailed)?;
+    if let Some(state) = state {
+        for receipt in page
+            .messages
+            .iter()
+            .filter_map(|item| item.receipt.as_option())
+        {
+            state.mark_read(context, receipt);
+        }
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+async fn read_newest_unread(
+    reader: &mut MessageReader,
+    state: Option<&UnreadMessages>,
+    explicit_team: bool,
+) -> Result<TeamMessagePage, Failure> {
+    let mut token = String::new();
+    loop {
+        let page = read_page(
+            reader,
+            ReadTeamMessage {
+                page_token: token.clone(),
+                metadata_only: true,
+                ..Default::default()
+            },
+            explicit_team,
+        )
+        .await?;
+        let context = reader.context();
+        for item in &page.messages {
+            let receipt = item
+                .receipt
+                .as_option()
+                .ok_or_else(message_read_incompatible)?;
+            if !is_recipient(context, receipt) || receipt.message_id.is_empty() {
+                return Err(message_read_incompatible());
+            }
+            if state.is_some_and(|state| state.was_read(context, receipt)) {
+                continue;
+            }
+            let body = read_page(
+                reader,
+                ReadTeamMessage {
+                    message_id: receipt.message_id.clone(),
+                    ..Default::default()
+                },
+                explicit_team,
+            )
+            .await?;
+            if !body.next_page_token.is_empty()
+                || !matches!(
+                    body.messages.as_slice(),
+                    [message] if message.receipt.as_option().is_some_and(|returned| {
+                        returned.message_id == receipt.message_id && is_recipient(reader.context(), returned)
+                    })
+                )
+            {
+                return Err(message_read_incompatible());
+            }
+            return Ok(body);
+        }
+        if page.next_page_token.is_empty() {
+            return Ok(TeamMessagePage::default());
+        }
+        if page.next_page_token == token || page.messages.is_empty() {
+            return Err(message_read_incompatible());
+        }
+        token = page.next_page_token;
+    }
+}
+
+#[cfg(unix)]
+async fn read_page(
+    reader: &mut MessageReader,
+    request: ReadTeamMessage,
+    explicit_team: bool,
+) -> Result<TeamMessagePage, Failure> {
+    let (actor, result) = shared_read(Action::Read(Box::new(request)), reader).await?;
+    let read_command = message_history_command(&actor.run);
+    let result = result.map_err(|error| {
+        let next = match error {
+            MessageCallError::FullIdRequired => {
+                return message_full_id_required(explicit_team.then_some(actor.run.as_str()));
+            }
+            MessageCallError::Source => "azami member show",
+            MessageCallError::NotFound | MessageCallError::Page => &read_command,
+            MessageCallError::BodyMissing => "",
+            _ => READ_HELP,
+        };
+        message_failure(error, next)
+    })?;
+    let WireResult::Page(page) = result else {
+        return Err(message_read_incompatible());
+    };
+    Ok(*page)
+}
+
+#[cfg(unix)]
+fn message_read_incompatible() -> Failure {
+    message_failure(ClientError::ProtocolIncompatible.into(), READ_HELP)
+}
+
+#[cfg(unix)]
+pub(super) fn is_recipient(context: &MessageReadContext, receipt: &TeamMessageReceipt) -> bool {
+    receipt.recipient_team_id == context.team && receipt.recipient_member_id == context.member
+}
+
+#[cfg(unix)]
+fn message_history_command(team: &str) -> String {
+    format!(
+        "azami message read --team={} --history",
+        quote_shell_word(team)
+    )
+}
+
+#[cfg(unix)]
 fn message_full_id_required(team: Option<&str>) -> Failure {
     let next = team.map_or_else(
         || "azami member show".to_owned(),
-        |team| {
-            format!(
-                "azami message read --team={} --json",
-                quote_shell_word(team)
-            )
-        },
+        |team| format!("{} --json", message_history_command(team)),
     );
     message_failure(MessageCallError::FullIdRequired, next)
 }
@@ -301,16 +424,14 @@ async fn operator_message(
 #[cfg(unix)]
 async fn shared_read(
     action: Action,
-    team: Option<&str>,
+    reader: &mut MessageReader,
 ) -> Result<(MemberArgs, Result<WireResult, MessageCallError>), Failure> {
     let request = TeamMessageRequest {
         action: Some(action),
         ..Default::default()
     };
     use azami_client::formation_entry::execute_formation_entry_response::Result as EntryResult;
-    let (actor, response) = formation_entry::read_message(team, &request)
-        .await
-        .map_err(message_seat_failure)?;
+    let (actor, response) = reader.read(&request).await.map_err(message_seat_failure)?;
     let result = match response {
         Ok(EntryResult::Message(response)) => response
             .result
@@ -648,6 +769,7 @@ fn write_page(
     page: &TeamMessagePage,
     command: &str,
     page_size: Option<u32>,
+    unread: bool,
     json: bool,
     language: Language,
 ) -> Result<(), Failure> {
@@ -670,8 +792,12 @@ fn write_page(
         }})).map_err(Failure::OutputFailed);
     }
     if page.messages.is_empty() {
-        writeln!(output, "{}", render(language, "cli-message-none", &[]))
-            .map_err(Failure::OutputFailed)?;
+        let label = if unread {
+            "cli-message-unread-none"
+        } else {
+            "cli-message-none"
+        };
+        writeln!(output, "{}", render(language, label, &[])).map_err(Failure::OutputFailed)?;
     }
     for item in &page.messages {
         let receipt = item
@@ -728,7 +854,7 @@ mod tests {
         let explicit = message_full_id_required(Some("run:original"));
         assert_eq!(
             explicit.report().next_commands,
-            ["azami message read --team='run:original' --json"]
+            ["azami message read --team='run:original' --history --json"]
         );
         for (language, original) in [
             (Language::English, "original Team"),
@@ -768,6 +894,7 @@ mod tests {
             &page,
             "azami message read --team='run:fixture'",
             Some(1),
+            false,
             false,
             Language::English,
         )

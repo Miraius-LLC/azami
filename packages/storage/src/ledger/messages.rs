@@ -226,8 +226,8 @@ struct ReadRow {
 }
 
 impl ReadRow {
-    fn into_message(self, now: i64) -> Result<MessageRead, MessageError> {
-        if self.expires_ms > now && self.body.is_none() {
+    fn into_message(self, now: i64, include_body: bool) -> Result<MessageRead, MessageError> {
+        if include_body && self.expires_ms > now && self.body.is_none() {
             return Err(MessageError::BodyMissing);
         }
         Ok(MessageRead {
@@ -1293,7 +1293,7 @@ async fn read_short_message(
     .bind(&actor.member.0)
     .fetch_optional(conn))?
     .ok_or(MessageError::FullIdRequired)?
-    .into_message(now)
+    .into_message(now, true)
 }
 
 // Choose the batch from the partial index before touching bodies. Keep the
@@ -1343,7 +1343,7 @@ impl Storage {
                 sqlx::query_as::<_, ReadRow>(sqlx::AssertSqlSafe(sql.as_str()))
                     .bind(now).bind(command).bind(&actor.endpoint.team.0).bind(&actor.endpoint.member.0)
                     .fetch_optional(conn)
-            })?.ok_or(MessageError::NotFound)?.into_message(now)?;
+            })?.ok_or(MessageError::NotFound)?.into_message(now, true)?;
             Ok::<_, MessageError>((message, actor))
         }.await;
         tx.complete(result.is_ok()).await?;
@@ -1362,6 +1362,20 @@ impl Storage {
         cursor: Option<&str>,
         limit: Option<u32>,
     ) -> Result<MessagePage, MessageError> {
+        self.read_message_inbox(scope, cursor, limit, false).await
+    }
+
+    /// Read a received page with optional body retrieval.
+    ///
+    /// # Errors
+    /// Returns an authority, paging or storage error without exposing an inbox.
+    pub async fn read_message_inbox(
+        &self,
+        scope: MessageScope<'_>,
+        cursor: Option<&str>,
+        limit: Option<u32>,
+        metadata_only: bool,
+    ) -> Result<MessagePage, MessageError> {
         let mut tx = self.begin_ledger_read().await?.0;
         let result = async {
             let (_, _, actor) = source(&mut tx, scope).await?;
@@ -1377,7 +1391,7 @@ impl Storage {
                 (position.high, position.before)
             });
             let sql = format!(
-                "{MESSAGE_VIEW} WHERE m.recipient_team = $2 AND m.recipient_member = $3
+                "{MESSAGE_VIEW} AND NOT $7 WHERE m.recipient_team = $2 AND m.recipient_member = $3
                  AND m.sequence <= $4 AND m.sequence < $5 ORDER BY m.sequence DESC LIMIT $6"
             );
             let mut rows = query!(&mut tx, |conn| {
@@ -1388,6 +1402,7 @@ impl Storage {
                     .bind(high)
                     .bind(before)
                     .bind(limit + 1)
+                    .bind(metadata_only)
                     .fetch_all(conn)
             })?;
             let next = if rows.len() > limit as usize {
@@ -1404,7 +1419,7 @@ impl Storage {
             };
             let messages = rows
                 .into_iter()
-                .map(|row| row.into_message(now))
+                .map(|row| row.into_message(now, !metadata_only))
                 .collect::<Result<_, _>>()?;
             Ok::<_, MessageError>((MessagePage { messages, next }, actor))
         }

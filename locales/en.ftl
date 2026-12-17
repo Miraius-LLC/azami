@@ -527,6 +527,7 @@ cli-skills-cross-device = Skills at { $path } are on a different filesystem from
 cli-error-member-selection-no-match = No active seat matches. Use azami member show to check your seats. If retrying, confirm the original Team ID in the record and keep that Team on retry.
 cli-error-member-pane-unseated = This pane has no active Member seat. Open a seated pane to act as a Member.
 cli-error-member-selection-ambiguous = Several seats match. Use azami member show and choose the intended Team explicitly with --team.
+cli-error-member-selection-candidates = Several seats match. Specify the intended Team with --team. Candidates include { $candidates }.
 
 cli-member-added = Added { $count } Members.
 cli-error-member-add-role-unavailable = That Role is occupied. Use team show to find a vacant Role on the selected Team.
@@ -601,6 +602,7 @@ cli-cancellation-worker-unsupported = This Worker does not support cancellation 
 
 cli-error-task-selection-no-match = No open Task is assigned to this Member. Use azami task list and specify --task.
 cli-error-task-selection-ambiguous = Several open Tasks are assigned to this Member. Use azami task list and specify --task.
+cli-error-task-selection-candidates = Several open Tasks are assigned to you. Specify --task for the intended Task. Candidates include { $candidates }.
 cli-error-task-full-id-required = The short Task reference is unavailable. Select the original Team shown in the notice, open its history with azami task list --team TEAM --all --json, and use the full Task ID.
 
 cli-self-default = Omit selectors to use your own seat. For multiple seats, use --team; team list and pane list are exceptions.
@@ -638,7 +640,7 @@ cli-command-task-create = Give a Member a bounded Task. State the recipient expl
 
 cli-command-task-write = Write --kind progress|result from standard input. With one open Task assigned to you, use task write -k result without a Task ID.
 
-cli-command-task-read = Read report bodies. With one open Task assigned to you, use task read without a Task ID.
+cli-command-task-read = Read the latest Report for a Task. With one open Task assigned to you, omit its ID. Use --history to page through all Reports.
 
 cli-command-task-list =
     List open Tasks. Use --json for allowed paths and acceptance criteria.
@@ -811,7 +813,7 @@ cli-hook-settings-absent = { $provider }: No managed receipt hook found.
 
 cli-command-message = Exchange private text between verified Member seats.
 cli-command-message-write = Send up to 16 KiB of UTF-8 text from standard input, or look up an earlier write.
-cli-command-message-read = Read received Messages or one Message you sent or received. Read output may remain in transcripts and saved files after the server deletes the body.
+cli-command-message-read = Read the newest unread received Message. Use --history to browse received Messages or give a Message ID for an exact read. Read state is local to this machine. Output may remain in transcripts and saved files after the server deletes the body.
 cli-example-message-write =
     Coordinators can find other Team coordinators using the team_name or team_id column of azami team list.
     Pass the recipient Team name or ID as the positional argument. --team selects your own source Team.
@@ -866,6 +868,7 @@ cli-message-recorded = Recorded Message
 cli-message-notice = Pane notice
 cli-message-recipient-can-read = The recipient can use azami message read from their verified seat until the body’s retention period ends. To check the notice, use the command below.
 cli-message-none = No received Messages.
+cli-message-unread-none = No unread received Messages.
 cli-message-expired = The server-managed Message body has expired.
 cli-message-continue = Continue with
 worker-team-message-sender = From { $team } / { $member }
