@@ -27,6 +27,21 @@ The [release roadmap](docs/roadmap/v0-0-3.md) gives the scope and order.
 
 ## Later releases
 
+- [ ] Finish the cross-machine trial of `azami setup` and approval-code
+  registration. Close when a combined registration that stores the Operator
+  in the native macOS Keychain, Worker service registration under launchd and
+  systemd, an upgrade between two packaged builds, and a Linux machine all
+  complete without manual recovery, and a person has tried the whole flow on
+  a new machine.
+- [ ] Retire legacy pairing input in two releases. Release N makes approval
+  codes the default and keeps issuing and redeeming pairing input. Remove the
+  legacy path in N+1 after the Server, Workers, and CLIs have upgraded and
+  unused inputs have expired or been revoked. Follow
+  [ADR 0003](docs/adr/0003-protocol-transport-and-auth.md#rpc-and-request-retirement).
+- [ ] Measure the shared test RAM disk for SQLite-heavy checks on macOS.
+  Close when an A/A baseline and the before-and-after comparison are recorded
+  in [experiments](docs/experiments/README.md) with an adoption decision.
+  Machines without the tool and CI keep using the current disk.
 - [ ] Finish shortening references. Close when delivery markers, Command ID
   lookups, and `member rebind` targets use the same 8-digit form as Message
   and Task IDs, and short Message notices carry the body. See the
