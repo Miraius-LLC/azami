@@ -17,6 +17,8 @@ pub enum MessageNotice {
 pub(super) const CODEX_RETRY_VERSION: i64 = 2;
 
 const DEADLINE_MS: i64 = 300_000;
+const PENDING_NOTICE_LIMIT: i64 = 256;
+const PENDING_NOTICES_PER_RECIPIENT: i64 = 8;
 
 macro_rules! db {
     ($tx:expr, |$connection:ident| $query:expr, $error:expr) => {
@@ -146,11 +148,13 @@ pub(super) async fn register(
         tx,
         |c| sqlx::query_as::<_, (i64, i64)>(
             "SELECT COUNT(*), COUNT(CASE WHEN team_id = $1 AND member_id = $2 THEN 1 END)
-         FROM azami_message_notices WHERE state = 'pending' AND deadline_ms > $3"
+         FROM azami_message_notices WHERE state = 'pending' AND deadline_ms > $3
+           AND (guide_team_name IS NOT NULL) = $4"
         )
         .bind(&endpoint.team.0)
         .bind(&endpoint.member.0)
         .bind(now)
+        .bind(matches!(kind, NoticeKind::CoordinatorGuide { .. }))
         .fetch_one(c),
         LedgerError::Read
     )?;
@@ -161,12 +165,12 @@ pub(super) async fn register(
         endpoint,
         destination,
         now,
-        global < 256 && recipient < 8,
+        global < PENDING_NOTICE_LIMIT && recipient < PENDING_NOTICES_PER_RECIPIENT,
     )
     .await
 }
 
-/// Snapshot of the active notice queue used while holding the same writer fence.
+/// Snapshot of ordinary Message notice capacity under the writer fence.
 pub(super) struct NoticeSlots {
     total: i64,
     by_recipient: HashMap<(String, String), i64>,
@@ -178,7 +182,8 @@ impl NoticeSlots {
             tx,
             |connection| sqlx::query_as::<_, (String, String, i64)>(
                 "SELECT team_id, member_id, COUNT(*) FROM azami_message_notices
-                 WHERE state = 'pending' AND deadline_ms > $1 GROUP BY team_id, member_id",
+                 WHERE state = 'pending' AND deadline_ms > $1 AND guide_team_name IS NULL
+                 GROUP BY team_id, member_id",
             )
             .bind(now)
             .fetch_all(connection),
@@ -198,7 +203,7 @@ impl NoticeSlots {
             .by_recipient
             .entry((endpoint.team.0.clone(), endpoint.member.0.clone()))
             .or_default();
-        if self.total >= 256 || *count >= 8 {
+        if self.total >= PENDING_NOTICE_LIMIT || *count >= PENDING_NOTICES_PER_RECIPIENT {
             return false;
         }
         self.total += 1;

@@ -1,8 +1,11 @@
 //! Fault injection for disposable storage fixtures.
 
-use azami_formation::RunId;
+use azami_formation::{DeliveryId, MemberId, Run, RunEvent, RunId, RunTransition};
 
-use crate::{LedgerError, Storage, ledger::LedgerConnection};
+use crate::{
+    LedgerActor, LedgerError, NewLedgerEvent, Storage,
+    ledger::{LedgerConnection, append_worker_event_in_write, read_run_events_through},
+};
 
 /// Expire a fixture reference and return its Command ID after the production sweep.
 ///
@@ -49,47 +52,96 @@ pub async fn expire_and_sweep_rebind_reference(
     tx.finish(outcome).await
 }
 
-/// Fill all but one global notice slot in a disposable SQLite test Ledger.
+/// Fill all but one global Message notice slot in a disposable SQLite Ledger.
 ///
 /// # Errors
-/// Requires a SQLite fixture with an existing Event and writable notice tables.
-pub async fn fill_fixture_notice_capacity(storage: &Storage) -> Result<(), LedgerError> {
+/// Requires an existing Member binding and writable notice tables.
+pub async fn fill_fixture_notice_capacity(
+    storage: &Storage,
+    team: &RunId,
+    member: &MemberId,
+) -> Result<(), LedgerError> {
     let mut tx = storage.begin_ledger_write().await?;
     let result = async {
-        let deadline = crate::ledger::database_time_ms(&mut tx).await?.saturating_add(300_000);
-        let LedgerConnection::Sqlite(conn) = tx.connection() else {
-            return Err(LedgerError::InvalidCommand);
-        };
-        let inserted = sqlx::query(
-            "WITH RECURSIVE slots(n) AS (
-                 VALUES (1) UNION ALL SELECT n + 1 FROM slots WHERE n < 255
-             )
-             INSERT INTO azami_ledger_command_results (command_id, run_id, first_sequence, last_sequence)
-             SELECT 'capacity-fixture-' || slots.n, event.run_id, event.sequence, event.sequence
-             FROM slots CROSS JOIN (
-                 SELECT run_id, sequence FROM azami_ledger_events ORDER BY sequence LIMIT 1
-             ) event",
-        )
-        .execute(&mut *conn)
-        .await
-        .map_err(|_| LedgerError::Write)?;
-        if inserted.rows_affected() != 255 {
-            return Err(LedgerError::InvalidEvent);
+        let events = read_run_events_through(tx.connection(), team, i64::MAX).await?;
+        let history = events.into_iter().map(|row| row.entry.event).collect::<Vec<_>>();
+        let run = Run::replay(&history).map_err(|_| LedgerError::InvalidEvent)?;
+        let binding = run.seat_binding(member).ok_or(LedgerError::InvalidCommand)?;
+        let now = crate::ledger::database_time_ms(&mut tx).await?;
+        for slot in 1..=255 {
+            let command = format!("capacity-fixture-{slot}");
+            let delivery = DeliveryId(format!("delivery:message:{command}"));
+            let sequence = append_worker_event_in_write(
+                &mut tx,
+                &NewLedgerEvent {
+                    event_id: delivery.0.clone(),
+                    occurred_at: now,
+                    source_at: None,
+                    actor: LedgerActor::default(),
+                    node_id: Some(binding.node_id.clone()),
+                    command_id: None,
+                    causation_id: Some(format!("message:{command}")),
+                    event: RunEvent {
+                        run: team.clone(),
+                        transition: RunTransition::RegisterMessageNotice {
+                            delivery: delivery.clone(),
+                            member: member.clone(),
+                            destination: binding.clone(),
+                        },
+                    },
+                },
+            )
+            .await?;
+            let LedgerConnection::Sqlite(conn) = tx.connection() else {
+                return Err(LedgerError::InvalidCommand);
+            };
+            sqlx::query(
+                "INSERT INTO azami_ledger_command_results (command_id, run_id, first_sequence, last_sequence)
+                 VALUES ($1, $2, $3, $3)",
+            )
+            .bind(&command)
+            .bind(&team.0)
+            .bind(sequence)
+            .execute(&mut *conn)
+            .await
+            .map_err(|_| LedgerError::Write)?;
+            sqlx::query(
+                "INSERT INTO azami_message_notices
+                     (command_id, delivery_id, team_id, member_id, node_id, deadline_ms, state)
+                 VALUES ($1, $2, $3, $4, $5, $6, 'pending')",
+            )
+            .bind(&command)
+            .bind(&delivery.0)
+            .bind(&team.0)
+            .bind(&member.0)
+            .bind(&binding.node_id)
+            .bind(now.saturating_add(300_000))
+            .execute(conn)
+            .await
+            .map_err(|_| LedgerError::Write)?;
         }
-        sqlx::query(
-            "INSERT INTO azami_message_notices
-                 (command_id, delivery_id, team_id, member_id, node_id, deadline_ms, state)
-             SELECT command_id, 'delivery:' || command_id, run_id, command_id,
-                    'capacity-fixture-node', $1, 'pending'
-             FROM azami_ledger_command_results WHERE command_id LIKE 'capacity-fixture-%'",
-        )
-        .bind(deadline)
-        .execute(conn)
-        .await
-        .map(|_| ())
-        .map_err(|_| LedgerError::Write)
+        Ok(())
     }
     .await;
+    tx.finish(result).await
+}
+
+/// Count ordinary notices and coordinator guides pending in a disposable SQLite Ledger.
+///
+/// # Errors
+/// Returns a Ledger error if reading the fixture notice table fails.
+pub async fn fixture_pending_notice_counts(storage: &Storage) -> Result<(i64, i64), LedgerError> {
+    let mut tx = storage.begin_ledger_read().await?;
+    let result = match tx.connection() {
+        LedgerConnection::Sqlite(conn) => sqlx::query_as(
+            "SELECT COUNT(CASE WHEN guide_team_name IS NULL THEN 1 END),
+                    COUNT(guide_team_name) FROM azami_message_notices WHERE state = 'pending'",
+        )
+        .fetch_one(conn)
+        .await
+        .map_err(|_| LedgerError::Read),
+        LedgerConnection::Postgres(_) => Err(LedgerError::InvalidCommand),
+    };
     tx.finish(result).await
 }
 

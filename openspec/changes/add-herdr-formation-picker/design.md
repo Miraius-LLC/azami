@@ -64,8 +64,9 @@ Team success independently and gives the skill command if the guide is absent.
 The Server checks the current Worker generation's capability under the same
 observation guard as the final seat checks. Only a supporting generation can
 cause a guide to be registered. Guide offers also require the capability at
-reservation time. Earlier Workers keep the queue capacity available for
-ordinary Deliveries. The Worker rejects malformed offers and unknown offer
+reservation time. Pending guides and ordinary Message notices have independent
+global and per-recipient limits. A guide waiting for a compatible generation
+keeps its original deadline. The Worker rejects malformed offers and unknown offer
 types before input admission and continues consuming its current stream. The create request uses an optional field that earlier
 Servers can ignore while returning the same committed create result.
 
