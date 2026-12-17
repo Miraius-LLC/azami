@@ -1,14 +1,15 @@
 //! Provision the CA used by a Worker at one HTTPS origin.
 
 use std::{
-    fs,
-    io::{self, Write as _},
+    fs, io,
     path::{Path, PathBuf},
 };
 
 use azami_cli::{Failure, Language, SuccessReport, TrustFailure, write_json};
 use azami_client::{CaCertificates, Client, Credential};
-use azami_config::{canonical_worker_origin, worker_trust_path};
+use azami_config::{
+    canonical_worker_origin, load_worker_trust, save_worker_trust, worker_trust_path,
+};
 use serde::{Deserialize, Serialize};
 
 #[derive(Deserialize, Serialize)]
@@ -56,14 +57,7 @@ pub(crate) fn import(
     let ca =
         CaCertificates::from_pem(bundle.ca_pem.as_bytes()).map_err(|_| TrustFailure::Import)?;
     let path = slot(&origin).ok_or(TrustFailure::Save)?;
-    let directory = path.parent().ok_or(TrustFailure::Save)?;
-    fs::create_dir_all(directory).map_err(|_| TrustFailure::Save)?;
-    let mut staged = tempfile::NamedTempFile::new_in(directory).map_err(|_| TrustFailure::Save)?;
-    staged
-        .write_all(ca.to_pem().as_bytes())
-        .and_then(|()| staged.as_file().sync_all())
-        .map_err(|_| TrustFailure::Save)?;
-    staged.persist(path).map_err(|_| TrustFailure::Save)?;
+    save_worker_trust(&path, ca.to_pem().as_bytes()).map_err(|_| TrustFailure::Save)?;
 
     if json {
         write_json(
@@ -98,10 +92,8 @@ pub(crate) fn load(server: &str) -> Result<Option<CaCertificates>, TrustFailure>
     let Some(path) = slot(server) else {
         return Ok(None);
     };
-    let pem = match fs::read(path) {
-        Ok(pem) => pem,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(_) => return Err(TrustFailure::Load),
+    let Some(pem) = load_worker_trust(&path).map_err(|_| TrustFailure::Load)? else {
+        return Ok(None);
     };
     CaCertificates::from_pem(&pem)
         .map(Some)

@@ -478,8 +478,9 @@ azami worker trust-import azami-trust.json
 azami worker join https://server.example:8443
 ```
 
-The imported CA applies to that HTTPS origin, including its port. To update
-the CA, import a new trusted export and restart the Worker so it reads the
+The imported CA applies to that HTTPS origin, including its port. Azami
+uses the same owner-only file checks as the Worker credential store. To
+update the CA, import a new trusted export and restart the Worker so it reads the
 new trust. The Worker can continue to use its saved credential and Node ID.
 
 On terminal stdin, pairing, join and revoke hide the input and prompt on
