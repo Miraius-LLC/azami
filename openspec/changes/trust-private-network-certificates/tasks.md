@@ -45,4 +45,5 @@ the actual SQL.
   bindings when applicable.
 - [ ] Before shipping N, run strict OpenSpec validation and workspace
   verification with disposable PostgreSQL. Test planned replacement and
-  backup restore separately using the [deployment recovery procedure](../../../docs/operations/server.md#enrollment-after-server-replacement-or-restore).
+  backup restore separately against the
+  [enrollment recovery gate](specs/central-server-deployment/spec.md#requirement-close-enrollment-authority-during-backup-recovery).
