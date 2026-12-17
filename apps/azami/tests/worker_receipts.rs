@@ -500,7 +500,7 @@ async fn verify_oversized_codex_payload(database_url: Option<&str>) {
     use azami_client::{CreateAssignmentRequest, MemberCredentialBinding, ReadInboxRequest};
     use std::os::unix::fs::PermissionsExt as _;
 
-    // Give only this test process a Codex executable on PATH.
+    // Keep both the Codex executable and daemon discovery inside the fixture.
     const QUEUE_MARKER: &str = "AZAMI_TEST_PAYLOAD_QUEUE_MARKER";
     let root = tempfile::tempdir().unwrap();
     let Some(marker) = std::env::var_os(QUEUE_MARKER) else {
@@ -516,14 +516,25 @@ async fn verify_oversized_codex_payload(database_url: Option<&str>) {
         )
         .unwrap();
         std::fs::set_permissions(&codex, std::fs::Permissions::from_mode(0o700)).unwrap();
-        let output = tokio::process::Command::new(std::env::current_exe().unwrap())
+        let mut command = tokio::process::Command::new(std::env::current_exe().unwrap());
+        command
             .args(["--exact", case, "--include-ignored", "--nocapture"])
+            .env_clear()
+            .env("HOME", root.path())
+            .env("CODEX_HOME", root.path().join("codex-home"))
+            .env("XDG_RUNTIME_DIR", root.path())
             .env("PATH", root.path())
             .env(QUEUE_MARKER, root.path().join("submitted"))
-            .kill_on_drop(true)
-            .output()
-            .await
-            .unwrap();
+            .kill_on_drop(true);
+        if let Some(url) = database_url {
+            command
+                .env("AZAMI_TEST_POSTGRES_REPORT_E2E_URL", url)
+                .env("AZAMI_TEST_POSTGRES_DISPOSABLE", "1");
+            if let Some(hostaddr) = std::env::var_os("PGHOSTADDR") {
+                command.env("PGHOSTADDR", hostaddr);
+            }
+        }
+        let output = command.output().await.unwrap();
         assert!(
             output.status.success(),
             "{}\n{}",
