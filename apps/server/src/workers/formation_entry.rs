@@ -1656,8 +1656,15 @@ impl WorkerTransport {
                 placement_access(pending.request.route),
                 false,
                 |run, placement| {
+                    // Prepare has already resolved any short references in this scope.
                     !report_read
-                        || operation_authorized(&pending.request, run, placement, &pending.binding)
+                        || operation_authorized(
+                            &pending.request,
+                            run,
+                            placement,
+                            &pending.binding,
+                            None,
+                        )
                 },
                 |placements, _, authorized| {
                     let current = PreparedEntry {
