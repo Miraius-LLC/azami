@@ -333,9 +333,10 @@ Each is either `null` or an object with `seconds` and `nanos`. Use
 Delivery notices include a stable English `reason_code` in JSON. Pending
 input uses `handoff_outcome_unknown`. A deferral can include
 `non_submission` with `route_code` and `reason_code`. A recorded
-abandonment uses `operator_reported_unknown_outcome` and carries the
-Operator's original explanation separately as `detail`. The existing
-Operator and Member read permissions determine which notices appear.
+abandonment uses `coordinator_reported_unknown_outcome` or
+`operator_reported_unknown_outcome` for an explicit command. The author's
+original explanation appears separately as `detail`. The existing Operator
+and Member read permissions determine which notices appear.
 
 When the native capability is unclear, read `azami team show --team <team> --json`
 and find the affected Delivery. For `no_eligible_native_route`, use
