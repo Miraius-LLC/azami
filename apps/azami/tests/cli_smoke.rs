@@ -4452,11 +4452,16 @@ mod worker_connection {
         .unwrap();
         let worker_client = fixture.worker_client();
         let worker = if popup.is_some() {
-            worker_client
-                .clone()
-                .with_delivery_offers()
-                .connect_input_worker(report(), true)
-                .await
+            let client = worker_client.clone().with_delivery_offers();
+            let client = if matches!(
+                popup,
+                Some(picker::Scenario::Create(_, picker::Guide::Supported))
+            ) {
+                client.with_coordinator_guides()
+            } else {
+                client
+            };
+            client.connect_input_worker(report(), true).await
         } else {
             worker_client.connect_observing_worker(report()).await
         }
@@ -4504,7 +4509,7 @@ mod worker_connection {
         let socket_dir = tempfile::tempdir_in("/tmp").unwrap();
         let socket = socket_dir.path().join("herdr.sock");
         let listener = tokio::net::UnixListener::bind(&socket).unwrap();
-        let proxy = if matches!(popup, Some(picker::Scenario::Create("ja"))) {
+        let proxy = if matches!(popup, Some(picker::Scenario::Create("ja", _))) {
             let proxy =
                 response_loss::Proxy::preserving_backend_origin(fixture.listeners.api_address())
                     .await;
@@ -4554,12 +4559,12 @@ mod worker_connection {
         });
         if let Some(scenario) = popup {
             match scenario {
-                picker::Scenario::Create(language) => {
+                picker::Scenario::Create(language, guide) => {
                     picker::exercise(
                         &fixture,
                         &socket,
                         &operator,
-                        language,
+                        (language, guide),
                         &mut deliveries,
                         proxy.as_ref(),
                         || async {

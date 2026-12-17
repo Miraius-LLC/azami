@@ -588,8 +588,33 @@ async fn sqlite_applies_team_naming_migration_on_an_existing_ledger() {
         .find(|migration| migration.version == 15)
         .unwrap();
     expected.push((15, rebind.checksum.to_vec()));
-    migrate(&pool, startup_deadline()).await.unwrap();
+    let through_rebind = Migrator {
+        migrations: MIGRATIONS
+            .iter()
+            .filter(|migration| migration.version <= 15)
+            .cloned()
+            .collect::<Vec<_>>()
+            .into(),
+        ..Migrator::DEFAULT
+    };
+    migrate_with(&pool, &through_rebind, startup_deadline())
+        .await
+        .unwrap();
     assert_eq!(history().await.unwrap(), expected);
+
+    assert_eq!(
+        migrate(&pool, startup_deadline()).await,
+        Err(MigrationFailure::RequiresMigration)
+    );
+    assert_eq!(history().await.unwrap(), expected);
+    let guides = MIGRATIONS
+        .iter()
+        .find(|migration| migration.version == 16)
+        .unwrap();
+    expected.push((16, guides.checksum.to_vec()));
+    migrate(&pool, None).await.unwrap();
+    assert_eq!(history().await.unwrap(), expected);
+
     migrate(&pool, startup_deadline()).await.unwrap();
     assert_eq!(history().await.unwrap(), expected);
 }

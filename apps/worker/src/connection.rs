@@ -390,6 +390,8 @@ async fn run_connections(
             let reports_observations = host.is_some() || reports.is_some();
             let worker = if input_gate_enabled {
                 client
+                    .clone()
+                    .with_coordinator_guides()
                     .connect_input_worker(report.clone(), reports_observations)
                     .await?
             } else if reports_observations {

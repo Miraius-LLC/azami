@@ -61,6 +61,15 @@ Message notices, without creating a mailbox Message or a general Worker send
 authority. Registration rolls back to a savepoint if it fails. Lookup reads
 the original create result without registering a guide. The popup reports
 Team success independently and gives the skill command if the guide is absent.
+The Server filters guide notices by the capability advertised for the current
+Worker generation before reserving them. Earlier Workers continue receiving
+ordinary Deliveries. The create request uses an optional field that earlier
+Servers can ignore while returning the same committed create result.
+
+The guide's text uses fixed localized wording and a Team ID with a `run:`
+prefix followed by 1 to 64 ASCII letters, digits, hyphens, or underscores.
+The Server validates the ID when registering and offering a guide, and the
+Worker validates it before rendering. The popup can still show the Team name.
 
 Teams retains its existing authorized reads and Settings its existing
 read-only view. Popup recovery across process

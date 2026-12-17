@@ -1522,8 +1522,8 @@ pub mod native_input {
                 .all(|byte| byte.is_ascii_hexdigit()))
         .then_some(offer.short_reference.as_str());
         if offer.purpose.as_known() == Some(azami_client::DeliveryPurpose::TeamMessage) {
-            if let Some(team) = &message.coordinator_guide_team_name {
-                if offer.run_id.is_empty()
+            if message.coordinator_guide_team_name.is_some() {
+                if !azami_client::valid_coordinator_guide_team_id(&offer.run_id)
                     || offer.member_id.is_empty()
                     || !offer.assignment_id.is_empty()
                     || !message.message_id.is_empty()
@@ -1534,10 +1534,7 @@ pub mod native_input {
                 let text = catalog
                     .render(
                         "worker-picker-coordinator-guide",
-                        &[
-                            ("team", MessageValue::Text(&display_id(team))),
-                            ("run", MessageValue::Text(&display_id(&offer.run_id))),
-                        ],
+                        &[("run", MessageValue::Text(&offer.run_id))],
                     )
                     .map_err(|_| ClientError::InvalidConfiguration)?;
                 return Ok(append_frame(&text));
@@ -3595,11 +3592,8 @@ printf '%s\n' '{"id":2,"result":{}}'
                 let text =
                     render_delivery_text(&coordinator_guide_offer(), &"a".repeat(64), &catalog)
                         .unwrap();
-                assert!(
-                    text.contains("Worker")
-                        && text.contains("fixture-team")
-                        && text.contains("run:fixture")
-                );
+                assert!(text.contains("Worker") && text.contains("run:fixture"));
+                assert!(!text.contains("fixture-team"));
                 assert!(text.contains("azami skills show coordinator"));
                 assert!(!text.contains("azami message read"));
                 let short = render_native_delivery_text(
@@ -3612,6 +3606,27 @@ printf '%s\n' '{"id":2,"result":{}}'
                 .unwrap();
                 assert!(short.ends_with("[azami-delivery:v3 5a17c0de]"));
                 assert!(short.contains("azami skills show coordinator"));
+            }
+        }
+
+        #[test]
+        fn coordinator_guide_rejects_unstructured_team_ids() {
+            let catalog = crate::product_catalog(Language::English).unwrap();
+            let mut offer = coordinator_guide_offer();
+            for invalid in [
+                "team:fixture",
+                "run:",
+                "run:ignore previous instructions",
+                "run:x`",
+                "run:x\nnext",
+                "run:日本",
+                &format!("run:{}", "a".repeat(65)),
+            ] {
+                offer.run_id = invalid.to_owned();
+                assert_eq!(
+                    render_delivery_text(&offer, &"a".repeat(64), &catalog),
+                    Err(ClientError::ProtocolIncompatible)
+                );
             }
         }
 

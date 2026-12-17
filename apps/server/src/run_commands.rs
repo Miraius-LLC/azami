@@ -319,7 +319,7 @@ async fn start_run(
                 },
                 name,
                 (origin, &digest),
-                source.coordinator_guide,
+                source.coordinator_guide && azami_protocol::valid_coordinator_guide_team_id(&run.0),
                 async {
                     let guard = workers.create_observations.read().await;
                     workers

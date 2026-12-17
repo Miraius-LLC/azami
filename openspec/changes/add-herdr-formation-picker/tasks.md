@@ -7,3 +7,4 @@
 - [x] 5. Exercise the focused popup cases for success, cancel, changed placements, and refusal. Record English and Japanese screens and the number of keys for a first creation.
 - [x] 6. Verify the create commits one native guide whether the popup receives the response directly or recovers it through read-only lookup. The [picker integration test](../../../apps/azami/tests/worker_connection/picker.rs) also runs `azami member show` and `azami skills show coordinator` as the destination pane.
 - [x] 7. Verify a changed or missing session at the final native input check receives zero bytes.
+- [x] 8. Verify mixed Server, Worker, and Picker builds preserve ordinary Delivery and Team creation. Verify guide text accepts only a bounded, structured Team ID.

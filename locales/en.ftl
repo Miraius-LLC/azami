@@ -1016,7 +1016,7 @@ herdr-picker-create-refused = The server refused this draft. Check the Formation
 herdr-picker-created = Team created
 herdr-picker-prompt-unconfirmed = If the guide does not arrive, ask this agent to read azami skills show coordinator.
 worker-picker-coordinator-guide =
-    An enrolled Worker created { $team } ({ $run }). You are the coordinator.
+    An enrolled Worker created Team { $run }. You are the coordinator.
     First, read `azami skills show coordinator`.
 herdr-picker-unknown = Team creation is unconfirmed
 herdr-picker-unknown-next = Check this Team ID before creating another Team.
