@@ -173,11 +173,11 @@ pub(crate) async fn register(
             None
         };
         let slot = store.lock_pending_enrollment(origin)?;
-        local.check_origin()?;
         let mut pending = match load_pending(&slot)? {
             Some(pending) if pending.scopes == scopes && pending.replace == replace => pending,
             Some(_) => return Err(LocalError::PendingScope.into()),
             None => {
+                local.check_origin()?;
                 let replacement = local.replacement(replace).await?;
                 let pending = Pending::new(scopes, replace, replacement)?;
                 pending.save(&slot)?;
@@ -389,6 +389,21 @@ impl Pending {
                     effect.credential_id.as_deref().is_none_or(str::is_empty)
                         || (effect.scope.as_known() == Some(EnrollmentScope::Worker)
                             && effect.node_id.as_deref().is_none_or(str::is_empty))
+                }))
+            || (state == State::Active
+                && self.effects.iter().any(|previous| {
+                    !attempt.effects.iter().any(|effect| {
+                        previous.worker
+                            == (effect.scope.as_known() == Some(EnrollmentScope::Worker))
+                            && previous
+                                .credential_id
+                                .as_ref()
+                                .is_none_or(|id| effect.credential_id.as_ref() == Some(id))
+                            && previous
+                                .node_id
+                                .as_ref()
+                                .is_none_or(|id| effect.node_id.as_ref() == Some(id))
+                    })
                 }))
             || self.replace_node.as_ref().is_some_and(|node| {
                 !attempt.effects.iter().any(|effect| {
@@ -605,8 +620,8 @@ async fn activate(
     {
         return Err(LocalError::Store.into());
     }
-    let origins = local.prepare(&staged)?;
     let active = if state == State::Approved {
+        local.prepare(&staged)?;
         pending.complete_started = true;
         pending.save(slot)?;
         let attempt = match registry.complete(pending.complete()?).await {
@@ -631,21 +646,43 @@ async fn activate(
         attempt
     };
 
-    // Active records past completion. Verify the current authorization of
-    // each staged bearer before replacing any locally selected credential.
+    // Active records past completion. Independently verify and promote each
+    // candidate while keeping the pending slot available for reconciliation.
     let expected_node = pending
         .effects
         .iter()
-        .find_map(|effect| effect.node_id.as_deref());
-    for (scope, secret) in pending.bearers() {
-        registry
-            .verify_credential(local.paths.budget, scope, secret, expected_node)
-            .await?;
+        .find_map(|effect| effect.node_id.clone());
+    let candidates: Vec<_> = pending.bearers().collect();
+    let mut first_error = None;
+    for (scope, secret) in candidates {
+        let result = async {
+            registry
+                .verify_credential(
+                    local.paths.budget,
+                    scope,
+                    secret.clone(),
+                    expected_node.as_deref(),
+                )
+                .await?;
+            if !pending.active {
+                let proof = Zeroizing::new(pending.proof.take());
+                pending.active = true;
+                if let Err(error) = pending.save(slot) {
+                    pending.active = false;
+                    pending.proof = *proof;
+                    return Err(error);
+                }
+            }
+            local.promote(local_scope(scope), secret)
+        }
+        .await;
+        if let Err(error) = result {
+            first_error.get_or_insert(error);
+        }
     }
-    pending.active = true;
-    pending.proof.zeroize();
-    pending.save(slot)?;
-    local.promote(pending, origins)?;
+    if let Some(error) = first_error {
+        return Err(error);
+    }
     Ok(active)
 }
 

@@ -7,9 +7,7 @@ use std::{
 };
 
 use azami_cli::Failure;
-use azami_client::{
-    Client, ClientError, Credential, ListActiveTeamsRequest, code_enrollment::EnrollmentScope,
-};
+use azami_client::{Client, ClientError, Credential, code_enrollment::EnrollmentScope};
 use azami_config::{
     CLIENT_TOKEN_ENV, CredentialKeyring, CredentialScope, CredentialStore, CredentialTarget,
     Environment, Invocation, load_worker_origin, resolve, save_worker_origin, user_config_path,
@@ -76,7 +74,11 @@ pub(super) struct LocalStores<'a, K> {
 
 impl<K: CredentialKeyring> LocalStores<'_, K> {
     pub(super) fn check_origin(&self) -> Result<Option<String>> {
-        if self.scopes.operator() && self.paths.token.is_some() {
+        self.check_scope_origin(self.scopes)
+    }
+
+    fn check_scope_origin(&self, scopes: Scopes) -> Result<Option<String>> {
+        if scopes.operator() && self.paths.token.is_some() {
             return Err(LocalError::Override.into());
         }
         let configured = self.paths.configured()?;
@@ -129,7 +131,7 @@ impl<K: CredentialKeyring> LocalStores<'_, K> {
         Ok(Some(worker.inspect_worker_enrollment().await?.node_id))
     }
 
-    pub(super) fn prepare(&self, pending: &Pending) -> Result<OriginSave> {
+    pub(super) fn prepare(&self, pending: &Pending) -> Result<()> {
         let configured = self.check_origin()?;
         let origins =
             OriginSave::stage(self.paths, self.origin, self.scopes, configured.is_none())?;
@@ -144,7 +146,7 @@ impl<K: CredentialKeyring> LocalStores<'_, K> {
             return Err(LocalError::Origin.into());
         }
         origins.check_current()?;
-        Ok(origins)
+        Ok(())
     }
 
     fn selects(&self, scope: CredentialScope, secret: &secrecy::SecretString) -> Result<bool> {
@@ -153,18 +155,27 @@ impl<K: CredentialKeyring> LocalStores<'_, K> {
             .is_some_and(|value| value.secret.expose_secret() == secret.expose_secret()))
     }
 
-    pub(super) fn promote(&self, pending: &Pending, origins: OriginSave) -> Result<()> {
-        for (scope, secret) in pending.bearers() {
-            let scope = local_scope(scope);
-            if !self.selects(scope, &secret)? {
-                match scope {
-                    CredentialScope::Client => {
-                        self.store.save_client(self.origin, secret.clone())?;
-                    }
-                    CredentialScope::Worker => {
-                        let target = CredentialTarget::new(self.origin, scope)?;
-                        self.store.save_enrollment(&target, Ok(secret.clone()))?;
-                    }
+    pub(super) fn promote(
+        &self,
+        scope: CredentialScope,
+        secret: secrecy::SecretString,
+    ) -> Result<()> {
+        let scopes = match scope {
+            CredentialScope::Client => Scopes::Operator,
+            CredentialScope::Worker => Scopes::Worker,
+        };
+        let configured = self.check_scope_origin(scopes)?;
+        let origins = OriginSave::stage(self.paths, self.origin, scopes, configured.is_none())?;
+        origins.check_current()?;
+        if !self.selects(scope, &secret)? {
+            let target = CredentialTarget::new(self.origin, scope)?;
+            self.store.check_enrollment_promotion(&target, &secret)?;
+            match scope {
+                CredentialScope::Client => {
+                    self.store.save_client(self.origin, secret.clone())?;
+                }
+                CredentialScope::Worker => {
+                    self.store.save_enrollment(&target, Ok(secret.clone()))?;
                 }
             }
             if !self.selects(scope, &secret)? {
@@ -172,19 +183,18 @@ impl<K: CredentialKeyring> LocalStores<'_, K> {
             }
         }
         origins.publish()?;
-        let configured = self.check_origin()?;
-        if self.scopes.operator() && configured.as_deref() != Some(self.origin) {
+        let configured = self.check_scope_origin(scopes)?;
+        let effective = match scope {
+            CredentialScope::Client => configured,
+            CredentialScope::Worker => match configured {
+                Some(origin) => Some(origin),
+                None => {
+                    Some(load_worker_origin(&self.paths.worker).map_err(|_| LocalError::Store)?)
+                }
+            },
+        };
+        if effective.as_deref() != Some(self.origin) {
             return Err(LocalError::Origin.into());
-        }
-        if self.scopes.worker() {
-            let mut effective = configured;
-            if effective.is_none() {
-                effective =
-                    Some(load_worker_origin(&self.paths.worker).map_err(|_| LocalError::Store)?);
-            }
-            if effective.as_deref() != Some(self.origin) {
-                return Err(LocalError::Origin.into());
-            }
         }
         Ok(())
     }
@@ -208,7 +218,7 @@ pub(super) async fn verify_credential(
     match scope {
         EnrollmentScope::Client => {
             trusted_client(origin, budget, Credential::Client(secret))?
-                .list_active_teams(ListActiveTeamsRequest::default())
+                .connect()
                 .await?;
         }
         EnrollmentScope::Worker => {
