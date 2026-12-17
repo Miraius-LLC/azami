@@ -931,7 +931,7 @@ fn uncertain_task_creation_explains_the_lookup_only_form_in_both_languages() {
         error: ClientError::OutcomeUnknown,
         subcommand: "assign",
         command_id: Some("original-task".into()),
-        inspect_command: Some("azami task list --all".into()),
+        inspect_command: None,
     };
     for (language, explanation) in [
         (Language::English, "creates no Task"),
@@ -943,7 +943,25 @@ fn uncertain_task_creation_explains_the_lookup_only_form_in_both_languages() {
         assert!(report.message.contains("original-task"));
         assert!(report.message.contains("--team"));
         assert!(report.message.contains(explanation));
+        assert!(report.message.contains("azami --json task list --all"));
+        assert!(report.message.contains("command_id"));
+        assert!(report.message.contains("next_after"));
+        assert!(report.message.contains("--after"));
     }
+
+    let scoped = Failure::RunWrite {
+        error: ClientError::OutcomeUnknown,
+        subcommand: "assign",
+        command_id: Some("original-task".into()),
+        inspect_command: Some("azami team show --team='run:original'".into()),
+    };
+    let report = scoped.report();
+    assert_eq!(
+        report.next_commands,
+        ["azami team show --team='run:original'"]
+    );
+    assert!(!report.message.contains("next_after"));
+    assert!(!report.retry_safe);
 }
 
 #[test]

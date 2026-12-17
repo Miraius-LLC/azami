@@ -16,5 +16,11 @@ diagnostic and SHALL disclose no additional information about a Task.
 
 - **WHEN** Task creation cannot establish its outcome or Team
 - **THEN** the CLI offers `azami task list --all` for inspection
+- **AND** the diagnostic explains matching by `command_id` in the JSON list and continuing with a returned page cursor
 - **AND** the diagnostic explains that an explicit Command ID without `--team` only reconciles a prior command and creates no Task
 - **AND** retry safety remains false
+
+#### Scenario: Inspect Task create help
+
+- **WHEN** a caller requests `azami task create --help`
+- **THEN** the Command ID option explains that omitting `--team` only looks up a prior command and creates no Task
