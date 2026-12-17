@@ -117,27 +117,26 @@ before restarting the Server. Workers that have not advertised coordinator
 guide support still receive ordinary Deliveries. The Picker shows the
 manual skill command when the guide is unavailable.
 
-On 2026-12-17, a local macOS rehearsal restored a 2026-12-15 development
-deployment backup to PostgreSQL 19. The SQLite rehearsal imported the
-same logical rows into a SQLite Ledger initialized at 0015. The prior
-Server wrote one ordinary announcement on each copy to exercise six
-existing notice rows. Both copies held 8,678 Events at migration time.
+On 2026-12-17, a local macOS rehearsal used an isolated PostgreSQL 19
+restore from the development deployment backup. The SQLite rehearsal used
+a separate 0015 test database seeded with pending and expired notice rows
+from the [synthetic fixture](../../packages/storage/tests/fixtures/sqlite-pre-guide-notices.sql).
 
 | Backend | Migration | Explicit command elapsed |
 | --- | --- | ---: |
 | PostgreSQL 19 | 0011 to 0012 | 48 ms |
-| SQLite | 0015 to 0016 | 185 ms |
+| SQLite | 0015 to 0016 | 106 ms |
 
-Both copies preserved the Event, command-result, and notice rows through
-migration. The candidate became ready and returned the original six
-active Teams. SQLite also passed its integrity and foreign-key checks.
-The recorded durations are single rehearsal observations on these copies.
+Both databases preserved their existing Event, command-result, and notice
+rows through migration. The candidate became ready on both backends.
+SQLite also passed its integrity and foreign-key checks. The recorded
+durations are single observations from these rehearsals.
 
 Both previous Servers, `4b566e70` and `aa5d7c19`, refused the migrated
 Ledger with `ledger_generation_incompatible`. To run either older Server,
 restore a verified pre-switch backup into a separate database and verify
 readiness before reconnecting Workers. The rehearsal verified readiness
-and the original Team listing with `aa5d7c19` on the restored copies.
+with `aa5d7c19` on both restored databases.
 To preserve writes made after the backup, use a Server build that accepts
 the applied migration history and activated Event versions, or reconcile
 those writes before resuming from the backup. Follow the

@@ -602,6 +602,22 @@ async fn sqlite_applies_team_naming_migration_on_an_existing_ledger() {
         .unwrap();
     assert_eq!(history().await.unwrap(), expected);
 
+    sqlx::raw_sql(include_str!(
+        "../tests/fixtures/sqlite-pre-guide-notices.sql"
+    ))
+    .execute(&pool)
+    .await
+    .unwrap();
+    let notices = || {
+        sqlx::query_as::<_, (String, String, String, String, String, i64, String)>(
+            "SELECT command_id, delivery_id, team_id, member_id, node_id, deadline_ms, state
+             FROM azami_message_notices ORDER BY command_id",
+        )
+        .fetch_all(&pool)
+    };
+    let before = notices().await.unwrap();
+    assert_eq!(before.len(), 2);
+
     assert_eq!(
         migrate(&pool, startup_deadline()).await,
         Err(MigrationFailure::RequiresMigration)
@@ -614,6 +630,17 @@ async fn sqlite_applies_team_naming_migration_on_an_existing_ledger() {
     expected.push((16, guides.checksum.to_vec()));
     migrate(&pool, None).await.unwrap();
     assert_eq!(history().await.unwrap(), expected);
+    assert!(
+        notices().await.unwrap() == before,
+        "Existing notices changed"
+    );
+    let guides_for_existing_notices: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM azami_message_notices WHERE guide_team_name IS NOT NULL",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(guides_for_existing_notices, 0);
 
     migrate(&pool, startup_deadline()).await.unwrap();
     assert_eq!(history().await.unwrap(), expected);
