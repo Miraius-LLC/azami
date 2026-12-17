@@ -372,7 +372,9 @@ fn member_verification_has_localized_value_free_guidance_and_parseable_commands(
             "交換の応答を期限内に確認できませんでした",
         ),
         (
-            Failure::MemberPreparationTimedOut,
+            Failure::MemberPreparationTimedOut {
+                deadline: std::time::Instant::now(),
+            },
             "member_verification_timed_out",
             "client_deadline_exceeded",
             7,
@@ -442,9 +444,11 @@ fn member_verification_has_localized_value_free_guidance_and_parseable_commands(
         ),
     ] {
         assert_eq!(
-            Failure::MemberPreparationTimedOut
-                .terminal_report(language)
-                .to_string(),
+            (Failure::MemberPreparationTimedOut {
+                deadline: std::time::Instant::now()
+            })
+            .terminal_report(language)
+            .to_string(),
             format!(
                 "client_deadline_exceeded: {message}\nretry_safe: false\nnext: azami member show\nnext: azami worker --help"
             ),
@@ -553,7 +557,9 @@ fn catalogs_require_the_messages_used_by_cli_failures() {
         Failure::InvalidArguments,
         Failure::FormationFile(std::io::ErrorKind::NotFound.into()),
         Failure::ReportInput,
-        Failure::MemberPreparationTimedOut,
+        Failure::MemberPreparationTimedOut {
+            deadline: std::time::Instant::now(),
+        },
         Failure::InvalidSeatingSelection { subcommand: "seat" },
         Failure::SeatingIdentityPending {
             subcommand: "seat",

@@ -57,7 +57,9 @@ async fn prepare_entry(
         configured_member_binding(&configuration, &settings, binding),
     )
     .await
-    .map_err(|_| Failure::MemberPreparationTimedOut)??;
+    .map_err(|_| Failure::MemberPreparationTimedOut {
+        deadline: deadline.into_std(),
+    })??;
     let client = enrolled_worker_client(
         &selected.origin,
         settings.non_replayable_unary_deadline_ms().get(),
@@ -144,7 +146,9 @@ async fn prepare_entry(
                 observe_member_connection(&configuration, &configuration.resolve()?),
             )
             .await
-            .map_err(|_| Failure::MemberPreparationTimedOut)??;
+            .map_err(|_| Failure::MemberPreparationTimedOut {
+                deadline: deadline.into_std(),
+            })??;
             verify_selected_binding(Some(&selected), &current)
         };
         if let Err(error) = recheck.await {
@@ -812,7 +816,7 @@ pub(super) async fn dispatch_single_task(
                 Failure::MemberConnection(error) if reconcile_only && error.retry_safe() => {
                     create_outcome_unknown(&request.command_id, None)
                 }
-                Failure::MemberPreparationTimedOut if reconcile_only => {
+                Failure::MemberPreparationTimedOut { .. } if reconcile_only => {
                     create_outcome_unknown(&request.command_id, None)
                 }
                 _ => failure,
@@ -907,7 +911,7 @@ pub(super) async fn dispatch_single_task(
             .await
             .map_err(|failure| {
                 let unresolved = match &failure {
-                    Failure::MemberPreparationTimedOut => true,
+                    Failure::MemberPreparationTimedOut { .. } => true,
                     Failure::MemberConnection(error) => {
                         *error == ClientError::OutcomeUnknown || error.retry_safe()
                     }
@@ -1424,7 +1428,8 @@ pub(super) async fn wait_reader(
                 .map(Some)
                 .map_err(Failure::MemberConnection)
         }
-        .await;
+        .await
+        .map_err(|error| task_wait_preparation_failure(error, deadline, wait_deadline));
         match attempt {
             Ok(start) => return Ok(start.map(|start| (selected, start))),
             Err(Failure::MemberConnection(ClientError::ProtocolIncompatible)) if open => {
@@ -1440,7 +1445,7 @@ pub(super) async fn wait_reader(
                 ClientError::FormationIssuerChanged | ClientError::Unavailable,
             )) if pinned.is_some() || expected_placement.is_some() || first => {}
             Err(
-                Failure::MemberPreparationTimedOut
+                Failure::MemberPreparationTimedOut { .. }
                 | Failure::MemberConnection(ClientError::DeadlineExceeded),
             ) if first => {}
             Err(error) => return Err(error),

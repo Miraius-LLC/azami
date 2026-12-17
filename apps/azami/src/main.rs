@@ -765,7 +765,9 @@ async fn run_with_context(
                 async {
                     tokio::time::timeout_at(deadline, resolve_member_selection(actor, &mut binding))
                         .await
-                        .map_err(|_| Failure::MemberPreparationTimedOut)?
+                        .map_err(|_| Failure::MemberPreparationTimedOut {
+                            deadline: deadline.into_std(),
+                        })?
                 },
             ))
             .await
@@ -1279,7 +1281,9 @@ async fn run_command(
                             },
                             |failure| match failure {
                                 Failure::MemberConnection(error) => *error,
-                                Failure::MemberPreparationTimedOut => ClientError::DeadlineExceeded,
+                                Failure::MemberPreparationTimedOut { .. } => {
+                                    ClientError::DeadlineExceeded
+                                }
                                 _ => ClientError::MemberCredentialRejected,
                             },
                             Failure::MemberConnection,
@@ -2278,7 +2282,9 @@ async fn observe_member_connection(
     };
     let session = tokio::time::timeout_at(deadline, observation)
         .await
-        .map_err(|_| Failure::MemberPreparationTimedOut)?
+        .map_err(|_| Failure::MemberPreparationTimedOut {
+            deadline: deadline.into_std(),
+        })?
         .map_err(|_| {
             Failure::MemberConnection(ClientError::MemberBinding(
                 MemberBindingFailure::ObservationUnavailable,
@@ -2368,7 +2374,9 @@ async fn configured_member_seats_with_binding(
         .await
         .map_err(|error| match error {
             azami_worker::MemberCredentialExchangeError::ObservationTimedOut => {
-                Failure::MemberPreparationTimedOut
+                Failure::MemberPreparationTimedOut {
+                    deadline: deadline.into_std(),
+                }
             }
             azami_worker::MemberCredentialExchangeError::Client(error) => {
                 Failure::MemberConnection(error)
@@ -2376,7 +2384,9 @@ async fn configured_member_seats_with_binding(
         })
     })
     .await
-    .map_err(|_| Failure::MemberPreparationTimedOut)?
+    .map_err(|_| Failure::MemberPreparationTimedOut {
+        deadline: deadline.into_std(),
+    })?
 }
 
 #[cfg(unix)]
@@ -2887,7 +2897,9 @@ async fn formation_member_client(
     })
     .await
     .map_err(|error| match error {
-        ClientError::DeadlineExceeded => Failure::MemberPreparationTimedOut,
+        ClientError::DeadlineExceeded => Failure::MemberPreparationTimedOut {
+            deadline: deadline.into_std(),
+        },
         error => Failure::MemberConnection(error),
     })?;
     member_client(settings, Ok(credential))
@@ -2900,7 +2912,9 @@ fn member_phase_deadline(settings: &ResolvedSettings<'_>) -> Result<tokio::time:
     let deadline = azami_client::formation_entry::deadline_within_invocation(budget)
         .map_err(Failure::MemberConnection)?;
     if deadline <= tokio::time::Instant::now() {
-        return Err(Failure::MemberPreparationTimedOut);
+        return Err(Failure::MemberPreparationTimedOut {
+            deadline: deadline.into_std(),
+        });
     }
     Ok(deadline)
 }
@@ -3963,6 +3977,7 @@ async fn task_wait_read<C, T>(
         match result {
             Ok(Some(value)) => return Ok(value),
             Ok(None) => continue,
+            Err(Failure::TaskWaitTimeout { .. }) => break,
             Err(Failure::TaskWaitReportsRead {
                 error:
                     ClientError::FormationIssuerChanged | ClientError::FormationReportReaderExpired,
@@ -3979,7 +3994,7 @@ async fn task_wait_read<C, T>(
             }
             Err(failure)
                 if match failure {
-                    Failure::MemberPreparationTimedOut
+                    Failure::MemberPreparationTimedOut { .. }
                     | Failure::MemberConnection(ClientError::MemberBinding(
                         MemberBindingFailure::ObservationMissing,
                     )) => true,
@@ -4083,6 +4098,26 @@ async fn wait_report_step<T>(
     .await
 }
 
+fn task_wait_preparation_failure(
+    error: Failure,
+    preparation_deadline: tokio::time::Instant,
+    wait_deadline: tokio::time::Instant,
+) -> Failure {
+    let limited_by_wait = match &error {
+        // Local observation can select an earlier deadline than the Prepare RPC.
+        Failure::MemberPreparationTimedOut { deadline } => *deadline == wait_deadline.into_std(),
+        Failure::MemberConnection(ClientError::DeadlineExceeded) => {
+            preparation_deadline == wait_deadline
+        }
+        _ => false,
+    };
+    if limited_by_wait {
+        Failure::task_wait_timeout("azami task wait --help".into())
+    } else {
+        error
+    }
+}
+
 async fn task_wait_step<T>(
     deadline: tokio::time::Instant,
     work: impl std::future::Future<Output = Result<T, Failure>>,
@@ -4092,17 +4127,7 @@ async fn task_wait_step<T>(
     tokio::select! {
         biased;
         _ = interrupt => Err(Failure::TaskWaitInterrupted),
-        result = work => match result {
-            // Preparation can reach the same deadline and finish before the
-            // outer timer is polled. Keep the wait's overall timeout diagnostic.
-            Err(Failure::MemberPreparationTimedOut
-                | Failure::MemberConnection(ClientError::DeadlineExceeded))
-                if tokio::time::Instant::now() >= deadline =>
-            {
-                Err(Failure::task_wait_timeout(command))
-            }
-            result => result,
-        },
+        result = work => result,
         () = tokio::time::sleep_until(deadline) => Err(Failure::task_wait_timeout(command)),
     }
 }
@@ -4473,7 +4498,9 @@ mod task_wait_deadline_tests {
                     attempts.set(attempts.get() + 1);
                     match attempts.get() {
                         1 | 3 => Err(Failure::MemberConnection(ClientError::Unavailable)),
-                        2 => Err(Failure::MemberPreparationTimedOut),
+                        2 => Err(Failure::MemberPreparationTimedOut {
+                            deadline: deadline.into_std(),
+                        }),
                         _ => Ok(()),
                     }
                 },
@@ -4698,37 +4725,74 @@ mod task_wait_deadline_tests {
 
     #[tokio::test(start_paused = true)]
     async fn overall_wait_deadline_classifies_a_simultaneous_preparation_timeout() {
-        for preparation_timeout in [Duration::from_secs(1), Duration::from_secs(2)] {
-            for failure in [
-                Failure::MemberPreparationTimedOut,
-                Failure::MemberConnection(ClientError::DeadlineExceeded),
-            ] {
-                let started = tokio::time::Instant::now();
-                let deadline = started + Duration::from_secs(2);
-                let result = task_wait_step(
-                    deadline,
-                    async {
-                        tokio::time::timeout_at(
-                            started + preparation_timeout,
-                            std::future::pending::<()>(),
-                        )
-                        .await
-                        .map_err(|_| failure)
-                    },
-                    std::future::pending(),
-                    "retry wait".into(),
-                )
-                .await
-                .unwrap_err();
-                let report = result.report();
-                if preparation_timeout == Duration::from_secs(2) {
-                    assert_eq!(report.code, "task_wait_timeout");
-                    assert!(report.retry_safe);
-                } else {
-                    assert_eq!(report.code, "client_deadline_exceeded");
+        for local_observation in [true, false] {
+            let started = tokio::time::Instant::now();
+            let deadline = started + Duration::from_secs(2);
+            let failure = if local_observation {
+                Failure::MemberPreparationTimedOut {
+                    deadline: deadline.into_std(),
                 }
-                assert_eq!(started.elapsed(), preparation_timeout);
-            }
+            } else {
+                Failure::MemberConnection(ClientError::DeadlineExceeded)
+            };
+            let failure = task_wait_step(
+                deadline,
+                async {
+                    tokio::time::timeout_at(deadline, std::future::pending::<()>())
+                        .await
+                        .map_err(|_| task_wait_preparation_failure(failure, deadline, deadline))
+                },
+                std::future::pending(),
+                "retry wait".into(),
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(failure.report().code, "task_wait_timeout");
+            assert!(failure.report().retry_safe);
+            assert_eq!(started.elapsed(), Duration::from_secs(2));
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn delayed_poll_preserves_the_earlier_preparation_deadline() {
+        for local_observation in [true, false] {
+            let started = tokio::time::Instant::now();
+            let earlier = started + Duration::from_secs(1);
+            let overall = started + Duration::from_secs(2);
+            let (failure, preparation) = if local_observation {
+                (
+                    Failure::MemberPreparationTimedOut {
+                        deadline: earlier.into_std(),
+                    },
+                    overall,
+                )
+            } else {
+                (
+                    Failure::MemberConnection(ClientError::DeadlineExceeded),
+                    earlier,
+                )
+            };
+            let wait = task_wait_step(
+                overall,
+                async {
+                    tokio::time::timeout_at(earlier, std::future::pending::<()>())
+                        .await
+                        .map_err(|_| task_wait_preparation_failure(failure, preparation, overall))
+                },
+                std::future::pending(),
+                "retry wait".into(),
+            );
+            tokio::pin!(wait);
+            std::future::poll_fn(|cx| {
+                assert!(wait.as_mut().poll(cx).is_pending());
+                std::task::Poll::Ready(())
+            })
+            .await;
+            tokio::time::advance(Duration::from_secs(3)).await;
+            let failure = wait.await.unwrap_err();
+            let report = failure.report();
+            assert_eq!(report.code, "client_deadline_exceeded");
+            assert!(!report.retry_safe);
         }
     }
 
