@@ -46,7 +46,9 @@ selected scopes with one approval, including an explicit combined request.
 Interactive setup SHALL offer the existing short-code workflow for
 requested roles that still need registration at the intended Server.
 The offer SHALL remain optional and available after an installer
-failure when registration prerequisites are met. Non-interactive setup
+failure when registration prerequisites are met. Setup SHALL wait for the
+person to select the roles and confirm the Server origin before starting
+short-code enrollment or creating its local state. Non-interactive setup
 SHALL provide standalone registration guidance when registration remains.
 
 #### Scenario: Continue with one missing role

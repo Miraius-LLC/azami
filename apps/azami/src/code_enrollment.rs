@@ -48,7 +48,7 @@ impl Scopes {
         self != Self::Operator
     }
 
-    fn command(self, origin: &str, replace: bool) -> String {
+    pub(crate) fn command(self, origin: &str, replace: bool) -> String {
         let server = azami_cli::quote_shell_word(origin);
         match self {
             Self::Operator => format!("azami login {server}"),

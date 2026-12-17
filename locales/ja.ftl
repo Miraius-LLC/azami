@@ -1215,3 +1215,14 @@ cli-error-code-enrollment-capacity = サーバーの登録枠が埋まってい�
 cli-error-code-enrollment-slow-down = 少し待ってから同じ登録操作を再実行してください。
 cli-error-code-enrollment-retry-allocation = サーバーがコードを発行できませんでした。同じコマンドを再実行してください。
 cli-error-code-enrollment-registry-unavailable = 登録情報を利用できません。サーバーを確認してください。
+
+cli-setup-registration-title = Server に登録する · 任意
+cli-setup-register-operator = Operator ログイン
+cli-setup-register-worker = Worker の登録
+cli-setup-register-both = Operator と Worker · 1 回の承認
+cli-setup-register-choice = 番号を選んで進むか、Enter でスキップします。
+cli-setup-register-invalid-choice = 一覧の番号を選ぶか、Enter でスキップしてください。
+cli-setup-register-origin = Server の URL · Enter で確定
+cli-setup-register-origin-empty = Server の HTTPS URL · Enter でスキップ
+cli-setup-register-resume = 単独で実行・再開するコマンド
+cli-setup-register-interrupted = 登録を中断しました。インストール済みの部品はそのまま使えます。

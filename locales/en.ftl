@@ -1215,3 +1215,14 @@ cli-error-code-enrollment-capacity = The Server has reached its enrollment capac
 cli-error-code-enrollment-slow-down = Wait before repeating this enrollment operation.
 cli-error-code-enrollment-retry-allocation = The Server could not allocate a code. Repeat the same command.
 cli-error-code-enrollment-registry-unavailable = The enrollment registry is unavailable. Check the Server.
+
+cli-setup-registration-title = Register with a Server · Optional
+cli-setup-register-operator = Operator login
+cli-setup-register-worker = Worker registration
+cli-setup-register-both = Operator and Worker · One approval
+cli-setup-register-choice = Choose a number to continue, or press Enter to skip.
+cli-setup-register-invalid-choice = Choose one of the listed numbers, or press Enter to skip.
+cli-setup-register-origin = Server URL · Press Enter to confirm
+cli-setup-register-origin-empty = Server HTTPS URL · Press Enter to skip
+cli-setup-register-resume = Standalone registration or resume
+cli-setup-register-interrupted = Registration stopped. Installed components remain available.

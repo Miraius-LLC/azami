@@ -558,8 +558,12 @@ the review saves a changed language preference in the user configuration. An exp
 For automation, use `azami setup --yes` (`-y`). With no terminal, setup
 requires that explicit choice before writing. `--agent codex` or
 `--agent claude` selects just that agent's skills and receipt hooks.
-Setup reports the outcome for each component and shows existing
-registration commands for missing credentials. A component whose status
+Setup reports the outcome for each component and offers optional short-code
+registration for missing credentials. Choosing a role and confirming the
+Server URL starts the same flow as `azami login` or `azami worker join
+--code`. When both roles are missing, the combined option uses one
+approval. Skipping or interrupting registration preserves installed
+components. With `--yes`, setup only shows the standalone commands. A component whose status
 cannot be checked stays visible and cannot be selected. A check or
 installation failure yields `setup_incomplete` with exit status 5
 and `retry_safe: false`. With `--json`, its standard error report includes
