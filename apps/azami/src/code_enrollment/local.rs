@@ -187,10 +187,9 @@ impl<K: CredentialKeyring> LocalStores<'_, K> {
             CredentialScope::Client => Scopes::Operator,
             CredentialScope::Worker => Scopes::Worker,
         };
-        if scopes.worker() {
-            self.check_worker_origin()?;
-        }
-        let configured = self.paths.check_scope_origin(Some(self.origin), scopes)?;
+        let configured = self
+            .paths
+            .check_registration_origin(Some(self.origin), scopes)?;
         let origins = OriginSave::stage(self.paths, self.origin, scopes, configured.is_none())?;
         origins.check_current()?;
         if !self.selects(scope, &secret)? {
