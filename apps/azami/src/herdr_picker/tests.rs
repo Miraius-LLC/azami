@@ -243,6 +243,49 @@ fn localized_narrow_frames_show_safe_text_and_read_only_settings() {
     );
 }
 
+#[test]
+fn settings_show_the_configured_launch_keys_and_localized_setup() {
+    let mut popup = popup();
+    popup.tab = Tab::Settings;
+    popup.open_shortcuts = configured_open_shortcuts(
+        r#"
+[[keys.command]]
+key = "prefix+x"
+type = "plugin_action"
+command = "other.open"
+
+[[keys.command]]
+key = ["prefix+f", "ctrl+alt+f"]
+type = "plugin_action"
+command = "azami.open"
+
+[[keys.command]]
+key = "prefix+f"
+type = "plugin_action"
+command = "azami.open"
+"#,
+    );
+    assert_eq!(
+        popup.open_shortcuts.as_ref().unwrap(),
+        &["prefix+f", "ctrl+alt+f"]
+    );
+    for (language, name) in [
+        (Language::Japanese, "日本語"),
+        (Language::English, "English"),
+    ] {
+        let mut output = Vec::new();
+        let catalog = product_catalog(language).unwrap();
+        terminal::draw(&mut output, &popup, &catalog, language, 100, 30).unwrap();
+        let rendered = String::from_utf8(output).unwrap();
+        assert!(rendered.contains(name));
+        assert!(rendered.contains("azami operator save"));
+        assert!(rendered.contains("prefix+f, ctrl+alt+f"));
+        assert!(!rendered.contains("herdr plugin action invoke"));
+    }
+    assert_eq!(configured_open_shortcuts("[keys]"), Some(Vec::new()));
+    assert_eq!(configured_open_shortcuts("[keys"), None);
+}
+
 #[tokio::test]
 async fn specific_pane_failures_replace_the_generic_empty_message() {
     let mut popup = popup();

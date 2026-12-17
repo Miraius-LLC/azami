@@ -42,6 +42,7 @@ azami-i18n = { path = "../../packages/i18n" }
 azami-storage.workspace = true
 crossterm = { version = "0.29", default-features = false, features = ["events"] }
 sysinfo = { version = "0.40.5", default-features = false, features = ["system"] }
+toml.workspace = true
 unicode-width = "0.2"
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1", features = ["fs", "net", "process", "termios"] }
