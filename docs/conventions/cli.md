@@ -461,7 +461,7 @@ Worker to apply a CA change with the existing credential and Node ID.
 ### Legacy Worker pairing
 
 Use legacy pairing for HTTP loopback, older compatible deployments,
-automation that sends a one-time pairing input on standard input, or a
+scripts that supply a one-time pairing input on standard input, or a
 Worker moving to a different origin.
 A failed code enrollment or TLS check does not switch to this path.
 

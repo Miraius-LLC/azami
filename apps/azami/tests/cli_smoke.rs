@@ -938,9 +938,17 @@ fn executable_localizes_nested_assignment_close_help() {
 
 #[test]
 fn executable_localizes_delivery_input_abandonment_help() {
-    for (language, expected) in [
-        ("en", "Record an unknown Delivery input outcome"),
-        ("ja", "結果が不明な Delivery の入力"),
+    for (language, expected, deadline) in [
+        (
+            "en",
+            "Record an unknown Delivery input outcome",
+            "input reservation and grace period expire",
+        ),
+        (
+            "ja",
+            "結果が不明な Delivery の入力",
+            "入力の予約期限と猶予期間の満了後",
+        ),
     ] {
         let output = Command::new(env!("CARGO_BIN_EXE_azami"))
             .args(["--lang", language, "team", "abandon-input", "--help"])
@@ -948,7 +956,7 @@ fn executable_localizes_delivery_input_abandonment_help() {
             .unwrap();
         assert!(output.status.success(), "{output:?}");
         let help = String::from_utf8(output.stdout).unwrap();
-        for item in [expected, "--team", "--delivery", "--reason"] {
+        for item in [expected, deadline, "--team", "--delivery", "--reason"] {
             assert!(help.contains(item), "{help}");
         }
         for item in ["--pane", "--session", "--lease"] {
@@ -1077,6 +1085,10 @@ fn json_diagnostics_remain_english_across_display_languages() {
     assert!(terminal.contains(english), "{terminal}");
     let terminal = run("ja", false);
     assert!(terminal.contains(japanese), "{terminal}");
+    assert!(
+        terminal.contains("登録を承認できる Operator に承認を依頼してください"),
+        "{terminal}"
+    );
 }
 
 #[test]
@@ -5922,9 +5934,9 @@ mod worker_connection {
     #[cfg(unix)]
     #[tokio::test]
     #[ignore = "requires a dedicated disposable PostgreSQL database supplied by CI"]
-    async fn postgres_coordinator_retries_stage_b_role_additions() {
+    async fn postgres_coordinator_retries_role_additions() {
         let database_url = azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_STAGE_B_URL")
-            .expect("CI must supply a separate Stage B database");
+            .expect("CI must supply a separate database for testing Role additions");
         member_report_contract(
             ServerFixture::with_database_url("postgres-stage-b-roles", Some(&database_url)),
             Addition::New,
@@ -5935,10 +5947,11 @@ mod worker_connection {
 
     #[cfg(unix)]
     #[tokio::test]
-    #[ignore = "requires a pre-Stage-B executable in AZAMI_TEST_STAGE_B_PREVIOUS_CLI"]
-    async fn previous_cli_reads_team_after_stage_b_role_additions() {
-        let executable = std::env::var_os("AZAMI_TEST_STAGE_B_PREVIOUS_CLI")
-            .expect("supply the pre-Stage-B CLI built from the revision in the review record");
+    #[ignore = "requires an older CLI without Role creation in AZAMI_TEST_STAGE_B_PREVIOUS_CLI"]
+    async fn previous_cli_reads_team_after_role_additions() {
+        let executable = std::env::var_os("AZAMI_TEST_STAGE_B_PREVIOUS_CLI").expect(
+            "supply the older CLI built from the revision in the Role addition review record",
+        );
         let executable = std::path::Path::new(&executable);
         assert!(executable.is_absolute() && executable.is_file());
         let fixture = ServerFixture::new("stage-b-previous-cli");
@@ -6565,7 +6578,7 @@ mod worker_connection {
                 ),
                 (
                     &["--lang", "ja"][..],
-                    "別の Team への連絡は、自分の Team の司令塔に頼んでください。",
+                    "別の Team への連絡は、自分の Team のコーディネーターに頼んでください。",
                     "同じ Team の着席中の Member へは直接送れます。",
                 ),
             ] {
@@ -8876,8 +8889,16 @@ mod worker_connection {
         }
 
         for (language, history, hint) in [
-            ("en", "Past deferral", "Check the Worker log"),
-            ("ja", "過去の延期記録", "Worker ログ"),
+            (
+                "en",
+                "Past deferral",
+                "Check the Worker log to learn why input could not be sent.",
+            ),
+            (
+                "ja",
+                "過去の延期記録",
+                "入力を送れなかった理由は Worker のログで確認できます。",
+            ),
         ] {
             let output = invoke_with_format(
                 "lead-pane",
@@ -9791,7 +9812,7 @@ mod worker_connection {
             "Check Receipts for this Delivery",
             "Do not resend based on silence",
             "azami team abandon-input",
-            "input lease and grace period",
+            "input reservation and grace period",
             "check whether it has already started in the target pane",
             "azami task list",
             "azami task write",
@@ -9804,7 +9825,7 @@ mod worker_connection {
             "この Delivery の Receipt",
             "再送しない",
             "azami team abandon-input",
-            "入力リースと猶予期間",
+            "入力の予約期限と猶予期間",
             "対象のペインですでに作業が始まっていないか確認",
             "azami task list",
             "azami task write",
@@ -11904,7 +11925,7 @@ mod worker_connection {
             (
                 &["--lang", "ja"][..],
                 format!(
-                    "Worker の登録を確認し、サーバーの origin {} を保存しました。\n",
+                    "Worker の登録を確認し、サーバーのアドレス {} を保存しました。\n",
                     fixture.origin
                 ),
             ),

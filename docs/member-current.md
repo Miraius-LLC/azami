@@ -13,10 +13,8 @@ azami team show --team 'run:example'
 azami task list --team 'run:example'
 ```
 
-Replace example IDs with the returned immutable IDs. Existing `run:` values
-remain Team IDs. Ended Teams and raw sessions are not included in discovery.
-Public JSON uses `team_id`, not the frozen wire/storage spelling. Do not treat
-an ID prefix as a command name or rewrite it.
+Copy the `team_id` returned by the CLI, including its `run:` prefix if
+present. Discovery shows active Teams and omits raw session identifiers.
 
 Member authority is the default. `--team` narrows verified own seats; `--member`
 selects a target person, never the caller's authority. For example,

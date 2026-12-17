@@ -1,6 +1,36 @@
 use super::*;
 
 #[test]
+fn enrollment_approval_refusal_points_to_the_initial_server_token() {
+    use azami_client::code_enrollment::{CodeEnrollmentError, Refusal};
+
+    let failure = Failure::CodeEnrollment {
+        error: CodeEnrollmentError::Refused {
+            reason: Refusal::AuthorityRejected,
+            retry_after_ms: None,
+        },
+        next: "azami approve".into(),
+        approving: true,
+    };
+    for (language, token) in [
+        (
+            Language::English,
+            "initial Operator token configured for the server",
+        ),
+        (Language::Japanese, "サーバー設定の初期 Operator トークン"),
+    ] {
+        let report = failure.terminal_report(language);
+        assert_eq!(report.code, "code_enrollment_authority_rejected");
+        assert_eq!(report.exit_code, 6);
+        assert!(!report.retry_safe);
+        assert_eq!(report.next_commands, ["azami approve"]);
+        for expected in [token, "AZAMI_TOKEN", "client_token_sha256"] {
+            assert!(report.message.contains(expected), "{}", report.message);
+        }
+    }
+}
+
+#[test]
 fn missing_role_addition_guides_the_caller_to_update_the_server() {
     let failure = |error| Failure::RunWrite {
         error,
@@ -961,7 +991,11 @@ fn retirement_refusal_reports_the_confirmed_release_and_checks_worker_status() {
     assert_eq!(report.code, "worker_retirement_pending");
     assert!(!report.retry_safe);
     assert_eq!(report.next_commands, ["azami worker status"]);
-    assert!(report.message.contains("The pause was released"));
+    assert!(
+        report
+            .message
+            .contains("The previous Worker resumed delivery.")
+    );
     assert!(report.message.contains("pending Receipt"));
 }
 
@@ -1002,7 +1036,7 @@ fn confirmed_enrollment_save_failures_report_node_and_recovery_in_both_languages
             },
             "worker_origin_save_failed",
             "could not save its server origin",
-            "origin を保存できません",
+            "サーバーのアドレスを保存できません",
             "azami worker recover SERVER",
         ),
     ] {
@@ -1067,7 +1101,7 @@ fn task_close_with_a_result_explains_the_active_input_lease_in_both_languages() 
     for (language, waiting, closed) in [
         (
             Language::English,
-            "The Result is recorded. Repeat the same task close command after the input lease and grace period expire.",
+            "The Result is recorded. Repeat the same task close command after the input reservation and grace period expire.",
             "Closed Task",
         ),
         (

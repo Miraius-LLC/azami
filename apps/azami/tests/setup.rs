@@ -1359,7 +1359,7 @@ fn setup_keeps_its_selected_language_for_the_final_error() {
         "{diagnostic}"
     );
     assert!(
-        diagnostic.contains("有効なサーバーの origin"),
+        diagnostic.contains("有効なサーバーのアドレス"),
         "{diagnostic}"
     );
     assert_eq!(pairing_terminal::finish(child).status.code(), Some(2));

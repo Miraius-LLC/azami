@@ -4050,8 +4050,8 @@ mod tests {
                 TaskCreateDeliveryStatus::Deferred,
                 DeliveryDeferralReason::BindingChanged,
                 "deferred",
-                "seat binding changed",
-                "配席の紐付け",
+                "the agent conversation assigned to the seat changed",
+                "席に割り当てたエージェントの会話が変わりました",
             ),
             (
                 TaskCreateDeliveryStatus::WorkerConnectionEnded,
@@ -4214,11 +4214,11 @@ mod tests {
         for (language, reason) in [
             (
                 Language::English,
-                "the destination agent has no supported native route",
+                "Azami does not support direct input to the destination agent",
             ),
             (
                 Language::Japanese,
-                "届け先のエージェントに対応するネイティブ経路がありません",
+                "届け先のエージェントは直接入力に対応していません",
             ),
         ] {
             let mut text = Vec::new();
@@ -5198,6 +5198,7 @@ mod legacy_status_compatibility {
                         "If work is still needed,",
                         "Before starting work manually, check whether it has already started in the target pane. If work is still needed,",
                     )
+                    .replace("input lease", "input reservation")
                     .replace("azami inbox", "azami task list")
                     .replace("azami report", "azami task write");
                 expected["result"]["latest_pending_delivery"]["guidance"] = guidance.into();

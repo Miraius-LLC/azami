@@ -44,7 +44,7 @@ run-heavy-check -- mise exec -- sh -eu -c '
 
 export AZAMI_TEST_STAGE_B_PREVIOUS_CLI="$previous/build/debug/azami"
 run-heavy-check -- mise exec -- cargo test --locked -p azami --test cli_smoke \
-    worker_connection::previous_cli_reads_team_after_stage_b_role_additions \
+    worker_connection::previous_cli_reads_team_after_role_additions \
     -- --exact --ignored
 unset AZAMI_TEST_STAGE_B_PREVIOUS_CLI
 ```
@@ -58,7 +58,7 @@ storage fixture database.
 
 ```sh
 run-heavy-check -- mise exec -- cargo test --locked -p azami --test cli_smoke \
-    worker_connection::postgres_coordinator_retries_stage_b_role_additions \
+    worker_connection::postgres_coordinator_retries_role_additions \
     -- --exact --ignored
 run-heavy-check -- mise exec -- cargo test --locked -p azami-storage --lib \
     ledger::core_contract::postgres_ledger_core_roundtrip -- --exact --ignored

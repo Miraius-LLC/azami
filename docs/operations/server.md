@@ -1,12 +1,9 @@
 # Server deployment
 
-The Stage 1 Team CLI leaves these setup commands unchanged. Find human
-operations with `azami help setup`. For a coordinated CLI/Worker/server update
-from an earlier development build, use the [upgrade procedure](upgrade-v0-0-3.md);
-finish unresolved writes with the original CLI before replacing it.
-
-Command examples use v0.0.3. For a v0.0.2 executable or container image,
-use the [v0.0.2 operations guide](https://github.com/Miraius-LLC/azami/blob/v0.0.2/docs/operations/server.md).
+This guide uses Azami v0.0.3. Use the
+[v0.0.2 operations guide](https://github.com/Miraius-LLC/azami/blob/v0.0.2/docs/operations/server.md)
+with v0.0.2. When upgrading from an earlier build, resolve uncertain writes
+with the original CLI and follow the [upgrade procedure](upgrade-v0-0-3.md).
 Use deployment files from the same version as the executable.
 
 For a first Team with SQLite, follow [Getting started](../getting-started.md).
@@ -22,9 +19,9 @@ in protected configuration.
 
 ### Replace the server
 
-For the public v0.0.3 [cutover](upgrade-v0-0-3.md), use a fresh Ledger and
+For the public v0.0.3 [upgrade](upgrade-v0-0-3.md), use a fresh Ledger and
 matching server, Worker, and CLI builds. Archive the old deployment first.
-Only reuse a development Ledger when the candidate explicitly supports it.
+Reuse a development Ledger only when the replacement build explicitly supports it.
 Verify a backup before switching and use a separate empty database if
 reuse is uncertain. Startup recognizes existing Ledgers from their migration
 versions and checksums.
@@ -35,8 +32,8 @@ For a development Server-only replacement with approved Ledger reuse:
    pinned replacement at the existing origin and use an already verified
    backup. If a new backup is required, stop the source Server and any
    other Ledger writers, then [capture and verify it](upgrade-v0-0-3.md#back-up-the-ledger-for-every-cutover-or-replacement)
-   before switching. Test the candidate and fallback reader against a
-   disposable copy. Check the fallback after candidate startup and
+   before switching. Test both the new build and the build you would roll
+   back to against a disposable copy. Check the older build after startup and
    representative writes, including any Event version it activates. If
    only a compatible roll-forward build can read the resulting Ledger,
    prepare that build before switching.
@@ -71,7 +68,7 @@ For the historical in-place upgrade and restore policy, use the
 Startup can apply declared, bounded additive migrations, such as new tables
 or nullable columns. Preserve existing Ledger records. Stop incompatible
 writers before applying a contract change. Use an explicit migration when
-required by the candidate, and verify the backup before that operation.
+required by the new build, and verify the backup before that operation.
 See [storage policy](../adr/0013-fresh-ledger-release-cutover.md) and
 [migration mechanics](../adr/0005-storage-and-speed.md#migrations-and-version-compatibility).
 
@@ -106,7 +103,7 @@ azami server migrate --config server.toml
 azami server start --config server.toml
 ```
 
-### Rehearse coordinator guide migrations
+### Apply coordinator guide migrations
 
 SQLite migration 0016 rebuilds the Message notice table. PostgreSQL
 migration 0012 replaces its Message foreign key with a command-result
@@ -117,26 +114,13 @@ before restarting the Server. Workers that have not advertised coordinator
 guide support still receive ordinary Deliveries. The Picker shows the
 manual skill command when the guide is unavailable.
 
-On 2026-12-17, a local macOS rehearsal used an isolated PostgreSQL 19
-restore from the development deployment backup. The SQLite rehearsal used
-a separate 0015 test database seeded with pending and expired notice rows
-from the [synthetic fixture](../../packages/storage/tests/fixtures/sqlite-pre-guide-notices.sql).
+The [migration verification record](https://github.com/Miraius-LLC/azami/blob/77e45d7dbdaa5d049b5de35cdb2e7162a142b999/docs/operations/server.md#rehearse-coordinator-guide-migrations)
+covers one run on each backend. Both preserved existing Events, command
+results, and notices; SQLite also passed integrity and foreign-key checks.
+An older server that rejects the migrated Ledger needs a verified
+pre-switch backup restored to a separate database. Verify readiness before
+reconnecting Workers.
 
-| Backend | Migration | Explicit command elapsed |
-| --- | --- | ---: |
-| PostgreSQL 19 | 0011 to 0012 | 48 ms |
-| SQLite | 0015 to 0016 | 106 ms |
-
-Both databases preserved their existing Event, command-result, and notice
-rows through migration. The candidate became ready on both backends.
-SQLite also passed its integrity and foreign-key checks. The recorded
-durations are single observations from these rehearsals.
-
-Both previous Servers, `4b566e70` and `aa5d7c19`, refused the migrated
-Ledger with `ledger_generation_incompatible`. To run either older Server,
-restore a verified pre-switch backup into a separate database and verify
-readiness before reconnecting Workers. The rehearsal verified readiness
-with `aa5d7c19` on both restored databases.
 To preserve writes made after the backup, use a Server build that accepts
 the applied migration history and activated Event versions, or reconcile
 those writes before resuming from the backup. Follow the
@@ -319,7 +303,7 @@ that will request or approve enrollment or connect to the Server.
 
 1. On the Server host, set the reachable API address and port in `listen`,
    the certificate and private key paths in `tls_cert` and `tls_key`, and
-   the [bootstrap Operator token digest](../getting-started.md#start-a-local-server)
+   the [SHA-256 digest of the initial Operator token](../getting-started.md#start-a-local-server)
    in `client_token_sha256`. Set `database_url` explicitly. Start the Server and
    [check readiness](#check-readiness) on its host. Use the same HTTPS
    origin, including any nondefault port, on the requesting and approving
@@ -500,8 +484,8 @@ client or use a TCP forwarder.
 For a private CA, set `tls_ca` to its mounted certificate path in the
 container, such as `/run/azami/tls/ca.pem`. From a shell on the Docker
 host with `AZAMI_SERVER_URL` set to the same origin, run the CLI inside
-the running Server container as with the readiness probe. Save the output
-on the host and import the file as described in
+the running Server container. Replace `CONTAINER_ID` with that container's
+ID. Save the output on the host and import it as described in
 [Worker enrollment](#connect-a-worker-on-another-machine).
 
 ```sh
@@ -509,9 +493,9 @@ docker exec CONTAINER_ID azami server trust-export "$AZAMI_SERVER_URL" \
   --config /run/azami/server.toml > azami-trust.json
 ```
 
-With `operator_token_file` set to the private bootstrap token file on the
-Operator machine, verify authenticated access before approving the first
-registration.
+On the Operator machine, set `operator_token_file` to the private file
+containing the initial Operator token. Verify authenticated access before
+approving the first registration.
 
 ```sh
 AZAMI_TOKEN="$(cat "$operator_token_file")" azami --json pane list --operator
@@ -610,26 +594,25 @@ After restoring a backup, wait until five minutes have elapsed since its cutoff 
 
 ### Enrollment after Server replacement or restore
 
-Short-code enrollment requires verified TLS and a configured deployment
-Operator. By default the Server generates a new code-index key in memory
-at startup. A restart expires unapproved codes. Run the same
-`azami login` or `azami worker join --code` command again to request
-a fresh code. Existing approvals and activated credentials remain valid.
+Enrollment by approval code requires verified TLS and an Operator who can
+approve the request. A server restart expires unapproved codes by default.
+Run the same `azami login` or `azami worker join --code` command again to
+request a fresh code. Requests already approved can still complete, and
+active credentials remain valid.
 
-For a deployment that needs the same code-index key across restarts or
-planned replacements, set the optional `enrollment_code_key` in the protected
-deployment configuration to a shared secret of 32 random bytes encoded
-as 64 hexadecimal digits. The Ledger stores only the key ID. Apply the
-registry migration explicitly to an existing Ledger with the old writers
-stopped before starting this build.
+To keep unapproved codes valid across restarts or planned server
+replacements, set `enrollment_code_key` in the protected deployment
+configuration. This is the secret the server uses to look up approval
+codes. Use 32 random bytes encoded as 64 hexadecimal digits. The Ledger
+stores only the key ID. Before applying the required registry migration,
+stop all server instances that write to the database.
 
-For a planned replacement, stop the old writer and transfer its final
-Ledger or a verified copy made after it stopped. Carry the protected
-deployment configuration forward and record the source, target and
-verification in the replacement record. A routine restart against the
-same Ledger needs no recovery setting.
+For a planned replacement, stop all writers and transfer the final Ledger
+or a verified copy made after shutdown. Carry the protected configuration
+forward and record the source, target, and verification in the replacement
+record. Restarting against the same Ledger needs no recovery setting.
 
-For recovery from a backup outside that handoff, stop every Server that
+When restoring a backup outside a planned replacement, stop every Server that
 uses the same Ledger before starting recovery. Run only one Server in
 recovery mode until the reset has completed. Running multiple Servers
 against a shared Ledger is outside the scope of the initial release.

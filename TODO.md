@@ -52,9 +52,9 @@ The [release roadmap](docs/roadmap/v0-0-3.md) gives the scope and order.
   all CLIs have upgraded to N, remove the legacy target formats in N+1.
   Verify that successful recoveries can still be reconciled by Command ID.
   Follow [ADR 0003](docs/adr/0003-protocol-transport-and-auth.md#rpc-and-request-retirement).
-- [ ] Add remaining unambiguous target defaults to everyday commands.
-  Close when the affected commands can infer yourself, the latest item,
-  or the only open item where appropriate.
+- [ ] Allow more commands to infer an omitted target when only one
+  authorized target fits the command, such as your own seat, the latest
+  item, or the only open item.
 - [ ] Revisit automatic seat moves for Claude Code background sessions when
   a provider can prove their terminal attachment.
 - [ ] Restart an exited Codex pane from outside. Close when Codex matches
@@ -78,19 +78,21 @@ The [release roadmap](docs/roadmap/v0-0-3.md) gives the scope and order.
 - [ ] Revisit [additional metrics](docs/architecture/metrics.md) and
   [monitoring views](docs/architecture/web-ui-and-monitoring.md) when daily
   work exposes a need.
-- [ ] Finish compatibility cleanup after startup admission. Map development
-  Ledger coverage before removing release-only fixtures, old-peer branches,
-  or obsolete stored formats. Close when remaining development Ledgers
-  retain replay coverage on SQLite and PostgreSQL. See the
-  [Stage 2 plan](docs/reviews/compat-cleanup-stage-2-plan.md) and
-  [cutover decision](docs/adr/0013-fresh-ledger-release-cutover.md).
+- [ ] Remove legacy compatibility paths after checking that supported development
+  Ledgers reopen and replay on SQLite and PostgreSQL. Cover release-only
+  fixtures, support for older clients and Workers, and obsolete stored
+  formats in the [cleanup plan](docs/reviews/compat-cleanup-stage-2-plan.md)
+  and [Ledger reuse decision](docs/adr/0013-fresh-ledger-release-cutover.md).
 - [ ] Verify the [keyring 4 cutover](openspec/changes/use-keyring-4/tasks.md)
   with the hosted macOS Keychain check and Worker enrollment and restart
   on macOS and Linux.
-- [ ] Revisit update acquisition and wider installation convergence after
-  live Worker replacement. See [local installation updates](openspec/changes/converge-local-installations/tasks.md).
-- [ ] Make stable updates converge managed hooks and skills without manual steps. Close when they match the new stable build without user commands.
-- [ ] Verify the [Homebrew tap GitHub App](docs/release.md#switch-homebrew-tap-authentication-to-a-github-app) on the next stable release, then revoke the old tap token, remove its secret, and delete the unused deploy key before 2027-12-13.
+- [ ] Revisit how users obtain updates and which local components update together
+  after verifying live Worker replacement. See
+  [local installation updates](openspec/changes/converge-local-installations/tasks.md).
+- [ ] Update managed hooks and skills automatically when a stable Azami build
+  is upgraded. Close when they match the installed build without user commands.
+- [ ] Verify [Homebrew publication with GitHub App authentication](docs/release.md#switch-homebrew-tap-authentication-to-a-github-app)
+  on the next stable release, then retire the legacy publisher credential.
 - [ ] Verify [service autostart](openspec/changes/autostart-services/tasks.md)
   on a real Linux session, then revisit Linux and macOS Server services.
 - [ ] Verify historical-seat retries after the source Team ends. Close when
@@ -104,7 +106,7 @@ The [release roadmap](docs/roadmap/v0-0-3.md) gives the scope and order.
 - [ ] Measure [database round trips, TLS reconnects, and warm pools](docs/experiments/storage/postgres-cli-round-trips.md). Close when the results, adoption decisions, and any adopted changes are on `develop`.
 - [ ] Automate the [help discovery trial](docs/experiments/cli/help-discovery-trial.md)
   when fresh Codex and Claude Code sessions can run within the recorded budget.
-- [ ] Complete the remaining [three-Node Phase 1 acceptance](docs/adr/0007-phase-1-scope-and-central-server.md#phase-1-acceptance).
+- [ ] Verify [Team operations and Message delivery across three enrolled Nodes](docs/adr/0007-phase-1-scope-and-central-server.md#phase-1-acceptance).
 - [ ] Archive shipped OpenSpec changes after their task lists and live
   acceptance evidence match what shipped.
 
