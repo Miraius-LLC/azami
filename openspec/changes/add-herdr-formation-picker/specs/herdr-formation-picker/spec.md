@@ -30,6 +30,8 @@ the launch binding. Herdr SHALL own host focus and the popup lifecycle.
 Teams SHALL list authorized active Teams by their authoritative names and
 immutable IDs using the shared directory read. It SHALL fetch detail only for
 the selected Team ID using the shared status read.
+The TTY popup SHALL use the same configured Operator credential selection
+as the terminal CLI.
 
 #### Scenario: Inspect a selected Team
 
@@ -51,7 +53,8 @@ local configuration or Herdr.
 #### Scenario: Set up a launch binding and coexist with Auto Title
 
 - **WHEN** the user reads setup guidance
-- **THEN** it explains how to choose an unused binding and omits `prefix+f` and `prefix+a` as recommended bindings
+- **THEN** it shows the keys configured for `azami.open`, or explains how to invoke the action and choose an unused binding when no key is configured
+- **AND** it names the display language and explains how to save a missing Operator credential
 - **AND** separate optional coexistence guidance describes `HERDR_AUTO_TITLE_PANES=false` without changing the environment or a pane label
 
 
