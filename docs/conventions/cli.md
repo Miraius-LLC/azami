@@ -31,8 +31,8 @@ Users install one executable, `azami`. Run the central server with
 will also serve the planned web UI.
 
 Provide a JSON output mode. Keep secrets out of argv. Operator Team commands
-use the explicitly supplied `AZAMI_TOKEN` or the saved Client token for the
-configured origin. `azami operator save` reads the token from standard input,
+use the explicitly supplied `AZAMI_TOKEN` or, with terminal standard input,
+the saved Client token for the configured origin. `azami operator save` reads the token from standard input,
 and `azami operator forget` removes it from local storage. Member commands use
 a Member token obtained through the local Worker. Worker enrollment and
 administration use the standard-input forms described under

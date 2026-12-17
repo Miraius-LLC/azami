@@ -95,8 +95,9 @@ pub enum Failure {
     #[error("The server rejected the Operator token supplied on standard input.")]
     PairingOperatorTokenRejected,
     #[error("The Operator token supplied on standard input could not be sent.")]
-    PairingOperatorTokenInvalid {
+    OperatorTokenInvalid {
         reference: bool,
+        next_command: &'static str,
     },
     SelectedMember {
         run: String,
@@ -145,7 +146,7 @@ pub enum Failure {
     #[error("Could not save the Operator credential.")]
     OperatorCredentialSave(#[source] azami_config::CredentialError),
     #[error("Could not confirm removal of the Operator credential.")]
-    OperatorCredentialForget(#[source] azami_config::CredentialError),
+    OperatorCredentialForget(azami_config::CredentialRemoval),
     InvalidTaskCommandId,
     TaskIdPrefixRequired {
         help: String,
@@ -399,6 +400,8 @@ pub struct FailureReport<'a> {
     /// Existing Worker registrations that need explicit replacement approval.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub previous_enrollments: Option<&'a [crate::worker_pairing::EnrollmentImpact]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub credential_removal: Option<azami_config::CredentialRemoval>,
     #[serde(skip)]
     next_note: Option<String>,
     #[serde(skip)]
@@ -681,12 +684,15 @@ impl Failure {
                 operator_read.next_command(),
                 2,
             ),
-            Self::PairingOperatorTokenRejected | Self::PairingOperatorTokenInvalid { .. } => (
+            Self::PairingOperatorTokenRejected => (
                 "client_authentication_failed",
                 false,
                 "azami worker pairing --help",
                 12,
             ),
+            Self::OperatorTokenInvalid { next_command, .. } => {
+                ("client_authentication_failed", false, *next_command, 12)
+            }
             Self::ExplicitTeamSeatUnavailable { inspect } => {
                 ("member_selection_no_match", false, inspect.as_str(), 2)
             }
@@ -1050,18 +1056,15 @@ impl Failure {
                 "azami operator save --help",
                 78,
             ),
-            Self::OperatorCredentialForget(azami_config::CredentialError::ForgetKeyring) => (
-                "operator_keyring_removal_unconfirmed",
-                false,
-                "azami operator forget",
-                78,
-            ),
-            Self::OperatorCredentialForget(_) => (
-                "operator_credential_forget_failed",
-                false,
-                "azami operator forget --help",
-                78,
-            ),
+            Self::OperatorCredentialForget(status) => {
+                use azami_config::RemovalStatus::Unconfirmed;
+                let code = match (status.keyring, status.protected_file) {
+                    (Unconfirmed, Unconfirmed) => "operator_credential_forget_unconfirmed",
+                    (Unconfirmed, _) => "operator_keyring_removal_unconfirmed",
+                    _ => "operator_file_removal_unconfirmed",
+                };
+                (code, false, "azami operator forget", 78)
+            }
             Self::OperatorConnection(error) => {
                 client_classification(*error, None, |action| match action {
                     RecoveryAction::UpdateClient | RecoveryAction::CheckVersion => {
@@ -1273,6 +1276,10 @@ impl Failure {
                 Self::WorkerReplacementRequired { previous } => Some(previous),
                 _ => None,
             },
+            credential_removal: match self {
+                Self::OperatorCredentialForget(status) => Some(*status),
+                _ => None,
+            },
             next_note,
             recovery_action: match self {
                 Self::ServerMigrationRequired { .. } => Some("run_migration"),
@@ -1347,12 +1354,12 @@ impl Failure {
                 "cli-error-task-close-input-active".to_owned()
             }
             Self::PairingOperatorTokenRejected => "cli-worker-pairing-operator-rejected".to_owned(),
-            Self::PairingOperatorTokenInvalid { reference: true } => {
-                "cli-worker-pairing-operator-reference".to_owned()
-            }
-            Self::PairingOperatorTokenInvalid { reference: false } => {
-                "cli-worker-pairing-operator-invalid".to_owned()
-            }
+            Self::OperatorTokenInvalid {
+                reference: true, ..
+            } => "cli-worker-pairing-operator-reference".to_owned(),
+            Self::OperatorTokenInvalid {
+                reference: false, ..
+            } => "cli-worker-pairing-operator-invalid".to_owned(),
             Self::UnseatedRead { operator_read, .. } => operator_read.message_key().to_owned(),
             Self::OperatorTokenInputCancelled { .. } => {
                 "cli-operator-token-input-cancelled".to_owned()

@@ -109,7 +109,10 @@ async fn request_pairing(
         .await
         .map_err(|error| match error {
             ClientError::RemoteAuthenticationRejected => Failure::PairingOperatorTokenRejected,
-            ClientError::AuthenticationFailed => Failure::PairingOperatorTokenInvalid { reference },
+            ClientError::AuthenticationFailed => Failure::OperatorTokenInvalid {
+                reference,
+                next_command: PAIRING_HELP,
+            },
             ClientError::OutcomeUnknown => Failure::WorkerPairingOutcomeUnknown,
             other => super::worker_failure(other),
         })

@@ -114,12 +114,21 @@ existing protected file.
 Run `azami operator save` from the Operator's own account and enter the
 token at the hidden prompt. This saves locally for the effective
 `server_url`. The next Operator request checks whether the server accepts
-the token. For example, run `azami team list --operator` without setting
-`AZAMI_TOKEN`. Keep the local credential store accessible only to
-principals trusted to act as that Operator.
+the token. For example, run `azami team list --operator` directly in a
+terminal without setting `AZAMI_TOKEN`. Saved tokens are selected only when
+standard input is a TTY. Non-interactive agents, including agents running
+under the same OS account, cannot use the saved token through a command
+with redirected standard input. A process with access to the account
+may be able to allocate its own TTY or access the store directly.
+Use separate OS accounts when those processes must be isolated.
+
+If save reports that it used the protected file, an older keyring entry
+may take precedence when keyring access returns. Run `azami operator save`
+again with keyring access to replace that entry.
 
 Run `azami operator forget` for the same server origin to remove its saved
-Client token. If keyring removal cannot be confirmed, run it again from
+Client token. The command reports the outcome for each store. If keyring
+removal cannot be confirmed, run it again from
 a session with access to that keyring. An explicit `AZAMI_TOKEN` still takes
 precedence and must be unset separately. Forgetting a token does not revoke
 it on the server.

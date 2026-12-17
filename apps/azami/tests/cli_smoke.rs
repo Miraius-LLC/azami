@@ -2511,6 +2511,30 @@ fn empty_worker_input_is_actionable_without_connecting() {
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn noninteractive_operator_leaves_the_saved_store_unopened() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let fixture = ServerConfigFixture::new("operator-no-tty");
+    let store = fixture.0.join("data/azami/credentials");
+    std::fs::create_dir_all(&store).unwrap();
+    std::fs::set_permissions(&store, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let result = fixture
+        .azami()
+        .args(["--json", "team", "list", "--operator"])
+        .env(
+            "AZAMI_SERVER_URL",
+            "https://noninteractive-operator-fixture.example.test",
+        )
+        .stdin(std::process::Stdio::null())
+        .output()
+        .unwrap();
+    assert_eq!(result.status.code(), Some(12), "{result:?}");
+    let error: serde_json::Value = serde_json::from_slice(&result.stderr).unwrap();
+    assert_eq!(error["diagnostic"]["reason"], "missing_local_credential");
+}
+
 #[test]
 fn worker_start_and_join_reject_invalid_timing_before_using_credentials() {
     let fixture = ServerConfigFixture::new("worker-invalid-timing");
@@ -3179,6 +3203,7 @@ mod worker_connection {
     #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn operator_save_and_forget_use_the_disposable_headless_store() {
+        use super::pairing_terminal::Terminal;
         use tokio::io::AsyncWriteExt as _;
 
         let fixture = ServerFixture::new("operator-save");
@@ -3226,15 +3251,42 @@ mod worker_connection {
         let result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
         assert_eq!(result["result"]["operation"], "saved");
         assert_eq!(result["result"]["origin"], format!("{}/", fixture.origin));
+        assert_eq!(result["result"]["source"], "protected_file");
+        assert_eq!(result["result"]["keyring_may_override"], true);
 
         let output = save("invalid fixture credential").await;
         assert_eq!(diagnostic(&output)["code"], "operator_token_invalid");
         assert!(!String::from_utf8_lossy(&output.stderr).contains("invalid fixture credential"));
 
+        let reference = "op://fixture/item/token";
+        let output = save(reference).await;
+        let error = diagnostic(&output);
+        assert_eq!(error["code"], "client_authentication_failed");
+        assert_eq!(error["next_commands"][0], "azami operator save --help");
+        assert!(error["message"].as_str().unwrap().contains("1Password"));
+        assert!(!String::from_utf8_lossy(&output.stderr).contains(reference));
+
         let operator = ["team", "list", "--operator"];
         let output = invoke(&operator).output().await.unwrap();
+        assert_eq!(
+            diagnostic(&output)["diagnostic"]["reason"],
+            "missing_local_credential"
+        );
+        let terminal = Terminal::new();
+        let output = invoke(&operator)
+            .stdin(terminal.slave.try_clone().unwrap())
+            .output()
+            .await
+            .unwrap();
         assert!(output.status.success(), "{output:?}");
         let output = invoke(&operator)
+            .env("AZAMI_TOKEN", OPERATOR)
+            .output()
+            .await
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let output = invoke(&operator)
+            .stdin(terminal.slave.try_clone().unwrap())
             .env("AZAMI_TOKEN", "synthetic-invalid-override")
             .output()
             .await
@@ -3246,7 +3298,14 @@ mod worker_connection {
             diagnostic(&output)["code"],
             "operator_keyring_removal_unconfirmed"
         );
-        let output = invoke(&operator).output().await.unwrap();
+        let error = diagnostic(&output);
+        assert_eq!(error["credential_removal"]["keyring"], "unconfirmed");
+        assert_eq!(error["credential_removal"]["protected_file"], "cleared");
+        let output = invoke(&operator)
+            .stdin(terminal.slave.try_clone().unwrap())
+            .output()
+            .await
+            .unwrap();
         assert_eq!(
             diagnostic(&output)["diagnostic"]["reason"],
             "missing_local_credential"
