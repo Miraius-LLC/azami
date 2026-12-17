@@ -827,9 +827,10 @@ message DeliveryDeferralNotice {
 enum DeliveryAbandonmentReason {
   DELIVERY_ABANDONMENT_REASON_UNSPECIFIED = 0;
   DELIVERY_ABANDONMENT_REASON_OPERATOR_REPORTED_UNKNOWN_OUTCOME = 1;
+  DELIVERY_ABANDONMENT_REASON_COORDINATOR_REPORTED_UNKNOWN_OUTCOME = 2;
 }
 
-// The Operator recorded an unknown outcome after the input lease expired.
+// Records an unknown input outcome after the input lease and grace period expire.
 message DeliveryAbandonmentNotice {
   string delivery_id = 1;
   string assignment_id = 2;

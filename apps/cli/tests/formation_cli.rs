@@ -215,7 +215,6 @@ fn abandon_input_requires_its_own_reasoned_intent() {
     let args = [
         "azami team",
         "abandon-input",
-        "--operator",
         "--command-id",
         "abandon-1",
         "--team",

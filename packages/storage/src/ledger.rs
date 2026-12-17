@@ -902,18 +902,25 @@ impl Storage {
     /// Records an unknown input outcome after the input lease and grace period.
     ///
     /// # Errors
-    /// Returns a typed error if the Run Operator is unauthorized or the Delivery
+    /// Returns a typed error if the caller is unauthorized or the Delivery
     /// has no expired, unresolved admission.
     pub async fn append_delivery_input_abandonment(
         &self,
         entry: &NewLedgerEvent,
         actor: &SeatingActor,
+        expected: Option<&SeatBinding>,
         confirm_lease: impl Fn(i64, i64, i64) -> Result<(), LedgerError> + Sync,
     ) -> Result<LedgerCommandResult, LedgerError> {
-        if !matches!(
-            entry.event.transition,
-            RunTransition::AbandonDeliveryInput { .. }
-        ) || !matches!(actor, SeatingActor::Operator { operator_id } if !operator_id.trim().is_empty())
+        let valid_actor = match (actor, expected) {
+            (SeatingActor::Operator { operator_id }, None) => !operator_id.trim().is_empty(),
+            (SeatingActor::Member { .. }, Some(_)) => true,
+            _ => false,
+        };
+        if !valid_actor
+            || !matches!(
+                entry.event.transition,
+                RunTransition::AbandonDeliveryInput { .. }
+            )
         {
             return Err(LedgerError::InvalidCommand);
         }
@@ -921,7 +928,7 @@ impl Storage {
             std::slice::from_ref(entry),
             CommandWrite::End {
                 actor,
-                expected: None,
+                expected,
                 confirm_lease: Some(&confirm_lease),
             },
         )
