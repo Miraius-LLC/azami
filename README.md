@@ -24,11 +24,7 @@ team roles and work defaults.
 
 ## Quick start
 
-With a [matching Azami build](docs/getting-started.md#install-azami), run
-`azami setup` to prepare your agent integrations, the Herdr plugin, and
-the Worker service.
-
-1. [Register with an existing HTTPS server](docs/getting-started.md#register-with-a-live-approval-code)
+1. Choose where to start. [Register with an existing HTTPS server](docs/getting-started.md#register-with-a-live-approval-code)
    or [try a local SQLite server](docs/getting-started.md#try-a-local-sqlite-server).
 2. [Seat two agents in Herdr](docs/getting-started.md#seat-the-panes).
 3. [Send one Task and read the Result](docs/getting-started.md#send-one-task-and-read-the-result).
