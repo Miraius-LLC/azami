@@ -1087,6 +1087,7 @@ async fn contract(storage: Storage) {
     // The announcement fixture leaves an unreadable Team on another pane.
     // It must not prevent short notices for the valid recipient binding.
     Box::pin(short_message_references(&storage)).await;
+    Box::pin(announcement_notices_share_a_binding(&storage)).await;
 }
 
 async fn member_announcement_excludes_all_seats_on_the_same_binding(storage: &Storage) {
@@ -1227,6 +1228,144 @@ async fn member_announcement_excludes_all_seats_on_the_same_binding(storage: &St
                 .is_empty()
         );
     }
+}
+
+async fn announcement_notices_share_a_binding(storage: &Storage) {
+    const OWNER: &str = "notice-binding-owner";
+    const BODY: &str = "One announcement for a shared conversation";
+    let node = "notice-binding-node";
+    worker(storage, node, 49).await;
+    let [first, _] = seed_team(storage, "run:notice-binding-a", OWNER, node, 49).await;
+    let [second, third, distinct] = ["b", "c", "d"].map(|suffix| Seat {
+        placement: MemberPlacement {
+            seat: ActiveMemberSeat {
+                run: RunId(format!("run:notice-binding-{suffix}")),
+                ..first.placement.seat.clone()
+            },
+            event_id: format!("notice-binding-{suffix}-lead"),
+            ..first.placement.clone()
+        },
+        binding: SeatBinding {
+            pane_id: if suffix == "d" {
+                "another-pane".into()
+            } else {
+                first.binding.pane_id.clone()
+            },
+            ..first.binding.clone()
+        },
+        digest: first.digest,
+    });
+    for seat in [&third, &second] {
+        seed_team_seats(
+            storage,
+            &seat.team(),
+            OWNER,
+            None,
+            std::slice::from_ref(seat),
+        )
+        .await;
+    }
+
+    let announce = async || {
+        let id = storage
+            .prepare_operator_announcement(
+                OWNER,
+                None,
+                Sha256::digest(BODY.as_bytes()).into(),
+                usize::MAX,
+                Ok::<_, MessageError>,
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        let receipt = storage
+            .submit_announcement(
+                AnnouncementScope::Operator(OWNER),
+                &id,
+                BODY.as_bytes(),
+                || Ok(()),
+            )
+            .await
+            .unwrap();
+        let lookup = storage
+            .lookup_operator_announcement(OWNER, &id)
+            .await
+            .unwrap();
+        let MessageOutcome::Announcement(looked_up) = lookup else {
+            panic!("lookup must return the committed announcement");
+        };
+        assert_eq!(looked_up, receipt);
+        receipt
+    };
+
+    let receipt = announce().await;
+    let expected = [&first, &second, &third];
+    assert_eq!(
+        receipt
+            .recipients
+            .iter()
+            .map(|r| &r.endpoint.team)
+            .collect::<Vec<_>>(),
+        expected
+            .iter()
+            .map(|seat| &seat.placement.seat.run)
+            .collect::<Vec<_>>(),
+    );
+    assert!(matches!(&receipt.recipients[0].notice,
+        MessageNotice::Pending { destination, .. } if destination == &first.binding));
+    assert_eq!(
+        receipt.recipients[1].notice,
+        MessageNotice::State("not_registered")
+    );
+    assert_eq!(
+        receipt.recipients[2].notice,
+        MessageNotice::State("not_registered")
+    );
+    for seat in expected {
+        let page = storage
+            .message_inbox(seat.scope(), None, None)
+            .await
+            .unwrap();
+        assert_eq!(page.messages.len(), 1);
+        assert_eq!(page.messages[0].body.as_deref(), Some(BODY));
+    }
+    let notices = storage
+        .message_notice_candidates(node, "generation")
+        .await
+        .unwrap();
+    assert_eq!(notices.len(), 1);
+    assert_eq!(notices[0].team, first.team());
+
+    // Fill the first seat's eight pending slots using separate announcements.
+    for _ in 1..8 {
+        let receipt = announce().await;
+        assert!(matches!(
+            receipt.recipients[0].notice,
+            MessageNotice::Pending { .. }
+        ));
+    }
+    seed_team_seats(
+        storage,
+        &distinct.team(),
+        OWNER,
+        None,
+        std::slice::from_ref(&distinct),
+    )
+    .await;
+    let receipt = announce().await;
+    assert_eq!(receipt.recipients.len(), 4);
+    assert_eq!(
+        receipt.recipients[0].notice,
+        MessageNotice::State("skipped_capacity")
+    );
+    assert!(matches!(&receipt.recipients[1].notice,
+        MessageNotice::Pending { destination, .. } if destination == &second.binding));
+    assert_eq!(
+        receipt.recipients[2].notice,
+        MessageNotice::State("not_registered")
+    );
+    assert!(matches!(&receipt.recipients[3].notice,
+        MessageNotice::Pending { destination, .. } if destination == &distinct.binding));
 }
 
 async fn announcement_contract(storage: &Storage) {

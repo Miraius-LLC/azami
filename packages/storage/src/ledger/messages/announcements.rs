@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use super::{
     LedgerActor, LedgerConnection, LedgerError, LedgerTransaction, LedgerWriteTx, MessageEndpoint,
     MessageError, MessageNotice, MessageOutcome, MessagePlacement, MessageRecord, MessageScope,
@@ -506,6 +508,7 @@ async fn write(
     }
     let encoded = encode(&intent)?;
     let mut notice_slots = message_notices::NoticeSlots::load(tx, now).await?;
+    let mut notified_bindings = HashSet::new();
     let mut recipients = Vec::with_capacity(seats.len());
     for ((placement, binding), (index, command)) in seats.into_iter().zip(
         std::iter::once(id)
@@ -566,16 +569,24 @@ async fn write(
             },
         )
         .await?;
-        let notice = message_notices::register_with_capacity(
-            tx,
-            command,
-            message_notices::NoticeKind::Message(&event.event_id),
-            &endpoint,
-            binding,
-            now,
-            notice_slots.take(&endpoint),
-        )
-        .await?;
+        let notice = if notified_bindings.contains(&binding) {
+            MessageNotice::State("not_registered")
+        } else {
+            let has_capacity = notice_slots.take(&endpoint);
+            if has_capacity {
+                notified_bindings.insert(binding.clone());
+            }
+            message_notices::register_with_capacity(
+                tx,
+                command,
+                message_notices::NoticeKind::Message(&event.event_id),
+                &endpoint,
+                binding,
+                now,
+                has_capacity,
+            )
+            .await?
+        };
         recipients.push(AnnouncementRecipient { endpoint, notice });
     }
     scope.confirm(&intent.sender)?;
