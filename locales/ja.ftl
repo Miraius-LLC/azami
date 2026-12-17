@@ -21,7 +21,7 @@ cli-command-trust-export = サーバーの CA 証明書と HTTPS オリジン（
 cli-option-trust-export-origin = Worker と Operator が使う HTTPS オリジン（例: https://server.example.com:7420）。ホスト名と既定以外のポートまで指定し、パスは付けないでください。
 cli-command-trust-import = 信頼できる書き出しファイルから CA 証明書とサーバーの HTTPS オリジン（方式、ホスト名、ポート）を取り込みます。
 cli-option-trust-import-file = サーバー管理者から受け取った信頼情報のファイル。
-cli-command-recover = 保存済みの Worker 資格情報を確認し、サーバーの origin を復元します。
+cli-command-recover = 保存済みの Worker 資格情報を確認し、サーバーのアドレスを復元します。
 cli-option-recover-origin = Worker の資格情報を保存した元のサーバーのアドレス。方式、ホスト名、既定以外のポートまで指定し、パスは付けないでください。
 cli-command-migrate = サーバーのデータベース設定を使い、未適用の台帳マイグレーションを実行します。
 cli-command-install = ローカルのエージェント連携をインストールします。
@@ -111,7 +111,7 @@ cli-task-list-history = 終了済み・取り消し済みの Task も表示す�
 cli-inbox-allowed-paths = 作業可能なパス:
 cli-inbox-acceptance = 受け入れ条件:
 cli-command-status = Team の現在の状態を表示します。
-cli-command-abandon-input = 結果が不明な Delivery の入力を記録します。入力許可の有効期間と猶予期間の満了後に実行できます。
+cli-command-abandon-input = 結果が不明な Delivery の入力を記録します。入力の予約期限と猶予期間の満了後に実行できます。
 cli-option-delivery = Delivery の ID または 8 桁の短い参照を指定します。
 cli-option-reason = 入力の結果が不明なままである理由を記録します。
 cli-option-abandon-input-command-id = コマンド ID を指定します。
@@ -169,7 +169,7 @@ cli-delivery-route = { $route ->
 cli-delivery-non-submission-reason = { $reason ->
     [deadline_expired] 入力期限が切れました
     [session_mismatch] セッションが一致しませんでした
-    [rejected_before_input] 経路が入力前に要求を拒否しました
+    [rejected_before_input] エージェントに入力を送る前に処理が失敗しました
     [unavailable] 経路を利用できませんでした
    *[other] 理由は不明です
     }
@@ -270,8 +270,8 @@ cli-error-worker-credential-store = Worker の資格情報の保存先にアク�
 cli-error-worker-enrollment-missing = 起動に使える保存済みの Worker 登録がありません。設定されたサーバーと、このアカウントの HOME または XDG_DATA_HOME を確認してください。HTTPS のコード登録は azami worker join SERVER --code を実行し、登録を承認できる Operator に承認を依頼してください。従来方式では一度だけ使える登録用の文字列（ペアリング入力）を受け取り、azami worker join SERVER を実行してください。
 cli-error-worker-saved-credential-rejected = サーバーがこの Worker の保存済み資格情報を拒否しました。サーバーを切り替えた場合などは、Worker の起動時に使うサーバーのアドレスと設定を確認してください。資格情報が失効していれば、Operator に azami worker pairing SERVER で新しいペアリング入力を発行してもらってください。azami worker join --help で手順を確認し、その入力で azami worker join SERVER を実行してください。
 cli-error-worker-credential-save-failed = サーバーは Node { $node_id } を登録しましたが、この端末で新しい Worker の資格情報を保存できませんでした。ペアリング入力は使用済みです。この端末の資格情報の保存先を直し、Operator に標準入力でトークンを渡してその Node を取り消してもらってから、新しいペアリング入力を発行してください。
-cli-error-worker-enrollment-origin-save-failed = サーバーは Node { $node_id } を登録し、Worker の資格情報も保存しましたが、この端末でサーバーの origin を保存できませんでした。Worker の設定ディレクトリを直し、案内された復旧コマンドを同じサーバーに対して実行してください。
-cli-error-worker-origin-save-failed = Worker の資格は保存されていますが、サーバーの origin を保存できませんでした。Worker の設定ディレクトリを直し、同じサーバーを指定して azami worker recover を実行してください。
+cli-error-worker-enrollment-origin-save-failed = サーバーは Node { $node_id } を登録し、Worker の資格情報も保存しましたが、この端末でサーバーのアドレスを保存できませんでした。Worker の設定ディレクトリを直し、案内された復旧コマンドを同じサーバーに対して実行してください。
+cli-error-worker-origin-save-failed = Worker の資格は保存されていますが、サーバーのアドレスを保存できませんでした。Worker の設定ディレクトリを直し、同じサーバーを指定して azami worker recover を実行してください。
 cli-error-worker-receipt-socket-path-too-long = Worker の受領ソケットのパスが Unix ソケットの上限を超えています。パスは { $path } です。XDG_RUNTIME_DIR を短くするか、設定を解除して既定の保存先を使ってください。
 cli-error-output-failed = 結果を書き込めませんでした。再試行する前に、出力先とコマンドの実行結果を確認してください。
 cli-error-recorded-output = 結果を書き込めませんでした。次のコマンドで記録を確認してください。
@@ -479,7 +479,7 @@ cli-command-create = Member に範囲を決めた Task を割り当てます。
 
 cli-command-member = Team の Member を確認し、配席を管理します。
 cli-command-current = 現在のローカルペインの有効な席を調べます。
-cli-member-current-empty = 有効な席がありません。Operatorまたはコーディネーターにこのagentの配席を依頼し、azami member show で再確認してください。Operatorのtokenを取得しないでください。
+cli-member-current-empty = 有効な席がありません。このエージェントの配席を Operator またはコーディネーターに依頼し、azami member show で再確認してください。Operator のトークンは取得しないでください。
 cli-member-current-one = 有効な席が1つあります。後続の操作では席を再検証します。
 cli-member-current-many = 複数の席があります。対象の Team は --team で選び、目的の窓から実行してください。
 cli-error-service-recovery-required = ファイルを { $path } に残しました。安全な削除または復元を完了できませんでした。残したファイルと元の場所を確認してからやり直してください。
@@ -503,14 +503,14 @@ cli-task-wait-progress = 進捗（完了ではありません）
 cli-task-wait-remove-rejected = 失敗した Task を外し、次のコマンドで残りを待ってください。
 cli-task-wait-last-rejected = 指定した唯一の Task を読み取れませんでした。読み取れる Task を選んでから待ってください。
 cli-task-wait-result = 結果
-cli-command-skills = agent 用 skills を管理します。
+cli-command-skills = エージェント用のスキルを管理します。
 cli-command-skills-install = 両方の役割の skill を導入・更新します。
 cli-command-skills-status = skill の所有状態と版を確認します。
 cli-command-skills-uninstall = 変更されていない所有 skill を削除します。
 cli-command-skills-show = 同梱の役割別ガイドをオフラインで読みます。
 cli-option-agent = codex または claude を選びます。両方の役割を含みます。
 
-cli-skills-agent-required = 対応 agent が見つかりません。--agent codex または --agent claude を指定してください。
+cli-skills-agent-required = 対応するエージェントが見つかりません。--agent codex または --agent claude を指定してください。
 cli-skills-home = HOME に既存の絶対ディレクトリを指定してください。
 cli-skills-layout = 対応していない skills の配置です: { $path }。独立した標準フォルダーか azami skills show を使ってください。配置は変更していません。
 cli-skills-codex-disabled = Codex の設定で { $skill } が無効です。導入する場合は { $path } を確認してください。本文は azami skills show で読めます。
@@ -638,7 +638,7 @@ cli-command-team-close = 対象を明示し、終了条件を満たした Team �
 
 cli-command-team-list = 同じ Operator の動いている Team を機械をまたいで一覧表示します。
 
-cli-command-team-abandon-input = 結果が不明な Delivery の入力を、リースと猶予期間の後で記録します。
+cli-command-team-abandon-input = 結果が不明な Delivery の入力を、入力の予約期限と猶予期間の満了後に記録します。
 
 cli-command-member-show = 対象を指定せずに azami member show を打つと、自分の席を確認できます。コーディネーターの席を見るには coordinator を指定します。
 
@@ -780,8 +780,8 @@ cli-join-impact-unknown = { $origin } に既存の登録があります。Node �
 cli-error-worker-replacement-required = 置き換える前に Task を片づけ、必要に応じて席を外すか移してください。同じ登録を使うには azami worker recover SERVER を実行してください。確認なしで置き換える場合は join に --replace を付けてください。
 cli-join-confirm-replacement = 既存の登録を置き換えますか。続けるには yes と入力して Enter を押してください。登録を保つには Enter だけを押してください（入力は表示されません）。
 cli-join-replacement-completed = Worker の登録を保存しました。既存の Task と席を片づけた後、以前の Node の取り消しを Operator に依頼してください。
-cli-join-revoke-old-node = 以前のサーバーに対して { $command } を実行し、Operator の token を標準入力で渡してください。
-cli-join-revoke-unknown-node = { $origin } の以前の Node を確認し、azami worker revoke SERVER NODE を実行して Operator の token を標準入力で渡してください。
+cli-join-revoke-old-node = 以前のサーバーに対して { $command } を実行し、Operator のトークンを標準入力で渡してください。
+cli-join-revoke-unknown-node = { $origin } の以前の Node を確認し、azami worker revoke SERVER NODE を実行して Operator のトークンを標準入力で渡してください。
 cli-error-worker-enrollment-busy = 別の登録または復旧が進行中です。完了してからやり直してください。
 cli-option-replace = 既存の Worker 登録を明示的に置き換えます。
 cli-error-worker-input-empty = 入力が空です。コマンドのヘルプに従い、ペアリング入力または Operator トークンを標準入力に渡してください。
@@ -791,7 +791,7 @@ cli-error-worker-input-too-long = Worker 入力の最初の行が上限の 4 KiB
 cli-error-worker-pairing-terminal = Worker のペアリングでは、一度だけ使う秘密の値を表示するため、標準出力に端末が必要です。端末で標準出力をリダイレクトせず、--json を外して実行してください。
 cli-error-worker-node-id = Node ID は空にできず、16 進数字だけを使えます。ペアリングの出力か Worker の状態表示にある Node ID を使ってください。
 cli-worker-enrolled = Worker Node { $node } を { $origin } に登録しました。
-cli-worker-recovered = Worker の登録を確認し、サーバーの origin { $origin } を保存しました。
+cli-worker-recovered = Worker の登録を確認し、サーバーのアドレス { $origin } を保存しました。
 cli-worker-revoked = { $origin } に Worker Node { $node } の有効な登録はありません。
 cli-hook-settings-updated = { $path } に受領フックを設定しました。
 cli-hook-settings-current = { $path } の受領フックは設定済みです。
@@ -806,7 +806,7 @@ cli-service-admission-child-ready = Worker の起動を確認しているため�
 cli-service-admission-origin-mismatch = 実行中の Worker とサービスでサーバーのアドレスが異なるため、配送できません。保存済みの Worker 設定と下のログを確認してください。
 cli-service-admission-retirement-unsupported = 配送受付を一時停止しています。サーバーは Worker の安全な入れ替えに必要な機能に対応していません。下に表示されたコマンドで Worker ログを確認してください。
 cli-service-admission-retirement-check-waiting = 以前の Worker は配送を停止しました。新しい Worker はサーバーが準備できるまで待っています。
-cli-service-admission-receipt-failed = Worker が受領記録を開けず、配送を一時停止しています。下の Worker ログを確認してください。
+cli-service-admission-receipt-failed = サービスが Worker を受領記録の保存先に接続できなかったため、配送を一時停止しています。下の Worker ログを確認してください。
 cli-service-admission-open-not-sent = サービスが Worker に配送の開始を依頼できませんでした。下の Worker ログを確認してください。
 cli-service-admission-awaiting-confirmation = 配送を開始できるという Worker の応答を待っています。
 cli-service-admission-confirmation-timeout = Worker が期限内に配送開始の確認を返さなかったため、配送を一時停止しています。下の Worker ログを確認してください。
@@ -948,7 +948,7 @@ worker-delivery-input-reason = { $reason ->
     [ledger_command_conflict] 以前の関連付けが記録されている可能性があります
     [delivery_input_already_admitted] 前の試行で入力が許可されています
     [session_mismatch] 観測したセッションが固定した宛先と一致しません
-    [rejected_before_input] 入力を送る前にエージェントが要求を拒否しました
+    [rejected_before_input] エージェントに入力を送る前に処理が失敗しました
     [unavailable] エージェントに直接入力できなくなりました
    *[other] { $reason }
 }
@@ -1202,7 +1202,7 @@ cli-enrollment-credential-id = 資格情報 { $id }
 cli-enrollment-approved = 承認しました。要求端末で登録を完了できます。
 cli-enrollment-registered = { $origin } への登録が完了しました。
 cli-error-enrollment-terminal-required = この登録コマンドは対話端末で実行してください。
-cli-error-enrollment-origin-mismatch = 有効なサーバーの origin を登録先と一致させてから再実行してください。
+cli-error-enrollment-origin-mismatch = 有効なサーバーのアドレスを登録先と一致させてから再実行してください。
 cli-error-enrollment-credential-override = AZAMI_TOKEN を解除してから Operator 資格情報を登録してください。
 cli-error-enrollment-store-unconfirmed = ローカルの資格情報ストアを確認し、同じコマンドで登録を再開してください。
 cli-error-enrollment-slot-busy = 同じ保存先を使っている別の登録が終わるまで待ってください。
@@ -1218,7 +1218,7 @@ cli-error-code-enrollment-invalid-request = サーバーが登録要求を拒否
 cli-error-code-enrollment-lookup-rejected = サーバーが承認または登録要求を確認できませんでした。
 cli-error-code-enrollment-requester-proof-rejected = サーバーが要求元を確認できませんでした。
 cli-error-code-enrollment-candidate-proof-rejected = サーバーが登録予定の資格情報を確認できませんでした。
-cli-error-code-enrollment-authority-rejected = このサーバーで登録を承認できる Operator の資格情報を使ってください。
+cli-error-code-enrollment-authority-rejected = サーバー設定の初期 Operator トークンを AZAMI_TOKEN に設定して azami approve を実行してください。client_token_sha256 に対応するトークンを使ってください。
 cli-error-code-enrollment-intent-conflict = 保存済みの登録要求と今回の要求が一致しません。
 cli-error-code-enrollment-capacity = サーバーの登録枠が埋まっています。時間をおいて再実行してください。
 cli-error-code-enrollment-slow-down = 少し待ってから同じ登録操作を再実行してください。

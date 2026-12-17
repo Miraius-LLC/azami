@@ -169,7 +169,7 @@ cli-delivery-route = { $route ->
 cli-delivery-non-submission-reason = { $reason ->
     [deadline_expired] the input deadline expired
     [session_mismatch] the session did not match
-    [rejected_before_input] the route rejected the request before input
+    [rejected_before_input] the attempt failed before input was sent to the agent
     [unavailable] the route was unavailable
    *[other] the reason is unknown
     }
@@ -806,7 +806,7 @@ cli-service-admission-child-ready = Delivery is still paused while the service v
 cli-service-admission-origin-mismatch = Delivery is paused because the running Worker and the service are configured for different server addresses. Check the saved Worker configuration and the logs below.
 cli-service-admission-retirement-unsupported = Delivery is paused. The server lacks the support needed for safe Worker replacement. Use the commands below to inspect the Worker logs.
 cli-service-admission-retirement-check-waiting = The previous Worker stopped sending messages. The replacement is waiting for the server to confirm readiness.
-cli-service-admission-receipt-failed = The Worker could not open its receipt records, so delivery remains paused. Check the Worker logs below.
+cli-service-admission-receipt-failed = The service could not connect the Worker to its receipt store, so delivery remains paused. Check the Worker logs below.
 cli-service-admission-open-not-sent = The service could not ask the Worker to enable delivery. Check the Worker logs below.
 cli-service-admission-awaiting-confirmation = The service is waiting for the Worker to confirm that delivery can begin.
 cli-service-admission-confirmation-timeout = The Worker did not confirm delivery readiness before the deadline. Delivery remains paused. Check the Worker logs below.
@@ -948,7 +948,7 @@ worker-delivery-input-reason = { $reason ->
     [ledger_command_conflict] an earlier binding may have been recorded
     [delivery_input_already_admitted] a previous attempt already obtained permission
     [session_mismatch] the observed session no longer matches the pinned recipient
-    [rejected_before_input] the agent refused the attempt before any input was sent
+    [rejected_before_input] the attempt failed before input was sent to the agent
     [unavailable] the agent could no longer receive direct input
    *[other] { $reason }
 }
@@ -1218,7 +1218,7 @@ cli-error-code-enrollment-invalid-request = The Server rejected the enrollment r
 cli-error-code-enrollment-lookup-rejected = The Server could not verify this approval or enrollment attempt.
 cli-error-code-enrollment-requester-proof-rejected = The Server could not verify the requester.
 cli-error-code-enrollment-candidate-proof-rejected = The Server could not verify the proposed credentials.
-cli-error-code-enrollment-authority-rejected = Approve the registration with credentials for an Operator who can approve registrations on this server.
+cli-error-code-enrollment-authority-rejected = For azami approve, set AZAMI_TOKEN to the initial Operator token configured for the server. The token must match client_token_sha256.
 cli-error-code-enrollment-intent-conflict = The stored enrollment request differs from this attempt.
 cli-error-code-enrollment-capacity = The Server has reached its enrollment capacity. Try again later.
 cli-error-code-enrollment-slow-down = Wait before repeating this enrollment operation.
