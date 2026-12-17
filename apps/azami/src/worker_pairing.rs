@@ -65,8 +65,7 @@ pub(crate) async fn revoke(
         .credential(prompt.as_deref(), REVOKE_HELP)
         .await
         .map_err(|error| operator_input_error(error, REVOKE_HELP))?;
-    let client = Client::new(origin, deadline_ms, Credential::Client(token))
-        .map_err(super::worker_failure)?;
+    let client = super::worker_trust::client(origin, deadline_ms, Credential::Client(token))?;
     if !Client::is_worker_node_id(node) {
         return Err(Failure::InvalidWorkerNodeId);
     }
@@ -102,8 +101,7 @@ async fn request_pairing(
     use secrecy::ExposeSecret as _;
 
     let reference = token.expose_secret().starts_with("op://");
-    let client = Client::new(origin, deadline_ms, Credential::Client(token))
-        .map_err(super::worker_failure)?;
+    let client = super::worker_trust::client(origin, deadline_ms, Credential::Client(token))?;
     client
         .grant_worker_pairing()
         .await
@@ -175,15 +173,16 @@ pub(crate) async fn join(
             continue;
         }
         let inspection = match credential {
-            Some(credential) => Client::new(
+            Some(credential) => match super::worker_trust::client(
                 &old_origin,
                 deadline_ms,
                 Credential::Worker(credential.secret),
-            )
-            .map_err(super::worker_failure)?
-            .inspect_worker_enrollment()
-            .await
-            .ok(),
+            ) {
+                Ok(client) => client.inspect_worker_enrollment().await.ok(),
+                // A previous endpoint can be unavailable during replacement.
+                Err(Failure::Trust(_)) => None,
+                Err(error) => return Err(error),
+            },
             None => None,
         };
         let mut impact = EnrollmentImpact {
@@ -282,7 +281,8 @@ async fn enroll(
     input
         .request(
             async {
-                Client::enroll_worker(origin, deadline_ms, pairing)
+                super::worker_trust::client(origin, deadline_ms, Credential::Worker(pairing))?
+                    .redeem_worker_pairing()
                     .await
                     .map_err(|error| match error {
                         ClientError::OutcomeUnknown => Failure::WorkerEnrollmentOutcomeUnknown,

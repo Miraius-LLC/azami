@@ -12,6 +12,7 @@ mod team_messages;
 mod worker_notices;
 mod worker_output;
 mod worker_pairing;
+mod worker_trust;
 
 use std::{
     ffi::OsString,
@@ -222,7 +223,7 @@ async fn run_invocation(
         Ok(Some(
             Command::Member(_)
                 | Command::Server {
-                    action: ServerCommand::CheckReady,
+                    action: ServerCommand::CheckReady | ServerCommand::TrustExport { .. },
                     ..
                 }
                 | Command::Config { .. }
@@ -232,7 +233,9 @@ async fn run_invocation(
                 | Command::Task(_)
                 | Command::Message(_)
                 | Command::Worker {
-                    action: WorkerCommand::Join { .. } | WorkerCommand::Revoke { .. },
+                    action: WorkerCommand::Join { .. }
+                        | WorkerCommand::Revoke { .. }
+                        | WorkerCommand::TrustImport { .. },
                     ..
                 }
                 | Command::Hooks { .. }
@@ -1068,6 +1071,10 @@ async fn run_command(
         }
         Command::Member(_) => Err(Failure::InvalidArguments),
         Command::Skills { action } => azami_cli::skills::execute(action, json, language),
+        Command::Server {
+            config,
+            action: ServerCommand::TrustExport { server },
+        } => worker_trust::export(config.as_deref(), &server, &mut *output),
         Command::Server { config, action } => {
             let (listen, bind_address) = match &action {
                 ServerCommand::Start {
@@ -1311,6 +1318,10 @@ async fn run_command(
             let client = configured_member_client(&args.actor, &mut binding).await?;
             args.execute(&client, &mut *output, json, language).await
         }
+        Command::Worker {
+            action: WorkerCommand::TrustImport { file },
+            ..
+        } => worker_trust::import(&file, json, language, &mut *output),
         Command::Worker { config, action } => {
             run_worker(config.as_deref(), action, json, language, worker_output).await
         }
@@ -2451,6 +2462,7 @@ async fn run_worker(
             .ok_or_else(|| worker_failure(ClientError::InvalidConfiguration))
     };
     match action {
+        WorkerCommand::TrustImport { .. } => Err(Failure::InvalidArguments),
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         WorkerCommand::Install { .. }
         | WorkerCommand::Status
@@ -2901,12 +2913,11 @@ fn enrolled_worker_client(origin: &str, unary_deadline_ms: u64) -> Result<Client
         .resolve(&target, None, None, false)
         .map_err(|_| Failure::WorkerCredentialStore)?
         .ok_or(Failure::WorkerEnrollmentMissing)?;
-    Client::new(
+    worker_trust::client(
         target.origin().as_str(),
         unary_deadline_ms,
         Credential::Worker(credential.secret),
     )
-    .map_err(worker_failure)
 }
 
 fn worker_origin_path(xdg: Option<&Path>, home: Option<&Path>) -> Option<PathBuf> {
