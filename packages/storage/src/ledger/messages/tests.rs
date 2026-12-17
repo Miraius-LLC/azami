@@ -851,28 +851,38 @@ async fn member_announcement_excludes_all_seats_on_the_same_binding(storage: &St
     let node = "announcement-shared-seat-node";
     let [lead, _] = seed_team(storage, "run:announcement-source", OWNER, node, 46).await;
     let [other, _] = seed_team(storage, "run:announcement-peer", OWNER, node, 46).await;
-    let alias_team = RunId("run:announcement-alias".into());
-    let alias = Seat {
+    let [alias, different_pane, different_session] = [
+        ("alias", None, None),
+        ("different-pane", Some("other-pane"), None),
+        ("different-session", None, Some("other-session")),
+    ]
+    .map(|(suffix, pane, session)| Seat {
         placement: MemberPlacement {
             seat: ActiveMemberSeat {
-                run: alias_team.clone(),
+                run: RunId(format!("run:announcement-{suffix}")),
                 member: MemberId("second-lead".into()),
                 ..lead.placement.seat.clone()
             },
-            event_id: "announcement-alias-placement".into(),
+            event_id: format!("announcement-{suffix}-placement"),
             ..lead.placement.clone()
         },
-        binding: lead.binding.clone(),
+        binding: SeatBinding {
+            pane_id: pane.unwrap_or(&lead.binding.pane_id).into(),
+            session_id: session.unwrap_or(&lead.binding.session_id).into(),
+            ..lead.binding.clone()
+        },
         digest: lead.digest,
-    };
-    seed_team_seats(
-        storage,
-        &alias_team,
-        OWNER,
-        None,
-        std::slice::from_ref(&alias),
-    )
-    .await;
+    });
+    for seat in [&alias, &different_pane, &different_session] {
+        seed_team_seats(
+            storage,
+            &seat.team(),
+            OWNER,
+            None,
+            std::slice::from_ref(seat),
+        )
+        .await;
+    }
     let id = storage
         .prepare_entry_message(
             crate::MemberEntryQuery {
@@ -909,12 +919,27 @@ async fn member_announcement_excludes_all_seats_on_the_same_binding(storage: &St
         )
         .await
         .unwrap();
-    let teams: Vec<_> = receipt
+    let mut teams: Vec<_> = receipt
         .recipients
         .into_iter()
         .map(|recipient| recipient.endpoint.team)
         .collect();
-    assert_eq!(teams, [other.team()]);
+    teams.sort_by(|left, right| left.0.cmp(&right.0));
+    assert_eq!(
+        teams,
+        [
+            different_pane.team(),
+            different_session.team(),
+            other.team()
+        ]
+    );
+    let before = storage
+        .message_inbox(other.scope(), None, None)
+        .await
+        .unwrap();
+    let [original] = before.messages.as_slice() else {
+        panic!("expected one committed announcement");
+    };
 
     // Simulate a preparation made before matching bindings were excluded.
     let mut tx = storage.begin_ledger_write().await.unwrap();
@@ -938,6 +963,14 @@ async fn member_announcement_excludes_all_seats_on_the_same_binding(storage: &St
             .await,
         Err(MessageError::DestinationChanged)
     );
+    let after = storage
+        .message_inbox(other.scope(), None, None)
+        .await
+        .unwrap();
+    let [retained] = after.messages.as_slice() else {
+        panic!("expected one announcement after rejecting the old preparation");
+    };
+    assert_eq!(retained.receipt, original.receipt);
     for excluded in [&lead, &alias] {
         assert!(
             storage
