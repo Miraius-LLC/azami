@@ -7269,6 +7269,28 @@ mod worker_connection {
                         mail["result"]["messages"][0]["source_mode"] == "operator",
                         operator_sender
                     );
+                    let command = result["result"]["command_id"].as_str().unwrap();
+                    let reference = azami_formation::ShortReference::from_message_id(&format!(
+                        "message:{command}"
+                    ))
+                    .unwrap()
+                    .to_string();
+                    let mut lookup = vec!["message", "write", "-c", &reference];
+                    if operator_sender {
+                        lookup.push("--operator");
+                    } else {
+                        lookup.extend(["--team", run]);
+                    }
+                    let short = invoke("lead-pane", &lookup, None).await.unwrap();
+                    assert!(short.status.success(), "{short:?}");
+                    let short: serde_json::Value = serde_json::from_slice(&short.stdout).unwrap();
+                    assert_eq!(short["result"]["command_id"], command);
+                    assert_eq!(short["result"]["recorded"], count);
+                    assert_eq!(
+                        short["result"]["lookup_command"],
+                        result["result"]["lookup_command"]
+                    );
+
                     if operator_sender {
                         let assert_mix = |result: &serde_json::Value, received| {
                             let rows = result["recipients"].as_array().unwrap();

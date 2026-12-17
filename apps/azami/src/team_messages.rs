@@ -74,7 +74,9 @@ pub(super) async fn run(
                         write_receipt(&receipt, json, language, canonical, recovery)
                     }
                     WireResult::Announcement(receipt) => {
-                        write_announcement(&receipt, json, language, &command_id, recovery)
+                        let canonical = announcement_lookup_id(&receipt, &command_id)?;
+                        let recovery = lookup_command(&actor.run, canonical);
+                        write_announcement(&receipt, json, language, canonical, recovery)
                     }
                     WireResult::Pending(pending) => Err(lookup_failure(
                         MessageCallError::Pending {
@@ -320,7 +322,8 @@ async fn operator_message(
         .for_operator()
     })? {
         WireResult::Announcement(receipt) => {
-            write_announcement(&receipt, json, language, &id, next)
+            let canonical = announcement_lookup_id(&receipt, &id).map_err(Failure::for_operator)?;
+            write_announcement(&receipt, json, language, canonical, recovery(canonical))
         }
         WireResult::Pending(pending) => Err(lookup_failure(
             MessageCallError::Pending {
@@ -370,6 +373,22 @@ fn message_seat_failure(error: Failure) -> Failure {
         }
         other => other,
     }
+}
+
+#[cfg(unix)]
+fn announcement_lookup_id<'a>(
+    receipt: &'a CoordinatorAnnouncementReceipt,
+    requested: &'a str,
+) -> Result<&'a str, Failure> {
+    receipt
+        .command_id
+        .as_deref()
+        .or_else(|| {
+            azami_formation::ShortReference::parse(requested)
+                .is_none()
+                .then_some(requested)
+        })
+        .ok_or_else(|| message_failure(ClientError::ProtocolIncompatible.into(), WRITE_HELP))
 }
 
 fn lookup_command(team: &str, command: &str) -> String {

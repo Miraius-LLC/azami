@@ -20,3 +20,4 @@
 - [x] 3.3 Shorten routine native notice text and its marker. Pin scoped and unscoped notices, eight-digit registration and full-ID fallback, admission-bound receipt verification, and malformed marker handling. Record character counts with rendered examples.
 - [x] 3.4 Send eligible private bodies to Codex after admission and keep Claude Code notices body-free. Verify both routes, the abbreviated sender label, and TurnStarted evidence.
 - [x] 3.5 Reuse the Message prefix lookup for ordinary recorded sends. Preserve canonical Command IDs in recovery commands and successful output.
+- [x] 3.6 Resolve short announcement lookups for both sender modes, retain the canonical ID, and verify existing v3 receipt compatibility.
