@@ -125,15 +125,17 @@ Use separate OS accounts when those processes must be isolated.
 
 If save reports that it used the protected file, an older keyring entry
 may take precedence when keyring access returns. Run `azami operator save`
-again with keyring access to replace that entry and clear the protected
-file for the same origin. If cleanup is unconfirmed, check the local
-credential directory before repeating the save.
+again with keyring access to replace that entry. Azami removes an existing
+protected file only when the usual credential lookup returns the newly
+saved value from the keyring. If cleanup is unconfirmed, check keyring
+access and the local credential directory before repeating the save.
 
 On macOS, save failures report the Keychain operation and OSStatus. With
 `--json`, the `keychain` field contains `stage`, `os_status`, and `reason`.
 For an interaction refusal, check whether the default Keychain is locked
-and retry from a terminal in the logged-in macOS session. For an access
-refusal, inspect the item in Keychain Access.
+and retry from a terminal in the logged-in macOS session. For a permission
+refusal, check that the Keychain is writable and that the Azami process
+has permission to save the item.
 
 Run `azami operator forget` for the same server origin to remove its saved
 Client token. The command reports the outcome for each store. If keyring

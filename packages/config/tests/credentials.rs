@@ -17,6 +17,7 @@ const ORIGINAL: &str = "test-credential-original";
 #[derive(Default)]
 struct FakeKeyring {
     unavailable: bool,
+    read_denied: bool,
     write_unconfirmed: bool,
     entry: RefCell<Option<(String, SecretString)>>,
 }
@@ -33,7 +34,7 @@ impl FakeKeyring {
 impl CredentialKeyring for FakeKeyring {
     fn read(&self, target: &CredentialTarget) -> Result<Option<SecretString>, KeyringError> {
         assert_eq!(target.scope(), CredentialScope::Client);
-        if self.unavailable {
+        if self.unavailable || self.read_denied {
             return Err(KeyringError::Unavailable);
         }
         Ok(self
@@ -221,6 +222,36 @@ fn confirmed_keyring_save_reports_an_unsafe_fallback_as_unconfirmed() {
         .unwrap()
         .unwrap();
     assert_eq!(credential.secret.expose_secret(), ORIGINAL);
+}
+
+#[test]
+fn successful_keyring_write_keeps_the_fallback_when_read_access_is_denied() {
+    let root = tempfile::tempdir().unwrap();
+    let directory = Some(root.path().join("credentials"));
+    let headless = CredentialStore::new(directory.clone(), FakeKeyring::headless());
+    headless.save_client(ORIGIN, ORIGINAL.into()).unwrap();
+
+    let store = CredentialStore::new(
+        directory,
+        FakeKeyring {
+            read_denied: true,
+            ..FakeKeyring::default()
+        },
+    );
+    let saved = store
+        .save_client(ORIGIN, "fixture-keyring-replacement".into())
+        .unwrap();
+    assert_eq!(saved.source, CredentialSource::Keyring);
+    assert_eq!(
+        saved.protected_file_cleanup,
+        Some(RemovalStatus::Unconfirmed)
+    );
+    let selected = store
+        .resolve(&target(CredentialScope::Client), None, None, true)
+        .unwrap()
+        .unwrap();
+    assert_eq!(selected.source, CredentialSource::ProtectedFile);
+    assert_eq!(selected.secret.expose_secret(), ORIGINAL);
 }
 
 #[test]
