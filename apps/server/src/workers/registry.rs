@@ -24,7 +24,7 @@ use azami_protocol::{
         report_observations_response,
     },
 };
-use azami_storage::{DeliveryReoffer, LedgerError, Storage};
+use azami_storage::{CommittedDeliveryInput, DeliveryReoffer, LedgerError, Storage};
 use connectrpc::{ConnectError, ErrorDetail, ServiceStream};
 use tokio::{
     sync::{broadcast, mpsc, watch},
@@ -905,14 +905,14 @@ impl WorkerConnections {
     pub(super) fn observe_committed_input_admission(
         &self,
         delivery: &DeliveryId,
-        committed: Result<Option<String>, LedgerError>,
+        committed: Result<Option<CommittedDeliveryInput>, LedgerError>,
         now: impl FnOnce() -> Instant,
-    ) -> Result<Option<String>, LedgerError> {
-        let event = committed?;
-        if event.is_some() {
+    ) -> Result<Option<CommittedDeliveryInput>, LedgerError> {
+        let admission = committed?;
+        if admission.is_some() {
             self.note_input_admission(delivery, now());
         }
-        Ok(event)
+        Ok(admission)
     }
 
     pub(crate) fn forget_input_admission(&self, delivery: &DeliveryId) {
@@ -1893,13 +1893,15 @@ mod tests {
             Ok(None),
         );
         let committed_at = Instant::now() + Duration::from_secs(10);
+        let admission = || CommittedDeliveryInput {
+            event_id: "event".into(),
+            validity_ms: 5_000,
+        };
         assert_eq!(
-            connections.observe_committed_input_admission(
-                &delivery,
-                Ok(Some("event".into())),
-                || committed_at,
-            ),
-            Ok(Some("event".into()))
+            connections.observe_committed_input_admission(&delivery, Ok(Some(admission())), || {
+                committed_at
+            },),
+            Ok(Some(admission()))
         );
 
         let wall_clock_after_jump = 30_000;

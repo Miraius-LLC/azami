@@ -113,6 +113,8 @@ address line and retain immutable IDs for explicit command scope.
 - **WHEN** the Worker delivers a Message notice through the verified Claude Code session socket
 - **THEN** the Worker requests input admission without the Message body
 - **AND** the notice includes the address, the scoped read command and the Delivery receipt trailer
+- **AND** admission validity is capped by the notice deadline, including without a Message body
+- **AND** if that deadline passes before the socket write, the Worker reports definitive non-submission
 
 #### Scenario: Send a small private Message to Codex
 

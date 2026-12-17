@@ -593,41 +593,37 @@ pub(super) async fn admit(
     tx: &mut LedgerWriteTx,
     delivery: &DeliveryId,
     now: i64,
-) -> Result<(), LedgerError> {
-    let changed = write!(
+) -> Result<i64, LedgerError> {
+    let deadline = db!(
         tx,
-        |c| sqlx::query(
+        |c| sqlx::query_scalar::<_, i64>(
             "UPDATE azami_message_notices SET state = 'admitted'
-         WHERE delivery_id = $1 AND deadline_ms > $2 AND state = 'pending'"
+         WHERE delivery_id = $1 AND deadline_ms > $2 AND state = 'pending'
+         RETURNING deadline_ms"
         )
         .bind(&delivery.0)
         .bind(now)
-        .execute(c),
+        .fetch_optional(c),
         LedgerError::Write
     )?;
-    let changed = if changed == 0 {
-        write!(
-            tx,
-            |db| {
-                sqlx::query(
-                    "UPDATE azami_continuation_notices SET state = 'admitted'
-                 WHERE delivery_id = $1 AND deadline_ms > $2 AND state = 'pending'",
-                )
-                .bind(&delivery.0)
-                .bind(now)
-                .execute(db)
-            },
-            LedgerError::Write
-        )?
-    } else {
-        changed
-    };
-    if changed != 1 {
-        return Err(LedgerError::DeliveryTransition(
-            TransitionError::DeliveryOutcomeRecorded,
-        ));
+    if let Some(deadline) = deadline {
+        return Ok(deadline);
     }
-    Ok(())
+    db!(
+        tx,
+        |c| sqlx::query_scalar::<_, i64>(
+            "UPDATE azami_continuation_notices SET state = 'admitted'
+         WHERE delivery_id = $1 AND deadline_ms > $2 AND state = 'pending'
+         RETURNING deadline_ms"
+        )
+        .bind(&delivery.0)
+        .bind(now)
+        .fetch_optional(c),
+        LedgerError::Write
+    )?
+    .ok_or(LedgerError::DeliveryTransition(
+        TransitionError::DeliveryOutcomeRecorded,
+    ))
 }
 
 pub(super) async fn sweep(tx: &mut LedgerWriteTx, now: i64) -> Result<(), LedgerError> {

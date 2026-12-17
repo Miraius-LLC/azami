@@ -4319,6 +4319,107 @@ azami message read 1a2b3c4d
 
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         #[tokio::test]
+        async fn expired_claude_notice_admission_reports_not_sent_without_opening_the_socket() {
+            use tokio::net::UnixListener;
+
+            let directory = tempfile::tempdir_in("/tmp").unwrap();
+            let path = directory.path().join("peer.sock");
+            let listener = UnixListener::bind(&path).unwrap();
+            let mut admission = admit();
+            // Model a body-free notice with at most 10 ms left of its lease.
+            admission.3 = b"\x10\x0a\x0a\x09admission".to_vec();
+            let (worker, server) = connect_fixture_worker(vec![admission, deferral_ack()]).await;
+
+            let mut offer = offer();
+            offer.assignment_id.clear();
+            offer.purpose = DeliveryPurpose::TeamMessage.into();
+            let gate = DeliveryInputGate::for_offer(&offer, "generation");
+            let target = TargetId("pane".into());
+            let binding = SessionId(BINDING.into());
+            let identity = NativeSessionIdentity {
+                target: target.clone(),
+                binding: binding.clone(),
+                id: SESSION.into(),
+                agent_label: "claude".into(),
+            };
+            let socket = NativeSocket {
+                path,
+                process_id: std::process::id(),
+                #[cfg(target_os = "macos")]
+                process_generation: std::num::NonZeroU64::MIN,
+                #[cfg(target_os = "macos")]
+                identity: identity.clone(),
+            };
+            let host = Host {
+                agent: "claude",
+                socket: Some(socket.clone()),
+                changes: AtomicUsize::new(0),
+                replace_after_selection: false,
+                failed_lookups: 0,
+                lookup_delay: Duration::ZERO,
+            };
+            let native = SelectedInput {
+                offer: &offer,
+                host: &host,
+                identity,
+                endpoint: Endpoint::Claude(socket),
+            };
+            let attempt_deadline = Instant::now() + Duration::from_secs(3);
+            let disposition = route_delivery(
+                &gate,
+                &native,
+                NativeRoute::SessionSocket,
+                Submission {
+                    target: &target,
+                    expected_session: &binding,
+                    text: "Private Message · fixture/member",
+                    deadline: attempt_deadline,
+                },
+                async {
+                    let permit = worker
+                        .begin_delivery_input("delivery", BINDING, "bind")
+                        .await?;
+                    // Hold the acknowledged permit until the notice deadline has
+                    // passed while the Worker's overall attempt can still run.
+                    let expiry = permit
+                        .deadline_for("delivery", BINDING, "generation")
+                        .unwrap();
+                    tokio::time::sleep_until(expiry.into()).await;
+                    assert!(permit.is_expired());
+                    assert!(Instant::now() < attempt_deadline);
+                    Ok(permit)
+                },
+            )
+            .await
+            .unwrap()
+            .unwrap();
+            assert_eq!(
+                disposition,
+                DeliveryDisposition::Deferred {
+                    route: NativeRoute::SessionSocket,
+                    reason: DeferralReason::DeadlineExpired,
+                    delivery_id: "delivery".into(),
+                    admission_event_id: Some("admission".into()),
+                }
+            );
+            assert_eq!(
+                listener.into_std().unwrap().accept().unwrap_err().kind(),
+                std::io::ErrorKind::WouldBlock
+            );
+            assert_eq!(
+                disposition.persist_deferral(&worker).await,
+                Ok(Some("deferred".into()))
+            );
+            let requests = server.await.unwrap();
+            assert_eq!(requests[0], begin_input_request(false));
+            assert_eq!(
+                requests[1],
+                delivery_deferral_request(b"\x20\x03\x2a\x09admission\x32\x04\x08\x02\x10\x01")
+            );
+        }
+
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        #[tokio::test]
         async fn claude_writes_once_to_the_verified_peer_and_reconciles_without_an_ack() {
             use tokio::{io::AsyncReadExt as _, net::UnixListener};
 
