@@ -482,7 +482,11 @@ async fn execute_read(
     let mut delay = std::time::Duration::from_millis(100);
     loop {
         match prepared.execute(command.clone()).await {
-            Err(ClientError::Unavailable | ClientError::FormationIssuerChanged) => {}
+            Err(
+                ClientError::Unavailable
+                | ClientError::FormationIssuerChanged
+                | ClientError::MemberBinding(MemberBindingFailure::ObservationUnavailable),
+            ) => {}
             result => return result.map_err(Failure::MemberConnection),
         }
         tokio::time::sleep_until((Instant::now() + delay).min(deadline)).await;
@@ -962,7 +966,14 @@ pub(super) async fn dispatch_single_task(
                 binding,
                 deadline,
             )
-            .await?
+            .await
+            .map_err(|failure| match failure {
+                Failure::MemberConnection(
+                    error
+                    @ ClientError::MemberBinding(MemberBindingFailure::ObservationUnavailable),
+                ) => azami_cli::TaskReportsArgs::read_failure(&request, error),
+                failure => failure,
+            })?
             else {
                 return Ok(false);
             };
@@ -1335,7 +1346,9 @@ pub(super) async fn wait_reader(
                 return Err(Failure::OpenTaskWaitCoordinator);
             }
             Err(Failure::MemberConnection(
-                ClientError::FormationIssuerChanged | ClientError::Unavailable,
+                ClientError::FormationIssuerChanged
+                | ClientError::Unavailable
+                | ClientError::MemberBinding(MemberBindingFailure::ObservationUnavailable),
             )) if pinned.is_some() => {}
             Err(
                 Failure::MemberPreparationTimedOut
