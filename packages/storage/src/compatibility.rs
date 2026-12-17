@@ -166,6 +166,13 @@ fn policy(backend: Backend, version: i64) -> Option<Policy> {
             additive_upgrade_bound: None,
             minimum: BASELINE_GENERATION + 1,
         }),
+        // Preview storage starts empty and leaves Events untouched. On a fresh
+        // ledger its two DDL statements follow the empty Delivery reference table.
+        (Backend::Sqlite, 15) | (Backend::Postgres, 11) => Some(Policy {
+            fresh_bound: Duration::from_millis(25),
+            additive_upgrade_bound: Some(Duration::from_millis(500)),
+            minimum: BASELINE_GENERATION,
+        }),
         _ => None,
     }
 }

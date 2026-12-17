@@ -2345,15 +2345,19 @@ fn validate_recorded_intent(
             previous_placement,
             destination,
             binding_revision,
+            short_reference,
             outcome,
         } if scope.route == Route::MemberRebind && matches_target(&member.0) => {
-            let target = super::rebind::recorded_rebind_reference(
-                team,
-                &member,
-                &previous_placement,
-                &destination,
-                &binding_revision,
-            )?;
+            let target = match short_reference {
+                Some(reference) => reference,
+                None => super::rebind::recorded_rebind_reference(
+                    team,
+                    &member,
+                    &previous_placement,
+                    &destination,
+                    &binding_revision,
+                )?,
+            };
             let intent = Intent::MemberRebind {
                 member: &member.0,
                 target: &target,
