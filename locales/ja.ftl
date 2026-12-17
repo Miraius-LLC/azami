@@ -1087,3 +1087,14 @@ cli-error-operator-credential-save-failed = Operator トークンを保存でき
 cli-error-operator-keyring-removal-unconfirmed = 保護ファイルは削除済みです。キーリングからの削除は未確認です。キーリングにアクセスできるセッションで azami operator forget を再実行してください。
 cli-error-operator-file-removal-unconfirmed = キーリングは削除済みです。保護ファイルの削除は未確認です。HOME または絶対パスの XDG_DATA_HOME と保存先を確認し、azami operator forget を再実行してください。
 cli-error-operator-credential-forget-unconfirmed = キーリングと保護ファイルの両方で削除は未確認です。HOME または絶対パスの XDG_DATA_HOME と保存先を確認し、キーリングにアクセスできる状態で azami operator forget を再実行してください。
+
+cli-error-macos-keychain-save =
+    Operator トークンを保存できませんでした。{ $stage ->
+        [open] 既定のキーリングを開く
+        [find] 項目を検索する
+        [add] 項目を追加する
+       *[update] 項目を更新する
+    }段階で失敗しました（OSStatus { $status }）。{ $interaction_denied ->
+        [true] macOS が認証のための対話を許可しませんでした。GUI の端末からキーリングを確認してください。
+       *[false] このセッションからキーリングを利用できるか確認してください。
+    } 再試行する前に azami config explain で選ばれる資格情報を確認してください。
