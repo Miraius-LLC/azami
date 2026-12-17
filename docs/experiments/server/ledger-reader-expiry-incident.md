@@ -13,7 +13,7 @@ anchor = "preregistration"
 
 # Slow COMMIT and ledger-reader expiry — read-only investigation
 
-**Date:** 2026-12-14. **Researcher:** member-1.
+**Date:** 2026-12-14.
 
 **Follow-up:** The safety shutdown remains in place. The need review chose clearer output, which was subsequently implemented.
 
@@ -50,14 +50,14 @@ SHA-256 of supplied inputs:
 
 ## 1. What the logs establish
 
-Times below are JST (input timestamps are UTC).
+Incident times are relative to the start of draining.
 
 | Observation | Supplied dev log | Supplied v0.0.2 log |
 | --- | --- | --- |
 | SQL warnings over 1 second | 23: 15 COMMIT, 8 advisory-lock waits | 2: 1 COMMIT, 1 advisory-lock wait |
 | Slow COMMIT range | 1.005–19.984 seconds | 2.289 seconds |
 | Slow advisory-lock range | 1.998–9.260 seconds | 2.147 seconds |
-| Coverage visible in file | 15:16:35 startup to 16:14:26, including restart | 13:47:27 warnings and 15:16:31 shutdown; no startup marker |
+| Coverage visible in file | About 58 minutes from startup, including restart | About 89 minutes from warnings to shutdown, with no startup marker |
 
 The development-build total includes warnings **after** the incident. Before the fatal error,
 there are 15 SQL warnings: 11 COMMIT and 4 lock waits. These are not 23 distinct
@@ -68,20 +68,18 @@ coverage cannot be independently established from the six supplied lines.
 
 Incident sequence:
 
-- 16:09:40.549: advisory wait logged at 2.001 s; report cleanup deadline reached.
-- 16:09:45.090834: COMMIT warning, elapsed 19.983643 s. Its approximate operation
-  start was 16:09:25.107; no transaction/operation ID identifies its owner.
-- 16:09:45.090941: draining starts, roughly 0.1 ms after that warning.
-- 16:09:46.443: `there is no transaction in progress` and a 4.150 s lock warning.
-- 16:09:46.785: reader retired, then error `The server's ledger reader lease expired`
-  and the CLI `server_failed` diagnostic.
-- 16:09:55.589: listening again; Worker connected at 16:09:57.287.
+- About 4.5 s before drain: a 2.001 s advisory wait was logged and report cleanup reached its deadline.
+- About 0.1 ms before drain: a 19.983643 s COMMIT warning was logged. The operation began about 20 s before drain. No transaction or operation ID identifies its owner.
+- At the start of drain: the server began shutting down.
+- About 1.35 s after drain: `there is no transaction in progress` and a 4.150 s lock warning.
+- About 1.69 s after drain: the reader retired, followed by the reader-expiry error and the CLI `server_failed` diagnostic.
+- 10.498 s after drain: listening resumed. A Worker connected about 1.7 s later.
 
-The error-to-listening interval is 8.804 s; drain-to-listening is 10.498 s.
-These logs establish recovery timing, not Docker's exact configured delay.
-They do not contain Worker disconnect timestamps sufficient to verify the two
-reported 12-second gaps (15:41 and 16:09). Sparse `worker_connected` events also
-occur before the shutdown; reconnects alone do not identify their cause.
+The error-to-listening interval is 8.804 s. The logs establish the recovery
+interval but leave Docker's configured delay unknown. Worker disconnect
+timestamps are insufficient to verify the two reported 12-second gaps.
+Sparse `worker_connected` events before shutdown do not identify the
+cause of the reconnects.
 
 ## 2. Has Azami increased database work?
 
@@ -96,8 +94,9 @@ occur before the shutdown; reconnects alone do not identify their cause.
 - Cleanup already runs after a 60-second sleep with a 2-second budget
   (`apps/server/src/lib.rs:47`, `:204`). Even a no-row purge takes the shared
   writer lock, executes DELETE and commits (`packages/storage/src/ledger/report_content.rs:157`).
-  Cleanup timeouts occur at 15:52:38, 16:09:40 and 16:13:57; they prove failure
-  to finish within budget, not that deletion volume caused the stall.
+  Three cleanup runs exceeded the budget, including one shortly before
+  drain and one after restart. These timeouts do not establish that
+  deletion volume caused the stall.
 - Heartbeats and pane observations authenticate with a DB SELECT, then update
   the in-memory connection/observation registry (`apps/server/src/workers.rs:656`,
   `:818`; `packages/storage/src/workers.rs:10`, `:181`). They do not persist a
@@ -180,7 +179,7 @@ an actual successful exit; keep this discrepancy open, not classified as correct
 
 Request observations from the DB owner; do not change their DB or settings:
 
-- At the above UTC/JST windows: PostgreSQL activity/wait events, transaction age,
+- For the intervals surrounding the drain and restart: PostgreSQL activity/wait events, transaction age,
   blocker/blocked PIDs and application/connection attribution. Separate waiting
   on Azami's advisory key from WAL/fsync, synchronous replication, storage I/O,
   CPU scheduling or network response delays. COMMIT client elapsed includes
@@ -207,16 +206,14 @@ performed by this investigation.
 
 ## Corroborating source investigation
 
-**Date:** 2026-12-14. **Researcher:** not identified in the source.
-
-Research only, 2026-12-14; no design or recommendation. Source: `fc1c309`, equal to locally recorded `origin/develop` when inspected; no fetch. Incident build: `be4bf337`. Compared relevant code: renewal/shutdown behavior is unchanged; current registry adds Event kinds/tests and CLI failure handling has other additions. References below use `fc1c309`. Inputs: member-1’s incident investigation above and the restricted 53-line server log extract (SHA-256 `6e6a7c3399aa7ad508362e7dbf630ec7fa38e00617e665f029b58103e933ac1c`). No new performance trial was conducted.
+**Date:** 2026-12-14. Source: `fc1c309`, equal to locally recorded `origin/develop` when inspected; no fetch. Incident build: `be4bf337`. Compared relevant code: renewal/shutdown behavior is unchanged; current registry adds Event kinds/tests and CLI failure handling has other additions. References below use `fc1c309`. Inputs: the incident investigation above and the restricted 53-line server log extract (SHA-256 `6e6a7c3399aa7ad508362e7dbf630ec7fa38e00617e665f029b58103e933ac1c`). No new performance trial was conducted.
 
 ## Facts: incident and current implementation
 
-- **Recorded observation, not a reproduction:** the log contains 15 slow COMMIT warnings and 8 advisory-lock warnings, one reader-expiry shutdown, and subsequent startup. At 16:09:45.090834 JST it records a 19.983643-second COMMIT; draining begins at 16:09:45.090941, retirement/error at about 16:09:46.785, and listening resumes at 16:09:55.589 (10.498 seconds after drain, 8.804 after the error). The file covers approximately 15:16–16:14; warnings are not distinct outages or transaction counts. Disk overheating/storage slowdown is supplied incident context, not independently established by these logs. There is no transaction attribution, successful-renewal timeline, host telemetry, or process exit-status record.
+- **Recorded observation, not a reproduction:** the log contains 15 slow COMMIT warnings and 8 advisory-lock warnings, one reader-expiry shutdown, and subsequent startup. A 19.983643-second COMMIT warning immediately precedes draining. The reader retires and the error is logged about 1.69 seconds later. Listening resumes 10.498 seconds after drain and 8.804 seconds after the error. The file covers about 58 minutes; warnings are not distinct outages or transaction counts. Disk overheating/storage slowdown is supplied incident context, not independently established by these logs. There is no transaction attribution, successful-renewal timeline, host telemetry, or process exit-status record.
 - **(1) Renewal waits for COMMIT.** The lease is 30 seconds; the loop sleeps 10 seconds after each completed renewal (`packages/storage/src/ledger/event_registry.rs:15,196`; `apps/server/src/lib.rs:190`). Renewal obtains the shared ledger write transaction, updates DB expiry, reevaluates codec activation, and awaits commit before extending its local deadline (`event_registry.rs:213–267`; `packages/storage/src/ledger.rs:68`). PostgreSQL writers use the same transaction advisory lock (`packages/storage/src/postgres.rs:288`). Another writer can delay renewal; a renewal's own slow COMMIT also prevents completion. Local expiry is anchored to request start, not completion. Approximately `20 - previous renewal duration` seconds remain for the next renewal after its sleep, including pool/lock/SQL/COMMIT waits. This is async waiting, not evidence of a blocked Tokio runtime (`apps/server/src/lib.rs:590`).
 - **(2) Safety boundary versus waiting.** Before local expiry, renewal already waits within the remaining budget. `/readyz` can fail on a slow probe and later recover while the lease remains valid; this alone does not terminate the server (`apps/server/src/lib.rs:254–290`). At expiry, new guarded API requests receive 503 (`:179–187`). Renewal failure triggers draining, retirement and error return (`:584–647`); even an earlier DB error follows that shutdown path. There is no same-process expired-reader recovery loop. Lease interval/length are constants, not the configurable Worker or Delivery-input leases.
-- **(3) Exit classification.** Current code propagates the renewal error into `Failure::ServerFailed`, diagnostic `server_failed`, exit **1**, with generic server-help guidance (`apps/azami/src/main.rs:1423–1444,197`; `apps/cli/src/failure.rs:339`). Member-1's incident-build source trace agrees. It distinguishes failure from success but not reader expiry from other server failures. An actual container exit 0 remains unverified. Repository Docker uses exec-form entrypoint and `restart: unless-stopped`; neither the actual deployed override nor its previous termination status was inspected.
+- **(3) Exit classification.** Current code propagates the renewal error into `Failure::ServerFailed`, diagnostic `server_failed`, exit **1**, with generic server-help guidance (`apps/azami/src/main.rs:1423–1444,197`; `apps/cli/src/failure.rs:339`). The incident-build source trace above agrees. It distinguishes failure from success but not reader expiry from other server failures. An actual container exit 0 remains unverified. Repository Docker uses exec-form entrypoint and `restart: unless-stopped`; neither the actual deployed override nor its previous termination status was inspected.
 - **(4) Mixed-reader protection.** Activation removes expired reader rows and enables only Event versions supported by every remaining reader; activations are monotonic (`event_registry.rs:400–438`). Fresh registration checks all already-active versions before admission (`:304–349`). An expired old reader cannot renew its old registration and must not resume assuming its previous codecs remain sufficient. The existing activation test covers old-reader expiry, rejection after activation, and compatible readmission (`:857–905`); inspected, **not executed**.
 
 ## Inferences, limits, and affected users
@@ -231,7 +228,7 @@ Current operations documentation already describes `azami server check-ready --c
 
 External facts: PostgreSQL transaction advisory locks release at transaction end, so sharing the key couples waiters to transaction completion ([official locking documentation](https://www.postgresql.org/docs/current/explicit-locking.html#ADVISORY-LOCKS)). Docker's `on-failure` depends on nonzero exit, whereas `unless-stopped` supports automatic restart; its documented “10 seconds” is a successful-start monitoring condition, not proof of this incident's fixed restart delay ([official restart policy](https://docs.docker.com/engine/containers/start-containers-automatically/)). Only public generic URLs were sent externally.
 
-Executed: local Git/source/document inspection, supplied-log count/hash extraction, own inbox, public-source reading. Initial strict JSONL parsing failed on three non-JSON diagnostic lines (35–37); corrected extraction retained their exclusion explicitly. Not executed: automated tests, workspace/OpenSpec checks, fault injection, benchmarks, DB queries, container/service inspection or live configuration changes. Only this uncommitted file was written; no CLI/docs edits, commit, push, implementation, or selected solution.
+Executed: local Git/source/document inspection, supplied-log count and checksum extraction, and public-source reading. Initial strict JSONL parsing failed on three non-JSON diagnostic lines (35–37); corrected extraction retained their exclusion explicitly. Not executed: automated tests, workspace/OpenSpec checks, fault injection, benchmarks, DB queries, container/service inspection or live configuration changes. Only this uncommitted file was written; no CLI/docs edits, commit, push, implementation, or selected solution.
 
 ## Decision
 

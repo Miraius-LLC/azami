@@ -55,7 +55,7 @@ is executed by this proposal.
 | Cargo.toml:62; release-distribution spec | installers=[]; no Azami shell installer exists. release.yml curl installer installs dist itself | Preserve no shell assets. Do not document a fictional Azami curl installer; stable users get no new installer channel |
 | server-image-check.yml:9-47 | RC matches push glob and validation regex; tag must equal Cargo version; local amd64 build/smoke, no push | Exclude RC push/dispatch/call before image jobs; stable behavior unchanged |
 | server-image-publish.yml:3-90 | Manual default-branch dispatch only; publish input, enable variable, first attempt and environment approval required; pushes exact tag only | Exclude RC dispatch before the check job; preserve the existing stable publication flow |
-| build-identity release.yml:63-68 (member-6) | New pre-host require-release-version guard accepts stable only and rejects RC | Extend its classification, do not remove/bypass/move guard; coordinate generated-workflow source and regeneration assertions |
+| build identity publication guard (release.yml:63–68) | New pre-host require-release-version guard accepts stable only and rejects RC | Extend its classification, do not remove/bypass/move guard; coordinate generated-workflow source and regeneration assertions |
 
 Primary sources inspected (in addition to repository source):
 
@@ -228,13 +228,12 @@ and recreate a published candidate as a shortcut.
 
 - Archive-only RC is less convenient than an RC tap, but avoids another mutable channel.
 - Daily builds may contain new Events: require release-specific compatibility evidence, not the rename-only promise.
-- Generated workflow edits can be lost: extend member-6's regeneration approach and test guard ordering and RC flags after generation.
+- Generated workflow edits can be lost: extend the existing regeneration check and test guard ordering and RC flags after generation.
 - External helper behavior and live release/registry settings remain unverified: fixture/rehearsal tasks block enabling publication until proven.
 
 ## Migration Plan
 
-Land after identify-prerelease-builds. Coordinate release.yml, xtask guard tests
-and docs/release.md with member-6; read that worktree again before implementation
-because this survey is a snapshot. Preserve existing stable publication and
+Land after identify-prerelease-builds. Confirm the current release workflow,
+xtask guard tests, and release guide before making the changes. Preserve existing stable publication and
 Homebrew archive contracts (including pending publish-homebrew-release-archives).
 No runtime code or distribution setting is changed by this proposal.

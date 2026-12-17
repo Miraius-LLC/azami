@@ -1,6 +1,6 @@
 # CLI and client command-path audit
 
-2026-12-16 · member-8 · source revision `ec282484`. Scope is command dispatch,
+2026-12-16 · source revision `ec282484`. Scope is command dispatch,
 local preparation, and client transport. The companion audits cover server-side
 queries and elapsed time.
 

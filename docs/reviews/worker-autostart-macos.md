@@ -155,8 +155,7 @@ foreground-return procedure is in
 ## e6d8092 integration and review hold
 
 Merged the requested `e6d8092` as `f1462ca`, retaining both the service and
-CLI diagnostic changes. No unrelated implementation fix was made while
-member-7 reviews `77a5ec6`.
+CLI diagnostic changes. The merge was limited to those changes while review of `77a5ec6` was pending.
 
 The three ignored Worker service tests were missing from xtask's
 `NON_POSTGRES_IGNORED`; they are now registered using their actual

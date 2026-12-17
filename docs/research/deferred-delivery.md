@@ -1,6 +1,6 @@
 # Deferred Delivery investigation
 
-**Date:** 2026-12-14. **Researcher:** member-10.
+**Date:** 2026-12-14.
 
 **Follow-up:** The need review called for safe automatic recovery of eligible deferred deliveries. It was subsequently implemented.
 

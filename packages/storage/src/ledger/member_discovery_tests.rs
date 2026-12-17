@@ -432,10 +432,10 @@ async fn team_directory_contract(storage: Storage) {
     );
     let mut before = Vec::new();
     for (id, owner, node, ended) in [
-        ("a", "alice", "mini", false),
-        ("b", "bob", "mini", false),
-        ("c", "alice", "dev", false),
-        ("d", "alice", "dev", true),
+        ("a", "alice", "node-a", false),
+        ("b", "bob", "node-a", false),
+        ("c", "alice", "node-b", false),
+        ("d", "alice", "node-b", true),
     ] {
         seed_owned(
             &storage,
@@ -471,10 +471,10 @@ async fn team_directory_contract(storage: Storage) {
     assert_eq!(
         facts,
         [
-            ("a", "alice", "mini", false),
-            ("b", "bob", "mini", false),
-            ("c", "alice", "dev", false),
-            ("d", "alice", "dev", true),
+            ("a", "alice", "node-a", false),
+            ("b", "bob", "node-a", false),
+            ("c", "alice", "node-b", false),
+            ("d", "alice", "node-b", true),
         ]
     );
     for (index, run) in snapshot.iter().enumerate() {
