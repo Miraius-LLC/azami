@@ -40,6 +40,7 @@ pub use diagnostics::{Diagnostic, DiagnosticReason, ParseDiagnostic};
 pub use failure::{
     Failure, FailureReport, OperatorRead, ServiceFailure, TrustFailure, WorkerRetirementReason,
 };
+pub use formation::provisioned_ca;
 pub use formation::{
     CancelArgs, CloseArgs, CreateTaskArgs, InboxArgs, MemberArgs, RecordedWrite, ReportArgs,
     RunSubcommand, TaskReportsArgs, end_run, enrolled_create_id, enrolled_create_source,
@@ -52,6 +53,7 @@ pub use formation::{
 };
 pub use hook_settings::HookSettingsResult;
 pub use output::{SuccessReport, service_message, write_json};
+pub use run_member_status::format_unix_millis;
 pub use worker_pairing::{
     EnrollmentImpact, WorkerRegistrationStatus, replacement_completed, replacement_prompt,
     worker_join_prompt, worker_pairing_operator_prompt, write_worker_pairing,

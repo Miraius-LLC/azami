@@ -72,6 +72,39 @@ impl CredentialKeyring for FakeKeyring {
 }
 
 #[test]
+fn manual_keychain_operations_survive_an_unusable_protected_directory() {
+    let root = tempfile::tempdir().unwrap();
+    let invalid = root.path().join("credentials");
+    fs::write(&invalid, []).unwrap();
+    let store = CredentialStore::new(Some(invalid), FakeKeyring::default());
+    assert!(store.lock_manual_operator(ORIGIN).unwrap().is_none());
+    assert_eq!(
+        store.save_client(ORIGIN, ORIGINAL.into()).unwrap().source,
+        CredentialSource::Keyring
+    );
+    assert_eq!(
+        store.forget_client(ORIGIN).unwrap().keyring,
+        RemovalStatus::Cleared
+    );
+}
+
+#[test]
+fn manual_keychain_operations_respect_an_active_registration_lock() {
+    let root = tempfile::tempdir().unwrap();
+    let store = CredentialStore::new(
+        Some(root.path().join("credentials")),
+        FakeKeyring::default(),
+    );
+    let slot = store.lock_pending_enrollment(ORIGIN).unwrap();
+    assert!(matches!(
+        store.lock_manual_operator(ORIGIN),
+        Err(CredentialError::EnrollmentBusy)
+    ));
+    drop(slot);
+    assert!(store.lock_manual_operator(ORIGIN).unwrap().is_some());
+}
+
+#[test]
 fn forget_client_clears_both_backends_without_touching_other_credentials() {
     let root = tempfile::tempdir().unwrap();
     let directory = Some(root.path().join("credentials"));

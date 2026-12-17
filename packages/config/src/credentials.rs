@@ -486,6 +486,43 @@ impl<K: CredentialKeyring> CredentialStore<K> {
         })
     }
 
+    /// Serialize a manual Keychain operation with registration when a protected slot is usable.
+    pub fn lock_manual_operator(
+        &self,
+        origin: &str,
+    ) -> Result<Option<PendingEnrollmentSlot>, CredentialError> {
+        match self.lock_pending_enrollment(origin) {
+            Ok(slot) => Ok(Some(slot)),
+            Err(
+                error @ (CredentialError::MissingDirectory
+                | CredentialError::FileOperation
+                | CredentialError::UnsafeFile),
+            ) => {
+                let root = match self.open_directory(false) {
+                    Ok(Some(root)) => root,
+                    Ok(None) | Err(CredentialError::UnsafeFile) => return Ok(None),
+                    Err(error) => return Err(error),
+                };
+                let target = CredentialTarget::new(origin, CredentialScope::Client)?;
+                let name = format!("enrollment-{}", target.filename());
+                let lock_name = format!("{name}.lock");
+                if protected_file::open_file(&root, &lock_name)?.is_some() {
+                    let lock = protected_file::lock_file(&root, &lock_name)?;
+                    return Ok(Some(PendingEnrollmentSlot {
+                        root,
+                        name,
+                        _lock: lock,
+                    }));
+                }
+                if protected_file::open_file(&root, &name)?.is_some() {
+                    return Err(error);
+                }
+                Ok(None)
+            }
+            Err(error) => Err(error),
+        }
+    }
+
     /// Check the local save route before Complete without replacing the active bearer.
     /// The staged entry uses a separate account with the same save and selection
     /// rules as the active entry.

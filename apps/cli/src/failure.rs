@@ -2267,6 +2267,8 @@ pub enum EnrollmentFailure {
     PendingScope,
     #[error("An existing Worker registration requires explicit replacement.")]
     Replacement,
+    #[error("The selected Worker registration belongs to another Server.")]
+    WorkerOrigin,
     #[error("The current Worker registration could not be verified.")]
     WorkerIdentity,
     #[error("Registration did not activate.")]
@@ -2287,6 +2289,7 @@ impl EnrollmentFailure {
             Self::Busy => ("enrollment_slot_busy", true, 5),
             Self::PendingScope => ("enrollment_pending_scope", false, 5),
             Self::Replacement => ("enrollment_worker_replacement_required", false, 5),
+            Self::WorkerOrigin => ("enrollment_worker_origin_changed", false, 5),
             Self::WorkerIdentity => ("enrollment_worker_identity_unconfirmed", false, 5),
             Self::Inactive => ("enrollment_inactive", false, 5),
             Self::CodeExpired => ("enrollment_code_expired", false, 5),

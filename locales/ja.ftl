@@ -1135,7 +1135,7 @@ cli-enrollment-confirm = この変更を承認しますか？ [y/N]
 cli-enrollment-preview =
     サーバー { $origin }
     端末のラベル（未確認） { $label }
-    有効期限は Unix 時刻 { $deadline } ミリ秒
+    有効期限 { $deadline }
 cli-enrollment-operator-effect = Operator に Team 管理権限を付与します。登録を承認する権限は含まれません。
 cli-enrollment-worker-effect = Worker Node { $node } を登録します。
 cli-enrollment-replace-effect = Node { $node } の Worker 資格情報を置き換えます。
@@ -1149,6 +1149,7 @@ cli-error-enrollment-store-unconfirmed = ローカルの資格情報ストアを
 cli-error-enrollment-slot-busy = 同じ保存先を使っている別の登録が終わるまで待ってください。
 cli-error-enrollment-pending-scope = 元のスコープと置き換えオプションで登録を再開してください。
 cli-error-enrollment-worker-replacement-required = 既存の Worker 登録を確認してください。Node を維持して資格情報を置き換えるには --replace を使います。
+cli-error-enrollment-worker-origin-changed = 保存済みの Worker は別のサーバーに登録されています。置き換えるには、ペアリング入力を用意し、従来の worker join に --replace を付けてください。
 cli-error-enrollment-worker-identity-unconfirmed = 資格情報を置き換える前に既存の Worker 登録を確認してください。
 cli-error-enrollment-inactive = サーバーはこの登録を有効にしませんでした。
 cli-error-enrollment-code-expired = コードの期限が切れました。登録コマンドをもう一度実行して、新しいコードを取得してください。

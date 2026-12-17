@@ -501,6 +501,50 @@ async fn check_registry(url: &str) {
 }
 
 #[tokio::test]
+async fn sqlite_resume_distinguishes_expired_approval_from_an_invalid_proof() {
+    let directory = tempfile::tempdir().unwrap();
+    let url = format!(
+        "sqlite://{}?mode=rwc",
+        directory.path().join("ledger.db").display()
+    );
+    let storage = Storage::open_ledger(&url, MigrationMode::Explicit)
+        .await
+        .unwrap();
+    storage
+        .configure_enrollment_registry(Some(&OPERATOR), None, Some(&KEY), false)
+        .await
+        .unwrap();
+    let approved = started(
+        call(
+            &storage,
+            "expired-approval",
+            start("expired-approval", vec![(Scope::Client, [57; 32])]),
+        )
+        .await,
+    );
+    approve(&storage, &approved).await;
+    db::set_fixture_deadline(&storage, &approved.attempt.id, 0).await;
+    assert_eq!(
+        attempt(
+            call(
+                &storage,
+                "expired-approval",
+                Request::Resume(proof(&approved.attempt.id))
+            )
+            .await
+        )
+        .state,
+        State::Expired
+    );
+    let mut wrong = proof(&approved.attempt.id);
+    wrong.requester = Some([14; 32]);
+    assert!(matches!(
+        call(&storage, "expired-approval", Request::Resume(wrong)).await,
+        Err(Refusal::RequesterProofRejected)
+    ));
+}
+
+#[tokio::test]
 async fn sqlite_code_enrollment_registry() {
     let dir = tempfile::tempdir().unwrap();
     check_registry(&format!(
