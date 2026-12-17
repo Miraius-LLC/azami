@@ -314,6 +314,9 @@ health listeners on separate ports.
 
 ### Connect a Worker on another machine
 
+Install matching Azami builds on the Server and for each OS account
+that will request or approve enrollment or connect to the Server.
+
 1. On the Server host, set the reachable API address and port in `listen`,
    the certificate and private key paths in `tls_cert` and `tls_key`, and
    the [bootstrap Operator token digest](../getting-started.md#start-a-local-server)
@@ -322,9 +325,9 @@ health listeners on separate ports.
    origin, including any nondefault port, on the requesting and approving
    machines. The commands below use `https://server.example.com:7420`.
 2. For a certificate issued by a trusted public CA, continue to enrollment.
-   For a private CA, set `tls_ca` to the public CA PEM file in the Server
-   deployment configuration. On the Server host, export it with the
-   canonical HTTPS origin.
+   For a private CA, set `tls_ca` to the PEM file containing the CA
+   certificate in the Server deployment configuration. On the Server host,
+   export the CA certificate with the canonical HTTPS origin.
 
    ```sh
    azami server trust-export https://server.example.com:7420 --config server.toml > azami-trust.json
@@ -337,26 +340,30 @@ health listeners on separate ports.
    ```sh
    azami worker trust-import azami-trust.json
    ```
-3. Install the matching Azami build on the Worker machine and prepare
-   [the agent and Herdr](../getting-started.md). In a terminal for the
-   Worker account, start code enrollment.
+3. Prepare [the agent and Herdr](../getting-started.md). Clear any inherited
+   `AZAMI_TOKEN` in the requesting terminal before enrollment so an
+   Operator login can select the newly enrolled credential. To register a
+   Worker, start code enrollment in a terminal for its account.
 
    ```sh
    azami worker join https://server.example.com:7420 --code
    ```
 
    For an Operator Client, use `azami login https://server.example.com:7420`.
-   Add `--with-worker` to that command when the same OS account needs both
-   credentials. In a trusted terminal using the configured deployment
-   Operator credential, review the request.
+   Add `--with-worker` when the same OS account needs both credentials.
+
+   In the approving terminal, set `operator_token_file` to the protected
+   file holding the token that matches the Server's `client_token_sha256`.
+   Pass the token to the approval command for that invocation only.
 
    ```sh
-   azami approve https://server.example.com:7420
+   AZAMI_TOKEN="$(cat "$operator_token_file")" azami approve https://server.example.com:7420
    ```
 
-   Enter the code and the verification phrase from the requesting terminal.
-   Confirm the origin and each requested effect before approving. Let the
-   requester finish registration.
+   Enter the code, review the origin and each requested effect, then read
+   the verification phrase from the live screen of the verified requesting
+   terminal and enter it at the approval prompt. Confirm the approval and
+   let the requester finish registration.
 4. Start the registered Worker using one foreground or
    [managed service](../worker-service.md#install-and-inspect) path.
    In a terminal with the enrolled Operator credential, select the
@@ -488,9 +495,11 @@ After readiness succeeds, set `AZAMI_SERVER_URL` in the Operator terminal
 to an HTTPS origin using the certificate's DNS name and the client-facing
 port. Use the same origin for the Worker. When publishing on loopback,
 arrange for the certificate name to reach that bind from the local
-client or use a TCP forwarder. With `operator_token_file` set to the
-private bootstrap token file on the Operator machine, verify authenticated
-access before approving the first registration.
+client or use a TCP forwarder. For a private CA, first import its CA
+certificate for this origin as described in
+[Worker enrollment](#connect-a-worker-on-another-machine). With
+`operator_token_file` set to the private bootstrap token file on the Operator
+machine, verify authenticated access before approving the first registration.
 
 ```sh
 AZAMI_TOKEN="$(cat "$operator_token_file")" azami --json pane list --operator

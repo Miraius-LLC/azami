@@ -223,13 +223,21 @@ Worker configuration, and launch environment for rollback.
    bootstrap token for ordinary Operator commands, set `AZAMI_TOKEN` to
    the new deployment's token. Review the previous Worker enrollment and
    its seats before confirming a replacement. Keep the old Node
-   registration and its credential for rollback.
+   registration and its credential for rollback. Stop the old Worker and
+   defer revoking its Node until the rollback window closes.
 3. Run `azami --json config explain` in each CLI context. Verify the new
    `server_url` and, in the Operator terminal, `credential_source`. Check
    the protected input source for commands that read a token from stdin,
    including legacy pairing and Worker revocation, separately.
 4. Run `azami setup` in each client account to refresh the local agent
-   integrations and any managed Worker service. For a foreground Worker,
+   integrations. Select managed service installation in setup for a
+   Worker using the default service settings. For a managed Worker with
+   explicit settings, leave that option unselected. Use the
+   [macOS](../worker-service.md#install-and-inspect) or
+   [Linux](../worker-service-linux.md#move-a-foreground-worker-to-the-service)
+   managed install procedure with the recorded settings. Carry forward the
+   deployment file, working directory, and Herdr socket, and select the
+   matching new executable at the intended path. For a foreground Worker,
    leave managed service installation unselected and run `azami worker start`.
    Use [the first Team procedure](../getting-started.md) to verify
    pane readiness and seating. Check that the new Server logs a connection

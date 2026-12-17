@@ -11,12 +11,15 @@ cli-command-explain = 有効な公開設定とその出どころを表示しま�
     ユーザーまたはシステムの設定で client.unary_deadline_ms を指定すると、unary 呼び出しの期限を変更できます。既定は再送可能な呼び出しが 30 秒、それ以外が 10 秒です。
 cli-command-server = 中央サーバーを起動します。
 cli-command-worker = 登録済みの Worker を起動します。
-cli-command-join = Worker を登録します。対応する HTTPS サーバーで端末から承認を受けるには --code を使います。従来方式では一度限りのペアリング入力を標準入力から読みます。端末での入力は表示せず、パイプやファイルでは最初の行を読みます。JSON モードでは入力案内を表示しません。既存の登録の置き換えには確認または --replace が必要です。
+cli-command-join =
+    コード承認: 対応する HTTPS サーバーで、端末から --code を使います。JSON モードは使用できません。既存の登録を置き換えるには --replace が必要です。
+
+    従来のペアリング: 一度限りの入力を標準入力で渡します。端末での入力は表示せず、パイプやファイルでは最初の行を読みます。JSON モードでは入力案内を表示しません。既存の登録の置き換えは端末で確認するか、--replace を付けてください。
 cli-command-pairing = Operator として Worker のペアリング入力を発行します。標準入力から Client トークンを読み、端末の標準出力に Node ID とペアリング入力を見出し付きで表示し、標準エラー出力に次の join コマンドを示します。
 cli-command-revoke = Operator として Worker の登録を失効させます。
-cli-command-trust-export = デプロイの公開 CA と正確な HTTPS origin を書き出します。
+cli-command-trust-export = デプロイの CA 証明書と正確な HTTPS origin を書き出します。
 cli-option-trust-export-origin = Worker と Operator が使う HTTPS origin。既定以外のポートも含めてください。
-cli-command-trust-import = 信頼できる書き出しファイルから公開 CA とその HTTPS origin を取り込みます。
+cli-command-trust-import = 信頼できる書き出しファイルから CA 証明書とその HTTPS origin を取り込みます。
 cli-option-trust-import-file = サーバー管理者から受け取った信頼情報のファイル。
 cli-command-recover = 保存済みの Worker 資格情報を確認し、サーバーの origin を復元します。
 cli-option-recover-origin = 保存済み Worker 資格情報の元のサーバー origin。
@@ -265,7 +268,7 @@ cli-service-connection-log-evidence = Worker のログで worker_connection_lost
 cli-error-readiness-starting = サーバーは起動中です。ログに Server listening が表示されてから、同じ設定で再試行してください。
 cli-error-worker-credential-store = Worker の資格情報の保存先にアクセスできませんでした。Worker の実行ユーザーの HOME または XDG_DATA_HOME を確認し、資格ファイルと保存先を所有者だけがアクセスできる状態にしてください。
 cli-error-worker-enrollment-missing = 起動に使える保存済みの Worker 登録がありません。設定されたサーバーと、このアカウントの HOME または XDG_DATA_HOME を確認してください。HTTPS のコード登録は azami worker join SERVER --code を実行し、デプロイの Operator に承認を依頼してください。従来方式では一度限りのペアリング入力を受け取り、azami worker join SERVER を実行してください。
-cli-error-worker-saved-credential-rejected = サーバーがこの Worker の保存済み資格情報を拒否しました。Worker の環境で origin を確認し、切り替え中ならサーバーの切り替えを完了してください。再登録が必要なら、対応する HTTPS サーバーでは azami worker join SERVER --code を使います。従来方式や別の origin への移行では、新しいペアリング入力を受け取り、azami worker join SERVER を実行してください。登録の置き換え前に azami worker join --help を確認してください。
+cli-error-worker-saved-credential-rejected = サーバーがこの Worker の保存済み資格情報を拒否しました。Worker の起動環境で、正確なサーバーの origin と有効な設定を確認してください。資格情報が失効している場合は、デプロイの Operator に azami worker pairing SERVER で新しい入力を発行してもらってください。azami worker join --help で置き換えの手順を確認してから、その入力で azami worker join SERVER を実行してください。
 cli-error-worker-credential-save-failed = サーバーは Node { $node_id } を登録しましたが、この端末で新しい Worker の資格情報を保存できませんでした。ペアリング入力は使用済みです。この端末の資格情報の保存先を直し、Operator に標準入力でトークンを渡してその Node を取り消してもらってから、新しいペアリング入力を発行してください。
 cli-error-worker-enrollment-origin-save-failed = サーバーは Node { $node_id } を登録し、Worker の資格情報も保存しましたが、この端末でサーバーの origin を保存できませんでした。Worker の設定ディレクトリを直し、案内された復旧コマンドを同じサーバーに対して実行してください。
 cli-error-worker-origin-save-failed = Worker の資格は保存されていますが、サーバーの origin を保存できませんでした。Worker の設定ディレクトリを直し、同じサーバーを指定して azami worker recover を実行してください。
@@ -303,7 +306,7 @@ cli-error-report-retry-stdin = 再試行するときは、元と同じ Report �
 cli-error-client-endpoint-rejected = サーバーの接続先が拒否されました。
 cli-error-client-tls-failed = サーバーとの TLS 接続を検証できませんでした。
 cli-error-trust-origin-invalid = HTTPS の正確な接続先を指定してください。既定以外のポートも含めてください。
-cli-error-trust-export-failed = 公開 CA の PEM ファイルを tls_ca に設定し、信頼情報を再度書き出してください。
+cli-error-trust-export-failed = CA 証明書を含む PEM ファイルを tls_ca に設定し、信頼情報を再度書き出してください。
 cli-error-trust-import-invalid = サーバー管理者から受け取った信頼情報のファイルを確認してください。
 cli-error-trust-save-failed = ローカルの Worker 設定へのアクセスを確認し、信頼情報を再度取り込んでください。
 cli-error-trust-load-failed = 保存した CA を読み込めません。対象の接続先について、確認済みの信頼情報を取り込んでください。
