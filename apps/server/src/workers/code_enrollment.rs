@@ -29,7 +29,7 @@ use connectrpc::{
 use sha2::{Digest as _, Sha256};
 use subtle::ConstantTimeEq as _;
 
-use super::{RequestOrigin, WorkerTransport, digest, registry_unavailable};
+use super::{RequestOrigin, WorkerConnections, WorkerTransport, digest, registry_unavailable};
 
 type Result<T> = std::result::Result<T, registry::Refusal>;
 
@@ -93,14 +93,7 @@ impl WorkerTransport {
                 Err(refusal) => return Ok(Err(refusal)),
             };
             let reply = context.execute(&storage, operation).await?;
-            if let Ok(Reply::Completed {
-                replaced_worker: Some(worker),
-                ..
-            }) = &reply
-            {
-                let _observations = connections.create_observations.write().await;
-                connections.revoke_credential(&worker.node_id, &worker.credential);
-            }
+            retire_replaced_worker(&connections, &reply).await;
             Ok::<_, ConnectError>(reply)
         })
         .await
@@ -371,12 +364,26 @@ fn rejection(refusal: registry::Refusal) -> CodeEnrollmentRejection {
     }
 }
 
+async fn retire_replaced_worker(connections: &WorkerConnections, reply: &Result<Reply>) {
+    if let Ok(Reply::Completed {
+        replaced_worker: Some(worker),
+        ..
+    }) = reply
+    {
+        let _observations = connections.create_observations.write().await;
+        connections.revoke_credential(&worker.node_id, &worker.credential);
+    }
+}
+
 async fn outcome(
     transport: &WorkerTransport,
     ctx: RequestContext,
     operation: Result<Operation<'_>>,
 ) -> ServiceResult<CodeEnrollmentResponse> {
-    enrollment_response(transport.code_operation(&ctx, operation).await?)
+    let reply = transport.code_operation(&ctx, operation).await?;
+    // Resume can confirm a replacement whose Complete lost its commit acknowledgement.
+    retire_replaced_worker(&transport.connections, &reply).await;
+    enrollment_response(reply)
 }
 
 fn enrollment_response(reply: Result<Reply>) -> ServiceResult<CodeEnrollmentResponse> {
