@@ -61,7 +61,7 @@ Installation SHALL use independent regular directories only in standard HOME/.ag
 
 ### Requirement: Track revisions and preserve edits
 
-Status SHALL distinguish bundled and installed versions and content revisions, including develop builds sharing a version. Install SHALL update only unchanged owned regular files. Uninstall SHALL rename verified owned directories into timestamped retained backups outside skill discovery. Azami SHALL NOT delete old skill files and SHALL report retained paths. Modified or foreign installed material SHALL be refused without changes.
+Status SHALL distinguish bundled and installed versions and content revisions, including develop builds sharing a version. Install SHALL update only unchanged owned regular files. Uninstall SHALL rename verified owned directories into timestamped retained backups outside skill discovery. Modified or foreign installed material SHALL be refused without changes.
 
 #### Scenario: Upgrade and update
 
@@ -96,7 +96,7 @@ Both role frontmatters SHALL parse as YAML mappings with string names/descriptio
 
 ### Requirement: Preserve edits during interrupted installation
 
-Updates SHALL stage new files separately and rename old directories into unique timestamped backups outside discovery roots. Ownership metadata SHALL travel with the new directory. After interruption, install SHALL leave prior temporary and backup paths untouched, report their locations and start fresh or refuse a conflicting destination with guidance. No deletion journal or cleanup phase SHALL be used.
+Updates SHALL stage new files separately and rename old directories into unique timestamped backups outside discovery roots. Ownership metadata SHALL travel with the new directory. An operation containing staged replacement files SHALL be retained and reported. After interruption, install SHALL start fresh or refuse a conflicting destination with guidance.
 
 #### Scenario: Stop between old and new directory renames
 
@@ -105,8 +105,18 @@ Updates SHALL stage new files separately and rename old directories into unique 
 
 #### Scenario: Edit after ownership verification
 
-- **WHEN** a user changes old content after verification or after its rename
-- **THEN** that content remains in the retained directory and Azami never deletes it
+- **WHEN** final verification finds changes in the old directory after it was renamed
+- **THEN** Azami keeps the directory and reports its location
+
+### Requirement: Discard completed stock backups
+
+Install SHALL discard completed stock backups only when the ownership manifest and all files match a revision derived from bundled assets. Install SHALL report remaining retained paths.
+
+#### Scenario: Replace or remove a completed stock backup
+
+- **WHEN** install succeeds and a completed backup contains only previous with an ownership manifest and both files matching a bundled revision
+- **THEN** install removes that backup, including the previous directory staged by a successful update
+- **AND** edited, foreign, unrecognized and interrupted backups remain available
 
 ### Requirement: Support reading and repeated use
 
