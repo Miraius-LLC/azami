@@ -33,14 +33,14 @@ to the standalone command. Users may also run the installers individually
 and register without running setup.
 
 **Mode and scope.** Without `--yes` (`-y`), setup requires terminal stdin and a
-terminal for prompts. Show the detected environment and ask about skills,
-hooks, the Herdr plugin, and the Worker service one at a time, as
-applicable. Identify the provider in each provider-specific question.
-Omit questions for missing providers and inapplicable components. Show
-the recommended answer as the default for each question. Where an
-installer requires an explicit opt-in, preserve its confirmation and
-safe default. A person's answers form the plan that setup applies in
-installer dependency order.
+terminal for the checklist. Show the available skills and hooks grouped
+under each detected provider, then the available plugins and the Worker
+service's automatic-start option where applicable. Start with every
+visible item checked. Up and Down move between items, Space toggles a
+checkbox, and Enter confirms the checked plan in installer dependency
+order. Esc cancels before any installer runs. The Herdr row says it will
+enable the plugin when confirmed. Forward the confirmed selection through
+each installer and preserve its remaining consent and ownership checks.
 Without those terminals, report the applicable explicit invocation and
 exit before mutation. With `--yes`, show and apply the detected or narrowed
 plan without prompts, even when invoked from a TTY. This is consent to
@@ -78,9 +78,9 @@ prints the applicable standalone command for any outstanding registration.
 
 **Presentation.** Use the shared
 [CLI presentation language resolver](../../../docs/conventions/cli.md#cli-presentation-language)
-for all interactive setup text, including detection summaries, prompts,
-choices and component results. Use its English and Japanese messages and
-its existing preference and fallback rules. Use the
+for all interactive setup text, including checklist labels, controls,
+and component results. Use its English and Japanese messages and its
+existing preference and fallback rules. Use the
 [CLI JSON contract](../../../docs/conventions/cli.md#json-output) for
 non-interactive JSON results and diagnostics, with stable field names,
 identifiers and English diagnostic text across languages.
@@ -113,7 +113,7 @@ whether a person can review the plan. `CI`, redirected streams, and
 `--json` convey no consent. In CI, pass `--yes` explicitly.
 
 Keep `--agent` as the setup filter and use the individual installers
-for component-specific scripting. The interactive component questions already cover
+for component-specific scripting. The interactive checklist already covers
 arbitrary subsets. Defer `--with` / `--without` until scripting needs a
 subset that the existing provider filter and component commands cannot
 express conveniently.

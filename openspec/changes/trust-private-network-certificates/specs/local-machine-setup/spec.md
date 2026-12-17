@@ -67,18 +67,24 @@ SHALL provide standalone registration guidance when registration remains.
 ### Requirement: Select setup mode and target explicitly
 
 Without `--yes` (`-y`), setup SHALL require terminal input and a terminal for
-prompts, show detected components, and obtain the user's selection before
+the checklist, show detected components, and obtain the user's selection before
 mutation. With `--yes`, setup SHALL apply the detected or filtered plan
 without prompting. It SHALL honor each installer's own consent and
 ownership requirements. An explicit provider filter SHALL narrow both
 modes to that provider's integrations. Neither `CI` nor `--json` SHALL
 substitute for explicit consent.
 
-#### Scenario: Choose applicable components individually
+#### Scenario: Confirm a grouped checklist
 
-- **WHEN** the user runs interactive setup on a host with some integrations available
-- **THEN** setup asks separately about applicable skills, hooks, the Herdr plugin, and the Worker service, shows the recommended defaults, and omits questions for unavailable providers
-- **AND** setup invokes only the chosen installers and preserves their own consent checks
+- **WHEN** the user runs interactive setup
+- **THEN** setup shows the applicable components in one checklist, with skills and hooks grouped by detected provider, a group for available plugins, and an automatic-start option for the applicable Worker service
+- **AND** only applicable components appear and every visible checkbox starts checked
+- **AND** Up and Down move between checkboxes, Space toggles the focused checkbox, and Enter applies only the checked items, subject to existing installer consent and ownership rules
+
+#### Scenario: Cancel the checklist
+
+- **WHEN** the user presses Esc before confirming the checklist
+- **THEN** setup exits before any installer runs
 
 #### Scenario: No terminal and no consent flag
 
@@ -94,14 +100,14 @@ substitute for explicit consent.
 ### Requirement: Follow the shared CLI presentation language
 
 Interactive setup SHALL use the shared CLI presentation language rules
-for detection summaries, questions, choices, and results.
+for detection summaries, checklist labels and controls, and results.
 Non-interactive JSON output SHALL follow the shared CLI JSON contract
 and remain independent of the display language.
 
 #### Scenario: Localize an interactive setup
 
 - **WHEN** the OS locale is Japanese and no higher-priority language preference is set
-- **THEN** setup shows its detection summary, questions, choices, and results in Japanese
+- **THEN** setup shows its checklist labels, controls, and results in Japanese
 - **AND** an explicit English preference takes precedence under the shared CLI rules
 
 #### Scenario: Keep automation output stable across languages
