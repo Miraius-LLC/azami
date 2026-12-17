@@ -2400,10 +2400,12 @@ async fn task_writes_keep_their_dispatch_and_reconciliation_boundaries() {
 
 #[tokio::test]
 async fn in_flight_message_notice_deferral_reports_a_removed_destination() {
+    use azami_formation::{DeliveryDeferralReason, RunTransition};
+
     let binary = Path::new(CURRENT);
     let (mut fixture, mut worker, herdr) = seated_fixture(binary, None, None).await;
     let (reserved, resume, response) = fixture.trace.as_ref().unwrap().pause_deferral();
-    seed_message(&fixture, binary).await;
+    let (message, _) = seed_message(&fixture, binary).await;
     timeout(Duration::from_secs(5), reserved)
         .await
         .expect("the Worker reserved the notice and reported that its fixture has no Codex")
@@ -2418,6 +2420,81 @@ async fn in_flight_message_notice_deferral_reports_a_removed_destination() {
         response.contains("delivery_destination_changed"),
         "{response}"
     );
+
+    let storage = azami_storage::Storage::connect(&fixture.database_url)
+        .await
+        .unwrap();
+    let removed_delivery = format!("delivery:{message}");
+    let original_generation = history(&storage)
+        .await
+        .into_iter()
+        .find_map(|row| match row.entry.event.transition {
+            RunTransition::ReserveFencedDeliveryOffer {
+                delivery,
+                generation,
+                ..
+            } if delivery.0 == removed_delivery => Some(generation),
+            _ => None,
+        })
+        .expect("the withdrawn notice was reserved before the barrier");
+
+    // The remaining seat still receives valid offers on the same Worker
+    // connection. This fixture has no eligible native input route.
+    const NEXT_COMMAND: &str = "task-after-withdrawn-notice";
+    successful_member(
+        &fixture,
+        binary,
+        PANE,
+        &[
+            "task",
+            "create",
+            "--team",
+            TEAM,
+            "--member",
+            "leader",
+            "--summary",
+            "Handle the next delivery",
+            "--acceptance",
+            "Record the outcome",
+            "--command-id",
+            NEXT_COMMAND,
+        ],
+        None,
+    )
+    .await;
+    let next_delivery = format!("delivery:{NEXT_COMMAND}");
+    timeout(Duration::from_secs(5), async {
+        loop {
+            assert!(
+                worker.try_wait().unwrap().is_none(),
+                "the Worker exited after the withdrawn notice was rejected"
+            );
+            let deferred = history(&storage).await.into_iter().find_map(|row| {
+                match row.entry.event.transition {
+                    RunTransition::DeferDelivery {
+                        delivery,
+                        generation,
+                        reason,
+                    } if delivery.0 == next_delivery => Some((generation, reason)),
+                    _ => None,
+                }
+            });
+            if let Some(deferred) = deferred {
+                assert_eq!(
+                    deferred,
+                    (
+                        Some(original_generation),
+                        DeliveryDeferralReason::NoEligibleNativeRoute,
+                    ),
+                    "the same Worker generation handled the next valid offer"
+                );
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the Worker reports the outcome of the next valid delivery");
 
     stop(&mut worker).await;
     stop(&mut fixture.server).await;
