@@ -77,6 +77,7 @@ pub struct ServerConfig {
     pub health_port: Option<NonZeroU16>,
     pub tls_cert: Option<PathBuf>,
     pub tls_key: Option<PathBuf>,
+    pub tls_ca: Option<PathBuf>,
 }
 
 /// Resolved credential lifetimes from the server deployment.
@@ -285,8 +286,11 @@ pub struct ServerFileConfig {
     pub database_url: Option<String>,
     pub tls_cert: Option<PathBuf>,
     pub tls_key: Option<PathBuf>,
+    pub tls_ca: Option<PathBuf>,
     pub client_token_sha256: Option<String>,
     pub worker_token_sha256: Option<String>,
+    pub enrollment_code_key: Option<String>,
+    pub enrollment_recovery_required: Option<bool>,
     pub member_credential_ttl_ms: Option<u64>,
     pub formation_entry_capacity: Option<NonZeroUsize>,
     pub worker_pairing_link_ttl_ms: Option<u64>,
@@ -305,7 +309,9 @@ impl std::fmt::Debug for ServerFileConfig {
 
 impl ServerFileConfig {
     pub(crate) fn has_deployment_settings(&self) -> bool {
-        self.member_credential_ttl_ms.is_some()
+        self.enrollment_code_key.is_some()
+            || self.enrollment_recovery_required.is_some()
+            || self.member_credential_ttl_ms.is_some()
             || self.formation_entry_capacity.is_some()
             || self.worker_pairing_link_ttl_ms.is_some()
             || self.worker_lease_timeout_ms.is_some()
@@ -318,6 +324,7 @@ impl ServerFileConfig {
             || self.health_port.is_some()
             || self.tls_cert.is_some()
             || self.tls_key.is_some()
+            || self.tls_ca.is_some()
             || self.database_url.is_some()
             || self.client_token_sha256.is_some()
             || self.worker_token_sha256.is_some()

@@ -5,6 +5,7 @@
 //! Use a direct PostgreSQL connection URL for a Supabase-hosted database.
 //! SQLite serves single-machine trials.
 
+pub mod code_enrollment;
 mod compatibility;
 mod ledger;
 #[cfg(test)]

@@ -85,7 +85,11 @@ use hyper_util::{
 use secrecy::{ExposeSecret, SecretString};
 use tokio::time::{Instant, sleep, timeout_at};
 
+pub mod code_enrollment;
 pub mod enrollment;
+mod tls;
+
+pub use tls::CaCertificates;
 
 const MINIMUM_WIRE_VERSION: u32 = 1;
 const HIGHEST_WIRE_VERSION: u32 = 1;
@@ -619,6 +623,7 @@ pub struct Client {
     unary_budget: Duration,
     replayable_unary_budget: Duration,
     credential: Credential,
+    private_roots: Option<rustls::RootCertStore>,
     delivery_offers: bool,
     coordinator_guides: bool,
 }
@@ -1520,9 +1525,21 @@ impl Client {
             unary_budget: Duration::from_millis(unary_deadline_ms),
             replayable_unary_budget: Duration::from_millis(unary_deadline_ms),
             credential,
+            private_roots: None,
             delivery_offers: false,
             coordinator_guides: false,
         })
+    }
+
+    /// Use provisioned roots for this verified HTTPS origin.
+    ///
+    /// The caller resolves the roots for the exact origin before supplying them.
+    pub fn with_private_ca(mut self, ca: CaCertificates) -> Result<Self, ClientError> {
+        if self.origin.scheme_str() != Some("https") {
+            return Err(ClientError::EndpointRejected);
+        }
+        self.private_roots = Some(ca.roots);
+        Ok(self)
     }
 
     /// Override the deadline only for unary calls that can be safely replayed.
@@ -1630,7 +1647,14 @@ impl Client {
         unary_deadline_ms: u64,
         pairing: SecretString,
     ) -> Result<WorkerEnrollment, ClientError> {
-        let client = Self::new(origin, unary_deadline_ms, Credential::Worker(pairing))?;
+        Self::new(origin, unary_deadline_ms, Credential::Worker(pairing))?
+            .redeem_worker_pairing()
+            .await
+    }
+
+    /// Redeem the supplied Worker pairing credential over this connection's trust.
+    pub async fn redeem_worker_pairing(&self) -> Result<WorkerEnrollment, ClientError> {
+        let client = self;
         let deadline = deadline_after(client.unary_budget)?;
         let (transport, config, bearer) = client.prepare()?;
         let handshake = HandshakeServiceClient::new(transport.clone(), config.clone());
@@ -2606,7 +2630,7 @@ impl Client {
 
     fn prepare(&self) -> Result<(OriginTransport, ClientConfig, HeaderValue), ClientError> {
         let bearer = self.credential.bearer_header()?;
-        let transport = OriginTransport::new()?;
+        let transport = OriginTransport::new(self.private_roots.as_ref())?;
         Ok((transport, ClientConfig::new(self.origin.clone()), bearer))
     }
 
@@ -3041,9 +3065,10 @@ impl OriginTransport {
         deprecated,
         reason = "Use the workspace's Rustls crypto provider explicitly"
     )]
-    fn new() -> Result<Self, ClientError> {
-        let roots =
-            rustls::RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+    fn new(private_roots: Option<&rustls::RootCertStore>) -> Result<Self, ClientError> {
+        let roots = private_roots.cloned().unwrap_or_else(|| {
+            rustls::RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned())
+        });
         let tls = rustls::ClientConfig::builder_with_provider(Arc::new(
             rustls::crypto::ring::default_provider(),
         ))

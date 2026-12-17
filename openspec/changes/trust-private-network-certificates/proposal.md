@@ -37,7 +37,8 @@ already trusts a public CA, tailnet endpoint, or provisioned private CA.
 
 ## Impact
 
-The design and spec deltas cover the short-code release. Existing pairing
+The design and spec deltas cover provisioned trust and the short-code release.
+Existing pairing
 stays callable until the [two-release retirement conditions](design.md#retire-pre-issued-worker-pairing-in-two-releases)
 are met. Ordinary authorization, Worker reconnect, and Server restart
 stay on their existing paths.

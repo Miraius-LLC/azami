@@ -48,12 +48,19 @@ pub struct Config {
     pub(crate) require_postgres: bool,
     pub(crate) database_url: Option<SecretString>,
     pub(crate) tls: Option<(PathBuf, PathBuf)>,
+    tls_ca: Option<PathBuf>,
     pub(crate) token_hashes: TokenHashes,
+    enrollment_code_key: Option<TokenHash>,
+    pub(crate) enrollment_recovery_required: bool,
     credential_lifetimes: ServerCredentialLifetimes,
     pub(crate) formation_entry_capacity: Option<std::num::NonZeroUsize>,
     worker_lease_timeout: std::time::Duration,
     pub(crate) delivery_input_timing: DeliveryInputTiming,
 }
+
+#[derive(Debug, thiserror::Error)]
+#[error("Could not generate the enrollment code key")]
+struct EnrollmentKeyGeneration;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum ListenerConfigError {
@@ -138,10 +145,27 @@ impl Config {
         self.deployment_file.as_deref()
     }
 
+    pub(crate) fn startup_enrollment_code_key(&self) -> io::Result<Option<TokenHash>> {
+        if self.tls.is_none() || self.token_hashes.client.is_none() {
+            return Ok(None);
+        }
+        if let Some(key) = self.enrollment_code_key {
+            return Ok(Some(key));
+        }
+        let mut key = [0; 32];
+        getrandom::fill(&mut key).map_err(|_| io::Error::other(EnrollmentKeyGeneration))?;
+        Ok(Some(key))
+    }
+
     /// Whether the original server environment supplied the Ledger URL.
     #[must_use]
     pub fn database_url_from_environment(&self) -> bool {
         self.database_url_from_environment
+    }
+
+    /// Public CA file selected for provisioning Workers.
+    pub fn tls_ca(&self) -> Option<&Path> {
+        self.tls_ca.as_deref()
     }
 
     fn resolve(
@@ -185,6 +209,29 @@ impl Config {
                 "Configure separate client and worker bearer tokens",
             ));
         }
+        let enrollment_code_key = file
+            .enrollment_code_key
+            .map(|value| {
+                let mut key = [0; 32];
+                hex::decode_to_slice(value, &mut key).map_err(|_| {
+                    invalid("The enrollment code key must be 64 hexadecimal digits")
+                })?;
+                Ok::<_, io::Error>(key)
+            })
+            .transpose()?;
+        let enrollment_recovery_required = file.enrollment_recovery_required.unwrap_or(false);
+        if (enrollment_code_key.is_some() || enrollment_recovery_required)
+            && (token_hashes.client.is_none() || tls.is_none())
+        {
+            return Err(invalid(
+                "Code enrollment and enrollment recovery require TLS and a configured Operator",
+            ));
+        }
+        if enrollment_recovery_required && token_hashes.worker.is_some() {
+            return Err(invalid(
+                "Remove the static Worker token before starting enrollment recovery",
+            ));
+        }
         let database_url_override = env("AZAMI_DATABASE_URL")?;
         let database_url_from_environment = database_url_override.is_some();
         let database_url = database_url_override
@@ -210,7 +257,10 @@ impl Config {
             require_postgres,
             database_url,
             tls,
+            tls_ca: file.tls_ca,
             token_hashes,
+            enrollment_code_key,
+            enrollment_recovery_required,
             credential_lifetimes,
             formation_entry_capacity: file.formation_entry_capacity,
             worker_lease_timeout: azami_config::worker_lease_timeout(file.worker_lease_timeout_ms),
