@@ -41,6 +41,58 @@ impl OperatorRead {
     }
 }
 
+/// Failures while exporting or resolving provisioned TLS trust.
+#[derive(Clone, Copy, Debug, Error)]
+pub enum TrustFailure {
+    #[error("the server origin must use HTTPS")]
+    Origin,
+    #[error("the configured public CA could not be read")]
+    Export,
+    #[error("the trust export is unreadable or invalid")]
+    Import,
+    #[error("the provisioned Worker CA could not be saved")]
+    Save,
+    #[error("the provisioned Worker CA could not be loaded")]
+    Load,
+}
+
+impl TrustFailure {
+    const fn classification(self) -> (&'static str, bool, &'static str, u8) {
+        match self {
+            Self::Origin => (
+                "trust_origin_invalid",
+                false,
+                "azami server trust-export --help",
+                2,
+            ),
+            Self::Export => (
+                "trust_export_failed",
+                false,
+                "azami server trust-export --help",
+                11,
+            ),
+            Self::Import => (
+                "trust_import_invalid",
+                false,
+                "azami worker trust-import --help",
+                11,
+            ),
+            Self::Save => (
+                "trust_save_failed",
+                true,
+                "azami worker trust-import --help",
+                74,
+            ),
+            Self::Load => (
+                "trust_load_failed",
+                false,
+                "azami worker trust-import --help",
+                11,
+            ),
+        }
+    }
+}
+
 /// Failure categories shared by CLI commands.
 #[derive(Debug, Error)]
 #[error("{}", self.report().message)]
@@ -98,6 +150,7 @@ pub enum Failure {
         inspect: String,
     },
     MemberSelection(#[from] crate::member_selection::SelectionError),
+    Trust(#[from] TrustFailure),
     #[error("This terminal has no verified Member seat for the read.")]
     UnseatedRead {
         missing_pane: bool,
@@ -1065,6 +1118,7 @@ impl Failure {
             Self::WorkerInputFailed => {
                 ("worker_input_failed", true, "azami worker join --help", 74)
             }
+            Self::Trust(error) => error.classification(),
             Self::OutputFailed(_) => ("output_failed", false, "azami --help", 74),
             Self::MessageRecordedOutput { next, .. } => ("output_failed", false, next.as_str(), 74),
             Self::RecordedOutput { inspect, .. } => ("output_failed", false, inspect.as_str(), 74),

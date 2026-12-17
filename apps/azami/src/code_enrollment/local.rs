@@ -121,7 +121,7 @@ impl<K: CredentialKeyring> LocalStores<'_, K> {
         if !replace {
             return Err(LocalError::Replacement.into());
         }
-        let worker = Client::new(
+        let worker = trusted_client(
             self.origin,
             self.paths.budget,
             Credential::Worker(previous.secret),
@@ -188,36 +188,41 @@ impl<K: CredentialKeyring> LocalStores<'_, K> {
         }
         Ok(())
     }
+}
 
-    pub(super) async fn verify_active(&self, pending: &Pending) -> Result<()> {
-        for (scope, secret) in pending.bearers() {
-            match scope {
-                EnrollmentScope::Client => {
-                    let client =
-                        Client::new(self.origin, self.paths.budget, Credential::Client(secret))?;
-                    client
-                        .list_active_teams(ListActiveTeamsRequest::default())
-                        .await?;
-                }
-                EnrollmentScope::Worker => {
-                    let client =
-                        Client::new(self.origin, self.paths.budget, Credential::Worker(secret))?;
-                    let actual = client.inspect_worker_enrollment().await?.node_id;
-                    let expected = pending
-                        .effects
-                        .iter()
-                        .find_map(|effect| effect.node_id.as_deref());
-                    if expected != Some(actual.as_str()) {
-                        return Err(LocalError::WorkerIdentity.into());
-                    }
-                }
-                EnrollmentScope::Unspecified => {
-                    return Err(ClientError::ProtocolIncompatible.into());
-                }
+fn trusted_client(origin: &str, budget: u64, credential: Credential) -> Result<Client> {
+    let client = Client::new(origin, budget, credential)?;
+    match crate::worker_trust::load(origin)? {
+        Some(ca) => Ok(client.with_private_ca(ca)?),
+        None => Ok(client),
+    }
+}
+
+pub(super) async fn verify_credential(
+    origin: &str,
+    budget: u64,
+    scope: EnrollmentScope,
+    secret: secrecy::SecretString,
+    expected_node: Option<&str>,
+) -> Result<()> {
+    match scope {
+        EnrollmentScope::Client => {
+            trusted_client(origin, budget, Credential::Client(secret))?
+                .list_active_teams(ListActiveTeamsRequest::default())
+                .await?;
+        }
+        EnrollmentScope::Worker => {
+            let actual = trusted_client(origin, budget, Credential::Worker(secret))?
+                .inspect_worker_enrollment()
+                .await?
+                .node_id;
+            if expected_node != Some(actual.as_str()) {
+                return Err(LocalError::WorkerIdentity.into());
             }
         }
-        Ok(())
+        EnrollmentScope::Unspecified => return Err(ClientError::ProtocolIncompatible.into()),
     }
+    Ok(())
 }
 
 // Keep origin writes staged until activation. Preserve the user's existing TOML verbatim.

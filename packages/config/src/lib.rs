@@ -40,7 +40,7 @@ use toml::Spanned;
 pub use verification::{FullSuite, FullSuiteError, FullSuiteOrigin};
 pub use worker_deployment::{
     WorkerDeployment, WorkerTiming, canonical_worker_origin, load_worker_origin,
-    save_worker_origin, worker_lease_timeout,
+    save_worker_origin, worker_lease_timeout, worker_trust_path,
 };
 
 const SCHEMA_VERSION: i64 = 1;
@@ -249,6 +249,7 @@ impl ServerFileConfig {
                 health_port: server.health_port.map(NonZeroU16::get),
                 tls_cert: server.tls_cert,
                 tls_key: server.tls_key,
+                tls_ca: server.tls_ca,
                 ..Self::default()
             }),
         }
@@ -296,6 +297,7 @@ impl ServerFileConfig {
         self.database_url = newer.database_url.or(self.database_url.take());
         self.tls_cert = newer.tls_cert.or(self.tls_cert.take());
         self.tls_key = newer.tls_key.or(self.tls_key.take());
+        self.tls_ca = newer.tls_ca.or(self.tls_ca.take());
         self.client_token_sha256 = newer
             .client_token_sha256
             .or(self.client_token_sha256.take());

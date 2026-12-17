@@ -25,6 +25,7 @@ struct FakeRegistry {
     lose_complete: Cell<bool>,
     lose_decision: Cell<bool>,
     lose_resume: Cell<bool>,
+    revoked: Cell<Option<EnrollmentScope>>,
 }
 
 impl Default for FakeRegistry {
@@ -41,6 +42,7 @@ impl Default for FakeRegistry {
             lose_complete: Cell::new(false),
             lose_decision: Cell::new(false),
             lose_resume: Cell::new(false),
+            revoked: Cell::new(None),
         }
     }
 }
@@ -158,6 +160,35 @@ impl Registry for FakeRegistry {
             return Err(ClientError::OutcomeUnknown.into());
         }
         Ok(self.attempt())
+    }
+
+    async fn verify_credential(
+        &self,
+        _: u64,
+        scope: EnrollmentScope,
+        secret: SecretString,
+        expected_node: Option<&str>,
+    ) -> Result<()> {
+        assert_eq!(self.state.get(), State::Active);
+        let start = self.start.borrow();
+        let expected = start
+            .as_ref()
+            .unwrap()
+            .candidates
+            .iter()
+            .find(|candidate| candidate.scope.as_known() == Some(scope))
+            .unwrap();
+        assert_eq!(
+            &Sha256::digest(secret.expose_secret())[..],
+            expected.bearer_digest
+        );
+        if scope == EnrollmentScope::Worker {
+            assert_eq!(expected_node, Some("node:fixture"));
+        }
+        if self.revoked.get() == Some(scope) {
+            return Err(ClientError::RemoteAuthenticationRejected.into());
+        }
+        Ok(())
     }
 
     async fn preview(
@@ -453,6 +484,18 @@ async fn refused_selection_preserves_active_store_and_lost_replies_resume_once()
     );
     assert_eq!(registry.complete.get(), 1);
     assert!(local.active(CredentialScope::Worker).unwrap().is_none());
+    let mut pending = load_pending(&slot).unwrap().unwrap();
+    registry.revoked.set(Some(EnrollmentScope::Worker));
+    assert!(matches!(
+        activate(&registry, &local, &slot, &mut pending, None, &terminal).await,
+        Err(Error::Registry(CodeEnrollmentError::Connection(
+            ClientError::RemoteAuthenticationRejected
+        )))
+    ));
+    assert_eq!(registry.complete.get(), 1);
+    assert!(local.active(CredentialScope::Worker).unwrap().is_none());
+    assert!(!paths.config.exists() && !paths.worker.exists());
+    registry.revoked.set(None);
     let mut pending = load_pending(&slot).unwrap().unwrap();
     assert!(state_of(
         &activate(&registry, &local, &slot, &mut pending, None, &terminal)
