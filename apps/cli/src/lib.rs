@@ -36,7 +36,9 @@ pub use catalog::product_catalog;
 use clap::{FromArgMatches, Parser, Subcommand};
 pub use config::{ConfigCommand, LocalConfig, explain_config};
 pub use diagnostics::{Diagnostic, DiagnosticReason, ParseDiagnostic};
-pub use failure::{Failure, FailureReport, OperatorRead, ServiceFailure, WorkerRetirementReason};
+pub use failure::{
+    Failure, FailureReport, OperatorRead, ServiceFailure, SetupHerdrError, WorkerRetirementReason,
+};
 pub use formation::{
     CancelArgs, CloseArgs, CreateTaskArgs, InboxArgs, MemberArgs, RecordedWrite, ReportArgs,
     RunSubcommand, TaskReportsArgs, end_run, enrolled_create_id, enrolled_create_source,
@@ -1327,6 +1329,16 @@ pub fn install_agent_hooks(
     codex_socket: Option<&std::path::Path>,
 ) -> Result<HookSettingsResult, Failure> {
     hook_settings::apply_agent_hooks(codex_socket, true, None)
+}
+
+/// Return the selected provider's settings path using the hook installer's rules.
+pub fn agent_hook_settings_path(agent: skills::Agent) -> Option<PathBuf> {
+    hook_settings::provider_path(agent)
+}
+
+/// Check the provider's hook settings without editing them.
+pub fn inspect_agent_hook_settings(agent: skills::Agent) -> Result<(), Failure> {
+    hook_settings::inspect_agent_settings(agent)
 }
 
 /// Register the same receipt hooks for only the selected provider.

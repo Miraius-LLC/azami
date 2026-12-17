@@ -39,6 +39,16 @@ fn result(output: &Output) -> Value {
     serde_json::from_slice::<Value>(&output.stdout).unwrap()["result"].clone()
 }
 
+fn failed_setup(output: &Output) -> Value {
+    assert_eq!(output.status.code(), Some(5), "{output:?}");
+    assert!(output.stdout.is_empty(), "{output:?}");
+    let error: Value = serde_json::from_slice(&output.stderr).unwrap();
+    assert_eq!(error["code"], "setup_incomplete", "{error}");
+    assert_eq!(error["exit_code"], 5);
+    assert_eq!(error["retry_safe"], false);
+    error["setup"].clone()
+}
+
 #[test]
 fn no_tty_or_ci_creates_nothing_without_yes() {
     let root = tempfile::tempdir().unwrap();
@@ -105,13 +115,24 @@ fn an_optional_failure_keeps_independent_steps_and_registration_guidance() {
     let codex = root.path().join("home/.codex");
     fs::create_dir(&codex).unwrap();
     fs::write(codex.join("hooks.json"), "invalid JSON").unwrap();
-    let report = result(&command.args(["setup", "--yes", "--json"]).output().unwrap());
+    let report = failed_setup(&command.args(["setup", "--yes", "--json"]).output().unwrap());
     assert_eq!(report["steps"][0]["outcome"], "ready", "{report}");
-    assert_eq!(report["steps"][1]["outcome"], "failed", "{report}");
+    assert_eq!(report["steps"][1]["outcome"], "unavailable", "{report}");
     assert_eq!(
         report["steps"][1]["next_command"],
         "azami hooks install --agent codex"
     );
+    let failure = &report["steps"][1];
+    assert_eq!(failure["operation"], "detect");
+    assert_eq!(failure["diagnostic"]["code"], "hook_install_failed");
+    assert!(
+        failure["diagnostic"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("not valid JSON"),
+        "{failure}"
+    );
+    assert_eq!(failure["path"], codex.join("hooks.json").to_str().unwrap());
     assert_eq!(report["steps"][2]["outcome"], "deferred", "{report}");
     assert!(
         report["registration_commands"]
@@ -220,7 +241,7 @@ fn interactive_setup_cancels_without_writing() {
     let root = tempfile::tempdir().unwrap();
     let (mut terminal, mut child) = interactive(root.path(), &["claude", "codex", "herdr"]);
     let first = terminal.wait_output(&mut child, "Esc 中止");
-    for label in ["Claude Code", "Codex", "プラグイン", "[x] Herdr"] {
+    for label in ["Claude Code", "Codex", "プラグイン", "[-] Herdr"] {
         assert!(first.contains(label), "{first}");
     }
     terminal.send(b"\t");
@@ -285,6 +306,10 @@ fn non_interactive_herdr_link_preserves_explicit_enablement_and_converges() {
     fs::write(
         &herdr,
         r#"#!/bin/sh
+if [ "$1" = --version ]; then
+    printf 'herdr 0.9.5\n'
+    exit 0
+fi
 case "$2" in
     list)
         if [ -f "$HOME/manifest" ]; then
@@ -399,4 +424,158 @@ fn interactive_language_change_creates_versioned_user_configuration() {
         fs::read_to_string(root.path().join("config/azami/config.toml")).unwrap(),
         "lang = \"en\"\nversion = 1\n"
     );
+}
+
+#[test]
+fn hook_write_failure_keeps_the_typed_cause_and_retry_command() {
+    let root = tempfile::tempdir_in("/tmp").unwrap();
+    let mut command = env(root.path(), &["codex"]);
+    let codex = root.path().join("home/.codex");
+    fs::create_dir_all(codex.join(".azami-hooks.json.lock")).unwrap();
+    let report = failed_setup(&command.args(["setup", "--yes", "--json"]).output().unwrap());
+    assert_eq!(report["steps"][0]["outcome"], "ready", "{report}");
+    let failure = &report["steps"][1];
+    assert_eq!(failure["outcome"], "failed");
+    assert_eq!(failure["operation"], "install");
+    assert_eq!(failure["path"], codex.join("hooks.json").to_str().unwrap());
+    assert_eq!(failure["diagnostic"]["code"], "hook_install_failed");
+    assert_eq!(failure["diagnostic"]["retry_safe"], false);
+    assert!(
+        failure["diagnostic"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("directory"),
+        "{failure}"
+    );
+    assert!(
+        failure["diagnostic"]["message"]
+            .as_str()
+            .unwrap()
+            .contains(".azami-hooks.json.lock"),
+        "{failure}"
+    );
+    assert_eq!(failure["next_command"], "azami hooks install --agent codex");
+    assert!(!codex.join("hooks.json").exists());
+}
+
+#[test]
+fn unresponsive_herdr_is_unavailable_and_does_not_block_other_components() {
+    let root = tempfile::tempdir().unwrap();
+    let mut command = env(root.path(), &["claude"]);
+    let herdr = root.path().join("bin/herdr");
+    fs::write(&herdr, "#!/bin/sh\nexec /bin/sleep 30\n").unwrap();
+    fs::set_permissions(&herdr, fs::Permissions::from_mode(0o755)).unwrap();
+    let report = failed_setup(&command.args(["setup", "--yes", "--json"]).output().unwrap());
+    assert_eq!(report["steps"][0]["outcome"], "ready", "{report}");
+    let failure = &report["steps"][2];
+    assert_eq!(failure["component"], "herdr_plugin");
+    assert_eq!(failure["outcome"], "unavailable");
+    assert_eq!(failure["operation"], "detect");
+    assert_eq!(failure["path"], herdr.to_str().unwrap());
+    assert_eq!(failure["diagnostic"]["code"], "setup_herdr_failed");
+    assert!(
+        failure["diagnostic"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("did not respond"),
+        "{failure}"
+    );
+    assert_eq!(failure["next_command"], "herdr --version");
+}
+
+#[test]
+fn interactive_unavailable_hook_keeps_its_reason_and_cannot_be_selected() {
+    let root = tempfile::tempdir_in("/tmp").unwrap();
+    let mut command = env(root.path(), &["codex"]);
+    let codex = root.path().join("home/.codex");
+    fs::create_dir(&codex).unwrap();
+    fs::write(codex.join("hooks.json"), "{broken").unwrap();
+    let (mut terminal, mut child) = spawn_setup(command.args(["--lang", "en", "setup"]));
+    let list = terminal.wait_output(&mut child, "Esc Cancel");
+    assert!(list.contains("[-] Hooks: cannot verify"), "{list}");
+    assert!(list.contains("not valid JSON"), "{list}");
+    terminal.send(b"\x1b[B ");
+    let plan = review(&mut terminal, &mut child, "en");
+    assert!(plan.contains("Skills (codex)"), "{plan}");
+    assert!(!plan.contains("Hooks (codex)"), "{plan}");
+    terminal.send(b"\r");
+    terminal.wait_output(&mut child, "\x1b[?1049l");
+    let output = pairing_terminal::finish(child);
+    assert_eq!(output.status.code(), Some(5), "{output:?}");
+    let result = String::from_utf8(output.stdout).unwrap();
+    for expected in [
+        "Hooks (codex): cannot verify",
+        "Read status",
+        "hook_install_failed",
+        "hooks.json",
+        "next: azami hooks install --agent codex",
+    ] {
+        assert!(result.contains(expected), "{result}");
+    }
+    assert_eq!(
+        fs::read_to_string(codex.join("hooks.json")).unwrap(),
+        "{broken"
+    );
+}
+
+#[test]
+fn herdr_registry_lookup_waits_for_confirmation() {
+    let root = tempfile::tempdir().unwrap();
+    let mut command = env(root.path(), &["claude"]);
+    let herdr = root.path().join("bin/herdr");
+    fs::write(
+        &herdr,
+        r#"#!/bin/sh
+case "$1" in
+    --version) printf 'herdr 0.9.5\n' ;;
+    *) : > "$HOME/queried-registry" ;;
+esac
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&herdr, fs::Permissions::from_mode(0o755)).unwrap();
+    let (mut terminal, mut child) = spawn_setup(command.args(["--lang", "en", "setup"]));
+    let checklist = terminal.wait_output(&mut child, "Esc Cancel");
+    assert!(checklist.contains("[x] Herdr"), "{checklist}");
+    review(&mut terminal, &mut child, "en");
+    let registry = root.path().join("home/queried-registry");
+    assert!(!registry.exists());
+    terminal.send(&[3]);
+    assert!(pairing_terminal::finish(child).status.success());
+    assert!(!registry.exists());
+}
+
+#[test]
+fn invalid_herdr_status_reports_the_read_operation_on_apply() {
+    let root = tempfile::tempdir().unwrap();
+    let mut command = env(root.path(), &["claude"]);
+    let herdr = root.path().join("bin/herdr");
+    fs::write(
+        &herdr,
+        r#"#!/bin/sh
+case "$1:$2" in
+    --version:) printf 'herdr 0.9.5\n' ;;
+    plugin:list) printf 'invalid registry response\n' ;;
+    *) : > "$HOME/ran-installer" ;;
+esac
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&herdr, fs::Permissions::from_mode(0o755)).unwrap();
+    let report = failed_setup(&command.args(["setup", "--yes", "--json"]).output().unwrap());
+    assert_eq!(report["steps"][0]["outcome"], "ready");
+    let failure = &report["steps"][2];
+    assert_eq!(failure["operation"], "detect");
+    assert_eq!(failure["outcome"], "unavailable");
+    assert!(
+        failure["diagnostic"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("invalid plugin status JSON")
+    );
+    assert_eq!(
+        failure["next_command"],
+        "herdr plugin list --plugin azami --json"
+    );
+    assert!(!root.path().join("home/ran-installer").exists());
 }

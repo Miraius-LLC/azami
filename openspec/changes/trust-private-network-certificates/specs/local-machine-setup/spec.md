@@ -105,6 +105,27 @@ substitute for explicit consent.
 - **THEN** setup reports the plan and invokes only applicable Codex component installers without prompting
 - **AND** a component that still requires separate consent is reported for individual resolution
 
+### Requirement: Report component check and installation failures
+
+Setup SHALL show components whose status could not be verified with the
+reason and prevent their selection. Check failures and installer failures
+SHALL identify the affected operation and known target and return the
+typed failure and standalone recovery command. Setup SHALL continue
+independent steps and report the failed operation in terminal and JSON
+output with a nonzero exit status.
+
+#### Scenario: A component has unreadable settings
+
+- **WHEN** the read-only check for a detected provider fails
+- **THEN** the checklist shows the affected component and reason with selection disabled
+- **AND** after submission, setup reports that failure without invoking its installer
+
+#### Scenario: An installer fails to write
+
+- **WHEN** a selected installer cannot update its target
+- **THEN** the terminal result and JSON diagnostic preserve the underlying failure and the standalone retry command
+- **AND** the other eligible installers can finish
+
 ### Requirement: Follow the shared CLI presentation language
 
 Interactive setup SHALL use the shared CLI presentation language rules

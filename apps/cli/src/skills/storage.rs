@@ -335,6 +335,11 @@ impl Context {
         }
         Ok(skipped)
     }
+    pub(super) fn inspect(&self, agent: Agent) -> Result<(), SkillsError> {
+        self.preflight()?;
+        self.check_discovery(&[agent], [None; BUNDLES.len()])
+    }
+
     pub fn run(
         &self,
         command: SkillsCommand,

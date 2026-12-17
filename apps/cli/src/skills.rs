@@ -138,6 +138,22 @@ pub enum SkillsError {
     },
 }
 impl SkillsError {
+    /// The file or directory involved in this skill operation, when known.
+    pub fn path(&self) -> Option<&std::path::Path> {
+        match self {
+            Self::Layout(path)
+            | Self::Linked(path)
+            | Self::Recovery(path)
+            | Self::Duplicate(path)
+            | Self::Conflict(path)
+            | Self::Busy(path)
+            | Self::CrossDevice(path)
+            | Self::Io { path, .. }
+            | Self::DisabledByCodex { config: path, .. } => Some(path),
+            Self::NoAgent | Self::Home => None,
+        }
+    }
+
     pub(crate) fn classification(&self) -> (&'static str, bool, &'static str, u8) {
         match self {
             Self::NoAgent => (
@@ -184,11 +200,15 @@ impl SkillsError {
             Self::Io { path, .. } => ("cli-skills-io", Some(path)),
         };
         let path = path.map(|p| format!("{p:?}")).unwrap_or_default();
-        localized(
+        let message = localized(
             language,
             key,
             &[("path", azami_i18n::MessageValue::Text(&path))],
-        )
+        );
+        match self {
+            Self::Io { source, .. } => format!("{message} {source}."),
+            _ => message,
+        }
     }
 }
 fn io_error(path: &std::path::Path, source: io::Error) -> SkillsError {
@@ -218,23 +238,35 @@ pub fn executable_on_path(name: &str) -> Option<PathBuf> {
         })
 }
 
-/// Use the same provider discovery for setup and standalone skill installation.
-pub fn detected_agents() -> Vec<Agent> {
-    let home = std::env::home_dir();
-    let config = |variable, directory| {
-        env::var_os(variable)
-            .filter(|path| !path.is_empty())
-            .map(PathBuf::from)
-            .or_else(|| home.as_ref().map(|home| home.join(directory)))
+/// Inspect the configured provider location without treating access errors as absence.
+pub fn probe_agent(agent: Agent) -> Result<bool, SkillsError> {
+    let (variable, directory) = match agent {
+        Agent::Codex => ("CODEX_HOME", ".codex"),
+        Agent::Claude => ("CLAUDE_CONFIG_DIR", ".claude"),
     };
-    let codex = config("CODEX_HOME", ".codex");
-    let claude = config("CLAUDE_CONFIG_DIR", ".claude");
-    storage::detect_agents([codex.as_deref(), claude.as_deref()])
+    let config = env::var_os(variable)
+        .filter(|path| !path.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| std::env::home_dir().map(|home| home.join(directory)));
+    if let Some(path) = config {
+        match std::fs::metadata(&path) {
+            Ok(metadata) if metadata.is_dir() => return Ok(true),
+            Ok(_) => return Err(SkillsError::Layout(path)),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(io_error(&path, error)),
+        }
+    }
+    Ok(executable_on_path(agent.name()).is_some())
+}
+
+/// Check the installed skill paths with the standalone status checks.
+pub fn inspect_agent_skills(agent: Agent) -> Result<(), SkillsError> {
+    storage::Context::environment()?.inspect(agent)
 }
 
 /// Execute without server, Worker, or provider configuration mutation.
 pub fn execute(command: SkillsCommand, json: bool, language: Language) -> Result<(), Failure> {
-    execute_to(command, json, language, io::stdout().lock())
+    execute_to(command, json, language, io::stdout().lock(), true)
 }
 
 /// Run the same installer with a caller-provided result stream.
@@ -243,6 +275,7 @@ pub fn execute_to(
     json: bool,
     language: Language,
     mut out: impl Write,
+    show_notices: bool,
 ) -> Result<(), Failure> {
     if let SkillsCommand::Show { role } = command {
         let selected: &[Bundle] = match role {
@@ -271,6 +304,9 @@ pub fn execute_to(
     }
     let context = storage::Context::environment()?;
     let result = context.run(command, |agent, path, notice| {
+        if !show_notices {
+            return;
+        }
         if let storage::Notice::SkippedCodexSkill { skill, line } = notice {
             let location = format!("{path:?}:{line}");
             eprintln!(

@@ -10,7 +10,7 @@ use crossterm::{
 };
 
 use super::{
-    Component,
+    Component, Step,
     preferences::{self, Preference},
 };
 use crate::terminal_screen::{Screen, clip};
@@ -18,6 +18,7 @@ use crate::terminal_screen::{Screen, clip};
 enum Row {
     Gap,
     Preference(usize),
+    Unavailable(usize),
     Heading(&'static str),
     Component {
         index: usize,
@@ -30,20 +31,20 @@ impl Row {
     fn focus(&self, preference_count: usize) -> Option<usize> {
         match *self {
             Self::Preference(index) => Some(index),
-            Self::Gap | Self::Heading(_) => None,
+            Self::Gap | Self::Heading(_) | Self::Unavailable(_) => None,
             Self::Component { index, .. } => Some(preference_count + index),
         }
     }
 }
 
 pub(super) fn select(
-    components: &[Component],
+    steps: &[Step],
     preferences: &mut [Preference],
     initial_language: Language,
 ) -> io::Result<Option<Vec<bool>>> {
     let mut screen = Screen::open(io::stderr())?;
-    let mut selected = vec![true; components.len()];
-    let mut focus = if components.is_empty() {
+    let mut selected = steps.iter().map(Step::available).collect::<Vec<_>>();
+    let mut focus = if steps.is_empty() {
         0
     } else {
         preferences.len()
@@ -51,15 +52,15 @@ pub(super) fn select(
     let mut top = 0;
     let mut rows = vec![Row::Heading("title"), Row::Gap];
     rows.extend((0..preferences.len()).map(Row::Preference));
-    if !components.is_empty() {
+    if !steps.is_empty() {
         if !preferences.is_empty() {
             rows.push(Row::Gap);
         }
         rows.push(Row::Heading("choose"));
     }
     let mut previous_group = None;
-    for (index, component) in components.iter().enumerate() {
-        let (group, label) = match component {
+    for (index, step) in steps.iter().enumerate() {
+        let (group, label) = match &step.component {
             Component::Skills(agent) => (Some(agent_group(*agent)), "skills"),
             Component::Hooks(agent) => (Some(agent_group(*agent)), "hooks"),
             Component::HerdrPlugin => (Some("plugins"), "herdr-enable"),
@@ -76,6 +77,9 @@ pub(super) fn select(
             indent: if group.is_some() { "  " } else { "" },
             label,
         });
+        if !step.available() {
+            rows.push(Row::Unavailable(index));
+        }
         previous_group = group;
     }
 
@@ -112,6 +116,10 @@ pub(super) fn select(
                     )
                 }
                 Row::Heading(key) => setup_message(language, key),
+                Row::Unavailable(index) => {
+                    let explanation = steps[index].reason(language).unwrap_or_default();
+                    format!("      {explanation}")
+                }
                 Row::Component {
                     index,
                     indent,
@@ -122,11 +130,16 @@ pub(super) fn select(
                     } else {
                         " "
                     };
-                    let mark = if selected[index] { "x" } else { " " };
-                    format!(
-                        "{cursor} {indent}[{mark}] {}",
-                        setup_message(language, label)
-                    )
+                    let name = setup_message(language, label);
+                    if !steps[index].available() {
+                        format!(
+                            "{cursor} {indent}[-] {name}: {}",
+                            setup_message(language, "unavailable")
+                        )
+                    } else {
+                        let mark = if selected[index] { "x" } else { " " };
+                        format!("{cursor} {indent}[{mark}] {name}")
+                    }
                 }
             };
             queue!(out, MoveTo(0, line_number as u16))?;
@@ -170,19 +183,14 @@ pub(super) fn select(
                 (KeyCode::Char(' '), _) if key.kind == KeyEventKind::Press => {
                     if let Some(checked) = focus
                         .checked_sub(preferences.len())
+                        .filter(|&index| steps.get(index).is_some_and(Step::available))
                         .and_then(|index| selected.get_mut(index))
                     {
                         *checked = !*checked;
                     }
                 }
                 (KeyCode::Enter, _) if key.kind == KeyEventKind::Press => {
-                    match review(
-                        screen.output(),
-                        components,
-                        &selected,
-                        preferences,
-                        language,
-                    )? {
+                    match review(screen.output(), steps, &selected, preferences, language)? {
                         ReviewAction::Apply => return Ok(Some(selected)),
                         ReviewAction::Cancel => return Ok(None),
                         ReviewAction::Edit => {}
@@ -207,7 +215,7 @@ enum ReviewAction {
 
 fn review(
     output: &mut impl Write,
-    components: &[Component],
+    steps: &[Step],
     selected: &[bool],
     preferences: &[Preference],
     language: Language,
@@ -215,11 +223,11 @@ fn review(
     let text = |key| setup_message(language, key);
     let mut rows = vec![text("review-install")];
     rows.extend(
-        components
+        steps
             .iter()
             .zip(selected)
             .filter(|&(_, checked)| *checked)
-            .map(|(component, _)| format!("  {}", component.label(language))),
+            .map(|(step, _)| format!("  {}", step.component.label(language))),
     );
     if rows.len() == 1 {
         rows.push(format!("  {}", text("review-none")));
