@@ -377,6 +377,9 @@ in that same unique directory, then published with one rename. Interrupted stagi
 with material is left untouched. After a successful install, Azami removes completed
 backups for the selected skills only when the backup contains just `previous`
 and its ownership manifest and both files match a known bundled revision.
+Azami moves each candidate aside before checking it again. If the contents
+changed, it restores the backup or reports where it was retained. Finish editing
+before running install, including through files already open in an editor.
 This also removes the temporary `previous` of a successful stock update.
 Status and JSON output include remaining `retained_paths` and omit older empty
 directories. Legacy staging remnants

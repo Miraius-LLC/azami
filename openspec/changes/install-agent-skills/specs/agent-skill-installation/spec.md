@@ -110,7 +110,7 @@ Updates SHALL stage new files separately and rename old directories into unique 
 
 ### Requirement: Discard completed stock backups
 
-Install SHALL discard completed stock backups only when the ownership manifest and all files match a revision derived from bundled assets. Install SHALL report remaining retained paths.
+Install SHALL move a completed stock backup to a private operation directory before deleting anything, and reverify its ownership manifest and all files there. Install SHALL restore a backup that fails reverification, or report its retained location if the original path is occupied. This protects edits at the original path through the move. Concurrent writes through file handles opened before the move are outside this guarantee.
 
 #### Scenario: Replace or remove a completed stock backup
 

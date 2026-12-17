@@ -67,8 +67,11 @@ Uninstall performs only the first rename. Install cleans up completed stock
 backups only after the replacement is published. While holding the provider
 lock, require a standard timestamped operation directory with exactly one
 child, previous. Verify its layout, ownership, revision, and file hashes
-against bundled history, then remove only the verified files and empty
-directories. An operation containing new is interrupted and stays intact. Renames
+against bundled history. Move the entire backup to a private operation directory
+with a rename, then verify the same manifest and content at the new location
+before deleting files. If verification fails, restore the original path when
+vacant; otherwise report the private location. Leave interrupted cleanup
+workspaces intact. An operation containing new is interrupted and stays intact. Renames
 must stay on one filesystem; a cross-device error preserves both paths and stops.
 
 On interruption, install preserves workspaces with staged files, reports their
@@ -80,8 +83,9 @@ an unchanged current bundle, it is a no-op; if it is foreign or edited, refuse
 and explain how to save/move that destination before retrying. Existing legacy
 stage/backup/operation remnants are preserved with guidance, never resumed.
 Edits found in the renamed directory during final verification prevent cleanup.
-Finish manual editing before install because editors do not participate in
-the lock. Parent/link replacement is checked
+Writes through file handles opened before the move are outside this guarantee.
+Finish manual editing before install because editors do not participate in the
+lock. Parent/link replacement is checked
 before renames; do not repair user layout. Installation mutations remain locked.
 Default uninstall selects only providers with installed ownership records.
 
