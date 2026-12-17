@@ -1018,13 +1018,10 @@ herdr-picker-create-denied = Worker または窓の権限が無効です。azami
 herdr-picker-create-connection = サーバーに接続できず作成できません。azami worker status を確認し、R を押してください。
 herdr-picker-create-refused = 作成が拒否されました。Formation と選んだ窓を見直し、もう一度確認してください。
 herdr-picker-created = チームを作成しました
-herdr-picker-prompt-accepted = この窓に手順を送りました（Herdr 受付）。
-herdr-picker-prompt-unconfirmed = 案内未確認。窓に案内がなければ、 azami skills show coordinator を読むよう頼んでください。
-herdr-picker-coordinator-prompt =
-    { $team }（{ $run }）の司令塔に着席しました。
-    まず `azami skills show coordinator` を実行し、手順を読んでください。
-    この Team の仕事をまだ人から頼まれていなければ、「この Team で何をしますか？」と聞き、返事を待ってください。
-    依頼を受けたら `azami team show --team='{ $run }'` で担当者の Member ID を確認し、この Team に最初の Task を出してください。
+herdr-picker-prompt-unconfirmed = 案内が届かなければ、azami skills show coordinator を読むよう頼んでください。
+worker-picker-coordinator-guide =
+    登録済み Worker がチーム { $run } を作成しました。あなたは司令塔です。
+    まず `azami skills show coordinator` を読んでください。
 herdr-picker-unknown = チームの作成結果を確認できません
 herdr-picker-unknown-next = 別のチームを作る前に、このチーム ID を確認してください。
 herdr-picker-unknown-help = Enter 元の結果を確認  ·  Esc 閉じる

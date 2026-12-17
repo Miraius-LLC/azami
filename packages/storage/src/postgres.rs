@@ -566,12 +566,52 @@ mod tests {
         };
         let mut expected = history().await.unwrap();
         assert_eq!(expected.last().unwrap().0, 10);
-        expected.extend(
-            MIGRATIONS
+        let rebind = MIGRATIONS
+            .iter()
+            .find(|migration| migration.version == 11)
+            .unwrap();
+        expected.push((11, rebind.checksum.to_vec()));
+        let through_rebind = Migrator {
+            migrations: MIGRATIONS
                 .iter()
-                .filter(|migration| migration.version > 10)
-                .map(|migration| (migration.version, migration.checksum.to_vec())),
+                .filter(|migration| migration.version <= 11)
+                .cloned()
+                .collect::<Vec<_>>()
+                .into(),
+            ..Migrator::DEFAULT
+        };
+        migrate_with(&upgrade, &through_rebind, startup())
+            .await
+            .unwrap();
+        assert_eq!(history().await.unwrap(), expected);
+
+        assert_eq!(
+            migrate(&upgrade, startup()).await,
+            Err(MigrationFailure::RequiresMigration)
         );
+        assert_eq!(history().await.unwrap(), expected);
+        let guides = MIGRATIONS
+            .iter()
+            .find(|migration| migration.version == 12)
+            .unwrap();
+        expected.push((12, guides.checksum.to_vec()));
+        let through_picker = Migrator {
+            migrations: MIGRATIONS
+                .iter()
+                .filter(|migration| migration.version <= 12)
+                .cloned()
+                .collect::<Vec<_>>()
+                .into(),
+            ..Migrator::DEFAULT
+        };
+        migrate_with(&upgrade, &through_picker, None).await.unwrap();
+        assert_eq!(history().await.unwrap(), expected);
+
+        let continuation = MIGRATIONS
+            .iter()
+            .find(|migration| migration.version == 13)
+            .unwrap();
+        expected.push((13, continuation.checksum.to_vec()));
         migrate(&upgrade, startup()).await.unwrap();
         assert_eq!(history().await.unwrap(), expected);
         migrate(&upgrade, startup()).await.unwrap();

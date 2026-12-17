@@ -298,9 +298,9 @@ async fn start_run(
         ),
     };
     let at = now()?;
-    let outcome = if let Some((_, origin, digest, identity)) = worker_create {
+    let outcome = if let Some((source, origin, digest, identity)) = worker_create {
         let actor = SeatingActor::EnrolledWorker {
-            node_id: identity.node_id,
+            node_id: identity.node_id.clone(),
         };
         lifecycle
             .start_enrolled(
@@ -324,7 +324,10 @@ async fn start_run(
                     workers
                         .check_seating_bindings(&plan.targets)
                         .map_err(|_| LedgerError::TargetSessionIneligible)?;
-                    Ok(guard)
+                    let guide = source.coordinator_guide
+                        && azami_protocol::valid_coordinator_guide_team_id(&run.0)
+                        && workers.supports_coordinator_guide(&identity.node_id);
+                    Ok((guard, guide))
                 },
             )
             .await

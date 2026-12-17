@@ -91,6 +91,9 @@ impl RunLifecycle {
 
     /// Commit the named initial seating from an enrolled Worker.
     ///
+    /// Confirmation returns the observation guard and whether the current
+    /// coordinator's Worker can accept the requested guide.
+    ///
     /// # Errors
     /// Returns a ledger error for invalid authority, stale seats, or an unsuccessful commit.
     pub async fn start_enrolled<G: Send>(
@@ -99,7 +102,7 @@ impl RunLifecycle {
         initial: InitialSeating,
         name: azami_formation::TeamName,
         credential: (&str, &[u8; 32]),
-        confirm: impl Future<Output = Result<G, LedgerError>> + Send,
+        confirm: impl Future<Output = Result<(G, bool), LedgerError>> + Send,
     ) -> Result<LedgerCommandResult, LedgerError> {
         let header = RunTransition::StartWithSeating {
             name: Some(name),

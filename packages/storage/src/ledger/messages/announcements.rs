@@ -569,7 +569,7 @@ async fn write(
         let notice = message_notices::register_with_capacity(
             tx,
             command,
-            &event.event_id,
+            message_notices::NoticeKind::Message(&event.event_id),
             &endpoint,
             binding,
             now,
