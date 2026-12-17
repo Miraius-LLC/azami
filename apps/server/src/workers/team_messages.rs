@@ -75,16 +75,11 @@ impl WorkerTransport {
         let [placement] = proof.placements.as_slice() else {
             return Err(source_required());
         };
-        let submitting = matches!(command, Command::SubmitMessage(_));
         let confirm = |current: &MessagePlacement| {
             if current.epoch != placement.event_id {
                 return Err(LedgerError::SeatBindingChanged);
             }
-            if submitting {
-                self.confirm_recoverable_observation(proof)
-            } else {
-                self.confirm_entry_live(proof)
-            }
+            self.confirm_recoverable_observation(proof)
         };
         let scope = MessageScope {
             team: &placement.seat.run,
@@ -100,12 +95,11 @@ impl WorkerTransport {
         let result = match command {
             Command::ReadMessage(request) => {
                 proof.check_payload(Intent::MessageRead(&request))?;
-                let result = match request.action {
-                    Some(action) => self.read_message_action(scope, action).await,
-                    None => Err(invalid_input()),
-                };
                 consume().map_err(|error| message_error(error.into()))?;
-                result?
+                match request.action {
+                    Some(action) => self.read_message_action(scope, action).await?,
+                    None => return Err(invalid_input()),
+                }
             }
             Command::SubmitMessage(request) => {
                 validate_submit(&request, proof.request.command_id.as_deref(), |intent| {
