@@ -32,8 +32,8 @@ Keep `result.task_id` and `result.command_id`. Put the request in `--summary`, l
 azami --json task wait -p
 ```
 
-Review Results and close accepted Tasks. Use `--team` when ambiguous. Follow `result.body_read_command`. New conversations with
-new seat bindings replay Reports. After restarting Codex, replay with `--after=0`.
+Review Results and close accepted Tasks. Use `--team` when ambiguous. Follow
+`result.body_read_command`. New seat bindings replay Reports. After restarting Codex, replay with `--after=0`.
 
 Before retrying, verify the original Receipt in `azami team show`. Ask the owning Operator if uncertain. A Report cannot substitute for a Receipt.
 
@@ -46,12 +46,13 @@ Inspect uncertain Message writes with original IDs: `azami message write --team 
 
 ## Restore seats
 
-Verified foreground Claude Code continuations take over the seat on a
-qualifying prompt. Azami deliveries leave seats in place.
+Verified foreground Claude Code continuations move seats on qualifying,
+unmarked prompts. Verify with `azami member show --team TEAM-ID`.
 
-For manual recovery, use `azami member rebind MEMBER [TARGET]`. Omit TARGET
-to list candidates, then use the exact reference. If unseated, ask the
-owning Operator to use `--team TEAM-ID --operator` with the immutable ID.
+For manual recovery, run `azami member rebind MEMBER [TARGET]`. Omit TARGET
+to list candidates and copy the reference verbatim. Only for coordinator
+recovery, ask the owning Operator to add `--team TEAM-ID --operator`
+with the immutable ID.
 
 Use `azami member restart MEMBER --fresh` only for a pane launched with `azami agent run claude` or Azami's Herdr launcher. The human must exit Claude Code with no open Tasks or unresolved input.
 

@@ -1,9 +1,13 @@
 # Start a Worker with the Linux user manager
 
-For first-time setup, follow [Getting started](getting-started.md) and
-select the Worker service in `azami setup`. This guide covers manual
-installation and maintenance of `azami-worker.service` in the systemd
-user manager. It shares the macOS service's enrollment, provider selection,
+For first-time setup with an existing HTTPS Server, [start Herdr](getting-started.md#before-you-start)
+and follow [approval-code registration](getting-started.md#register-with-a-live-approval-code).
+Select the Worker service in `azami setup`. If the Worker is already running
+in the foreground, [move it to the service](#move-a-foreground-worker-to-the-service).
+
+This guide covers manual installation and maintenance of
+`azami-worker.service` in the systemd user manager. It shares the macOS
+service's enrollment, provider selection,
 ownership, graceful-stop, and running-build contracts. Tests with mock
 managers on macOS passed. Acceptance on a live Linux session is pending.
 
