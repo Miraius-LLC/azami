@@ -598,7 +598,7 @@ cli-cancellation-worker-unsupported = この Worker は取り消し通知に対�
 
 cli-error-task-selection-no-match = 自分が持つ未完了の Task がありません。azami task list で確認し、--task を指定してください。
 cli-error-task-selection-ambiguous = 自分が持つ未完了の Task が複数あります。azami task list で確認し、--task を指定してください。
-cli-error-task-full-id-required = 短い参照を使えません。Task の履歴から完全な ID を指定してください。
+cli-error-task-full-id-required = 短い Task 参照を使えません。通知にある元の Team を選び直し、azami task list --team TEAM --all --json で履歴を開いて完全な Task ID を指定してください。
 
 cli-self-default = 省いたら自分。席が2つ以上なら --team（team list と pane list は例外）。
 
@@ -850,7 +850,7 @@ cli-message-conflict = Command ID が記録済みの送信内容と一致しま�
 cli-message-unknown = サーバーが記録したか確認できませんでした。再送するか判断する前に照合してください。
 cli-message-unavailable-outcome = 元の結果を確認できませんでした。すでに記録された可能性があります。再送するか決める前に、権限のある連絡手段で宛先に確認してください。
 cli-message-not-found = この Member は指定のメッセージを利用できません。確認済みの席で受信箱を読んでください。
-cli-message-full-id-required = JSON で受信一覧を開き、必要なら次のページに進んで、完全な Message ID を指定してください。
+cli-message-full-id-required = 短い Message 参照を使えません。通知にある元の Team を選び直し、azami message read --team TEAM --json で受信一覧を開いてください。必要なら次のページに進み、完全な Message ID を指定してください。
 cli-message-page-invalid = このページトークンは現在の受信箱で使えません。最初のページから読み直してください。
 cli-message-rate-after = 送信回数の上限に達し、記録されませんでした。新たに送るか判断する前に、少なくとも { $seconds } 秒待ってください。
 cli-message-rate = 送信回数の上限に達し、記録されませんでした。新たに送るか判断する前に待ってください。

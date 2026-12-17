@@ -107,9 +107,7 @@ async fn prepare_entry(
                 "member_selection_ambiguous" => {
                     Failure::MemberSelection(member_selection::SelectionError::Ambiguous)
                 }
-                "task_full_id_required" => {
-                    Failure::TaskSelection(task_selection::SelectionError::FullIdRequired)
-                }
+                "task_full_id_required" => Failure::task_full_id_required(&actor.run),
                 "task_selection_no_match" => {
                     Failure::TaskSelection(task_selection::SelectionError::NoMatch)
                 }
@@ -875,9 +873,7 @@ pub(super) async fn dispatch_single_task(
                     return Err(report_outcome_unknown(&request.command_id, &args.actor.run));
                 }
                 if azami_formation::ShortReference::parse(&request.assignment_id).is_some() {
-                    return Err(Failure::TaskSelection(
-                        azami_cli::task_selection::SelectionError::FullIdRequired,
-                    ));
+                    return Err(Failure::task_full_id_required(&args.actor.run));
                 }
                 *saved_input = Some(request.body);
                 return Ok(false);
@@ -972,9 +968,7 @@ pub(super) async fn dispatch_single_task(
             .await?
             else {
                 if azami_formation::ShortReference::parse(&request.assignment_id).is_some() {
-                    return Err(Failure::TaskSelection(
-                        azami_cli::task_selection::SelectionError::FullIdRequired,
-                    ));
+                    return Err(Failure::task_full_id_required(&args.actor.run));
                 }
                 return Ok(false);
             };

@@ -242,10 +242,37 @@ async fn postgres_message_storage_contract() {
 }
 
 async fn short_message_references(storage: &Storage) {
+    async fn relocate(storage: &Storage, seat: &mut Seat, destination: SeatBinding, command: &str) {
+        let team = seat.team();
+        let member = &seat.placement.seat.member;
+        storage
+            .rebind_member(
+                crate::MemberRebind {
+                    run: &team,
+                    member,
+                    previous_placement: &seat.placement.event_id,
+                    destination: &destination,
+                    binding_revision: command,
+                    command_id: command,
+                    occurred_at: 2,
+                },
+                crate::RebindAuthority::Owner("owner"),
+                async |_| Ok(((), Ok(()))),
+            )
+            .await
+            .unwrap();
+        let (_, placement) = storage
+            .read_rebind_placement(&team, &crate::RebindAuthority::Owner("owner"), member)
+            .await
+            .unwrap();
+        seat.placement.event_id = placement;
+        seat.binding = destination;
+    }
+
     worker(storage, "node-short-a", 41).await;
     worker(storage, "node-short-b", 42).await;
     let [sender, local] = seed_team(storage, "run:short-source", "owner", "node-short-a", 41).await;
-    let [recipient, _] = seed_team(
+    let [mut recipient, _] = seed_team(
         storage,
         "run:short-destination",
         "owner",
@@ -378,7 +405,7 @@ async fn short_message_references(storage: &Storage) {
     let mut placement = recipient.placement.clone();
     placement.seat.run = other_team.clone();
     placement.event_id = "short-second-seat-lead".into();
-    seed_team_with_placements(
+    let [other] = seed_team_with_placements(
         storage,
         other_team,
         "owner",
@@ -397,6 +424,27 @@ async fn short_message_references(storage: &Storage) {
             .unwrap(),
         None
     );
+    let original_binding = recipient.binding.clone();
+    let moved = SeatBinding {
+        session_id: "short-destination-other-session".into(),
+        ..original_binding.clone()
+    };
+    relocate(storage, &mut recipient, moved, "move-short-destination").await;
+    assert!(matches!(
+        storage.read_message(other.scope(), reference).await,
+        Err(MessageError::FullIdRequired)
+    ));
+    assert!(matches!(
+        storage.read_message(other.scope(), &first.id).await,
+        Err(MessageError::NotFound)
+    ));
+    relocate(
+        storage,
+        &mut recipient,
+        original_binding,
+        "restore-short-destination",
+    )
+    .await;
     let page = storage
         .message_inbox(recipient.scope(), None, Some(1))
         .await
@@ -1016,11 +1064,13 @@ async fn contract(storage: Storage) {
             .body
             .is_none()
     );
-    short_message_references(&storage).await;
     notice_scan_restores_each_team_once(&storage).await;
     announcement_contract(&storage).await;
     coordinator_notice_rebind_preserves_schedule(&storage).await;
     rebind_writer_order(&storage).await;
+    // The announcement fixture leaves an unreadable Team on another pane.
+    // It must not prevent short notices for the valid recipient binding.
+    short_message_references(&storage).await;
 }
 
 async fn announcement_contract(storage: &Storage) {

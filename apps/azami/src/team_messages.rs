@@ -90,10 +90,13 @@ pub(super) async fn run(
                 let (actor, result) = shared_read(action, args.team.as_deref()).await?;
                 let read_command =
                     format!("azami message read --team={}", quote_shell_word(&actor.run));
-                let json_inbox = format!("{read_command} --json");
                 let result = result.map_err(|error| {
                     let next = match error {
-                        MessageCallError::FullIdRequired => &json_inbox,
+                        MessageCallError::FullIdRequired => {
+                            return message_full_id_required(
+                                args.team.as_ref().and(Some(actor.run.as_str())),
+                            );
+                        }
                         MessageCallError::Source => "azami member show",
                         MessageCallError::NotFound | MessageCallError::Page => &read_command,
                         MessageCallError::BodyMissing => "",
@@ -125,6 +128,20 @@ pub(super) async fn run(
         )
         .await
     }
+}
+
+#[cfg(unix)]
+fn message_full_id_required(team: Option<&str>) -> Failure {
+    let next = team.map_or_else(
+        || "azami member show".to_owned(),
+        |team| {
+            format!(
+                "azami message read --team={} --json",
+                quote_shell_word(team)
+            )
+        },
+    );
+    message_failure(MessageCallError::FullIdRequired, next)
 }
 
 #[cfg(unix)]
@@ -693,6 +710,29 @@ fn write_page(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn short_message_recovery_never_uses_an_inferred_team() {
+        let absent = message_full_id_required(None);
+        assert_eq!(absent.report().next_commands, ["azami member show"]);
+        let explicit = message_full_id_required(Some("run:original"));
+        assert_eq!(
+            explicit.report().next_commands,
+            ["azami message read --team='run:original' --json"]
+        );
+        for (language, original) in [
+            (Language::English, "original Team"),
+            (Language::Japanese, "元の Team"),
+        ] {
+            assert!(
+                explicit
+                    .terminal_report(language)
+                    .message
+                    .contains(original)
+            );
+        }
+    }
 
     #[test]
     fn invalid_text_is_rejected_without_echoing_it() {

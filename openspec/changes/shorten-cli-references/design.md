@@ -100,7 +100,9 @@ unless it preserves the non-redirection rule.
 Use an indexed prefix range or a derived indexed column over the current
 canonical keys. Check uniqueness and authorization in the current read
 transaction. Check eligibility in a read-only snapshot for the selected offer before handoff.
-Reuse discovery of active seats outside the reservation writer. Emit a short Message
+Reuse the enrolled seating search to replay only active candidate Teams for
+the recipient Node and pane outside the reservation writer. If the recipient
+binding cannot be verified through that search, use full commands. Emit a short Message
 notice only when the recipient's window and session select the intended
 Team uniquely. The Worker and the CLI in its windows use the same installed
 azami executable. Replacing it is followed by restarting the Worker, so
@@ -109,8 +111,8 @@ reference or recipient Team is ambiguous or unavailable, use the full Message
 ID and explicit immutable Team in the notice. The offer and handoff trailer
 retain their full IDs and tokens.
 
-After a later collision, the recipient can open the original Team's
-authorized inbox with `azami message read --team='run:…' --json`, follow
+After a seat change or later collision, the recipient can select the original
+Team shown in the notice and open its authorized inbox with `azami message read --team='run:…' --json`, follow
 the returned page token with `--page-token`, and copy the full
 `message_id` for an exact read. The sender can look up the recorded outcome
 with the original immutable Team, full Command ID, and `</dev/null`.
@@ -130,7 +132,10 @@ as for Messages.
 For reads, an initial wait, and a first Report, one applicable verified
 seat can supply the Team. Several applicable seats need explicit selection.
 Resolve the first Report or wait targets in Prepare and carry the full
-IDs and immutable Team into Execute, continuations and reconciliation.
+IDs and immutable Team into Execute, continuations and reconciliation. Apply
+ordinary Report or ReadReports authority to resolved short targets before
+issuing a proof. Use the same error for unauthorized and unavailable short
+references.
 Deduplicate wait targets under the existing rules and revalidate authority
 and state before writing. A retry or result recovery command uses the
 original full Task and Command IDs, Team, kind, and input as applicable.

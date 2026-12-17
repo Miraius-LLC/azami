@@ -4397,7 +4397,8 @@ async fn recipient_has_unique_team(
     member: &MemberId,
 ) -> Result<bool, LedgerError> {
     let mut seats = Vec::new();
-    visit_discovery_histories(tx.connection(), None, None, true, |history| {
+    let targets = HashSet::from([(destination.node_id.clone(), destination.pane_id.clone())]);
+    enrolled_seats::visit_target_histories(tx.connection(), &targets, |history| {
         collect_discovery_seats(history, destination, &mut seats)
     })
     .await?;

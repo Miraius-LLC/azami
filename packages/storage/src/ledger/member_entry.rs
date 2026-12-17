@@ -98,7 +98,7 @@ impl Storage {
         credential: (&str, &[u8; 32]),
         access: MemberEntryAccess,
         distinguish_unseated: bool,
-        authorized: impl FnMut(&Run, &MemberPlacement) -> bool + Send,
+        mut authorized: impl FnMut(&Run, &MemberPlacement) -> bool + Send,
         confirm: impl FnOnce(Vec<MemberPlacement>, bool, bool) -> Result<T, LedgerError> + Send,
     ) -> Result<T, LedgerError> {
         self.with_member_entry_task_targets(
@@ -106,7 +106,7 @@ impl Storage {
             credential,
             access,
             distinguish_unseated,
-            authorized,
+            |run, placement, _| authorized(run, placement),
             |placements, unseated, all_authorized, _| confirm(placements, unseated, all_authorized),
         )
         .await
@@ -122,7 +122,7 @@ impl Storage {
         credential: (&str, &[u8; 32]),
         access: MemberEntryAccess,
         distinguish_unseated: bool,
-        mut authorized: impl FnMut(&Run, &MemberPlacement) -> bool + Send,
+        mut authorized: impl FnMut(&Run, &MemberPlacement, Option<&[String]>) -> bool + Send,
         confirm: impl FnOnce(
             Vec<MemberPlacement>,
             bool,
@@ -134,13 +134,16 @@ impl Storage {
         let (query, targets) = selection;
         let check = async move |transaction: &mut LedgerTransaction| {
             let mut unauthorized = std::collections::HashSet::new();
+            let mut short_target_run = None;
             let placements = read_member_placements_inspecting(
                 transaction,
                 query,
                 credential,
                 false,
                 |run, placement| {
-                    if !authorized(run, placement) {
+                    if !targets.is_empty() {
+                        short_target_run.get_or_insert_with(|| run.clone());
+                    } else if !authorized(run, placement, None) {
                         unauthorized
                             .insert((placement.seat.run.clone(), placement.seat.member.clone()));
                     }
@@ -158,7 +161,15 @@ impl Storage {
             });
             let resolved = match placements.as_slice() {
                 [placement] if !targets.is_empty() => {
-                    Some(resolve_task_targets(transaction, &placement.seat.run, targets).await?)
+                    let resolved =
+                        resolve_task_targets(transaction, &placement.seat.run, targets).await?;
+                    let run = short_target_run
+                        .as_ref()
+                        .ok_or(LedgerError::TaskFullIdRequired)?;
+                    if !authorized(run, placement, Some(&resolved.abbreviated)) {
+                        return Err(LedgerError::TaskFullIdRequired);
+                    }
+                    Some(resolved.targets)
                 }
                 _ => None,
             };
@@ -179,12 +190,18 @@ impl Storage {
     }
 }
 
+struct ResolvedTaskTargets {
+    targets: Vec<String>,
+    abbreviated: Vec<String>,
+}
+
 async fn resolve_task_targets(
     transaction: &mut LedgerTransaction,
     team: &RunId,
     targets: &[String],
-) -> Result<Vec<String>, LedgerError> {
+) -> Result<ResolvedTaskTargets, LedgerError> {
     let mut resolved = Vec::with_capacity(targets.len());
+    let mut abbreviated = Vec::new();
     let mut seen = std::collections::HashSet::new();
     for target in targets {
         let target = if let Some(reference) = azami_formation::ShortReference::parse(target) {
@@ -195,6 +212,7 @@ async fn resolve_task_targets(
             if run != &team.0 {
                 return Err(LedgerError::TaskFullIdRequired);
             }
+            abbreviated.push(id.clone());
             id.clone()
         } else {
             target.clone()
@@ -203,7 +221,10 @@ async fn resolve_task_targets(
             resolved.push(target);
         }
     }
-    Ok(resolved)
+    Ok(ResolvedTaskTargets {
+        targets: resolved,
+        abbreviated,
+    })
 }
 
 pub(super) async fn read_member_placements(
