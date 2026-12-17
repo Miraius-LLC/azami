@@ -14,6 +14,10 @@ use std::{
 use serde_json::Value;
 
 fn env(root: &Path, agents: &[&str]) -> Command {
+    setup_env(Command::new(env!("CARGO_BIN_EXE_azami")), root, agents)
+}
+
+fn setup_env(mut command: Command, root: &Path, agents: &[&str]) -> Command {
     let home = root.join("home");
     let bin = root.join("bin");
     fs::create_dir_all(&home).unwrap();
@@ -23,7 +27,6 @@ fn env(root: &Path, agents: &[&str]) -> Command {
         fs::write(&path, "#!/bin/sh\nexit 1\n").unwrap();
         fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
     }
-    let mut command = Command::new(env!("CARGO_BIN_EXE_azami"));
     command
         .env_clear()
         .env("HOME", home)
@@ -153,12 +156,20 @@ fn interactive(root: &Path, agents: &[&str]) -> (pairing_terminal::Terminal, std
 }
 
 fn spawn_setup(command: &mut Command) -> (pairing_terminal::Terminal, std::process::Child) {
+    spawn_setup_at(command, 92, 24)
+}
+
+fn spawn_setup_at(
+    command: &mut Command,
+    width: u16,
+    height: u16,
+) -> (pairing_terminal::Terminal, std::process::Child) {
     let terminal = pairing_terminal::Terminal::new();
     rustix::termios::tcsetwinsize(
         &terminal.slave,
         rustix::termios::Winsize {
-            ws_row: 24,
-            ws_col: 92,
+            ws_row: height,
+            ws_col: width,
             ws_xpixel: 0,
             ws_ypixel: 0,
         },
@@ -314,15 +325,20 @@ case "$2" in
     list)
         if [ -f "$HOME/manifest" ]; then
             read -r manifest < "$HOME/manifest"
-            printf '{"result":{"plugins":[{"manifest_path":"%s","enabled":false}]}}\n' "$manifest"
+            read -r enabled < "$HOME/enabled"
+            source=local
+            if [ -f "$HOME/source" ]; then read -r source < "$HOME/source"; fi
+            printf '{"result":{"plugins":[{"manifest_path":"%s","enabled":%s,"source":{"kind":"%s"}}]}}\n' "$manifest" "$enabled" "$source"
         else
             printf '{"result":{"plugins":[]}}\n'
         fi
         ;;
     link)
-        [ "$4" = --disabled ] && [ -f "$3" ] || exit 1
+        [ -f "$3" ] || exit 1
+        if [ "$4" = --enabled ]; then enabled=true; else enabled=false; fi
+        printf '%s\n' "$enabled" > "$HOME/enabled"
         printf '%s\n' "$3" > "$HOME/manifest"
-        printf 'link\n' >> "$HOME/herdr-operations"
+        printf '%s\n' "$4" >> "$HOME/herdr-operations"
         ;;
     *) exit 1 ;;
 esac
@@ -334,11 +350,38 @@ esac
     let step = &first["steps"][0];
     assert_eq!(step["component"], "herdr_plugin");
     assert_eq!(step["outcome"], "disabled", "{step}");
-    assert_eq!(step["next_command"], "herdr plugin enable azami");
+    let next = step["next_command"].as_str().unwrap();
+    assert!(
+        next.starts_with("herdr plugin link ") && next.ends_with(" --enabled"),
+        "{next}"
+    );
+
     assert_eq!(first, result(&run()));
     assert_eq!(
         fs::read_to_string(root.path().join("home/herdr-operations")).unwrap(),
-        "link\n"
+        "--disabled\n"
+    );
+    let mut command = env(root.path(), &[]);
+    let (mut terminal, mut child) = spawn_setup(command.args(["--lang", "en", "setup"]));
+    terminal.wait_output(&mut child, "Esc Cancel");
+    review(&mut terminal, &mut child, "en");
+    terminal.send(b"\r");
+    let output = pairing_terminal::finish(child);
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        fs::read_to_string(root.path().join("home/enabled")).unwrap(),
+        "true\n"
+    );
+    fs::write(root.path().join("home/source"), "github\n").unwrap();
+    fs::write(root.path().join("home/enabled"), "false\n").unwrap();
+    let managed = result(&run());
+    assert_eq!(
+        managed["steps"][0]["next_command"],
+        "herdr plugin enable azami"
+    );
+    assert_eq!(
+        fs::read_to_string(root.path().join("home/herdr-operations")).unwrap(),
+        "--disabled\n--enabled\n"
     );
 }
 
@@ -578,4 +621,156 @@ esac
         "herdr plugin list --plugin azami --json"
     );
     assert!(!root.path().join("home/ran-installer").exists());
+}
+
+#[test]
+fn fresh_home_setup_handles_each_provider_combination() {
+    let providers = ["claude", "codex"];
+    for detected in [
+        &providers[..0],
+        &providers[..1],
+        &providers[1..],
+        &providers[..],
+    ] {
+        let root = tempfile::tempdir_in("/tmp").unwrap();
+        let output = env(root.path(), detected)
+            .args(["setup", "--yes", "--json"])
+            .output()
+            .unwrap();
+        let report = result(&output);
+        assert_eq!(
+            report["steps"].as_array().unwrap().len(),
+            detected.len() * 2 + 1,
+            "{report}"
+        );
+        assert_eq!(
+            report["steps"].as_array().unwrap().last().unwrap()["outcome"],
+            "deferred"
+        );
+        for (provider, files) in [
+            (
+                "claude",
+                [
+                    ".claude/settings.json",
+                    ".claude/skills/azami-member/SKILL.md",
+                ],
+            ),
+            (
+                "codex",
+                [".codex/hooks.json", ".agents/skills/azami-member/SKILL.md"],
+            ),
+        ] {
+            for file in files {
+                assert_eq!(
+                    root.path().join("home").join(file).is_file(),
+                    detected.contains(&provider),
+                    "{detected:?}: {file}"
+                );
+            }
+        }
+        assert!(!root.path().join("config/azami/config.toml").exists());
+    }
+}
+
+#[test]
+fn narrow_review_shows_controls_and_scrolls_to_settings_in_both_languages() {
+    for (language, cancel, apply, settings) in [
+        ("en", "Esc Cancel", "Install and save", "(config.toml)"),
+        ("ja", "Esc 中止", "インストールと保存", "（config.toml）"),
+    ] {
+        let root = tempfile::tempdir_in("/tmp").unwrap();
+        let mut command = env(root.path(), &["claude", "codex"]);
+        let (mut terminal, mut child) =
+            spawn_setup_at(command.args(["--lang", language, "setup"]), 36, 9);
+        terminal.wait_output(&mut child, cancel);
+        terminal.send(b"\r");
+        let review = terminal.wait_output(&mut child, cancel);
+        assert!(review.contains("Enter"), "{review}");
+        assert!(review.contains(apply), "{review}");
+        assert!(review.contains("Backspace"), "{review}");
+        assert!(!review.contains(settings), "{review}");
+        terminal.send(b"\x1b[B\x1b[B\x1b[B\x1b[B\x1b[B\x1b[B");
+        terminal.wait_output(&mut child, settings);
+        terminal.send(b"\x1b");
+        terminal.wait_output(&mut child, "\x1b[?1049l");
+        assert!(pairing_terminal::finish(child).status.success());
+        terminal.assert_modes_restored();
+        assert!(!root.path().join("home/.claude").exists());
+        assert!(!root.path().join("home/.codex").exists());
+    }
+}
+
+#[test]
+fn package_upgrade_relinks_the_current_manifest_with_the_previous_enabled_state() {
+    let root = tempfile::tempdir_in("/tmp").unwrap();
+    let root_path = root.path();
+    let installed = |version: &str| {
+        let package = root_path.join("Cellar/azami").join(version);
+        let executable = package.join("bin/azami");
+        fs::create_dir_all(executable.parent().unwrap()).unwrap();
+        let compiled = env!("CARGO_BIN_EXE_azami");
+        if fs::hard_link(compiled, &executable).is_err() {
+            fs::copy(compiled, &executable).unwrap();
+        }
+        let manifest = package.join("share/azami/herdr/herdr-plugin.toml");
+        fs::create_dir_all(manifest.parent().unwrap()).unwrap();
+        fs::write(&manifest, "id = 'azami'\n").unwrap();
+        (executable, manifest.canonicalize().unwrap())
+    };
+    let (_, old_manifest) = installed("0.0.3");
+    let (current, current_manifest) = installed("0.0.4");
+    fs::remove_file(&old_manifest).unwrap();
+
+    for (enabled, flag, outcome) in [
+        (true, "--enabled", "ready"),
+        (false, "--disabled", "disabled"),
+    ] {
+        let fixture = root_path.join(flag);
+        let run = || {
+            setup_env(Command::new(&current), &fixture, &[])
+                .args(["setup", "--yes", "--json"])
+                .output()
+                .unwrap()
+        };
+        let home = fixture.join("home");
+        let bin = fixture.join("bin");
+        fs::create_dir_all(&home).unwrap();
+        fs::create_dir_all(&bin).unwrap();
+        fs::write(
+            home.join("manifest"),
+            format!("{}\n", old_manifest.display()),
+        )
+        .unwrap();
+        fs::write(home.join("enabled"), format!("{enabled}\n")).unwrap();
+        let herdr = bin.join("herdr");
+        fs::write(&herdr, r#"#!/bin/sh
+case "$1:$2" in
+    --version:) printf 'herdr 0.9.5\n' ;;
+    plugin:list)
+        read -r manifest < "$HOME/manifest"
+        read -r enabled < "$HOME/enabled"
+        printf '{"result":{"plugins":[{"manifest_path":"%s","enabled":%s}]}}\n' "$manifest" "$enabled"
+        ;;
+    plugin:link)
+        [ -f "$3" ] || exit 1
+        printf '%s\n' "$3" > "$HOME/manifest"
+        printf '%s\n' "$4" >> "$HOME/operations"
+        ;;
+    *) exit 1 ;;
+esac
+"#).unwrap();
+        fs::set_permissions(&herdr, fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(result(&run())["steps"][0]["outcome"], outcome);
+        assert_eq!(
+            fs::read_to_string(home.join("manifest"))
+                .unwrap()
+                .trim_end(),
+            current_manifest.to_str().unwrap()
+        );
+        assert_eq!(result(&run())["steps"][0]["outcome"], outcome);
+        assert_eq!(
+            fs::read_to_string(home.join("operations")).unwrap(),
+            format!("{flag}\n")
+        );
+    }
 }

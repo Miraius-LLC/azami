@@ -542,7 +542,9 @@ installation failure yields `setup_incomplete` with exit status 5
 and `retry_safe: false`. With `--json`, its standard error report includes `setup.steps` with component outcomes
 and the original diagnostics of failed steps. Use the reported next
 commands to handle those steps individually. Enabling the Herdr
-plugin takes an explicit interactive choice or `herdr plugin enable azami`.
+plugin takes an explicit interactive choice or the enablement command shown
+in the result. A local link can be enabled offline. A Herdr-managed plugin
+uses Herdr's enable operation in a running session.
 
 Update the binary through its original package channel. Run
 `azami setup` again to reconcile installed integrations, or update an

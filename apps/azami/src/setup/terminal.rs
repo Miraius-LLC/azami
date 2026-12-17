@@ -13,7 +13,7 @@ use super::{
     Component, Step,
     preferences::{self, Preference},
 };
-use crate::terminal_screen::{Screen, clip};
+use crate::terminal_screen::{Screen, clip, wrap};
 
 enum Row {
     Gap,
@@ -88,8 +88,12 @@ pub(super) fn select(
         let width = size.ws_col;
         let height = size.ws_row;
         let language = preferences::display_language(preferences, initial_language);
-        let footer = u16::from(height > 1);
-        let body = usize::from(height.saturating_sub(footer).max(1));
+        let controls = footer(
+            &setup_message(language, "controls"),
+            width,
+            height.saturating_sub(1),
+        );
+        let body = usize::from(height.saturating_sub(controls.len() as u16).max(1));
         let current_row = rows
             .iter()
             .position(|row| row.focus(preferences.len()) == Some(focus))
@@ -154,13 +158,7 @@ pub(super) fn select(
                 queue!(out, Print(clip(&line, width)))?;
             }
         }
-        if footer != 0 {
-            queue!(
-                out,
-                MoveTo(0, height - 1),
-                Print(clip(&setup_message(language, "controls"), width))
-            )?;
-        }
+        draw_footer(out, height, &controls)?;
         out.flush()?;
         if let Event::Key(key) = event::read()?
             && key.kind != KeyEventKind::Release
@@ -249,9 +247,17 @@ fn review(
         let size = rustix::termios::tcgetwinsize(io::stderr())?;
         let height = size.ws_row;
         let header = u16::from(height > 1);
-        let footer = u16::from(height > 2);
-        let body = usize::from(height.saturating_sub(header + footer).max(1));
-        let bottom = rows.len().saturating_sub(body);
+        let controls = footer(
+            &text("review-controls"),
+            size.ws_col,
+            height.saturating_sub(header + 1),
+        );
+        let body = usize::from(height.saturating_sub(header + controls.len() as u16).max(1));
+        let lines = rows
+            .iter()
+            .flat_map(|line| fit_lines(line, size.ws_col))
+            .collect::<Vec<_>>();
+        let bottom = lines.len().saturating_sub(body);
         top = top.min(bottom);
         queue!(output, Clear(ClearType::All))?;
         if header != 0 {
@@ -263,20 +269,10 @@ fn review(
                 SetAttribute(Attribute::Reset)
             )?;
         }
-        for (row, line) in rows.iter().skip(top).take(body).enumerate() {
-            queue!(
-                output,
-                MoveTo(0, header + row as u16),
-                Print(clip(line, size.ws_col))
-            )?;
+        for (row, line) in lines.iter().skip(top).take(body).enumerate() {
+            queue!(output, MoveTo(0, header + row as u16), Print(line))?;
         }
-        if footer != 0 {
-            queue!(
-                output,
-                MoveTo(0, height - 1),
-                Print(clip(&text("review-controls"), size.ws_col))
-            )?;
-        }
+        draw_footer(output, height, &controls)?;
         output.flush()?;
         if let Event::Key(key) = event::read()?
             && key.kind != KeyEventKind::Release
@@ -295,6 +291,29 @@ fn review(
             }
         }
     }
+}
+
+fn fit_lines(text: &str, width: u16) -> Vec<String> {
+    let clipped = clip(text, width);
+    if clipped == text {
+        vec![clipped]
+    } else {
+        wrap(text, width)
+    }
+}
+
+fn footer(text: &str, width: u16, available_rows: u16) -> Vec<String> {
+    let mut lines = fit_lines(text, width);
+    lines.truncate(usize::from(available_rows));
+    lines
+}
+
+fn draw_footer(output: &mut impl Write, height: u16, lines: &[String]) -> io::Result<()> {
+    let start = height.saturating_sub(lines.len() as u16);
+    for (row, line) in lines.iter().enumerate() {
+        queue!(output, MoveTo(0, start + row as u16), Print(line))?;
+    }
+    Ok(())
 }
 
 fn agent_group(agent: Agent) -> &'static str {

@@ -56,3 +56,33 @@ pub(super) fn clip(value: &str, max: u16) -> String {
         })
         .collect()
 }
+
+pub(super) fn wrap(value: &str, width: u16) -> Vec<String> {
+    let mut lines = Vec::new();
+    let mut line = String::new();
+    let mut columns = 0;
+    for word in value.split_whitespace() {
+        let length: usize = word.chars().filter_map(UnicodeWidthChar::width).sum();
+        if !line.is_empty() && columns + 1 + length > usize::from(width) {
+            lines.push(std::mem::take(&mut line));
+            columns = 0;
+        }
+        if !line.is_empty() {
+            line.push(' ');
+            columns += 1;
+        }
+        for character in plain(word).chars() {
+            let size = character.width().unwrap_or(0);
+            if columns + size > usize::from(width) && !line.is_empty() {
+                lines.push(std::mem::take(&mut line));
+                columns = 0;
+            }
+            if size <= usize::from(width) {
+                line.push(character);
+                columns += size;
+            }
+        }
+    }
+    lines.push(line);
+    lines
+}
