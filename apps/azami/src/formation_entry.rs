@@ -477,11 +477,9 @@ async fn execute_write(
 pub(super) fn report_observation_interrupted(error: &Failure) -> bool {
     matches!(
         error,
-        Failure::MemberPreparationTimedOut
-            | Failure::MemberConnection(ClientError::MemberBinding(
-                MemberBindingFailure::ObservationMissing
-                    | MemberBindingFailure::ObservationUnavailable
-            ))
+        Failure::MemberConnection(ClientError::MemberBinding(
+            MemberBindingFailure::ObservationMissing | MemberBindingFailure::ObservationUnavailable
+        ))
     )
 }
 
@@ -1384,10 +1382,12 @@ pub(super) async fn wait_reader(
             }
             Err(error) if report_observation_interrupted(&error) => {}
             Err(Failure::MemberConnection(
-                ClientError::FormationIssuerChanged
-                | ClientError::Unavailable
-                | ClientError::DeadlineExceeded,
-            )) => {}
+                ClientError::FormationIssuerChanged | ClientError::Unavailable,
+            )) if pinned.is_some() || expected_placement.is_some() || first => {}
+            Err(
+                Failure::MemberPreparationTimedOut
+                | Failure::MemberConnection(ClientError::DeadlineExceeded),
+            ) if first => {}
             Err(error) => return Err(error),
         }
         tokio::time::sleep_until((Instant::now() + retry.delay(false)).min(wait_deadline)).await;
