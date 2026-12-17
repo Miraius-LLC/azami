@@ -536,6 +536,62 @@ fn install_cleans_only_completed_backups_with_stock_contents() {
 }
 
 #[test]
+fn backup_changed_after_first_verification_is_restored() {
+    for atomic_replace in [false, true] {
+        let (_temp, c) = fixture();
+        install_codex(&c).unwrap();
+        c.run(
+            SkillsCommand::Uninstall {
+                agent: Some(Agent::Codex),
+            },
+            |_, _, _| {},
+        )
+        .unwrap();
+        let root = c.home.join(".azami-skill-backups");
+        let original = fs::read_dir(&root)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .find(|path| {
+                path.file_name()
+                    .unwrap()
+                    .to_str()
+                    .unwrap()
+                    .starts_with("codex-azami-member-")
+            })
+            .unwrap();
+        let expected = original.clone();
+        storage::CHECKPOINT.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(move |phase, path| {
+                if phase == "stock-backup-verified" && path == expected {
+                    let skill = path.join("previous/SKILL.md");
+                    if atomic_replace {
+                        let replacement = skill.with_file_name("replacement.md");
+                        fs::write(&replacement, "edited after verification").unwrap();
+                        fs::rename(replacement, skill).unwrap();
+                    } else {
+                        fs::write(skill, "edited after verification").unwrap();
+                    }
+                }
+                Ok(())
+            }));
+        });
+        let result = install_codex(&c);
+        storage::CHECKPOINT.with(|hook| *hook.borrow_mut() = None);
+        let entries = result.unwrap();
+        assert_eq!(
+            fs::read_to_string(original.join("previous/SKILL.md")).unwrap(),
+            "edited after verification"
+        );
+        let retained = entries
+            .iter()
+            .flat_map(|entry| &entry.retained_paths)
+            .collect::<Vec<_>>();
+        assert_eq!(retained, [&original]);
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 1);
+    }
+}
+
+#[test]
 fn older_empty_skill_backups_are_ignored_without_deleting_them() {
     let (_temp, c) = fixture();
     let backups = c.home.join(".azami-skill-backups");

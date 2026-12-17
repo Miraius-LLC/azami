@@ -570,27 +570,66 @@ impl Context {
                     && suffix.len() == 6
                     && suffix.bytes().all(|b| b.is_ascii_alphanumeric())
             });
-        if !ordinary_name || self.validate_path(work).is_err() {
+        if !ordinary_name {
             return Ok(false);
         }
-        let mut entries = fs::read_dir(work).map_err(|e| io_error(work, e))?;
-        if !entries
-            .next()
-            .transpose()
-            .map_err(|e| io_error(work, e))?
-            .is_some_and(|entry| entry.file_name() == "previous")
-            || entries.next().is_some()
-        {
+        let Some(manifest) = self.stock_backup(agent, bundle, work) else {
             return Ok(false);
+        };
+        checkpoint("stock-backup-verified", work)?;
+
+        // Keep this workspace on disk if cleanup or restoration is interrupted.
+        let root = work.parent().expect("backup root");
+        self.validate_path(root)?;
+        let stage = tempfile::Builder::new()
+            .prefix(&format!("{prefix}cleanup-"))
+            .tempdir_in(root)
+            .map_err(|e| io_error(root, e))?
+            .keep();
+        let stage_guard = ParentGuard::capture(self, &stage)?;
+        let isolated = stage.join("backup");
+        stage_guard.check(self)?;
+        if let Err(error) = fs::rename(work, &isolated) {
+            let _ = fs::remove_dir(&stage);
+            return Err(io_error(work, error));
         }
-        let previous = work.join("previous");
+        stage_guard.check(self)?;
+        let previous = isolated.join("previous");
         let agents = previous.join("agents");
-        let Ok(guard) = ParentGuard::capture(self, &agents) else {
+        let guard = ParentGuard::capture(self, &agents);
+        if guard.is_err() || self.stock_backup(agent, bundle, &isolated).as_ref() != Some(&manifest)
+        {
+            stage_guard.check(self)?;
+            if exists(work)? || fs::rename(&isolated, work).is_err() {
+                return Err(SkillsError::Recovery(stage));
+            }
+            fs::remove_dir(&stage).map_err(|e| io_error(&stage, e))?;
             return Ok(false);
-        };
-        let Ok(manifest) = owned(&previous, &self.path(agent, bundle), agent, bundle) else {
-            return Ok(false);
-        };
+        }
+        guard?.check(self)?;
+        for path in ["SKILL.md", "agents/openai.yaml", MANIFEST] {
+            let path = previous.join(path);
+            fs::remove_file(&path).map_err(|e| io_error(&path, e))?;
+        }
+        for path in [&agents, &previous, &isolated, &stage] {
+            fs::remove_dir(path).map_err(|e| io_error(path, e))?;
+        }
+        Ok(true)
+    }
+
+    fn stock_backup(&self, agent: Agent, bundle: &Bundle, work: &Path) -> Option<Manifest> {
+        self.validate_path(work).ok()?;
+        let mut entries = fs::read_dir(work).ok()?;
+        if entries.next()?.ok()?.file_name() != "previous" || entries.next().is_some() {
+            return None;
+        }
+        let manifest = owned(
+            &work.join("previous"),
+            &self.path(agent, bundle),
+            agent,
+            bundle,
+        )
+        .ok()?;
         let fingerprint = format!(
             "{} {} {} {}",
             bundle.name,
@@ -598,18 +637,10 @@ impl Context {
             manifest.files["SKILL.md"],
             manifest.files["agents/openai.yaml"],
         );
-        if !STOCK_REVISIONS.lines().any(|line| line == fingerprint) {
-            return Ok(false);
-        }
-        guard.check(self)?;
-        for path in ["SKILL.md", "agents/openai.yaml", MANIFEST] {
-            let path = previous.join(path);
-            fs::remove_file(&path).map_err(|e| io_error(&path, e))?;
-        }
-        for path in [&agents, &previous, work] {
-            fs::remove_dir(path).map_err(|e| io_error(path, e))?;
-        }
-        Ok(true)
+        STOCK_REVISIONS
+            .lines()
+            .any(|line| line == fingerprint)
+            .then_some(manifest)
     }
 
     pub(super) fn change(
