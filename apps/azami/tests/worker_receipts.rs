@@ -1684,7 +1684,8 @@ async fn receipt_host_keeps_one_receipt_and_one_input_after_lost_reply_and_child
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
     use azami_client::{
-        BindDeliverySessionRequest, ObservationSnapshot, ObservedPane, ObservedSession,
+        BindDeliverySessionRequest, DeliveryHookEvidence, DeliveryReceipt, ObservationSnapshot,
+        ObservedPane, ObservedSession, ReceiptSource, ReceiptStage, RecordDeliveryReceiptRequest,
         WorkerObservationOutcome, WorkerObservationReport, WorkerRetirementAction,
     };
     use azami_message::DeliveryFrame;
@@ -1850,6 +1851,37 @@ async fn receipt_host_keeps_one_receipt_and_one_input_after_lost_reply_and_child
         .begin_delivery_input(DELIVERY, SESSION, &bind)
         .await
         .unwrap();
+    // Admission is already durable, although no provider has received input.
+    // A hook from the correct session must still supply the delivery challenge.
+    let uncorrelated = RecordDeliveryReceiptRequest {
+        command_id: "hook-with-only-public-reference".into(),
+        receipt: DeliveryReceipt {
+            delivery_id: DELIVERY.into(),
+            stage: ReceiptStage::TurnStarted.into(),
+            source: ReceiptSource::AgentHook.into(),
+            ..Default::default()
+        }
+        .into(),
+        hook_evidence: DeliveryHookEvidence {
+            session_id: NATIVE_SESSION.into(),
+            token_digest: Sha256::digest(b"1234abcd").to_vec(),
+            ..Default::default()
+        }
+        .into(),
+        require_input_admission: true,
+        ..Default::default()
+    };
+    assert_eq!(
+        worker
+            .record_delivery_receipt(uncorrelated)
+            .await
+            .unwrap_err()
+            .code(),
+        "delivery_receipt_evidence_invalid"
+    );
+    assert!(receipt_events(&database_url, &run).await.is_empty());
+    assert_eq!(provider.inputs.load(Ordering::SeqCst), 0);
+
     let input = provider
         .submit(Submission {
             target: &TargetId("pane".into()),

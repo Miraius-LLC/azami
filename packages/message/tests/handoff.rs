@@ -179,3 +179,16 @@ fn compact_marker_round_trips_full_ids_and_rejects_malformed_frames() {
         }
     }
 }
+
+#[test]
+fn public_delivery_reference_marks_input_without_proving_receipt() {
+    use azami_message::DeliveryFrame;
+
+    for prompt in [
+        "body\n\n[azami-delivery:v3 1234abcd]",
+        "body\n\n[azami-delivery:v3 delivery:complete]",
+    ] {
+        assert!(DeliveryFrame::contains_marker(prompt));
+        assert!(DeliveryFrame::parse(prompt).is_none());
+    }
+}
