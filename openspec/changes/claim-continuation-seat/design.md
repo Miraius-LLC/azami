@@ -13,7 +13,7 @@ its durable delivery evidence.
 
 ### Count conversation use and exclude Azami delivery
 
-Only UserPromptSubmit with no Azami marker counts as use. A marked
+Only qualifying UserPromptSubmit with no Azami marker counts as use. A marked
 prompt cannot move any seat, even if its frame is malformed, the
 correlation mismatches or the Ledger is unavailable. Genuine marked
 input follows the existing Receipt path and must match the durable
@@ -22,17 +22,29 @@ even if its Receipt is late. Qualification must show that the actual
 rendering of Tasks, Messages and move notifications preserves the
 marker to the hook. The move notification cannot trigger another move.
 
-On an independently verified foreground branch, count unmarked direct,
-app and Claude peer input under the same rule. This establishes use
-within the same-user trust boundary.
+On an independently verified foreground branch, count explicit unmarked
+direct, app, Remote Control and Claude peer input. Claude can emit a
+UserPromptSubmit when its own background Bash or agent finishes. Those
+notifications do not count, even when they carry the current session
+marker and a prompt ID.
 
 ### Extend the existing hook entry
 
 The [current hook](../../../apps/azami/src/main.rs#L137) enters the
 Receipt path and exits before connecting to the Worker on unmarked
 input. Extend that entry and local relay with a distinct use record
-carrying the session ID and prompt ID only for an unmarked prompt.
-Parse the body locally and discard it. Never send or store the body,
+carrying the session ID, prompt ID and origin classification. In the hook,
+match Claude 2.1.348's outer `<task-notification>` envelope after stripping
+the recognized native wrapper, if present. Treat the notification envelope
+as excluded even if its body is malformed. Never promote ambiguous
+structured input to explicit use. Gate classification on the verified
+Claude version and recognized hook payload shape. An unsupported version,
+changed shape or undetermined origin returns unknown and cannot move a
+seat, including when the version cannot be established. Require the
+explicit-input and completion controls to pass before qualifying a new
+version or payload format.
+
+Classify the body locally and discard it. Never send or store the body,
 its hash or raw tokens in the use path. The Worker verifies peer UID,
 PID, process ancestry and caller session, using the same trusted
 local entry boundary. The hook cannot nominate a Team or old seat.
