@@ -148,10 +148,21 @@ impl Fixture {
     }
 
     async fn observe_with_continuity(&self, sequence: u64, session: &str, continuity_only: bool) {
+        self.observe_generation("generation", sequence, session, continuity_only)
+            .await;
+    }
+
+    async fn observe_generation(
+        &self,
+        generation: &str,
+        sequence: u64,
+        session: &str,
+        continuity_only: bool,
+    ) {
         self.rpc("WorkerService/ReportObservations", "directory-worker")
             .body(
                 encode_proto(&ReportObservationsRequest {
-                    connection_generation: "generation".into(),
+                    connection_generation: generation.into(),
                     sequence,
                     report: Some(report_observations_request::Report::Snapshot(Box::new(
                         ObservationSnapshot {
@@ -208,6 +219,115 @@ impl Fixture {
             }
         }
         panic!("directory pagination did not terminate");
+    }
+}
+
+#[tokio::test]
+async fn team_show_requires_a_fresh_proof_during_worker_replacement() {
+    use azami_protocol::{
+        FORMATION_PREPARATION_HEADER,
+        azami::v1::{
+            ExecuteFormationEntryRequest, ExecuteFormationEntryResponse,
+            PrepareFormationEntryRequest, ReadRunStatusRequest,
+            execute_formation_entry_request::Command, execute_formation_entry_response::Result,
+        },
+        formation_entry::Intent,
+    };
+
+    for team in ["", "a"] {
+        let fixture = Fixture::new().await;
+        fixture.seed("a", "operator").await;
+        fixture.observe(1, "a").await;
+
+        let prepare = || async {
+            fixture
+                .rpc("WorkerService/PrepareFormationEntry", "directory-worker")
+                .body(
+                    encode_proto(&PrepareFormationEntryRequest {
+                        version: 1,
+                        route: i32::from(Intent::TeamShow.route() as u8).into(),
+                        team_id: team.into(),
+                        pane_id: "a".into(),
+                        session_id: "a".into(),
+                        payload_digest: Intent::TeamShow.payload_digest().to_vec(),
+                        ..Default::default()
+                    })
+                    .unwrap(),
+                )
+                .send()
+                .await
+                .unwrap()
+        };
+        let execute = |proof: reqwest::header::HeaderValue| async {
+            fixture
+                .rpc("WorkerService/ExecuteFormationEntry", "directory-worker")
+                .header(FORMATION_PREPARATION_HEADER, proof)
+                .body(
+                    encode_proto(&ExecuteFormationEntryRequest {
+                        command: Some(Command::from(ReadRunStatusRequest {
+                            run_id: team.into(),
+                            ..Default::default()
+                        })),
+                        ..Default::default()
+                    })
+                    .unwrap(),
+                )
+                .send()
+                .await
+                .unwrap()
+        };
+        let proof = |response: reqwest::Response| {
+            response.error_for_status().unwrap().headers()[FORMATION_PREPARATION_HEADER].clone()
+        };
+        let during_gap = proof(prepare().await);
+        let after_snapshot = proof(prepare().await);
+
+        let connections = &fixture.transport.connections;
+        connections.disconnect("node", "generation");
+        connections.connect(
+            "node",
+            "replacement",
+            WorkerResources::default(),
+            vec![WORKER_OBSERVATIONS_CAPABILITY.into()],
+        );
+        for unavailable in [prepare().await, execute(during_gap.clone()).await] {
+            assert_eq!(unavailable.status(), StatusCode::SERVICE_UNAVAILABLE);
+            let error: serde_json::Value =
+                serde_json::from_slice(&unavailable.bytes().await.unwrap()).unwrap();
+            assert_eq!(error["message"], MEMBER_OBSERVATION_UNAVAILABLE);
+        }
+        assert_eq!(execute(during_gap).await.status(), StatusCode::FORBIDDEN);
+
+        fixture
+            .observe_generation("replacement", 1, "a", false)
+            .await;
+        let unavailable = execute(after_snapshot).await;
+        assert_eq!(unavailable.status(), StatusCode::SERVICE_UNAVAILABLE);
+        let error: serde_json::Value =
+            serde_json::from_slice(&unavailable.bytes().await.unwrap()).unwrap();
+        assert_eq!(error["message"], MEMBER_OBSERVATION_UNAVAILABLE);
+
+        let response = execute(proof(prepare().await))
+            .await
+            .error_for_status()
+            .unwrap();
+        let response: ExecuteFormationEntryResponse =
+            decode_proto(&response.bytes().await.unwrap()).unwrap();
+        let Some(Result::Statuses(statuses)) = response.result else {
+            panic!("expected a Team view from the current generation");
+        };
+        assert_eq!(statuses.contexts.len(), 1);
+        assert_eq!(statuses.contexts[0].run_id, "a");
+
+        let before_mismatch = proof(prepare().await);
+        fixture
+            .observe_generation("replacement", 2, "another-session", false)
+            .await;
+        assert_eq!(
+            execute(before_mismatch).await.status(),
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(prepare().await.status(), StatusCode::FORBIDDEN);
     }
 }
 

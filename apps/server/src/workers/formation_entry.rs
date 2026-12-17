@@ -1771,12 +1771,13 @@ impl WorkerTransport {
                         placements,
                         ..pending.clone()
                     };
-                    if report_read && authorized && pending.same_scope(&current) {
-                        self.confirm_recoverable_observation(&current)?;
+                    if authorized {
+                        self.consume_read_proof(&current, token)
+                    } else {
+                        // Preserve the read path's specific denial after proof validation.
+                        self.confirm_entry_live(&current)?;
                         self.consume_entry_proof(&current, token)
                             .map_err(|_| LedgerError::SeatBindingChanged)
-                    } else {
-                        self.consume_read_proof(&current, token)
                     }
                 },
             )
@@ -1787,16 +1788,17 @@ impl WorkerTransport {
                 | LedgerError::Read
                 | LedgerError::InvalidEvent
                 | LedgerError::UnsupportedSchemaVersion(_) => EntryError::Rejected.rpc_error(),
-                LedgerError::MemberObservationUnavailable => wait_observation_error(error),
+                LedgerError::MemberObservationUnavailable => prepared_observation_error(error),
                 _ => super::registry_unavailable(),
             });
         self.finish_prepared_attempt(pending, token, result)
     }
 
     fn consume_read_proof(&self, current: &PreparedEntry, token: &str) -> Result<(), LedgerError> {
-        self.confirm_entry_live(current)?;
+        // Reject an invalid proof or changed seat before reporting a transient gap.
         self.consume_entry_proof(current, token)
-            .map_err(|_| LedgerError::SeatBindingChanged)
+            .map_err(|_| LedgerError::SeatBindingChanged)?;
+        self.confirm_recoverable_observation(current)
     }
 
     fn finish_prepared_attempt<T>(
@@ -1858,8 +1860,8 @@ impl WorkerTransport {
             request.machine_id.as_deref(),
         )
         .map_err(|error| read_error(ReadRunError::Load(LoadRunError::from(error))))?;
-        self.confirm_entry_live(pending)
-            .map_err(|_| EntryError::Rejected.rpc_error())?;
+        self.confirm_recoverable_observation(pending)
+            .map_err(prepared_observation_error)?;
         team_directory_response(directory, request, limit)
     }
 
@@ -1874,7 +1876,7 @@ impl WorkerTransport {
         };
 
         let route = pending.request.route;
-        let live = || self.confirm_entry_live(&pending);
+        let live = || self.confirm_recoverable_observation(&pending);
         // Implicit selection must still compare the complete set of seated Teams.
         let single_team = pending.request.team.is_some() && pending.placements.len() == 1;
         let consume = || self.consume_read_proof(&pending, token);
@@ -1912,7 +1914,8 @@ impl WorkerTransport {
                     )
                     .await
                     .map_err(super::rebind::rebind_error)?;
-                live().map_err(super::rebind::rebind_error)?;
+                self.confirm_entry_live(&pending)
+                    .map_err(super::rebind::rebind_error)?;
                 WireResult::MemberRebindPreview(Box::new(result))
             }
             WireCommand::ReadTask(request) if route == Route::TaskRead => {
@@ -1966,8 +1969,7 @@ impl WorkerTransport {
                     let response = self.finish_prepared_attempt(&pending, token, response)?;
                     contexts.push(response.body);
                 }
-                self.confirm_entry_live(&pending)
-                    .map_err(|_| EntryError::Rejected.rpc_error())?;
+                live().map_err(prepared_observation_error)?;
                 WireResult::TaskList(Box::new(azami_protocol::azami::v1::FormationEntryInboxes {
                     contexts,
                     ..Default::default()
@@ -1984,8 +1986,7 @@ impl WorkerTransport {
                 pending.check_payload(Intent::PaneList)?;
                 self.consume_prepared_read(&pending, token).await?;
                 let panes = crate::run_commands::member_pane_inventory(&self.connections);
-                self.confirm_entry_live(&pending)
-                    .map_err(|_| EntryError::Rejected.rpc_error())?;
+                live().map_err(prepared_observation_error)?;
                 WireResult::Panes(Box::new(panes))
             }
             WireCommand::Show(request)
@@ -2021,8 +2022,7 @@ impl WorkerTransport {
                     let response = self.finish_prepared_attempt(&pending, token, response)?;
                     contexts.push(response.body);
                 }
-                self.confirm_entry_live(&pending)
-                    .map_err(|_| EntryError::Rejected.rpc_error())?;
+                live().map_err(prepared_observation_error)?;
                 WireResult::Statuses(Box::new(FormationEntryStatuses {
                     contexts,
                     ..Default::default()
@@ -2178,7 +2178,7 @@ impl WorkerTransport {
             )
             .await
             .map_err(crate::formation_reads::read_error)?;
-        live().map_err(wait_observation_error)?;
+        live().map_err(prepared_observation_error)?;
         let mut response = azami_protocol::azami::v1::OpenTaskWait {
             has_open_tasks: snapshot.has_open_tasks,
             history_proof: snapshot
@@ -2306,7 +2306,7 @@ impl WorkerTransport {
             .await
             .map_err(crate::formation_reads::read_error)?;
         self.confirm_recoverable_observation(pending)
-            .map_err(wait_observation_error)?;
+            .map_err(prepared_observation_error)?;
         let mut result = WaitReportBatch::default();
         let mut remaining = WAIT_BATCH_RESPONSE_BYTES - 6;
         for ((task, _), page) in visits.into_iter().zip(pages) {
@@ -2369,7 +2369,7 @@ impl WorkerTransport {
             Some(read_scope(pending, placement, &live)),
         )
         .await?;
-        live().map_err(wait_observation_error)?;
+        live().map_err(prepared_observation_error)?;
         Ok(response.body)
     }
 }
@@ -2385,7 +2385,7 @@ impl PreparedEntry {
     }
 }
 
-fn wait_observation_error(error: LedgerError) -> ConnectError {
+fn prepared_observation_error(error: LedgerError) -> ConnectError {
     match error {
         LedgerError::MemberObservationUnavailable => {
             ConnectError::unavailable(azami_protocol::MEMBER_OBSERVATION_UNAVAILABLE)
