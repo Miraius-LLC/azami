@@ -37,9 +37,9 @@ Use `--kind progress` for questions, updates or blockers. Provide acceptance evi
 
 With one open Task in your verified seat, omit its ID for `azami task write -k result` or `azami task read`. Read returns the latest Report. Use `--history` for Report history. Use delivered IDs on ambiguity.
 
-- Use the notified Message command. If its short ID fails, page `azami message read --team '[YOUR TEAM ID]' --history --json` for the full ID.
-- After reading, continue your Task unless directed otherwise. Reply by Message when needed. Use Task Results for work outcomes.
-- Pipe text to `azami message write coordinator --team '[YOUR TEAM ID]'` or to `azami message write member '[RECIPIENT ID]' --team '[YOUR TEAM ID]'` for another seated Member on your active Team. Find recipient IDs with `azami member list --team '[YOUR TEAM ID]'`. For a reply, use the sender ID shown by `message read`.
+- Read the notice's Message with `--json` for its full sender ID. If its short ID fails, page `azami message read --team '[YOUR TEAM ID]' --history --json`.
+- Continue your Task unless directed otherwise. Reply by Message when needed. Use Task Results for work outcomes.
+- Pipe text to `azami message write coordinator --team '[YOUR TEAM ID]'` or `azami message write member '[RECIPIENT ID]' --team '[YOUR TEAM ID]'` for another seated Member on your active Team. Find recipient IDs with `azami member list --team '[YOUR TEAM ID]'`.
 - To contact another Team's coordinator, ask your own coordinator to send the Message.
 
 When canceled, stop planning the Task and reports; refresh task list. A notice cannot stop running tools or roll back effects. Preserve authorized replacement work. On task_already_closed, stop reporting this Task and inspect its history with `azami task list --all`.

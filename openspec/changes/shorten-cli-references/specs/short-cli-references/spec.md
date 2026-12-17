@@ -57,9 +57,9 @@ human-facing output where that form is safely resolvable. Machine identity
 fields, generated reconciliation commands, and delivery correlation values
 SHALL keep canonical IDs.
 
-#### Scenario: Send a short native Message notice
+#### Scenario: Use a short read command in a Message notice
 
-- **WHEN** a Message reference is unique, the recipient window has one verified Team and it is the destination Team
+- **WHEN** the Worker renders a read-command notice and the Message reference is unique and the recipient window selects the destination Team uniquely
 - **THEN** the notice includes `azami message read 1a2b3c4d` without a Team flag, type prefix, or body
 - **AND** the offer retains the original canonical ID and the hook recovers it from the frame
 
@@ -102,11 +102,23 @@ address line and retain immutable IDs for explicit command scope.
 - **AND** the ledger verifies durable input admission against the registered bind for either ID spelling, and receipt processing verifies the authenticated Worker, native session, and matching challenge
 - **AND** an unreadable Azami marker never qualifies as ordinary user input for continuation classification
 
-#### Scenario: Send a small private Message through verified native input
+#### Scenario: Identify the Message sender in the notice
 
-- **WHEN** admission succeeds for a verified private native route and a live body up to 2 KiB is available
+- **WHEN** the recorded sender's Member ID has `member-` followed by 64 lowercase hexadecimal digits
+- **THEN** the address line shows that prefix and the first eight digits followed by an ellipsis
+- **AND** the full Member ID remains available in JSON reads for addressing replies
+
+#### Scenario: Send a Message notice to Claude Code
+
+- **WHEN** the Worker delivers a Message notice through the verified Claude Code session socket
+- **THEN** the Worker requests input admission without the Message body
+- **AND** the notice includes the address, the scoped read command and the Delivery receipt trailer
+
+#### Scenario: Send a small private Message to Codex
+
+- **WHEN** admission succeeds for the verified Codex queue route and a live body up to 2 KiB is available
 - **THEN** the Worker includes the body in the native input without placing it in process arguments or diagnostics
-- **AND** if a private route or eligible body is unavailable, the body stays out of the notice and the notice retains its read command
+- **AND** if an eligible body is unavailable, the notice retains its read command
 - **AND** the Worker sends private text only before both the notice deadline and body expiry, including after native connection setup
 - **AND** native enqueue alone does not establish a TurnStarted receipt
 
