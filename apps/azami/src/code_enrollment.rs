@@ -762,6 +762,22 @@ async fn wait_for_approval(
     current_worker: Option<&SecretString>,
     terminal: &impl EnrollmentTerminal,
 ) -> Result<CodeEnrollmentAttempt> {
+    if pending.attempt_id.is_some() {
+        // Resume can confirm that an approved attempt expired after its code was displayed.
+        // Only an attempt still waiting for approval needs Start to display the code again.
+        match registry.resume(pending.proof()?).await {
+            Ok(attempt) => {
+                if pending.record(&attempt, origin)? != State::Pending {
+                    return Ok(attempt);
+                }
+            }
+            Err(Error::Registry(CodeEnrollmentError::Refused {
+                reason: azami_client::code_enrollment::Refusal::SlowDown,
+                ..
+            })) => {} // A pending attempt was polled before its next lookup.
+            Err(error) => return Err(error),
+        }
+    }
     let started = registry.start(pending.start()?, current_worker).await?;
     let mut attempt = started.attempt;
     if pending.record(&attempt, origin)? != State::Pending {

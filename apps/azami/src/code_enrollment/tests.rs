@@ -120,6 +120,13 @@ impl Registry for FakeRegistry {
         if self.lose_start.replace(false) {
             return Err(ClientError::OutcomeUnknown.into());
         }
+        if self.state.get() == State::Expired && self.decisions.get() != 0 {
+            return Err(CodeEnrollmentError::Refused {
+                reason: azami_client::code_enrollment::Refusal::RequesterProofRejected,
+                retry_after_ms: None,
+            }
+            .into());
+        }
         Ok(StartedEnrollment {
             attempt: self.attempt(),
             code: (self.state.get() == State::Pending).then(|| FIXTURE_CODE.into()),
@@ -457,6 +464,60 @@ async fn expired_pending_code_clears_staging_and_offers_the_registration_command
         };
         assert_eq!(advice.next_commands, [command]);
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn displayed_code_can_resume_after_its_approval_expires() {
+    let directory = tempfile::tempdir().unwrap();
+    let (paths, store, _) = fixture(directory.path());
+    let local = LocalStores {
+        store: &store,
+        paths: &paths,
+        origin: ORIGIN,
+        scopes: Scopes::Operator,
+    };
+    let slot = store.lock_pending_enrollment(ORIGIN).unwrap();
+    let mut pending = Pending::new(local.scopes, false, None).unwrap();
+    pending.save(&slot).unwrap();
+    let registry = FakeRegistry::default();
+    let terminal = TestTerminal::default();
+    tokio::select! {
+        biased;
+        result = activate(&registry, &local, &slot, &mut pending, None, &terminal) => {
+            panic!("requester finished before being interrupted: {result:?}");
+        }
+        _ = std::future::ready(()) => assert!(terminal.requester_display.get()),
+    }
+    let mut pending = load_pending(&slot).unwrap().unwrap();
+    assert!(pending.attempt_id.is_some());
+    assert!(pending.effects.is_empty());
+
+    review_approval(
+        &registry,
+        ORIGIN,
+        &"operator-authority-fixture".into(),
+        &TestTerminal {
+            confirm: true,
+            ..TestTerminal::default()
+        },
+    )
+    .await
+    .unwrap();
+    registry.state.set(State::Expired);
+
+    let error = activate(&registry, &local, &slot, &mut pending, None, &terminal)
+        .await
+        .unwrap_err();
+    let failure = error.failure(local.scopes.command(ORIGIN, false));
+    assert_eq!(failure.report().code, "enrollment_code_expired");
+    assert_eq!(
+        failure.report().next_commands,
+        ["azami login 'https://registration.example:8443'"]
+    );
+    assert!(load_pending(&slot).unwrap().is_none());
+    assert_eq!(registry.resumes.get(), 1);
+    assert_eq!(registry.starts.get(), 1);
+    assert_eq!(registry.complete.get(), 0);
 }
 
 #[tokio::test]
