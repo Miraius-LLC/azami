@@ -548,8 +548,33 @@ mod tests {
             migrate(&upgrade, startup()).await,
             Err(MigrationFailure::RequiresMigration)
         );
-        migrate(&upgrade, None).await.unwrap();
+        let batch_36 = Migrator {
+            migrations: MIGRATIONS
+                .iter()
+                .filter(|migration| migration.version <= 10)
+                .cloned()
+                .collect::<Vec<_>>()
+                .into(),
+            ..Migrator::DEFAULT
+        };
+        migrate_with(&upgrade, &batch_36, None).await.unwrap();
+        let history = || {
+            sqlx::query_as::<_, (i64, Vec<u8>)>(
+                "SELECT version, checksum FROM _sqlx_migrations ORDER BY version",
+            )
+            .fetch_all(&upgrade)
+        };
+        let mut expected = history().await.unwrap();
+        assert_eq!(expected.last().unwrap().0, 10);
+        let rebind = MIGRATIONS
+            .iter()
+            .find(|migration| migration.version == 11)
+            .unwrap();
+        expected.push((11, rebind.checksum.to_vec()));
         migrate(&upgrade, startup()).await.unwrap();
+        assert_eq!(history().await.unwrap(), expected);
+        migrate(&upgrade, startup()).await.unwrap();
+        assert_eq!(history().await.unwrap(), expected);
         let allocated: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM azami_active_team_names")
             .fetch_one(&upgrade)
             .await

@@ -14,6 +14,13 @@ current authority and both placements under a live observation guard
 held through COMMIT. It SHALL preserve the Member ID and Role and
 invalidate the earlier placement's authority.
 
+#### Scenario: Confirm an unexpired reference after Server replacement
+
+- **WHEN** the preview saves a candidate and the caller supplies its eight-digit reference before the five-minute expiry
+- **THEN** the Server verifies the original authority and placement before committing the exact saved destination
+- **AND** a replacement Server requires a fresh verified observation of the same Node, pane and session, then guards the new revision through COMMIT
+- **AND** a used reference continues to identify its original outcome for authorized reconciliation after expiry
+
 #### Scenario: Reboot changes the target and session identifiers
 
 - **WHEN** the current coordinator selects an exact verified replacement and complete current Worker observation proves the old target absent or its session changed

@@ -4,6 +4,8 @@
 
 ## Unreleased
 
+- **Confirm seat recovery with eight digits**: Rebind previews show a reference valid for five minutes. After a Server replacement, the same reference works once the Worker verifies the same session again.
+
 - **Refresh the Worker PATH on reinstall**: Run `azami worker install` from the intended terminal to save PATH for the next Worker start. Run `azami worker restart` to apply it to a running Worker.
 - **Use eight-digit Message and Task references**: From a verified seat, read a private Message or read, wait for, or report on a Task with a unique short ID. Native notices and Task Delivery instructions use short commands when the recipient Team and reference are unambiguous. Full IDs continue to work. Run `azami server migrate` with the server's database settings before starting this version against an existing database.
 - **Keep native delivery notices short**: Verified private agent input can include Message bodies up to 2 KiB. Larger Messages keep a read command. Message and Task notices use compact Delivery markers.
