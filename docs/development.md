@@ -355,8 +355,9 @@ text. CI reads the checked-out commit. Diagnostics report the file path, line,
 and kind of match, with the matching text from the file omitted. Use
 `/home/example/` or `$HOME` for paths, `server.example.com` for hosts, and
 documentation addresses such as `192.0.2.1` or `2001:db8::1` for IP examples.
-For a local file with a hostname-shaped name, use a path such as
-`cat ./settings.local`.
+For URLs, the host check uses the authority. Queries and fragments are outside
+the check, including any nested URLs or home paths. For a local file with a
+hostname-shaped name, use a path such as `cat ./settings.local`.
 
 The [rendered help test](../apps/azami/tests/rendered_help.rs) shares the
 matching policy and scans the CLI that nextest builds for integration tests,
