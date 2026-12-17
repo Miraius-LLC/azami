@@ -1,67 +1,254 @@
 # Design
 
-## Context
+## Scope
 
-The v0.0.2 shared client trusts bundled public roots and uses HTTPS
-outside loopback. v0.0.3 should make pairing equally simple for a public
-CA-backed endpoint, a Tailscale endpoint, and a LAN IP with a private
-certificate. Keep one command and one short-code approval across all
-three cases.
+The [proposal](proposal.md#what-changes) defines the two deliveries.
+This design uses existing verified HTTPS and deployment Operator authority
+to register a Client, a Worker, or both with one approval. Setup and
+registration are separate commands. This gives multi-machine deployments
+a common onboarding path while leaving workload movement and cluster
+management to later work. [Research and current setup inventory](../../../docs/research/operator-code-authentication.md)
 
-## Observed CLI behavior and references
+## Provisioned trust for existing Worker pairing
 
-- Codex CLI 0.174.0 exposes `--device-auth` in `codex login --help`.
-  [Codex authentication](https://developers.openai.com/codex/auth#preferred-device-code-authentication-beta)
-  documents opening a browser link, signing in, and entering the one-time
-  code. The account or workspace must allow device code login.
-- Claude Code 2.1.339 exposes `--claudeai`, `--console`, `--email`, and
-  `--sso` in `claude auth login --help`. The
-  [Claude Code authentication guide](https://code.claude.com/docs/en/authentication#log-in-to-claude-code)
-  documents browser login and a fallback that pastes a code from the
-  browser into the terminal. Neither the help nor that guide establishes
-  a Codex-style device-code grant for Claude Code.
-- [RFC 8628, sections 3.2–3.5](https://www.rfc-editor.org/rfc/rfc8628.html#section-3.2)
-  separates a user-visible confirmation code from the device's secret and
-  specifies pending, denial, expiry, and polling backoff.
-- [Syncthing's device identity](https://docs.syncthing.net/users/security)
-  uses a full certificate fingerprint. [Bluetooth Numeric Comparison](https://www.bluetooth.com/wp-content/uploads/Files/Specification/HTML/Core-60/out/en/architecture%2C-change-history%2C-and-conventions/architecture.html)
-  demonstrates the short comparison interaction. These are precedents
-  for persistent identity and the short-code interaction, respectively.
+On the Server host, `azami server trust-export SERVER` uses the public
+certificate file selected by `tls_ca`. The export contains the canonical
+HTTPS origin and the public CA certificates. Obtain the file from the
+Server administrator through a channel whose identity you already trust.
+On the Worker host, `azami worker trust-import FILE` saves the CA for that
+origin under the Worker's account and reports the selected origin.
 
-The local observations are help and version output. The login sequences
-above come from the official documentation. Azami's flow below is a
-proposal with its own trust model and no dependency on provider accounts.
+The existing pairing and Worker startup paths select the saved CA only for
+the exact HTTPS origin, including its port. Rustls verifies the certificate
+chain, identity, and validity normally. If a provisioned CA fails to
+verify the endpoint, the connection fails before sending the pairing
+input or Worker credential. Origins with no provisioned CA use the
+existing transport policy. Restart uses the same enrolled credential
+and Node identity.
+
+## Local setup
+
+After binary installation or package upgrade, `azami setup` detects
+the OS, service manager, PATH and available Claude Code, Codex and Herdr
+integrations. It invokes the applicable owned installers in dependency
+order and reports each result:
+
+| Component | Existing operation |
+| --- | --- |
+| Receipt hooks and role skills | `azami hooks install` and `azami skills install` |
+| Herdr picker, when selected | Herdr's supported manifest install/link and explicit enablement |
+| Worker service | `azami worker install` where its preconditions are satisfied |
+
+Use each installer's ownership, consent and compatibility rules.
+A compatible already managed Worker uses the
+[existing activation path](../converge-local-installations/design.md).
+Prepare local components before registration if their installer can do so.
+When the service installer needs enrollment first, run the existing
+service operation at the end of Worker registration with the selected
+account and endpoint. If it fails, keep the saved enrollment and point
+to the standalone command. Users may also run the installers individually
+and register without running setup.
+
+Selection and results live in the invocation. Preserve installer-owned
+configuration. Optional failures do not stop other installers; return
+the failed step and its individual retry command. Same-build repeats
+use the installers' no-write behavior. Setup does not track cross-component
+progress, duplicate manifests or build identities, or acquire a separate
+cross-component lock.
+
+Installation is the update path for local integrations. After
+`brew upgrade azami`, rerun setup or an individual installer.
+[CLI conventions](../../../docs/conventions/cli.md#installation-and-updates)
+keep binary acquisition with the package channel. The
+[stable update TODO](../../../TODO.md) remains open: it requires hooks
+and skills to converge without a user command, beyond this explicit setup.
 
 ## Decisions
 
-### Enter one code and let the server authorize pairing
+### 1.1. Review the code and the endpoint binding
+
+For an already verified connection, derive 10 uniformly distributed
+Crockford Base32 symbols (50 bits) from a keyed function and random nonce.
+Display two groups of five. The code is valid for five minutes and has a
+separate 256-bit requester secret. Normalize
+the permitted spelling before lookup. Use a keyed code index with a key
+outside the database and a unique active reservation per deployment,
+including across admitted origins. A collision retries with a fresh random
+nonce up to four total draws in the creation transaction. On exhaustion
+return a typed retryable failure without assigning a duplicate code or
+resetting the caller's budget. Rotation of the code-index key invalidates
+unapproved codes. Existing proof-bound approvals are unaffected.
+
+Use one enrollment admission implementation backed by the existing
+registry, writer fence and database time. Evaluate the following
+limits in that path, across Server instances and restarts. Use the
+transport peer or authenticated proxy as the source. The limits are
+deployment defaults, with no machine-level tuning or separate counters
+for totals already represented by the registry.
+
+| Operation | Ceiling |
+| --- | --- |
+| Start | 3/min per source, 30/min per deployment, 4 pending per source, 48 pending per deployment |
+| Preview and approval decisions | 10/min per approver and 60/min per deployment |
+| Failed code or phrase lookup | 5 per five minutes per approver and 30 per five minutes per deployment |
+| Poll and invalid or unknown requester proof | 30/min per source, 240/min per deployment; poll at least 5 seconds apart, adding 5 seconds on slow-down |
+| Valid-proof resume and completion | 12/min per approved attempt in its own budget |
+| Approved and incomplete | 16 per deployment; the total live capacity is the sum of the pending and approved capacities |
+
+Use cheap input bounds and an indexed lookup to classify proof.
+Back off without revealing which lookup check failed or creating state
+for unknown proof. On exhaustion report capacity and earliest retry
+through existing diagnostics, and allow cancellation of an identified
+attempt by its requester or administrator. Keep manual revocation for a
+selected registration. Use the existing diagnostic and management surfaces
+for these actions. Keep ordinary credential use outside enrollment admission. [RFC 8628](https://www.rfc-editor.org/rfc/rfc8628.html#section-5)
+
+### 1.2. Share the approval flow and preserve credential scope
 
 A new Client runs `azami login <server>`. A Worker runs
-`azami worker join <server>`. Both use the same enrollment flow and
-display a short code. Enter the code on the server's Web UI approval
-screen or through an authenticated `azami approve <code>` session.
-The approval entry point identifies the waiting device and its requested
-scope. The server alone decides and records whether to authorize the
-request.
+`azami worker join <server>`. Both start the same Server-owned attempt
+and display a code. The approving terminal runs `azami approve` with
+prompted code entry. Select one exact canonical HTTPS origin (including
+port) from an explicit argument or the single resolved configured origin
+before authentication. With multiple possible origins and no unambiguous
+selection, require an origin choice. Show the selected origin before
+entering the code. Never discover an origin from the code, search other
+profiles, follow a redirect, or fall back to another credential or origin.
 
-A v0.0.3 deployment has one [Operator](../../../CONTEXT.md) who manages
-deployment enrollment and owns the Runs they start. The server checks
-enrollment approval permission through both approval surfaces. Run
-ownership alone does not grant that permission.
+Preview shows origin, expiry, unverified device label, and each requested
+effect. For combined approval show **Register Worker Node** (including
+the allocated Node ID or verified existing Node) and **Grant Operator
+Team management authority** as separate effects. Show that the issued
+credential has no enrollment administration.
 
-The Operator approves the same short code to add another Client device
-to their own identity. The server grants only scope the Operator may
-delegate. Workers receive Worker scope under the shared enrollment flow.
-Worker and Member credentials cannot approve either kind of request.
-On success, the original device receives its scoped credential. Use
-the same interaction on public CA, Tailscale, and LAN paths.
+Show the expected verification phrase only on the initiating terminal.
+The public request ID, code and preview cannot derive or retrieve it.
+Derive the phrase with the existing deployment-held key under a purpose
+distinct from the approval code, and return it only to the proven
+requester. Require the approver to read the phrase from the live screen
+they control or have independently verified, enter it at the approval
+prompt, review the effects, and give a separate default-No confirmation.
+Preview, validation errors, and diagnostics never reveal the expected
+phrase. The Server checks the submitted phrase with the exact attempt,
+origin, approver, scopes and deadline on commit. A wrong phrase counts
+against the failed-lookup budget. The Server checks the value; it
+cannot attest which screen the approver saw.
+[RFC 8628, section 5.4](https://www.rfc-editor.org/rfc/rfc8628.html#section-5.4)
 
-Use RFC 8628's separation of the human-entered code and the device secret,
-limited lifetime, and bounded polling. The short code identifies an
-attempt for approval. Redemption requires the original device secret
-and the recorded authorization. Pairing lifetime and polling cadence
-govern the whole interaction. Each poll is a separate request using
-the existing shared client deadline and retry policy.
+- **Client:** Enroll a distinct installation credential for the existing
+  deployment Operator and expose its public ID for expiry and revocation.
+  Keep Team ownership tied to the Operator principal. Reuse the exact-origin
+  `CredentialStore::save_client` path used by `azami operator save`. Confirm
+  the saved credential is selected before activation and serialize changes
+  to the origin's local slot. Use the OS keyring first and the existing
+  owner-only protected file when safe. On macOS, `-25308` on Add after a
+  missing-item lookup can fall back. Open, Find, Update and uncertain writes
+  remain actionable errors. An existing keyring entry that may win after
+  access returns must not be silently bypassed. A confirmed server-side
+  grant alone is insufficient for a success message.
+- **Worker:** Grant only Worker scope and use the existing protected
+  Worker credential and origin store. Preserve enrolled Node identity on
+  restart. During explicit re-pairing, verify continuity before replacing
+  the credential, preserve that Node, and revoke the old credential only
+  after successful replacement. Worker activation and subsequent service
+  operation do not depend on an Operator terminal or keyring.
+
+Require a terminal for the short-code initiation and CLI approval prompts.
+After enrollment, preserve the current terminal-stdin restriction on
+implicit saved Operator token lookup. Explicit input where supported and
+`AZAMI_TOKEN` retain precedence. Login sends neither and reports an
+override before writing local credentials. Preserve the existing
+explicit-input Worker pairing and join route during the compatibility
+window below. A refused or unverifiable short-code attempt must not
+silently fall back to a different trust or authorization route.
+
+### 1.2b. Approve a combined setup once
+
+Proposed entry point: `azami login <server> --with-worker`. Explicitly
+request both scopes in one immutable attempt. Plain login is Operator only,
+and join is Worker only. The first release offers combined setup only
+when the same OS account intentionally owns both supported stores. Use
+separate enrollment for different accounts until there is a verified
+handoff design. Separate store formats under one UID do not enforce OS
+isolation. A process with equivalent OS access may read or use both
+stores. TTY gates accidental CLI use, not OS access. Use a separate OS
+account for a Worker that must not have access to Operator authority.
+Worker-only is the default for dedicated Worker machines.
+
+### Commitments, local persistence, and recovery
+
+- Before Start, the initiating CLI generates and protects a 256-bit
+  random requester secret `R`. Each receiving scope handler independently
+  generates its own high-entropy candidate bearer and keeps it in an
+  owner-only pending slot, separate from the active slot. The Client
+  handler never hands its bearer to the Worker service. Persist these
+  pending records before Start so a lost reply does not lose the secrets.
+- The Server stores a digest of `R` and separate high-entropy bearer
+  commitments bound to the registry, canonical origin, immutable attempt
+  identity and scope. Canonicalize the commitment format with explicit
+  purpose labels for requester and bearer proofs. Use the existing digest
+  of the exact bearer bytes as the deployment-wide equality key, separate
+  from scope-bound commitments. Reserve that key under the existing
+  registry writer transaction. Check against parallel attempts, registered
+  credentials and retained revocations, both configured static token
+  hashes, and Worker credentials issued by legacy pairing. Existing
+  issuance and rotation paths check the same key before committing.
+  Configuration loading and replacement must reject conflicting static
+  hashes before admission. A retry of the original attempt keeps its
+  own reservation. Reject ambiguous matches with no fallback to another
+  authority. Store only digests, state, and public credential IDs.
+  It never generates or returns a clear bearer. An idempotency key
+  tied to the same `R` and commitments lets Start recover the same public
+  attempt and code after a lost response while pending. A protected
+  deterministic keyed derivation of the code from server-held key and
+  attempt metadata allows this replay without storing the clear code.
+  After consumption the code is neither returned nor accepted again.
+- The resume proof is the original `R`, presented over verified HTTPS
+  with the exact attempt ID or original Start key. It authorizes status,
+  same-attempt retry and cancellation. It cannot substitute for a
+  candidate proof or authenticate ordinary commands.
+- After approval, each local scope handler verifies two things while
+  preserving any working active entry. Its candidate is durably staged in
+  the protected store, and the ordinary resolver at the effective
+  canonical origin will select that exact candidate once promoted. Check
+  selection locally against the current invocation and saved-store
+  precedence, including environment overrides and a keyring entry that
+  could shadow a fallback file. A different origin, a higher-priority
+  credential, or unconfirmed selection stops completion. After checking
+  both conditions for every requested scope, the CLI sends one Complete
+  RPC with `R` and the independent candidate proofs. In one registry transaction, verify all proofs,
+  immutable intent, current authority and expiry, then activate all
+  requested credentials or none. The Server checks proof possession;
+  store selection remains a local check. A partial save makes no
+  completion write. An identical retry returns the current outcome and
+  original public IDs. Promote staged entries locally after confirmed
+  activation and keep enough local state to finish promotion after a crash.
+- An approved attempt has up to 24 hours from approval to complete and
+  recover by `R`; retries
+  do not extend that deadline. After the window a committed credential
+  can be verified over normal authenticated status; do not start a new
+  enrollment on uncertainty. Expiry closes operations authorized by
+  `R` and releases **unactivated** reservations on the Server. It does not
+  delete a staged bearer locally unless the authoritative Server confirms
+  it was never active, was cancelled before activation, or was revoked.
+  Keep an active or indeterminate candidate protected until verified and
+  promoted, even after a restart or after the other scope has been
+  promoted. Discard the requester proof when no longer needed, retaining
+  the exact origin and public IDs to resolve each staged bearer. For a
+  Keychain error, use the existing safe Add
+  fallback when it applies, otherwise repair storage and explicitly
+  resume the same attempt in the window.
+
+#### Durable state transitions
+
+| State and event | Transaction and resulting state | Recovery and authority |
+| --- | --- | --- |
+| Start, duplicate Start or lost Start response | Store one **pending** attempt and reserve its unique code. Same Start key, proof and commitments return the same pending attempt. A changed intent conflicts. | Retry with preserved local secrets. Code is visible only while pending and unexpired. |
+| Pending approval, refusal, cancellation or expiry | First eligible commit wins under the registry writer fence. Check database time before every transition; at or beyond expiry commit **expired** rather than granting. Confirm consumes the code and becomes **approved**; denial or cancellation consumes it and is terminal. | Review only the exact attempt. A lost confirm response is a status lookup via the same authenticated approval handle, or via `R` on the initiating terminal. Consumed code alone cannot resume the attempt. |
+| Approved, Complete races with cancel, expiry or revocation | Under the writer fence verify all required proofs and current authority, then move directly to **active**. Cancellation, expiry or revocation first closes the attempt. | Partial saves or invalid proofs leave no partial approval state. An identical completion retry returns current status; cancellation after activation requires explicit revocation. |
+| Active, response lost or local promotion interrupted | Keep only the original commitments and public IDs. Resolve the same outcome without issuing a new bearer or Node. | Resume with `R` within the window, or verify each preserved candidate afterward. Keep any unresolved candidate even if the other scope is already promoted. A revoked entry reports revoked; no replay reopens it. |
+| Any recoverable state, ordinary Server restart | Reload durable attempt state, budgets, expiry, decisions and revocations. Re-evaluate deadlines and current authority before work. | Server restart does not reopen a code, reset budgets, or extend expiry. A stale restore uses the recovery gate below. |
+| Rotation or Node replacement with concurrent operations | At most one successor intent per active credential or binding. Confirm under the same fence, keep the predecessor until activation, and fence the prior generation on success. Revocation serializes before or after activation and applies to the stable installation or Node. | Identical retry recovers the same successor status. A distinct conflicting intent is rejected. Prove existing Node control on verified TLS or obtain explicit approval of the exact replacement Node. |
 
 ### Upgrade an existing deployment
 
@@ -71,82 +258,112 @@ deployment Operator. An existing deployment skips first-Operator
 bootstrap and clients and Workers can continue without re-pairing.
 Preserve existing Run ownership.
 
-### Bootstrap the first Operator on a new deployment
+### Retire pre-issued Worker pairing in two releases
 
-For a new deployment with no Operator, the startup log instructs the
-deployer to run `azami server first-code` on the server host. Only a
-person with access to the server data directory can retrieve the
-one-time secret. For Compose, the equivalent is
-`docker compose exec server azami server first-code`.
-Keep the secret out of startup logs and forwarded diagnostics.
-Use the code to authorize the first Operator enrollment and consume it
-in the same transaction. Expire unused codes and invalidate them on
-restart. Stop issuing them after the first Operator is enrolled.
+Follow [ADR 0003](../../../docs/adr/0003-protocol-transport-and-auth.md#rpc-and-request-retirement).
+Use relative release names until the rollout is scheduled.
 
-### Bind the code to the TLS endpoint
+| Release | CLI and Server behavior |
+| --- | --- |
+| **N — switch the default** | Ship the capability-gated short-code flow for `azami login <server>` and interactive `azami worker join <server>`. When the capability is present, guide the user to the code path by default. Keep the existing explicit-input path, `azami worker pairing`, and both Server steps (issue and redeem) callable for preceding CLIs, active pairing inputs, and documented automation. Keep the old input's original expiry, origin and scope checks. On an older Server, report capability absence and offer the explicit legacy path. A failed approval, handshake, or TLS check never triggers automatic fallback. Document how to migrate scripts and where still-required unattended enrollment blocks removal. |
+| **N+1 — remove the old grant** | After Servers, Workers and CLIs in the supported rollout are on N and older clients have passed out of the compatibility window, stop issuing pre-issued inputs, then let outstanding inputs expire or revoke them deliberately. Remove the issuance and redemption paths only after the exit checks below. Remove the compatibility option and old instructions. A request to a retired path receives a permanent unsupported diagnostic and guidance to use the code flow. Already enrolled credentials, Node reservations used by active Workers, trust configuration, and Team ownership survive. |
 
-Use [`rustls-platform-verifier`](https://docs.rs/rustls-platform-verifier/)
-in the shared client for OS-backed trust. When the endpoint is outside
-OS trust, the first design option is for the same short-code approval
-to establish a pin. No local CA file key is required by this option.
+Before removal, exercise the preceding and current real CLI/Worker builds
+against the N Server, including Server-first replacement, legacy issuance
+and redemption, new approval, and reconnect of an already enrolled
+Worker. Confirm supported operators have a bootstrap, recovery and
+rotation path and that any supported automation still relying on
+pre-issued input has migrated to a supported route. Keep the old
+Server paths callable if this check or the outstanding-input check
+is incomplete. In N+1 verify the in-window N CLI can still enroll
+through the new flow and that old attempts fail permanently while
+startup and drain retain their transient behavior. Record the tested
+revisions and the removal decision.
 
-The new device derives its displayed code using the server certificate
-it observed in TLS. The server checks the entered code against its own
-certificate and the same fresh enrollment attempt before recording
-approval. Bind the code to the HTTPS origin, certificate fingerprint,
-requested scope, and attempt. A code supplied by the tentative peer or
-a truncated certificate fingerprint alone cannot establish trust.
-Choose a reviewed construction and verify its resistance to active
-interception, guessing, and replay before enabling private pairing.
-Until verification and approval complete, limit the tentative exchange
-to pairing and send no operational credential.
+This transition covers old **enrollment issuance and redemption**. The
+static Operator bootstrap and recovery credential and explicit
+`AZAMI_TOKEN` path are separate compatibility contracts. `operator save`
+remains a manual recovery route, and its retirement, if pursued, requires
+its own migration plan. Preserve Worker reconnect, revoke and recover
+outside this transition. Server-local `first-code` is a separate
+bootstrap operation with its own review.
 
-Design estimates are eight unambiguous base32 characters, a five-minute
-lifetime, and at most five failed approvals per attempt, with a
-server-wide limit as well. Confirm these values and the exact fingerprint
-binding during the security review. The bootstrap code is a separate
-one-time secret.
+### Preserve credentials across upgrades and Server replacement
 
-The enrollment store persists the full certificate fingerprint with the
-credential after successful enrollment. The resolver reads it for the
-exact origin and hands the scoped trust to the shared client. Config
-explain can name the trust source without exposing either credential
-material or the bootstrap code. An enrolled pin takes precedence over OS trust for its origin. Later
-HTTPS connections verify endpoint identity and certificate validity.
-A different certificate for a pinned origin requires explicit
-re-pairing. Ordinary requests fail on a pin mismatch. Only a fresh
-pairing attempt may open the tentative connection, and it replaces
-the saved pin only after successful enrollment. Re-pairing a Worker
-keeps its authenticated Node identity. Successful re-pairing replaces
-the pin and device credential and revokes the superseded device
-credential. Failed, denied, expired, or mismatched pairing leaves
-prior trust and credentials intact. HTTP stays limited
-to configured loopback IP literals.
+Keep the Operator keyring entry and protected fallback and the Worker's
+protected credential, origin and Node binding outside the binary and
+package paths. Reinstall or update a binary without touching these
+stores. On an already enrolled machine, verify the existing credentials
+and use the Worker recovery path to restore local origin wiring if
+needed before offering registration. Preserve enrollment records,
+revocation state, and trusted endpoint identity across a supported Server
+replacement with a verified, approved Ledger reuse or continuity
+procedure. A fresh-Ledger cutover still follows the existing cutover
+contract. An empty or stale restored registry must not silently accept
+previous credentials or resurrect revoked credentials.
 
-### Keep discovery separate from identity
+Do not rotate a credential merely because a version changes. When the
+Server policy requires rotation, use possession of the current active
+credential to request a successor for the same origin, scope, and public
+installation or Node identity. A Worker can renew using Worker authority
+on explicit renewal. Operator renewal uses the human's existing approved
+credential in a terminal and preserves the TTY boundary. Neither
+operation grants or expands scope. Keep the old credential valid until
+the Server transaction activates the confirmed successor and retires the
+old one. Replay of the same authenticated rotation intent resolves the
+same successor. An unrelated use of a retired credential is rejected and
+can produce a secret-free replay diagnostic. Keep revocation available
+throughout renewal. Apply these scope and replay principles without
+assuming OAuth interoperability. [RFC 9700, section 4.14](https://www.rfc-editor.org/rfc/rfc9700.html#section-4.14)
+A changed origin, expired or revoked credential, or lost local secrets
+and resume proof can require new approval.
 
-Setup offers loopback, detected private interface addresses, and manual
-entry. Order detected addresses independently of network provider. A
-non-loopback listener still requires an explicit choice, TLS, and
-authentication. The advertised origin must match the certificate
-identity. Finding an address does not establish trust.
+### Enrollment authority, loss and revocation
 
-## Open questions
+| Principal | Operational authority | Enrollment administration in the first release |
+| --- | --- | --- |
+| Configured deployment Operator (static credential) | Existing Operator authority | Approve either scope, revoke registrations, cancel relevant attempts, and use the existing legacy pairing management path. |
+| Enrolled Client credential | Existing Operator Team principal and ownership | Use and rotate its own credential. No approval, revocation of other registrations, or access to legacy pairing issue/revoke routes. |
+| Worker credential | Its own Node and connection generation | Use and rotate its own credential. No approval or administration. |
+| Member credential or Team ownership alone | Existing seated or ownership authority | No approval or administration by virtue of the seat or ownership. |
 
-- How should a deployment eventually retire a shared legacy token and
-  handle outstanding v0.0.2 pairing inputs?
-- How should a Worker prove continuity of its Node identity during
-  re-pairing without sending credentials on the tentative connection?
-- How should a deployer retrieve a new bootstrap code after expiry,
-  and how should a browser establish trust for private Web UI approval?
-- Should installations without usable platform roots have a bundled
-  root fallback, and how should pin mismatch guide users to the
-  appropriate re-pairing command?
-- What authorization model should support multiple Operators in a
-  later release?
+Authentication retains the matched credential's provenance and management
+authority separately from the Team principal. Check that authority in
+each enrollment administration handler, including legacy issue and revoke
+routes. A shared Team principal never confers enrollment administration.
 
-- Which reviewed code construction and transcript encoding provide a
-  short entry step while binding the server certificate and the attempt?
-- Should a later release support pre-issued join keys for batches of
-  unattended Workers? The initial flow requires Operator approval for
-  each Worker.
+Record the approving authority ID and its current generation with the
+attempt and activated registration. Replacing or revoking that authority
+invalidates all its unactivated approvals and in-flight activation. Already
+active grants are independent and survive routine bootstrap rotation. For
+a lost machine, the deployment administrator revokes each affected stable
+installation or Node ID from a trusted terminal, including both IDs if
+combined and both scopes may be exposed. Revoking one scope does not grant
+or silently revoke the other. Revoking a registration invalidates all
+its current and staged credential generations and aborts pending renewal
+or replacement for that identity. Fence new Worker work on a revoked
+generation and end its live connection through the existing Worker
+revocation path. Existing committed Ledger work remains.
+
+If the bootstrap Operator was lost or compromised, use administrator
+recovery to replace its configured digest and invalidate its old authority
+generation. Inspect the audit's approval lineage and revoke affected
+active registrations and outstanding rotations. If the affected set cannot
+be established, suspend enrollment-derived access and reconcile the entire
+registry before restoring it. An active grant approved by a compromised
+authority is not made safe by rotating the approver's token alone.
+
+#### Planned replacement and backup recovery
+
+Use the [deployment recovery procedure](../../../docs/operations/server.md#enrollment-after-server-replacement-or-restore)
+for continuity and recovery. Its gate applies only to backup recovery.
+
+### First-release trust
+
+Use verified HTTPS with platform or already provisioned CA trust for
+the exact origin. Keep existing loopback behavior for other commands.
+Software version changes do not replace credentials. Verified trust
+repair may preserve credentials at the same origin when registry
+continuity is established. Tentative TLS, browser approval, first-code,
+unattended bulk enrollment, cluster management and a generic update
+command are separate follow-ups.
