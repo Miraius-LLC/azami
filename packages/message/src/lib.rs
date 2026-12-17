@@ -64,6 +64,7 @@ pub trait HandoffAdapter: Send + Sync {
 const DELIVERY_MARKER_PREFIX: &str = "[azami-delivery:";
 const LEGACY_FRAME_PREFIX: &str = "[azami-delivery:v1 ";
 const COMPACT_FRAME_PREFIX: &str = "[azami-delivery:v2 ";
+const REFERENCE_FRAME_PREFIX: &str = "[azami-delivery:v3 ";
 const GENERATED_DELIVERY_IDS: [(char, &str, usize); 2] = [
     ('m', "delivery:message:message-write-", 32),
     ('t', "delivery:assign-", 16),
@@ -144,6 +145,19 @@ impl<'a> DeliveryFrame<'a> {
         })
     }
 
+    /// Append a registered random Delivery reference without a separate token.
+    pub fn append_reference(text: &str, reference: &str) -> String {
+        format!("{text}\n\n{REFERENCE_FRAME_PREFIX}{reference}]")
+    }
+
+    /// Read a final standalone reference marker. The caller validates its syntax
+    /// and the Server checks the reference against the bound native session.
+    pub fn reference(text: &str) -> Option<&str> {
+        let (before, line) = text.rsplit_once('\n')?;
+        before.strip_suffix('\n')?;
+        line.strip_prefix(REFERENCE_FRAME_PREFIX)?.strip_suffix(']')
+    }
+
     pub fn delivery_id(&self) -> &str {
         self.delivery_id.as_ref()
     }
@@ -175,6 +189,15 @@ impl<'a> DeliveryFrame<'a> {
     pub fn parse(text: &'a str) -> Option<Self> {
         let (before, line) = text.rsplit_once('\n')?;
         before.strip_suffix('\n')?;
+        if let Some(reference) = Self::reference(text)
+            && reference.len() == 8
+            && lowercase_hex(reference)
+        {
+            return Some(Self {
+                delivery_id: Cow::Borrowed(reference),
+                correlation_token: reference,
+            });
+        }
         if let Some(fields) = line.strip_prefix(COMPACT_FRAME_PREFIX) {
             let (encoded, correlation_token) = fields.strip_suffix(']')?.rsplit_once(' ')?;
             let delivery_id = decode_delivery_id(encoded)?;

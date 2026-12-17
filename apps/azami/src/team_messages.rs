@@ -63,7 +63,15 @@ pub(super) async fn run(
                 let result = result.map_err(|error| lookup_failure(error, &recovery))?;
                 return match result {
                     WireResult::Recorded(receipt) => {
-                        write_receipt(&receipt, json, language, &command_id, recovery)
+                        let canonical =
+                            receipt.message_id.strip_prefix("message:").ok_or_else(|| {
+                                message_failure(
+                                    ClientError::ProtocolIncompatible.into(),
+                                    WRITE_HELP,
+                                )
+                            })?;
+                        let recovery = lookup_command(&actor.run, canonical);
+                        write_receipt(&receipt, json, language, canonical, recovery)
                     }
                     WireResult::Announcement(receipt) => {
                         write_announcement(&receipt, json, language, &command_id, recovery)

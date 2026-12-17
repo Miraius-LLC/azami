@@ -5155,6 +5155,10 @@ pub struct BeginDeliveryInputRequest {
     pub connection_generation: ::buffa::alloc::string::String,
     /// Field 4: `bind_event_id`
     pub bind_event_id: ::buffa::alloc::string::String,
+    /// The selected native input path keeps the prompt out of process arguments.
+    ///
+    /// Field 5: `accepts_private_message_body`
+    pub accepts_private_message_body: bool,
     #[doc(hidden)]
     pub __buffa_unknown_fields: ::buffa::UnknownFields,
 }
@@ -5165,6 +5169,7 @@ impl ::core::fmt::Debug for BeginDeliveryInputRequest {
             .field("expected_session_id", &self.expected_session_id)
             .field("connection_generation", &self.connection_generation)
             .field("bind_event_id", &self.bind_event_id)
+            .field("accepts_private_message_body", &self.accepts_private_message_body)
             .finish()
     }
 }
@@ -5214,6 +5219,9 @@ impl ::buffa::Message for BeginDeliveryInputRequest {
             size
                 += 1u64 + ::buffa::types::string_encoded_len(&self.bind_event_id) as u64;
         }
+        if self.accepts_private_message_body {
+            size += 1u64 + ::buffa::types::BOOL_ENCODED_LEN as u64;
+        }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
         ::buffa::saturate_size(size)
     }
@@ -5235,6 +5243,9 @@ impl ::buffa::Message for BeginDeliveryInputRequest {
         }
         if !self.bind_event_id.is_empty() {
             ::buffa::types::put_string_field(4u32, &self.bind_event_id, buf);
+        }
+        if self.accepts_private_message_body {
+            ::buffa::types::put_bool_field(5u32, self.accepts_private_message_body, buf);
         }
         self.__buffa_unknown_fields.write_to(buf);
     }
@@ -5277,6 +5288,13 @@ impl ::buffa::Message for BeginDeliveryInputRequest {
                 )?;
                 ::buffa::types::merge_string(&mut self.bind_event_id, buf)?;
             }
+            5u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::Varint,
+                )?;
+                self.accepts_private_message_body = ::buffa::types::decode_bool(buf)?;
+            }
             _ => {
                 self.__buffa_unknown_fields
                     .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
@@ -5289,6 +5307,7 @@ impl ::buffa::Message for BeginDeliveryInputRequest {
         self.expected_session_id.clear();
         self.connection_generation.clear();
         self.bind_event_id.clear();
+        self.accepts_private_message_body = false;
         self.__buffa_unknown_fields.clear();
     }
 }
@@ -5309,6 +5328,8 @@ pub struct BeginDeliveryInputResponse {
     ///
     /// Field 2: `validity_ms`
     pub validity_ms: u64,
+    /// Field 3: `private_message_body`
+    pub private_message_body: ::core::option::Option<::buffa::alloc::string::String>,
     #[doc(hidden)]
     pub __buffa_unknown_fields: ::buffa::UnknownFields,
 }
@@ -5317,6 +5338,7 @@ impl ::core::fmt::Debug for BeginDeliveryInputResponse {
         f.debug_struct("BeginDeliveryInputResponse")
             .field("admission_event_id", &self.admission_event_id)
             .field("validity_ms", &self.validity_ms)
+            .field("private_message_body", &self.private_message_body)
             .finish()
     }
 }
@@ -5326,6 +5348,18 @@ impl BeginDeliveryInputResponse {
     ///
     /// Format: `type.googleapis.com/<fully.qualified.TypeName>`
     pub const TYPE_URL: &'static str = "type.googleapis.com/azami.v1.BeginDeliveryInputResponse";
+}
+impl BeginDeliveryInputResponse {
+    #[must_use = "with_* setters return `self` by value; assign or chain the result"]
+    #[inline]
+    ///Sets [`Self::private_message_body`] to `Some(value)`, consuming and returning `self`.
+    pub fn with_private_message_body(
+        mut self,
+        value: impl Into<::buffa::alloc::string::String>,
+    ) -> Self {
+        self.private_message_body = Some(value.into());
+        self
+    }
 }
 ::buffa::impl_default_instance!(BeginDeliveryInputResponse);
 impl ::buffa::MessageName for BeginDeliveryInputResponse {
@@ -5356,6 +5390,9 @@ impl ::buffa::Message for BeginDeliveryInputResponse {
         if self.validity_ms != 0u64 {
             size += 1u64 + ::buffa::types::uint64_encoded_len(self.validity_ms) as u64;
         }
+        if let Some(ref v) = self.private_message_body {
+            size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
+        }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
         ::buffa::saturate_size(size)
     }
@@ -5371,6 +5408,9 @@ impl ::buffa::Message for BeginDeliveryInputResponse {
         }
         if self.validity_ms != 0u64 {
             ::buffa::types::put_uint64_field(2u32, self.validity_ms, buf);
+        }
+        if let Some(ref v) = self.private_message_body {
+            ::buffa::types::put_string_field(3u32, v, buf);
         }
         self.__buffa_unknown_fields.write_to(buf);
     }
@@ -5399,6 +5439,18 @@ impl ::buffa::Message for BeginDeliveryInputResponse {
                 )?;
                 self.validity_ms = ::buffa::types::decode_uint64(buf)?;
             }
+            3u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(
+                    self
+                        .private_message_body
+                        .get_or_insert_with(::buffa::alloc::string::String::new),
+                    buf,
+                )?;
+            }
             _ => {
                 self.__buffa_unknown_fields
                     .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
@@ -5409,6 +5461,7 @@ impl ::buffa::Message for BeginDeliveryInputResponse {
     fn clear(&mut self) {
         self.admission_event_id.clear();
         self.validity_ms = 0u64;
+        self.private_message_body = ::core::option::Option::None;
         self.__buffa_unknown_fields.clear();
     }
 }
@@ -10732,6 +10785,10 @@ pub struct BindDeliverySessionRequest {
     ///
     /// Field 6: `native_session_id`
     pub native_session_id: ::core::option::Option<::buffa::alloc::string::String>,
+    /// Candidate eight-digit reference digest. The full-ID token remains available on collision.
+    ///
+    /// Field 7: `short_reference_digest`
+    pub short_reference_digest: ::buffa::alloc::vec::Vec<u8>,
     #[doc(hidden)]
     pub __buffa_unknown_fields: ::buffa::UnknownFields,
 }
@@ -10744,6 +10801,7 @@ impl ::core::fmt::Debug for BindDeliverySessionRequest {
             .field("token_digest", &self.token_digest)
             .field("connection_generation", &self.connection_generation)
             .field("native_session_id", &self.native_session_id)
+            .field("short_reference_digest", &self.short_reference_digest)
             .finish()
     }
 }
@@ -10807,6 +10865,12 @@ impl ::buffa::Message for BindDeliverySessionRequest {
         if let Some(ref v) = self.native_session_id {
             size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
         }
+        if !self.short_reference_digest.is_empty() {
+            size
+                += 1u64
+                    + ::buffa::types::bytes_encoded_len(&self.short_reference_digest)
+                        as u64;
+        }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
         ::buffa::saturate_size(size)
     }
@@ -10834,6 +10898,13 @@ impl ::buffa::Message for BindDeliverySessionRequest {
         }
         if let Some(ref v) = self.native_session_id {
             ::buffa::types::put_string_field(6u32, v, buf);
+        }
+        if !self.short_reference_digest.is_empty() {
+            ::buffa::types::put_shared_bytes_field(
+                7u32,
+                &self.short_reference_digest,
+                buf,
+            );
         }
         self.__buffa_unknown_fields.write_to(buf);
     }
@@ -10895,6 +10966,13 @@ impl ::buffa::Message for BindDeliverySessionRequest {
                     buf,
                 )?;
             }
+            7u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_bytes(&mut self.short_reference_digest, buf)?;
+            }
             _ => {
                 self.__buffa_unknown_fields
                     .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
@@ -10909,6 +10987,7 @@ impl ::buffa::Message for BindDeliverySessionRequest {
         self.token_digest.clear();
         self.connection_generation.clear();
         self.native_session_id = ::core::option::Option::None;
+        self.short_reference_digest.clear();
         self.__buffa_unknown_fields.clear();
     }
 }
@@ -10927,6 +11006,8 @@ pub struct BindDeliverySessionResponse {
     ///
     /// Field 1: `event_id`
     pub event_id: ::buffa::alloc::string::String,
+    /// Field 2: `short_reference_registered`
+    pub short_reference_registered: bool,
     #[doc(hidden)]
     pub __buffa_unknown_fields: ::buffa::UnknownFields,
 }
@@ -10934,6 +11015,7 @@ impl ::core::fmt::Debug for BindDeliverySessionResponse {
     fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
         f.debug_struct("BindDeliverySessionResponse")
             .field("event_id", &self.event_id)
+            .field("short_reference_registered", &self.short_reference_registered)
             .finish()
     }
 }
@@ -10967,6 +11049,9 @@ impl ::buffa::Message for BindDeliverySessionResponse {
         if !self.event_id.is_empty() {
             size += 1u64 + ::buffa::types::string_encoded_len(&self.event_id) as u64;
         }
+        if self.short_reference_registered {
+            size += 1u64 + ::buffa::types::BOOL_ENCODED_LEN as u64;
+        }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
         ::buffa::saturate_size(size)
     }
@@ -10979,6 +11064,9 @@ impl ::buffa::Message for BindDeliverySessionResponse {
         use ::buffa::Enumeration as _;
         if !self.event_id.is_empty() {
             ::buffa::types::put_string_field(1u32, &self.event_id, buf);
+        }
+        if self.short_reference_registered {
+            ::buffa::types::put_bool_field(2u32, self.short_reference_registered, buf);
         }
         self.__buffa_unknown_fields.write_to(buf);
     }
@@ -11000,6 +11088,13 @@ impl ::buffa::Message for BindDeliverySessionResponse {
                 )?;
                 ::buffa::types::merge_string(&mut self.event_id, buf)?;
             }
+            2u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::Varint,
+                )?;
+                self.short_reference_registered = ::buffa::types::decode_bool(buf)?;
+            }
             _ => {
                 self.__buffa_unknown_fields
                     .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
@@ -11009,6 +11104,7 @@ impl ::buffa::Message for BindDeliverySessionResponse {
     }
     fn clear(&mut self) {
         self.event_id.clear();
+        self.short_reference_registered = false;
         self.__buffa_unknown_fields.clear();
     }
 }
@@ -34212,6 +34308,10 @@ pub mod __buffa {
             pub connection_generation: &'a str,
             /// Field 4: `bind_event_id`
             pub bind_event_id: &'a str,
+            /// The selected native input path keeps the prompt out of process arguments.
+            ///
+            /// Field 5: `accepts_private_message_body`
+            pub accepts_private_message_body: bool,
             pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
         }
         impl<'a> ::buffa::MessageView<'a> for BeginDeliveryInputRequestView<'a> {
@@ -34280,6 +34380,15 @@ pub mod __buffa {
                         )?;
                         view.bind_event_id = ::buffa::types::borrow_str(&mut cur)?;
                     }
+                    5u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::Varint,
+                        )?;
+                        view.accepts_private_message_body = ::buffa::types::decode_bool(
+                            &mut cur,
+                        )?;
+                    }
                     _ => {
                         ::buffa::encoding::skip_field_depth(tag, &mut cur, ctx.depth())?;
                         let span_len = before_tag.len() - cur.len();
@@ -34313,6 +34422,7 @@ pub mod __buffa {
                     expected_session_id: self.expected_session_id.to_string(),
                     connection_generation: self.connection_generation.to_string(),
                     bind_event_id: self.bind_event_id.to_string(),
+                    accepts_private_message_body: self.accepts_private_message_body,
                     __buffa_unknown_fields: self
                         .__buffa_unknown_fields
                         .to_owned()?
@@ -34353,6 +34463,9 @@ pub mod __buffa {
                             + ::buffa::types::string_encoded_len(&self.bind_event_id)
                                 as u64;
                 }
+                if self.accepts_private_message_body {
+                    size += 1u64 + ::buffa::types::BOOL_ENCODED_LEN as u64;
+                }
                 size += self.__buffa_unknown_fields.encoded_len() as u64;
                 ::buffa::saturate_size(size)
             }
@@ -34383,6 +34496,13 @@ pub mod __buffa {
                 }
                 if !self.bind_event_id.is_empty() {
                     ::buffa::types::put_string_field(4u32, &self.bind_event_id, buf);
+                }
+                if self.accepts_private_message_body {
+                    ::buffa::types::put_bool_field(
+                        5u32,
+                        self.accepts_private_message_body,
+                        buf,
+                    );
                 }
                 self.__buffa_unknown_fields.write_to(buf);
             }
@@ -34503,6 +34623,13 @@ pub mod __buffa {
             pub fn bind_event_id(&self) -> &'_ str {
                 self.0.reborrow().bind_event_id
             }
+            /// The selected native input path keeps the prompt out of process arguments.
+            ///
+            /// Field 5: `accepts_private_message_body`
+            #[must_use]
+            pub fn accepts_private_message_body(&self) -> bool {
+                self.0.reborrow().accepts_private_message_body
+            }
         }
         impl ::core::convert::From<
             ::buffa::OwnedView<BeginDeliveryInputRequestView<'static>>,
@@ -34540,6 +34667,8 @@ pub mod __buffa {
             ///
             /// Field 2: `validity_ms`
             pub validity_ms: u64,
+            /// Field 3: `private_message_body`
+            pub private_message_body: ::core::option::Option<&'a str>,
             pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
         }
         impl<'a> ::buffa::MessageView<'a> for BeginDeliveryInputResponseView<'a> {
@@ -34592,6 +34721,15 @@ pub mod __buffa {
                         )?;
                         view.validity_ms = ::buffa::types::decode_uint64(&mut cur)?;
                     }
+                    3u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        view.private_message_body = Some(
+                            ::buffa::types::borrow_str(&mut cur)?,
+                        );
+                    }
                     _ => {
                         ::buffa::encoding::skip_field_depth(tag, &mut cur, ctx.depth())?;
                         let span_len = before_tag.len() - cur.len();
@@ -34623,6 +34761,9 @@ pub mod __buffa {
                 ::core::result::Result::Ok(super::super::BeginDeliveryInputResponse {
                     admission_event_id: self.admission_event_id.to_string(),
                     validity_ms: self.validity_ms,
+                    private_message_body: self
+                        .private_message_body
+                        .map(|s| s.to_string()),
                     __buffa_unknown_fields: self
                         .__buffa_unknown_fields
                         .to_owned()?
@@ -34650,6 +34791,9 @@ pub mod __buffa {
                             + ::buffa::types::uint64_encoded_len(self.validity_ms)
                                 as u64;
                 }
+                if let Some(ref v) = self.private_message_body {
+                    size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
+                }
                 size += self.__buffa_unknown_fields.encoded_len() as u64;
                 ::buffa::saturate_size(size)
             }
@@ -34670,6 +34814,9 @@ pub mod __buffa {
                 }
                 if self.validity_ms != 0u64 {
                     ::buffa::types::put_uint64_field(2u32, self.validity_ms, buf);
+                }
+                if let Some(ref v) = self.private_message_body {
+                    ::buffa::types::put_string_field(3u32, v, buf);
                 }
                 self.__buffa_unknown_fields.write_to(buf);
             }
@@ -34781,6 +34928,11 @@ pub mod __buffa {
             #[must_use]
             pub fn validity_ms(&self) -> u64 {
                 self.0.reborrow().validity_ms
+            }
+            /// Field 3: `private_message_body`
+            #[must_use]
+            pub fn private_message_body(&self) -> ::core::option::Option<&'_ str> {
+                self.0.reborrow().private_message_body
             }
         }
         impl ::core::convert::From<
@@ -45303,6 +45455,10 @@ pub mod __buffa {
             ///
             /// Field 6: `native_session_id`
             pub native_session_id: ::core::option::Option<&'a str>,
+            /// Candidate eight-digit reference digest. The full-ID token remains available on collision.
+            ///
+            /// Field 7: `short_reference_digest`
+            pub short_reference_digest: &'a [u8],
             pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
         }
         impl<'a> ::buffa::MessageView<'a> for BindDeliverySessionRequestView<'a> {
@@ -45387,6 +45543,15 @@ pub mod __buffa {
                             ::buffa::types::borrow_str(&mut cur)?,
                         );
                     }
+                    7u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        view.short_reference_digest = ::buffa::types::borrow_bytes(
+                            &mut cur,
+                        )?;
+                    }
                     _ => {
                         ::buffa::encoding::skip_field_depth(tag, &mut cur, ctx.depth())?;
                         let span_len = before_tag.len() - cur.len();
@@ -45422,6 +45587,7 @@ pub mod __buffa {
                     token_digest: (self.token_digest).to_vec(),
                     connection_generation: self.connection_generation.to_string(),
                     native_session_id: self.native_session_id.map(|s| s.to_string()),
+                    short_reference_digest: (self.short_reference_digest).to_vec(),
                     __buffa_unknown_fields: self
                         .__buffa_unknown_fields
                         .to_owned()?
@@ -45470,6 +45636,13 @@ pub mod __buffa {
                 if let Some(ref v) = self.native_session_id {
                     size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
                 }
+                if !self.short_reference_digest.is_empty() {
+                    size
+                        += 1u64
+                            + ::buffa::types::bytes_encoded_len(
+                                &self.short_reference_digest,
+                            ) as u64;
+                }
                 size += self.__buffa_unknown_fields.encoded_len() as u64;
                 ::buffa::saturate_size(size)
             }
@@ -45506,6 +45679,13 @@ pub mod __buffa {
                 }
                 if let Some(ref v) = self.native_session_id {
                     ::buffa::types::put_string_field(6u32, v, buf);
+                }
+                if !self.short_reference_digest.is_empty() {
+                    ::buffa::types::put_shared_bytes_field(
+                        7u32,
+                        &self.short_reference_digest,
+                        buf,
+                    );
                 }
                 self.__buffa_unknown_fields.write_to(buf);
             }
@@ -45640,6 +45820,13 @@ pub mod __buffa {
             pub fn native_session_id(&self) -> ::core::option::Option<&'_ str> {
                 self.0.reborrow().native_session_id
             }
+            /// Candidate eight-digit reference digest. The full-ID token remains available on collision.
+            ///
+            /// Field 7: `short_reference_digest`
+            #[must_use]
+            pub fn short_reference_digest(&self) -> &'_ [u8] {
+                self.0.reborrow().short_reference_digest
+            }
         }
         impl ::core::convert::From<
             ::buffa::OwnedView<BindDeliverySessionRequestView<'static>>,
@@ -45675,6 +45862,8 @@ pub mod __buffa {
             ///
             /// Field 1: `event_id`
             pub event_id: &'a str,
+            /// Field 2: `short_reference_registered`
+            pub short_reference_registered: bool,
             pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
         }
         impl<'a> ::buffa::MessageView<'a> for BindDeliverySessionResponseView<'a> {
@@ -45720,6 +45909,15 @@ pub mod __buffa {
                         )?;
                         view.event_id = ::buffa::types::borrow_str(&mut cur)?;
                     }
+                    2u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::Varint,
+                        )?;
+                        view.short_reference_registered = ::buffa::types::decode_bool(
+                            &mut cur,
+                        )?;
+                    }
                     _ => {
                         ::buffa::encoding::skip_field_depth(tag, &mut cur, ctx.depth())?;
                         let span_len = before_tag.len() - cur.len();
@@ -45750,6 +45948,7 @@ pub mod __buffa {
                 let _ = __buffa_src;
                 ::core::result::Result::Ok(super::super::BindDeliverySessionResponse {
                     event_id: self.event_id.to_string(),
+                    short_reference_registered: self.short_reference_registered,
                     __buffa_unknown_fields: self
                         .__buffa_unknown_fields
                         .to_owned()?
@@ -45769,6 +45968,9 @@ pub mod __buffa {
                         += 1u64
                             + ::buffa::types::string_encoded_len(&self.event_id) as u64;
                 }
+                if self.short_reference_registered {
+                    size += 1u64 + ::buffa::types::BOOL_ENCODED_LEN as u64;
+                }
                 size += self.__buffa_unknown_fields.encoded_len() as u64;
                 ::buffa::saturate_size(size)
             }
@@ -45782,6 +45984,13 @@ pub mod __buffa {
                 use ::buffa::Enumeration as _;
                 if !self.event_id.is_empty() {
                     ::buffa::types::put_string_field(1u32, &self.event_id, buf);
+                }
+                if self.short_reference_registered {
+                    ::buffa::types::put_bool_field(
+                        2u32,
+                        self.short_reference_registered,
+                        buf,
+                    );
                 }
                 self.__buffa_unknown_fields.write_to(buf);
             }
@@ -45888,6 +46097,11 @@ pub mod __buffa {
             #[must_use]
             pub fn event_id(&self) -> &'_ str {
                 self.0.reborrow().event_id
+            }
+            /// Field 2: `short_reference_registered`
+            #[must_use]
+            pub fn short_reference_registered(&self) -> bool {
+                self.0.reborrow().short_reference_registered
             }
         }
         impl ::core::convert::From<

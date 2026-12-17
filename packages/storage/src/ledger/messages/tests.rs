@@ -332,6 +332,14 @@ async fn short_message_references(storage: &Storage) {
         storage.read_message(local.scope(), reference).await,
         Err(MessageError::FullIdRequired)
     ));
+    assert!(matches!(
+        storage.lookup_message(sender.scope(), reference).await.unwrap(),
+        MessageOutcome::Recorded(result) if result.receipt == first
+    ));
+    assert!(matches!(
+        storage.lookup_message(recipient.scope(), reference).await,
+        Err(MessageError::FullIdRequired)
+    ));
     let later = send(storage, &sender, cross_team, "A later Message").await;
     let body = "A colliding Message for a different recipient";
     let prepared = existing_prepare(
@@ -424,6 +432,10 @@ async fn short_message_references(storage: &Storage) {
             .unwrap(),
         None
     );
+    assert!(matches!(
+        storage.lookup_message(sender.scope(), reference).await,
+        Err(MessageError::FullIdRequired)
+    ));
     let original_binding = recipient.binding.clone();
     let moved = SeatBinding {
         session_id: "short-destination-other-session".into(),
@@ -2251,6 +2263,13 @@ async fn coordinator_notice_rebind_preserves_schedule(storage: &Storage) {
             .await
             .unwrap()
     );
+    assert_eq!(
+        storage
+            .admitted_message_notice_body(&admitted_id, node)
+            .await
+            .unwrap(),
+        None
+    );
     let bind = fixture_event(
         &format!("worker-bind:{}:old-generation:1", admitted_id.0),
         &admitted_id,
@@ -2282,6 +2301,21 @@ async fn coordinator_notice_rebind_preserves_schedule(storage: &Storage) {
             .is_some()
     );
 
+    assert_eq!(
+        storage
+            .admitted_message_notice_body(&admitted_id, node)
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("Admitted")
+    );
+    assert_eq!(
+        storage
+            .admitted_message_notice_body(&admitted_id, "different-node")
+            .await
+            .unwrap(),
+        None
+    );
     let mut tx = storage.begin_ledger_write().await.unwrap();
     for (sql, arg) in [
         (

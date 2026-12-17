@@ -131,51 +131,51 @@ immutable Team IDs. A text read of one exact Message prints its body or
 expiry notice without a repeated identity heading. Inbox listings still
 show the full Message ID and sender for selection and replies.
 
-Emit a final `[azami-delivery:v2 …]` trailer. A type indicator and unpadded
-base64url encode the binary suffix of a generated Delivery ID. The hook
-reconstructs the complete canonical ID. Custom IDs use a separate indicator
-and carry the full original value. The marker works after a Worker restart
-without an alias lookup. Keep detecting the shared `[azami-delivery:` prefix
-for continuation classification, including unreadable versions. The hook
-can also read version 1 receipts already in flight.
+Emit a final `[azami-delivery:v3 1234abcd]` trailer. Draw four bytes of OS
+randomness for each native bind and encode them as eight hexadecimal digits.
+The Server registers its SHA-256 digest and canonical Delivery ID atomically
+with the bind. A digest previously assigned to another bind is never reused.
+On collision, use the canonical Delivery ID encoded in the version 2 frame
+with its independent 128-bit challenge. The hook can read version 1 and 2
+frames already in flight.
 
-Generate 16 bytes of fresh OS randomness per native handoff and encode them
-as 22 base64url characters. The tag is a random bearer challenge bound by its
-existing SHA-256 digest, rather than a truncated MAC or a hash of the
-Delivery ID. The Server still checks the authenticated Worker, full Delivery
-ID, native session, admission, and existing receipt. The chance of guessing
-a particular live tag in `q` attempts is at most `q / 2^128`. A billion
-attempts gives less than `2^-98`. Copying a visible tag cannot authorize a
-different Delivery or session. Trailer syntax alone proves neither origin
-nor receipt. [Canonical base64url encoding](https://www.rfc-editor.org/rfc/rfc4648.html#section-5).
+The continuation classifier recognizes the shared `[azami-delivery:` prefix,
+including malformed versions. Receipt acceptance also requires the
+authenticated Worker, its original verified native session, a durable input
+admission, the bound challenge, and the existing receipt fence. Admission
+precedes submission. A matching marker in the same session can establish a
+receipt before the genuine input is consumed if it was copied or guessed.
+With one eligible bind and `q` blind guesses, the success probability is
+at most `q / 2^32`. It scales with the number of eligible binds if there
+are several. The eight-digit reference is an explicit trade-off for shorter
+routine notices. A visible marker can be copied in the same session, and
+hashing the reference does not make its 32 bits stronger.
 
-For the same eligible short references, the Worker rendered Japanese
-fixtures at 366 → 144 Unicode characters for a Message and 495 → 174
-for a Task, including line breaks and the correlation trailer. The Task
-fixture includes its unchanged nine-character body. The before renderer
-was commit f38c62e9.
+Include a live private Message of up to 2 KiB after admission when the
+verified native route can send it privately. It can persist in that agent's
+conversation history. Larger or unavailable bodies keep the scoped read
+command. The Codex adapter sends JSON-RPC directly to the protected local
+App Server WebSocket on Unix and verifies the socket peer's user. If the
+default control socket is absent, an App Server on stdio queues the input
+for a standalone session using the same thread ID and persisted queue.
+Neither route puts bodies in argv. An invalid socket never triggers a
+second route. [Codex queue implementation](https://github.com/openai/codex/blob/rust-v0.178.0/codex-rs/tui/src/session_queue_commands.rs). Claude Code uses
+its verified session socket. An enqueue acknowledgement does not record
+a receipt. The native TurnStarted hook still establishes the receipt.
 
-### Separate continuation classification from receipt evidence
+With the rendered Japanese fixtures, a Message pointer falls from 144 to
+85 Unicode characters, or 56 when the nine-character sample body is
+included. A Task notice with the same body falls from 174 to 136. The
+counts include line breaks and the trailer.
 
-An eight-hex-digit Delivery reference is sufficient for the continuation
-classifier. It treats any Azami marker, including one it cannot correlate, as
-input for which it must leave seats alone. A future public-only trailer can
-use a full Delivery ID if the Ledger cannot establish prefix uniqueness.
-
-A public reference cannot establish a receipt under the current native
-protocol. BeginDeliveryInput records permission before the Worker starts
-native submission. Neither the Codex queue process nor the Claude socket
-returns evidence that identifies the submitted input as the turn reported by
-the hook. A user submission in the same native session can reproduce a visible
-reference while a Delivery is admitted, even if native input has never been
-sent. Matching that reference and admission would allow a false
-TurnStarted and could settle an unresolved Delivery.
-
-Keep the current receipt challenge until the provider can supply independent
-submission evidence tied to the same Delivery and native turn, or until the
-product explicitly adopts public-only markers without this hook receipt on
-routes that lack such evidence. The continuation classifier does not require a
-receipt or a challenge to hold the seat in place.
+A seated sender can also look up an ordinary recorded send with `message
+write -c SHORT </dev/null`. The lookup shares the Message prefix query
+and the existing sender check. It cannot submit a Message, and its success
+output uses the complete Command ID. Recovery instructions for uncertain
+operations keep the immutable Team and complete Command ID. Task commands
+that can write still require the complete original Command ID. Owner rebind
+uses a signed target carrying the original placement, native session, and
+generation and keeps that signed value.
 
 ### Resolve Tasks across the Ledger and pin the selected Team
 

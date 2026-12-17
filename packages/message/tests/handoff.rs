@@ -189,6 +189,12 @@ fn public_delivery_reference_marks_input_without_proving_receipt() {
         "body\n\n[azami-delivery:v3 delivery:complete]",
     ] {
         assert!(DeliveryFrame::contains_marker(prompt));
-        assert!(DeliveryFrame::parse(prompt).is_none());
+        if prompt.ends_with("1234abcd]") {
+            let reference = DeliveryFrame::parse(prompt).unwrap();
+            assert_eq!(reference.delivery_id(), "1234abcd");
+            assert_eq!(reference.correlation_token(), "1234abcd");
+        } else {
+            assert!(DeliveryFrame::parse(prompt).is_none());
+        }
     }
 }

@@ -552,6 +552,46 @@ impl Storage {
         tx.finish(result).await
     }
 
+    /// Read a small, live Message for the private route of an admitted Delivery.
+    ///
+    /// # Errors
+    /// Returns a Ledger read failure.
+    pub async fn admitted_message_notice_body(
+        &self,
+        delivery: &DeliveryId,
+        node: &str,
+    ) -> Result<Option<String>, LedgerError> {
+        let mut tx = self.begin_ledger_read().await?;
+        let result = async {
+            let now = transaction_time_ms(&mut tx.0).await?;
+            let body_limit = match tx.connection() {
+                LedgerConnection::Sqlite(_) => "length(CAST(body AS BLOB))",
+                LedgerConnection::Postgres(_) => "octet_length(body)",
+            };
+            let sql = format!(
+                "SELECT body FROM azami_message_notices n
+                JOIN azami_messages m USING (command_id)
+                JOIN azami_message_bodies b ON b.sequence = m.sequence
+                WHERE n.delivery_id = $1 AND n.node_id = $2 AND n.state = 'admitted'
+                  AND n.deadline_ms > $3 AND m.expires_ms > $3 AND {body_limit} <= 2048"
+            );
+            let body = db!(
+                &mut tx,
+                |c| sqlx::query_scalar::<_, Vec<u8>>(sqlx::AssertSqlSafe(sql.as_str()))
+                    .bind(&delivery.0)
+                    .bind(node)
+                    .bind(now)
+                    .fetch_optional(c),
+                LedgerError::Read
+            )?;
+            body.map(String::from_utf8)
+                .transpose()
+                .map_err(|_| LedgerError::Read)
+        }
+        .await;
+        tx.finish(result).await
+    }
+
     /// Check whether an offered Message can use a short read command.
     ///
     /// # Errors

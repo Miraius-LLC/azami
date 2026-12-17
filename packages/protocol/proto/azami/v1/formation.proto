@@ -228,12 +228,15 @@ message BeginDeliveryInputRequest {
   string expected_session_id = 2;
   string connection_generation = 3;
   string bind_event_id = 4;
+  // The selected native input path keeps the prompt out of process arguments.
+  bool accepts_private_message_body = 5;
 }
 
 message BeginDeliveryInputResponse {
   string admission_event_id = 1;
   // The Worker measures this period from before sending the RPC.
   uint64 validity_ms = 2;
+  optional string private_message_body = 3;
 }
 
 message MemberCredentialBinding {
@@ -703,11 +706,14 @@ message BindDeliverySessionRequest {
   string connection_generation = 5;
   // The runtime-issued session ID expected from the agent hook.
   optional string native_session_id = 6;
+  // Candidate eight-digit reference digest. The full-ID token remains available on collision.
+  bytes short_reference_digest = 7;
 }
 
 message BindDeliverySessionResponse {
   // A matching retry returns the original Event ID.
   string event_id = 1;
+  bool short_reference_registered = 2;
 }
 
 // Correlates a hook observation with the binding saved before submission.

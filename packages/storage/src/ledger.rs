@@ -298,6 +298,7 @@ pub enum LedgerError {
     InvalidCommand,
     ReservedMemberId,
     TaskFullIdRequired,
+    DeliveryReferenceConflict,
     CommandConflict,
     TeamNameConflict,
     TeamNameUnchanged,
@@ -341,6 +342,7 @@ impl LedgerError {
             Self::InvalidCommand => "ledger_invalid_command",
             Self::ReservedMemberId => "reserved_member_id",
             Self::TaskFullIdRequired => "task_full_id_required",
+            Self::DeliveryReferenceConflict => "delivery_reference_conflict",
             Self::CommandConflict => "ledger_command_conflict",
             Self::TeamNameConflict => "team_name_conflict",
             Self::TeamNameUnchanged => "invalid_arguments",
@@ -418,6 +420,7 @@ impl std::fmt::Display for LedgerError {
             }
             Self::CommitUnknown => f.write_str("The ledger could not confirm COMMIT."),
             Self::TaskFullIdRequired => f.write_str("Select the Task by its full ID."),
+            Self::DeliveryReferenceConflict => f.write_str("The Delivery reference is already registered."),
             Self::ReservedMemberId => {
                 f.write_str("Choose a Member ID other than self or coordinator.")
             }
@@ -594,6 +597,30 @@ impl Storage {
         require_input_admission: bool,
         confirm_connection: impl FnOnce() -> Result<(), LedgerError> + Send,
     ) -> Result<LedgerCommandResult, LedgerError> {
+        self.append_worker_delivery_evidence_with_reference(
+            entry,
+            generation,
+            credential,
+            require_input_admission,
+            false,
+            confirm_connection,
+        )
+        .await
+    }
+
+    /// Appends evidence and registers a compact hook reference in the same transaction.
+    ///
+    /// # Errors
+    /// Returns a typed collision or the normal evidence write failure.
+    pub async fn append_worker_delivery_evidence_with_reference(
+        &self,
+        entry: &NewLedgerEvent,
+        generation: Option<&str>,
+        credential: Option<WorkerCredential<'_>>,
+        require_input_admission: bool,
+        register_reference: bool,
+        confirm_connection: impl FnOnce() -> Result<(), LedgerError> + Send,
+    ) -> Result<LedgerCommandResult, LedgerError> {
         if !matches!(
             entry.event.transition,
             RunTransition::BindDeliverySession { .. } | RunTransition::RecordDeliveryReceipt { .. }
@@ -607,6 +634,7 @@ impl Storage {
                 generation,
                 credential,
                 require_input_admission,
+                register_reference,
             },
             confirm_connection,
         )
@@ -1762,10 +1790,42 @@ impl Storage {
         transaction.finish(outcome).await
     }
 
-    /// Finds an existing Delivery in the authenticated Worker's Node.
+    /// Resolves a registered native Delivery reference digest.
     ///
     /// # Errors
-    /// Returns an error if reading the registration fails.
+    /// Returns a Ledger read failure.
+    pub async fn delivery_for_reference(
+        &self,
+        digest: &[u8; 32],
+    ) -> Result<Option<DeliveryId>, LedgerError> {
+        let mut read = self.begin_ledger_read().await?;
+        let result = match read.connection() {
+            LedgerConnection::Sqlite(c) => {
+                sqlx::query_scalar::<_, String>(
+                    "SELECT delivery_id FROM azami_delivery_references WHERE digest = $1",
+                )
+                .bind(digest.as_slice())
+                .fetch_optional(c)
+                .await
+            }
+            LedgerConnection::Postgres(c) => {
+                sqlx::query_scalar::<_, String>(
+                    "SELECT delivery_id FROM azami_delivery_references WHERE digest = $1",
+                )
+                .bind(digest.as_slice())
+                .fetch_optional(c)
+                .await
+            }
+        }
+        .map(|value| value.map(DeliveryId))
+        .map_err(|_| LedgerError::Read);
+        read.finish(result).await
+    }
+
+    /// Find the Team owning a Delivery on the authenticated Node.
+    ///
+    /// # Errors
+    /// Returns a Ledger read failure.
     pub async fn delivery_run_for_node(
         &self,
         delivery: &DeliveryId,
@@ -2065,6 +2125,42 @@ fn exact_delivery_admission(
                 RunTransition::AdmitDeliveryInput { delivery: admitted, admission }
                     if admitted == delivery && admission.generation == generation)
     })
+}
+
+async fn register_delivery_reference(
+    connection: LedgerConnection<'_>,
+    digest: &[u8; 32],
+    delivery: &DeliveryId,
+    command: &str,
+) -> Result<(), LedgerError> {
+    const SQL: &str = "INSERT INTO azami_delivery_references (digest, delivery_id, bind_command_id)
+        VALUES ($1, $2, $3)
+        ON CONFLICT (digest) DO UPDATE SET bind_command_id = excluded.bind_command_id
+        WHERE azami_delivery_references.delivery_id = excluded.delivery_id
+          AND azami_delivery_references.bind_command_id = excluded.bind_command_id
+        RETURNING delivery_id";
+    let result = match connection {
+        LedgerConnection::Sqlite(c) => {
+            sqlx::query_scalar::<_, String>(SQL)
+                .bind(digest.as_slice())
+                .bind(&delivery.0)
+                .bind(command)
+                .fetch_optional(c)
+                .await
+        }
+        LedgerConnection::Postgres(c) => {
+            sqlx::query_scalar::<_, String>(SQL)
+                .bind(digest.as_slice())
+                .bind(&delivery.0)
+                .bind(command)
+                .fetch_optional(c)
+                .await
+        }
+    }
+    .map_err(|_| LedgerError::Write)?;
+    result
+        .map(|_| ())
+        .ok_or(LedgerError::DeliveryReferenceConflict)
 }
 
 async fn delivery_run_for_node(
@@ -2667,6 +2763,7 @@ enum CommandWrite<'a> {
         generation: Option<&'a str>,
         credential: Option<WorkerCredential<'a>>,
         require_input_admission: bool,
+        register_reference: bool,
     },
     Seating(SeatingPreconditions<'a>),
     BoundMember {
@@ -3033,6 +3130,21 @@ async fn append_in_transaction(
         delivery, evidence, ..
     } = &first.event.transition
     {
+        if matches!(
+            &write,
+            CommandWrite::WorkerEvidence {
+                register_reference: true,
+                ..
+            }
+        ) {
+            register_delivery_reference(
+                transaction.connection(),
+                &evidence.token_digest,
+                delivery,
+                command,
+            )
+            .await?;
+        }
         let (history, holds) = managed_restart::history_with_holds(
             transaction,
             run,

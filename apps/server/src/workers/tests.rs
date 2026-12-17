@@ -2618,7 +2618,7 @@ id = 'lead'
                     session_id: "session".into(),
                     token_digest: [7; 32],
                 },
-                Some("native-session".into()),
+                (Some("native-session".into()), false),
                 Some(old),
                 || Ok(()),
             )
@@ -2744,7 +2744,7 @@ id = 'lead'
                 (node, Some((origin, &credential))),
                 &command,
                 evidence.clone(),
-                Some("native-session".into()),
+                (Some("native-session".into()), false),
                 Some(old),
                 || Ok(()),
             )
@@ -2761,7 +2761,7 @@ id = 'lead'
             (node, Some((origin, &credential))),
             &command,
             evidence,
-            Some("native-session".into()),
+            (Some("native-session".into()), false),
             Some("new-generation"),
             || Ok(()),
         )
@@ -4456,7 +4456,7 @@ id = 'lead'
                     session_id: "session".into(),
                     token_digest: [8; 32],
                 },
-                Some("native".into()),
+                (Some("native".into()), false),
                 Some(generation),
                 || Ok(()),
             )

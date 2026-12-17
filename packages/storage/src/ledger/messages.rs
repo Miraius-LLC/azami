@@ -950,6 +950,17 @@ impl Storage {
                 Err(error) => return Err(error),
             };
             let sender = announcements::Sender::Member(actor.clone());
+            if let Some(reference) = azami_formation::ShortReference::parse(command) {
+                let id = resolve_message_command(&mut tx, reference)
+                    .await?
+                    .ok_or(MessageError::FullIdRequired)?;
+                let result =
+                    lookup_outcome(&mut tx, &id, &sender, || (scope.confirm_live)(&actor)).await?;
+                return match result {
+                    MessageOutcome::Recorded(_) => Ok(result),
+                    _ => Err(MessageError::FullIdRequired),
+                };
+            }
             lookup_outcome(&mut tx, command, &sender, || (scope.confirm_live)(&actor)).await
         }
         .await;
@@ -1248,18 +1259,26 @@ pub(super) async fn message_reference_matches(
     reference: azami_formation::ShortReference,
     message: &str,
 ) -> Result<bool, LedgerError> {
+    Ok(resolve_message_command(tx, reference)
+        .await?
+        .is_some_and(|command| message.strip_prefix("message:") == Some(command.as_str())))
+}
+
+async fn resolve_message_command(
+    tx: &mut LedgerTransaction,
+    reference: azami_formation::ShortReference,
+) -> Result<Option<String>, LedgerError> {
     let low = format!("message-write-{reference}");
     let high = format!("{low}g");
     let matches = short_message_matches(tx, "$1", "$2");
     let sql = format!("SELECT MIN(command_id) FROM ({matches}) AS matches HAVING COUNT(*) = 1");
-    let command: Option<String> = query!(tx, |conn| {
+    query!(tx, |conn| {
         sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(low)
             .bind(high)
             .fetch_optional(conn)
     })
-    .map_err(|_| LedgerError::Read)?;
-    Ok(command.is_some_and(|command| message.strip_prefix("message:") == Some(command.as_str())))
+    .map_err(|_| LedgerError::Read)
 }
 
 // The existing unique command ID index constrains the range before selecting
