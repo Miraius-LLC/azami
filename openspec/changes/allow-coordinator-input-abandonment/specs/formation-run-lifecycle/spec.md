@@ -36,3 +36,14 @@ retain the same recovery operation through explicit Operator authority.
 - **WHEN** the CLI reports `delivery_input_unresolved`
 - **THEN** its guidance directs the coordinator to inspect Receipts and use
   `azami team abandon-input` if the outcome remains unknown after expiry
+
+#### Scenario: A compact hook Receipt and abandonment commit in either order
+
+- **WHEN** the authenticated Worker submits a matching `turn_started` Receipt
+  by short reference for the original admission, Bind, and native session
+- **THEN** a Receipt committed first prevents later abandonment
+- **AND** if abandonment committed first, the Receipt is appended as evidence,
+  including after Team end, while abandonment and Team state are preserved
+- **AND** replaying either recorded command with its original Command ID
+  adds no Event
+- **AND** recording the Receipt does not authorize another input attempt

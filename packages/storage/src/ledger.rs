@@ -585,7 +585,7 @@ impl Storage {
         .await
     }
 
-    /// Record evidence, optionally requiring an unresolved original admission for a new receipt.
+    /// Record evidence, optionally requiring the original admission for a new hook receipt.
     ///
     /// # Errors
     /// Returns an error for invalid evidence, credentials, or a failed ledger write.
@@ -2171,57 +2171,82 @@ fn active_delivery_bind<'a>(
         .map(|row| &row.entry)
 }
 
-async fn require_registered_bind_admission(
+async fn validate_receipt_admission(
     transaction: &mut LedgerWriteTx,
     rows: &[LedgerEvent],
-    delivery: &DeliveryId,
-) -> Result<bool, LedgerError> {
-    // Match the active Bind Event, independent of the ID and evidence in the
-    // receipt request. A retired reference does not change another bind.
+    entry: &NewLedgerEvent,
+    require_input_admission: bool,
+) -> Result<(), LedgerError> {
+    let RunTransition::RecordDeliveryReceipt {
+        delivery,
+        hook_evidence,
+        ..
+    } = &entry.event.transition
+    else {
+        return Err(LedgerError::InvalidCommand);
+    };
+    let invalid_evidence = LedgerError::DeliveryTransition(TransitionError::InvalidReceiptEvidence);
+    if require_input_admission && hook_evidence.is_none() {
+        return Err(invalid_evidence);
+    }
+    // Match the active Bind independent of the ID form in the receipt request.
+    // A reference for a retired Bind grants no authority over a replacement Bind.
     let Some(bind) = active_delivery_bind(rows, delivery) else {
-        return Ok(false);
+        return if require_input_admission {
+            Err(invalid_evidence)
+        } else {
+            Ok(())
+        };
     };
     let RunTransition::BindDeliverySession { evidence, .. } = &bind.event.transition else {
         return Err(LedgerError::InvalidEvent);
     };
-    let Some(command) = &bind.command_id else {
-        return Ok(false);
-    };
     const SQL: &str = "SELECT EXISTS (SELECT 1 FROM azami_delivery_references
         WHERE digest = $1 AND delivery_id = $2 AND bind_command_id = $3)";
-    let registered = match transaction.connection() {
-        LedgerConnection::Sqlite(connection) => {
-            sqlx::query_scalar::<_, bool>(SQL)
-                .bind(evidence.token_digest.as_slice())
-                .bind(&delivery.0)
-                .bind(command)
-                .fetch_one(connection)
-                .await
+    let registered = if let Some(command) = &bind.command_id {
+        match transaction.connection() {
+            LedgerConnection::Sqlite(connection) => {
+                sqlx::query_scalar::<_, bool>(SQL)
+                    .bind(evidence.token_digest.as_slice())
+                    .bind(&delivery.0)
+                    .bind(command)
+                    .fetch_one(connection)
+                    .await
+            }
+            LedgerConnection::Postgres(connection) => {
+                sqlx::query_scalar::<_, bool>(SQL)
+                    .bind(evidence.token_digest.as_slice())
+                    .bind(&delivery.0)
+                    .bind(command)
+                    .fetch_one(connection)
+                    .await
+            }
         }
-        LedgerConnection::Postgres(connection) => {
-            sqlx::query_scalar::<_, bool>(SQL)
-                .bind(evidence.token_digest.as_slice())
-                .bind(&delivery.0)
-                .bind(command)
-                .fetch_one(connection)
-                .await
-        }
+        .map_err(|_| LedgerError::Read)?
+    } else {
+        false
+    };
+    if !(registered || require_input_admission) {
+        return Ok(());
     }
-    .map_err(|_| LedgerError::Read)?;
-    if registered
-        && !rows.iter().any(|row| {
+
+    // Abandonment resolves the input fence but leaves the original admission
+    // available for validating evidence. The domain checks the outcome and
+    // matches the hook against the bound native session and token digest.
+    if entry.node_id.is_some()
+        && entry.node_id == bind.node_id
+        && rows.iter().any(|row| {
             row.entry.node_id == bind.node_id
                 && matches!(&row.entry.event.transition, RunTransition::AdmitDeliveryInput {
-            delivery: admitted, admission,
-        } if admitted == delivery && admission.bind_event_id == bind.event_id
-            && admission.expected_session_id == evidence.session_id)
+                    delivery: admitted, admission,
+                } if admitted == delivery && admission.bind_event_id == bind.event_id
+                    && admission.expected_session_id == evidence.session_id)
         })
     {
-        return Err(LedgerError::DeliveryTransition(
-            TransitionError::InvalidReceiptEvidence,
-        ));
+        Ok(())
+    } else {
+        Err(invalid_evidence)
     }
-    Ok(registered)
 }
 
 async fn delivery_run_for_node(
@@ -3640,12 +3665,19 @@ async fn project_command(
             Vec::new(),
         )
     };
-    let registered_bind =
-        if let RunTransition::RecordDeliveryReceipt { delivery, .. } = &first.event.transition {
-            require_registered_bind_admission(transaction, &rows, delivery).await?
-        } else {
-            false
-        };
+    if matches!(
+        first.event.transition,
+        RunTransition::RecordDeliveryReceipt { .. }
+    ) {
+        let require_input_admission = matches!(
+            &write,
+            CommandWrite::WorkerEvidence {
+                require_input_admission: true,
+                ..
+            }
+        );
+        validate_receipt_admission(transaction, &rows, first, require_input_admission).await?;
+    }
     let admissions = match (&write, &first.event.transition) {
         (
             CommandWrite::BoundMember {
@@ -3717,30 +3749,6 @@ async fn project_command(
         )
     {
         let projection = replay_delivery_projection(&history)?;
-        let hook_needs_unresolved = registered_bind
-            && matches!(
-                &first.event.transition,
-                RunTransition::RecordDeliveryReceipt {
-                    hook_evidence: Some(_),
-                    ..
-                }
-            );
-        if (hook_needs_unresolved
-            || matches!(
-                &write,
-                CommandWrite::WorkerEvidence {
-                    require_input_admission: true,
-                    ..
-                }
-            ))
-            && !matches!(&first.event.transition,
-                RunTransition::RecordDeliveryReceipt { delivery, hook_evidence: Some(_), .. }
-                    if projection.has_unresolved_delivery_input(delivery))
-        {
-            return Err(LedgerError::DeliveryTransition(
-                TransitionError::InvalidReceiptEvidence,
-            ));
-        }
         return apply_delivery_event(projection, &first.event);
     }
     match write {

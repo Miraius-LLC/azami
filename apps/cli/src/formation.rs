@@ -5159,6 +5159,10 @@ mod legacy_status_compatibility {
                         "the Operator can record the reason",
                         "the Team coordinator can record the reason",
                     )
+                    .replace(
+                        "If work is still needed,",
+                        "Before starting work manually, check whether it has already started in the target pane. If work is still needed,",
+                    )
                     .replace("azami inbox", "azami task list")
                     .replace("azami report", "azami task write");
                 expected["result"]["latest_pending_delivery"]["guidance"] = guidance.into();
