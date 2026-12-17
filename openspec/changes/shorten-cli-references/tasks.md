@@ -5,7 +5,7 @@
 - [x] 1.1 Add typed reference parsing and validate the existing full-ID paths. Reuse the shared Formation read and its authorization snapshot.
 - [ ] 1.2 Select an indexed Message prefix lookup on SQLite and PostgreSQL. Preserve expired identity metadata, bound the query, and confirm the statement and row counts against the full-ID read before selecting the implementation. Follow the experiment guide if comparing performance.
 - [ ] 1.3 Derive eligible short Message commands in the existing Worker notice path. Test the full fallback for missing, multiple, or different Teams in the recipient window and for an older or unknown receiving CLI. Test sent and received reads, unauthorized lookup, collisions with expired metadata, and unchanged body-free handoff frames on both backends.
-- [x] 1.4 Introduce a collision after a short notice is emitted. Verify the recipient can find the original full Message ID through a later authorized JSON inbox page and the sender can reconcile with the original full Command ID and empty stdin without sending again.
+- [ ] 1.4 Introduce a collision after a short notice is emitted. Verify the recipient can find the original full Message ID through a later authorized JSON inbox page and the sender can reconcile with the original full Command ID and empty stdin without sending again.
 
 ## 2. Task references and command syntax
 
