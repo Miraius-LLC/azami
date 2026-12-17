@@ -5101,6 +5101,7 @@ async fn check_coordinator_recovery(database: Option<&str>) {
     let stale = candidate["result"]["candidates"][0]["target"]
         .as_str()
         .unwrap();
+    assert!(azami_formation::ShortReference::parse(stale).is_some());
     assert!(!candidate.to_string().contains("leader-session-b"));
     assert!(!candidate.to_string().contains(MESSAGE_BODY));
 
@@ -5227,7 +5228,12 @@ async fn check_coordinator_recovery(database: Option<&str>) {
     publish(3, false).await;
     let (success, restored_full) = fixture.invoke(binary, &preview).await;
     assert!(success, "{restored_full}");
-    assert_eq!(restored_full["result"]["candidates"][0]["target"], target);
+    let restored_target = &restored_full["result"]["candidates"][0];
+    assert_eq!(
+        restored_target["target_id"],
+        full["result"]["candidates"][0]["target_id"]
+    );
+    assert_ne!(restored_target["target"], target);
     let observed = operator
         .read_picker_view(Default::default())
         .await
@@ -5265,6 +5271,12 @@ async fn check_coordinator_recovery(database: Option<&str>) {
         "--command-id",
         "recover-coordinator",
     ];
+    // The alias was issued by the previous Server. The new Server needs
+    // a fresh observation of the original candidate's exact binding.
+    stop(&mut worker).await;
+    fixture.restart(binary).await;
+    let (mut worker, _) = start_worker_after(&fixture, binary, &operator, Some(&observed)).await;
+
     let mut mixed = cmd.to_vec();
     mixed.push("--reconcile");
     let (success, rejected) = fixture.invoke(binary, &mixed).await;
@@ -5585,16 +5597,9 @@ async fn check_member_rebind(database: Option<&str>) {
         .as_str()
         .unwrap();
     assert_ne!(apply[3], target);
-    let alternate = format!(
-        "rebind-v1-{}",
-        apply[3]
-            .strip_prefix("rebind-v1-")
-            .unwrap()
-            .to_ascii_uppercase(),
-    );
-    assert_ne!(apply[3], alternate);
+    assert!(azami_formation::ShortReference::parse(apply[3]).is_some());
     let mut noncanonical = apply;
-    noncanonical[3] = &alternate;
+    noncanonical[3] = "bad-ref!";
     let refused = fixture
         .invoke_from(binary, PANE, &noncanonical, None, false)
         .await;

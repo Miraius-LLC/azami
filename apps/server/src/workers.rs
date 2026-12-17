@@ -136,6 +136,7 @@ pub(crate) struct WorkerTransport {
     lifetimes: ServerCredentialLifetimes,
     delivery_input_timing: DeliveryInputTiming,
     hashes: crate::config::TokenHashes,
+    rebind_epoch: Option<String>,
     admission: tokio::sync::Mutex<()>,
     server_phase: Option<tokio::sync::watch::Receiver<crate::ServerPhase>>,
 }
@@ -157,6 +158,7 @@ impl WorkerTransport {
             lifetimes,
             delivery_input_timing: DeliveryInputTiming::default(),
             hashes,
+            rebind_epoch: random_identifier().ok(),
             admission: tokio::sync::Mutex::new(()),
             server_phase: None,
         }

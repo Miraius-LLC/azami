@@ -10,7 +10,8 @@ another Member discards continuity the coordinator needs.
 
 - Add explicit `azami member rebind MEMBER TARGET [--team TEAM]` for
   the current coordinator. The picker confirms the exact existing
-  placement and the replacement binding on the same enrolled Node.
+  placement and the replacement binding on the same enrolled Node. The
+  preview returns an eight-digit confirmation reference valid for five minutes.
 - Preserve the Member ID, Role, Task IDs and history. A replacement
   Delivery stays in the original lineage and requires definitive
   non-submission recorded for the head's exact admission. Retire old

@@ -1463,8 +1463,12 @@ pub(super) async fn rebind_member(
         as_member: String::new(),
     };
     let command_id = args.command_id();
+    let target = args.target.as_ref().map(|target| {
+        azami_formation::ShortReference::parse(target)
+            .map_or_else(|| target.clone(), |reference| reference.to_string())
+    });
     let lookup = args.operator && args.target.is_none() && command_id.is_some();
-    let intent = match (args.target.as_deref(), lookup) {
+    let intent = match (target.as_deref(), lookup) {
         (Some(target), _) => Intent::MemberRebind {
             member: &args.member,
             target,
@@ -1548,7 +1552,7 @@ pub(super) async fn rebind_member(
         let selected = actor(&proof)?;
         (proof, selected)
     };
-    let request = match (args.target.as_ref(), command_id.as_ref()) {
+    let request = match (target.as_ref(), command_id.as_ref()) {
         (target, Some(id)) => WireCommand::from(RebindMember {
             team_id: selected.run.clone(),
             member_id: args.member.clone(),
