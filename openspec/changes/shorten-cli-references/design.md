@@ -19,15 +19,21 @@ invocation, excluding the newline. Candidate commands describe this proposal.
 
 | Surface | Current shape | Proposed routine shape | Survey example |
 | --- | --- | --- | --- |
-| Message notice and exact read | `azami message read 'message:message-write-…' --team='run:…'` | `azami message read 1a2b3c4d` | 141 → 27 |
+| Worker Message notice · exact read | `azami message read 'message:message-write-…' --team='run:…'` | `azami message read 1a2b3c4d` | 141 → 27 |
 | Same-Team Message reply | `azami message write member --member 'member-8' --team 'run:…'` | `azami message write member member-8` | 80 → 35 |
-| Message receipt lookup | `azami message write --team='run:…' --command-id='message-write-…' </dev/null` | Use `-c` with the same full values and stdin guard | 158 → 148 |
+| Sender recovery · Message receipt lookup | `azami message write --team='run:…' --command-id='message-write-…' </dev/null` | `azami message write --team='run:…' -c 'message-write-…' </dev/null` | 158 → 148 |
 | Task exact report read | `azami task read 'task:assign-…' --team='run:…'` | `azami task read 1234abcd` | 96 → 24 |
-| Task Report with an explicit target | `azami task write --team='run:…' --task='task:assign-…' --kind result` | `azami task write 1234abcd --team='run:…' -k result` | 118 → 69 |
+| Worker Task Delivery · Result instruction | `azami task write --team='run:…' --task='task:assign-…' --kind result` | `azami task write 1234abcd -k result` | 118 → 35 |
+| Worker Task Delivery · scope and acceptance | `azami task list --team='run:…' --json` | `azami task list --json` | 56 → 22 |
+| Report recovery · retry with the original Result input | `azami task write --team='run:…' --task='task:assign-…' --kind=result --command-id='report-…'` | `azami task write 'task:assign-…' --team='run:…' -k result -c 'report-…'` | 173 → 152 |
 | Interactive Team status | `azami team show --team='run:…'` | `azami team show` or `azami team show example` | 49 → 15 with an inferred seat |
 
 The existing single-eligible-Task form `azami task write --kind result` is
 already 30 characters. A short explicit Task selector serves a different case.
+The notice and Task Delivery reductions apply only when the short output is
+eligible. Collision fallback, inbox paging, saved targets, and Machine
+trailers are excluded from these savings. The Task Delivery counts cover its
+two command lines and exclude labels, header IDs and the body.
 The reference shape comes from
 [Message ID construction](../../../packages/storage/src/ledger/messages.rs#L254)
 and [Task ID construction](../../../apps/server/src/run_commands.rs#L785).
@@ -80,9 +86,12 @@ that specific Message in the chosen Team.
 If the reference has no authorized match, return the existing generic
 not-found response. If there are two authorized matches, a typed ambiguity
 may direct the caller to copy a full ID from an authorized record. If a
-conflict includes a hidden Message, use the same generic refusal and recovery
-hint as an unavailable reference. Return no hidden IDs, counts, or Team
-names. The short form never selects the newest matching row. Expired bodies
+collision cannot be established from authorized results, use the same generic
+refusal and recovery hint as an unavailable reference. Return no hidden IDs,
+counts, Team names, or content. A caller who already knows a visible reference
+may infer that another matching record exists if the short lookup later
+refuses while the full ID still works. This is an accepted limit of
+Ledger-wide uniqueness in the single-Operator deployment. Expired bodies
 still reserve their references through retained Message metadata
 ([read and retention paths](../../../packages/storage/src/ledger/messages.rs#L1258)).
 Do not enable abbreviated reads in a future design that removes this metadata
@@ -90,36 +99,44 @@ unless it preserves the non-redirection rule.
 
 Use an indexed prefix range or a derived indexed column over the current
 canonical keys. Check uniqueness and authorization in the current read
-transaction. A notification may carry a short reference only when its
-eligibility has been checked in the existing recovery scan snapshot, using
-a set-based lookup for the scanned batch. A later collision can make an
-already-issued reference fail safely. Keep the full-ID scoped notice command
-as the fallback when an abbreviated command cannot be emitted, including
-when the existing compatibility policy calls for the previous output. The
-offer and handoff trailer retain their full IDs and tokens.
+transaction. Check eligibility in the existing recovery scan snapshot with
+a set-based lookup for the scanned batch. In addition, emit a short Message
+notice only when the recipient's window and session select the intended
+Team uniquely and the CLI that receives the notice is known to accept the
+short syntax. Worker or Server version alone cannot establish this for a
+CLI on the recipient's PATH. If either fact is unknown, use the full Message
+ID and explicit immutable Team in the notice. The offer and handoff trailer
+retain their full IDs and tokens.
 
-### Resolve Tasks against the selected Team's history
+After a later collision, the recipient can open the original Team's
+authorized inbox with `azami message read --team='run:…' --json`, follow
+the returned page token with `--page-token`, and copy the full
+`message_id` for an exact read. The sender can look up the recorded outcome
+with the original immutable Team, full Command ID, and `</dev/null`.
+This is a receipt lookup and does not send another Message.
 
-Task references are scoped by immutable Team identity and use the full
-retained Task history, independent of the open list, page size, cancellation,
-or closure. Check the operation's actual visibility and authority. A
-conflict with a hidden Task produces a generic refusal without revealing it.
-Resolve all explicit wait targets before starting the Reader, deduplicate
-canonical targets under the existing rules, and build continuations from
-the resolved full IDs and original Team. An omitted Team can use one
-applicable verified seat for read and initial wait. Multiple seats never
-trigger an across-Team prefix search.
+### Resolve Tasks across the Ledger and pin the selected Team
 
-For a first Report with a short explicit Task target, require
-`--team run:…`. Carry the full resolved target through shared entry, pin it
-to the prepared operation, and revalidate its authority and state before
-writing. Do not resolve it a second time to a different Task. Any retry or
-result recovery advice uses the original Team, full Task and Command IDs,
-kind, and input as applicable. Task close and cancel keep their current
-explicit full target requirement in this change. Generated Task notices
-that must remain useful after a seat change retain full scoped commands.
-Human Task lists and status can prefer a unique eight-digit reference with
-the full identity still available in JSON.
+Use the same Ledger-wide uniqueness rule for Task references, with the
+retained Task identity consisting of the immutable Team and the full Task
+ID. Count closed, canceled, and expired records as well as open Tasks.
+If a full Task ID occurs in two Teams, they count as two identities.
+The lookup is independent of list filters and pages. A unique candidate
+is usable only in the already selected Team and under its ordinary
+authority. The conflict diagnostic and its inference limit are the same
+as for Messages.
+
+For reads, an initial wait, and a first Report, one applicable verified
+seat can supply the Team. Several applicable seats need explicit selection.
+Resolve the first Report or wait targets in Prepare and carry the full
+IDs and immutable Team into Execute, continuations and reconciliation.
+Deduplicate wait targets under the existing rules and revalidate authority
+and state before writing. A retry or result recovery command uses the
+original full Task and Command IDs, Team, kind, and input as applicable.
+Task close and cancel keep their explicit full targets. A Task Delivery can
+shorten its routine Result and scope commands only with a unique Task
+reference, an unambiguous recipient Team, and a verified compatible CLI.
+Otherwise, use full scoped commands.
 
 ### Shorten commands without changing their meaning
 
@@ -128,8 +145,9 @@ source Team. Use that in everyday help, skill, and reply examples. Add
 `message write member MEMBER` alongside the flagged spelling, with the same
 explicit recipient requirement and conflict handling for simultaneous forms.
 Use exact active Team names for interactive targets when the name is
-unambiguous. Preserve `run:` for immutable identifiers, saved cross-Team
-addresses and name-like reserved words such as `member` or `coordinator`.
+unambiguous. Preserve `run:` for recovery, saved cross-Team addresses,
+close and other operations requiring immutable targets, and name-like
+reserved words such as `member` or `coordinator`.
 Never infer an explicit destination or strip `run:` into a reusable name.
 
 Keep `--command-id` and add `-c` where Message and Task guidance repeats the
@@ -157,10 +175,13 @@ indexes exposed as IDs, and stored events keep their durable values.
 
 An eight-digit namespace can collide even for uniform IDs. Keeping the full
 fallback avoids an allocation registry, and retaining expired identity
-metadata prevents reuse after body expiry. Global Message collision checks
-have a broader index range than endpoint checks. Measure SQL statement and
-row counts on both backends before selecting the index. Use bounded exact
-range lookups, avoid replaying histories to answer Message references, and
-do not add a separate client round trip. For Tasks reuse the scoped
-projection already needed by the relevant command. An index or additive wire
-field should follow existing migration and compatibility policy if needed.
+metadata prevents reuse after expiry. Ledger-wide collision checks have
+a broader index range than Team or endpoint checks. Use bounded lookups
+and compare SQL statement and row counts on both backends. If the current
+Task storage cannot answer the global lookup from an index, use a derived
+prefix-to-identity index maintained in the same transaction as Task creation
+and backfilled from retained history. Keep short Task references disabled
+until that index covers the Ledger. Continue using the scoped projection for
+authorization and command execution. Avoid per-command history replay and a
+separate client round trip. Apply the existing migration and compatibility
+policy to any additive index or wire field.
