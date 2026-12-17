@@ -1113,6 +1113,7 @@ impl ::buffa::Enumeration for DeliveryNonSubmissionReason {
 pub enum DeliveryAbandonmentReason {
     DELIVERY_ABANDONMENT_REASON_UNSPECIFIED = 0i32,
     DELIVERY_ABANDONMENT_REASON_OPERATOR_REPORTED_UNKNOWN_OUTCOME = 1i32,
+    DELIVERY_ABANDONMENT_REASON_COORDINATOR_REPORTED_UNKNOWN_OUTCOME = 2i32,
 }
 impl DeliveryAbandonmentReason {
     ///Idiomatic alias for [`Self::DELIVERY_ABANDONMENT_REASON_UNSPECIFIED`]; `Debug` prints the variant name.
@@ -1121,6 +1122,9 @@ impl DeliveryAbandonmentReason {
     ///Idiomatic alias for [`Self::DELIVERY_ABANDONMENT_REASON_OPERATOR_REPORTED_UNKNOWN_OUTCOME`]; `Debug` prints the variant name.
     #[allow(non_upper_case_globals)]
     pub const OperatorReportedUnknownOutcome: Self = Self::DELIVERY_ABANDONMENT_REASON_OPERATOR_REPORTED_UNKNOWN_OUTCOME;
+    ///Idiomatic alias for [`Self::DELIVERY_ABANDONMENT_REASON_COORDINATOR_REPORTED_UNKNOWN_OUTCOME`]; `Debug` prints the variant name.
+    #[allow(non_upper_case_globals)]
+    pub const CoordinatorReportedUnknownOutcome: Self = Self::DELIVERY_ABANDONMENT_REASON_COORDINATOR_REPORTED_UNKNOWN_OUTCOME;
 }
 impl ::core::default::Default for DeliveryAbandonmentReason {
     fn default() -> Self {
@@ -1140,6 +1144,11 @@ impl ::buffa::Enumeration for DeliveryAbandonmentReason {
                     Self::DELIVERY_ABANDONMENT_REASON_OPERATOR_REPORTED_UNKNOWN_OUTCOME,
                 )
             }
+            2i32 => {
+                ::core::option::Option::Some(
+                    Self::DELIVERY_ABANDONMENT_REASON_COORDINATOR_REPORTED_UNKNOWN_OUTCOME,
+                )
+            }
             _ => ::core::option::Option::None,
         }
     }
@@ -1153,6 +1162,9 @@ impl ::buffa::Enumeration for DeliveryAbandonmentReason {
             }
             Self::DELIVERY_ABANDONMENT_REASON_OPERATOR_REPORTED_UNKNOWN_OUTCOME => {
                 "DELIVERY_ABANDONMENT_REASON_OPERATOR_REPORTED_UNKNOWN_OUTCOME"
+            }
+            Self::DELIVERY_ABANDONMENT_REASON_COORDINATOR_REPORTED_UNKNOWN_OUTCOME => {
+                "DELIVERY_ABANDONMENT_REASON_COORDINATOR_REPORTED_UNKNOWN_OUTCOME"
             }
         }
     }
@@ -1168,6 +1180,11 @@ impl ::buffa::Enumeration for DeliveryAbandonmentReason {
                     Self::DELIVERY_ABANDONMENT_REASON_OPERATOR_REPORTED_UNKNOWN_OUTCOME,
                 )
             }
+            "DELIVERY_ABANDONMENT_REASON_COORDINATOR_REPORTED_UNKNOWN_OUTCOME" => {
+                ::core::option::Option::Some(
+                    Self::DELIVERY_ABANDONMENT_REASON_COORDINATOR_REPORTED_UNKNOWN_OUTCOME,
+                )
+            }
             _ => ::core::option::Option::None,
         }
     }
@@ -1175,6 +1192,7 @@ impl ::buffa::Enumeration for DeliveryAbandonmentReason {
         &[
             Self::DELIVERY_ABANDONMENT_REASON_UNSPECIFIED,
             Self::DELIVERY_ABANDONMENT_REASON_OPERATOR_REPORTED_UNKNOWN_OUTCOME,
+            Self::DELIVERY_ABANDONMENT_REASON_COORDINATOR_REPORTED_UNKNOWN_OUTCOME,
         ]
     }
 }
@@ -12465,7 +12483,7 @@ impl ::buffa::ExtensionSet for DeliveryDeferralNotice {
         &mut self.__buffa_unknown_fields
     }
 }
-/// The Operator recorded an unknown outcome after the input lease expired.
+/// Records an unknown input outcome after the input lease and grace period expire.
 #[derive(Clone, PartialEq, Default)]
 pub struct DeliveryAbandonmentNotice {
     /// Field 1: `delivery_id`
@@ -49121,7 +49139,7 @@ pub mod __buffa {
             type View<'a> = DeliveryDeferralNoticeView<'a>;
             type ViewHandle = DeliveryDeferralNoticeOwnedView;
         }
-        /// The Operator recorded an unknown outcome after the input lease expired.
+        /// Records an unknown input outcome after the input lease and grace period expire.
         #[derive(Clone, Debug, Default)]
         pub struct DeliveryAbandonmentNoticeView<'a> {
             /// Field 1: `delivery_id`

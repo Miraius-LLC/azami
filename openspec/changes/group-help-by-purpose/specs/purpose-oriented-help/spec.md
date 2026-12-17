@@ -24,7 +24,7 @@ Stage 2 features as commands.
 
 - **WHEN** root help is rendered
 - **THEN** human setup is one azami help setup navigation line
-- **AND** the topic covers setup objects, skill maintenance and Operator-only team abandon-input without granting agent authority
+- **AND** the topic covers setup objects, skill maintenance and Team-scoped input abandonment for the coordinator or owning Operator
 
 ### Requirement: Provide short and detailed help
 

@@ -298,10 +298,16 @@ fn wire_abandonment(
     DeliveryAbandonmentNotice {
         delivery_id: notice.delivery.0,
         assignment_id: notice.task.0,
-        reason: if notice.operator_reported {
-            DeliveryAbandonmentReason::OperatorReportedUnknownOutcome
-        } else {
-            DeliveryAbandonmentReason::Unspecified
+        reason: match notice.source {
+            azami_application::DeliveryAbandonmentSource::Unspecified => {
+                DeliveryAbandonmentReason::Unspecified
+            }
+            azami_application::DeliveryAbandonmentSource::Operator => {
+                DeliveryAbandonmentReason::OperatorReportedUnknownOutcome
+            }
+            azami_application::DeliveryAbandonmentSource::Coordinator => {
+                DeliveryAbandonmentReason::CoordinatorReportedUnknownOutcome
+            }
         }
         .into(),
         detail: notice.detail,
