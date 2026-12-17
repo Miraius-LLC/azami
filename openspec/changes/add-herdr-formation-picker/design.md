@@ -41,7 +41,9 @@ popup. No popup-specific durable record is needed for this stage.
 
 Once creation is confirmed, the popup offers the localized coordinator
 guide once to the pane that opened it, using the Herdr provider boundary.
-See the [first coordinator notice](../../../docs/research/first-coordinator-notice.md).
+See the [first coordinator notice](../../../docs/research/first-coordinator-notice.md). The guide names the
+enrolled Worker that created the Team as its source. The popup continues to
+show the committed Team even if Herdr's response is lost.
 
 Teams retains its existing authorized reads and Settings its existing
 read-only view. Popup recovery across process

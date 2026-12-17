@@ -263,6 +263,17 @@ pub(super) async fn exercise(
     assert_eq!(prompts[0]["params"]["target"], "lead-pane");
     let text = prompts[0]["params"]["text"].as_str().unwrap();
     assert_eq!(text.lines().count(), 4, "{text}");
+    assert!(
+        text.lines().next().is_some_and(|line| {
+            line.contains(if ja {
+                "を作成した Worker"
+            } else {
+                "The Worker that created"
+            }) && line.contains("demo")
+                && line.contains(&listed[0].team_id)
+        }),
+        "{text}"
+    );
     assert!(text.contains(&listed[0].team_id), "{text}");
     assert!(text.contains("`azami skills show coordinator`"), "{text}");
     assert!(
