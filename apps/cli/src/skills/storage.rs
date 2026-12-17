@@ -7,6 +7,7 @@ use std::{
 };
 
 const MANIFEST: &str = ".azami-owned.json";
+const STOCK_REVISIONS: &str = include_str!("../../assets/skill-revisions.txt");
 type CodexDisabled = [Option<usize>; BUNDLES.len()];
 
 #[derive(Default)]
@@ -436,9 +437,6 @@ impl Context {
             }
         }
         for (agent, bundle) in targets(&selected, skipped) {
-            for retained in self.retained(agent, bundle)? {
-                preview(agent, &retained, Notice::Retained);
-            }
             self.change(agent, bundle, !uninstall, &mut preview)?;
         }
         let entries = self.entries(&selected, rechecked.disabled, skipped)?;
@@ -554,13 +552,86 @@ impl Context {
         paths.sort();
         Ok(paths)
     }
-    fn change(
+    fn discard_stock_backup(
+        &self,
+        agent: Agent,
+        bundle: &Bundle,
+        work: &Path,
+    ) -> Result<bool, SkillsError> {
+        let prefix = format!("{}-{}-unix-ms-", agent.name(), bundle.name);
+        let ordinary_name = work
+            .file_name()
+            .and_then(|name| name.to_str())
+            .and_then(|name| name.strip_prefix(&prefix))
+            .and_then(|name| name.split_once('-'))
+            .is_some_and(|(stamp, suffix)| {
+                !stamp.is_empty()
+                    && stamp.bytes().all(|b| b.is_ascii_digit())
+                    && suffix.len() == 6
+                    && suffix.bytes().all(|b| b.is_ascii_alphanumeric())
+            });
+        if !ordinary_name || self.validate_path(work).is_err() {
+            return Ok(false);
+        }
+        let mut entries = fs::read_dir(work).map_err(|e| io_error(work, e))?;
+        if !entries
+            .next()
+            .transpose()
+            .map_err(|e| io_error(work, e))?
+            .is_some_and(|entry| entry.file_name() == "previous")
+            || entries.next().is_some()
+        {
+            return Ok(false);
+        }
+        let previous = work.join("previous");
+        let agents = previous.join("agents");
+        let Ok(guard) = ParentGuard::capture(self, &agents) else {
+            return Ok(false);
+        };
+        let Ok(manifest) = owned(&previous, &self.path(agent, bundle), agent, bundle) else {
+            return Ok(false);
+        };
+        let fingerprint = format!(
+            "{} {} {} {}",
+            bundle.name,
+            manifest.revision,
+            manifest.files["SKILL.md"],
+            manifest.files["agents/openai.yaml"],
+        );
+        if !STOCK_REVISIONS.lines().any(|line| line == fingerprint) {
+            return Ok(false);
+        }
+        guard.check(self)?;
+        for path in ["SKILL.md", "agents/openai.yaml", MANIFEST] {
+            let path = previous.join(path);
+            fs::remove_file(&path).map_err(|e| io_error(&path, e))?;
+        }
+        for path in [&agents, &previous, work] {
+            fs::remove_dir(path).map_err(|e| io_error(path, e))?;
+        }
+        Ok(true)
+    }
+
+    pub(super) fn change(
         &self,
         agent: Agent,
         b: &Bundle,
         install: bool,
         notice: &mut impl FnMut(Agent, &Path, Notice),
     ) -> Result<(), SkillsError> {
+        let outcome = self.publish(agent, b, install);
+        let retained = (|| {
+            for path in self.retained(agent, b)? {
+                if !install || outcome.is_err() || !self.discard_stock_backup(agent, b, &path)? {
+                    notice(agent, &path, Notice::Retained);
+                }
+            }
+            Ok(())
+        })();
+        outcome.and(retained)
+    }
+
+    fn publish(&self, agent: Agent, b: &Bundle, install: bool) -> Result<(), SkillsError> {
         let dest = self.path(agent, b);
         let old = if exists(&dest)? {
             Some(owned(&dest, &dest, agent, b)?)
@@ -646,10 +717,7 @@ impl Context {
             .check(self)
             .and_then(|()| match fs::remove_dir(&work) {
                 Ok(()) => Ok(()),
-                Err(e) if e.kind() == io::ErrorKind::DirectoryNotEmpty => {
-                    notice(agent, &work, Notice::Retained);
-                    Ok(())
-                }
+                Err(e) if e.kind() == io::ErrorKind::DirectoryNotEmpty => Ok(()),
                 Err(e) => Err(io_error(&work, e)),
             });
         result.and(cleanup)
