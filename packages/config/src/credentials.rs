@@ -91,6 +91,41 @@ pub enum CredentialSource {
     ProtectedFile,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RemovalStatus {
+    Cleared,
+    Unconfirmed,
+}
+
+impl RemovalStatus {
+    fn from_result<T, E>(result: Result<T, E>) -> Self {
+        if result.is_ok() {
+            Self::Cleared
+        } else {
+            Self::Unconfirmed
+        }
+    }
+}
+
+#[derive(Debug)]
+pub struct ClientCredentialSave {
+    pub source: CredentialSource,
+    pub protected_file_cleanup: Option<RemovalStatus>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+pub struct CredentialRemoval {
+    pub keyring: RemovalStatus,
+    pub protected_file: RemovalStatus,
+}
+
+impl CredentialRemoval {
+    pub fn confirmed(self) -> bool {
+        self.keyring == RemovalStatus::Cleared && self.protected_file == RemovalStatus::Cleared
+    }
+}
+
 impl CredentialSource {
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -132,6 +167,10 @@ pub trait CredentialKeyring {
     fn read(&self, target: &CredentialTarget) -> Result<Option<SecretString>, KeyringError>;
 
     fn write(&self, target: &CredentialTarget, secret: &SecretString) -> Result<(), KeyringError>;
+
+    fn forget(&self, _target: &CredentialTarget) -> Result<(), KeyringError> {
+        Err(KeyringError::Unavailable)
+    }
 }
 
 #[derive(Default)]
@@ -164,6 +203,13 @@ impl CredentialKeyring for OsKeyring {
         Self::entry(target)?
             .set_password(secret.expose_secret())
             .map_err(keyring_write_error)
+    }
+
+    fn forget(&self, target: &CredentialTarget) -> Result<(), KeyringError> {
+        match Self::entry(target)?.delete_credential() {
+            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+            Err(error) => Err(keyring_access_error(error)),
+        }
     }
 }
 
@@ -337,7 +383,56 @@ impl<K: CredentialKeyring> CredentialStore<K> {
         target: &CredentialTarget,
         enrollment: Result<SecretString, EnrollmentRejected>,
     ) -> Result<CredentialSource, CredentialError> {
-        let secret = enrollment?;
+        self.save(target, enrollment?)
+    }
+
+    /// Save an explicitly supplied Client credential for the canonical origin.
+    pub fn save_client(
+        &self,
+        origin: &str,
+        secret: SecretString,
+    ) -> Result<ClientCredentialSave, CredentialError> {
+        let target = CredentialTarget::new(origin, CredentialScope::Client)?;
+        let source = self.save(&target, secret)?;
+        let protected_file_cleanup = (source == CredentialSource::Keyring)
+            .then(|| RemovalStatus::from_result(self.forget_file(&target)));
+        Ok(ClientCredentialSave {
+            source,
+            protected_file_cleanup,
+        })
+    }
+
+    /// Forget both stored forms of the Client credential without reading its value.
+    pub fn forget_client(&self, origin: &str) -> Result<CredentialRemoval, CredentialError> {
+        let target = CredentialTarget::new(origin, CredentialScope::Client)?;
+        let keyring = self.keyring.forget(&target);
+        let protected_file = self.forget_file(&target);
+        Ok(CredentialRemoval {
+            keyring: RemovalStatus::from_result(keyring),
+            protected_file: RemovalStatus::from_result(protected_file),
+        })
+    }
+
+    fn forget_file(&self, target: &CredentialTarget) -> Result<(), CredentialError> {
+        if self.directory.is_none() {
+            return Err(CredentialError::MissingDirectory);
+        }
+        if let Some(root) = self.open_directory(false)? {
+            let name = target.filename();
+            open_credential(&root, &name)?;
+            match unix::unlinkat(&root, name.as_str(), AtFlags::empty()) {
+                Ok(()) | Err(Errno::NOENT) => {}
+                Err(_) => return Err(CredentialError::FileOperation),
+            }
+        }
+        Ok(())
+    }
+
+    fn save(
+        &self,
+        target: &CredentialTarget,
+        secret: SecretString,
+    ) -> Result<CredentialSource, CredentialError> {
         validate(&secret)?;
         if target.scope == CredentialScope::Client {
             match self.keyring.write(target, &secret) {
