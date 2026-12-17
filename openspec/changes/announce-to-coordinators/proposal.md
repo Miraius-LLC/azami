@@ -14,8 +14,9 @@ to each Team.
   Operator on the connected Server. A seated sender excludes every
   coordinator seat sharing their verified Node, pane, and session.
   An Operator includes every eligible coordinator.
-- Reuse private Messages and native notices for each recipient. Refuse
-  over-limit audiences before preparing a write.
+- Record private Messages for each recipient and use at most one native notice
+  per shared Node, pane, and session binding. Refuse over-limit audiences
+  before preparing a write.
 - Return one public Command ID for read-only lookup. Show the recorded
   count and each recipient's notice state. Any reply address comes from
   the text supplied by the sender.
