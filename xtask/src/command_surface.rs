@@ -24,10 +24,13 @@
 //! panic messages. Rust literals passed indirectly to output remain candidates.
 //! The azami rendered_help integration test checks the executable's help using
 //! the same matching rules.
+//! Private values are checked in all tracked Markdown, Fluent, and skill YAML,
+//! including historical guidance. Diagnostics identify the form without the value.
 use std::{collections::BTreeSet, fs, path::Path};
 use syn::visit::{self, Visit};
 
 mod matching;
+mod private_values;
 
 use matching::{matches, rendered_line_forms, scan_presentation};
 
@@ -48,6 +51,13 @@ struct Finding {
     path: String,
     line: usize,
     form: &'static str,
+    kind: FindingKind,
+}
+
+#[derive(Debug, Eq, Ord, PartialEq, PartialOrd)]
+enum FindingKind {
+    RemovedCommand,
+    PrivateValue,
 }
 
 fn release_version(path: &str) -> Option<Vec<u64>> {
@@ -100,10 +110,7 @@ fn included(path: &str, current_release: &str) -> bool {
     {
         return false;
     }
-    if path.ends_with(".md") || path.ends_with(".ftl") {
-        return true;
-    }
-    if path.contains("/skills/") && (path.ends_with(".yaml") || path.ends_with(".yml")) {
+    if public_text(path) {
         return true;
     }
     ["apps/", "packages/", "domain/"]
@@ -113,6 +120,25 @@ fn included(path: &str, current_release: &str) -> bool {
         && !path
             .split('/')
             .any(|part| matches!(part, "tests" | "fixtures" | "tests.rs"))
+}
+
+fn public_text(path: &str) -> bool {
+    path.ends_with(".md")
+        || path.ends_with(".ftl")
+        || (path.contains("/skills/") && (path.ends_with(".yaml") || path.ends_with(".yml")))
+}
+
+fn scan_private_text(path: &str, text: &str) -> impl Iterator<Item = Finding> {
+    text.lines().enumerate().flat_map(move |(index, line)| {
+        private_values::forms(line)
+            .into_iter()
+            .map(move |form| Finding {
+                path: path.into(),
+                line: index + 1,
+                form,
+                kind: FindingKind::PrivateValue,
+            })
+    })
 }
 
 fn scan_text(path: &str, text: &str) -> Vec<Finding> {
@@ -177,6 +203,7 @@ fn scan_text(path: &str, text: &str) -> Vec<Finding> {
             path: path.into(),
             line: index + 1,
             form,
+            kind: FindingKind::RemovedCommand,
         }));
     }
     findings
@@ -337,6 +364,7 @@ fn scan_rust(path: &str, text: &str) -> Result<Vec<Finding>, Error> {
                 path: path.into(),
                 line,
                 form,
+                kind: FindingKind::RemovedCommand,
             });
         }
     }
@@ -364,6 +392,7 @@ fn collect(root: &Path) -> Result<Vec<Finding>, Error> {
             "--cached",
             "--others",
             "--exclude-standard",
+            "-t",
             "-z",
         ])
         .output()?;
@@ -372,16 +401,25 @@ fn collect(root: &Path) -> Result<Vec<Finding>, Error> {
     }
     let names = std::str::from_utf8(&output.stdout).map_err(|_| Error::Configuration)?;
     let mut findings = BTreeSet::new();
-    for path in names.split('\0').filter(|p| included(p, &current)) {
-        if !root.join(path).exists() {
+    for entry in names.split_terminator('\0') {
+        let (tag, path) = entry.split_once(' ').ok_or(Error::Configuration)?;
+        let check_commands = included(path, &current);
+        let check_private_values = tag != "?" && public_text(path);
+        let source = root.join(path);
+        if !(check_commands || check_private_values) || !source.exists() {
             continue;
-        } // Deleted worktree files do not ship.
-        let text = fs::read_to_string(root.join(path))?;
-        findings.extend(if path.ends_with(".rs") {
-            scan_rust(path, &text)?
-        } else {
-            scan_text(path, &text)
-        });
+        }
+        let text = fs::read_to_string(source)?;
+        if check_private_values {
+            findings.extend(scan_private_text(path, &text));
+        }
+        if check_commands {
+            findings.extend(if path.ends_with(".rs") {
+                scan_rust(path, &text)?
+            } else {
+                scan_text(path, &text)
+            });
+        }
     }
     Ok(findings.into_iter().collect())
 }
@@ -390,8 +428,12 @@ pub fn check(root: &Path) -> bool {
     match collect(root) {
         Ok(findings) => {
             for finding in &findings {
+                let description = match finding.kind {
+                    FindingKind::RemovedCommand => "removed command form",
+                    FindingKind::PrivateValue => "private value in public text",
+                };
                 eprintln!(
-                    "{}:{}: removed command form `{}`",
+                    "{}:{}: {description} `{}`",
                     finding.path, finding.line, finding.form
                 );
             }
@@ -572,6 +614,53 @@ fn after_tests() { let _ = "task reports"; }
         fs::write(root.join("README.md"), "azami task list\n").unwrap();
         assert!(collect(root).unwrap().is_empty());
     }
+    #[test]
+    fn private_values_cover_tracked_history_without_scanning_local_notes() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let git = || {
+            let mut command = crate::git_test_support::isolated_command("git");
+            command.current_dir(root);
+            command
+        };
+        assert!(git().args(["init", "-q"]).status().unwrap().success());
+
+        fs::write(
+            root.join("Cargo.toml"),
+            "[workspace.package]\nversion = \"0.0.3-dev\"\n",
+        )
+        .unwrap();
+        fs::create_dir_all(root.join("docs/reviews")).unwrap();
+        fs::write(
+            root.join("docs/reviews/record.md"),
+            "azami inbox\nSample: sample-host.internal\n",
+        )
+        .unwrap();
+        fs::write(
+            root.join("local-notes.md"),
+            "Sample: /home/sample-account/file\n",
+        )
+        .unwrap();
+        assert!(
+            git()
+                .args(["add", "docs/reviews/record.md"])
+                .status()
+                .unwrap()
+                .success()
+        );
+
+        let findings = collect(root).unwrap();
+        assert_eq!(
+            findings,
+            [Finding {
+                path: "docs/reviews/record.md".into(),
+                line: 2,
+                form: "private hostname",
+                kind: FindingKind::PrivateValue,
+            }]
+        );
+    }
+
     #[test]
     fn canonical_table_never_contains_a_forbidden_form() {
         let design = fs::read_to_string(
