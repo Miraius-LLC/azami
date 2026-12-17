@@ -209,7 +209,9 @@ async fn sqlite_message_storage_contract() {
     ))
     .await
     .unwrap();
-    contract(storage).await;
+    // The shared contract holds several large ledger futures across polls.
+    // Keep its state out of the enclosing test's stack frame.
+    Box::pin(contract(storage)).await;
 }
 
 #[tokio::test]
@@ -233,7 +235,7 @@ async fn postgres_message_storage_contract() {
         reason = "Storage test uses an isolated disposable schema."
     )]
     let fixture = sqlx::PgPool::connect_with(options).await.unwrap();
-    contract(Storage::from_pool(Pool::Postgres(fixture))).await;
+    Box::pin(contract(Storage::from_pool(Pool::Postgres(fixture)))).await;
     sqlx::query("DROP SCHEMA azami_message_fixture CASCADE")
         .execute(pool)
         .await
