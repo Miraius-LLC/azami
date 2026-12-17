@@ -8,7 +8,7 @@ Command names refer to the inspected revision. See the [upgrade mapping](../oper
 
 ## Evidence and scope
 
-Read-only investigation on 2026-12-14; no design, implementation, service changes, or commits. References below are relative to this worktree at `d51f939` (identical to the locally fetched `origin/develop`, ahead/behind 0/0). Installed `azami --version` reports `0.0.3-dev`, commit `f20efbb0`, clean build inputs. The intervening diff concerns Worker service status and records, not the cancellation/Delivery paths cited here. No remote fetch was performed.
+Read-only investigation on 2026-12-14; no design, implementation, service changes, or commits. Source references below are at `d51f939`, which matched the locally fetched `origin/develop`. Installed `azami --version` reports `0.0.3-dev`, commit `f20efbb0`, clean build inputs. The intervening diff concerns Worker service status and records, not the cancellation/Delivery paths cited here. No remote fetch was performed.
 
 Executed: Member inbox for the assigned Run, Member-scoped JSON Run status, version, and task/inbox/status help. Inbox returned this Task and a `turn_started` Receipt. Status returned `canceled_tasks: 0` and `latest_task_cancellation: null` for this Member's visible state; this does not establish the absence of other Members' cancellations. `azami delivery --help` returned `invalid_arguments` (no such top-level command). No live cancellation or late Report was attempted. Existing test assertions below were inspected, not executed; workspace checks were not run for this research-only artifact.
 
@@ -23,7 +23,7 @@ Executed: Member inbox for the assigned Run, Member-scoped JSON Run status, vers
 
 **Facts:** cancellation refuses unresolved input (`domain/formation/src/run.rs:702`, `:907`), while admission checks Task generation, destination binding and session (`:949`). These protect races with handoff and session replacement. Existing integration guidance documents Claude approval holds, unknown socket outcomes, and that silence does not authorize resend (`docs/architecture/agent-and-shell-integration.md`, “Claude Code native Delivery approval”). These are documented behaviors, not independently reproduced here.
 
-**Reported incident:** the coordinator reports two Members stopped on questions about canceled work today and could not move to new work. This investigation did not inspect those conversations or establish cancellation-to-question ordering. Frequency beyond these two reported cases and a denominator are unknown.
+**Reported incident on 2026-12-14:** an operator reported that two Members waiting on answers about canceled work could not move to new work. This investigation did not inspect those conversations or establish cancellation-to-question ordering. Frequency beyond these two reported cases and a denominator are unknown.
 
 **Inferences:** queued cancellation may arrive after more old work or after replacement work begins. Forcefully interrupting an agent may leave a tool operation or filesystem change incomplete; a notification alone cannot roll back side effects. Bypassing binding checks risks notifying a replacement session; bypassing unresolved-input fencing risks duplicate or reordered input. A `turn_started` Receipt cannot prove the agent understood the cancellation or stopped its tools. Without an additional mechanism, continued work and stale-question waits remain possible until a Member rereads state or receives human coordination; late Report rejection protects the ledger but cannot recover spent effort.
 

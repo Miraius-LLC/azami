@@ -1,6 +1,7 @@
 # Task command cutover integration checks
 
-Candidate: `worktree-noun-switch`, including the merge of `25af583`.
+Verification revision: `9f2de4b3`, including `25af583`. Scope: integration of
+the [Team and Task CLI changes](../../openspec/changes/rename-run-to-team/proposal.md).
 
 ## Integrated changes
 

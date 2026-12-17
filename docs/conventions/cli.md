@@ -2,7 +2,7 @@
 
 Run `azami --help` and the relevant subcommand's help for the commands
 and options available in the installed executable. Planned operations
-are marked below. MCP tools are planned after v0.0.2.
+are marked below. Model Context Protocol (MCP) tools are planned after v0.0.2.
 
 ## Agent-first interface
 
@@ -461,7 +461,8 @@ Worker to apply a CA change with the existing credential and Node ID.
 ### Legacy Worker pairing
 
 Use legacy pairing for HTTP loopback, older compatible deployments,
-paired-input automation, or a Worker moving to a different origin.
+automation that sends a one-time pairing input on standard input, or a
+Worker moving to a different origin.
 A failed code enrollment or TLS check does not switch to this path.
 
 Run `azami worker pairing SERVER` as a deployment Operator. Keep standard
@@ -609,7 +610,7 @@ and diagnostics. The `completion` command, `doctor`, and the setup flag
 - Test target-specific and untargeted updates with channel fixtures and check direct-install checksum rejection and atomic activation.
 - Exercise bundled reconciliation, incompatible external versions, permission increases, and version-check caching, opt-out, and silence.
 - Run setup with isolated shell files to check the default No, the explicit non-interactive opt-in, repeat setup, and block removal.
-- Simulate a detected tailnet address and verify listen-address ordering, TLS requirements, and revoked pairing links.
+- Simulate a detected Tailscale network (tailnet) address and verify listen-address ordering, TLS requirements, and revoked pairing links.
 - Once dynamic completion is available, exercise the cache and confirm silent empty results when the server is unreachable.
 
 ## Stage 1 command surface

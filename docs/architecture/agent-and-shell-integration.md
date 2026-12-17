@@ -10,7 +10,7 @@ Install and update a single `azami` executable. Run the central service
 with `azami server start` and the Worker on a Node with
 `azami worker start`. The
 [application boundaries](../adr/0002-layout-and-boundaries.md#one-executable)
-describe the planned Web UI and MCP surfaces.
+describe the planned Web UI and Model Context Protocol (MCP) surfaces.
 
 ## Member pane inventory API
 
@@ -49,7 +49,7 @@ resolvable.
 
 ## CLI, skills, and MCP
 
-The Stage 1 CLI is the interface for agents. See
+The CLI is the current interface for agents. See
 [Agent-first interface](../conventions/cli.md#agent-first-interface)
 for the command conventions and [Delivery receipt hooks](#delivery-receipt-hooks)
 for installation and removal.

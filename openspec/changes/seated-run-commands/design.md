@@ -2,17 +2,18 @@
 
 ## Current baseline
 
-The [Stage 1 command table](../rename-run-to-team/design.md#stage-1-authoritative-command-table)
-owns current spellings, selectors and authority. Stage A uses `member add` for
-existing vacant Roles, `member delete` for removals and `member move` for moves.
+The [Team CLI command table](../rename-run-to-team/design.md#stage-1-authoritative-command-table)
+owns current spellings, selectors and authority. The existing operations
+(Stage A) use `member add` to fill vacant Roles, `member delete` for removals,
+and `member move` for moves.
 A seated coordinator uses verified Member authority by default. `--team` selects
 the Team, and `--operator` explicitly selects owning Operator authority where
 supported. `team create` creates a separate Team with separate work.
 
-### Stage B: additive Roles after Stage A
+### Create Roles with initial seats
 
-Add one mode to `member add`: repeat `--new-role ROLE@LABEL` once per new
-Role and its initial seat. Keep one `ROLE@LABEL` pair as the unit of input.
+Role addition (Stage B) extends `member add`. Repeat `--new-role ROLE@LABEL`
+once per new Role and its initial seat. Keep one `ROLE@LABEL` pair as the unit of input.
 For example, after `azami member show`, `azami team show --team run:work` and
 `azami pane list` identify the acting seat, target Team and ready panes:
 
@@ -28,13 +29,13 @@ repeating names in a separate list and makes unseated additions inexpressible.
 `--role` would also read as a selector for an existing Role. An independent Role
 command would split the atomic operation agents need.
 
-The explicit new-Role batch and the Stage A positional/`--add` batch are mutually
+The explicit new-Role batch and the existing positional/`--add` vacant-Role batch are mutually
 exclusive at parse time. Help shows both modes together. A mixed batch is
 rejected with instructions to run separate commands. An unknown existing Role
 and an occupied Role have distinct errors that direct the caller to the same
 Team's `team show` in the current authority mode. That read lists vacant effective
 Roles for an active Team's coordinator or owning Operator.
-`member add` keeps its Stage 1 Team and authority rules, including explicit
+`member add` keeps its Team selection and authority rules, including explicit
 owning Operator mode and transaction-time revalidation of a seated coordinator.
 A caller with multiple seats must resolve a unique eligible actor before writing.
 
@@ -54,30 +55,30 @@ with the original digest.
 Reuse the existing seating envelope and seat events. For N Role/label pairs
 with N > 0, commit the following contiguous range in one transaction:
 
-1. `run_roles_added` v1 is the Stage B acceptance header at `first_sequence`.
-   Its versioned payload carries the ordered Role IDs and the canonical Stage B
-   intent digest over the operation/version, Team and ordered Role/label pairs.
+1. `run_roles_added` v1 is the Role-addition acceptance header at `first_sequence`.
+   Its versioned payload carries the ordered Role IDs and the canonical
+   Role-addition intent digest over the operation/version, Team and ordered Role/label pairs.
    Its actor metadata records the original authenticated member, Role and
    pane/session binding, or the explicit owning Operator identity. Persist the
-   command ID throughout the range. Keep the existing Stage A header and intent bytes.
+   command ID throughout the range. Keep the existing vacant-Role seating header and intent bytes.
 2. `SeatingPlanApplied { entries: N }` immediately follows. It is the existing
    batch header and carries the count of following seat events.
 3. The next N events are `ChangeSeat(Add)` entries, one per new Role, in the
    accepted pair order. Each contains the resolved Role, Member and binding
    (including Node and pane). `last_sequence` points to the final seat event.
-   Stage B permits only additions, so there are no handover events. Replay
+   The new mode permits only additions, so there are no handover events. Replay
    applies the Role event first, then the counted seating batch. Return only
    the allocations recorded by those Add entries.
 
 After authorizing the caller on the current Team, look up the command ID before
 resolving labels or checking Role availability. Compare Team, header kind and
-version, original actor and intent digest, in that order. The Stage B matcher
+version, original actor and intent digest, in that order. The Role-addition matcher
 recognizes its versioned acceptance header followed by the existing counted
 seating envelope. Validate the full persisted range before returning a match:
 N must agree with the Role count, seating header count and actual length N + 2.
 All events must share the command, Team and recorded actor. Each seat entry must
 be an Add matching its ordered Role ID, with one seat per Role. Reject truncated,
-extra, misordered or mismatched entries as invalid ledger data. Retain the Stage A
+extra, misordered or mismatched entries as invalid ledger data. Retain the vacant-Role seating
 matcher for ranges starting with `SeatingPlanApplied`.
 A well-formed range from the other mode conflicts in either direction, even
 if the requested Role/label pairs are identical. Missing or malformed persisted
@@ -86,7 +87,7 @@ the recorded allocation. A changed label binding or later seating change does
 not alter that result. An absent range proceeds to the normal new-write checks.
 Repeat the lookup and matching at the write boundary to cover concurrent retries.
 
-Stage B checks current write authority for both new writes and retries. Use
+Role addition checks current write authority for both new writes and retries. Use
 current live Team state and a currently verified coordinator seat, or explicit
 current owning Operator authority. Compare the authenticated actor and binding
 against the original header before returning any historical result. Read current
@@ -94,8 +95,8 @@ state and the recorded range under one consistent transaction boundary, with
 binding verification at result release. Verify the Member credential against
 the live Worker lease and the credential's observation revision both before
 committing a Role addition and before returning an allocation, including
-both retry paths. Keep the existing Stage A retry rules
-separate. Stage B never truncates history to recover past authority or substitutes
+both retry paths. Keep the existing vacant-Role seating retry rules
+separate. Role-addition replay never truncates history to recover past authority or substitutes
 a status-read permission. Ordinary Members, successor coordinators, a former
 coordinator, another owner, a different Team and closed Teams cannot retrieve
 that result. A fresh write checks current authority, revision and binding again
@@ -128,7 +129,7 @@ admission checks activated versions and returns `ReaderIncompatible` for an old
 reader attempting to return, even before the first new Event or after all prior
 readers retire. Registration itself calls `activate` before returning, and
 renewal can also activate. An upgrade can cross the rollback boundary at startup
-without any Stage B request, including a registration transaction that commits
+without any Role-addition request, including a registration transaction that commits
 before startup later fails. Verify rollback against the durable activation state,
 not against the presence of Role events or the startup result. A binary lacking
 the version can reopen the same Ledger only before activation. Once active,
@@ -142,8 +143,8 @@ the old lease, activate and commit, replay after restart, and reject old-reader
 readmission both before the first new Event and after writers/readers restart.
 Add a new mechanism only if a concrete gap in the existing lease/activation
 contract is demonstrated and documented; this proposal identifies none.
-Regenerate protocol bindings and gate use on server capability; Stage A
-clients remain usable without claiming they can edit Stage B state safely.
+Regenerate protocol bindings and gate use on server capability; earlier
+clients remain usable without claiming they can edit state with added Roles safely.
 No data migration, old Event payload rewrite, or Task handover is justified
 merely by adding empty Roles.
 
@@ -162,14 +163,14 @@ existing typed diagnostics. Keep the caller's authority and existing Team.
 
 ## Delivery order
 
-Complete Stage A acceptance via the Stage 1 command tree. Then implement and
-verify Stage B replay, protocol and storage compatibility before enabling the
+Verify filling vacant Roles via the Team CLI command tree. Then implement and
+verify Role-addition replay, protocol and storage compatibility before enabling the
 new `member add` mode. Review ADR 0011 and the tasks before enabling writes.
 
-## Historical Stage A design before the Stage 1 cutover
+## Historical vacant-Role seating design before adopting the Team CLI commands
 
 The following preserves the rationale and evidence for the earlier public
-interface. Use the current Stage 1 table for executable syntax and retry rules.
+interface. Use the Team CLI command table for executable syntax and retry rules.
 
 ### Context and evidence
 
@@ -193,7 +194,7 @@ missing functionality based on the integration branch alone.
 
 The existing application/storage coordinator boundary, atomic seating revision
 checks, recorded intent replay and minimal Member pane inventory are retained.
-Stage B still requires new effective-Role facts and storage compatibility work.
+Role addition requires new effective-Role facts and storage compatibility work.
 
 ### Goals / Non-Goals
 
@@ -203,7 +204,7 @@ retry, binding and concurrency checks.
 
 **Non-Goals:** Distributing Operator tokens, implicit actor fallback, automatic
 pane/agent spawning, ordinary-Member seating writes, Task migration between
-Runs, or rewriting Formation files/recorded start facts. Stage B follows Stage A under the maintainer direction; Stage A remains independently useful.
+Runs, or rewriting Formation files/recorded start facts. Creating Roles with initial seats builds on the ability to fill existing vacant Roles. Each operation is useful on its own.
 
 ### Decisions
 
@@ -283,7 +284,7 @@ on run-specific mutation preparation just to enable ordinary Member reads.
 Old servers lacking the read capability return the established protocol
 incompatibility guidance; do not try an Operator request instead.
 
-### Stage A: one-command addition to existing vacant Roles
+### Fill existing vacant Roles in one command
 
 Proposed short syntax:
 
@@ -371,8 +372,8 @@ change. Changing mode, Run, order or labels under the same ID still conflicts.
 Normal explicit-`--seat` intent remains distinct; never reinterpret one mode's
 recorded result as another. Preserve normal current-authority checks.
 
-No migration or protocol change is needed for Stage A. Rollback retains Ledger
-readability and the same add-only intent; users of a pre-fold binary must use
+Filling vacant Roles needs no migration or protocol change. Rollback retains
+Ledger readability and the same add-only intent; users of a pre-fold binary must use
 its `member add` spelling, with the same ID, ordered inputs and actor mode.
 Do not generate a new command ID to recover an uncertain outcome.
 
@@ -380,10 +381,10 @@ Do not generate a new command ID to recover an uncertain outcome.
 
 | Path | Ledger and replay | Delivery and Task consequences | Size and recommendation |
 | --- | --- | --- | --- |
-| Fill four existing vacant Roles | Existing add-seat batch, actor and intent records | Existing work stays in place; new Members can receive later Tasks | Smallest, Stage A; no new Event kind |
-| Start a same-Formation follow-on Run | Existing StartRunRequest/source authority and new Run start facts; edited Formation can name more Roles | Old Tasks remain owned by the old Run. No automatic handover, shared inbox, credential retargeting or retirement. Multiple seats can make discovery ambiguous | Expose the legitimate command in A, but never use it secretly to implement `run seat --add` |
+| Fill four existing vacant Roles | Existing add-seat batch, actor and intent records | Existing work stays in place; new Members can receive later Tasks | Smallest change. Uses existing Event kinds. |
+| Start a same-Formation follow-on Run | Existing StartRunRequest/source authority and new Run start facts; edited Formation can name more Roles | Old Tasks remain owned by the old Run. No automatic handover, shared inbox, credential retargeting or retirement. Multiple seats can make discovery ambiguous | Expose follow-on creation as its own command alongside vacant-Role seating. Keep its behavior separate from `run seat --add`. |
 | Migrate live Tasks into a follow-on | New cross-Run lineage, authority, report routing, retry/cancel reconciliation and migration transaction contract | Must resolve in-flight input, leases, reports, old/new destinations and duplicate delivery; task IDs cannot simply be rewritten | Larger and unnecessary for this goal; excluded |
-| Add non-coordinator Roles to this Run | New additive Role facts, effective-Role projection, compatibility policy and atomic Role+seat command | Existing Task/Delivery ownership and bindings stay untouched; no cross-Run migration | Stage B after Stage A, completing capacity expansion |
+| Add non-coordinator Roles to this Run | New additive Role facts, effective-Role projection, compatibility policy and atomic Role+seat command | Existing Task/Delivery ownership and bindings stay untouched; no cross-Run migration | Expands capacity after the vacant-Role operation is available |
 
 Starting a follow-on Run is already authorized while its source is active.
 It is not necessary or appropriate to end the source first (ended source
@@ -391,4 +392,4 @@ coordinators fail current authority checks). Its Formation ID must match,
 though the submitted definition may differ. Show both source and new Run IDs
 and preserve old selectors; do not silently make the new Run the default.
 Reuse the original start command ID and inspect uncertain outcomes before
-retrying. Stage A does not change existing start replay semantics.
+retrying. Filling vacant Roles does not change existing start replay semantics.

@@ -60,9 +60,10 @@ a replaced session or old provider evidence. Working can be unrelated work; a
 Result can await review without closure. Progress may request a decision, but its
 kind alone does not identify a blocker. Silence proves neither progress nor stall.
 
-The coordinator reports joining Herdr agent_status with task reports. Earlier
-conversation reports describe eight Tasks/two Runs and roughly 30-second checks;
-no script or timing log was measured here. Conditionally, eight single-page
+For the 2026-12-14 investigation, an operator reported combining Herdr
+`agent_status` with Task reports. Earlier reports described eight Tasks across
+two Teams and checks about every 30 seconds. The investigation did not measure
+a script or inspect a timing log. Conditionally, eight single-page
 report reads every 30 seconds means 16 reads/minute plus other reads: arithmetic,
 not observed cost. Attention minutes, missed-blocker rate, reseating frequency
 and frequency of silent-agent checks are unknown. Normal-work records separating

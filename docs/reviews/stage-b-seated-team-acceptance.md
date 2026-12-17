@@ -1,10 +1,10 @@
-# Stage B acceptance for seated Team commands
+# Acceptance for creating Roles with initial seats
 
 Record date: 2026-12-15. Reviewer: member-8.
 
 ## Automated acceptance
 
-The Stage B smoke fixture starts with two occupied original Roles, open Tasks,
+The smoke fixture for creating Roles with initial seats (Stage B) starts with two occupied original Roles, open Tasks,
 and a verified Worker with scripted panes. The PostgreSQL variant
 runs the current CLI and server against an empty disposable PostgreSQL
 database. It commits four Role-plus-seat additions, renames the panes,
@@ -16,7 +16,7 @@ and reads the allocations and Result after a server restart.
 
 The previous-client case uses an executable built from
 `5996a5fe5c70f0c177e4994c4e39f8f95bc7655d`, the revision immediately before
-the Stage B CLI change. Its help must lack the new Role option. Against
+the CLI change adding support for new Roles. Its help must lack the new Role option. Against
 the current SQLite fixture server, it must read all six seats and the
 added allocations from the coordinator pane, list a Task from the newly
 added Member's own pane, and read the matching Result as the coordinator.
@@ -49,11 +49,11 @@ run-heavy-check -- mise exec -- cargo test --locked -p azami --test cli_smoke \
 unset AZAMI_TEST_STAGE_B_PREVIOUS_CLI
 ```
 
-For PostgreSQL, prepare the empty Stage B database and the separate storage
+For PostgreSQL, prepare the empty CLI smoke-test database and the separate storage
 fixture database from the [development guide](../development.md#continuous-integration).
 Set `AZAMI_TEST_POSTGRES_DISPOSABLE=1`, `AZAMI_TEST_POSTGRES_STAGE_B_URL`
 and `AZAMI_TEST_POSTGRES_URL` to the disposable targets. The CLI smoke case
-uses the Stage B database and the storage case owns its schema in the
+uses the dedicated CLI smoke-test database and the storage case owns its schema in the
 storage fixture database.
 
 ```sh
@@ -72,7 +72,7 @@ Executed on macOS arm64 at `b92e5a9` with this acceptance patch.
 | --- | --- |
 | `postgres_coordinator_retries_stage_b_role_additions` | Passed on PostgreSQL 19.0 over a private Unix socket. After the labels changed, the same command ID returned byte-identical allocation JSON, and the before/after Ledger rows matched. The fixture also passed the intent and authority rejections and restart checks. |
 | `previous_cli_reads_team_after_stage_b_role_additions` | Passed against the SQLite fixture server. The old client read six seats and all four new Role/Member/pane allocations, the added Member's own Task, and the single Result with that Member as author. Its archived source has no Git checkout metadata, so its version line reported an unknown build SHA. The archive was built from the pinned revision above. |
-| `postgres_ledger_core_roundtrip` and `sqlite_ledger_core_roundtrip` | Passed on both backends. The registry test covers activation before a Stage B write, refusal of incompatible reader registration after activation and after retirement/re-registration, and atomic Role addition and retry. |
+| `postgres_ledger_core_roundtrip` and `sqlite_ledger_core_roundtrip` | Passed on both backends. The registry test covers activation before the first Role-addition write, refusal of incompatible reader registration after activation and after retirement/re-registration, and atomic Role addition and retry. |
 
 The [rollback boundary](../adr/0011-seated-run-authority.md#proposed-decision) is
 durable Event activation. Before activation the old reader can register.
@@ -117,7 +117,7 @@ describes what identifiers and evidence to save.
    ```sh
    member='replace-with-returned-member-id'
    azami --json task create --team "$team" --member "$member" \
-       --summary 'Stage B native Delivery acceptance' \
+       --summary 'Native Delivery after creating Roles' \
        --acceptance 'Submit STAGE-B-NATIVE-ONE as the Result for this Task.' \
        --command-id stage-b-native-task-1
    ```

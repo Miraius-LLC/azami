@@ -8,8 +8,11 @@ seated operations are protected.
 
 Proposed. The authority boundary below is the recommended design for
 [seated-run-commands](../../openspec/changes/seated-run-commands/proposal.md).
-The maintainer direction is to proceed with Stage B after Stage A. Stage A authority and addition are implemented in the current candidate;
-the Stage 1 CLI cutover updates its public interface; additive Roles remain a design.
+At the time of this decision, verified seat authority and filling vacant Roles
+(Stage A) were implemented. The
+[Team CLI command table](../../openspec/changes/rename-run-to-team/design.md#stage-1-authoritative-command-table)
+updates their public interface. Creating Roles with their initial seats
+(Stage B) was designed as the follow-up.
 
 ## Context
 
@@ -40,14 +43,14 @@ into it. Adding colleagues must not disguise a cross-Team work migration.
    with explicit --operator. Missing or rejected credentials never change the
    actor. Target selectors do not select an acting Member. Writes require one
    verified seat; --team can narrow it, while own-context reads may return scoped
-   results for several seats. These Stage 1 rules supersede the earlier opt-in
+   results for several seats. These Team CLI rules supersede the earlier opt-in
    Member mode; see ADR 0009 and the authoritative Team CLI command table.
 3. Every mutation retains the verified Member/Role/session actor or explicit
    Operator actor in the Ledger and revalidates current authority in the write
    transaction. A short command does not weaken binding, revision, command
    intent, retry, Delivery uncertainty or Task handover rules. Reads do not
    require new mutation Events merely to record inventory access.
-4. Stage 1 membership changes use separate member add/delete/move verbs with
+4. The Team CLI uses separate member add/delete/move verbs with
    one atomic batch per verb. Add fills existing vacant Roles with automatic
    Member IDs; delete removes explicit Members; move preserves Member/session
    identities. Mixed replacement and Task handover are not exposed. This
@@ -55,9 +58,10 @@ into it. Adding colleagues must not disguise a cross-Team work migration.
    uses the same member add verb with explicit Role-and-pane pairs. Commit the
    Roles and initial seats together as versioned facts and preserve the original
    Formation snapshot, coordinator authority and current Tasks. The command
-   syntax and acceptance cases are owned by the Stage B design. Replaying a
-   Stage B command requires current write authority and the original actor.
-5. Stage B reuses ADR 0005's existing reader-lease registry and monotonic
+   syntax and acceptance cases are owned by the
+   [Role-addition design](../../openspec/changes/seated-run-commands/design.md#create-roles-with-initial-seats). Replaying a
+   Role addition requires current write authority and the original actor.
+5. Role addition reuses ADR 0005's existing reader-lease registry and monotonic
    Event kind/version activation. An incompatible live reader prevents new
    Role facts from being activated or written. Check the gate inside the same
    transaction as Role and seat additions: rejection leaves Roles, seats,
@@ -74,17 +78,16 @@ into it. Adding colleagues must not disguise a cross-Team work migration.
    after the lease and grace period. Attachment to existing agents remains
    separate from spawning windows or agents.
 
-## Maintainer direction
+## Expand an active Team beyond its original Roles
 
-Proceed with additive non-coordinator Roles in the active Team after Stage A.
-The coordinator adds Members, including when all original Roles are occupied.
-Stage B must preserve current Tasks and Deliveries; Stage A alone does not
-complete the general capacity-expansion goal. This direction is settled;
-the detailed ADR and implementation contracts remain under review.
+Adding non-coordinator Roles with initial seats follows support for filling
+vacant Roles. This lets the coordinator add Members even when every original
+Role is occupied, while preserving current Tasks and Deliveries. That scope is
+settled. The detailed ADR and implementation contracts remain under review.
 
 ## Alternatives and consequences
 
-The earlier design folded membership into one seating command. The Stage 1
+The earlier design folded membership into one seating command. The Team
 CLI decision supersedes that spelling with add/delete/move so the operation's
 intent is explicit. One verb still validates and commits its entire batch;
 separate delete/add invocations are not an atomic replacement. No usability
@@ -103,7 +106,7 @@ measurement is implied by this decision.
 - Additive effective Roles require new replay/projection and compatibility work.
   Old Ledgers stay readable; live old readers block activation, and activated
   versions prevent incompatible readers from rejoining.
-  Stage A must not be presented as unrestricted expansion before B ships.
+  Filling vacant Roles alone leaves Team capacity capped at its original Roles.
 
 ## Relationship to existing decisions
 
@@ -111,12 +114,12 @@ measurement is implied by this decision.
   verification and additive capability-gated protocol evolution. Adds an
   explicit authority/intention rule and minimal pane-read permission.
 - [ADR 0004](0004-delivery-and-state.md): retains immutable historical facts,
-  actor attribution, atomic command replay and Delivery evidence. Stage B adds
+  actor attribution, atomic command replay and Delivery evidence. Role addition adds
   effective Roles through new facts; it does not overwrite Team-start definitions.
 - [ADR 0007](0007-phase-1-scope-and-central-server.md): retains one server-owned
   Ledger and attaching to existing supported agent sessions before spawning.
 - [ADR 0005](0005-storage-and-speed.md#migrations-and-version-compatibility):
-  governs Stage B's explicit storage compatibility policy before new writes.
+  governs the explicit storage compatibility policy for Role addition before new writes.
 
 A new ADR is warranted because the agent-versus-Operator boundary and future
 Role expansion outlive a CLI spelling. The older records remain intact.

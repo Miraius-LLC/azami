@@ -9,10 +9,10 @@ Team while its Tasks and Deliveries continue.
 
 ## What Changes
 
-- Keep Stage A acceptance separate and use the current Stage 1 command table.
-- Stage B adds repeatable `--new-role ROLE@LABEL` to `member add`. Each pair
+- Verify filling vacant Roles (Stage A) separately using the Team CLI command table.
+- Creating Roles with their initial seats (Stage B) adds repeatable `--new-role ROLE@LABEL` to `member add`. Each pair
   declares one new non-coordinator Role and its initial seat. One invocation
-  validates and commits the whole batch. The Stage A vacant-Role form remains
+  validates and commits the whole batch. The existing vacant-Role form remains
   available in a separate batch.
 - Reuse verified coordinator or explicit owning Operator authority, pane
   readiness and transaction fencing. Preserve existing Tasks, Deliveries,
@@ -34,7 +34,7 @@ facts remain unchanged.
 
 ## Impact
 
-Stage B affects `member add` parser/help, client/protocol, application, server,
+Role addition affects `member add` parser/help, client/protocol, application, server,
 and ledger projection/replay. The command layout and selector behavior follow
 [rename-run-to-team](../rename-run-to-team/design.md#stage-1-authoritative-command-table).
-Stage B remains pending implementation and the acceptance checks in tasks.md.
+See [implementation evidence and remaining acceptance checks](tasks.md#role-addition-implementation-evidence).

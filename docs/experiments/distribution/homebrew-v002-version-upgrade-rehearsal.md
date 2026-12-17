@@ -5,7 +5,7 @@ topic = "distribution"
 trial_kind = "wall"
 title = "Homebrew version upgrade and readiness baseline"
 status = "On hold"
-reason = "The first rehearsal provides individual startup and upgrade observations without matched pairs."
+reason = "The isolated version upgrade check recorded individual startup and upgrade times without matched pairs."
 anchor = "trial-records"
 revisit_when = "Repeat the version upgrade from the same copied keg and fixture with matched cache state, recording queue and readiness separately."
 
