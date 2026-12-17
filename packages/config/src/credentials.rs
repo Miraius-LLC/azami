@@ -98,6 +98,22 @@ pub enum RemovalStatus {
     Unconfirmed,
 }
 
+impl RemovalStatus {
+    fn from_result<T, E>(result: Result<T, E>) -> Self {
+        if result.is_ok() {
+            Self::Cleared
+        } else {
+            Self::Unconfirmed
+        }
+    }
+}
+
+#[derive(Debug)]
+pub struct ClientCredentialSave {
+    pub source: CredentialSource,
+    pub protected_file_cleanup: Option<RemovalStatus>,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 pub struct CredentialRemoval {
     pub keyring: RemovalStatus,
@@ -375,11 +391,15 @@ impl<K: CredentialKeyring> CredentialStore<K> {
         &self,
         origin: &str,
         secret: SecretString,
-    ) -> Result<CredentialSource, CredentialError> {
-        self.save(
-            &CredentialTarget::new(origin, CredentialScope::Client)?,
-            secret,
-        )
+    ) -> Result<ClientCredentialSave, CredentialError> {
+        let target = CredentialTarget::new(origin, CredentialScope::Client)?;
+        let source = self.save(&target, secret)?;
+        let protected_file_cleanup = (source == CredentialSource::Keyring)
+            .then(|| RemovalStatus::from_result(self.forget_file(&target)));
+        Ok(ClientCredentialSave {
+            source,
+            protected_file_cleanup,
+        })
     }
 
     /// Forget both stored forms of the Client credential without reading its value.
@@ -387,20 +407,16 @@ impl<K: CredentialKeyring> CredentialStore<K> {
         let target = CredentialTarget::new(origin, CredentialScope::Client)?;
         let keyring = self.keyring.forget(&target);
         let protected_file = self.forget_file(&target);
-        let status = |cleared| {
-            if cleared {
-                RemovalStatus::Cleared
-            } else {
-                RemovalStatus::Unconfirmed
-            }
-        };
         Ok(CredentialRemoval {
-            keyring: status(keyring.is_ok()),
-            protected_file: status(protected_file.is_ok()),
+            keyring: RemovalStatus::from_result(keyring),
+            protected_file: RemovalStatus::from_result(protected_file),
         })
     }
 
     fn forget_file(&self, target: &CredentialTarget) -> Result<(), CredentialError> {
+        if self.directory.is_none() {
+            return Err(CredentialError::MissingDirectory);
+        }
         if let Some(root) = self.open_directory(false)? {
             let name = target.filename();
             open_credential(&root, &name)?;

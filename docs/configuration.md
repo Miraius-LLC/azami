@@ -108,6 +108,7 @@ When the CLI can select a credential for the configured server, the JSON
 explanation reports its kind in `result.credential_source`. For example,
 `environment` indicates a Client credential supplied by `AZAMI_TOKEN`.
 The explanation omits the token, storage path, and credential identifier.
+It only checks saved credentials when standard input is a TTY.
 On headless Linux, `protected_file` confirms the Client selected an
 existing protected file.
 
@@ -124,12 +125,15 @@ Use separate OS accounts when those processes must be isolated.
 
 If save reports that it used the protected file, an older keyring entry
 may take precedence when keyring access returns. Run `azami operator save`
-again with keyring access to replace that entry.
+again with keyring access to replace that entry and clear the protected
+file for the same origin. If cleanup is unconfirmed, check the local
+credential directory before repeating the save.
 
 Run `azami operator forget` for the same server origin to remove its saved
 Client token. The command reports the outcome for each store. If keyring
-removal cannot be confirmed, run it again from
-a session with access to that keyring. An explicit `AZAMI_TOKEN` still takes
+removal cannot be confirmed, run it again from a session with access to
+that keyring. An unknown protected file location also reports unconfirmed.
+Check `HOME` or an absolute `XDG_DATA_HOME` before retrying. An explicit `AZAMI_TOKEN` still takes
 precedence and must be unset separately. Forgetting a token does not revoke
 it on the server.
 

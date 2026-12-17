@@ -2533,6 +2533,30 @@ fn noninteractive_operator_leaves_the_saved_store_unopened() {
     assert_eq!(result.status.code(), Some(12), "{result:?}");
     let error: serde_json::Value = serde_json::from_slice(&result.stderr).unwrap();
     assert_eq!(error["diagnostic"]["reason"], "missing_local_credential");
+    let explain = || {
+        let mut command = fixture.azami();
+        command
+            .args(["--json", "config", "explain"])
+            .env(
+                "AZAMI_SERVER_URL",
+                "https://noninteractive-operator-fixture.example.test",
+            )
+            .stdin(std::process::Stdio::null());
+        command
+    };
+    for (token, expected) in [
+        (None, serde_json::Value::Null),
+        (Some("fixture-token"), serde_json::json!("environment")),
+    ] {
+        let mut command = explain();
+        if let Some(token) = token {
+            command.env("AZAMI_TOKEN", token);
+        }
+        let output = command.output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(result["result"]["credential_source"], expected);
+    }
 }
 
 #[test]
