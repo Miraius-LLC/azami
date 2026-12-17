@@ -51,12 +51,17 @@ impl CredentialScope {
 pub struct CredentialTarget {
     origin: Url,
     scope: CredentialScope,
+    pending: bool,
 }
 
 impl CredentialTarget {
     pub fn new(origin: &str, scope: CredentialScope) -> Result<Self, CredentialError> {
         let origin = parse_origin(origin).map_err(|()| CredentialError::InvalidOrigin)?;
-        Ok(Self { origin, scope })
+        Ok(Self {
+            origin,
+            scope,
+            pending: false,
+        })
     }
 
     pub fn origin(&self) -> &Url {
@@ -69,7 +74,8 @@ impl CredentialTarget {
 
     fn account(&self) -> String {
         format!(
-            "{}:{}",
+            "{}{}:{}",
+            if self.pending { "pending-" } else { "" },
             self.scope.name(),
             self.origin.origin().ascii_serialization()
         )
@@ -368,6 +374,10 @@ pub enum CredentialError {
         "The protected credential file operation failed. Check access to the user data directory."
     )]
     FileOperation,
+    #[error("Another registration is using this credential slot.")]
+    EnrollmentBusy,
+    #[error("The promoted credential would not be selected.")]
+    EnrollmentShadowed,
     #[error(transparent)]
     Keyring(#[from] KeyringError),
     #[error(transparent)]
@@ -460,6 +470,89 @@ impl<K: CredentialKeyring> CredentialStore<K> {
         file.read_to_string(&mut value)
             .map_err(|_| CredentialError::FileOperation)?;
         resolved(value.as_str().into(), CredentialSource::ProtectedFile).map(Some)
+    }
+
+    /// Lock the protected pending record for an origin. The ordinary resolver never reads it.
+    pub fn lock_pending_enrollment(
+        &self,
+        origin: &str,
+    ) -> Result<PendingEnrollmentSlot, CredentialError> {
+        let target = CredentialTarget::new(origin, CredentialScope::Client)?;
+        let name = format!("enrollment-{}", target.filename());
+        let root = self
+            .open_directory(true)?
+            .ok_or(CredentialError::MissingDirectory)?;
+        let lock = unix::openat(
+            &root,
+            format!("{name}.lock").as_str(),
+            OFlags::RDWR | OFlags::CREATE | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK,
+            OWNER_FILE,
+        )
+        .map_err(|_| CredentialError::FileOperation)?;
+        check_owner(&lock, FileType::RegularFile, OWNER_FILE)?;
+        let lock = File::from(lock);
+        lock.try_lock().map_err(|error| match error {
+            std::fs::TryLockError::WouldBlock => CredentialError::EnrollmentBusy,
+            std::fs::TryLockError::Error(_) => CredentialError::FileOperation,
+        })?;
+        Ok(PendingEnrollmentSlot {
+            root,
+            name,
+            _lock: lock,
+        })
+    }
+
+    /// Check the local save route before Complete without replacing the active bearer.
+    /// The staged keyring entry uses a separate account and the ordinary resolver
+    /// reads it with the same precedence as the active entry.
+    pub fn check_enrollment_promotion(
+        &self,
+        target: &CredentialTarget,
+        secret: &SecretString,
+    ) -> Result<(), CredentialError> {
+        validate(secret)?;
+        let root = self
+            .open_directory(true)?
+            .ok_or(CredentialError::MissingDirectory)?;
+        open_credential(&root, &target.filename())?;
+        if target.scope == CredentialScope::Worker {
+            return Ok(());
+        }
+
+        let existing = match self.keyring.read(target) {
+            Ok(existing) => existing,
+            Err(KeyringError::Unavailable) if cfg!(not(target_os = "macos")) => None,
+            Err(error) => return Err(error.into()),
+        };
+        if let Some(existing) = existing {
+            // Check that the existing item permits an update while keeping its bearer.
+            return self.keyring.write(target, &existing).map_err(Into::into);
+        }
+        let staged = CredentialTarget {
+            origin: target.origin.clone(),
+            scope: target.scope,
+            pending: true,
+        };
+        match self.keyring.write(&staged, secret) {
+            Ok(()) => {
+                let selected = self.resolve(&staged, None, None, true)?;
+                self.keyring.forget(&staged)?;
+                if selected.is_some_and(|selected| {
+                    selected.secret.expose_secret() == secret.expose_secret()
+                }) {
+                    Ok(())
+                } else {
+                    Err(CredentialError::EnrollmentShadowed)
+                }
+            }
+            Err(KeyringError::Unavailable) => match self.keyring.read(target) {
+                Ok(None) => Ok(()),
+                Err(KeyringError::Unavailable) if cfg!(not(target_os = "macos")) => Ok(()),
+                Ok(Some(_)) => Err(CredentialError::EnrollmentShadowed),
+                Err(error) => Err(error.into()),
+            },
+            Err(error) => Err(error.into()),
+        }
     }
 
     /// Save a server-approved credential. Rejected enrollment never opens a store.
@@ -558,6 +651,35 @@ impl<K: CredentialKeyring> CredentialStore<K> {
         };
         check_owner(&directory, FileType::Directory, OWNER_DIRECTORY)?;
         Ok(Some(directory))
+    }
+}
+
+/// Owner-only registration state serialized with the existing credential file primitive.
+pub struct PendingEnrollmentSlot {
+    root: OwnedFd,
+    name: String,
+    _lock: File,
+}
+
+impl PendingEnrollmentSlot {
+    pub fn load(&self) -> Result<Option<SecretString>, CredentialError> {
+        let Some(file) = open_credential(&self.root, &self.name)? else {
+            return Ok(None);
+        };
+        let mut value = Zeroizing::new(String::new());
+        File::from(file)
+            .read_to_string(&mut value)
+            .map_err(|_| CredentialError::FileOperation)?;
+        Ok(Some(value.as_str().into()))
+    }
+
+    pub fn save(&self, record: &SecretString) -> Result<(), CredentialError> {
+        write_credential(&self.root, &self.name, record)
+    }
+
+    pub fn clear(&self) -> Result<(), CredentialError> {
+        unix::unlinkat(&self.root, self.name.as_str(), AtFlags::empty())
+            .map_err(|_| CredentialError::FileOperation)
     }
 }
 

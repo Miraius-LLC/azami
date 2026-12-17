@@ -45,6 +45,14 @@ impl OperatorRead {
 #[derive(Debug, Error)]
 #[error("{}", self.report().message)]
 pub enum Failure {
+    CodeEnrollment {
+        error: azami_client::code_enrollment::CodeEnrollmentError,
+        next: String,
+    },
+    Enrollment {
+        error: EnrollmentFailure,
+        next: String,
+    },
     Message(crate::team_messages::MessageFailure),
     MessageLookupWithWriteInput,
     AgentLaunch {
@@ -773,6 +781,16 @@ impl Failure {
             }
             Self::MemberAddMixedModes => ("invalid_arguments", false, "azami member add --help", 2),
             Self::MemberAddMissingTarget => ("missing_target", false, "azami member add --help", 2),
+            Self::CodeEnrollment { error, next } => (
+                error.code(),
+                error.retry_safe(),
+                next.as_str(),
+                error.exit_code(),
+            ),
+            Self::Enrollment { error, next } => {
+                let (code, retry, exit) = error.classify();
+                (code, retry, next.as_str(), exit)
+            }
             Self::InvalidArguments | Self::ParseArguments(_) => {
                 ("invalid_arguments", false, "azami --help", 2)
             }
@@ -2167,6 +2185,47 @@ impl From<azami_client::WorkerRetirementRefusal> for WorkerRetirementReason {
             WorkerRetirementRefusal::Unsupported => Self::Unsupported,
             WorkerRetirementRefusal::Stale => Self::Stale,
             WorkerRetirementRefusal::PendingEvidence => Self::PendingEvidence,
+        }
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum EnrollmentFailure {
+    #[error("Registration requires a terminal.")]
+    Terminal,
+    #[error("The effective server origin is different.")]
+    Origin,
+    #[error("An explicit Operator credential overrides registration.")]
+    Override,
+    #[error("The registration could not be saved or selected.")]
+    Store,
+    #[error("The local credential slot is busy.")]
+    Busy,
+    #[error("The pending registration requests different scopes.")]
+    PendingScope,
+    #[error("An existing Worker registration requires explicit replacement.")]
+    Replacement,
+    #[error("The current Worker registration could not be verified.")]
+    WorkerIdentity,
+    #[error("Registration did not activate.")]
+    Inactive,
+    #[error("The approval was not confirmed.")]
+    ApprovalPending,
+}
+
+impl EnrollmentFailure {
+    fn classify(&self) -> (&'static str, bool, u8) {
+        match self {
+            Self::Terminal => ("enrollment_terminal_required", false, 2),
+            Self::Origin => ("enrollment_origin_mismatch", false, 2),
+            Self::Override => ("enrollment_credential_override", false, 2),
+            Self::Store => ("enrollment_store_unconfirmed", true, 5),
+            Self::Busy => ("enrollment_slot_busy", true, 5),
+            Self::PendingScope => ("enrollment_pending_scope", false, 5),
+            Self::Replacement => ("enrollment_worker_replacement_required", false, 5),
+            Self::WorkerIdentity => ("enrollment_worker_identity_unconfirmed", false, 5),
+            Self::Inactive => ("enrollment_inactive", false, 5),
+            Self::ApprovalPending => ("enrollment_approval_pending", true, 5),
         }
     }
 }
