@@ -8,6 +8,7 @@ use crossterm::{
     style::{Attribute, Print, SetAttribute},
     terminal::{Clear, ClearType},
 };
+use unicode_width::UnicodeWidthChar;
 
 use super::{
     Component, Step,
@@ -275,14 +276,22 @@ fn review(
     {
         rows.push(text("review-language-override"));
     }
+    let controls_text = text("review-controls");
+    let minimum_width = rows
+        .iter()
+        .chain(std::iter::once(&controls_text))
+        .flat_map(|line| line.chars())
+        .filter_map(UnicodeWidthChar::width)
+        .max()
+        .unwrap_or(1);
     let mut top = 0usize;
     loop {
         let size = rustix::termios::tcgetwinsize(io::stderr())?;
         let height = size.ws_row;
-        let controls = fit_lines(&text("review-controls"), size.ws_col);
+        let controls = fit_lines(&controls_text, size.ws_col);
         let available = height.saturating_sub(controls.len() as u16);
         // Reserve a section heading and at least one item before allowing Apply.
-        let ready = size.ws_col != 0 && available >= 2;
+        let ready = usize::from(size.ws_col) >= minimum_width && available >= 2;
         let header = u16::from(available > 2);
         let body = usize::from(available.saturating_sub(header));
         let lines = rows

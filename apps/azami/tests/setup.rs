@@ -1162,3 +1162,100 @@ fn setup_keeps_its_selected_language_for_the_final_error() {
     assert_eq!(pairing_terminal::finish(child).status.code(), Some(2));
     assert!(root.path().join("home/.claude/settings.json").is_file());
 }
+
+#[test]
+fn registration_does_not_contact_a_different_origin_with_the_environment_token() {
+    use std::{io::ErrorKind, net::TcpListener};
+
+    let root = tempfile::tempdir().unwrap();
+    let destination = TcpListener::bind("127.0.0.1:0").unwrap();
+    destination.set_nonblocking(true).unwrap();
+    let destination_origin = format!("https://{}", destination.local_addr().unwrap());
+    let configured = TcpListener::bind("127.0.0.1:0").unwrap();
+    let configured_origin = format!("https://{}", configured.local_addr().unwrap());
+    let mut command = env(root.path(), &["claude"]);
+    let (mut terminal, mut child) = spawn_setup(
+        command
+            .env("AZAMI_SERVER_URL", &configured_origin)
+            .env(
+                azami_config::CLIENT_TOKEN_ENV,
+                "fixture-token-for-configured-origin",
+            )
+            .args(["--lang", "en", "setup", "--agent", "claude"]),
+    );
+    terminal.wait_output(&mut child, "Esc Cancel");
+    review(&mut terminal, &mut child, "en");
+    terminal.send(b"\r");
+    terminal.wait_output(&mut child, &configured_origin);
+    terminal.send(format!("{destination_origin}\r").as_bytes());
+    let menu = terminal.wait_output(&mut child, "press Enter to skip.");
+    assert!(menu.contains("2. Worker registration"), "{menu}");
+    terminal.send(b"\r");
+    assert!(pairing_terminal::finish(child).status.success());
+    assert_eq!(
+        destination.accept().unwrap_err().kind(),
+        ErrorKind::WouldBlock
+    );
+}
+
+#[test]
+fn non_interactive_setup_never_probes_the_registered_server() {
+    use azami_config::{
+        CredentialScope, CredentialStore, CredentialTarget, OsKeyring, SecretString,
+    };
+    use std::{io::ErrorKind, net::TcpListener};
+
+    let root = tempfile::tempdir().unwrap();
+    let server = TcpListener::bind("127.0.0.1:0").unwrap();
+    server.set_nonblocking(true).unwrap();
+    let origin = format!("https://{}", server.local_addr().unwrap());
+    let worker = CredentialTarget::new(&origin, CredentialScope::Worker).unwrap();
+    let credentials =
+        CredentialStore::new(Some(root.path().join("data/azami/credentials")), OsKeyring);
+    credentials
+        .save_enrollment(&worker, Ok(SecretString::from("fixture-worker-credential")))
+        .unwrap();
+    let prepare = || {
+        let output = env(root.path(), &["claude"])
+            .env("AZAMI_SERVER_URL", &origin)
+            .env(azami_config::CLIENT_TOKEN_ENV, "fixture-client-credential")
+            .args(["setup", "--yes", "--json", "--agent", "claude"])
+            .output()
+            .unwrap();
+        let report = result(&output);
+        assert_eq!(report["registration_commands"], serde_json::json!([]));
+        assert!(report.get("registration_diagnostics").is_none(), "{report}");
+        assert!(root.path().join("home/.claude/settings.json").is_file());
+    };
+    prepare();
+    assert_eq!(server.accept().unwrap_err().kind(), ErrorKind::WouldBlock);
+    drop(server);
+    prepare();
+}
+
+#[test]
+fn japanese_review_cannot_apply_in_a_one_column_terminal() {
+    let root = tempfile::tempdir().unwrap();
+    let mut command = env(root.path(), &["claude"]);
+    let (mut terminal, mut child) =
+        spawn_setup(command.args(["--lang", "ja", "setup", "--agent", "claude"]));
+    terminal.wait_output(&mut child, "Esc 中止");
+    review(&mut terminal, &mut child, "ja");
+    rustix::termios::tcsetwinsize(
+        &terminal.slave,
+        rustix::termios::Winsize {
+            ws_row: 180,
+            ws_col: 1,
+            ws_xpixel: 0,
+            ws_ypixel: 0,
+        },
+    )
+    .unwrap();
+    terminal.send(b"\x1b[A");
+    terminal.wait_output(&mut child, "\x1b[2J");
+    terminal.send(b"\r");
+    terminal.wait_output(&mut child, "\x1b[2J");
+    terminal.send(b"\x1b");
+    assert!(pairing_terminal::finish(child).status.success());
+    assert!(!root.path().join("home/.claude").exists());
+}

@@ -97,7 +97,7 @@ impl Component {
         manifest: Option<&Path>,
         json: bool,
         language: Language,
-    ) -> Result<(Outcome, Option<String>), (Operation, Box<Failure>)> {
+    ) -> Result<Applied, (Operation, Box<Failure>)> {
         let install_error = |error| (Operation::Install, Box::new(error));
         match self {
             Self::Skills(agent) => skills::execute_to(
@@ -125,6 +125,7 @@ impl Component {
                     manifest.ok_or_else(|| install_error(Failure::SetupHerdrManifestMissing))?;
                 return install_herdr(herdr, plugins, manifest, non_interactive)
                     .await
+                    .map(Applied::from)
                     .map_err(install_error);
             }
             Self::WorkerService => {
@@ -134,19 +135,19 @@ impl Component {
                     if worker_needs_enrollment()
                         .map_err(|error| (Operation::Detect, Box::new(error)))?
                     {
-                        return Ok((Outcome::Deferred, Some(self.retry())));
+                        return Ok(Applied::from((Outcome::Deferred, Some(self.retry()))));
                     }
                     return super::worker_service::setup_install(&WorkerCommand::Install {
                         executable: None,
                         working_directory: None,
                     })
                     .await
-                    .map(Outcome::from_worker_install)
+                    .map(Applied::from_worker_install)
                     .map_err(install_error);
                 }
             }
         }
-        Ok((Outcome::Ready, None))
+        Ok(Applied::from((Outcome::Ready, None)))
     }
 }
 
@@ -159,28 +160,14 @@ enum Outcome {
     Preserved,
     NotApplicable,
     LeftStopped,
+    NotRunning,
+    Running,
     Unconfirmed,
     Deferred,
     Failed,
     Unavailable,
 }
 impl Outcome {
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
-    fn from_worker_install(
-        outcome: Option<crate::managed_worker::InstallOutcome>,
-    ) -> (Self, Option<String>) {
-        use crate::managed_worker::InstallOutcome;
-        match outcome {
-            Some(InstallOutcome::LeftStopped) => {
-                (Self::LeftStopped, Some("azami worker status".into()))
-            }
-            Some(InstallOutcome::Unconfirmed) => {
-                (Self::Unconfirmed, Some("azami worker status".into()))
-            }
-            _ => (Self::Ready, None),
-        }
-    }
-
     fn key(self) -> &'static str {
         match self {
             Self::Ready => "ready",
@@ -189,11 +176,87 @@ impl Outcome {
             Self::Preserved => "preserved",
             Self::NotApplicable => "not-applicable",
             Self::LeftStopped => "left-stopped",
+            Self::NotRunning => "not-running",
+            Self::Running => "running",
             Self::Unconfirmed => "unconfirmed",
             Self::Deferred => "deferred",
             Self::Failed => "failed",
             Self::Unavailable => "unavailable",
         }
+    }
+}
+
+struct Applied {
+    outcome: Outcome,
+    next_command: Option<String>,
+    worker_status: Option<WorkerStatus>,
+}
+
+impl From<(Outcome, Option<String>)> for Applied {
+    fn from((outcome, next_command): (Outcome, Option<String>)) -> Self {
+        Self {
+            outcome,
+            next_command,
+            worker_status: None,
+        }
+    }
+}
+
+impl Applied {
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    fn from_worker_install(status: super::worker_service::Status) -> Self {
+        let observed = WorkerStatus {
+            loaded: status.loaded,
+            state: status.state,
+            readiness: status.readiness,
+        };
+        let outcome = observed.outcome(status.install_outcome);
+        Self {
+            outcome,
+            next_command: matches!(
+                outcome,
+                Outcome::LeftStopped | Outcome::NotRunning | Outcome::Unconfirmed
+            )
+            .then(|| "azami worker status".into()),
+            worker_status: Some(observed),
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct WorkerStatus {
+    loaded: bool,
+    state: String,
+    readiness: &'static str,
+}
+
+impl WorkerStatus {
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    fn outcome(&self, install_outcome: Option<crate::managed_worker::InstallOutcome>) -> Outcome {
+        use crate::managed_worker::InstallOutcome;
+        match install_outcome {
+            Some(InstallOutcome::LeftStopped) => Outcome::LeftStopped,
+            Some(InstallOutcome::Unconfirmed) => Outcome::Unconfirmed,
+            _ if !self.loaded
+                || matches!(self.state.as_str(), "not_loaded" | "stopped" | "failed") =>
+            {
+                Outcome::NotRunning
+            }
+            _ if self.state == "running" && self.readiness == "ready" => Outcome::Ready,
+            _ if self.state == "running" => Outcome::Running,
+            _ => Outcome::Unconfirmed,
+        }
+    }
+
+    fn write(&self, mut output: impl io::Write, language: Language) -> io::Result<()> {
+        writeln!(
+            output,
+            "  {}: loaded={}, state={}, readiness={}",
+            setup_message(language, "service-status"),
+            self.loaded,
+            self.state,
+            self.readiness
+        )
     }
 }
 
@@ -221,6 +284,8 @@ struct Step {
     #[serde(skip)]
     manifest: Option<PathBuf>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    worker_status: Option<WorkerStatus>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     next_command: Option<String>,
 }
 
@@ -243,8 +308,15 @@ impl Step {
                 Component::HerdrPlugin => bundled_manifest(),
                 _ => None,
             },
+            worker_status: None,
             next_command: None,
         }
+    }
+
+    fn applied(&mut self, result: Applied) {
+        self.outcome = result.outcome;
+        self.next_command = result.next_command;
+        self.worker_status = result.worker_status;
     }
 
     fn review_label(&self, language: Language) -> String {
@@ -476,10 +548,7 @@ pub(super) async fn run(
             )
             .await
         {
-            Ok((outcome, next_command)) => {
-                step.outcome = outcome;
-                step.next_command = next_command;
-            }
+            Ok(result) => step.applied(result),
             Err((operation, error)) => step.fail(operation, *error, herdr.as_deref()),
         }
     }
@@ -490,7 +559,10 @@ pub(super) async fn run(
         match &default_origin {
             Ok(origin) => {
                 let plan = match origin {
-                    Some(origin) => registration::Registration::inspect(origin).await,
+                    Some(origin) => {
+                        registration::Registration::inspect(origin, registration::Inspection::Local)
+                            .await
+                    }
                     None => registration::Registration::missing(
                         std::env::var_os(azami_config::CLIENT_TOKEN_ENV).is_none(),
                         true,
@@ -558,6 +630,11 @@ pub(super) async fn run(
             setup_message(language, step.outcome.key())
         )
         .map_err(Failure::OutputFailed)?;
+        if let Some(status) = &step.worker_status {
+            status
+                .write(&mut output, language)
+                .map_err(Failure::OutputFailed)?;
+        }
         if let (Some(operation), Some(error), Some(reason)) = (
             step.operation,
             step.diagnostic.as_ref(),
@@ -654,10 +731,7 @@ async fn install_worker_after_registration(language: Language) -> Step {
         .install(false, None, None, false, language)
         .await
     {
-        Ok((outcome, next)) => {
-            step.outcome = outcome;
-            step.next_command = next;
-        }
+        Ok(result) => step.applied(result),
         Err((operation, error)) => step.fail(operation, *error, None),
     }
     println!(
@@ -665,6 +739,11 @@ async fn install_worker_after_registration(language: Language) -> Step {
         step.component.label(language),
         setup_message(language, step.outcome.key())
     );
+    if let Some(status) = &step.worker_status
+        && let Err(error) = status.write(io::stdout().lock(), language)
+    {
+        step.fail(Operation::Install, Failure::OutputFailed(error), None);
+    }
     if let Some(next) = &step.next_command {
         println!("  {}: {next}", setup_message(language, "next"));
     }
@@ -915,18 +994,44 @@ fn bundled_manifest() -> Option<PathBuf> {
 
 #[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
 mod tests {
-    use super::Outcome;
+    use super::WorkerStatus;
     use crate::managed_worker::InstallOutcome;
 
     #[test]
     fn worker_install_status_keeps_stopped_and_unconfirmed_distinct() {
+        let status = WorkerStatus {
+            loaded: true,
+            state: "stopped".into(),
+            readiness: "unknown",
+        };
         for (installer, expected) in [
             (InstallOutcome::LeftStopped, "left-stopped"),
             (InstallOutcome::Unconfirmed, "unconfirmed"),
         ] {
-            let (outcome, next) = Outcome::from_worker_install(Some(installer));
-            assert_eq!(outcome.key(), expected);
-            assert_eq!(next.as_deref(), Some("azami worker status"));
+            assert_eq!(status.outcome(Some(installer)).key(), expected);
+        }
+    }
+
+    #[test]
+    fn a_failed_or_unloaded_initial_worker_is_not_ready() {
+        for (loaded, state, expected) in [
+            (true, "failed", "not-running"),
+            (false, "not_loaded", "not-running"),
+            (true, "running", "running"),
+        ] {
+            let status = WorkerStatus {
+                loaded,
+                state: state.into(),
+                readiness: "unknown",
+            };
+            assert_eq!(status.outcome(None).key(), expected);
+            let mut text = Vec::new();
+            status
+                .write(&mut text, azami_cli::Language::English)
+                .unwrap();
+            assert!(String::from_utf8(text).unwrap().contains(&format!(
+                "loaded={loaded}, state={state}, readiness=unknown"
+            )));
         }
     }
 }

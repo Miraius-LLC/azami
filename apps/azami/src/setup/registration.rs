@@ -19,6 +19,12 @@ struct Choice {
     resume: bool,
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum Inspection {
+    Local,
+    Server,
+}
+
 #[derive(Default)]
 pub(super) struct Registration {
     choices: Vec<Choice>,
@@ -44,7 +50,7 @@ impl Registration {
         plan
     }
 
-    pub(super) async fn inspect(origin: &str) -> Self {
+    pub(super) async fn inspect(origin: &str, inspection: Inspection) -> Self {
         match code_enrollment::pending_setup(origin) {
             Ok(Some((scope, replace))) => {
                 return Self {
@@ -64,7 +70,10 @@ impl Registration {
             }
             Ok(None) => {}
         }
-        let (operator, worker) = tokio::join!(operator_missing(origin), worker_missing(origin));
+        let (operator, worker) = tokio::join!(
+            operator_missing(origin, inspection),
+            worker_missing(origin, inspection),
+        );
         let mut plan = Self::missing(matches!(operator, Ok(true)), matches!(worker, Ok(true)));
         plan.diagnostics
             .extend([operator, worker].into_iter().filter_map(Result::err));
@@ -104,7 +113,7 @@ impl Registration {
             canonical_origin(&input)?
         };
 
-        let mut plan = Self::inspect(&origin).await;
+        let mut plan = Self::inspect(&origin, Inspection::Server).await;
         let blocking = plan
             .choices
             .is_empty()
@@ -206,8 +215,16 @@ fn canonical_origin(value: &str) -> Result<String, Failure> {
         })
 }
 
-async fn operator_missing(origin: &str) -> Result<bool, Failure> {
+async fn operator_missing(origin: &str, inspection: Inspection) -> Result<bool, Failure> {
     let (local, environment) = crate::operator_configuration()?;
+    // An environment bearer belongs to the resolved Operator origin, not
+    // the origin typed into this registration prompt or a saved Worker origin.
+    let configured = resolve(local.inputs(), &environment, &Invocation::default())
+        .map_err(crate::formation_configuration_failure)?;
+    let token = configured
+        .server_url
+        .filter(|configured| configured.value.origin().ascii_serialization() == origin)
+        .and_then(|_| std::env::var_os(CLIENT_TOKEN_ENV));
     let invocation = Invocation {
         server_url: Some(origin.into()),
         ..Invocation::default()
@@ -218,9 +235,10 @@ async fn operator_missing(origin: &str) -> Result<bool, Failure> {
         &settings,
         &CredentialStore::from_environment(),
         None,
-        std::env::var_os(CLIENT_TOKEN_ENV),
+        token,
         true,
     ) {
+        Ok(_) if matches!(inspection, Inspection::Local) => Ok(false),
         Ok(client) => client
             .connect()
             .await
@@ -231,7 +249,7 @@ async fn operator_missing(origin: &str) -> Result<bool, Failure> {
     }
 }
 
-async fn worker_missing(origin: &str) -> Result<bool, Failure> {
+async fn worker_missing(origin: &str, inspection: Inspection) -> Result<bool, Failure> {
     if saved_worker_origin()?.is_some_and(|saved| saved != origin) {
         return Err(Failure::Enrollment {
             error: EnrollmentFailure::WorkerOrigin,
@@ -240,6 +258,7 @@ async fn worker_missing(origin: &str) -> Result<bool, Failure> {
     }
     let (_, budget) = super::worker_registration_settings()?;
     match crate::enrolled_worker_client(origin, budget) {
+        Ok(_) if matches!(inspection, Inspection::Local) => Ok(false),
         Ok(client) => client
             .inspect_worker_enrollment()
             .await
