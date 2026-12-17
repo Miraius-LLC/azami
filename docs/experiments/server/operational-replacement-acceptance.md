@@ -15,8 +15,8 @@ topic = "server"
 trial_kind = "diagnosis"
 title = "Qualify independent Server and managed Worker replacements"
 status = "On hold"
-reason = "Multiple complete operational pairs, Receipt continuity, and a fallback on the post-switch Ledger still need evidence."
-revisit_when = "Run up to three integration cycles with the registered workload and verify at least two complete pairs."
+reason = "Cycle 1 had a Worker-window read failure. Cycle 2 had no read failures, with required operational effects and fallback still unobserved."
+revisit_when = "Record two complete passing pairs after the Worker-read fix, including both Receipt boundaries and a verified fallback."
 anchor = "preregistration"
 +++
 
@@ -169,14 +169,81 @@ For access, contact the Azami maintainers with this record and the
 source trace SHA-256
 `70e1154990e4c79c37119e945a08ce27eba72f842c7fe2cd1295c282abd23597`.
 
+### Operational cycles 1 and 2
+
+Both pairs took place on 2026-12-18. The Server changes were
+`df1a89f0` to `c5663c62` and `c5663c62` to `184b3e46`. The Server
+build logs confirmed the candidate identities. Both swaps used the
+existing PostgreSQL Ledger, took and checked a live backup before
+stopping the Server, and skipped migration after the migration history
+comparison. The control and replacement probes were Member
+`azami team show --json` calls from one seat in three lanes. See
+[shared Member entry](../../../apps/azami/src/formation_entry.rs).
+The Worker switches ran sequentially on three Nodes. The switch
+procedure checked the same host process, a different delivery child,
+the expected binary fingerprint and healthy admission before reporting
+success. The Server logged three Worker connections in each Server
+replacement and three in each Worker sequence. Per-Node first current
+observations and independent reads from all three Nodes were unobserved.
+The original traces lack the complete artifact digests, negotiated
+protocols, CPU and workload measurements, and cross-machine clock
+offsets. There was no operational A/A run.
+
+| Measurement | Cycle 1, `c5663c62` | Cycle 2, `184b3e46` |
+| --- | ---: | ---: |
+| Server steady-state probe sweep | 48 reads, 0 failures, longest 1.423 s | 54 reads, 0 failures, longest 1.150 s |
+| Server replacement probe sweep | 197 reads, 0 failures, longest 3.616 s | 215 reads, 0 failures, longest 2.606 s |
+| Server stop request to ready | 1.222 s | 0.892 s |
+| Confirmed old Server exit to ready | 0.530 s | 0.477 s |
+| Worker probe sweep | 35 reads, 1 failure, longest 1.161 s | 57 reads, 0 failures, longest 1.679 s |
+| Worker window from first switch to the last first post-switch completion across lanes | 32 reads, 1 failure | 52 reads, 0 failures |
+| Latest first post-switch completion after the final verified switch | 2.248 s | 1.773 s |
+| Worker probing before the first switch | 1.231 s | 1.227 s |
+| Cycle decision | Fail | Unobserved |
+
+The Server probe sweeps report all calls collected over the 75-second
+budget. The Server traces merge the three lanes, and no clock offset
+between probes and Server markers was recorded. The exact registered
+Server command windows are unobserved. The Worker probe lanes and
+switch boundary markers share a clock. The Worker pre-switch sweeps
+fell short of the registered 20-second controls. The cycle 1 failure
+occurred inside the first child switch and returned
+`client_member_credential_rejected` with reason
+`member_binding_rejected`. The Worker observation handling was then
+corrected in `2edb85ed` and included in cycle 2. The timing results
+are specific to the sampled seat, load and connections.
+
+| Required evidence | What the originals establish |
+| --- | --- |
+| Task, Report, pending wait and native input | Unobserved in both cycles. No expected identities, pending-wait trace, or provider-side input counts were recorded. A read-only Ledger query counted events using the recorded start marker through 60 s after recovery. For cycles 1 and 2 respectively, the Server windows each had 0 assignments and 0 Reports, and the Worker windows each had 1 assignment and 0 Reports. Ledger input admissions and Receipts were 2/2 and 0/0 in the Server windows and 3/2 and 1/1 in the Worker windows. These aggregate events cannot establish expected effects, absence of duplicates, or native input counts. |
+| Receipt at each interruption boundary | Unobserved. The Ledger query found no Receipt in those samples whose recorded source timestamp fell between the start and recovery markers. The traces lack a matching hook identity, durable local acceptance while disconnected or childless, and forwarding under the original Command ID. |
+| Normal TLS | Partially observed. Both Server containers exposed the HTTPS port and mounted TLS files read-only. The Member probe used the ordinary CLI path and the Server logged Worker connections. Historical client and Worker certificate and hostname verification for the intended origin are unobserved. |
+| No manual recovery | Both Server containers report zero restarts and each Worker switch passed its same-host and new-child checks. No manual recovery appears in the operator traces. Manual retrigger, re-enrollment and uncertain-write repair for the intended workload are unobserved because no such workload was tracked. |
+| Exact Server fallback | Unobserved. The exact `c5663c62` and `184b3e46` images were still available. The revisions have identical migration files, compatibility policy and Event registry, and the later swap skipped migration. Available archives predate the later Server's readiness. No suitable post-switch restore was available, so the older build was not started for a fallback check. A pre-switch backup and matching migration history do not qualify rollback against later writes. |
+
+The source traces and Worker probe lanes are held outside the repository.
+For access, contact the Azami maintainers with this record and the
+corresponding SHA-256. Worker lane checksums cover the three files
+concatenated in lane order.
+
+| Original | Cycle 1 SHA-256 | Cycle 2 SHA-256 |
+| --- | --- | --- |
+| Server trace | `97f3cd51a35f02a8603cf162d453e20ef8c4cc77811bf75a99ffe3c91400d9f1` | `621cbff0adffeec182ece5f263cd8d3a954e113ad9105f24db2166500943e20c` |
+| Worker trace | `4782a3b68954fc06b53fcf80686b36c4101a8ab5ed62358d2c1a00c2be28515c` | `93e0d3e9c57c8ee6bec3b01b2f9fe6ed2f6bde91f2a957dec264e507dc7e27a7` |
+| Worker probe lanes | `49382b7edb926eb4018a11516f680c1802e507b3c0c726a8b3b75ed3a04e5ce4` | `970d8f5a31e3d9aed7aac4c48f38843a5e34c6c94a55779d1137fd63f3521ba7` |
+
 ## Decision
 
-Keep criterion 3 open. The baseline supports continuity of the sampled
-Member reads during one Server replacement. Apply the registered
-correctness and recovery checks to both replacement paths before closing.
+Keep criterion 3 open. Cycle 1 failed during Worker replacement.
+Cycle 2 completed every sampled Member read, with required operational
+boundaries, effects and recovery evidence still unobserved. Neither cycle
+counts toward the two complete passing pairs required after the fix.
 
 ## Revisit conditions
 
-Measure the next eligible development integration using this plan. If the
-old build refuses the post-switch Ledger, requalify the exact fallback
-artifact and active Event state before repeating the operational pair.
+Start a fresh series on eligible development integrations with the
+registered synthetic workload, per-lane controls, synchronized markers,
+verified TLS and both hook boundaries. Qualify the exact fallback build
+against an isolated post-switch Ledger with the required Event state. If
+the old build refuses the copy, qualify a roll-forward build against the
+same state.
