@@ -107,6 +107,7 @@ substitute for explicit consent.
 
 - **WHEN** setup inspects the confirmed Server and finds a protected combined attempt whose Client credential is already promoted
 - **THEN** it offers the original combined registration for resume
+- **AND** a local restriction on one credential scope does not prevent recovery of the other after the Server activates the attempt
 - **AND** cancelling an already started attempt preserves its recovery state and shows the exact standalone resume command
 
 #### Scenario: Review the plan in a narrow terminal

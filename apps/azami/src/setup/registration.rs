@@ -77,17 +77,19 @@ impl Registration {
 
     pub(super) async fn inspect(origin: &str, inspection: Inspection) -> Self {
         match code_enrollment::pending_setup(origin) {
-            Ok(Some((scope, replace))) => {
-                let mut plan = Self::default();
-                match code_enrollment::check_setup_registration(Some(origin), scope) {
-                    Ok(()) => plan.choices.push(Choice {
-                        scope,
-                        replace,
-                        resume: true,
-                    }),
-                    Err(error) => plan.diagnostics.push(error),
-                }
-                return plan;
+            Ok(Some(resume)) => {
+                return Self {
+                    choices: resume
+                        .available
+                        .then_some(Choice {
+                            scope: resume.scopes,
+                            replace: resume.replace,
+                            resume: true,
+                        })
+                        .into_iter()
+                        .collect(),
+                    diagnostics: resume.diagnostics,
+                };
             }
             Err(error) => {
                 return Self {
