@@ -233,13 +233,19 @@ time and socket peer identity before writing input.
 
 ## Claude conversation branches and seats
 
-On a supported Claude Code foreground session, Azami can follow the
-latest explicit prompt to a verified continuation of a seated
-conversation. An Azami Task, Message, or seat-move notice retains its
-own Delivery and Receipt. Known Claude background completion
-notifications leave the seat where it is. Run `azami hooks install`
-to add the Claude session hooks used to verify `/clear`. The seat
-moves on a subsequent qualifying prompt in that session.
+On a supported Claude Code foreground session, Azami can move a seat
+to a verified continuation when it receives a qualifying prompt.
+An Azami Task, Message, or seat-move notice retains its own Delivery
+and Receipt. Known Claude background completion notifications leave
+the seat where it is. An automatic plaintext submission that looks like
+user or peer input can move the seat. Until another qualifying prompt
+moves it again, the new placement can receive Deliveries and exercise
+the Member's authority. Moving the seat again leaves those Deliveries
+and operations in place.
+
+Run `azami hooks install` to add the Claude session hooks used to
+verify `/clear`. The seat moves on a subsequent qualifying prompt in
+that session.
 
 A move keeps each Member and Role. If a different Member already
 occupies the destination in a Team, Azami leaves that Team's seat in
