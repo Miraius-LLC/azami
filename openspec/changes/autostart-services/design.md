@@ -365,10 +365,13 @@ documentation distinguishes this from the unit's own TimeoutStopSec=30.
 Persist only absolute PATH entries in their original order, dropping empty,
 relative and control-containing entries. Keep the environment allowlist; do
 not copy secrets or source shell profiles. On repeat install, verify ownership
-and preserve every other saved input. If PATH changed, reuse the graceful
-service stop and owned file retention before publishing the updated definition.
-Restart a running service, leave a stopped service stopped, and preserve its
-login setting. Existing schema-1 manifests remain valid.
+and preserve every other saved input. Reject an empty filtered PATH. Publish
+the changed PATH with a single atomic manifest replacement. Keep the original
+launch arguments for ownership checks and use the saved override when starting
+the managed delivery child. Both the old and new manifest match the same
+manager definition, so an interrupted write needs only another install. The
+CLI guides a running Worker to explicit restart. Existing schema-1 manifests
+without an override keep their original PATH.
 
 Install/status use the same Codex queue-capability resolver as native Delivery,
 with the saved environment (including service-state path) and working directory.

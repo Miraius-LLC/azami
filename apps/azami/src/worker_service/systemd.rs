@@ -248,33 +248,15 @@ pub(super) async fn start(paths: &Paths, manager: &impl Manager) -> Result<(), E
     if receipt_running(&manifest.plan)? {
         return Err(Error::ForegroundWorker);
     }
-    refresh_registration(paths, manager, true, true).await
-}
-
-pub(super) async fn refresh_registration(
-    paths: &Paths,
-    manager: &impl Manager,
-    enabled: bool,
-    start_worker: bool,
-) -> Result<(), Error> {
-    if enabled {
-        enable(paths)?;
-    }
+    enable(paths)?;
     manager.action(&["daemon-reload".into()])?;
-    let (manifest, _) = owned(paths, manager)?;
-    if !start_worker {
-        return Ok(());
-    }
-    let manifest = manifest.ok_or(Error::ConfigurationInvalid)?;
-    if receipt_running(&manifest.plan)? {
-        return Err(Error::ForegroundWorker);
-    }
+    owned(paths, manager)?;
     manager
         .action(&["start".into(), paths.label.clone()])
         .map_err(|_| Error::StartFailed)?;
     wait_started(paths, manager).await
 }
-pub(super) async fn stop(paths: &Paths, manager: &impl Manager) -> Result<(), Error> {
+async fn stop(paths: &Paths, manager: &impl Manager) -> Result<(), Error> {
     owned(paths, manager)?;
     // --no-block avoids waiting for the stop job inside systemctl. The poll
     // window is checked between observations; each manager call has its own
@@ -375,7 +357,7 @@ pub(super) fn journal_command(paths: &Paths) -> String {
 
 // Startup identity needs verified files, not another user-bus connection.
 // Status independently obtains the actual manager PID before trusting the record.
-pub(super) fn validate_managed_start(paths: &Paths) -> Result<(), Error> {
+pub(super) fn validate_managed_start(paths: &Paths) -> Result<Manifest, Error> {
     struct FilesOnly;
     impl Manager for FilesOnly {
         fn inspect(&self, _: &Paths) -> Result<Option<Job>, Error> {
@@ -385,10 +367,10 @@ pub(super) fn validate_managed_start(paths: &Paths) -> Result<(), Error> {
             Err(Error::OperationFailed)
         }
     }
-    if owned(paths, &FilesOnly)?.0.is_none() || !paths.plist.exists() {
-        return Err(Error::DefinitionConflict);
-    }
-    Ok(())
+    owned(paths, &FilesOnly)?
+        .0
+        .filter(|_| paths.plist.exists())
+        .ok_or(Error::DefinitionConflict)
 }
 
 #[cfg(target_os = "linux")]
