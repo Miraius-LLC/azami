@@ -3,6 +3,7 @@ FROM rust:bookworm AS build
 WORKDIR /src
 COPY Cargo.toml Cargo.lock rust-toolchain.toml ./
 COPY apps/ apps/
+COPY assets/brand/ assets/brand/
 COPY domain/ domain/
 COPY locales/ locales/
 COPY packages/ packages/
