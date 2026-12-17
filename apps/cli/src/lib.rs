@@ -1383,18 +1383,42 @@ pub struct HookSubmission {
     pub claude_prompt_id: Option<String>,
 }
 
+/// Read the Claude hook payload once, retaining a positive clear transition.
+pub fn read_claude_hook(input: impl std::io::Read) -> Option<ClaudeHook> {
+    let event: HookInput = serde_json::from_reader(std::io::BufReader::new(input)).ok()?;
+    let clear = |field| {
+        event.fields.get(field).and_then(serde_json::Value::as_str) == Some("clear")
+            && !event.session_id.is_empty()
+    };
+    match event.hook_event_name.as_str() {
+        "SessionStart" if clear("source") => return Some(ClaudeHook::ClearStart(event.session_id)),
+        "SessionEnd" if clear("reason") => return Some(ClaudeHook::ClearEnd(event.session_id)),
+        _ => {}
+    }
+    parse_hook_submission(event).map(ClaudeHook::Prompt)
+}
+
+pub enum ClaudeHook {
+    ClearStart(String),
+    ClearEnd(String),
+    Prompt(HookSubmission),
+}
+
 /// Return the observed prompt and session for the acceptance event alone.
 pub fn read_hook_submission(input: impl std::io::Read) -> Option<HookSubmission> {
-    #[derive(serde::Deserialize)]
-    struct Event {
-        hook_event_name: String,
-        session_id: String,
-        prompt: String,
-        #[serde(flatten)]
-        fields: serde_json::Map<String, serde_json::Value>,
-    }
+    parse_hook_submission(serde_json::from_reader(std::io::BufReader::new(input)).ok()?)
+}
 
-    let mut event: Event = serde_json::from_reader(std::io::BufReader::new(input)).ok()?;
+#[derive(serde::Deserialize)]
+struct HookInput {
+    hook_event_name: String,
+    session_id: String,
+    prompt: Option<String>,
+    #[serde(flatten)]
+    fields: serde_json::Map<String, serde_json::Value>,
+}
+
+fn parse_hook_submission(mut event: HookInput) -> Option<HookSubmission> {
     if event.hook_event_name != "UserPromptSubmit" || event.session_id.trim().is_empty() {
         return None;
     }
@@ -1416,14 +1440,30 @@ pub fn read_hook_submission(input: impl std::io::Read) -> Option<HookSubmission>
     };
     Some(HookSubmission {
         session_id: event.session_id,
-        prompt: event.prompt,
+        prompt: event.prompt?,
         claude_prompt_id,
     })
 }
 
 #[cfg(test)]
 mod receipt_hook_input_tests {
-    use super::read_hook_submission;
+    use super::{ClaudeHook, read_claude_hook, read_hook_submission};
+
+    #[test]
+    fn only_a_clear_session_start_produces_transition_evidence() {
+        let clear = r#"{"hook_event_name":"SessionStart","session_id":"next","source":"clear"}"#;
+        assert!(
+            matches!(read_claude_hook(clear.as_bytes()), Some(ClaudeHook::ClearStart(id)) if id == "next")
+        );
+        for source in ["startup", "resume", "fork", "compact"] {
+            assert!(read_claude_hook(clear.replace("clear", source).as_bytes()).is_none());
+        }
+        let end = r#"{"hook_event_name":"SessionEnd","session_id":"old","reason":"clear"}"#;
+        assert!(
+            matches!(read_claude_hook(end.as_bytes()), Some(ClaudeHook::ClearEnd(id)) if id == "old")
+        );
+        assert!(read_hook_submission(clear.as_bytes()).is_none());
+    }
 
     #[test]
     fn reads_only_the_prompt_submission_event() {

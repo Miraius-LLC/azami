@@ -7385,6 +7385,7 @@ mod worker_connection {
                     occurred_at: 1,
                     source_at: None,
                     actor: LedgerActor {
+                        expected_placement_event: None,
                         member: Some(member.clone()),
                         role: Some(role.clone()),
                         session_id: Some(binding.session_id.clone()),
@@ -12205,12 +12206,31 @@ fn hook_install_preserves_handlers_and_is_idempotent() {
     assert_eq!(summary.lines().count(), 2);
     let configured = paths.map(|path| std::fs::read_to_string(fixture.0.join(path)).unwrap());
     let token = "a".repeat(64);
-    for (file, provider_fields) in configured.iter().zip(["", r#","turn_id":"fixture-turn""#]) {
+    for (index, (file, provider_fields)) in configured
+        .iter()
+        .zip(["", r#","turn_id":"fixture-turn""#])
+        .enumerate()
+    {
         assert!(file.contains("other-hook"));
         assert!(file.contains("\"Stop\": []"));
         assert!(file.contains("\"custom\": true"));
         assert!(!file.contains("\"azami hook-receipt\""));
-        assert_eq!(file.matches(" hook-receipt ").count(), 1);
+        assert_eq!(
+            file.matches(" hook-receipt ").count(),
+            if index == 0 { 3 } else { 1 }
+        );
+        let settings: serde_json::Value = serde_json::from_str(file).unwrap();
+        let starts = &settings["hooks"]["SessionStart"];
+        if index == 0 {
+            assert_eq!(starts[0]["matcher"], "clear");
+            assert_eq!(settings["hooks"]["SessionEnd"][0]["matcher"], "clear");
+            assert_eq!(
+                starts[0]["hooks"][0]["command"],
+                installed_receipt_hook(file)
+            );
+        } else {
+            assert!(starts.is_null());
+        }
         assert!(file.contains(env!("CARGO_BIN_EXE_azami")));
         let command = installed_receipt_hook(file);
         let mut hook = Command::new("/bin/sh")

@@ -180,6 +180,7 @@ fn binding(name: &str) -> SeatBinding {
 
 fn member_actor(member: &MemberId, role: &str, binding: &SeatBinding) -> LedgerActor {
     LedgerActor {
+        expected_placement_event: None,
         member: Some(member.clone()),
         role: Some(RoleId(role.into())),
         session_id: Some(binding.session_id.clone()),

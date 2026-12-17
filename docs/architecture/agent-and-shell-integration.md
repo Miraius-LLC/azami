@@ -132,7 +132,8 @@ for saving and resending accepted evidence.
 The Worker periodically checks the foreground Claude Code session.
 If Claude starts a different conversation in the window,
 Azami can show the replacement once its native session is verified.
-Seating the replacement still requires explicit placement recovery.
+Use explicit placement recovery when the new conversation has no
+verified link to the seated conversation.
 If the new conversation cannot be verified, check `azami worker status`
 and the foreground Claude window's native delivery setup. A temporary
 socket outage can pause native input while an already verified,
@@ -235,8 +236,10 @@ time and socket peer identity before writing input.
 On a supported Claude Code foreground session, Azami can follow the
 latest explicit prompt to a verified continuation of a seated
 conversation. An Azami Task, Message, or seat-move notice retains its
-own Delivery and Receipt. Claude's automatic background completion
-notifications leave the seat where it is.
+own Delivery and Receipt. Known Claude background completion
+notifications leave the seat where it is. Run `azami hooks install`
+to add the Claude session hooks used to verify `/clear`. The seat
+moves on a subsequent qualifying prompt in that session.
 
 A move keeps each Member and Role. If a different Member already
 occupies the destination in a Team, Azami leaves that Team's seat in

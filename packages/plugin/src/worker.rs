@@ -124,6 +124,18 @@ pub trait WorkerHost: Send + Sync {
         Box::pin(std::future::ready(Ok(None)))
     }
 
+    /// Record which observed session the caller is leaving through Claude's clear hook.
+    fn record_claude_clear_end(&self, _session: &str, _caller: &ClaudeHookCaller) {}
+
+    /// Record a positive SessionStart transition without treating it as prompt use.
+    fn record_claude_clear<'a>(
+        &'a self,
+        _session: &'a str,
+        _caller: &'a ClaudeHookCaller,
+    ) -> HostFuture<'a, Result<(), HostUnavailable>> {
+        Box::pin(std::future::ready(Ok(())))
+    }
+
     /// Verify the captured hook with the foreground runtime and its lineage.
     /// The caller bounds this observation window.
     fn verify_foreground_claude_prompt<'a>(
@@ -255,6 +267,18 @@ impl<T: WorkerHost + ?Sized> WorkerHost for std::sync::Arc<T> {
         (**self).capture_claude_hook_caller(session, peer_pid)
     }
 
+    fn record_claude_clear_end(&self, session: &str, caller: &ClaudeHookCaller) {
+        (**self).record_claude_clear_end(session, caller);
+    }
+
+    fn record_claude_clear<'a>(
+        &'a self,
+        session: &'a str,
+        caller: &'a ClaudeHookCaller,
+    ) -> HostFuture<'a, Result<(), HostUnavailable>> {
+        (**self).record_claude_clear(session, caller)
+    }
+
     fn verify_foreground_claude_prompt<'a>(
         &'a self,
         session: &'a str,
@@ -356,6 +380,7 @@ pub struct ForegroundClaudePrompt {
     pub identity: NativeSessionIdentity,
     pub anchor_target: TargetId,
     pub anchor_binding: SessionId,
+    pub anchor_process: (u32, NonZeroU64),
     pub process_id: u32,
     pub process_generation: NonZeroU64,
 }

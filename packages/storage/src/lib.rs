@@ -20,7 +20,7 @@ pub use ledger::event_registry::{LedgerReaderLease, ReaderRenewalFailure};
 pub use ledger::member_entry::{
     MemberEntryAccess, MemberEntryAuthorization, MemberEntryQuery, MemberPlacement,
     MemberReadScope, MemberTaskSelection, MemberWriteAdmission, MemberWriteOutcome,
-    RecordedMemberCommand,
+    RecordedMemberCommand, placement_event_id,
 };
 pub use ledger::messages;
 pub use ledger::rebind::{MemberRebind, RebindAuthority, RebindOutcome, RebindReferenceTarget};

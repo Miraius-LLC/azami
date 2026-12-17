@@ -187,6 +187,7 @@ async fn rebuilds_run_and_assignment_from_reopened_sqlite_ledger() {
             occurred_at: 1_000,
             source_at: Some(900),
             actor: LedgerActor {
+                expected_placement_event: None,
                 member: event.transition.acting_member().cloned(),
                 role: Some(worker.clone()),
                 session_id: Some("session-1".into()),

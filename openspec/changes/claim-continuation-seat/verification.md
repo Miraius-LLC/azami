@@ -1,5 +1,16 @@
 # Claude 2.1.348 continuation probes
 
+## Clear transition evidence after implementation review
+
+An isolated macOS PTY using stock Claude Code 2.1.348 and disposable
+configuration emitted both `SessionEnd` with `reason: "clear"` and
+`SessionStart` with `source: "clear"` for one interactive `/clear`.
+Both hook processes had a `CLAUDE_CODE_SESSION_ID` matching their
+respective payloads. The probe captured only event shape and marker
+agreement. Outbound network access was blocked and no real account
+credential was present. It exercised the Claude event pair separately
+from the Worker and Ledger regression tests.
+
 ## Foreground clear and retained callers
 
 The foreground trial reused the disposable PTY, loopback model and

@@ -7,7 +7,7 @@ use std::{
         Arc,
         atomic::{AtomicI64, Ordering},
     },
-    time::Duration,
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use azami_client::{
@@ -25,7 +25,7 @@ use tokio::{
     time::{Instant, sleep, timeout_at},
 };
 
-use crate::hook_receipts::{HookUseReport, acknowledge_use};
+use crate::hook_receipts::{HookClear, HookUseReport, acknowledge_use};
 
 const MAX_PENDING: usize = 8;
 const OBSERVATION_WINDOW: Duration = Duration::from_secs(2);
@@ -77,6 +77,13 @@ impl ContinuationIngress {
         else {
             return;
         };
+        let Some(prompt_expires_at_ms) = SystemTime::now()
+            .checked_add(OBSERVATION_WINDOW)
+            .and_then(|deadline| deadline.duration_since(UNIX_EPOCH).ok())
+            .and_then(|deadline| i64::try_from(deadline.as_millis()).ok())
+        else {
+            return;
+        };
         tokio::spawn(async move {
             let _permit = permit;
             let Ok(Ok(Some(caller))) = timeout_at(
@@ -87,6 +94,22 @@ impl ContinuationIngress {
             else {
                 return;
             };
+            if let Some(clear) = report.clear() {
+                match clear {
+                    HookClear::End => {
+                        provider.record_claude_clear_end(report.session_id(), &caller)
+                    }
+                    HookClear::Start => {
+                        let _ = timeout_at(
+                            deadline,
+                            provider.record_claude_clear(report.session_id(), &caller),
+                        )
+                        .await;
+                    }
+                }
+                acknowledge_use(&mut peer).await;
+                return;
+            }
             acknowledge_use(&mut peer).await;
             drop(peer);
             let Ok(Ok(Some(proof))) = timeout_at(
@@ -102,6 +125,8 @@ impl ContinuationIngress {
                 order: previous + 1,
                 prompt: report.prompt_id().into(),
                 expires,
+                prompt_expires_at_ms,
+                source_process: proof.anchor_process,
                 source_pane: proof.anchor_target.0,
                 source_binding: proof.anchor_binding.0,
                 target_pane: proof.identity.target.0,
@@ -123,6 +148,8 @@ pub struct VerifiedContinuationUse {
     order: i64,
     prompt: String,
     expires: Duration,
+    prompt_expires_at_ms: i64,
+    source_process: (u32, NonZeroU64),
     source_pane: String,
     source_binding: String,
     target_pane: String,
@@ -153,6 +180,7 @@ impl VerifiedContinuationUse {
             },
             anchor_target: TargetId(self.source_pane),
             anchor_binding: SessionId(self.source_binding),
+            anchor_process: self.source_process,
             process_id: self.target_pid,
             process_generation: self.target_process,
         };
@@ -168,6 +196,8 @@ impl VerifiedContinuationUse {
                 action: Action::Observe.into(),
                 prompt_id: self.prompt,
                 use_order: self.order,
+                prompt_expires_at_ms: self.prompt_expires_at_ms,
+                anchor_launch: crate::host::foreground_launch(proof.anchor_process),
                 foreground_launch: crate::host::foreground_launch((
                     proof.process_id,
                     proof.process_generation,
@@ -275,6 +305,7 @@ mod tests {
                     },
                     anchor_target: TargetId("source".into()),
                     anchor_binding: SessionId("seated".into()),
+                    anchor_process: (std::process::id(), NonZeroU64::MIN),
                     process_id: std::process::id(),
                     process_generation: NonZeroU64::MIN,
                 }))

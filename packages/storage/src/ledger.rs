@@ -244,6 +244,8 @@ async fn ledger_event_is_active(
 /// Actor identity captured independently of the transition facts.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct LedgerActor {
+    /// Legacy bearer write precondition. This field is never persisted as Event provenance.
+    pub expected_placement_event: Option<String>,
     pub member: Option<MemberId>,
     pub role: Option<RoleId>,
     pub session_id: Option<String>,
@@ -1470,16 +1472,16 @@ impl Storage {
     }
 
     /// Runs a bounded Member credential operation under the ledger writer lock.
-    /// Supply the Run and sequence from the same committed read.
-    /// If the Run has advanced, the seat predicate must confirm the Member
-    /// still holds the eligible seat from the supplied snapshot.
+    /// Supply the Run, sequence and Member placement from the same committed read.
+    /// If the Run has advanced, confirm the placement Event and use the seat
+    /// predicate to check that the Member still holds the eligible seat.
     /// Both callbacks must finish synchronously and must never access storage.
     ///
     /// # Errors
     /// Returns a changed seat, rejected Worker credential, or ledger failure.
     pub async fn with_member_credential_snapshot<T>(
         &self,
-        (mut snapshot, sequence): (Run, i64),
+        (mut snapshot, sequence, (member, placement)): (Run, i64, (&MemberId, &str)),
         node: &str,
         origin: &str,
         worker_digest: &[u8; 32],
@@ -1511,6 +1513,7 @@ impl Storage {
                 return Err(LedgerError::SeatBindingChanged);
             };
             if current > sequence {
+                require_placement_event(&mut transaction, &run, member, placement).await?;
                 let advanced =
                     advance_credential_snapshot(&mut transaction, &mut snapshot, sequence, current)
                         .await?;
@@ -3201,6 +3204,19 @@ fn prepared_completion<T>(
     (result, status)
 }
 
+async fn require_placement_event(
+    transaction: &mut LedgerWriteTx,
+    run: &RunId,
+    member: &MemberId,
+    expected: &str,
+) -> Result<(), LedgerError> {
+    let history = read_run_events_through(transaction.connection(), run, i64::MAX).await?;
+    if member_entry::placement_event_id(&history, member) != Some(expected) {
+        return Err(LedgerError::SeatBindingChanged);
+    }
+    Ok(())
+}
+
 async fn append_in_transaction(
     transaction: &mut LedgerWriteTx,
     entries: &[NewLedgerEvent],
@@ -3219,6 +3235,25 @@ async fn append_in_transaction(
     let run = &first.event.run;
     let content = write.take_content();
     let actor = write.actor();
+    if let Some(expected) = &first.actor.expected_placement_event {
+        let member = match actor {
+            Some(SeatingActor::Member { member, .. }) => member,
+            Some(_) => return Err(LedgerError::RunActorRequired),
+            None => first
+                .actor
+                .member
+                .as_ref()
+                .ok_or(LedgerError::RunActorRequired)?,
+        };
+        let source = match &first.event.transition {
+            RunTransition::StartWithSeating {
+                source_run: Some(source),
+                ..
+            } => source,
+            _ => run,
+        };
+        require_placement_event(transaction, source, member, expected).await?;
+    }
     let formation_order = matches!(write, CommandWrite::Seating(_))
         && !matches!(first.event.transition, RunTransition::RolesAdded { .. });
     let intent_digest = write.seating_intent();
@@ -4572,6 +4607,7 @@ impl EventRow {
                 occurred_at: self.occurred_at,
                 source_at: self.source_at,
                 actor: LedgerActor {
+                    expected_placement_event: None,
                     member: self.actor_member_id.map(MemberId),
                     role: self.actor_role_id.map(RoleId),
                     session_id: self.actor_session_id,
@@ -5902,6 +5938,7 @@ async fn worker_delivery_fence_contract(storage: Storage) {
 
     let initial = credential_fixture_snapshot(&storage.read_run_events(&run).await.unwrap());
     let actor = LedgerActor {
+        expected_placement_event: None,
         member: Some(member.clone()),
         role: Some(role.clone()),
         session_id: Some(binding.session_id.clone()),
@@ -5974,7 +6011,11 @@ async fn worker_delivery_fence_contract(storage: Storage) {
     assert_eq!(
         storage
             .with_member_credential_snapshot(
-                checkpoints[0].clone(),
+                (
+                    checkpoints[0].0.clone(),
+                    checkpoints[0].1,
+                    (&member, "worker-fence-seat")
+                ),
                 &binding.node_id,
                 origin,
                 &digest,
@@ -6067,7 +6108,7 @@ async fn worker_delivery_fence_contract(storage: Storage) {
     assert_eq!(
         storage
             .with_member_credential_snapshot(
-                bound,
+                (bound.0.clone(), bound.1, (&member, "worker-fence-seat")),
                 &binding.node_id,
                 origin,
                 &digest,
@@ -6348,6 +6389,7 @@ async fn rejected_ledger_writes_wait_for_writer_rollback() {
             session_id: "session".into(),
         };
         let actor = LedgerActor {
+            expected_placement_event: None,
             member: Some(member.clone()),
             role: Some(role.clone()),
             session_id: Some(binding.session_id.clone()),
@@ -6549,7 +6591,7 @@ async fn rejected_ledger_writes_wait_for_writer_rollback() {
             let (returned_early, rejection) = observe_rollback(
                 &pool,
                 storage.with_member_credential_snapshot(
-                    before_close.clone(),
+                    (before_close.0.clone(), before_close.1, (&member, "seat")),
                     "node",
                     origin,
                     &digest,

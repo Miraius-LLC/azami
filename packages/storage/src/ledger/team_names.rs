@@ -348,6 +348,7 @@ pub(super) async fn team_name_storage_contract(
         },
     );
     issue.actor = LedgerActor {
+        expected_placement_event: None,
         member: Some(task.member.clone()),
         role: Some(start.definition.coordinator.clone()),
         session_id: Some("start-names-first".into()),

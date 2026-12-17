@@ -181,6 +181,48 @@ impl WorkerHost for HerdrWorkerHost {
     }
 
     #[cfg(any(target_os = "macos", target_os = "linux"))]
+    fn record_claude_clear_end(&self, session: &str, caller: &ClaudeHookCaller) {
+        self.launches.end_for_clear(session, &caller.ancestry);
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    fn record_claude_clear<'a>(
+        &'a self,
+        session: &'a str,
+        caller: &'a ClaudeHookCaller,
+    ) -> HostFuture<'a, Result<(), HostUnavailable>> {
+        Box::pin(async move {
+            loop {
+                let sessions = self.native_sessions().await?;
+                let mut matches = sessions
+                    .iter()
+                    .filter(|identity| identity.agent_label == "claude" && identity.id == session);
+                if let Some(identity) = matches.next() {
+                    if matches.next().is_some() {
+                        return Ok(());
+                    }
+                    if let Ok(observed) = resolve_claude(&self.socket, &identity.target).await {
+                        if let Some(prompt) =
+                            observed.into_verified_prompt(&caller.ancestry, session)
+                        {
+                            self.launches
+                                .record_clear(crate::observation::ClaudeLaunch {
+                                    target: prompt.identity.target,
+                                    binding: prompt.identity.binding,
+                                    process: (prompt.process_id, prompt.process_generation),
+                                    transcript: None,
+                                });
+                            self.launches.refresh();
+                        }
+                        return Ok(());
+                    }
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            }
+        })
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     fn verify_foreground_claude_prompt<'a>(
         &'a self,
         session: &'a str,
@@ -205,10 +247,15 @@ impl WorkerHost for HerdrWorkerHost {
                             return Ok(None);
                         };
                         let history = self.launches.history();
-                        if let Some(anchor) = resolve_continuation_anchor(&prompt, &history).await?
-                        {
+                        let anchor = if let Some(clear) = self.launches.clear_anchor(&prompt) {
+                            Some(clear)
+                        } else {
+                            resolve_continuation_anchor(&prompt, &history).await?
+                        };
+                        if let Some(anchor) = anchor {
                             prompt.anchor_target = anchor.target;
                             prompt.anchor_binding = anchor.binding;
+                            prompt.anchor_process = anchor.process;
                             self.launches.refresh();
                             return Ok(Some(prompt));
                         }
@@ -492,84 +539,108 @@ fn continuation_anchor(
             return None;
         }
     }
-    if let Some(source) = launch_source {
-        let source_path = Path::new(source);
-        let source_id = if source_path.extension().is_some_and(|ext| ext == "jsonl") {
-            source_path.file_stem()?.to_str()?
-        } else {
-            source
-        };
-        let mut sources = history.iter().filter(|known| {
-            known.process != process && matches_claude_session(&known.binding, source_id)
-        });
-        if let Some(anchor) = sources.next() {
-            if sources.any(|other| other.target != anchor.target) {
-                return None;
-            }
-            let config = claude_process_config(process.0)?;
-            let source = claude_transcript(&config, source_id)?;
-            if source_path.extension().is_some_and(|ext| ext == "jsonl")
-                && source_path.canonicalize().ok()? != source
-            {
-                return None;
-            }
-            if fork {
-                let destination = claude_transcript(&config, &prompt.identity.id)?;
-                if !shares_transcript_ancestry(&source, &destination) {
-                    return None;
-                }
-            } else if source_id != prompt.identity.id {
-                // A continued process can clear after its original resume.
-                return prior_in_launch(prompt, history);
-            }
-            if !fork
-                && history.iter().any(|known| {
-                    known.process != process
-                        && matches_claude_session(&known.binding, source_id)
-                        && process_stamp(known.process.0, uid)
-                            .is_some_and(|(generation, _)| generation == known.process.1)
-                })
-            {
-                return None;
-            }
-            return (process_stamp(process.0, uid)?.0 == process.1).then(|| anchor.clone());
-        }
-        // This launch names a conversation, but it has no corroborated seat
-        // candidate in this Worker. Its own verified binding can still be used.
-        if fork && source_id != prompt.identity.id {
+    let source = launch_source.filter(|source| {
+        fork || *source == prompt.identity.id
+            || Path::new(source).file_stem().and_then(|stem| stem.to_str())
+                == Some(prompt.identity.id.as_str())
+    });
+    if fork && source.is_none() {
+        return None;
+    }
+    let source = source.unwrap_or(prompt.identity.id.as_str());
+    let source_path = Path::new(source);
+    let source_id = if source_path.extension().is_some_and(|ext| ext == "jsonl") {
+        source_path.file_stem()?.to_str()?
+    } else {
+        source
+    };
+    let mut sources = history.iter().rev().filter(|known| {
+        known.process != process && matches_claude_session(&known.binding, source_id)
+    });
+    if let Some(anchor) = sources.next() {
+        if sources.any(|other| other.target != anchor.target) {
             return None;
         }
+        let config = claude_process_config(process.0)?;
+        let source = ClaudeTranscript::resolve(&config, source_id)?;
+        if anchor.transcript.as_ref() != Some(&source) {
+            return None;
+        }
+        if source_path.extension().is_some_and(|ext| ext == "jsonl")
+            && source_path.canonicalize().ok()? != source.path
+        {
+            return None;
+        }
+        if fork {
+            if source_id == prompt.identity.id {
+                return None;
+            }
+            let destination = claude_transcript(&config, &prompt.identity.id)?;
+            if !shares_transcript_ancestry(&source.path, &destination) {
+                return None;
+            }
+        } else if source_id != prompt.identity.id {
+            return None;
+        }
+        if !fork
+            && history.iter().any(|known| {
+                known.process != process
+                    && matches_claude_session(&known.binding, source_id)
+                    && process_stamp(known.process.0, uid)
+                        .is_some_and(|(generation, _)| generation == known.process.1)
+            })
+        {
+            return None;
+        }
+        return (process_stamp(process.0, uid)?.0 == process.1).then(|| anchor.clone());
     }
-    prior_in_launch(prompt, history).or_else(|| {
-        Some(ClaudeLaunch {
-            target: prompt.identity.target.clone(),
-            binding: prompt.identity.binding.clone(),
-            process,
-        })
+    // This launch names a conversation, but it has no corroborated seat
+    // candidate in this Worker. Its own verified binding can still be used.
+    if fork && source_id != prompt.identity.id {
+        return None;
+    }
+    Some(ClaudeLaunch {
+        target: prompt.identity.target.clone(),
+        binding: prompt.identity.binding.clone(),
+        process,
+        transcript: None,
     })
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
-fn prior_in_launch(
-    prompt: &ForegroundClaudePrompt,
-    history: &[crate::observation::ClaudeLaunch],
-) -> Option<crate::observation::ClaudeLaunch> {
-    let process = (prompt.process_id, prompt.process_generation);
-    let known_elsewhere = history
-        .iter()
-        .any(|known| known.binding == prompt.identity.binding && known.process != process);
-    if known_elsewhere {
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct ClaudeTranscript {
+    path: PathBuf,
+    device: u64,
+    inode: u64,
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+impl ClaudeTranscript {
+    fn resolve(config: &Path, session: &str) -> Option<Self> {
+        use std::os::unix::fs::MetadataExt as _;
+
+        let path = claude_transcript(config, session)?;
+        let metadata = std::fs::symlink_metadata(&path).ok()?;
+        metadata.is_file().then_some(Self {
+            path,
+            device: metadata.dev(),
+            inode: metadata.ino(),
+        })
+    }
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub(crate) fn observed_claude_transcript(
+    (pid, generation): (u32, std::num::NonZeroU64),
+    session: &str,
+) -> Option<ClaudeTranscript> {
+    let uid = worker_effective_uid()?;
+    if process_stamp(pid, uid)?.0 != generation {
         return None;
     }
-    history
-        .iter()
-        .rev()
-        .find(|known| {
-            known.target == prompt.identity.target
-                && known.process == process
-                && known.binding != prompt.identity.binding
-        })
-        .cloned()
+    let transcript = ClaudeTranscript::resolve(&claude_process_config(pid)?, session)?;
+    (process_stamp(pid, uid)?.0 == generation).then_some(transcript)
 }
 
 #[cfg(target_os = "linux")]
@@ -897,6 +968,7 @@ impl ClaudeObservation {
         .then_some(ForegroundClaudePrompt {
             anchor_target: self.identity.target.clone(),
             anchor_binding: self.identity.binding.clone(),
+            anchor_process: self.generation(),
             identity: self.identity,
             process_id: self.foreground.pid,
             process_generation: self.foreground.generation,
@@ -1289,6 +1361,35 @@ mod tests {
         ] {
             assert_eq!(candidate, None);
         }
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn unrelated_in_process_resume_only_offers_its_own_binding() {
+        let pid = std::process::id();
+        let uid = worker_effective_uid().unwrap();
+        let (generation, _) = process_stamp(pid, uid).unwrap();
+        let target = TargetId("pane".into());
+        let original = crate::observation::ClaudeLaunch {
+            target: target.clone(),
+            binding: crate::observation::claude_identity(&target, "old-conversation".into())
+                .binding,
+            process: (pid, generation),
+            transcript: None,
+        };
+        let identity =
+            crate::observation::claude_identity(&target, "unrelated-conversation".into());
+        let prompt = ForegroundClaudePrompt {
+            anchor_target: target,
+            anchor_binding: identity.binding.clone(),
+            anchor_process: (pid, generation),
+            process_id: pid,
+            process_generation: generation,
+            identity,
+        };
+        let candidate = continuation_anchor(&prompt, std::slice::from_ref(&original)).unwrap();
+        assert_eq!(candidate.binding, prompt.identity.binding);
+        assert_ne!(candidate.binding, original.binding);
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]

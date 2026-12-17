@@ -4645,6 +4645,7 @@ async fn check_open_wait_body_race(change: &'static str) {
         .await
         .unwrap();
     let principal = RunPrincipal::Member {
+        placement_event: None,
         run: team.clone(),
         member: member.clone(),
         role: placement.seat.role.clone(),
@@ -4813,6 +4814,7 @@ async fn open_task_wait_recovers_a_report_committed_without_a_wake() {
     let team = RunId(TEAM.into());
     let member = MemberId("reviewer".into());
     let principal = RunPrincipal::Member {
+        placement_event: None,
         run: team.clone(),
         role: RoleId("review".into()),
         binding: run.seat_binding(&member).unwrap().clone(),
@@ -5071,6 +5073,7 @@ async fn open_task_wait_keeps_large_and_expired_report_matches() {
                 occurred_at: 2,
             },
             &RunPrincipal::Member {
+                placement_event: None,
                 run: team.clone(),
                 role: RoleId("review".into()),
                 binding: run.seat_binding(&member).unwrap().clone(),
@@ -6021,6 +6024,7 @@ async fn seed_rebind_admission(
                 occurred_at: 1,
             },
             &RunPrincipal::Member {
+                placement_event: None,
                 run: team.clone(),
                 member: leader.clone(),
                 role: RoleId("lead".into()),

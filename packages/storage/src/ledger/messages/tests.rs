@@ -3206,7 +3206,12 @@ async fn rebind_writer_order(storage: &Storage) {
 
 #[tokio::test]
 async fn sqlite_continuation_claims_pin_their_cross_team_scope() {
-    continuation_contract(Storage::connect("sqlite://:memory:").await.unwrap()).await;
+    let directory = tempfile::tempdir().unwrap();
+    let database = directory.path().join("continuation.db");
+    let storage = Storage::connect(&format!("sqlite://{}?mode=rwc", database.display()))
+        .await
+        .unwrap();
+    continuation_contract(storage).await;
 }
 
 #[tokio::test]
@@ -3235,7 +3240,9 @@ async fn postgres_continuation_claims_pin_their_cross_team_scope() {
 }
 
 async fn continuation_contract(storage: Storage) {
-    use azami_formation::{DeliveryHookEvidence, DeliveryId, DeliveryInputBinding};
+    use azami_formation::{
+        DeliveryDeferralReason, DeliveryHookEvidence, DeliveryId, DeliveryInputBinding,
+    };
 
     use crate::continuation::ContinuationUse;
 
@@ -3363,6 +3370,8 @@ async fn continuation_contract(storage: Storage) {
         prompt: "first",
         revision: "revision-b",
         scope_revision: "original-scope",
+        expires_at_ms: now + 30_000,
+        anchor_launch: "launch",
     };
     let old = ContinuationUse {
         order: 1,
@@ -3373,6 +3382,35 @@ async fn continuation_contract(storage: Storage) {
         storage.plan_continuation((ORIGIN, &[66; 32]), &first).await,
         Err(LedgerError::WorkerCredentialRejected)
     ));
+    let expired = ContinuationUse {
+        expires_at_ms: now + 150,
+        prompt: "expired",
+        ..first
+    };
+    let expired_plan = storage
+        .plan_continuation(credential, &expired)
+        .await
+        .unwrap();
+    let before_expiry = storage.read_run_events(&team).await.unwrap();
+    let writer = storage.begin_ledger_write().await.unwrap();
+    let (rejected, ()) = tokio::join!(
+        storage.commit_continuation::<()>(credential, &expired, &expired_plan, now, async || {
+            panic!("expired evidence must fail before final observation")
+        }),
+        async {
+            tokio::time::sleep(std::time::Duration::from_millis(175)).await;
+            writer.finish(Ok(())).await.unwrap();
+        }
+    );
+    assert_eq!(rejected, Err(LedgerError::TargetSessionIneligible));
+    assert_eq!(storage.read_run_events(&team).await.unwrap(), before_expiry);
+    assert_eq!(
+        storage
+            .recorded_continuation(credential, &expired)
+            .await
+            .unwrap(),
+        None
+    );
     let old_plan = storage.plan_continuation(credential, &old).await.unwrap();
     let plan = storage.plan_continuation(credential, &first).await.unwrap();
     assert!(matches!(
@@ -3464,6 +3502,9 @@ async fn continuation_contract(storage: Storage) {
         2
     );
 
+    let lead_id = MemberId("lead".into());
+    let b_rows = storage.read_run_events(&team).await.unwrap();
+    let b_placement = crate::placement_event_id(&b_rows, &lead_id).unwrap();
     let second = ContinuationUse {
         anchor: &b,
         destination: &c,
@@ -3530,4 +3571,87 @@ async fn continuation_contract(storage: Storage) {
         assert_eq!(run.occupant(&RoleId("lead".into())), Some(&lead));
         assert_eq!(run.seat_binding(&lead), Some(binding));
     }
+
+    let returned = ContinuationUse {
+        anchor: &a,
+        destination: &a,
+        order: 6,
+        prompt: "returned",
+        revision: "revision-a",
+        ..first
+    };
+    let return_plan = storage
+        .plan_continuation(credential, &returned)
+        .await
+        .unwrap();
+    storage
+        .commit_continuation(credential, &returned, &return_plan, now, async || {
+            ((), Ok(()))
+        })
+        .await
+        .unwrap();
+    let rows = storage.read_run_events(&team).await.unwrap();
+    let new_placement = crate::placement_event_id(&rows, &lead_id).unwrap();
+    assert_ne!(new_placement, lead.placement.event_id);
+    let mut issue = NewLedgerEvent {
+        event_id: "bearer-write-after-return".into(),
+        occurred_at: now,
+        source_at: None,
+        actor: LedgerActor {
+            member: Some(lead_id.clone()),
+            role: Some(RoleId("lead".into())),
+            session_id: Some(a.session_id.clone()),
+            expected_placement_event: None,
+        },
+        node_id: Some("node".into()),
+        command_id: Some("bearer-write-after-return".into()),
+        causation_id: None,
+        event: RunEvent {
+            run: team.clone(),
+            transition: RunTransition::IssueTask {
+                by: lead_id.clone(),
+                task: azami_formation::Task {
+                    id: azami_formation::TaskId("task:bearer-write-after-return".into()),
+                    member: MemberId("worker".into()),
+                    summary: "Write through the current placement".into(),
+                    touching: vec![],
+                    acceptance: vec!["Only the current credential writes".into()],
+                },
+            },
+        },
+    };
+    for expired in [&lead.placement.event_id, b_placement] {
+        issue.actor.expected_placement_event = Some(expired.to_owned());
+        assert_eq!(
+            storage
+                .append_task_delivery(&issue, &a, |_| Err(
+                    DeliveryDeferralReason::WorkerUnavailable
+                ))
+                .await,
+            Err(LedgerError::SeatBindingChanged),
+        );
+    }
+    issue.actor.expected_placement_event = Some(new_placement.to_owned());
+    storage
+        .append_task_delivery(&issue, &a, |_| {
+            Err(DeliveryDeferralReason::WorkerUnavailable)
+        })
+        .await
+        .unwrap();
+    assert!(
+        storage
+            .append_delivery_input_admission(
+                &delivery,
+                "node",
+                DeliveryInputBinding {
+                    generation: "old-generation",
+                    expected_session_id: &a.session_id,
+                    bind_event_id: &bind.event_id,
+                },
+                (1000, 0),
+                || Ok(()),
+            )
+            .await
+            .is_err()
+    );
 }

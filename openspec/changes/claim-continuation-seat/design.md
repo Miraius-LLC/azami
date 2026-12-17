@@ -25,8 +25,12 @@ marker to the hook. The move notification cannot trigger another move.
 On an independently verified foreground branch, count explicit unmarked
 direct, app, Remote Control and Claude peer input. Claude can emit a
 UserPromptSubmit when its own background Bash or agent finishes. Those
-notifications do not count, even when they carry the current session
-marker and a prompt ID.
+notifications matching the known envelope do not count, even when
+they carry the current session marker and a prompt ID. Exclude whitespace
+and other input starting with `<`. Plain automatic input with the same
+version, hook shape and body class as a person's submission can be
+indistinguishable. Accept this residual risk because the next qualifying
+human input on the intended branch can return the seat.
 
 ### Extend the existing hook entry
 
@@ -68,10 +72,20 @@ well as shared transcript ancestry. An unrelated process with the
 same UID, a copied transcript, or an untrusted ancestry claim alone
 cannot establish the relationship.
 Require the existing independent foreground attachment check for each
-new session. For `/clear`, correlate the verified registration and
-new session with the same live foreground process and launch generation.
+new session. For `/clear`, require a positive provider transition tied to the
+previously observed session and the new session in the same live launch.
+The Claude hook installer registers `SessionEnd` for `reason: "clear"`
+and `SessionStart` for `source: "clear"`. The handlers forward session
+identities and the transition phase only. Herdr resolves the ending
+session against its previously observed pane and live launch, consumes
+that evidence once within two seconds, and verifies the starting
+session as the live foreground endpoint of that same launch. A UUID change
+in that process alone gives no authority to carry seats.
 For a foreground fork or resume, require a verified foreground process
-and evidence linking it to the seated lineage. Concurrent same-UUID resume remains
+and evidence linking it to the seated lineage. Resolve the named source
+from the destination's Claude configuration and require the canonical
+path and file identity captured when observing the source. A fork also
+has to inherit records from that transcript. Concurrent same-UUID resume remains
 ineligible until the provider can separate the exact input endpoints.
 
 A→B→A is intentional. Compare evidence in the order the Worker
@@ -86,12 +100,28 @@ if full evidence arrives within the observation window. Cancel it on
 Claude process replacement, Worker generation change or expiry. Otherwise wait for a
 new unmarked prompt. Never replay transcript history.
 
+The enrolled Worker is the Node's trusted agent for local foreground,
+kernel identity, Claude hook and lineage checks. The Server does not
+independently attest the Node's processes, user-owned transcripts or
+the origin of plaintext prompts. The Worker can present a candidate
+anchor within its own Node, and the Server resolves it against its
+previously recorded foreground observations for the exact pane, launch
+and session in the authenticated connection generation. Only this
+observed binding, and the Ledger's recorded lineage head and placement
+Events, establish the source. An observation from another generation
+cannot authorize the move.
+
 The shared ledger writer compares and records the highest verified
 use order for the conversation lineage within its current Worker
 generation. Record it even for use of the current branch with no
 placement change. An older or replayed event cannot move seats after
 a newer use commits. Reject retired generations under the writer and
-use only fresh evidence after reconnect or restart.
+use only fresh evidence after reconnect or restart. The Worker carries
+the original prompt deadline into Observe and Commit. A claim that
+waits past that deadline for the writer or final observation fence
+rolls back. The cross-Node timestamp check uses synchronized clocks
+and rejects evidence outside the server's freshness window. Lookup
+remains read-only after the deadline.
 
 ### Detached Claude sessions
 
@@ -128,7 +158,11 @@ Apply the existing rebind write within one writer transaction for all
 affected Teams. Record the per-Team outcomes against the same use event
 so reconciliation cannot expand the original scope or move a newly
 added seat. Commit replacement placements and retire their old CLI
-access, offers and reservations. Keep the guard until the Ledger decides even
+access, offers and reservations. The legacy Member bearer keeps its
+issuance placement Event through authentication and into the Ledger
+writer. A return to the same pane and session creates a new placement
+Event, so earlier credentials and input permits remain retired. Keep
+the guard until the Ledger decides even
 if the request drops. Reject an observed B change before the final
 check. An unseen change cannot authorize the newer session in place
 of B. Reconcile an unknown result by original Command ID and intent

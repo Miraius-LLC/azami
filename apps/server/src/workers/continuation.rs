@@ -39,12 +39,14 @@ impl WorkerTransport {
             ));
         }
         let destination = binding(&node, request.destination.as_option())?;
-        let anchor = binding(&node, request.anchor.as_option())?;
+        let candidate = binding(&node, request.anchor.as_option())?;
         if action == Action::Unspecified
             || !uuid(&request.prompt_id)
             || request.use_order <= 0
             || !bounded(generation)
             || !digest_text(&request.foreground_launch)
+            || !digest_text(&request.anchor_launch)
+            || request.prompt_expires_at_ms <= 0
             || (action != Action::Observe
                 && (!digest_text(&request.destination_revision)
                     || !digest_text(&request.scope_revision)))
@@ -52,6 +54,37 @@ impl WorkerTransport {
             return Err(ConnectError::invalid_argument("invalid_continuation_use"));
         }
         let response = ClaimContinuationSeatResponse::default();
+        let observed_anchor = || {
+            self.connections
+                .with_active_projection(&node, |active, observations| {
+                    (active == generation && observations.is_current())
+                        .then(|| {
+                            observations
+                                .observed_foreground(&candidate, &request.anchor_launch)
+                                .cloned()
+                        })
+                        .flatten()
+                })
+                .flatten()
+        };
+        let anchor = if action == Action::Lookup {
+            candidate.clone()
+        } else {
+            let now = now_ms()?;
+            if request.prompt_expires_at_ms <= now
+                || request.prompt_expires_at_ms > now.saturating_add(2_000)
+            {
+                return Err(rebind_error(LedgerError::TargetSessionIneligible));
+            }
+            let Some(anchor) = observed_anchor() else {
+                return if action == Action::Observe {
+                    Ok(response)
+                } else {
+                    Err(rebind_error(LedgerError::TargetSessionIneligible))
+                };
+            };
+            anchor
+        };
         let initial_revision = if action == Action::Observe {
             let Some((_, revision)) = self.connections.continuation_observations(
                 generation,
@@ -73,6 +106,8 @@ impl WorkerTransport {
             prompt: &request.prompt_id,
             revision: &initial_revision,
             scope_revision: &request.scope_revision,
+            expires_at_ms: request.prompt_expires_at_ms,
+            anchor_launch: &request.anchor_launch,
         };
         let credential = (origin, &digest);
         if action == Action::Lookup {
@@ -128,7 +163,9 @@ impl WorkerTransport {
                     .read_owned()
                     .await;
                 let checked = observation()
-                    .filter(|snapshot| snapshot == &observed)
+                    .filter(|snapshot| {
+                        snapshot == &observed && observed_anchor().as_ref() == Some(&anchor)
+                    })
                     .map(|_| ())
                     .ok_or(LedgerError::TargetSessionIneligible);
                 (guard, checked)

@@ -5101,6 +5101,14 @@ pub mod hook_receipts {
     pub struct HookUseReport {
         session_id: String,
         prompt_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        clear: Option<HookClear>,
+    }
+
+    #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+    pub(crate) enum HookClear {
+        End,
+        Start,
     }
 
     impl HookUseReport {
@@ -5112,8 +5120,30 @@ pub mod hook_receipts {
             let report = Self {
                 session_id: session_id.to_owned(),
                 prompt_id,
+                clear: None,
             };
             report.valid().then_some(report)
+        }
+
+        pub fn from_clear_start(session_id: String) -> Option<Self> {
+            Self::from_clear(session_id, HookClear::Start)
+        }
+
+        pub fn from_clear_end(session_id: String) -> Option<Self> {
+            Self::from_clear(session_id, HookClear::End)
+        }
+
+        fn from_clear(session_id: String, phase: HookClear) -> Option<Self> {
+            let report = Self {
+                prompt_id: session_id.clone(),
+                session_id,
+                clear: Some(phase),
+            };
+            report.valid().then_some(report)
+        }
+
+        pub(crate) fn clear(&self) -> Option<HookClear> {
+            self.clear
         }
 
         fn valid(&self) -> bool {

@@ -35,12 +35,17 @@ pub(crate) struct ClaudeLaunch {
     pub target: TargetId,
     pub binding: SessionId,
     pub process: (u32, std::num::NonZeroU64),
+    pub transcript: Option<crate::worker::ClaudeTranscript>,
 }
 
 #[derive(Default)]
 pub(crate) struct ClaudeLaunches {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     history: std::sync::Mutex<VecDeque<ClaudeLaunch>>,
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    clears: std::sync::Mutex<VecDeque<(ClaudeLaunch, ClaudeLaunch)>>,
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    clear_ends: std::sync::Mutex<VecDeque<(ClaudeLaunch, std::time::Instant)>>,
     changed: tokio::sync::Notify,
 }
 
@@ -64,19 +69,107 @@ impl ClaudeLaunches {
                 continue;
             }
             if let Some(session) = panes.get(pane).and_then(|pane| pane.session.as_ref()) {
-                let launch = ClaudeLaunch {
+                let seen = history.iter().position(|seen| {
+                    seen.target.0 == *pane
+                        && seen.binding == session.id
+                        && seen.process == stamp.process
+                });
+                let previous = seen.and_then(|index| history.remove(index));
+                let transcript = previous.and_then(|launch| launch.transcript).or_else(|| {
+                    let [source, agent, id] =
+                        serde_json::from_str::<[String; 3]>(&session.id.0).ok()?;
+                    if source != "herdr:claude" || agent != "claude" {
+                        return None;
+                    }
+                    crate::worker::observed_claude_transcript(stamp.process, &id)
+                });
+                if history.len() == MAX_LAUNCHES {
+                    history.pop_front();
+                }
+                history.push_back(ClaudeLaunch {
                     target: TargetId(pane.clone()),
                     binding: session.id.clone(),
                     process: stamp.process,
-                };
-                if !history.iter().any(|seen| seen == &launch) {
-                    if history.len() == MAX_LAUNCHES {
-                        history.pop_front();
-                    }
-                    history.push_back(launch);
-                }
+                    transcript,
+                });
             }
         }
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    pub fn end_for_clear(&self, session: &str, ancestry: &[(u32, std::num::NonZeroU64)]) {
+        let history = self.history();
+        let mut ends = self.clear_ends.lock().expect("Claude clear endings");
+        ends.retain(|(known, at)| {
+            at.elapsed() < Duration::from_secs(2) && !ancestry.contains(&known.process)
+        });
+        if let Some(previous) = history.iter().rev().find(|known| {
+            ancestry.contains(&known.process) && matches_claude_session(&known.binding, session)
+        }) {
+            if ends.len() == 512 {
+                ends.pop_front();
+            }
+            ends.push_back((previous.clone(), std::time::Instant::now()));
+        }
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    pub fn record_clear(&self, destination: ClaudeLaunch) {
+        let history = self.history();
+        if history.iter().any(|known| {
+            known.binding == destination.binding && known.process != destination.process
+        }) {
+            return;
+        }
+        let previous = {
+            let mut ends = self.clear_ends.lock().expect("Claude clear endings");
+            let end = ends
+                .iter()
+                .position(|(known, _)| {
+                    known.target == destination.target && known.process == destination.process
+                })
+                .and_then(|index| ends.remove(index));
+            let Some((previous, at)) = end else {
+                return;
+            };
+            if at.elapsed() >= Duration::from_secs(2) || previous.binding == destination.binding {
+                return;
+            }
+            previous
+        };
+        let mut clears = self.clears.lock().expect("Claude clear transitions");
+        if clears.iter().any(|(known, _)| known == &destination) {
+            return;
+        }
+        let anchor = clears
+            .iter()
+            .find(|(known, _)| {
+                known.target == previous.target
+                    && known.binding == previous.binding
+                    && known.process == previous.process
+            })
+            .map_or_else(|| previous.clone(), |(_, anchor)| anchor.clone());
+        if clears.len() == 512 {
+            clears.pop_front();
+        }
+        clears.push_back((destination, anchor));
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    pub fn clear_anchor(
+        &self,
+        destination: &azami_plugin::worker::ForegroundClaudePrompt,
+    ) -> Option<ClaudeLaunch> {
+        self.clears
+            .lock()
+            .expect("Claude clear transitions")
+            .iter()
+            .find(|(known, _)| {
+                known.target == destination.identity.target
+                    && known.binding == destination.identity.binding
+                    && known.process == (destination.process_id, destination.process_generation)
+            })
+            .map(|(_, anchor)| anchor.clone())
     }
 
     #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -961,6 +1054,41 @@ mod tests {
             listener.accept().unwrap_err().kind(),
             std::io::ErrorKind::WouldBlock
         );
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn a_clear_requires_matching_end_and_start_from_the_observed_launch() {
+        let launches = ClaudeLaunches::default();
+        let target = TargetId("pane".into());
+        let process = (42, std::num::NonZeroU64::MIN);
+        let launch = |session: &str| ClaudeLaunch {
+            target: target.clone(),
+            binding: claude_identity(&target, session.into()).binding,
+            process,
+            transcript: None,
+        };
+        let original = launch("old");
+        launches.history.lock().unwrap().push_back(original.clone());
+        let cleared = launch("after-clear");
+        let prompt = azami_plugin::worker::ForegroundClaudePrompt {
+            identity: claude_identity(&target, "after-clear".into()),
+            anchor_target: target.clone(),
+            anchor_binding: cleared.binding.clone(),
+            anchor_process: process,
+            process_id: process.0,
+            process_generation: process.1,
+        };
+        launches.record_clear(cleared.clone());
+        assert_eq!(launches.clear_anchor(&prompt), None);
+        launches.end_for_clear("unobserved-resume", &[process]);
+        launches.record_clear(cleared.clone());
+        assert_eq!(launches.clear_anchor(&prompt), None);
+        launches.end_for_clear("old", &[process]);
+        launches.record_clear(cleared);
+        assert_eq!(launches.clear_anchor(&prompt), Some(original));
+        launches.record_clear(launch("second-session"));
+        assert_eq!(launches.clears.lock().unwrap().len(), 1);
     }
 
     #[test]
