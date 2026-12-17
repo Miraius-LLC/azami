@@ -178,11 +178,12 @@ An eight-digit namespace can collide even for uniform IDs. Keeping the full
 fallback avoids an allocation registry, and retaining expired identity
 metadata prevents reuse after expiry. Ledger-wide collision checks have
 a broader index range than Team or endpoint checks. Use bounded lookups
-and compare SQL statement and row counts on both backends. If the current
-Task storage cannot answer the global lookup from an index, use a derived
-prefix-to-identity index maintained in the same transaction as Task creation
-and backfilled from retained history. Keep short Task references disabled
-until that index covers the Ledger. Continue using the scoped projection for
-authorization and command execution. Avoid per-command history replay and a
-separate client round trip. Apply the existing migration and compatibility
-policy to any additive index or wire field.
+and compare SQL statement and row counts on both backends. Index the retained Task issuance Events by Task ID and Team, with the same
+bytewise ordering in SQLite and PostgreSQL. Create the partial index in a
+normal migration. Existing Ledgers require explicit migration because index
+creation scans stored Events. Fresh installations and restarts after that
+migration use the ordinary startup path. Run `azami server migrate` with
+the server's database settings before replacing a Server on an existing Ledger.
+Continue using the scoped projection
+for authorization and command execution. The index changes neither persisted
+Event formats nor the minimum compatible generation.
