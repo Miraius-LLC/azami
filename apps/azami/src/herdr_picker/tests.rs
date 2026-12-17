@@ -45,7 +45,10 @@ fn pane(
 }
 
 fn popup() -> Popup {
-    let mut popup = Popup::start(Ok(Settings::default()), None);
+    let mut popup = Popup::start(
+        Ok(Settings::default()),
+        Err("herdr-picker-operator-missing"),
+    );
     popup.draft.formation = Some(FormationDefinition::from_toml(FORMATION).unwrap());
     popup.draft.name = "fixture-team".into();
     popup.panes = observations(ReadPickerViewResponse {
@@ -284,6 +287,82 @@ command = "azami.open"
     }
     assert_eq!(configured_open_shortcuts("[keys]"), Some(Vec::new()));
     assert_eq!(configured_open_shortcuts("[keys"), None);
+}
+
+#[test]
+fn reads_only_small_regular_herdr_configs_and_accepts_a_bom() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("config.toml");
+    assert_eq!(read_open_shortcuts(&path), Some(Vec::new()));
+    fs::write(
+        &path,
+        "\u{feff}[[keys.command]]\nkey = 'prefix+f'\ntype = 'plugin_action'\ncommand = 'azami.open'",
+    )
+    .unwrap();
+    assert_eq!(read_open_shortcuts(&path).unwrap(), ["prefix+f"]);
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_len(HERDR_CONFIG_LIMIT + 1)
+        .unwrap();
+    assert_eq!(read_open_shortcuts(&path), None);
+    assert_eq!(read_open_shortcuts(directory.path()), None);
+
+    let fifo = directory.path().join("fifo");
+    assert!(
+        std::process::Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .unwrap()
+            .success()
+    );
+    assert_eq!(read_open_shortcuts(&fifo), None);
+}
+
+#[tokio::test]
+async fn operator_setup_guidance_precedes_details_in_a_short_popup() {
+    let mut popup = popup();
+    let settings = popup.settings.as_mut().unwrap();
+    settings.endpoint = Some(format!("https://{}.example", "long".repeat(35)));
+    let catalog = product_catalog(Language::English).unwrap();
+    for (failure, settings_readable, expected) in [
+        (Failure::MissingFormationServerOrigin, true, "server_url"),
+        (
+            Failure::MissingOperatorCredential,
+            true,
+            "azami operator save",
+        ),
+        (
+            Failure::InvalidConfiguration {
+                diagnostic: "private fixture".into(),
+            },
+            true,
+            "keyring",
+        ),
+        (
+            Failure::InvalidConfiguration {
+                diagnostic: "private fixture".into(),
+            },
+            false,
+            "azami config explain",
+        ),
+    ] {
+        let message = operator_setup_message(failure, settings_readable);
+        popup.client = Err(message);
+        popup.read_teams(false).await;
+        assert_eq!(popup.message, Some(message));
+        popup.message = None;
+        popup.tab = Tab::Settings;
+        let mut output = Vec::new();
+        terminal::draw(&mut output, &popup, &catalog, Language::English, 34, 11).unwrap();
+        let rendered = String::from_utf8(output).unwrap();
+        assert!(rendered.contains(expected), "{rendered}");
+        assert!(!rendered.contains("private fixture"));
+        if expected != "azami operator save" {
+            assert!(!rendered.contains("azami operator save"));
+        }
+    }
 }
 
 #[tokio::test]

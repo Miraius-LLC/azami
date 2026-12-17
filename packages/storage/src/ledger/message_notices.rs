@@ -556,6 +556,8 @@ pub struct MessageNoticeOffer {
     pub message_id: String,
     pub guide_team_name: Option<String>,
     pub source_team_id: String,
+    pub source_team_name: Option<String>,
+    pub destination_team_name: Option<String>,
     pub source_member_id: String,
     pub operator_sender: bool,
     pub announcement: bool,
@@ -585,11 +587,13 @@ impl Storage {
         let result = async {
             let rows = db!(
                 &mut tx,
-                |c| sqlx::query_as::<_, (String, String, String, String, String, String, bool, i32, Option<String>)>(
+                |c| sqlx::query_as::<_, (String, String, String, String, String, String, bool, i32, Option<String>, Option<String>)>(
                     "SELECT n.command_id, n.delivery_id, n.team_id, n.member_id,
                      COALESCE(m.source_team, ''), COALESCE(m.source_member, ''),
-                     m.source_operator IS NOT NULL, COALESCE(m.announcement, 0), n.guide_team_name
+                     m.source_operator IS NOT NULL, COALESCE(m.announcement, 0),
+                     source.name, n.guide_team_name
                  FROM azami_message_notices n LEFT JOIN azami_messages m USING (command_id)
+                 LEFT JOIN azami_active_team_names source ON m.source_team = source.run_id
                  WHERE n.node_id = $1 AND n.state = 'pending' ORDER BY n.deadline_ms, n.delivery_id"
                 )
                 .bind(node)
@@ -598,7 +602,7 @@ impl Storage {
             )?;
             let mut candidates = Vec::new();
             let mut teams = HashMap::new();
-            for (command, delivery, team, member, source_team_id, source_member_id, operator_sender, announcement, guide_team_name) in rows {
+            for (command, delivery, team, member, source_team_id, source_member_id, operator_sender, announcement, source_team_name, guide_team_name) in rows {
                 let team = RunId(team);
                 let delivery = DeliveryId(delivery);
                 let Some(run) =
@@ -618,6 +622,8 @@ impl Storage {
                         },
                         guide_team_name,
                         source_team_id,
+                        source_team_name,
+                        destination_team_name: run.name().map(|name| name.as_str().to_owned()),
                         source_member_id,
                         operator_sender,
                         announcement: announcement != 0,
@@ -630,6 +636,51 @@ impl Storage {
                 }
             }
             Ok(candidates)
+        }
+        .await;
+        tx.finish(result).await
+    }
+
+    /// Read a small, live Message for the private route of an admitted Delivery.
+    ///
+    /// # Errors
+    /// Returns a Ledger read failure.
+    pub async fn admitted_message_notice_body(
+        &self,
+        delivery: &DeliveryId,
+        node: &str,
+    ) -> Result<Option<(String, u64)>, LedgerError> {
+        let mut tx = self.begin_ledger_read().await?;
+        let result = async {
+            let now = transaction_time_ms(&mut tx.0).await?;
+            let body_limit = match tx.connection() {
+                LedgerConnection::Sqlite(_) => "length(CAST(body AS BLOB))",
+                LedgerConnection::Postgres(_) => "octet_length(body)",
+            };
+            let sql = format!(
+                "SELECT body, n.deadline_ms, m.expires_ms FROM azami_message_notices n
+                JOIN azami_messages m USING (command_id)
+                JOIN azami_message_bodies b ON b.sequence = m.sequence
+                WHERE n.delivery_id = $1 AND n.node_id = $2 AND n.state = 'admitted'
+                  AND n.deadline_ms > $3 AND m.expires_ms > $3 AND {body_limit} <= 2048"
+            );
+            let body = db!(
+                &mut tx,
+                |c| sqlx::query_as::<_, (Vec<u8>, i64, i64)>(sqlx::AssertSqlSafe(sql.as_str()))
+                    .bind(&delivery.0)
+                    .bind(node)
+                    .bind(now)
+                    .fetch_optional(c),
+                LedgerError::Read
+            )?;
+            body.map(|(body, notice_deadline, body_deadline)| {
+                let remaining =
+                    u64::try_from(notice_deadline.min(body_deadline).saturating_sub(now))
+                        .map_err(|_| LedgerError::Read)?;
+                let text = String::from_utf8(body).map_err(|_| LedgerError::Read)?;
+                Ok((text, remaining))
+            })
+            .transpose()
         }
         .await;
         tx.finish(result).await

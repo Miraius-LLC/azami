@@ -8,8 +8,8 @@ mod tests;
 use std::{
     collections::HashSet,
     env, fs,
-    io::{self, IsTerminal as _},
-    path::PathBuf,
+    io::{self, IsTerminal as _, Read as _},
+    path::{Path, PathBuf},
 };
 
 use azami_cli::{Failure, Language, LocalConfig, product_catalog};
@@ -270,10 +270,44 @@ fn open_shortcuts() -> Option<Vec<String>> {
                 .or_else(|| env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))?;
             Some(directory.join("herdr/config.toml"))
         })?;
-    match fs::read_to_string(path) {
-        Ok(config) => configured_open_shortcuts(&config),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Some(Vec::new()),
-        Err(_) => None,
+    read_open_shortcuts(&path)
+}
+
+const HERDR_CONFIG_LIMIT: u64 = 256 * 1024;
+
+fn read_open_shortcuts(path: &Path) -> Option<Vec<String>> {
+    use rustix::fs::{Mode, OFlags, open};
+
+    match fs::metadata(path) {
+        Ok(metadata) if metadata.is_file() && metadata.len() <= HERDR_CONFIG_LIMIT => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Some(Vec::new()),
+        _ => return None,
+    }
+    // The path may change after metadata inspection. Never wait for a FIFO writer.
+    let flags = OFlags::RDONLY | OFlags::NONBLOCK | OFlags::NOCTTY | OFlags::CLOEXEC;
+    let file = fs::File::from(open(path, flags, Mode::empty()).ok()?);
+    if !file.metadata().ok()?.is_file() {
+        return None;
+    }
+    let mut config = String::new();
+    file.take(HERDR_CONFIG_LIMIT + 1)
+        .read_to_string(&mut config)
+        .ok()?;
+    if config.len() as u64 > HERDR_CONFIG_LIMIT {
+        return None;
+    }
+    configured_open_shortcuts(config.strip_prefix('\u{feff}').unwrap_or(&config))
+}
+
+fn operator_setup_message(error: Failure, settings_readable: bool) -> &'static str {
+    match error {
+        Failure::MissingFormationServerOrigin => "herdr-picker-endpoint-help",
+        Failure::MissingOperatorCredential => "herdr-picker-operator-missing",
+        Failure::InvalidConfiguration { .. } if settings_readable => {
+            "herdr-picker-operator-unreadable"
+        }
+        Failure::OperatorConnection(_) => "herdr-picker-operator-endpoint",
+        _ => "herdr-picker-settings-error",
     }
 }
 
@@ -366,7 +400,7 @@ struct Popup {
     panes: Vec<Pane>,
     teams: Teams,
     settings: Result<Settings, Failure>,
-    client: Option<Client>,
+    client: Result<Client, &'static str>,
     message: Option<&'static str>,
     pane_message: Option<&'static str>,
     source_pane: Option<String>,
@@ -378,7 +412,7 @@ struct Popup {
 }
 
 impl Popup {
-    fn start(settings: Result<Settings, Failure>, client: Option<Client>) -> Self {
+    fn start(settings: Result<Settings, Failure>, client: Result<Client, &'static str>) -> Self {
         Self {
             language: Language::English,
             tab: Tab::Picker,
@@ -448,8 +482,8 @@ impl Popup {
     }
 
     async fn read_teams(&mut self, more: bool) {
-        let Some(client) = &self.client else {
-            self.message = Some("herdr-picker-connect");
+        let Ok(client) = &self.client else {
+            self.message = self.client.as_ref().err().copied();
             return;
         };
         let page_token = if more {
@@ -503,7 +537,7 @@ impl Popup {
 
     async fn read_team(&mut self) {
         self.teams.detail = None;
-        if let (Some(client), Some(row)) = (&self.client, self.teams.rows.get(self.teams.focus)) {
+        if let (Ok(client), Some(row)) = (&self.client, self.teams.rows.get(self.teams.focus)) {
             match client
                 .read_run_status(ReadRunStatusRequest {
                     run_id: row.team_id.clone(),
@@ -705,7 +739,10 @@ pub(super) async fn run(language: Language, json: bool) -> Result<(), Failure> {
         .ok()
         .and_then(|json| serde_json::from_str::<Context>(&json).ok())
         .unwrap_or_default();
-    let mut popup = Popup::start(public_settings(), super::configured_operator_client().ok());
+    let settings = public_settings();
+    let client = super::configured_operator_client()
+        .map_err(|error| operator_setup_message(error, settings.is_ok()));
+    let mut popup = Popup::start(settings, client);
     popup.open_shortcuts = open_shortcuts();
     popup.language = language;
     popup.source_pane = context

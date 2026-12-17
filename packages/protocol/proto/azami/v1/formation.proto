@@ -228,12 +228,15 @@ message BeginDeliveryInputRequest {
   string expected_session_id = 2;
   string connection_generation = 3;
   string bind_event_id = 4;
+  // The selected native input path keeps the prompt out of process arguments.
+  bool accepts_private_message_body = 5;
 }
 
 message BeginDeliveryInputResponse {
   string admission_event_id = 1;
   // The Worker measures this period from before sending the RPC.
   uint64 validity_ms = 2;
+  optional string private_message_body = 3;
 }
 
 message MemberCredentialBinding {
@@ -604,6 +607,9 @@ message Delivery {
 
   // The Server confirmed the reference and the recipient seat for shorthand.
   string short_reference = 12;
+
+  // Current display name of the destination Team, when available.
+  string destination_team_name = 13;
 }
 
 // Historical offers default to work. Unknown purposes never authorize input.
@@ -634,7 +640,8 @@ message Message {
   string source_member_id = 4;
   bool operator_sender = 21;
   bool announcement = 22;
-  optional string coordinator_guide_team_name = 23;
+  string source_team_name = 23;
+  optional string coordinator_guide_team_name = 24;
 }
 
 // The evidenced stages of one Delivery. These are separate from Assignment
@@ -700,11 +707,14 @@ message BindDeliverySessionRequest {
   string connection_generation = 5;
   // The runtime-issued session ID expected from the agent hook.
   optional string native_session_id = 6;
+  // Candidate eight-digit reference digest. The full-ID token remains available on collision.
+  bytes short_reference_digest = 7;
 }
 
 message BindDeliverySessionResponse {
   // A matching retry returns the original Event ID.
   string event_id = 1;
+  bool short_reference_registered = 2;
 }
 
 // Correlates a hook observation with the binding saved before submission.

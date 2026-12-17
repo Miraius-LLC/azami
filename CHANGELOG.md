@@ -6,6 +6,7 @@
 
 - **Refresh the Worker PATH on reinstall**: Run `azami worker install` from the intended terminal to save PATH for the next Worker start. Run `azami worker restart` to apply it to a running Worker.
 - **Use eight-digit Message and Task references**: From a verified seat, read a private Message or read, wait for, or report on a Task with a unique short ID. Native notices and Task Delivery instructions use short commands when the recipient Team and reference are unambiguous. Full IDs continue to work. Run `azami server migrate` with the server's database settings before starting this version against an existing database.
+- **Keep native delivery notices short**: Verified private agent input can include Message bodies up to 2 KiB. Larger Messages keep a read command. Message and Task notices use compact Delivery markers.
 - **Keep Task Report reads working through Worker reconnection**: `task read` and `task wait` recover a temporarily missing session observation for the same authorized seat within the original deadline. Task creation, closure, cancellation, and Message submission refused before recording can be retried when the observation returns. A different session still requires checking the seat.
 
 - **Save the Operator token once**: Run `azami operator save` from a terminal to store the Operator token for the configured server, and `azami operator forget` to remove it. Saved tokens are used only when the command runs from a terminal. An explicit `AZAMI_TOKEN` still takes precedence. See [configuration](docs/configuration.md).

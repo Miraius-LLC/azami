@@ -15,8 +15,9 @@ the original Task's scope and works when a native notice cannot be delivered.
 - Use the shared Formation entry for Message sends, reads and explicit
   Command ID lookups. An uninterrupted call uses one connection and two RPCs.
 - Record Messages before dispatch and recover unreserved notices on restart
-  or Worker reconnection. Deliver a body-free pointer through verified
-  native routes. Keep the inbox readable independently of the notice outcome.
+  or Worker reconnection. Deliver a small body or a read pointer through a
+  verified private native route. Keep the inbox readable independently of
+  the notice outcome.
 - Define address resolution, write reconciliation by Command ID with the
   current notice state, private body retention and storage budgets, and
   sender, recipient, and notification limits. Treat delivery evidence and

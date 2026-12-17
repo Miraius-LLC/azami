@@ -2619,7 +2619,7 @@ id = 'lead'
                     session_id: "session".into(),
                     token_digest: [7; 32],
                 },
-                Some("native-session".into()),
+                (Some("native-session".into()), false),
                 Some(old),
                 || Ok(()),
             )
@@ -2745,7 +2745,7 @@ id = 'lead'
                 (node, Some((origin, &credential))),
                 &command,
                 evidence.clone(),
-                Some("native-session".into()),
+                (Some("native-session".into()), false),
                 Some(old),
                 || Ok(()),
             )
@@ -2762,7 +2762,7 @@ id = 'lead'
             (node, Some((origin, &credential))),
             &command,
             evidence,
-            Some("native-session".into()),
+            (Some("native-session".into()), false),
             Some("new-generation"),
             || Ok(()),
         )
@@ -2943,8 +2943,14 @@ async fn input_rpc_distinguishes_assignment_closure_from_run_end() {
     delivery_worker_rpc(DeliveryWorkerRpcCase::Closure).await;
 }
 
+#[tokio::test]
+async fn compact_receipts_require_the_registered_bind_admission_for_either_id() {
+    delivery_worker_rpc(DeliveryWorkerRpcCase::CompactReceipt).await;
+}
+
 enum DeliveryWorkerRpcCase {
     Receipt,
+    CompactReceipt,
     NoInput,
     Closure,
 }
@@ -3086,10 +3092,13 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase) {
         }])
         .await
         .unwrap();
+    let compact = matches!(case, DeliveryWorkerRpcCase::CompactReceipt);
+    let reference = "0123abcd";
+    let token_digest = if compact { digest(reference) } else { [7; 32] };
     let bind_event_id = transport
         .lifecycle
-        .bind_delivery_session(
-            "node",
+        .bind_delivery_session_with_credential(
+            ("node", Some((&origin, &digest(credential)))),
             &DeliveryCommand {
                 command_id: "bind",
                 delivery: &delivery,
@@ -3097,9 +3106,11 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase) {
             },
             DeliveryHookEvidence {
                 session_id: "session".into(),
-                token_digest: [7; 32],
+                token_digest,
             },
-            Some("native-session".into()),
+            (Some("native-session".into()), compact),
+            Some("before"),
+            || Ok(()),
         )
         .await
         .unwrap();
@@ -3134,6 +3145,36 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase) {
         )
         .send()
     };
+    let hook_receipt = |bearer: &str, id: &str, session: &str, digest: [u8; 32]| {
+        http.post(format!(
+            "{origin}/azami.v1.WorkerService/RecordDeliveryReceipt"
+        ))
+        .bearer_auth(bearer)
+        .header("content-type", "application/proto")
+        .header("connect-protocol-version", "1")
+        .body(
+            connectrpc::codec::encode_proto(&RecordDeliveryReceiptRequest {
+                command_id: "fixture-hook-receipt".into(),
+                receipt: DeliveryReceipt {
+                    delivery_id: id.into(),
+                    stage: ReceiptStage::TurnStarted.into(),
+                    source: ReceiptSource::AgentHook.into(),
+                    ..Default::default()
+                }
+                .into(),
+                hook_evidence: azami_protocol::azami::v1::DeliveryHookEvidence {
+                    session_id: session.into(),
+                    token_digest: digest.to_vec(),
+                    ..Default::default()
+                }
+                .into(),
+                connection_generation: Some("before".into()),
+                ..Default::default()
+            })
+            .unwrap(),
+        )
+        .send()
+    };
     let received = |generation| {
         send(
             generation,
@@ -3146,6 +3187,7 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase) {
         "before",
         WorkerResources::default(),
         vec![
+            WORKER_DELIVERY_RECEIPTS_CAPABILITY.into(),
             WORKER_DELIVERY_INPUT_CAPABILITY.into(),
             WORKER_DELIVERY_OFFERS_CAPABILITY.into(),
             WORKER_OBSERVATIONS_CAPABILITY.into(),
@@ -3326,6 +3368,30 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase) {
         assert!(error.text().await.unwrap().contains(reason));
     }
     publish(4, Some("session"), false);
+    if compact {
+        for id in [&delivery.0[..], reference] {
+            let refused = hook_receipt(credential, id, "native-session", token_digest)
+                .await
+                .unwrap();
+            assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
+            assert!(
+                refused
+                    .text()
+                    .await
+                    .unwrap()
+                    .contains("delivery_receipt_evidence_invalid")
+            );
+        }
+        let refused = received("before").await.unwrap();
+        assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
+        assert!(
+            refused
+                .text()
+                .await
+                .unwrap()
+                .contains("delivery_receipt_evidence_invalid")
+        );
+    }
     use azami_protocol::azami::v1::worker_retirement::Action;
     let retirement = |action| {
         transport
@@ -3453,6 +3519,65 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase) {
         let projection = transport.lifecycle.load_run(&run).await.unwrap().unwrap();
         assert!(!projection.delivery_is_pending(&delivery));
         assert!(projection.delivery_receipts(&delivery).is_empty());
+        server.abort();
+        assert!(server.await.unwrap_err().is_cancelled());
+        return;
+    }
+    if compact {
+        let outsider = "fixture-unrelated-worker";
+        storage
+            .create_worker_pairing("outsider", &origin, &[2; 32], Duration::from_secs(60))
+            .await
+            .unwrap();
+        storage
+            .redeem_worker_pairing(&origin, &[2; 32], &digest(outsider))
+            .await
+            .unwrap();
+        transport
+            .connections
+            .connect("outsider", "before", WorkerResources::default(), Vec::new());
+        for id in [&delivery.0[..], reference] {
+            for (bearer, session, digest) in [
+                (outsider, "native-session", token_digest),
+                (credential, "different-native-session", token_digest),
+                (credential, "native-session", [5; 32]),
+            ] {
+                let refused = hook_receipt(bearer, id, session, digest).await.unwrap();
+                assert!(!refused.status().is_success());
+                if bearer == credential {
+                    assert!(
+                        refused
+                            .text()
+                            .await
+                            .unwrap()
+                            .contains("delivery_receipt_evidence_invalid")
+                    );
+                }
+            }
+        }
+        let recorded = hook_receipt(credential, &delivery.0, "native-session", token_digest)
+            .await
+            .unwrap();
+        assert_eq!(recorded.status(), StatusCode::OK, "{recorded:?}");
+        let replay = hook_receipt(credential, reference, "native-session", token_digest)
+            .await
+            .unwrap();
+        assert_eq!(replay.status(), StatusCode::OK, "{replay:?}");
+        assert_eq!(
+            recorded.bytes().await.unwrap(),
+            replay.bytes().await.unwrap()
+        );
+        assert_eq!(
+            transport
+                .lifecycle
+                .load_run(&run)
+                .await
+                .unwrap()
+                .unwrap()
+                .delivery_receipts(&delivery)
+                .len(),
+            1
+        );
         server.abort();
         assert!(server.await.unwrap_err().is_cancelled());
         return;
@@ -4457,7 +4582,7 @@ id = 'lead'
                     session_id: "session".into(),
                     token_digest: [8; 32],
                 },
-                Some("native".into()),
+                (Some("native".into()), false),
                 Some(generation),
                 || Ok(()),
             )
