@@ -140,6 +140,7 @@ cli-delivery-reason = { $reason ->
     [worker_incompatible] the connected Worker lacks delivery support
     [native_executable_missing] the Worker could not find the Codex executable on its PATH
     [native_agent_unsupported] the destination agent has no supported native route
+    [codex_thread_missing] the Worker could not find the pane thread in its Codex store
     [native_socket_missing] the destination session has no native socket
     [binding_changed] the seat binding changed
     [no_eligible_native_route] no eligible native route was available
@@ -570,6 +571,7 @@ cli-run-members-canceled = canceled
 cli-run-members-report = Last authored report
 cli-run-members-cancellation = Last canceled
 cli-run-members-observation = Observation
+cli-run-members-codex-thread-missing = Delivery deferred. Check that the pane and Worker use the same Codex store.
 cli-run-members-current = continuous
 cli-run-members-stale = stale
 cli-run-members-unknown = unknown
@@ -802,6 +804,7 @@ cli-delivery-wait-maintenance = Wait for Worker maintenance to finish, then chec
 cli-delivery-wait-capacity = Leave the original delivery pending. Azami retries when capacity returns and automatic recovery is available.
 cli-delivery-check-executable = On the destination machine, use { $command } to check whether the Worker can find Codex on its saved PATH.
 cli-delivery-check-agent = Check the agent directly in the destination pane. On that machine, use { $command } to find the Worker logs.
+cli-delivery-check-codex-store = On the destination machine, use { $command } to check which Codex executable the Worker uses. Start the pane with the same Codex store and confirm its seat.
 cli-delivery-check-socket = On the destination machine, use { $command } to inspect the Worker logs and check that the destination session has opened its native socket.
 cli-hook-settings-removed = { $provider }: Removed the managed receipt hook.
 cli-hook-settings-absent = { $provider }: No managed receipt hook found.
@@ -1098,3 +1101,10 @@ cli-error-macos-keychain-save =
         [true] macOS did not allow user interaction. Check the Keychain from a GUI terminal.
        *[false] Check Keychain access in this session.
     } Check the selected credential with azami config explain before retrying.
+
+cli-message-notice-retrying-codex-thread-missing = Held for retry. The Worker could not find the thread in its Codex store.
+cli-message-notice-expired-codex-thread-missing = The retry expired. The Worker could not find the thread in its Codex store.
+cli-message-notice-deferred-codex-thread-missing = The Worker could not find the thread in its Codex store.
+cli-message-notice-short-retrying-codex-thread-missing = Held: Codex thread missing
+cli-message-notice-short-expired-codex-thread-missing = Expired: Codex thread missing
+cli-message-notice-short-deferred-codex-thread-missing = Codex thread missing

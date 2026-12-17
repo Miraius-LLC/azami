@@ -1,5 +1,7 @@
 //! Member summaries derived from the authorized status snapshot.
 
+use std::collections::HashSet;
+
 use azami_formation::{
     MemberId, Report, ReportKind, RoleId, Run, RunTransition, SeatBinding, TaskId,
 };
@@ -19,6 +21,7 @@ pub struct MemberStatus {
     pub member: MemberId,
     pub role: RoleId,
     pub binding: Option<SeatBinding>,
+    pub codex_thread_missing: bool,
     pub open_tasks: Vec<OpenTaskStatus>,
     pub latest_report: Option<StatusReport>,
     pub latest_cancellation: Option<StatusCancellation>,
@@ -65,6 +68,7 @@ pub(crate) fn member_overview(
             members: Vec::new(),
         };
     }
+    let codex_store_deferrals: HashSet<_> = run.codex_store_deferrals().collect();
     let members = run
         .effective_roles()
         .filter_map(|role| {
@@ -140,6 +144,7 @@ pub(crate) fn member_overview(
                 member: member.clone(),
                 role: role.id.clone(),
                 binding: run.seat_binding(member).cloned(),
+                codex_thread_missing: codex_store_deferrals.contains(member),
                 open_tasks,
                 latest_report,
                 latest_cancellation,

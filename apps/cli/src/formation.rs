@@ -506,6 +506,10 @@ fn delivery_guidance(reason: &str) -> Option<DeliveryGuidance> {
             ("cli-delivery-check-agent", Some("azami worker status"))
         }
         "native_socket_missing" => ("cli-delivery-check-socket", Some("azami worker status")),
+        "codex_thread_missing" => (
+            "cli-delivery-check-codex-store",
+            Some("azami worker status"),
+        ),
         "no_eligible_native_route" | "native_route_unavailable" => (
             "cli-delivery-check-native-route",
             Some("azami pane list --json"),
@@ -533,6 +537,9 @@ fn waiting_detail_code(base: &str, detail: Option<DeliveryWaitingDetail>) -> Opt
         }
         ("checking_native_route" | "no_eligible_native_route", Detail::NativeSocketMissing) => {
             Some("native_socket_missing")
+        }
+        ("checking_native_route" | "no_eligible_native_route", Detail::CodexThreadMissing) => {
+            Some("codex_thread_missing")
         }
         _ => None,
     }

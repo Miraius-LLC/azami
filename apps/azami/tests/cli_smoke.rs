@@ -6672,8 +6672,11 @@ mod worker_connection {
             let listener = UnixListener::bind(&native_path).unwrap();
             let host = MessageFixtureHost {
                 path: native_path,
-                fail_first_socket: Arc::new(AtomicBool::new(true)),
+                fail_first_socket: Arc::new(AtomicBool::new(
+                    !fixture.database_url.starts_with("postgres"),
+                )),
             };
+            let codex_retry = fixture.database_url.starts_with("postgres");
             let observation_host = Box::new(host.clone());
             let timing = azami_config::WorkerDeployment::default().resolve().unwrap();
             let catalog = azami_worker::native_input::runtime_catalog(language).unwrap();
@@ -6692,6 +6695,7 @@ mod worker_connection {
             .unwrap()
             .with_delivery_offers();
             let worker_task = Box::pin(async move {
+                let first_store_mismatch = AtomicBool::new(codex_retry);
                 Box::pin(azami_worker::run_connection_with_worker_and_receipts(
                     &receiving_client,
                     timing,
@@ -6701,6 +6705,18 @@ mod worker_connection {
                     },
                     async |worker, gate, offer| {
                         wired.send((worker.clone(), offer.clone())).await.unwrap();
+                        if first_store_mismatch.swap(false, std::sync::atomic::Ordering::SeqCst) {
+                            assert_eq!(offer.notice_attempt, 1);
+                            worker.report_delivery_deferral(azami_client::ReportDeliveryDeferralRequest {
+                                command_id: format!("codex-store-fixture:{}", offer.delivery_id),
+                                delivery_id: offer.delivery_id,
+                                reason: azami_client::DeliveryDeferralReason::NoEligibleNativeRoute.into(),
+                                waiting_detail: azami_client::DeliveryWaitingDetail::CodexThreadMissing.into(),
+                                notice_retry_attempt: 1,
+                                ..Default::default()
+                            }).await?;
+                            return Ok(());
+                        }
                         if offer.notice_attempt == 2 {
                             allow_retry.acquire().await.unwrap().forget();
                         }
@@ -6731,7 +6747,13 @@ mod worker_connection {
                 assert_eq!(first.delivery_id, offer.delivery_id);
                 assert_eq!(first.notice_attempt, 1);
                 assert_eq!(offer.notice_attempt, 2);
-                assert_eq!(notice_lookup().await["notice_state"], "pending");
+                let waiting = notice_lookup().await;
+                if codex_retry {
+                    assert_eq!(waiting["notice_state"], "retrying");
+                    assert_eq!(waiting["notice_reason"], "codex_thread_missing");
+                } else {
+                    assert_eq!(waiting["notice_state"], "pending");
+                }
                 let hold_admission =
                     || proxy.hold_next("POST /azami.v1.WorkerService/BeginDeliveryInput ".into());
                 let paused = hold_admission();

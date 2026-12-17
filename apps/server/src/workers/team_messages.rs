@@ -269,13 +269,25 @@ fn team_id(value: &str) -> bool {
     value.strip_prefix("run:").is_some_and(identifier)
 }
 
+fn notice_fields(code: &'static str) -> (String, Option<String>) {
+    code.strip_suffix("_codex_thread_missing").map_or_else(
+        || (code.into(), None),
+        |base| (base.into(), Some("codex_thread_missing".into())),
+    )
+}
+
 impl WorkerTransport {
     fn notice_code(&self, notice: &MessageNotice) -> &'static str {
         match notice {
             MessageNotice::State(code) => code,
             MessageNotice::Pending {
+                codex_thread_missing: true,
+                ..
+            } => "retrying_codex_thread_missing",
+            MessageNotice::Pending {
                 destination,
                 retrying,
+                ..
             } => self
                 .connections
                 .with_active_projection(&destination.node_id, |_, projection| {
@@ -300,7 +312,8 @@ impl WorkerTransport {
 
     fn wire_write_receipt(&self, write: MessageWriteReceipt) -> TeamMessageReceipt {
         let mut receipt = wire_receipt(write.receipt);
-        receipt.notice_state = self.notice_code(&write.notice).into();
+        (receipt.notice_state, receipt.notice_reason) =
+            notice_fields(self.notice_code(&write.notice));
         receipt
     }
 
@@ -327,11 +340,16 @@ impl WorkerTransport {
             recipients: receipt
                 .recipients
                 .into_iter()
-                .map(|recipient| CoordinatorAnnouncementRecipient {
-                    team_id: recipient.endpoint.team.0,
-                    member_id: recipient.endpoint.member.0,
-                    notice_state: self.notice_code(&recipient.notice).into(),
-                    ..Default::default()
+                .map(|recipient| {
+                    let (notice_state, notice_reason) =
+                        notice_fields(self.notice_code(&recipient.notice));
+                    CoordinatorAnnouncementRecipient {
+                        team_id: recipient.endpoint.team.0,
+                        member_id: recipient.endpoint.member.0,
+                        notice_state,
+                        notice_reason,
+                        ..Default::default()
+                    }
                 })
                 .collect(),
             ..Default::default()

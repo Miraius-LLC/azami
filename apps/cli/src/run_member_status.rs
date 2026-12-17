@@ -60,7 +60,8 @@ pub(super) fn overview(value: Option<&RunMemberOverview>, context: &Context<'_>)
                 "received_at":observation.and_then(|o|o.received_at_unix_ms).and_then(timestamp),
                 "age_ms":observation.and_then(|o|o.age_ms),
                 "reason":observation.and_then(|o|o.reason.as_deref()),
-                "label":observation.and_then(|o|o.label.as_deref())
+                "label":observation.and_then(|o|o.label.as_deref()),
+                "delivery_reason":observation.and_then(|o|o.delivery_reason.as_deref())
             },
             "next_commands":commands
         })
@@ -238,6 +239,13 @@ pub(super) fn write(
             &format!("  {} {evidence}", message(language, "observation")),
             width,
         )?;
+        if obs["delivery_reason"] == "codex_thread_missing" {
+            line(
+                &mut output,
+                &message(language, "codex-thread-missing"),
+                width,
+            )?;
+        }
     }
     line(&mut output, &message(language, "guidance"), width)?;
     if context.member.is_some() {
@@ -331,6 +339,7 @@ mod tests {
                         age_ms: Some(720_000),
                         received_at_unix_ms: Some(0),
                         reason: (i == 7).then(|| "not_observed".into()),
+                        delivery_reason: (i == 4).then(|| "codex_thread_missing".into()),
                         ..Default::default()
                     })
                     .into(),
@@ -363,8 +372,18 @@ mod tests {
                 assert!(text.contains("task:00000000000000000000000000000002"));
                 assert!(text.contains("task:00000000000000000000000000000003"));
                 assert!(!text.contains("stopped"));
+                assert!(text.contains(match language {
+                    Language::English => "Delivery deferred.",
+                    Language::Japanese => "配送を保留しました。",
+                }));
             }
         }
+        assert_eq!(
+            json["members"][3]["observation"]["delivery_reason"],
+            "codex_thread_missing"
+        );
+        assert_eq!(json["members"][3]["observation"]["activity"], "idle");
+        assert!(json["members"][2]["observation"]["delivery_reason"].is_null());
         assert_eq!(json["members"][1]["open_tasks"], json!([]));
         assert_eq!(
             json["members"][1]["latest_report"]["task_state"],
