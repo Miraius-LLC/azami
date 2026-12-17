@@ -85,7 +85,16 @@ existing preference and fallback rules. Use the
 non-interactive JSON results and diagnostics, with stable field names,
 identifiers and English diagnostic text across languages.
 
-Selection and results live in the invocation. Preserve installer-owned
+Put the language field first on the interactive checklist, initialized
+from that same resolver. Tab or either horizontal arrow switches between
+Japanese and English and redraws the screen in that language. Enter
+applies the selected language for the rest of the invocation and saves
+a changed value to the existing user configuration's top-level `lang`.
+Use the standard config path and atomic write; preserve the other
+settings and comments. Esc leaves the file alone. An explicit `--lang`
+or `--yes` skips this field and its write.
+
+Component selection and results live in the invocation. Preserve installer-owned
 configuration. Optional failures do not stop other installers; return
 the failed step and its individual retry command. Same-build repeats
 use the installers' no-write behavior. Setup does not track cross-component

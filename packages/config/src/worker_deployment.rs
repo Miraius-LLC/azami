@@ -65,33 +65,11 @@ pub fn load_worker_origin(path: &std::path::Path) -> std::io::Result<String> {
 
 /// Remember the selected origin atomically. Credential material belongs to CredentialStore.
 pub fn save_worker_origin(path: &std::path::Path, origin: &str) -> std::io::Result<()> {
-    use std::{
-        fs,
-        io::{Error, ErrorKind, Write as _},
-    };
+    use std::io::{Error, ErrorKind};
 
-    let invalid = || {
-        Error::new(
-            ErrorKind::InvalidInput,
-            "Invalid Worker origin path or value",
-        )
-    };
-    let origin = canonical_worker_origin(origin).ok_or_else(invalid)?;
-    fs::create_dir_all(path.parent().ok_or_else(invalid)?)?;
-    let staged = path.with_extension(format!("new-{}", std::process::id()));
-    let mut file = fs::OpenOptions::new()
-        .create_new(true)
-        .write(true)
-        .open(&staged)?;
-    let write = (|| {
-        writeln!(file, "{origin}")?;
-        file.sync_all()?;
-        fs::rename(&staged, path)
-    })();
-    if write.is_err() {
-        let _ = fs::remove_file(staged);
-    }
-    write
+    let origin = canonical_worker_origin(origin)
+        .ok_or_else(|| Error::new(ErrorKind::InvalidInput, "Invalid Worker origin"))?;
+    super::write_config_atomically(path, format!("{origin}\n").as_bytes(), None)
 }
 
 #[cfg(test)]

@@ -527,6 +527,9 @@ Install Azami using the [Getting started guide](../getting-started.md#install-az
 Run `azami setup` in a terminal to review the checked list of detected
 integrations. Use Up and Down to move, Space to toggle a component, and
 Enter to apply the checked items.
+Tab or either horizontal arrow switches the display language. Enter saves
+a changed language preference in the user configuration. An explicit
+`--lang` or `--yes` skips language selection.
 For automation, use `azami setup --yes` (`-y`). With no terminal, setup
 requires that explicit choice before writing. `--agent codex` or
 `--agent claude` selects just that agent's skills and receipt hooks.

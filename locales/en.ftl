@@ -1141,3 +1141,6 @@ cli-setup-herdr-enable = Herdr (install and enable)
 cli-setup-autostart = Start automatically (Worker service)
 cli-setup-choose = Select what to install
 cli-setup-controls = ↑/↓ Move   Space Toggle   Enter Apply   Esc Cancel
+cli-setup-language = Language
+cli-setup-switch-language = Tab / ←→ Switch
+cli-error-setup-language-save = Could not save the display language in the user configuration.

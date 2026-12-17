@@ -331,6 +331,92 @@ pub fn load_user_config(
     Ok(Some(ConfigFile { path, settings }))
 }
 
+/// Save the display language in the existing user file, preserving unrelated TOML.
+pub fn save_user_language(
+    xdg_config_home: Option<&Path>,
+    home: Option<&Path>,
+    language: &str,
+) -> io::Result<()> {
+    #[derive(Deserialize)]
+    struct LanguageField {
+        lang: Option<Spanned<String>>,
+    }
+
+    let path = user_config_path(xdg_config_home, home).ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::NotFound,
+            "User configuration path is unavailable",
+        )
+    })?;
+    // Follow the same file as the resolver when the user links their configuration.
+    let (path, mut source, permissions) = match fs::canonicalize(&path) {
+        Ok(target) => {
+            let source = fs::read_to_string(&target)?;
+            let permissions = fs::metadata(&target)?.permissions();
+            (target, source, Some(permissions))
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            // A dangling link is an existing configuration entry, not a new file.
+            if fs::symlink_metadata(&path).is_ok() {
+                return Err(error);
+            }
+            (path, format!("version = {SCHEMA_VERSION}\n"), None)
+        }
+        Err(error) => return Err(error),
+    };
+    let invalid = |error| io::Error::new(io::ErrorKind::InvalidData, error);
+    let version = decode::<VersionHeader>(&path, &source)
+        .map_err(invalid)?
+        .version;
+    check_version(&path, &source, version).map_err(invalid)?;
+    decode::<UserConfig>(&path, &source).map_err(invalid)?;
+    let field = decode::<LanguageField>(&path, &source)
+        .map_err(invalid)?
+        .lang;
+    let value = toml::Value::String(language.to_owned()).to_string();
+    if let Some(field) = field {
+        if field.get_ref() == language {
+            return Ok(());
+        }
+        source.replace_range(field.span(), &value);
+    } else {
+        // Insert before any table so lang stays at the root.
+        let start = usize::from(source.starts_with('\u{feff}')) * '\u{feff}'.len_utf8();
+        source.insert_str(start, &format!("lang = {value}\n"));
+    }
+    write_config_atomically(&path, source.as_bytes(), permissions)
+}
+
+fn write_config_atomically(
+    path: &Path,
+    bytes: &[u8],
+    permissions: Option<fs::Permissions>,
+) -> io::Result<()> {
+    use io::Write as _;
+
+    let parent = path
+        .parent()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "Invalid configuration path"))?;
+    fs::create_dir_all(parent)?;
+    let staged = path.with_extension(format!("new-{}", std::process::id()));
+    let mut file = fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .open(&staged)?;
+    let write = (|| {
+        if let Some(permissions) = permissions {
+            file.set_permissions(permissions)?;
+        }
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        fs::rename(&staged, path)
+    })();
+    if write.is_err() {
+        let _ = fs::remove_file(staged);
+    }
+    write
+}
+
 /// Load the policy relative to a Git root already identified by the host.
 /// Reject duplicates before attempting to parse either file.
 pub fn load_repository_config(

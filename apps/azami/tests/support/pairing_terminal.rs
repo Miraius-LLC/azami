@@ -72,6 +72,12 @@ impl Terminal {
     }
 
     pub fn output(&mut self) -> String {
+        String::from_utf8(self.read_output())
+            .unwrap()
+            .replace("\r\n", "\n")
+    }
+
+    fn read_output(&mut self) -> Vec<u8> {
         let mut bytes = Vec::new();
         let mut chunk = [0u8; 4096];
         loop {
@@ -82,16 +88,17 @@ impl Terminal {
                 Err(error) => panic!("PTY read failed: {error}"),
             }
         }
-        String::from_utf8(bytes).unwrap().replace("\r\n", "\n")
+        bytes
     }
 
     pub fn wait_output(&mut self, child: &mut Child, expected: &str) -> String {
         let until = Instant::now() + Duration::from_secs(10);
-        let mut output = String::new();
+        let mut bytes = Vec::new();
         loop {
-            output.push_str(&self.output());
+            bytes.extend(self.read_output());
+            let output = String::from_utf8_lossy(&bytes);
             if output.contains(expected) {
-                return output;
+                return output.replace("\r\n", "\n");
             }
             if child.try_wait().unwrap().is_some() || Instant::now() >= until {
                 let _ = child.kill();
