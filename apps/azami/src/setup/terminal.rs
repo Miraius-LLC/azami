@@ -94,21 +94,15 @@ pub(super) fn select(
             height.saturating_sub(1),
         );
         let body = usize::from(height.saturating_sub(controls.len() as u16).max(1));
-        let current_row = rows
-            .iter()
-            .position(|row| row.focus(preferences.len()) == Some(focus))
-            .unwrap_or(0);
-        if current_row < top {
-            top = current_row;
-        } else if current_row >= top + body {
-            top = current_row + 1 - body;
-        }
-        top = top.min(rows.len().saturating_sub(body));
-        let out = screen.output();
-        queue!(out, Clear(ClearType::All))?;
-        for (line_number, row) in rows.iter().skip(top).take(body).enumerate() {
+        let mut lines = Vec::new();
+        let mut current_row = 0;
+        let mut focus_height = 1;
+        for row in &rows {
+            if row.focus(preferences.len()) == Some(focus) {
+                current_row = lines.len();
+            }
             let line = match *row {
-                Row::Gap => continue,
+                Row::Gap => String::new(),
                 Row::Preference(index) => {
                     let preference = &preferences[index];
                     let cursor = if focus == index { "> " } else { "" };
@@ -146,16 +140,37 @@ pub(super) fn select(
                     }
                 }
             };
+            let bold = matches!(row, Row::Heading(_));
+            if let Row::Unavailable(index) = row {
+                let explanation = fit_lines(&line, width);
+                if preferences.len() + index == focus {
+                    focus_height += explanation.len();
+                }
+                lines.extend(explanation.into_iter().map(|line| (line, bold)));
+            } else {
+                lines.push((clip(&line, width), bold));
+            }
+        }
+        let focus_end = current_row + focus_height.min(body);
+        if current_row < top {
+            top = current_row;
+        } else if focus_end > top + body {
+            top = focus_end - body;
+        }
+        top = top.min(lines.len().saturating_sub(body));
+        let out = screen.output();
+        queue!(out, Clear(ClearType::All))?;
+        for (line_number, (line, bold)) in lines.iter().skip(top).take(body).enumerate() {
             queue!(out, MoveTo(0, line_number as u16))?;
-            if matches!(row, Row::Heading(_)) {
+            if *bold {
                 queue!(
                     out,
                     SetAttribute(Attribute::Bold),
-                    Print(clip(&line, width)),
+                    Print(line),
                     SetAttribute(Attribute::Reset)
                 )?;
             } else {
-                queue!(out, Print(clip(&line, width)))?;
+                queue!(out, Print(line))?;
             }
         }
         draw_footer(out, height, &controls)?;

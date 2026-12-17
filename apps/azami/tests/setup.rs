@@ -55,17 +55,28 @@ fn failed_setup(output: &Output) -> Value {
 #[test]
 fn no_tty_or_ci_creates_nothing_without_yes() {
     let root = tempfile::tempdir().unwrap();
-    let output = env(root.path(), &["claude"])
-        .env("CI", "true")
-        .args(["setup", "--json"])
-        .output()
-        .unwrap();
-    assert_eq!(output.status.code(), Some(2), "{output:?}");
-    let diagnostic: Value = serde_json::from_slice(&output.stderr).unwrap();
-    assert_eq!(diagnostic["code"], "setup_terminal_required");
-    assert_eq!(diagnostic["next_commands"][0], "azami setup --yes");
-    assert!(!root.path().join("home/.claude").exists());
-    assert!(output.stdout.is_empty());
+    for ci in [false, true] {
+        let mut command = env(root.path(), &["claude"]);
+        command.arg("setup").stdin(Stdio::null());
+        if ci {
+            command.env("CI", "true").arg("--json");
+        }
+        let output = command.output().unwrap();
+        assert_eq!(output.status.code(), Some(2), "{output:?}");
+        let diagnostic = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            diagnostic.contains("setup_terminal_required"),
+            "{diagnostic}"
+        );
+        assert!(diagnostic.contains("azami setup --yes"), "{diagnostic}");
+        if ci {
+            let json: Value = serde_json::from_slice(&output.stderr).unwrap();
+            assert_eq!(json["next_commands"][0], "azami setup --yes");
+            assert_eq!(json["retry_safe"], false);
+        }
+        assert!(!root.path().join("home/.claude").exists());
+        assert!(output.stdout.is_empty());
+    }
 }
 
 #[test]
@@ -528,37 +539,61 @@ fn unresponsive_herdr_is_unavailable_and_does_not_block_other_components() {
 
 #[test]
 fn interactive_unavailable_hook_keeps_its_reason_and_cannot_be_selected() {
-    let root = tempfile::tempdir_in("/tmp").unwrap();
-    let mut command = env(root.path(), &["codex"]);
-    let codex = root.path().join("home/.codex");
-    fs::create_dir(&codex).unwrap();
-    fs::write(codex.join("hooks.json"), "{broken").unwrap();
-    let (mut terminal, mut child) = spawn_setup(command.args(["--lang", "en", "setup"]));
-    let list = terminal.wait_output(&mut child, "Esc Cancel");
-    assert!(list.contains("[-] Hooks: cannot verify"), "{list}");
-    assert!(list.contains("not valid JSON"), "{list}");
-    terminal.send(b"\x1b[B ");
-    let plan = review(&mut terminal, &mut child, "en");
-    assert!(plan.contains("Skills (codex)"), "{plan}");
-    assert!(!plan.contains("Hooks (codex)"), "{plan}");
-    terminal.send(b"\r");
-    terminal.wait_output(&mut child, "\x1b[?1049l");
-    let output = pairing_terminal::finish(child);
-    assert_eq!(output.status.code(), Some(5), "{output:?}");
-    let result = String::from_utf8(output.stdout).unwrap();
-    for expected in [
-        "Hooks (codex): cannot verify",
-        "Read status",
-        "hook_install_failed",
-        "hooks.json",
-        "next: azami hooks install --agent codex",
+    for (language, cancel, unavailable, reason, skills, hooks, check) in [
+        (
+            "en",
+            "Esc Cancel",
+            "[-] Hooks: cannot verify",
+            "not valid JSON",
+            "Skills (codex)",
+            "Hooks (codex)",
+            "Read status",
+        ),
+        (
+            "ja",
+            "Esc 中止",
+            "[-] フック: 確認できません",
+            "JSON ではありません",
+            "スキル (codex)",
+            "フック (codex)",
+            "状態の確認",
+        ),
     ] {
-        assert!(result.contains(expected), "{result}");
+        let root = tempfile::tempdir_in("/tmp").unwrap();
+        let mut command = env(root.path(), &["codex"]);
+        let codex = root.path().join("home/.codex");
+        fs::create_dir(&codex).unwrap();
+        fs::write(codex.join("hooks.json"), "{broken").unwrap();
+        let (mut terminal, mut child) =
+            spawn_setup_at(command.args(["--lang", language, "setup"]), 52, 12);
+        terminal.wait_output(&mut child, cancel);
+        terminal.send(b"\x1b[B ");
+        let list = terminal.wait_output(&mut child, reason);
+        assert!(list.contains(unavailable), "{list}");
+        terminal.send(b"\r");
+        let plan = wait_review(&mut terminal, &mut child, language);
+        assert!(plan.contains(skills), "{plan}");
+        assert!(!plan.contains(hooks), "{plan}");
+        terminal.send(b"\r");
+        terminal.wait_output(&mut child, "\x1b[?1049l");
+        let output = pairing_terminal::finish(child);
+        assert_eq!(output.status.code(), Some(5), "{output:?}");
+        let result = String::from_utf8(output.stdout).unwrap();
+        for expected in [
+            hooks,
+            check,
+            reason,
+            "hook_install_failed",
+            "hooks.json",
+            "next: azami hooks install --agent codex",
+        ] {
+            assert!(result.contains(expected), "{result}");
+        }
+        assert_eq!(
+            fs::read_to_string(codex.join("hooks.json")).unwrap(),
+            "{broken"
+        );
     }
-    assert_eq!(
-        fs::read_to_string(codex.join("hooks.json")).unwrap(),
-        "{broken"
-    );
 }
 
 #[test]
@@ -773,4 +808,70 @@ esac
             format!("{flag}\n")
         );
     }
+}
+
+#[test]
+fn damaged_user_config_reports_unavailable_worker_and_preserves_the_file() {
+    let root = tempfile::tempdir().unwrap();
+    let config = root.path().join("config/azami/config.toml");
+    fs::create_dir_all(config.parent().unwrap()).unwrap();
+    let original = "version = 1\n[client\n";
+    fs::write(&config, original).unwrap();
+    let run = |language| {
+        env(root.path(), &["codex"])
+            .args(["--lang", language, "setup", "--yes", "--json"])
+            .output()
+            .unwrap()
+    };
+    let english = run("en");
+    let japanese = run("ja");
+    assert_eq!(english.stderr, japanese.stderr);
+    let report = failed_setup(&english);
+    assert_eq!(report["steps"][0]["outcome"], "ready");
+    assert_eq!(report["steps"][1]["outcome"], "ready");
+    let worker = &report["steps"][2];
+    assert_eq!(worker["component"], "worker_service");
+    assert_eq!(worker["operation"], "detect");
+    assert_eq!(worker["outcome"], "unavailable");
+    assert_eq!(worker["diagnostic"]["code"], "invalid_configuration");
+    assert_eq!(worker["diagnostic"]["retry_safe"], false);
+    assert_eq!(worker["diagnostic"]["exit_code"], 78);
+    assert_eq!(worker["next_command"], "azami config explain");
+    let reason = worker["diagnostic"]["message"].as_str().unwrap();
+    assert!(reason.contains(config.to_str().unwrap()), "{reason}");
+    assert!(reason.contains("Correct the TOML syntax"), "{reason}");
+    assert_eq!(fs::read_to_string(config).unwrap(), original);
+}
+
+#[test]
+fn preference_save_failure_is_reported_after_other_installers_finish() {
+    let root = tempfile::tempdir().unwrap();
+    let config = root.path().join("config/azami/config.toml");
+    let (mut terminal, mut child) = spawn_setup(
+        env(root.path(), &["claude"])
+            .env("LC_ALL", "ja_JP.UTF-8")
+            .args(["setup", "--agent", "claude"]),
+    );
+    terminal.wait_output(&mut child, "Esc 中止");
+    terminal.send(b"\t");
+    terminal.wait_output(&mut child, "Esc Cancel");
+    review(&mut terminal, &mut child, "en");
+    // Invalidate a target that was absent at inspection time.
+    fs::create_dir_all(&config).unwrap();
+    terminal.send(b"\r");
+    terminal.wait_output(&mut child, "\x1b[?1049l");
+    let output = pairing_terminal::finish(child);
+    assert_eq!(output.status.code(), Some(78), "{output:?}");
+    let result = String::from_utf8(output.stdout).unwrap();
+    for expected in [
+        "Skills (claude): ready",
+        "setup_language_save",
+        config.to_str().unwrap(),
+        "retry_safe: false",
+        "next: azami config explain",
+    ] {
+        assert!(result.contains(expected), "{result}");
+    }
+    assert!(config.is_dir());
+    assert!(root.path().join("home/.claude/settings.json").is_file());
 }

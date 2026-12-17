@@ -539,9 +539,14 @@ Setup reports the outcome for each component and shows existing
 registration commands for missing credentials. A component whose status
 cannot be checked stays visible and cannot be selected. A check or
 installation failure yields `setup_incomplete` with exit status 5
-and `retry_safe: false`. With `--json`, its standard error report includes `setup.steps` with component outcomes
+and `retry_safe: false`. With `--json`, its standard error report includes
+`setup.steps` with component outcomes
 and the original diagnostics of failed steps. Use the reported next
-commands to handle those steps individually. Enabling the Herdr
+commands to handle those steps individually. If saving the confirmed
+language preference fails, setup reports the file and cause after running
+the selected installers. A preference-only failure yields
+`setup_language_save` with exit status 78.
+Enabling the Herdr
 plugin takes an explicit interactive choice or the enablement command shown
 in the result. A local link can be enabled offline. A Herdr-managed plugin
 uses Herdr's enable operation in a running session.
