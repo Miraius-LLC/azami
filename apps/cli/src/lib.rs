@@ -48,7 +48,7 @@ pub use formation::{
     write_team_rename_result,
 };
 pub use hook_settings::HookSettingsResult;
-pub use output::{SuccessReport, service_message, write_json};
+pub use output::{SuccessReport, service_message, setup_message, write_json};
 pub use worker_pairing::{
     EnrollmentImpact, WorkerRegistrationStatus, replacement_completed, replacement_prompt,
     worker_join_prompt, worker_pairing_operator_prompt, write_worker_pairing,
@@ -114,6 +114,15 @@ pub enum Command {
     /// Exchange private text between verified Member seats.
     #[command(subcommand)]
     Message(team_messages::MessageCommand),
+    /// Prepare local agent integrations and the Worker service.
+    Setup {
+        /// Apply the selected local setup plan without prompting.
+        #[arg(short = 'y', long)]
+        yes: bool,
+        /// Limit setup to this agent's skills and hooks.
+        #[arg(long, value_enum)]
+        agent: Option<skills::Agent>,
+    },
     /// Install, inspect, remove, or read bundled agent skills.
     #[command(display_order = 105)]
     Skills {
@@ -225,7 +234,11 @@ pub enum TaskCommand {
 #[derive(Subcommand)]
 pub enum HooksCommand {
     /// Install delivery receipt hooks for Claude Code and Codex.
-    Install,
+    Install {
+        /// Limit installation to this agent.
+        #[arg(long, value_enum)]
+        agent: Option<skills::Agent>,
+    },
     /// Remove Azami delivery receipt hooks for Claude Code and Codex.
     Uninstall,
 }
@@ -1313,7 +1326,15 @@ mod tests {
 pub fn install_agent_hooks(
     codex_socket: Option<&std::path::Path>,
 ) -> Result<HookSettingsResult, Failure> {
-    hook_settings::apply_agent_hooks(codex_socket, true)
+    hook_settings::apply_agent_hooks(codex_socket, true, None)
+}
+
+/// Register the same receipt hooks for only the selected provider.
+pub fn install_agent_hooks_for(
+    agent: skills::Agent,
+    codex_socket: Option<&std::path::Path>,
+) -> Result<HookSettingsResult, Failure> {
+    hook_settings::apply_agent_hooks(codex_socket, true, Some(agent))
 }
 
 /// Atomically replace the installed hook's latest failure diagnostic.
@@ -1335,7 +1356,7 @@ pub fn record_hook_failure(home: &std::path::Path, diagnostic: &str) -> std::io:
 pub fn uninstall_agent_hooks(
     codex_socket: Option<&std::path::Path>,
 ) -> Result<HookSettingsResult, Failure> {
-    hook_settings::apply_agent_hooks(codex_socket, false)
+    hook_settings::apply_agent_hooks(codex_socket, false, None)
 }
 
 #[cfg(test)]

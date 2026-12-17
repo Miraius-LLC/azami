@@ -8,6 +8,7 @@ mod herdr_picker;
 mod open_wait_checkpoint;
 #[cfg(unix)]
 mod private_state;
+mod setup;
 mod team_messages;
 mod worker_notices;
 mod worker_output;
@@ -237,6 +238,7 @@ async fn run_invocation(
                 }
                 | Command::Hooks { .. }
                 | Command::Skills { .. }
+                | Command::Setup { .. }
                 | Command::HookReceipt
         ))
     );
@@ -1067,6 +1069,7 @@ async fn run_command(
             .await
         }
         Command::Member(_) => Err(Failure::InvalidArguments),
+        Command::Setup { yes, agent } => setup::run(yes, agent, json, language).await,
         Command::Skills { action } => azami_cli::skills::execute(action, json, language),
         Command::Server { config, action } => {
             let (listen, bind_address) = match &action {
@@ -1324,13 +1327,9 @@ async fn run_command(
             }),
         Command::Help { .. } => Err(Failure::InvalidArguments),
         Command::Hooks {
-            action: azami_cli::HooksCommand::Install,
+            action: azami_cli::HooksCommand::Install { agent },
         } => {
-            #[cfg(unix)]
-            let socket = Some(validated_receipt_socket_path(Failure::HookInstallFailed)?);
-            #[cfg(not(unix))]
-            let socket: Option<PathBuf> = None;
-            let result = azami_cli::install_agent_hooks(socket.as_deref())?;
+            let result = install_hooks(agent)?;
             if json {
                 result.write(&mut *output, true, language)
             } else {
@@ -1356,6 +1355,19 @@ async fn run_command(
         Command::HookReceipt => Ok(()),
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         Command::HerdrPickerPopup => herdr_picker::run(language, json).await,
+    }
+}
+
+fn install_hooks(agent: Option<azami_cli::skills::Agent>) -> Result<HookSettingsResult, Failure> {
+    #[cfg(unix)]
+    let socket = (agent != Some(azami_cli::skills::Agent::Claude))
+        .then(|| validated_receipt_socket_path(Failure::HookInstallFailed))
+        .transpose()?;
+    #[cfg(not(unix))]
+    let socket: Option<PathBuf> = None;
+    match agent {
+        Some(agent) => azami_cli::install_agent_hooks_for(agent, socket.as_deref()),
+        None => azami_cli::install_agent_hooks(socket.as_deref()),
     }
 }
 

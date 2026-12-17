@@ -28,3 +28,9 @@ pub fn service_message(language: Language, key: &str) -> String {
         .or_else(|| product_message(Language::English, &key))
         .unwrap_or(key)
 }
+
+/// Render setup labels using the shared product catalog.
+pub fn setup_message(language: Language, key: &str) -> String {
+    let key = format!("cli-setup-{key}");
+    crate::diagnostics::render(language, &key, &[])
+}

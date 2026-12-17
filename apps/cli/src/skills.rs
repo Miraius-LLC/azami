@@ -27,7 +27,7 @@ impl Agent {
             Self::Claude => ".claude",
         }
     }
-    fn name(self) -> &'static str {
+    pub fn name(self) -> &'static str {
         match self {
             Self::Codex => "codex",
             Self::Claude => "claude",
@@ -201,8 +201,49 @@ fn io_error(path: &std::path::Path, source: io::Error) -> SkillsError {
     }
 }
 
+/// Find a local integration using the current PATH.
+pub fn executable_on_path(name: &str) -> Option<PathBuf> {
+    env::split_paths(&env::var_os("PATH")?)
+        .map(|directory| directory.join(name))
+        .find(|path| {
+            std::fs::metadata(path).is_ok_and(|metadata| {
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt as _;
+                    metadata.is_file() && metadata.permissions().mode() & 0o111 != 0
+                }
+                #[cfg(not(unix))]
+                metadata.is_file()
+            })
+        })
+}
+
+/// Use the same provider discovery for setup and standalone skill installation.
+pub fn detected_agents() -> Vec<Agent> {
+    let home = std::env::home_dir();
+    let config = |variable, directory| {
+        env::var_os(variable)
+            .filter(|path| !path.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| home.as_ref().map(|home| home.join(directory)))
+    };
+    let codex = config("CODEX_HOME", ".codex");
+    let claude = config("CLAUDE_CONFIG_DIR", ".claude");
+    storage::detect_agents([codex.as_deref(), claude.as_deref()])
+}
+
 /// Execute without server, Worker, or provider configuration mutation.
 pub fn execute(command: SkillsCommand, json: bool, language: Language) -> Result<(), Failure> {
+    execute_to(command, json, language, io::stdout().lock())
+}
+
+/// Run the same installer with a caller-provided result stream.
+pub fn execute_to(
+    command: SkillsCommand,
+    json: bool,
+    language: Language,
+    mut out: impl Write,
+) -> Result<(), Failure> {
     if let SkillsCommand::Show { role } = command {
         let selected: &[Bundle] = match role {
             Some(Role::Coordinator) => &BUNDLES[..1],
@@ -210,7 +251,6 @@ pub fn execute(command: SkillsCommand, json: bool, language: Language) -> Result
             None => &BUNDLES,
         };
         let bodies: Vec<_> = selected.iter().map(|b| b.markdown).collect();
-        let mut out = io::stdout().lock();
         if json {
             write_json(&mut out, &SuccessReport { result: bodies })
                 .map_err(Failure::OutputFailed)?;
@@ -273,10 +313,8 @@ pub fn execute(command: SkillsCommand, json: bool, language: Language) -> Result
         );
     })?;
     if json {
-        write_json(io::stdout().lock(), &SuccessReport { result })
-            .map_err(Failure::OutputFailed)?;
+        write_json(&mut out, &SuccessReport { result }).map_err(Failure::OutputFailed)?;
     } else {
-        let mut out = io::stdout().lock();
         writeln!(out, "{}", localized(language, "cli-skills-scope", &[]))
             .map_err(Failure::OutputFailed)?;
         for item in result {

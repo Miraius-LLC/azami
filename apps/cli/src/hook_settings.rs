@@ -791,23 +791,24 @@ fn apply_to_files(
     Ok(result)
 }
 
-fn provider_paths() -> Option<(std::path::PathBuf, std::path::PathBuf)> {
-    let config_home = |variable: &str, fallback: &str| {
-        std::env::var_os(variable)
-            .filter(|path| !path.is_empty())
-            .map(std::path::PathBuf::from)
-            .or_else(|| std::env::home_dir().map(|home| home.join(fallback)))
-            .filter(|path| path.is_absolute())
+fn provider_path(agent: crate::skills::Agent) -> Option<PathBuf> {
+    use crate::skills::Agent;
+    let (variable, directory, file) = match agent {
+        Agent::Claude => ("CLAUDE_CONFIG_DIR", ".claude", "settings.json"),
+        Agent::Codex => ("CODEX_HOME", ".codex", "hooks.json"),
     };
-    Some((
-        config_home("CLAUDE_CONFIG_DIR", ".claude")?.join("settings.json"),
-        config_home("CODEX_HOME", ".codex")?.join("hooks.json"),
-    ))
+    std::env::var_os(variable)
+        .filter(|path| !path.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| std::env::home_dir().map(|home| home.join(directory)))
+        .filter(|path| path.is_absolute())
+        .map(|path| path.join(file))
 }
 
 pub(super) fn apply_agent_hooks(
     codex_socket: Option<&Path>,
     install: bool,
+    agent: Option<crate::skills::Agent>,
 ) -> Result<HookSettingsResult, Failure> {
     let failure = || {
         if install {
@@ -816,7 +817,7 @@ pub(super) fn apply_agent_hooks(
             Failure::HookUninstallFailed
         }
     };
-    let (claude, codex) = provider_paths().ok_or_else(failure)?;
+    use crate::skills::Agent;
     let executable = std::env::current_exe().map_err(|_| failure())?;
     let legacy_executable = executable.canonicalize().ok();
     let executable = stable_homebrew_executable(&executable)
@@ -826,17 +827,40 @@ pub(super) fn apply_agent_hooks(
         })
         .unwrap_or(executable);
     let command = receipt_hook_command(&executable).map_err(|_| failure())?;
-    let codex_command = if let Some(socket) = codex_socket {
-        let home = codex.parent().ok_or_else(failure)?;
-        codex_hook_command(&executable, socket, home).map_err(|_| failure())?
-    } else {
-        command.clone()
+    let codex_command = |path: &Path| match codex_socket {
+        Some(socket) => codex_hook_command(&executable, socket, path.parent().ok_or_else(failure)?),
+        None => Ok(command.clone()),
     };
     let action = if install {
         Action::Install
     } else {
         Action::Uninstall
     };
+    if let Some(agent) = agent {
+        let path = provider_path(agent).ok_or_else(failure)?;
+        let (label, hook) = match agent {
+            Agent::Claude => (CLAUDE, command),
+            Agent::Codex => ("Codex hooks.json", codex_command(&path)?),
+        };
+        let action = action(&hook);
+        let mut result = HookSettingsResult::default();
+        let change = prepare(
+            &path,
+            label,
+            action,
+            legacy_executable.as_deref(),
+            &mut result,
+        )?;
+        if let Some(change) = &change {
+            persist(&path, change)
+                .map_err(|error| action.settings_failure(label, error.into(), false))?;
+        }
+        result.installed.push((path, change.is_some()));
+        return Ok(result);
+    }
+    let claude = provider_path(Agent::Claude).ok_or_else(failure)?;
+    let codex = provider_path(Agent::Codex).ok_or_else(failure)?;
+    let codex_command = codex_command(&codex)?;
     apply_to_files(
         &claude,
         &codex,

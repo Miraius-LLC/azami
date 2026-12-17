@@ -129,6 +129,7 @@ jobs:
 
             def install
               bin.install "azami"
+              (share/"azami").install "popup" => "herdr" if File.directory?("popup")
             end
 
             test do

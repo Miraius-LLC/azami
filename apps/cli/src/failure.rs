@@ -314,6 +314,14 @@ pub enum Failure {
         partial: bool,
     },
     OutputFailed(#[source] std::io::Error),
+    #[error("Setup requires a terminal or explicit --yes.")]
+    SetupTerminalRequired,
+    #[error("The selected agent was not detected.")]
+    SetupAgentUnavailable,
+    #[error("Herdr could not configure the Azami plugin.")]
+    SetupHerdrFailed,
+    #[error("This installation does not contain the Azami Herdr manifest.")]
+    SetupHerdrManifestMissing,
     #[error("The recorded Message could not be displayed.")]
     MessageRecordedOutput {
         next: String,
@@ -1047,6 +1055,24 @@ impl Failure {
             Self::WorkerInputFailed => {
                 ("worker_input_failed", true, "azami worker join --help", 74)
             }
+            Self::SetupTerminalRequired => {
+                ("setup_terminal_required", false, "azami setup --yes", 2)
+            }
+            Self::SetupAgentUnavailable => {
+                ("setup_agent_unavailable", false, "azami setup --help", 2)
+            }
+            Self::SetupHerdrFailed => (
+                "setup_herdr_failed",
+                false,
+                "herdr plugin list --plugin azami",
+                5,
+            ),
+            Self::SetupHerdrManifestMissing => (
+                "setup_herdr_manifest_missing",
+                false,
+                "herdr plugin link --help",
+                5,
+            ),
             Self::OutputFailed(_) => ("output_failed", false, "azami --help", 74),
             Self::MessageRecordedOutput { next, .. } => ("output_failed", false, next.as_str(), 74),
             Self::RecordedOutput { inspect, .. } => ("output_failed", false, inspect.as_str(), 74),

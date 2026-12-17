@@ -105,6 +105,17 @@ pub(super) struct Context {
     pub detected: Vec<Agent>,
     pub claude_config_override: bool,
 }
+pub(super) fn detect_agents(configs: [Option<&Path>; 2]) -> Vec<Agent> {
+    [Agent::Codex, Agent::Claude]
+        .into_iter()
+        .zip(configs)
+        .filter_map(|(agent, config)| {
+            (config.is_some_and(Path::is_dir) || super::executable_on_path(agent.name()).is_some())
+                .then_some(agent)
+        })
+        .collect()
+}
+
 impl Context {
     pub fn environment() -> Result<Self, SkillsError> {
         let home = env::var_os("HOME")
@@ -126,29 +137,7 @@ impl Context {
         } else {
             home.join(".codex")
         };
-        let mut detected = Vec::new();
-        let claude_home = home.join(".claude");
-        for (agent, config) in [(Agent::Codex, &codex_home), (Agent::Claude, &claude_home)] {
-            let executable = env::var_os("PATH").is_some_and(|paths| {
-                env::split_paths(&paths).any(|p| {
-                    let p = p.join(agent.name());
-                    fs::metadata(p).is_ok_and(|m| {
-                        #[cfg(unix)]
-                        {
-                            use std::os::unix::fs::PermissionsExt;
-                            m.is_file() && m.permissions().mode() & 0o111 != 0
-                        }
-                        #[cfg(not(unix))]
-                        {
-                            m.is_file()
-                        }
-                    })
-                })
-            });
-            if config.is_dir() || executable {
-                detected.push(agent);
-            }
-        }
+        let detected = detect_agents([Some(&codex_home), Some(&home.join(".claude"))]);
         Ok(Self {
             home,
             codex_home,
