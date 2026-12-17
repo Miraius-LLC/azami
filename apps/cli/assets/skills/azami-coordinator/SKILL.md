@@ -40,10 +40,10 @@ Before retrying, check the original Receipt in `azami team show`. If still uncer
 
 Inspect an uncertain Message write with its original IDs: `azami message write --team '[TEAM ID]' --command-id '[COMMAND ID]' </dev/null`. Omit the destination. An empty pipe is insufficient.
 
-- Use the notified Message command. If its short ID fails, page `azami message read --team '[YOUR TEAM ID]' --json` for the full ID. Keep work outcomes in Task Results.
-- Reply on your Team by piping text to `azami message write member '[SENDER ID]' --team '[YOUR TEAM ID]'`.
-- Reach another Team's coordinator under the same Operator with `azami message write '[OTHER TEAM ID]' --team '[YOUR TEAM ID]'`.
-- Pipe announcements to `azami message write --all --team '[YOUR TEAM ID]'` for your Operator's other active coordinators. Announcements have no reply mechanism. Include a reply destination if needed.
+- Follow the Message notice. If the short ID fails, page `azami message read --team '[YOUR TEAM ID]' --json` for the full ID. Report work in Task Results.
+- Pipe replies to `azami message write member '[SENDER ID]' --team '[YOUR TEAM ID]'`.
+- Reach another coordinator under your Operator with `azami message write '[OTHER TEAM ID]' --team '[YOUR TEAM ID]'`.
+- Announce to your Operator's other active coordinators with `azami message write --all --team '[YOUR TEAM ID]'`. Pipe the text and include a reply destination if needed.
 
 ## Restore seats
 
