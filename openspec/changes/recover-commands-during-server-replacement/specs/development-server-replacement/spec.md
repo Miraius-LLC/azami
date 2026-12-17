@@ -61,6 +61,13 @@ create or write SHALL reconcile through the existing recorded-command path.
 - **AND** an authenticated issuer change for the client's own preparation permits the same recovery only with evidence of non-execution
 - **AND** authority refusal, known binding mismatch and unknown proof remain immediate failures
 
+#### Scenario: Reprepare a Member view during Worker replacement
+
+- **WHEN** a prepared Member view has the same authorized Ledger placement but its Worker observation is temporarily unavailable or confirms the same session with a new revision
+- **THEN** the Server rejects the old proof with typed observation unavailability and returns no view
+- **AND** the CLI prepares a fresh proof for the original scope within its existing deadline
+- **AND** changed placement, denied authority, a known binding mismatch, and an unknown proof remain immediate refusals
+
 #### Scenario: Refuse a write before admission while Worker observation recovers
 
 - **WHEN** an authorized freshly prepared Task create, close, cancel, or Message write reaches its admission check during an observation gap
