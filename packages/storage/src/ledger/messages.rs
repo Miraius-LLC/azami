@@ -385,6 +385,26 @@ async fn source(
     tx: &mut LedgerTransaction,
     scope: MessageScope<'_>,
 ) -> Result<(Run, Vec<super::LedgerEvent>, MessagePlacement), MessageError> {
+    let result = source_placement(tx, scope).await?;
+    (scope.confirm_live)(&result.2)?;
+    Ok(result)
+}
+
+// Only an observation gap may be deferred until after the scoped lookup.
+fn reject_changed_source(
+    scope: MessageScope<'_>,
+    actor: &MessagePlacement,
+) -> Result<(), LedgerError> {
+    match (scope.confirm_live)(actor) {
+        Ok(()) | Err(LedgerError::MemberObservationUnavailable) => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
+async fn source_placement(
+    tx: &mut LedgerTransaction,
+    scope: MessageScope<'_>,
+) -> Result<(Run, Vec<super::LedgerEvent>, MessagePlacement), MessageError> {
     let (origin, digest) = scope.credential;
     crate::workers::require_worker_on_connection(
         tx.connection(),
@@ -403,7 +423,6 @@ async fn source(
     {
         return Err(MessageError::Source);
     }
-    (scope.confirm_live)(&current)?;
     Ok((team, history, current))
 }
 
@@ -949,17 +968,26 @@ impl Storage {
     ) -> Result<MessageOutcome, MessageError> {
         let mut tx = self.begin_ledger_read().await?.0;
         let result = async {
-            let actor = match source(&mut tx, scope).await {
+            let actor = match source_placement(&mut tx, scope).await {
                 Ok((_, _, actor)) => actor,
-                Err(MessageError::Source) => return Ok(MessageOutcome::Unavailable),
+                Err(MessageError::Source) => return Ok((MessageOutcome::Unavailable, None)),
                 Err(error) => return Err(error),
             };
+            reject_changed_source(scope, &actor)?;
             let sender = announcements::Sender::Member(actor.clone());
-            lookup_outcome(&mut tx, command, &sender, || (scope.confirm_live)(&actor)).await
+            let outcome = lookup_outcome(&mut tx, command, &sender).await?;
+            if matches!(outcome, MessageOutcome::Unavailable) {
+                return Ok((outcome, None));
+            }
+            Ok((outcome, Some(actor)))
         }
         .await;
         tx.complete(result.is_ok()).await?;
-        result
+        let (outcome, actor) = result?;
+        if let Some(actor) = actor {
+            (scope.confirm_live)(&actor)?;
+        }
+        Ok(outcome)
     }
 
     /// Seal a definitively rejected preparation after checking its original source.
@@ -991,15 +1019,14 @@ async fn lookup_outcome(
     tx: &mut LedgerTransaction,
     command: &str,
     sender: &announcements::Sender,
-    confirm: impl FnOnce() -> Result<(), LedgerError> + Send,
 ) -> Result<MessageOutcome, MessageError> {
     let Some(reference) = azami_formation::ShortReference::parse(command) else {
-        return lookup_exact_outcome(tx, command, sender, confirm).await;
+        return lookup_exact_outcome(tx, command, sender).await;
     };
     let id = resolve_message_command(tx, reference)
         .await?
         .ok_or(MessageError::FullIdRequired)?;
-    match lookup_exact_outcome(tx, &id, sender, confirm).await? {
+    match lookup_exact_outcome(tx, &id, sender).await? {
         outcome @ (MessageOutcome::Recorded(_) | MessageOutcome::Announcement(_)) => Ok(outcome),
         _ => Err(MessageError::FullIdRequired),
     }
@@ -1010,21 +1037,17 @@ async fn lookup_exact_outcome(
     tx: &mut LedgerTransaction,
     command: &str,
     sender: &announcements::Sender,
-    confirm: impl FnOnce() -> Result<(), LedgerError> + Send,
 ) -> Result<MessageOutcome, MessageError> {
     use announcements::Sender;
 
     if let Some(row) = recorded(tx, command).await? {
         if row.announcement != 0 {
-            let outcome = announcements::lookup_recorded(tx, sender, row).await?;
-            confirm()?;
-            return Ok(outcome);
+            return announcements::lookup_recorded(tx, sender, row).await;
         }
         if let Sender::Member(actor) = sender {
             let intent = decode_intent(&row.intent)?;
             if &intent.source == actor {
                 let notice = message_notices::state(tx, command).await?;
-                confirm()?;
                 return Ok(MessageOutcome::Recorded(receipt(
                     &row.command_id,
                     row.accepted_ms,
@@ -1041,7 +1064,6 @@ async fn lookup_exact_outcome(
         }
         let remaining_ms = row.deadline_ms - transaction_time_ms(tx).await?;
         if remaining_ms > 0 && (operator || matches()?.is_some()) {
-            confirm()?;
             return Ok(MessageOutcome::Pending { remaining_ms });
         }
     }
@@ -1300,7 +1322,7 @@ async fn read_short_message(
     reference: azami_formation::ShortReference,
     actor: &MessageEndpoint,
     now: i64,
-) -> Result<MessageRead, MessageError> {
+) -> Result<ReadRow, MessageError> {
     let low = format!("message-write-{reference}");
     let high = format!("{low}g");
     let matches = short_message_matches(tx, "$2", "$3");
@@ -1319,8 +1341,7 @@ async fn read_short_message(
     .bind(&actor.team.0)
     .bind(&actor.member.0)
     .fetch_optional(conn))?
-    .ok_or(MessageError::FullIdRequired)?
-    .into_message(now)
+    .ok_or(MessageError::FullIdRequired)
 }
 
 // Choose the batch from the partial index before touching bodies. Keep the
@@ -1356,27 +1377,29 @@ impl Storage {
     ) -> Result<MessageRead, MessageError> {
         let mut tx = self.begin_ledger_read().await?.0;
         let result = async {
-            let (_, _, actor) = source(&mut tx, scope).await?;
+            let (_, _, actor) = source_placement(&mut tx, scope).await?;
+            reject_changed_source(scope, &actor)?;
             let now = transaction_time_ms(&mut tx).await?;
-            if let Some(reference) = azami_formation::ShortReference::parse(id) {
-                return Ok((read_short_message(&mut tx, reference, &actor.endpoint, now).await?, actor));
-            }
-            let command = id.strip_prefix("message:").ok_or(MessageError::NotFound)?;
-            let sql = format!(
-                "{MESSAGE_VIEW} WHERE m.command_id = $2 AND
-                 ((m.recipient_team = $3 AND m.recipient_member = $4) OR (m.source_team = $3 AND m.source_member = $4))"
-            );
-            let message = query!(&mut tx, |conn| {
-                sqlx::query_as::<_, ReadRow>(sqlx::AssertSqlSafe(sql.as_str()))
-                    .bind(now).bind(command).bind(&actor.endpoint.team.0).bind(&actor.endpoint.member.0)
-                    .fetch_optional(conn)
-            })?.ok_or(MessageError::NotFound)?.into_message(now)?;
-            Ok::<_, MessageError>((message, actor))
+            let row = if let Some(reference) = azami_formation::ShortReference::parse(id) {
+                read_short_message(&mut tx, reference, &actor.endpoint, now).await?
+            } else {
+                let command = id.strip_prefix("message:").ok_or(MessageError::NotFound)?;
+                let sql = format!(
+                    "{MESSAGE_VIEW} WHERE m.command_id = $2 AND
+                     ((m.recipient_team = $3 AND m.recipient_member = $4) OR (m.source_team = $3 AND m.source_member = $4))"
+                );
+                query!(&mut tx, |conn| {
+                    sqlx::query_as::<_, ReadRow>(sqlx::AssertSqlSafe(sql.as_str()))
+                        .bind(now).bind(command).bind(&actor.endpoint.team.0).bind(&actor.endpoint.member.0)
+                        .fetch_optional(conn)
+                })?.ok_or(MessageError::NotFound)?
+            };
+            Ok::<_, MessageError>((row, actor, now))
         }.await;
         tx.complete(result.is_ok()).await?;
-        let (message, actor) = result?;
+        let (row, actor, now) = result?;
         (scope.confirm_live)(&actor)?;
-        Ok(message)
+        row.into_message(now)
     }
 
     /// Read one received page under current verified Member authority.
@@ -1391,7 +1414,7 @@ impl Storage {
     ) -> Result<MessagePage, MessageError> {
         let mut tx = self.begin_ledger_read().await?.0;
         let result = async {
-            let (_, _, actor) = source(&mut tx, scope).await?;
+            let (_, _, actor) = source_placement(&mut tx, scope).await?;
             let limit = i64::from(limit.unwrap_or(20));
             if !(1..=50).contains(&limit) {
                 return Err(MessageError::Page);
@@ -1399,6 +1422,7 @@ impl Storage {
             let position = cursor
                 .map(|token| parse_position(token, &actor.endpoint))
                 .transpose()?;
+            (scope.confirm_live)(&actor)?;
             let now = transaction_time_ms(&mut tx).await?;
             let (high, before) = position.map_or((i64::MAX, i64::MAX), |position| {
                 (position.high, position.before)
