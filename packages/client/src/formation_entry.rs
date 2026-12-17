@@ -443,8 +443,11 @@ impl PreparedFormationEntry {
             } else {
                 self.owner.classify_formation_read_error(error)
             };
+            // A typed Run rejection is a definite refusal, even if the
+            // caller can repeat the command after the lease expires.
             if write
                 && !unsent
+                && !matches!(failure, ClientError::RunRejected(_))
                 && (failure.retry_safe() || failure == ClientError::ServerErrorUnknown)
             {
                 ClientError::OutcomeUnknown

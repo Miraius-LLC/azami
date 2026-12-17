@@ -281,6 +281,7 @@ impl RunRejection {
             2,
         ),
     ];
+    const INPUT_LEASE_ACTIVE: &'static str = "delivery_input_lease_active";
     const INELIGIBLE_SESSION: &'static str = "target_session_ineligible";
     const IDENTITY_PENDING: &'static str = "seat_identity_pending";
 
@@ -304,7 +305,7 @@ impl RunRejection {
         "managed_parent_unavailable",
         "managed_restart_work_unresolved",
         "delivery_input_unresolved",
-        "delivery_input_lease_active",
+        Self::INPUT_LEASE_ACTIVE,
         "delivery_input_already_admitted",
         "delivery_invalid_transition",
         "assignment_not_found",
@@ -377,17 +378,18 @@ impl RunRejection {
                 (code, exit_code)
             }
         };
-        let (code, recovery) =
-            if code == Self::INELIGIBLE_SESSION && has_identity_pending_detail(error) {
+        let (code, recovery) = match code {
+            Self::INELIGIBLE_SESSION if has_identity_pending_detail(error) => {
                 (Self::IDENTITY_PENDING, RecoveryAction::InteractWithAgent)
-            } else {
-                (code, RecoveryAction::InspectOutcome)
-            };
+            }
+            Self::INPUT_LEASE_ACTIVE => (code, RecoveryAction::RetrySameOperation),
+            _ => (code, RecoveryAction::InspectOutcome),
+        };
         Some(Self {
             code,
             exit_code,
             recovery,
-            abandon_after_unix_ms: if code == "delivery_input_lease_active" {
+            abandon_after_unix_ms: if code == Self::INPUT_LEASE_ACTIVE {
                 delivery_input_lease_detail(error)
             } else {
                 None
@@ -538,6 +540,9 @@ impl ClientError {
     pub fn retry_safe(self) -> bool {
         match self {
             Self::MemberBinding(stage) => stage.classification().retry_safe(),
+            Self::RunRejected(rejection) => {
+                rejection.recovery == RecoveryAction::RetrySameOperation
+            }
             _ => matches!(
                 self,
                 Self::DeadlineExceeded
@@ -2556,6 +2561,7 @@ impl Client {
                     classify_error(error)
                 };
                 if !unsent
+                    && !matches!(error, ClientError::RunRejected(_))
                     && (error.retry_safe()
                         || matches!(policy, ReplayPolicy::UnreconciledReport)
                             && error == ClientError::ServerErrorUnknown)
@@ -3168,6 +3174,8 @@ fn an_active_input_lease_keeps_its_code_with_or_without_a_deadline_detail() {
     let plain = ConnectError::failed_precondition("delivery_input_lease_active");
     let legacy = ClientError::RunRejected(RunRejection::from_rpc(&plain).unwrap());
     assert_eq!(legacy.code(), "delivery_input_lease_active");
+    assert!(legacy.retry_safe());
+    assert_eq!(legacy.next_action(), RecoveryAction::RetrySameOperation);
     assert_eq!(legacy.delivery_input_abandon_after_unix_ms(), None);
 
     let with_detail = plain.with_detail(connectrpc::ErrorDetail::from_message(
@@ -3179,6 +3187,7 @@ fn an_active_input_lease_keeps_its_code_with_or_without_a_deadline_detail() {
     ));
     let error = ClientError::RunRejected(RunRejection::from_rpc(&with_detail).unwrap());
     assert_eq!(error.code(), legacy.code());
+    assert!(error.retry_safe());
     assert_eq!(error.delivery_input_abandon_after_unix_ms(), Some(1_234));
 }
 
