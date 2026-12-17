@@ -1141,3 +1141,6 @@ cli-setup-herdr-enable = Herdr（導入して有効にする）
 cli-setup-autostart = 自動起動（Worker サービス）
 cli-setup-choose = インストールする項目を選択
 cli-setup-controls = ↑/↓ 移動  スペース 切り替え  Enter 確定  Esc 中止
+cli-setup-language = 言語
+cli-setup-switch-language = Tab / ←→ 切り替え
+cli-error-setup-language-save = ユーザー設定に表示言語を保存できませんでした。

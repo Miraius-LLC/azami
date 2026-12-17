@@ -164,7 +164,8 @@ pub(super) async fn run(
     yes: bool,
     agent: Option<Agent>,
     json: bool,
-    language: Language,
+    mut language: Language,
+    language_explicit: bool,
 ) -> Result<(), Failure> {
     if !yes && (json || !io::stdin().is_terminal() || !io::stderr().is_terminal()) {
         return Err(Failure::SetupTerminalRequired);
@@ -200,7 +201,7 @@ pub(super) async fn run(
             components.push(Component::WorkerService);
         }
     }
-    let selected = if yes || components.is_empty() {
+    let selected = if yes || (components.is_empty() && language_explicit) {
         if !json {
             show_detection(&report, language);
         }
@@ -208,11 +209,27 @@ pub(super) async fn run(
     } else {
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         {
-            let Some(selected) =
-                terminal::select(&components, language).map_err(Failure::OutputFailed)?
+            let Some((selected, chosen_language)) =
+                terminal::select(&components, language, !language_explicit)
+                    .map_err(Failure::OutputFailed)?
             else {
                 return Ok(());
             };
+            if chosen_language != language {
+                language = chosen_language;
+                let xdg = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from);
+                let home = std::env::var_os("HOME").map(PathBuf::from);
+                if let Err(error) = azami_config::save_user_language(
+                    xdg.as_deref(),
+                    home.as_deref(),
+                    language.tag(),
+                ) {
+                    eprintln!(
+                        "{}",
+                        Failure::SetupLanguageSave(error).terminal_report(language)
+                    );
+                }
+            }
             selected
         }
         #[cfg(not(any(target_os = "macos", target_os = "linux")))]

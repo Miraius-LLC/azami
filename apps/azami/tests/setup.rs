@@ -128,6 +128,10 @@ fn an_optional_failure_keeps_independent_steps_and_registration_guidance() {
 }
 
 fn interactive(root: &Path, agents: &[&str]) -> (pairing_terminal::Terminal, std::process::Child) {
+    spawn_setup(env(root, agents).env("LC_ALL", "ja_JP.UTF-8").arg("setup"))
+}
+
+fn spawn_setup(command: &mut Command) -> (pairing_terminal::Terminal, std::process::Child) {
     let terminal = pairing_terminal::Terminal::new();
     rustix::termios::tcsetwinsize(
         &terminal.slave,
@@ -139,9 +143,7 @@ fn interactive(root: &Path, agents: &[&str]) -> (pairing_terminal::Terminal, std
         },
     )
     .unwrap();
-    let child = env(root, agents)
-        .env("LC_ALL", "ja_JP.UTF-8")
-        .arg("setup")
+    let child = command
         .stdin(terminal.slave.try_clone().unwrap())
         .stderr(terminal.slave.try_clone().unwrap())
         .stdout(Stdio::piped())
@@ -156,6 +158,7 @@ fn interactive_setup_shows_one_localized_checklist_and_applies_toggles() {
     let (mut terminal, mut child) = interactive(root.path(), &["claude"]);
     let first = terminal.wait_output(&mut child, "Esc 中止");
     for label in [
+        "言語  [ 日本語 ]",
         "Claude Code",
         "[x] スキル",
         "[x] フック",
@@ -171,6 +174,7 @@ fn interactive_setup_shows_one_localized_checklist_and_applies_toggles() {
     terminal.send(b"\x1b[B ");
     terminal.wait_output(&mut child, "[ ] フック");
     terminal.send(b"\x1b[B \x1b[A\r");
+    terminal.wait_output(&mut child, "\x1b[?1049l");
     let output = pairing_terminal::finish(child);
     terminal.assert_modes_restored();
     assert!(output.status.success(), "{output:?}");
@@ -179,6 +183,7 @@ fn interactive_setup_shows_one_localized_checklist_and_applies_toggles() {
     assert!(result.contains("フック (claude): スキップ"), "{result}");
     assert!(!root.path().join("home/.claude/settings.json").exists());
     assert!(!root.path().join("home/.codex").exists());
+    assert!(!root.path().join("config/azami/config.toml").exists());
 }
 
 #[test]
@@ -189,11 +194,14 @@ fn interactive_setup_cancels_without_writing() {
     for label in ["Claude Code", "Codex", "プラグイン", "[x] Herdr"] {
         assert!(first.contains(label), "{first}");
     }
+    terminal.send(b"\t");
+    terminal.wait_output(&mut child, "Language  [ English ]");
     terminal.send(b"\x1b");
     let output = pairing_terminal::finish(child);
     terminal.assert_modes_restored();
     assert!(output.status.success(), "{output:?}");
     assert!(output.stdout.is_empty());
+    assert!(!root.path().join("config/azami/config.toml").exists());
     assert!(!root.path().join("home/.claude").exists());
     assert!(!root.path().join("home/.codex").exists());
 }
@@ -242,5 +250,80 @@ esac
     assert_eq!(
         fs::read_to_string(root.path().join("home/herdr-operations")).unwrap(),
         "link\n"
+    );
+}
+
+#[test]
+fn interactive_language_change_preserves_user_settings() {
+    let root = tempfile::tempdir().unwrap();
+    let config = root.path().join("config/azami/config.toml");
+    fs::create_dir_all(config.parent().unwrap()).unwrap();
+    let initial = "# personal preferences\nversion = 1\nlang = 'en' # display only\n\n[client]\n\n";
+    fs::write(&config, initial).unwrap();
+    let (mut terminal, mut child) = interactive(root.path(), &["claude"]);
+    let first = terminal.wait_output(&mut child, "Esc Cancel");
+    assert!(first.contains("Language  [ English ]"), "{first}");
+    terminal.send(b"\x1b[C");
+    let japanese = terminal.wait_output(&mut child, "Esc 中止");
+    assert!(japanese.contains("言語  [ 日本語 ]"), "{japanese}");
+    assert_eq!(fs::read_to_string(&config).unwrap(), initial);
+    terminal.send(b"\r");
+    let output = pairing_terminal::finish(child);
+    assert!(output.status.success(), "{output:?}");
+    assert!(
+        String::from_utf8(output.stdout)
+            .unwrap()
+            .contains("準備完了")
+    );
+    let expected = initial.replace("'en'", "\"ja\"");
+    assert_eq!(fs::read_to_string(&config).unwrap(), expected);
+
+    let (mut terminal, mut child) = spawn_setup(
+        env(root.path(), &["claude"])
+            .env("AZAMI_LANG", "en")
+            .arg("setup"),
+    );
+    let overridden = terminal.wait_output(&mut child, "Esc Cancel");
+    assert!(overridden.contains("Language  [ English ]"), "{overridden}");
+    terminal.send(b"\r");
+    let output = pairing_terminal::finish(child);
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(fs::read_to_string(&config).unwrap(), expected);
+}
+
+#[test]
+fn explicit_language_and_yes_leave_preferences_unmodified() {
+    let root = tempfile::tempdir().unwrap();
+    let config = root.path().join("config/azami/config.toml");
+    fs::create_dir_all(config.parent().unwrap()).unwrap();
+    let original = "version = 1\nlang = 'ja'\n";
+    fs::write(&config, original).unwrap();
+    let (mut terminal, mut child) =
+        spawn_setup(env(root.path(), &["claude"]).args(["--lang", "en", "setup"]));
+    let first = terminal.wait_output(&mut child, "Esc Cancel");
+    assert!(!first.contains("Language  ["), "{first}");
+    terminal.send(b"\r");
+    let output = pairing_terminal::finish(child);
+    assert!(output.status.success(), "{output:?}");
+
+    let output = env(root.path(), &["claude"])
+        .env("AZAMI_LANG", "en")
+        .args(["setup", "--yes", "--json"])
+        .output()
+        .unwrap();
+    result(&output);
+    assert_eq!(fs::read_to_string(&config).unwrap(), original);
+}
+
+#[test]
+fn interactive_language_change_creates_versioned_user_configuration() {
+    let root = tempfile::tempdir().unwrap();
+    let (mut terminal, mut child) = interactive(root.path(), &["claude"]);
+    terminal.wait_output(&mut child, "Esc 中止");
+    terminal.send(b"\x1b[D\r");
+    assert!(pairing_terminal::finish(child).status.success());
+    assert_eq!(
+        fs::read_to_string(root.path().join("config/azami/config.toml")).unwrap(),
+        "lang = \"en\"\nversion = 1\n"
     );
 }

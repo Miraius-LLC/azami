@@ -314,6 +314,8 @@ pub enum Failure {
         partial: bool,
     },
     OutputFailed(#[source] std::io::Error),
+    #[error("Could not save the setup display language.")]
+    SetupLanguageSave(#[source] std::io::Error),
     #[error("Setup requires a terminal or explicit --yes.")]
     SetupTerminalRequired,
     #[error("The selected agent was not detected.")]
@@ -1054,6 +1056,9 @@ impl Failure {
             ),
             Self::WorkerInputFailed => {
                 ("worker_input_failed", true, "azami worker join --help", 74)
+            }
+            Self::SetupLanguageSave(_) => {
+                ("setup_language_save", false, "azami config explain", 78)
             }
             Self::SetupTerminalRequired => {
                 ("setup_terminal_required", false, "azami setup --yes", 2)

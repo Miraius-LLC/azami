@@ -1071,7 +1071,9 @@ async fn run_command(
             .await
         }
         Command::Member(_) => Err(Failure::InvalidArguments),
-        Command::Setup { yes, agent } => setup::run(yes, agent, json, language).await,
+        Command::Setup { yes, agent } => {
+            setup::run(yes, agent, json, language, language_option.is_some()).await
+        }
         Command::Skills { action } => azami_cli::skills::execute(action, json, language),
         Command::Server { config, action } => {
             let (listen, bind_address) = match &action {
