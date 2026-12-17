@@ -17,7 +17,8 @@ use crate::{Backend, MigrationFailure};
 // reason without extending frozen delivery_deferred v1. Previous generic deferrals
 // retain their original meaning; no inference/backfill or table migration occurs.
 // Cancel and notice registration activate and commit together.
-// Detailed deferrals use delivery_deferred v3. Until all readers support it,
+// Codex thread-store deferrals use delivery_deferred v4 with a v1 fallback.
+// Other detailed deferrals use delivery_deferred v3. Until all readers support it,
 // writers keep recording the compatible base reason without a schema migration.
 // Change the generation only when older binaries cannot use the ledger.
 // Assignment cancellation extends the versioned Event registry. Reader

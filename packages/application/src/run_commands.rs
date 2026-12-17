@@ -814,7 +814,7 @@ impl RunLifecycle {
             .await?)
     }
 
-    /// Resolves an admitted Delivery as unknown so the Operator can end the Run.
+    /// Records an admitted Delivery as unknown for the current coordinator or owning Operator.
     ///
     /// # Errors
     /// Returns a typed error for an unauthorized caller or unresolved lease.
@@ -824,27 +824,45 @@ impl RunLifecycle {
         principal: &RunPrincipal,
         delivery: DeliveryId,
         reason: String,
-        confirm_lease: impl Fn(i64, i64, i64) -> Result<(), LedgerError> + Sync,
-    ) -> Result<LedgerCommandResult, RunCommandError> {
-        if !matches!(principal, RunPrincipal::Operator { .. }) {
-            return Err(RunAuthorizationError::Denied.into());
-        }
+        confirm_lease: impl Fn(&DeliveryId, i64, i64, i64) -> Result<(), LedgerError> + Sync,
+    ) -> Result<DeliveryId, RunCommandError> {
+        use sha2::{Digest as _, Sha256};
+
         let actor = self
-            .authorize_command(command, principal, RunIntent::End)
+            .authorize_command(command, principal, RunIntent::AbandonInput)
             .await?;
+        let delivery = match azami_formation::ShortReference::parse(&delivery.0) {
+            Some(reference) => self
+                .storage
+                .delivery_for_reference(&Sha256::digest(reference.to_string()).into())
+                .await?
+                .ok_or(LedgerError::DeliveryTransition(
+                    azami_formation::TransitionError::UnknownDelivery,
+                ))?,
+            None => delivery,
+        };
+        let expected = match principal {
+            RunPrincipal::Member { binding, .. } => Some(binding),
+            _ => None,
+        };
         let entry = command.event(
             RunTransition::AbandonDeliveryInput {
-                delivery,
+                delivery: delivery.clone(),
                 reason,
                 checked_at_ms: command.occurred_at,
             },
             &actor,
-            None,
+            expected,
         );
-        Ok(self
-            .storage
-            .append_delivery_input_abandonment(&entry, &actor, confirm_lease)
-            .await?)
+        self.storage
+            .append_delivery_input_abandonment(
+                &entry,
+                &actor,
+                expected,
+                |admitted, deadline, now| confirm_lease(&delivery, admitted, deadline, now),
+            )
+            .await?;
+        Ok(delivery)
     }
 
     async fn write_member_command(
@@ -933,7 +951,7 @@ impl RunLifecycle {
             .map(|record| record.entry.event)
             .collect();
         let run = Run::replay(&events).map_err(LoadRunError::from)?;
-        let intent = if recorded.is_some() {
+        let intent = if recorded.is_some() && intent != RunIntent::AbandonInput {
             RunIntent::Status
         } else {
             intent

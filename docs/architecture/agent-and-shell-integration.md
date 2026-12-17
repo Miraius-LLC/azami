@@ -158,7 +158,7 @@ for that Delivery. A socket write leaves the handoff outcome unknown
 until a matching Receipt or explicit reconciliation resolves it.
 Silence alone does not make resending safe.
 If the input remains unresolved after the input lease and grace period,
-the Operator can record the reason with `azami team abandon-input`.
+the current coordinator can record the reason with `azami team abandon-input` from their verified seat.
 Use the original Team and Delivery IDs, and a reason that describes the
 missing evidence. If a Result is already recorded, the coordinator can
 then close that same Task. Abandonment preserves the Result and records

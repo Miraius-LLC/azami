@@ -18,6 +18,7 @@ for the source format.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-17 | worker | Verify Codex thread lookup on the queue endpoint | Adopted | Only the live queue endpoint found the fresh thread. Its warm reads completed within the probe budget without starting another Codex process. | [Record](../worker/codex-store-route-probe.md#preregistration) |
 | 2026-12-16 | cli | Count the Formation entry calls for a coordinator announcement | Adopted | Both authorities used one connection and two shared-entry RPCs on SQLite and PostgreSQL. | [Record](../cli/coordinator-announcement-entry.md) |
 | 2026-12-16 | cli | Qualify five-second Task wait holds | Adopted | The candidate passed the registered gates, received approval, and was integrated and deployed. | [Record](../cli/held-task-wait-qualification.md) |
 | 2026-12-16 | cli | Use shared Formation entry for seated lists | Adopted | All three seated lists used one connection and two RPCs instead of three and seven. Their JSON outputs agreed. | [Record](../cli/seated-list-entry.md#results) |
@@ -142,6 +143,7 @@ for the source format.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-17 | worker | Attempt a raw stdio proxy probe against the Codex control socket | Stopped | No response arrived before the harness deadline because the control socket expects WebSocket framing. | [Record](../worker/codex-store-route-probe.md#stopped-attempt) |
 | 2026-12-16 | cli | Start the initial CLI census database | Stopped | The unpacked PostgreSQL client could not link against the installed libpq. No timed command ran. | [Record](../cli/all-commands-census.md#stopped-fixtures) |
 | 2026-12-16 | cli | Qualify the initial CLI census terminal fixture | Stopped | The disposable terminal assertion stopped the fixture after 25 warm-up commands. | [Record](../cli/all-commands-census.md#stopped-fixtures) |
 | 2026-12-16 | storage | Seed the initial idle Delivery history fixture | Stopped | The domain rejected a standalone seat change without a seating batch header, before measurement. | [Record](../storage/idle-history-reads.md#stopped-fixture) |
@@ -176,6 +178,7 @@ No recorded trials.
 
 ## Revisit conditions
 
+- **Attempt a raw stdio proxy probe against the Codex control socket** — Repeat only if a Codex release exposes a documented newline-framed Unix control endpoint. ([Record](../worker/codex-store-route-probe.md#stopped-attempt))
 - **Census of CLI command latency and ledger work** — Compare a shared entry or fewer full-history replays with the same command cases and sealed baseline cohorts. Keep the authorization and commit checks. ([Record](../cli/all-commands-census.md#results))
 - **Start the initial CLI census database** — Repeat the 5,900-Event qualification with a working compatible PostgreSQL client and verify successful seeding. ([Record](../cli/all-commands-census.md#stopped-fixtures))
 - **Qualify the initial CLI census terminal fixture** — Repeat the same 5,900-Event fixture with its own disposable PTY and verify Worker pairing exits successfully without exposing its input or output. ([Record](../cli/all-commands-census.md#stopped-fixtures))

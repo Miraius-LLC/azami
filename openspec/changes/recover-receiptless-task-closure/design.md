@@ -1,4 +1,4 @@
-Keep the Operator-only `team abandon-input` transition and its existing
+Keep the explicit `team abandon-input` transition and its existing
 admission lease and grace period. A Result does not establish input outcome.
 The coordinator's existing close command checks the current assignment's
 Result and the same lease under the writer lock. It records abandonment

@@ -59,7 +59,7 @@ The common selectors SHALL be --team, --member, --task, --machine and --operator
 
 #### Scenario: Administrative evidence
 - **WHEN** team abandon-input names an explicit Team and --delivery
-- **THEN** the Operator-only operation verifies that evidence belongs to that Team
+- **THEN** the operation verifies that evidence belongs to the current coordinator’s or owning Operator’s Team
 - **AND** --delivery remains a local recovery input, not a global sixth selector
 
 ### Requirement: Authorized listings and lookup-only coordinator
