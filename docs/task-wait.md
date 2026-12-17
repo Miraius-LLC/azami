@@ -5,20 +5,23 @@ Tasks in one Team, including work added while the command runs and work
 inherited from a predecessor.
 
 ```sh
-azami task wait --team run:work --timeout 300
+azami task wait -p
 ```
 
-Review the Result body and use the displayed Task close command if the
-work is ready to close. Run the same wait to continue with remaining Tasks.
-A Result can describe a failure. Progress appears with `--progress` and
-offers continuation without a close action. Use `azami task list --all --team
-run:work` for cancellation reasons.
+Add `--team` if more than one coordinator seat qualifies. Review the Result
+and close the Task explicitly when ready. A Result can describe a failure.
+Omit `-p` to wait for Results only. Use `azami task list --all` for
+cancellation reasons.
 
-To read on while leaving a Task open, use the displayed wait with
-`--after`. In JSON, read `result.next_commands` and `result.next_cursor`.
-The cursor skips already returned Results and Progress in the same Team,
-seat and Report filter. If you lose it or change the filter, repeat the wait
-without `--after`. A Report from an open Task can appear again.
+Repeat the same wait to continue even if the previous Task stays open.
+Azami saves the last successfully printed Report position on this machine,
+separately for each Server, Team, seat and Report filter. The Server must
+confirm the history through that position. If it cannot, wait reads from
+the beginning. For large Reports use the displayed body-read command.
+An unavailable local store or an older Server can cause a Report to repeat.
+Use `--after=0` to replay from the beginning without updating the saved
+position. An explicit `--after` continues independently of the local
+position. JSON still returns `result.next_cursor` for explicit continuation.
 
 An empty Team can wait for new work. A timeout reports what the last check
 found and gives the same wait command and a Task list in `next_commands`.

@@ -623,7 +623,7 @@ cli-command-team-list = 同じ Operator の動いている Team を機械をま�
 
 cli-command-team-abandon-input = 結果が不明な Delivery の入力を、リースと猶予期間の後で記録します。
 
-cli-command-member-show = Member を確認します。省略すると自分の席の一覧。coordinator は司令塔を指し、実行者を選びません。
+cli-command-member-show = 対象を指定せずに azami member show を打つと、自分の席を確認できます。司令塔の席を見るには coordinator を指定します。
 
 cli-command-member-list = Member を一覧表示します。着席した窓では --team で、その稼働中の Team のメッセージ宛先 ID を確認できます。
 cli-member-message-recipients = メッセージの宛先に使える Member ID
@@ -636,9 +636,9 @@ cli-command-member-move = ROLE=MEMBER で同じ Member とセッションをま�
 
 cli-command-task-create = Member に範囲を決めた Task を割り当てます。宛先は必ず指定します。依頼の詳細は --summary に書き、標準入力は空にします。
 
-cli-command-task-write = 標準入力から --kind progress|result を記録します。--task の省略は自分が持つ未完了の仕事が1つだけの場合です。
+cli-command-task-write = 標準入力から --kind progress|result を記録します。自分の未完了 Task が1つなら、ID を付けずに task write -k result を使えます。
 
-cli-command-task-read = 報告の本文を読みます。--task の省略は自分が持つ未完了の仕事が1つだけの場合です。
+cli-command-task-read = 報告の本文を読みます。自分の未完了 Task が1つなら、ID を付けずに task read を使えます。
 
 cli-command-task-list =
     未完了の Task を表示します。作業可能なパスと受け入れ条件は --json で確認できます。
@@ -650,8 +650,8 @@ cli-command-task-close = 結果を受理し、明示した Task を閉じます�
 cli-command-task-cancel = 明示した Task を取り消し、理由を記録します。
 
 cli-command-task-wait =
-    この Team の未完了 Task の結果を待ちます。待っている間に追加された Task も含みます。結果を確認して Task を閉じたら、同じコマンドで次を待てます。Task を開いたまま続きを読む場合は、表示された続きのコマンドを使ってください。続きのコマンドが手元になければ同じ wait をやり直せます。未完了 Task の報告が再表示されることがあります。
-    現在の司令塔は Task を省略できます。対象を絞るときは Task を指定します。--progress では途中経過も返ります。
+    司令塔の席で azami task wait -p を打つと、待っている間に追加されたものも含め、未完了 Task すべての報告を待てます。該当する席が複数あるときは --team を付けてください。
+    続きを待つには同じコマンドを打ちます。台帳を照合できれば、席と待ち方ごとに、最後に表示した報告の次から読みます。最初から読むには --after=0、対象を絞るには Task ID を指定します。-p を省くと結果だけを待ちます。
 
 cli-example-member-add = 窓の label は azami pane list で確認します（席からは --operator を付けません）。identity_pending ならその窓の人に1ターン終えてもらってから見直します。
 cli-examples-member-add =

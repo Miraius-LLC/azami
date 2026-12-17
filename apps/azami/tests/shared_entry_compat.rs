@@ -4210,6 +4210,48 @@ async fn check_open_task_wait(database: Option<&str>) {
     assert_eq!(next["result"]["body"], "Review found a failure.");
     assert_eq!(trace.take(), [PREPARE_ENTRY, EXECUTE_ENTRY]);
 
+    // This result is already read using an explicit cursor but remains unread
+    // by the local continuation. A failed stdout must not consume it.
+    let failed_output = fixture_command(fixture.directory.path(), binary)
+        .env_remove(azami_config::CLIENT_TOKEN_ENV)
+        .env("HERDR_PANE_ID", PANE)
+        .env(azami_config::WORKER_PROVIDER_SOCKET_ENV, &fixture.socket)
+        .args(["--json"])
+        .args(wait)
+        .stdin(Stdio::null())
+        .stdout(Stdio::from(std::fs::File::open("/dev/null").unwrap()))
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap()
+        .wait_with_output()
+        .await
+        .unwrap();
+    assert_eq!(failed_output.status.code(), Some(74));
+    let failure: serde_json::Value = serde_json::from_slice(&failed_output.stderr).unwrap();
+    assert_eq!(failure["code"], "output_failed");
+    let remembered = successful_member(&fixture, binary, PANE, &wait, None).await;
+    assert_eq!(remembered["result"]["report_id"], "report:other-report");
+    assert!(
+        !remembered["result"]["next_commands"][1]
+            .as_str()
+            .unwrap()
+            .contains("--after")
+    );
+
+    let (status, exhausted) = fixture.invoke_from(binary, PANE, &wait, None, false).await;
+    assert_eq!(status.code(), Some(7), "{exhausted}");
+    let mut progress = wait.to_vec();
+    progress.push("-p");
+    let other_filter = successful_member(&fixture, binary, PANE, &progress, None).await;
+    assert_eq!(other_filter["result"]["report_id"], "report:matrix-report");
+    let mut replay = wait.to_vec();
+    replay.push("--after=0");
+    let first_again = successful_member(&fixture, binary, PANE, &replay, None).await;
+    assert_eq!(first_again["result"]["report_id"], "report:matrix-report");
+    let (status, exhausted) = fixture.invoke_from(binary, PANE, &wait, None, false).await;
+    assert_eq!(status.code(), Some(7), "{exhausted}");
+
     let (status, wrong_mode) = fixture
         .invoke_from(
             binary,
@@ -4234,10 +4276,27 @@ async fn check_open_task_wait(database: Option<&str>) {
             .unwrap()
             .contains("wait mode")
     );
-    for _ in 0..3 {
-        let repeated = successful_member(&fixture, binary, PANE, &wait, None).await;
-        assert_eq!(repeated["result"]["report_id"], "report:matrix-report");
+    // Same numeric position with different history must not skip any Report.
+    let state = fixture
+        .directory
+        .path()
+        .join("home/.local/state/azami/open-task-wait");
+    let mut changed = false;
+    for entry in std::fs::read_dir(state).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().is_some_and(|ext| ext == "json") {
+            let mut value: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            if value["sequence"] == remembered["result"]["sequence"] {
+                value["history_proof"] = serde_json::to_value([0u8; 32]).unwrap();
+                std::fs::write(path, serde_json::to_vec(&value).unwrap()).unwrap();
+                changed = true;
+            }
+        }
     }
+    assert!(changed);
+    let repeated = successful_member(&fixture, binary, PANE, &wait, None).await;
+    assert_eq!(repeated["result"]["report_id"], "report:matrix-report");
     successful_member(
         &fixture,
         binary,
@@ -4636,7 +4695,7 @@ async fn check_open_wait_body_race(change: &'static str) {
         fixture
     });
     let result = lifecycle
-        .read_open_task_wait(&principal, &team, 0, false, scope)
+        .read_open_task_wait(&principal, &team, 0, false, None, scope)
         .await;
     let mut fixture = write.await.unwrap();
     if change == "transfer" {
@@ -4659,13 +4718,15 @@ async fn check_open_wait_body_race(change: &'static str) {
         .await;
         assert_eq!(next["result"]["body"], REPORT);
     } else if change == "assignee" {
-        let (_, matched) = result.unwrap();
-        assert_eq!(matched.unwrap().1.body.as_deref(), Some(REPORT));
+        assert_eq!(
+            result.unwrap().matched.unwrap().1.body.as_deref(),
+            Some(REPORT)
+        );
     } else {
-        let (has_open, report) = result.unwrap();
-        assert!(!has_open);
+        let snapshot = result.unwrap();
+        assert!(!snapshot.has_open_tasks);
         assert!(
-            report.is_none(),
+            snapshot.matched.is_none(),
             "a closed or canceled Task returned a Report"
         );
         if change == "cancel" {
@@ -4985,9 +5046,7 @@ async fn open_task_wait_keeps_large_and_expired_report_matches() {
     let marker = expired["result"]["next_cursor"].as_str().unwrap();
     let body = "\\".repeat(40 * 1024);
     successful_member(&fixture, binary, REVIEW_PANE, WRITE, Some(&body)).await;
-    let mut resume = wait.to_vec();
-    resume.extend(["--after", marker]);
-    let oversized = successful_member(&fixture, binary, PANE, &resume, None).await;
+    let oversized = successful_member(&fixture, binary, PANE, &wait, None).await;
     assert_eq!(oversized["result"]["report_id"], "report:matrix-report");
     assert!(oversized["result"]["body"].is_null());
     assert!(
@@ -4997,6 +5056,16 @@ async fn open_task_wait_keeps_large_and_expired_report_matches() {
             .contains("azami task read 'task:matrix-task'")
     );
     assert_ne!(oversized["result"]["next_cursor"], marker);
+    let (status, exhausted) = fixture
+        .invoke_from(
+            binary,
+            PANE,
+            &["task", "wait", "--team", TEAM, "--timeout", "1"],
+            None,
+            false,
+        )
+        .await;
+    assert_eq!(status.code(), Some(7), "{exhausted}");
     stop(&mut worker).await;
     stop(&mut fixture.server).await;
     herdr.abort();

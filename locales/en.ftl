@@ -623,7 +623,7 @@ cli-command-team-list = List active same-owner Teams across machines.
 
 cli-command-team-abandon-input = Record an unknown Delivery input outcome after its lease and grace period expire.
 
-cli-command-member-show = Inspect a Member; omit the target to list your verified seats. coordinator selects the coordinator, never the actor.
+cli-command-member-show = Use azami member show without a target to list your verified seats. Use coordinator to inspect the coordinator seat.
 
 cli-command-member-list = List Members. From a seated pane, use --team to list Message recipient IDs in that active Team.
 cli-member-message-recipients = Message recipient IDs
@@ -636,9 +636,9 @@ cli-command-member-move = Move Members and their sessions atomically using ROLE=
 
 cli-command-task-create = Give a Member a bounded Task. State the recipient explicitly. Put request details in --summary and leave standard input empty.
 
-cli-command-task-write = Write --kind progress|result from standard input. Omit --task only for one currently held open Task.
+cli-command-task-write = Write --kind progress|result from standard input. With one open Task assigned to you, use task write -k result without a Task ID.
 
-cli-command-task-read = Read report bodies. Omit --task only for one currently held open Task.
+cli-command-task-read = Read report bodies. With one open Task assigned to you, use task read without a Task ID.
 
 cli-command-task-list =
     List open Tasks. Use --json for allowed paths and acceptance criteria.
@@ -650,8 +650,8 @@ cli-command-task-close = Accept the result and close an explicit Task.
 cli-command-task-cancel = Cancel an explicit Task and record the reason.
 
 cli-command-task-wait =
-    Wait for Results from open Tasks in this Team, including Tasks added while you wait. After checking a Result and closing the Task, run the same command to wait for the next one. To read on while leaving a Task open, use the continuation command shown in the output. If you lose that command, run the same wait again. You may see a Report from an open Task again.
-    Omit Task IDs to use this mode as the current coordinator. Supply Task IDs to watch explicit work. Use --progress to also return on Progress.
+    From a coordinator seat, azami task wait -p waits for Reports from all open Tasks, including Tasks added while you wait. Add --team if you have multiple eligible seats.
+    Repeat the command to continue. Azami remembers the last Report it printed for this seat and filter when it can verify the Ledger. Use --after=0 to replay or name Task IDs to watch a subset. Without -p, wait returns Results only.
 
 cli-example-member-add = Use azami pane list for window labels (no --operator from a seat). For identity_pending, ask the person in that pane to complete one turn, then inspect again.
 cli-examples-member-add =

@@ -1290,6 +1290,7 @@ pub(super) async fn wait_reader(
     binding: &mut Option<MemberConnectionBinding>,
     expected_placement: Option<&str>,
     wait_deadline: Instant,
+    checkpoint: &mut Option<super::open_wait_checkpoint::Checkpoint>,
 ) -> Result<Option<(MemberArgs, azami_client::formation_entry::ReportWaitStart)>, Failure> {
     let open = args.tasks.is_empty();
     let first = open && expected_placement.is_none();
@@ -1343,11 +1344,27 @@ pub(super) async fn wait_reader(
                 ));
             }
             let request = if first {
-                Some(azami_client::formation_entry::ReadOpenTaskWait {
+                let mut request = azami_client::formation_entry::ReadOpenTaskWait {
                     after: args.open_wait_after(&selected)?,
                     progress: args.progress,
                     ..Default::default()
-                })
+                };
+                if args.after.is_none()
+                    && checkpoint.is_none()
+                    && let [actor] = prepared.scope.actors.as_slice()
+                    && let Some(binding) = binding.as_ref()
+                {
+                    *checkpoint = super::open_wait_checkpoint::Checkpoint::load(
+                        &binding.origin,
+                        &selected,
+                        &actor.placement_event_id,
+                        args.progress,
+                    );
+                }
+                if let Some(checkpoint) = checkpoint {
+                    checkpoint.apply(&mut request);
+                }
+                Some(request)
             } else {
                 None
             };
