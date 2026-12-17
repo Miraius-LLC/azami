@@ -4465,7 +4465,10 @@ mod worker_connection {
             let client = worker_client.clone().with_delivery_offers();
             let client = if matches!(
                 popup,
-                Some(picker::Scenario::Create(_, picker::Guide::Supported))
+                Some(picker::Scenario::Create(
+                    _,
+                    picker::Guide::Supported | picker::Guide::Downgrade
+                ))
             ) {
                 client.with_coordinator_guides()
             } else {
@@ -4476,7 +4479,11 @@ mod worker_connection {
             worker_client.connect_observing_worker(report()).await
         }
         .unwrap();
-        let mut deliveries = worker.subscribe_deliveries().await.unwrap();
+        let _create_subscription = if popup.is_none() {
+            Some(worker.subscribe_deliveries().await.unwrap())
+        } else {
+            None
+        };
         let report_panes = |sequence, verification_session: Option<&'static str>, duplicate| {
             let worker = &worker;
             async move {
@@ -4575,7 +4582,7 @@ mod worker_connection {
                         &socket,
                         &operator,
                         (language, guide),
-                        &mut deliveries,
+                        &worker,
                         proxy.as_ref(),
                         || async {
                             report_panes(2, Some("replacement-session"), false).await;

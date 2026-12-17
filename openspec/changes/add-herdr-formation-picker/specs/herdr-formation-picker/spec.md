@@ -137,3 +137,9 @@ prevented creation and what the user can do next in English and Japanese.
 - **WHEN** a Worker receives a malformed or unsupported Delivery offer
 - **THEN** the Worker refuses that offer before it requests input admission
 - **AND** it continues receiving on the same stream
+
+#### Scenario: A pending guide outlives a supporting Worker generation
+
+- **WHEN** a guide is pending and the same Node reconnects without guide support
+- **THEN** the Server leaves the ordinary Message notice capacity available and skips the guide on that stream
+- **AND** the guide remains subject to its separate limit and original deadline
