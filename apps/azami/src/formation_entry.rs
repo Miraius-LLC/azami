@@ -316,6 +316,11 @@ impl MessageSender<'_> {
             ..Default::default()
         }));
         match submit_message(proof, submit.clone()).await {
+            Err(
+                error @ Error::Connection(ClientError::MemberBinding(
+                    MemberBindingFailure::ObservationUnavailable,
+                )),
+            ) => return Err(error),
             Err(error) if message_needs_lookup(error) => {}
             result => return result,
         }
@@ -483,7 +488,11 @@ async fn execute_read(
     let mut delay = std::time::Duration::from_millis(100);
     loop {
         match prepared.execute(command.clone()).await {
-            Err(ClientError::Unavailable | ClientError::FormationIssuerChanged) => {}
+            Err(
+                ClientError::Unavailable
+                | ClientError::FormationIssuerChanged
+                | ClientError::MemberBinding(MemberBindingFailure::ObservationUnavailable),
+            ) => {}
             result => return result.map_err(Failure::MemberConnection),
         }
         tokio::time::sleep_until((Instant::now() + delay).min(deadline)).await;
@@ -554,6 +563,12 @@ async fn complete_task(
         .execute_task_completion(request(&selected))
         .await
         .map_err(|error| {
+            if let azami_client::TaskCompletionError::Client(
+                error @ ClientError::MemberBinding(MemberBindingFailure::ObservationUnavailable),
+            ) = error
+            {
+                return Failure::MemberConnection(error).for_member(&selected);
+            }
             azami_cli::task_completion_failure(
                 error,
                 subcommand,
@@ -800,6 +815,12 @@ pub(super) async fn dispatch_single_task(
                 if error == ClientError::OutcomeUnknown {
                     return create_outcome_unknown(&id, Some(&selected.run)).for_member(&selected);
                 }
+                if matches!(
+                    error,
+                    ClientError::MemberBinding(MemberBindingFailure::ObservationUnavailable)
+                ) {
+                    return Failure::MemberConnection(error).for_member(&selected);
+                }
                 Failure::RunWrite {
                     error,
                     subcommand: "assign",
@@ -965,7 +986,14 @@ pub(super) async fn dispatch_single_task(
                 binding,
                 deadline,
             )
-            .await?
+            .await
+            .map_err(|failure| match failure {
+                Failure::MemberConnection(
+                    error
+                    @ ClientError::MemberBinding(MemberBindingFailure::ObservationUnavailable),
+                ) => azami_cli::TaskReportsArgs::read_failure(&request, error),
+                failure => failure,
+            })?
             else {
                 if azami_formation::ShortReference::parse(&request.assignment_id).is_some() {
                     return Err(Failure::task_full_id_required(&args.actor.run));
@@ -1341,7 +1369,9 @@ pub(super) async fn wait_reader(
                 return Err(Failure::OpenTaskWaitCoordinator);
             }
             Err(Failure::MemberConnection(
-                ClientError::FormationIssuerChanged | ClientError::Unavailable,
+                ClientError::FormationIssuerChanged
+                | ClientError::Unavailable
+                | ClientError::MemberBinding(MemberBindingFailure::ObservationUnavailable),
             )) if pinned.is_some() => {}
             Err(
                 Failure::MemberPreparationTimedOut

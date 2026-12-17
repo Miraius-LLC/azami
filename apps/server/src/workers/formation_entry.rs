@@ -443,13 +443,10 @@ impl WorkerTransport {
                 .pane(&binding.pane_id)
             {
                 PaneView::Current(pane) => {
-                    if pane
-                        .observation
-                        .session
-                        .as_ref()
-                        .map(|session| session.session_id.as_str())
-                        != Some(binding.session_id.as_str())
-                    {
+                    let Some(session) = &pane.observation.session else {
+                        return Ok(None);
+                    };
+                    if session.session_id != binding.session_id {
                         return Err(super::member_binding_rejected());
                     }
                     Ok(Some((generation.to_owned(), pane.revision.opaque_token())))
@@ -880,7 +877,8 @@ fn operation_authorized(
                 )
                 .is_ok()
         }),
-        Route::TaskWaitOpen => permits(RunIntent::CloseTask),
+        Route::TaskWaitOpen | Route::TaskClose => permits(RunIntent::CloseTask),
+        Route::TaskCancel => permits(RunIntent::CancelTask),
         Route::MemberRebind | Route::MemberRebindPreview => permits(RunIntent::Seat),
         Route::TaskList => permits(RunIntent::Inbox {
             recipient: &seat.member,
@@ -893,8 +891,6 @@ fn operation_authorized(
         | Route::PaneList => permits(RunIntent::Status),
         Route::MessageRead
         | Route::MessageWrite
-        | Route::TaskClose
-        | Route::TaskCancel
         | Route::TeamRename
         | Route::TeamClose
         | Route::MemberRestart => true,
@@ -1326,10 +1322,20 @@ impl WorkerTransport {
         let consume = |placements: &[MemberPlacement]| {
             let result = (|| {
                 let current = PreparedEntry {
-                    observation: recheck_observation()?,
                     placements: placements.to_vec(),
                     ..pending.clone()
                 };
+                if !pending.request.reconcile_only
+                    && matches!(
+                        pending.request.route,
+                        Route::TaskCreate | Route::TaskClose | Route::TaskCancel
+                    )
+                    && pending.same_scope(&current)
+                {
+                    self.confirm_recoverable_observation(&current)?;
+                } else {
+                    recheck_observation()?;
+                }
                 self.consume_entry_proof(&current, token)
                     .map_err(|_| LedgerError::SeatBindingChanged)
             })();
@@ -1595,7 +1601,10 @@ impl WorkerTransport {
         }
     }
 
-    fn confirm_wait_observation(&self, pending: &PreparedEntry) -> Result<(), LedgerError> {
+    pub(super) fn confirm_recoverable_observation(
+        &self,
+        pending: &PreparedEntry,
+    ) -> Result<(), LedgerError> {
         match self.formation_observation(&pending.binding) {
             Ok(Some(observation)) if observation == pending.observation => Ok(()),
             // The session still matches, but this Reader predates the Worker connection.
@@ -1628,6 +1637,10 @@ impl WorkerTransport {
             .team
             .as_ref()
             .map(|team| RunId(team.clone()));
+        let report_read = matches!(
+            pending.request.route,
+            Route::TaskRead | Route::TaskWait | Route::TaskWaitOpen
+        );
         let result = self
             .storage
             .with_member_entry_authority(
@@ -1642,13 +1655,22 @@ impl WorkerTransport {
                 (&pending.origin, &pending.worker_digest),
                 placement_access(pending.request.route),
                 false,
-                |_, _| true,
-                |placements, _, _| {
+                |run, placement| {
+                    !report_read
+                        || operation_authorized(&pending.request, run, placement, &pending.binding)
+                },
+                |placements, _, authorized| {
                     let current = PreparedEntry {
                         placements,
                         ..pending.clone()
                     };
-                    self.consume_read_proof(&current, token)
+                    if report_read && authorized && pending.same_scope(&current) {
+                        self.confirm_recoverable_observation(&current)?;
+                        self.consume_entry_proof(&current, token)
+                            .map_err(|_| LedgerError::SeatBindingChanged)
+                    } else {
+                        self.consume_read_proof(&current, token)
+                    }
                 },
             )
             .await
@@ -1658,6 +1680,7 @@ impl WorkerTransport {
                 | LedgerError::Read
                 | LedgerError::InvalidEvent
                 | LedgerError::UnsupportedSchemaVersion(_) => EntryError::Rejected.rpc_error(),
+                LedgerError::MemberObservationUnavailable => wait_observation_error(error),
                 _ => super::registry_unavailable(),
             });
         self.finish_prepared_attempt(pending, token, result)
@@ -2030,7 +2053,7 @@ impl WorkerTransport {
         let [placement] = pending.placements.as_slice() else {
             return Err(EntryError::Rejected.rpc_error());
         };
-        let live = || self.confirm_wait_observation(pending);
+        let live = || self.confirm_recoverable_observation(pending);
         let (has_open_tasks, matched) = self
             .lifecycle
             .read_open_task_wait(
@@ -2161,12 +2184,12 @@ impl WorkerTransport {
                 &placement.seat.run,
                 &visits,
                 read_scope(pending, placement, &|| {
-                    self.confirm_wait_observation(pending)
+                    self.confirm_recoverable_observation(pending)
                 }),
             )
             .await
             .map_err(crate::formation_reads::read_error)?;
-        self.confirm_wait_observation(pending)
+        self.confirm_recoverable_observation(pending)
             .map_err(wait_observation_error)?;
         let mut result = WaitReportBatch::default();
         let mut remaining = WAIT_BATCH_RESPONSE_BYTES - 6;
@@ -2222,13 +2245,7 @@ impl WorkerTransport {
         {
             return Err(EntryError::Rejected.rpc_error());
         }
-        let live = || {
-            if pending.request.route == Route::TaskWait {
-                self.confirm_wait_observation(pending)
-            } else {
-                self.confirm_entry_live(pending)
-            }
-        };
+        let live = || self.confirm_recoverable_observation(pending);
         let response = crate::formation_reads::list_reports_with_entry(
             &self.lifecycle,
             &prepared_principal(pending, placement),

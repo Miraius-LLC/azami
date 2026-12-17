@@ -37,6 +37,13 @@ create or write SHALL reconcile through the existing recorded-command path.
 - **AND** the client prepares a new reader for the same placement and resumes at its first unconfirmed position within the original wait timeout
 - **AND** a confirmed seat or binding change remains an immediate refusal
 
+#### Scenario: Resume a Task Report read or start of a wait during an observation gap
+
+- **WHEN** the Ledger confirms the original placement and Report authority, but a pane has no observed session or the Worker connection changes between preparation and execution
+- **THEN** the Server reports transient observation unavailability without returning any Report or reusing a spent proof
+- **AND** the client prepares again for the same placement and targets within the original deadline
+- **AND** a different observed session or denied authority remains a refusal, with guidance to inspect the Member seat
+
 #### Scenario: Renew a pending Task wait across reader lifetimes
 
 - **WHEN** a prepared report reader reaches its announced lifetime while a Task wait is pending
@@ -50,6 +57,13 @@ create or write SHALL reconcile through the existing recorded-command path.
 - **THEN** the Server returns a typed transient refusal before execution and the client revalidates the original seat before resuming
 - **AND** an authenticated issuer change for the client's own preparation permits the same recovery only with evidence of non-execution
 - **AND** authority refusal, known binding mismatch and unknown proof remain immediate failures
+
+#### Scenario: Refuse a write before admission while Worker observation recovers
+
+- **WHEN** an authorized freshly prepared Task create, close, cancel, or Message write reaches its admission check during an observation gap
+- **THEN** the Server refuses admission with typed observation unavailability before recording the command
+- **AND** the CLI tells the caller it is safe to retry the original operation after the Worker observation returns
+- **AND** an uncertain write result still requires reconciliation
 
 #### Scenario: Reconcile a write whose reply is missing
 
