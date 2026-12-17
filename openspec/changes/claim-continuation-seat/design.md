@@ -44,6 +44,15 @@ seat, including when the version cannot be established. Require the
 explicit-input and completion controls to pass before qualifying a new
 version or payload format.
 
+For 2.1.348, require the observed UserPromptSubmit fields: `cwd`,
+`hook_event_name`, `permission_mode`, `prompt`, `prompt_id`,
+`session_id`, and `transcript_path`. The hook sends only the two IDs
+with the explicit-use report type. The Worker checks the caller's
+session marker, its ancestry into the live foreground process, and the
+version on that process's corroborated PID registration. Keep receipt
+reports on their existing path, including when a provider changes its
+hook fields.
+
 Classify the body locally and discard it. Never send or store the body,
 its hash or raw tokens in the use path. The Worker verifies peer UID,
 PID, process ancestry and caller session, using the same trusted
