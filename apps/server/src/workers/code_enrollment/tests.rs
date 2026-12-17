@@ -290,6 +290,15 @@ async fn enrollment_routes_only_advertise_on_tls_and_separate_operator_authority
 
 #[tokio::test]
 async fn interrupted_replacement_retires_only_the_predecessor() {
+    check_replacement(false).await;
+}
+
+#[tokio::test]
+async fn resume_retires_the_predecessor_after_lost_commit_acknowledgement() {
+    check_replacement(true).await;
+}
+
+async fn check_replacement(lose_commit_ack: bool) {
     use futures_util::StreamExt as _;
     use registry::{Decision, Start};
     use tokio::time::{sleep, timeout};
@@ -309,12 +318,25 @@ async fn interrupted_replacement_retires_only_the_predecessor() {
     let key = [33; 32];
     let candidate = "replacement-worker-fixture-bearer";
     let node = "node:replacement-fixture";
+    let transport = Arc::new(
+        WorkerTransport::new(
+            Arc::clone(&storage),
+            Duration::from_secs(30),
+            ServerCredentialLifetimes::resolve(None, None).unwrap(),
+            crate::config::TokenHashes {
+                client: Some(authority),
+                worker: None,
+            },
+        )
+        .with_code_enrollment(Some(key), false),
+    );
+    let (http_origin, server) = serve(Arc::clone(&transport).router(true)).await;
+    let origin = http_origin.replacen("http://", "https://", 1);
     let context = || CodeContext {
-        origin: "https://worker.example:8443".into(),
+        origin: origin.clone(),
         source: "127.0.0.1".into(),
         key,
     };
-    let origin = context().origin;
     storage
         .configure_enrollment_registry(Some(&authority), None, Some(&key), false)
         .await
@@ -331,18 +353,6 @@ async fn interrupted_replacement_retires_only_the_predecessor() {
             .await
             .unwrap(),
         azami_storage::WorkerPairingOutcome::Enrolled(node.into())
-    );
-    let transport = Arc::new(
-        WorkerTransport::new(
-            Arc::clone(&storage),
-            Duration::from_secs(30),
-            ServerCredentialLifetimes::resolve(None, None).unwrap(),
-            crate::config::TokenHashes {
-                client: Some(authority),
-                worker: None,
-            },
-        )
-        .with_code_enrollment(Some(key), false),
     );
     let Reply::Started(started) = context()
         .execute(
@@ -417,28 +427,62 @@ async fn interrupted_replacement_retires_only_the_predecessor() {
     connect("old", old);
     let mut subscription = transport.connections.subscribe(node, "old").unwrap();
 
-    let observations = transport.connections.create_observations.read().await;
-    let caller = tokio::spawn({
-        let transport = Arc::clone(&transport);
-        let context = context();
-        let request = request.clone();
-        async move { transport.complete_code_operation(context, request).await }
-    });
-    timeout(Duration::from_secs(5), async {
-        while storage
-            .authenticate_worker(&origin, &digest(candidate))
+    let http = reqwest::Client::builder().no_proxy().build().unwrap();
+    let resume = || async {
+        let response = http
+            .post(format!(
+                "{http_origin}/azami.v1.CodeEnrollmentService/Resume"
+            ))
+            .header("content-type", "application/proto")
+            .header("connect-protocol-version", "1")
+            .body(encode_proto(request.proof.as_option().unwrap()).unwrap())
+            .send()
             .await
             .unwrap()
-            .is_none()
-        {
-            sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .unwrap();
-    caller.abort();
-    assert!(matches!(caller.await, Err(error) if error.is_cancelled()));
-    drop(observations);
+            .error_for_status()
+            .unwrap()
+            .bytes()
+            .await
+            .unwrap();
+        let response: CodeEnrollmentResponse = decode_proto(&response).unwrap();
+        let Some(code_enrollment_response::Outcome::Attempt(attempt)) = response.outcome else {
+            panic!("expected Resume to return the committed attempt");
+        };
+        assert_eq!(attempt.attempt_id, started.attempt.id);
+        assert_eq!(attempt.state, code_enrollment_attempt::State::Active);
+    };
+    if lose_commit_ack {
+        storage.lose_next_prepared_commit_acknowledgement();
+        let result = transport
+            .complete_code_operation(context(), request.clone())
+            .await;
+        assert!(matches!(result, Err(error) if error.code == connectrpc::ErrorCode::Unavailable));
+        assert!(transport.connections.renew(node, "old").is_ok());
+        resume().await;
+    } else {
+        let observations = transport.connections.create_observations.read().await;
+        let caller = tokio::spawn({
+            let transport = Arc::clone(&transport);
+            let context = context();
+            let request = request.clone();
+            async move { transport.complete_code_operation(context, request).await }
+        });
+        timeout(Duration::from_secs(5), async {
+            while storage
+                .authenticate_worker(&origin, &digest(candidate))
+                .await
+                .unwrap()
+                .is_none()
+            {
+                sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        caller.abort();
+        assert!(matches!(caller.await, Err(error) if error.is_cancelled()));
+        drop(observations);
+    }
     assert!(
         timeout(Duration::from_secs(5), subscription.next())
             .await
@@ -466,10 +510,14 @@ async fn interrupted_replacement_retires_only_the_predecessor() {
     );
 
     connect("successor", digest(candidate));
+    if lose_commit_ack {
+        resume().await;
+    }
     transport
         .complete_code_operation(context(), request)
         .await
         .unwrap()
         .unwrap();
     transport.connections.renew(node, "successor").unwrap();
+    server.abort();
 }
