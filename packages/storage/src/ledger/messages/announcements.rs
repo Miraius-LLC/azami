@@ -378,7 +378,7 @@ impl Storage {
     ) -> Result<MessageOutcome, MessageError> {
         let mut tx = self.begin_ledger_read().await?.0;
         let sender = Sender::Operator(operator.into());
-        let outcome = super::lookup_outcome(&mut tx, command, &sender, || Ok(())).await;
+        let outcome = super::lookup_outcome(&mut tx, command, &sender).await;
         tx.complete(outcome.is_ok()).await?;
         outcome
     }

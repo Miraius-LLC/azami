@@ -979,7 +979,13 @@ fn operation_authorized(
         }),
         Route::TaskWaitOpen | Route::TaskClose => permits(RunIntent::CloseTask),
         Route::TaskCancel => permits(RunIntent::CancelTask),
-        Route::MemberRebind | Route::MemberRebindPreview => permits(RunIntent::Seat),
+        Route::MemberRebind => permits(RunIntent::Seat),
+        Route::MemberRebindPreview => {
+            permits(RunIntent::Seat)
+                && targets
+                    .first()
+                    .is_some_and(|target| target != &seat.member.0)
+        }
         Route::TaskList => permits(RunIntent::Inbox {
             recipient: &seat.member,
         }),
@@ -1737,9 +1743,9 @@ impl WorkerTransport {
             .team
             .as_ref()
             .map(|team| RunId(team.clone()));
-        let report_read = matches!(
+        let check_operation_authority = matches!(
             pending.request.route,
-            Route::TaskRead | Route::TaskWait | Route::TaskWaitOpen
+            Route::TaskRead | Route::TaskWait | Route::TaskWaitOpen | Route::MemberRebindPreview
         );
         let result = self
             .storage
@@ -1757,7 +1763,7 @@ impl WorkerTransport {
                 false,
                 |run, placement| {
                     // Prepare has already resolved any short references in this scope.
-                    !report_read
+                    !check_operation_authority
                         || operation_authorized(
                             &pending.request,
                             run,
@@ -1842,13 +1848,14 @@ impl WorkerTransport {
                 },
                 (&pending.origin, &pending.worker_digest),
                 |placements| {
-                    self.consume_read_proof(
+                    self.consume_entry_proof(
                         &PreparedEntry {
                             placements,
                             ..pending.clone()
                         },
                         token,
                     )
+                    .map_err(|_| LedgerError::SeatBindingChanged)
                 },
             )
             .await
