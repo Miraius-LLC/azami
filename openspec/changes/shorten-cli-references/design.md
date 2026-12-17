@@ -180,10 +180,14 @@ With the rendered Japanese fixtures, a Message pointer falls from 144 to
 included. A Task notice with the same body falls from 174 to 136. The
 counts include line breaks and the trailer.
 
-A seated sender can also look up an ordinary recorded send with `message
-write -c SHORT </dev/null`. The lookup shares the Message prefix query
-and the existing sender check. It cannot submit a Message, and its success
-output uses the complete Command ID. Recovery instructions for uncertain
+The original seated sender can look up a recorded send with `message
+write -c SHORT </dev/null`. Explicit Operator mode supports the same
+lookup for a recorded announcement by that Operator. The lookup shares
+the Message prefix query and original sender check. Announcement children
+still count toward prefix collisions, but only the root can return the
+announcement receipt. The receipt carries the canonical root Command ID
+so a short lookup returns the full ID in text and JSON. The lookup cannot
+submit a Message or return a pending preparation by its short reference. Recovery instructions for uncertain
 operations keep the immutable Team and complete Command ID. Task commands
 that can write still require the complete original Command ID. Owner rebind
 uses a signed target carrying the original placement, native session, and
