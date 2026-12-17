@@ -152,6 +152,29 @@ fn spawn_setup(command: &mut Command) -> (pairing_terminal::Terminal, std::proce
     (terminal, child)
 }
 
+fn review(
+    terminal: &mut pairing_terminal::Terminal,
+    child: &mut std::process::Child,
+    language: &str,
+) -> String {
+    terminal.send(b"\r");
+    wait_review(terminal, child, language)
+}
+
+fn wait_review(
+    terminal: &mut pairing_terminal::Terminal,
+    child: &mut std::process::Child,
+    language: &str,
+) -> String {
+    terminal.wait_output(
+        child,
+        match language {
+            "ja" => "Enter インストールと保存",
+            _ => "Enter Install and save",
+        },
+    )
+}
+
 #[test]
 fn interactive_setup_shows_one_localized_checklist_and_applies_toggles() {
     let root = tempfile::tempdir().unwrap();
@@ -174,6 +197,12 @@ fn interactive_setup_shows_one_localized_checklist_and_applies_toggles() {
     terminal.send(b"\x1b[B ");
     terminal.wait_output(&mut child, "[ ] フック");
     terminal.send(b"\x1b[B \x1b[A\r");
+    let plan = wait_review(&mut terminal, &mut child, "ja");
+    assert!(plan.contains("この内容で入れる"), "{plan}");
+    assert!(plan.contains("スキル (claude)"), "{plan}");
+    assert!(!plan.contains("フック (claude)"), "{plan}");
+    assert!(!root.path().join("home/.claude").exists());
+    terminal.send(b"\r");
     terminal.wait_output(&mut child, "\x1b[?1049l");
     let output = pairing_terminal::finish(child);
     terminal.assert_modes_restored();
@@ -204,6 +233,35 @@ fn interactive_setup_cancels_without_writing() {
     assert!(!root.path().join("config/azami/config.toml").exists());
     assert!(!root.path().join("home/.claude").exists());
     assert!(!root.path().join("home/.codex").exists());
+}
+
+#[test]
+fn review_can_cancel_a_checked_install_and_changed_language_without_writing() {
+    let root = tempfile::tempdir().unwrap();
+    let (mut terminal, mut child) = interactive(root.path(), &["claude"]);
+    terminal.wait_output(&mut child, "Esc 中止");
+    terminal.send(b"\t");
+    terminal.wait_output(&mut child, "Language  [ English ]");
+    let plan = review(&mut terminal, &mut child, "en");
+    for line in [
+        "Review setup plan",
+        "Skills (claude)",
+        "Settings to write (config.toml)",
+        "Language: English",
+    ] {
+        assert!(plan.contains(line), "{plan}");
+    }
+    let assert_unmodified = || {
+        assert!(!root.path().join("config/azami/config.toml").exists());
+        assert!(!root.path().join("home/.claude").exists());
+    };
+    assert_unmodified();
+    terminal.send(&[3]);
+    let output = pairing_terminal::finish(child);
+    terminal.assert_modes_restored();
+    assert!(output.status.success(), "{output:?}");
+    assert!(output.stdout.is_empty());
+    assert_unmodified();
 }
 
 #[test]
@@ -266,7 +324,10 @@ fn interactive_language_change_preserves_user_settings() {
     terminal.send(b"\x1b[A\x1b[C");
     let japanese = terminal.wait_output(&mut child, "Esc 中止");
     assert!(japanese.contains("言語  [ 日本語 ]"), "{japanese}");
+    let plan = review(&mut terminal, &mut child, "ja");
+    assert!(plan.contains("言語: 日本語"), "{plan}");
     assert_eq!(fs::read_to_string(&config).unwrap(), initial);
+    assert!(!root.path().join("home/.claude").exists());
     terminal.send(b"\r");
     let output = pairing_terminal::finish(child);
     assert!(output.status.success(), "{output:?}");
@@ -285,6 +346,8 @@ fn interactive_language_change_preserves_user_settings() {
     );
     let overridden = terminal.wait_output(&mut child, "Esc Cancel");
     assert!(overridden.contains("Language  [ English ]"), "{overridden}");
+    let plan = review(&mut terminal, &mut child, "en");
+    assert!(!plan.contains("Language:"), "{plan}");
     terminal.send(b"\r");
     let output = pairing_terminal::finish(child);
     assert!(output.status.success(), "{output:?}");
@@ -302,6 +365,7 @@ fn explicit_language_and_yes_leave_preferences_unmodified() {
         spawn_setup(env(root.path(), &["claude"]).args(["--lang", "en", "setup"]));
     let first = terminal.wait_output(&mut child, "Esc Cancel");
     assert!(!first.contains("Language  ["), "{first}");
+    review(&mut terminal, &mut child, "en");
     terminal.send(b"\r");
     let output = pairing_terminal::finish(child);
     assert!(output.status.success(), "{output:?}");
@@ -320,7 +384,10 @@ fn interactive_language_change_creates_versioned_user_configuration() {
     let root = tempfile::tempdir().unwrap();
     let (mut terminal, mut child) = interactive(root.path(), &["claude"]);
     terminal.wait_output(&mut child, "Esc 中止");
-    terminal.send(b"\x1b[D\r");
+    terminal.send(b"\x1b[D");
+    terminal.wait_output(&mut child, "Language  [ English ]");
+    review(&mut terminal, &mut child, "en");
+    terminal.send(b"\r");
     assert!(pairing_terminal::finish(child).status.success());
     assert_eq!(
         fs::read_to_string(root.path().join("config/azami/config.toml")).unwrap(),

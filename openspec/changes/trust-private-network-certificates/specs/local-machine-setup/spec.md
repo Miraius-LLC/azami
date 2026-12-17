@@ -79,12 +79,19 @@ substitute for explicit consent.
 - **WHEN** the user runs interactive setup
 - **THEN** setup shows the applicable components in one checklist, with skills and hooks grouped by detected provider, a group for available plugins, and an automatic-start option for the applicable Worker service
 - **AND** only applicable components appear and every visible checkbox starts checked
-- **AND** Up and Down move between checkboxes, Space toggles the focused checkbox, and Enter applies only the checked items, subject to existing installer consent and ownership rules
+- **AND** Up and Down move between checkboxes, Space toggles the focused checkbox, and Enter opens the review
 
-#### Scenario: Cancel the checklist
+#### Scenario: Review and submit the setup plan
 
-- **WHEN** the user presses Esc before confirming the checklist
-- **THEN** setup exits before any installer runs
+- **WHEN** the person opens the review
+- **THEN** setup lists the checked components and the preference values it will write to `config.toml`
+- **AND** setup leaves settings and installations unchanged until the person presses Enter on the review
+- **AND** after submission, setup saves the indicated changes and runs only the checked installers in dependency order, subject to their consent and ownership rules
+
+#### Scenario: Cancel before submission
+
+- **WHEN** the person presses Esc or Ctrl-C on the checklist or review
+- **THEN** setup exits without writing configuration or invoking installers
 
 #### Scenario: No terminal and no consent flag
 
@@ -128,7 +135,7 @@ CLI resolver and saved as top-level `lang`.
 
 - **WHEN** the person switches the selector with Tab or a horizontal arrow
 - **THEN** the checklist immediately uses that language and setup uses it for subsequent output
-- **AND** Enter saves the change while Esc leaves the file unchanged
+- **AND** only submitting the final review saves the change
 - **AND** confirming the initial choice leaves the configuration unchanged
 
 #### Scenario: Bypass language selection
