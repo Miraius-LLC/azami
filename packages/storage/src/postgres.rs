@@ -121,6 +121,7 @@ mod target_tests {
             "AZAMI_TEST_POSTGRES_URL",
             FORMATION_MIGRATION_TEST_URL,
             "AZAMI_TEST_POSTGRES_COORDINATOR_REBIND_URL",
+            "AZAMI_TEST_POSTGRES_MEMBER_REPORT_E2E_URL",
         ];
         const OPTIONAL: &[&str] = &[
             "AZAMI_TEST_POSTGRES_REPORT_LEDGER_URL",

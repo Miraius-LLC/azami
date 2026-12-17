@@ -5611,8 +5611,10 @@ mod worker_connection {
     #[tokio::test]
     #[ignore = "requires a dedicated disposable PostgreSQL database supplied by CI"]
     async fn postgres_coordinator_assigns_and_assignee_reads_and_reports_from_verified_panes() {
-        let database_url = azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_REPORT_E2E_URL")
-            .expect("CI must supply a separate report E2E database");
+        // The output-recovery check compares snapshots of the entire Team directory.
+        let database_url =
+            azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_MEMBER_REPORT_E2E_URL")
+                .expect("CI must supply a dedicated Member report E2E database");
         assert_eq!(
             azami_storage::Backend::from_url(&database_url).unwrap(),
             azami_storage::Backend::Postgres
@@ -11198,12 +11200,13 @@ mod worker_connection {
             assert_eq!(failure["retry_safe"], false);
             assert_eq!(failure["actor"]["mode"], "operator");
             let after = teams().await;
-            let [team] = after
+            let created: Vec<_> = after
                 .iter()
                 .filter(|team| before.iter().all(|old| old.id() != team.id()))
-                .collect::<Vec<_>>()[..]
-            else {
-                panic!("expected one new Team");
+                .collect();
+            let [team] = created[..] else {
+                let ids: Vec<_> = created.iter().map(|team| team.id()).collect();
+                panic!("expected one new Team, got {ids:?}");
             };
             let history = source_ledger.read_run_events(team.id()).await.unwrap();
             let commands: Vec<_> = history
