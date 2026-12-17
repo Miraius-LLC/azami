@@ -1,5 +1,6 @@
 use std::{
     env,
+    os::unix::fs::FileTypeExt as _,
     path::{Path, PathBuf},
     sync::Arc,
     time::Instant,
@@ -61,7 +62,8 @@ impl WorkerProvider for HerdrWorkerProvider {
     }
 }
 
-fn herdr_socket_path(
+/// Resolve the default local Herdr socket unless a path was explicitly selected.
+pub fn herdr_socket_path(
     explicit: Option<&Path>,
     xdg: Option<&Path>,
     home: Option<&Path>,
@@ -76,7 +78,20 @@ fn herdr_socket_path(
                     home.filter(|path| path.is_absolute())
                         .map(|path| path.join(".config"))
                 })
-                .map(|base| base.join("herdr/herdr.sock"))
+                .map(|base| {
+                    let herdr = base.join("herdr");
+                    let default = herdr.join("herdr.sock");
+                    let main = herdr.join("sessions/main/herdr.sock");
+                    if matches!(default.try_exists(), Ok(false))
+                        && main
+                            .metadata()
+                            .is_ok_and(|entry| entry.file_type().is_socket())
+                    {
+                        main
+                    } else {
+                        default
+                    }
+                })
         })
 }
 
@@ -1885,6 +1900,29 @@ mod tests {
             Some(home.join(".config/herdr/herdr.sock"))
         );
         assert_eq!(herdr_socket_path(None, None, None), None);
+    }
+
+    #[test]
+    fn socket_discovery_uses_main_when_the_unnamed_socket_is_absent() {
+        use std::os::unix::net::UnixListener;
+
+        let config = tempfile::tempdir_in("/tmp").unwrap();
+        let directory = config.path().join("herdr");
+        let default = directory.join("herdr.sock");
+        let main = directory.join("sessions/main/herdr.sock");
+        std::fs::create_dir_all(main.parent().unwrap()).unwrap();
+        let resolve = |explicit| herdr_socket_path(explicit, Some(config.path()), None);
+
+        std::fs::write(&main, "").unwrap();
+        assert_eq!(resolve(None), Some(default.clone()));
+        std::fs::remove_file(&main).unwrap();
+        let _main_listener = UnixListener::bind(&main).unwrap();
+        assert_eq!(resolve(None), Some(main));
+        let explicit = directory.join("custom.sock");
+        assert_eq!(resolve(Some(&explicit)), Some(explicit.clone()));
+
+        let _default_listener = UnixListener::bind(&default).unwrap();
+        assert_eq!(resolve(None), Some(default));
     }
 
     #[tokio::test]

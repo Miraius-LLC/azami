@@ -868,6 +868,74 @@ esac
     }
 }
 
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[tokio::test]
+async fn setup_checks_the_named_main_socket_without_a_socket_override() {
+    use tokio::{
+        io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader},
+        net::UnixListener,
+        process::Command as AsyncCommand,
+    };
+
+    let root = tempfile::tempdir_in("/tmp").unwrap();
+    let socket = root.path().join("config/herdr/sessions/main/herdr.sock");
+    fs::create_dir_all(socket.parent().unwrap()).unwrap();
+    let listener = UnixListener::bind(socket).unwrap();
+    let mut command = AsyncCommand::from(env(root.path(), &[]));
+    command
+        .args(["setup", "--yes", "--json"])
+        .env("HERDR_PANE_ID", "outside-fixture")
+        .kill_on_drop(true);
+    let output = command.output();
+    let serve_snapshot = async {
+        let mut subscription = None;
+        for (method, result) in [
+            (
+                "events.subscribe",
+                serde_json::json!({"type": "subscription_started"}),
+            ),
+            (
+                "session.snapshot",
+                serde_json::json!({"type": "session_snapshot", "snapshot": {"panes": []}}),
+            ),
+        ] {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut stream = BufReader::new(stream);
+            let mut request = String::new();
+            stream.read_line(&mut request).await.unwrap();
+            let request: Value = serde_json::from_str(&request).unwrap();
+            assert_eq!(request["method"], method);
+            let response = serde_json::json!({"id": request["id"], "result": result});
+            stream
+                .get_mut()
+                .write_all(format!("{response}\n").as_bytes())
+                .await
+                .unwrap();
+            if method == "events.subscribe" {
+                subscription = Some(stream);
+            }
+        }
+        subscription
+    };
+    let (output, _subscription) = tokio::time::timeout(std::time::Duration::from_secs(45), async {
+        tokio::join!(output, serve_snapshot)
+    })
+    .await
+    .unwrap();
+    // The empty snapshot exercises the implicit pane check before setup
+    // consults the real service manager or sees any loaded Worker.
+    let report = failed_setup(&output.unwrap());
+    let worker = &report["steps"][0];
+    assert_eq!(worker["component"], "worker_service", "{report}");
+    assert_eq!(worker["operation"], "detect", "{worker}");
+    assert_eq!(worker["outcome"], "unavailable", "{worker}");
+    assert_eq!(
+        worker["diagnostic"]["code"], "service_provider_pane_unverified",
+        "{worker}"
+    );
+    assert_eq!(worker["next_command"], "azami worker status", "{worker}");
+}
+
 #[test]
 fn damaged_user_config_reports_unavailable_worker_and_preserves_the_file() {
     let root = tempfile::tempdir().unwrap();
