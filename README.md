@@ -16,9 +16,9 @@
 
 [Azami](https://github.com/Miraius-LLC/azami) is an open-source project for
 coordinating Claude Code and Codex agents across machines. A coordinator
-assigns bounded work to agents in Herdr panes through one self-hosted
-server, with a Worker on each machine. A reusable Formation file defines
-team roles and work defaults.
+assigns bounded work through one self-hosted server, with a Worker on each
+machine. Agents run in panes in Herdr, a terminal workspace manager. A
+reusable Formation file defines team roles and work defaults.
 
 <a id="try-it"></a>
 
@@ -26,30 +26,27 @@ team roles and work defaults.
 
 1. Choose where to start. [Register with an existing HTTPS server](docs/getting-started.md#register-with-a-live-approval-code)
    or [try a local SQLite server](docs/getting-started.md#try-a-local-sqlite-server).
-2. [Seat two agents in Herdr](docs/getting-started.md#seat-the-panes).
+2. [Assign two agent panes to Team roles](docs/getting-started.md#seat-the-panes).
 3. [Send one Task and read the Result](docs/getting-started.md#send-one-task-and-read-the-result).
 
 ## One Formation across many machines
 
 Seat agents on several machines in one Formation Team. A coordinator can
 assign work to Members on other machines and read their Reports from the
-same Team. A single central Azami server keeps the Team Ledger. To add a
+same Team. The server stores Team history in SQLite or PostgreSQL. To add a
 machine, enroll and connect a Worker. Each Worker delivers Messages to
 agent panes on its own machine.
 
-<img src="./docs/assets/readme/formation-topology-light.svg#gh-light-mode-only" alt="One central Azami server keeps a shared Ledger for a coordinator and Members on separate machines. Each machine has a Worker that connects over direct TLS and delivers Messages to local agent panes." width="840">
-<img src="./docs/assets/readme/formation-topology-dark.svg#gh-dark-mode-only" alt="One central Azami server keeps a shared Ledger for a coordinator and Members on separate machines. Each machine has a Worker that connects over direct TLS and delivers Messages to local agent panes." width="840">
+<img src="./docs/assets/readme/formation-topology-light.svg#gh-light-mode-only" alt="One central Azami server keeps a shared history for a coordinator and Members on separate machines. Each machine has a Worker that connects over direct TLS and delivers Messages to local agent panes." width="840">
+<img src="./docs/assets/readme/formation-topology-dark.svg#gh-dark-mode-only" alt="One central Azami server keeps a shared history for a coordinator and Members on separate machines. Each machine has a Worker that connects over direct TLS and delivers Messages to local agent panes." width="840">
 
-In a [live Formation across two machines](docs/experiments/formation/live-formation-with-server-replacement.md),
-a coordinator assigned work to two Members, including Codex on the other
-machine, and read both Reports after replacing the server. Readiness
-returned 9.00 seconds after the stop request, including backup. All
-18 Events and 29 Ledger rows compared for the Team matched across the
-switch. Both Workers reconnected without intervention in that trial and
-in a [separate VM reboot trial](docs/release/v0-0-2.md#live-vm-acceptance).
+In one [two-machine trial](docs/experiments/formation/live-formation-with-server-replacement.md),
+both Workers reconnected after the server was replaced, and the
+coordinator read both Reports. Workers also reconnected in a
+[separate VM reboot trial](docs/release/v0-0-2.md#live-vm-acceptance).
 
-Inspect recorded Receipts for each Delivery, including turn-start
-evidence when available. Choose SQLite or PostgreSQL for the Ledger.
+Use the recorded Receipts to check whether an agent received a Message or
+started a turn, when that evidence is available.
 
 Bring agents on your organization's machines at different sites into
 one Formation. You can also seat agents on machines that host development
@@ -61,8 +58,9 @@ A Team is one execution of a Formation. Its coordinator is a Member seated
 in the Role that assigns work and receives reports.
 
 On each machine, the Worker observes the agent sessions in Herdr panes.
-It uses native input for verified Codex and Claude Code sessions when
-an eligible route is available, and records a deferral when none is available.
+It sends Messages directly to verified Codex and Claude Code sessions. If
+it cannot safely send input to the intended session, it records why the
+Message is waiting.
 See the [v0.0.2 acceptance results](docs/release/v0-0-2.md#single-host-acceptance-results)
 for live Receipt and recovery evidence.
 

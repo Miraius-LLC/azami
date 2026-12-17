@@ -1,12 +1,12 @@
-# Cut over to v0.0.3
+# Upgrade to v0.0.3
 
 Public v0.0.3 starts with a fresh Ledger and matching server, Worker, and CLI
 builds. Keep the v0.0.2 Ledger with its matching deployment. Use the
 [development replacement procedure](#replace-a-development-build) for a
-candidate whose Ledger reuse has been decided separately.
+build with a separate decision about reusing its Ledger.
 [Cutover policy](../adr/0013-fresh-ledger-release-cutover.md)
 
-## 1. Prepare artifacts on both machines
+## 1. Prepare the server and every client machine
 
 Stage matching artifacts for the server host and every Worker/CLI host.
 Verify the published checksums and provenance or the approved full commit
@@ -49,15 +49,15 @@ For foreground processes, use Ctrl+C and wait for exit. For managed
 services, use the existing manager and suspend automatic restart for the
 replacement. Keep old deployment settings and backups private.
 
-If the old Worker runs as a development login service, record its
+If the old Worker is installed as a login service, record its
 executable, configuration, working directory and Herdr socket. Use the
 old executable to run `azami worker uninstall` and `azami worker status`.
 Require `installed: false`, `loaded: false`, and `pid: null` in JSON
 before continuing. Resolve uninstall errors with that same executable.
 ### Back up the Ledger for every cutover or replacement
 
-For this cutover, create an artifact and verify a separate disposable
-restore before installing the candidate.
+Create a backup and verify it by restoring to a separate disposable
+database before installing the new build.
 
 #### Create the backup artifact
 
@@ -126,7 +126,7 @@ repair it before installing.
 Keep Workers disconnected from the disposable restore. For an actual
 recovery, follow [the restore procedure](server.md#restore-a-ledger-backup).
 
-## 4. Install the coordinated candidate
+## 4. Install matching v0.0.3 builds
 
 On the server host, copy the deployment configuration for v0.0.3 and
 select a **different, empty database** explicitly. Preserve the old
@@ -172,7 +172,7 @@ and keep their `version = 1`. Keep original files with the old deployment.
 New commands and JSON use the names in the
 [CLI conventions](../conventions/cli.md#stage-1-command-surface).
 
-| Earlier command | Stage 1 replacement |
+| Earlier command | v0.0.3 command |
 | --- | --- |
 | run start/status/end | `team create NAME` / `team show NAME-OR-ID` / `team close TEAM-ID` |
 | run seat --add | member add ROLE@LABEL |
@@ -211,8 +211,8 @@ Worker configuration, and launch environment for rollback.
 
 1. For HTTPS, follow the [Server enrollment procedure](server.md#connect-a-worker-on-another-machine)
    to verify the new name and port, import trust for a private CA, and
-   use code approval where supported. Use the new deployment's protected
-   bootstrap Operator token source for approval. In a requesting Operator
+   use code approval where supported. Use the initial Operator token configured when
+   creating the new server, kept in its protected location. In a requesting Operator
    terminal, remove any old `AZAMI_TOKEN` override so the enrolled credential
    can be selected after login.
 2. For HTTP loopback, a Server without code enrollment, or a Worker moving
@@ -268,7 +268,7 @@ read on that deployment to verify the CLI before resuming agent commands.
 
 ## Replace a development build
 
-Use the candidate's explicit decision about Ledger reuse before switching.
+Verify that the new build is approved to reuse the Ledger before switching.
 If no decision exists or the Ledger is incompatible, follow the
 [backup procedure](#back-up-the-ledger-for-every-cutover-or-replacement)
 and select a separate empty database as in step 4. Keep the prior
@@ -276,13 +276,12 @@ deployment and Ledger available for recovery.
 
 For verified reuse, resolve uncertain commands with the original binary,
 keep a verified backup, and stop the old processes before switching the
-components. Point the candidate at the approved database. Preserve its
+components. Point the replacement at the approved database. Preserve its
 configuration, Worker enrollments, and saved Receipts. After readiness,
 check the existing Teams, seats, and outstanding Tasks using their actual
 IDs, including historical prefixes. Refresh installed skills and correct
 stale agent instructions without resending Deliveries. Resolve any failed
-checks before resuming agents. The candidate's policy determines which
-binary can reopen the Ledger for rollback.
+checks before resuming agents. Use a rollback build that can reopen the resulting Ledger.
 
 ## Roll back deliberately
 

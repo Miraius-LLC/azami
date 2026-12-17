@@ -6,7 +6,7 @@ use serde::Serialize;
 
 use crate::{catalog::cached_product_catalog, seating_target::identity_pending};
 
-// Keep the pending noun-command cutover in one place for this presentation.
+// Reuse the pane-list command in readiness hints.
 const PANE_LIST_PATH: &str = "pane list";
 
 pub(crate) fn pane_list_command(json: bool, help: bool) -> String {

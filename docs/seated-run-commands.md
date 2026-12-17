@@ -1,10 +1,11 @@
 # Manage a Team from a coordinator seat
 
-Member authority is the default. The local Worker verifies the acting pane;
-`--team` selects its Team context, while `--member` is only a target person.
-Only the current coordinator can create a same-Formation follow-on Team or
-change membership. The server checks authority again at commit. An ordinary
-Member can inspect its own work and the authorized minimal pane inventory.
+By default, commands use your Member seat. The local Worker checks which
+agent session is running the command. Use `--team` to select your Team and
+`--member` to select the person the command targets. Only the current
+coordinator can start a follow-on Team from the same Formation or change
+membership. The server verifies that authority when saving the change.
+Other Members can see their own work and the panes they are allowed to inspect.
 
 ```sh
 azami member show
@@ -68,7 +69,8 @@ removed. Unresolved input fences still apply. Repeated `--move` or `--member`
 respectively can replace positional lists. Any invalid entry rejects the whole
 batch. Retired Member IDs cannot be reused.
 
-Stage 1 has no mixed replacement plan, plan file, or Task handover command.
+The CLI has no command to apply a combined replacement plan, load a plan
+file, or hand over Tasks.
 Separate delete and add calls are not atomic. Do not present them as one
 transaction or a way to recover a conversation while preserving unfinished work.
 
@@ -137,5 +139,5 @@ Input abandonment is Operator-only and documented under
 
 After an uncertain write, inspect the selected Team and keep the command ID,
 content, authority and ordered selections unchanged. Do not blindly create a
-new ID. Stage 1 uses new command intents: finish pre-cutover retries with the
-old CLI before upgrading, as described in the [upgrade guide](operations/upgrade-v0-0-3.md).
+new ID. Resolve uncertain writes from v0.0.2 or older development builds
+using the original CLI before following the [v0.0.3 upgrade guide](operations/upgrade-v0-0-3.md).

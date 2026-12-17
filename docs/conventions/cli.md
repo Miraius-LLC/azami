@@ -461,7 +461,8 @@ Worker to apply a CA change with the existing credential and Node ID.
 ### Legacy Worker pairing
 
 Use legacy pairing for HTTP loopback, older compatible deployments,
-paired-input automation, or a Worker moving to a different origin.
+scripts that supply a one-time pairing input on standard input, or a
+Worker moving to a different origin.
 A failed code enrollment or TLS check does not switch to this path.
 
 Run `azami worker pairing SERVER` as a deployment Operator. Keep standard

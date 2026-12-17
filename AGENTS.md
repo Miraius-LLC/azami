@@ -11,7 +11,7 @@ and verification procedures.
 
 Azami is an MIT-licensed project for developers who coordinate coding
 agents. Formation is the first feature. A coordinator gives Members
-bounded Tasks in a Run and receives their reports. Keep the
+bounded Tasks in a Team and receives their reports. Keep the
 workflow understandable to people and predictable to automation.
 
 Prefer changes that make the documented defaults work for first-time
@@ -52,14 +52,13 @@ users can follow it without environment overrides or manual workarounds.
   when changing them. Add safeguards only to prevent real harm to people
   using or upgrading Azami. Match their cost to the operation's frequency
   and reversibility. Reuse the caller's established authority and verified
-  context, such as the selected Run, for routine actions. Guard rare,
+  context, such as the selected Team, for routine actions. Guard rare,
   hard-to-reverse actions at the point where they take effect. Report what
   actually ran, including failures and skips. Label checks you only inspected
   as unexecuted. Record every performance or latency trial in
   its [experiment record and generated index](docs/experiments/README.md#shared-experiment-contract)
-  with the same candidate that ships its decision. Preserve stopped and
-  unmeasurable attempts, and check that the indexed decision matches before
-  shipping. Keep other verification in its owning project documents.
+  with the change they support. Preserve stopped and unmeasurable attempts,
+  and check that the indexed decision matches before merging. Keep other verification in its owning project documents.
 
 ## Read before starting
 
@@ -121,7 +120,7 @@ for a fresh checkout.
 - Use `mise run check` for the standalone workspace check. The
   [checkout verification procedure](docs/development.md#set-up-and-check-a-checkout)
   describes when record-only changes skip the full check, how to run
-  `cargo xtask check` directly, and how to use the shared queue.
+  `cargo xtask check` directly, and the optional shared test runner.
 - Run `mise exec -- .config/openspec-ci validate --all --strict` when
   editing OpenSpec artifacts.
 - Regenerate protocol bindings with

@@ -102,6 +102,7 @@ jobs:
           AZAMI_TEST_POSTGRES_ROUND_TRIPS_MANY_TEAMS_URL: postgresql://azami:azami-ci@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/azami_test_round_trips_many
           AZAMI_TEST_POSTGRES_ROUND_TRIPS_ACTIVE_TEAMS_URL: postgresql://azami:azami-ci@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/azami_test_round_trips_active
           AZAMI_TEST_POSTGRES_ENTRY_LOCKS_URL: postgresql://azami:azami-ci@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/azami_test_entry_locks
+          # Separate database for adding Roles and retrying the same command.
           AZAMI_TEST_POSTGRES_STAGE_B_URL: postgresql://azami:azami-ci@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/azami_test_stage_b
           AZAMI_TEST_POSTGRES_OPEN_WAIT_URL: postgresql://azami:azami-ci@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/azami_test_open_wait
           AZAMI_TEST_POSTGRES_MESSAGE_E2E_URL: postgresql://azami:azami-ci@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/azami_test_message_e2e

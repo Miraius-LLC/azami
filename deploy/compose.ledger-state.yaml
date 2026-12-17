@@ -1,4 +1,5 @@
-# Apply with deploy/compose.yaml for a build that supports the Ledger guard.
+# Use with deploy/compose.yaml on builds that support AZAMI_STATE_DIR.
+# Keeps the server's Ledger state directory across container replacements.
 services:
   server:
     environment:
