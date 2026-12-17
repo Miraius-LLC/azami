@@ -1607,7 +1607,10 @@ pub(crate) mod tests {
             .send()
             .await
             .unwrap();
-        assert_eq!(retired.status(), StatusCode::NOT_FOUND);
+        assert_eq!(retired.status(), StatusCode::NOT_IMPLEMENTED);
+        let error: serde_json::Value =
+            serde_json::from_slice(&retired.bytes().await.unwrap()).unwrap();
+        assert_eq!(error["code"], "unimplemented");
         let close = async |pane: &str, session: &str| {
             use azami_protocol::{
                 FORMATION_PREPARATION_HEADER,

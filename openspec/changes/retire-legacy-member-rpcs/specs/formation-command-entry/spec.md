@@ -11,5 +11,10 @@ The Server SHALL accept seated pane listing, Task closure and cancellation, and 
 
 #### Scenario: Retired standalone paths
 
-- **WHEN** a caller uses a removed standalone pane list or Task closure RPC, or a Member uses standalone cancellation, rename, or Team closure
+- **WHEN** an authenticated caller submits a standalone pane list or Task closure RPC while the Server admits API requests
+- **THEN** the Server returns Connect `unimplemented` (HTTP 501) without changing the ledger
+
+#### Scenario: Standalone Operator paths
+
+- **WHEN** a Member uses standalone cancellation, rename, or Team closure
 - **THEN** the Server refuses the request without changing the ledger
