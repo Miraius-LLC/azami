@@ -211,7 +211,7 @@ Object help must explain these distinctions using the canonical table:
   pane, not an actor flag. --operator is explicit and never an agent fallback.
 - member add fills vacant Roles, delete removes seats without erasing history,
   move preserves Member/session identity. No unfinished Task transfer is implied.
-- team close and Operator-only abandon-input require explicit Team targets;
+- team close and abandon-input require explicit Team targets;
   team list and pane list do not accept --team as an authority pseudo-filter.
 
 No absent receipt proves failed delivery. End diagnosis when evidence explains

@@ -1,12 +1,9 @@
 cli-about = コーディングエージェントのフォーメーションを調整します。
 worker-member-guidance = { $role } ロールの指示に従ってください。
 worker-task-delivery =
-    Team: { $run } | メンバー: { $member } | Azami の Task: { $task }
+    Task { $task }{ $scope }
     報告（標準入力）: { $command }
     作業範囲と受け入れ条件: { $task_list } --json
-    作業前に範囲を確認してください。手動の受領操作は不要です。
-    実際の結果を標準入力で報告してください。途中経過や行き詰まりは --kind progress を使い、必要な助けを伝えてください。
-    エラーに表示された次のコマンドに従ってください。成否不明なら再試行前に記録を確認してください。報告できないときは、この会話で司令塔に伝えてください。
 
 cli-command-config = 共有設定を確認します。
 cli-command-explain = 有効な公開設定とその出どころを表示します。
@@ -106,7 +103,7 @@ cli-inbox-allowed-paths = 作業可能なパス:
 cli-inbox-acceptance = 受け入れ条件:
 cli-command-status = Team の現在の状態を表示します。
 cli-command-abandon-input = 結果が不明な Delivery の入力を記録します。入力許可の有効期間と猶予期間の満了後に実行できます。
-cli-option-delivery = Delivery を ID で指定します。
+cli-option-delivery = Delivery の ID または 8 桁の短い参照を指定します。
 cli-option-reason = 入力の結果が不明なままである理由を記録します。
 cli-option-abandon-input-command-id = コマンド ID を指定します。
 cli-delivery-input-abandoned = Delivery { $id } の入力結果を不明として記録しました（command { $command }）。
@@ -143,6 +140,7 @@ cli-delivery-reason = { $reason ->
     [worker_incompatible] 接続中の Worker が配送に対応していません
     [native_executable_missing] Worker の PATH で Codex 実行ファイルを見つけられません
     [native_agent_unsupported] 届け先のエージェントに対応するネイティブ経路がありません
+    [codex_thread_missing] Worker の Codex の保存先に窓のセッションが見つかりません
     [native_socket_missing] 届け先のセッションにネイティブソケットがありません
     [binding_changed] 配席の紐付けが変わりました
     [no_eligible_native_route] 利用できるネイティブ経路がありません
@@ -150,6 +148,7 @@ cli-delivery-reason = { $reason ->
     [payload_too_large] 組み立てたメッセージが Codex キューの上限を超えています
     [worker_at_capacity] Worker の配送キューが満杯です
     [operator_reported_unknown_outcome] Operator が入力結果を不明として記録しました
+    [coordinator_reported_unknown_outcome] 司令塔が不明な入力結果を記録しました
     [unspecified] 入力結果を不明として記録しました
    *[other] 理由は不明です
     }
@@ -169,8 +168,8 @@ cli-delivery-pending = Task { $assignment } の Delivery { $delivery } は、{ c
 cli-delivery-pending-guidance =
     対象が Claude Code のペインなら、保留中に元のメッセージ1件だけを承認してください。メッセージが見当たらなければ、承認ダイアログの期限（既定は5分）が切れた可能性があります。
     この Delivery の Receipt を確認してください。応答がないことだけを根拠に再送しないでください。
-    結果が未解決なら、入力リースと猶予期間の満了後に Operator が azami team abandon-input で理由を記録できます。
-    作業がまだ必要なら、Assignee は azami task list で同じ Task を読み、手動で進めて azami task write で報告できます。
+    結果が未解決なら、入力リースと猶予期間の満了後に Team の司令塔が azami team abandon-input で理由を記録できます。
+    手動で作業を始める前に、対象のペインですでに作業が始まっていないか確認してください。作業がまだ必要なら、Assignee は azami task list で同じ Task を読み、手動で進めて azami task write で報告できます。
 cli-delivery-deferred = Task { $assignment } の Delivery { $delivery } は延期されました。{ cli-delivery-reason }。
 cli-delivery-check-native-route = { $command } で対象ペインと binding を確認し、Worker ログで経路が使えなかった理由を確認してください。
 cli-delivery-check-observation = { $command } で Worker の観測状況と対象ペインを確認してください。観測がないか古い場合は、Worker と Herdr の接続を確認してください。
@@ -323,8 +322,8 @@ cli-error-run-not-found = Team が見つかりません。Team ID とサーバ�
 cli-error-run-actor-required = この Team の操作を許可された資格情報を使用してください。
 cli-error-run-ended = この Team はすでに終了しています。
 cli-error-run-has-open-tasks = Team を終了する前に、未完了の Task に対処してください。
-cli-error-delivery-input-unresolved = Delivery の入力結果が未確定です。Team の状態で対応する Receipt を確認し、入力結果が確定してからやり直してください。入力リースと猶予期間が終わっても不明なら、Team を所有する Operator に azami team abandon-input --operator で結果を記録するよう依頼してください。
-cli-error-delivery-input-lease-active = Delivery の入力を放棄するには、入力許可の有効期間が過ぎるまで待ってください。
+cli-error-delivery-input-unresolved = Delivery の入力結果が未確定です。Team の状態で対応する Receipt を確認し、入力結果が確定してからやり直してください。入力リースと猶予期間が終わっても不明なら、Team の司令塔が azami team abandon-input で結果を記録できます。
+cli-error-delivery-input-lease-active = Delivery の入力を放棄するには、入力リースと猶予期間が終わるまで待ってください。
 cli-error-delivery-input-already-admitted = この Delivery には入力許可がすでに発行されています。
 cli-error-delivery-invalid-transition = Delivery の現在の状態では、この操作を実行できません。
 cli-error-ledger-command-conflict = このコマンド ID は別の操作で使用されています。新しい ID を選ぶ前に、元の操作を確認してください。
@@ -573,6 +572,7 @@ cli-run-members-canceled = 取り消し済み
 cli-run-members-report = 最後に出した報告
 cli-run-members-cancellation = 最後の取り消し
 cli-run-members-observation = 観測
+cli-run-members-codex-thread-missing = 配送を保留しました。窓と Worker が同じ Codex の保存先を使っているか確かめてください。
 cli-run-members-current = 連続性あり
 cli-run-members-stale = 古い観測
 cli-run-members-unknown = 不明
@@ -591,7 +591,7 @@ cli-delivery-recovery = Task { $task }: Delivery { $delivery }、試行 { $attem
     }。理由: { cli-delivery-reason }（{ $reason }）。次回確認（Unix ms、— は予定なし）: { $next }。
 cli-recovery-more-in-task-list = 続きの復旧状況は { $command } を開き、ページの続きを確認してください。
 
-worker-task-cancellation = Team: { $run } | メンバー: { $member } | 取り消した Azami の Task: { $task }
+worker-task-cancellation = 取り消した Task { $task }{ $scope }
     この Task は取り消されました。この Task の作業や Report は不要です。許可済みの後続の仕事はそのままです。取り消しの履歴を確認: { $task_list } --all
     この通知は実行中のツールを停止したり変更を巻き戻したりしません。理由:
 
@@ -601,7 +601,7 @@ cli-cancellation-worker-unsupported = この Worker は取り消し通知に対�
 
 cli-error-task-selection-no-match = 自分が持つ未完了の Task がありません。azami task list で確認し、--task を指定してください。
 cli-error-task-selection-ambiguous = 自分が持つ未完了の Task が複数あります。azami task list で確認し、--task を指定してください。
-cli-error-task-full-id-required = 短い Task 参照を使えません。通知にある元の Team を選び直し、azami task list --team TEAM --all --json で履歴を開いて完全な Task ID を指定してください。
+cli-error-task-full-id-required = 短い Task 参照を使えません。元の Team を選び直し（分からなければ送り主に確認し）、azami task list --team TEAM --all --json で履歴を開いて完全な Task ID を指定してください。
 
 cli-self-default = 省いたら自分。席が2つ以上なら --team（team list と pane list は例外）。
 
@@ -623,7 +623,7 @@ cli-command-team-list = 同じ Operator の動いている Team を機械をま�
 
 cli-command-team-abandon-input = 結果が不明な Delivery の入力を、リースと猶予期間の後で記録します。
 
-cli-command-member-show = Member を確認します。省略すると自分の席の一覧。coordinator は司令塔を指し、実行者を選びません。
+cli-command-member-show = 対象を指定せずに azami member show を打つと、自分の席を確認できます。司令塔の席を見るには coordinator を指定します。
 
 cli-command-member-list = Member を一覧表示します。着席した窓では --team で、その稼働中の Team のメッセージ宛先 ID を確認できます。
 cli-member-message-recipients = メッセージの宛先に使える Member ID
@@ -636,9 +636,9 @@ cli-command-member-move = ROLE=MEMBER で同じ Member とセッションをま�
 
 cli-command-task-create = Member に範囲を決めた Task を割り当てます。宛先は必ず指定します。依頼の詳細は --summary に書き、標準入力は空にします。
 
-cli-command-task-write = 標準入力から --kind progress|result を記録します。--task の省略は自分が持つ未完了の仕事が1つだけの場合です。
+cli-command-task-write = 標準入力から --kind progress|result を記録します。自分の未完了 Task が1つなら、ID を付けずに task write -k result を使えます。
 
-cli-command-task-read = 報告の本文を読みます。--task の省略は自分が持つ未完了の仕事が1つだけの場合です。
+cli-command-task-read = 報告の本文を読みます。自分の未完了 Task が1つなら、ID を付けずに task read を使えます。
 
 cli-command-task-list =
     未完了の Task を表示します。作業可能なパスと受け入れ条件は --json で確認できます。
@@ -650,8 +650,8 @@ cli-command-task-close = 結果を受理し、明示した Task を閉じます�
 cli-command-task-cancel = 明示した Task を取り消し、理由を記録します。
 
 cli-command-task-wait =
-    この Team の未完了 Task の結果を待ちます。待っている間に追加された Task も含みます。結果を確認して Task を閉じたら、同じコマンドで次を待てます。Task を開いたまま続きを読む場合は、表示された続きのコマンドを使ってください。続きのコマンドが手元になければ同じ wait をやり直せます。未完了 Task の報告が再表示されることがあります。
-    現在の司令塔は Task を省略できます。対象を絞るときは Task を指定します。--progress では途中経過も返ります。
+    司令塔の席で azami task wait -p を打つと、待っている間に追加されたものも含め、未完了 Task すべての報告を待てます。該当する席が複数あるときは --team を付けてください。
+    続きを待つには同じコマンドを打ちます。台帳を照合できれば、席と待ち方ごとに、最後に表示した報告の次から読みます。新しい会話で席の紐付けが変わると、先頭から読み直します。Codex の再起動などで同じ紐付けが復元された場合も、--after=0 で先頭から読めます。対象を絞るには Task ID を指定します。-p を省くと結果だけを待ちます。
 
 cli-example-member-add = 窓の label は azami pane list で確認します（席からは --operator を付けません）。identity_pending ならその窓の人に1ターン終えてもらってから見直します。
 cli-examples-member-add =
@@ -805,6 +805,7 @@ cli-delivery-wait-maintenance = Worker のメンテナンスが終わったら T
 cli-delivery-wait-capacity = 元の配送を保留したままお待ちください。空きができ、自動復旧を利用できる場合は azami が再提示します。
 cli-delivery-check-executable = 届け先の機械で { $command } を使い、Worker が保存済みの PATH で Codex を見つけられるか確認してください。
 cli-delivery-check-agent = 届け先のペインで動いているエージェントを直接確認してください。その機械で { $command } を使って Worker ログを確認できます。
+cli-delivery-check-codex-store = 届け先の機械で { $command } から Worker が使う Codex を確認します。同じ保存先を使う Codex で窓を開き、席を確かめてください。
 cli-delivery-check-socket = 届け先の機械で { $command } から Worker ログを確認し、届け先のセッションがネイティブソケットを開いているか確かめてください。
 cli-hook-settings-removed = { $provider }: 管理対象の受領フックを削除しました。
 cli-hook-settings-absent = { $provider }: 管理対象の受領フックは見つかりませんでした。
@@ -832,7 +833,7 @@ cli-example-team-list-message =
 cli-option-message-page-size = 1 ページに 1〜50 件を返します。既定は 20 件です。
 cli-option-message-destination = 宛先の Team 名か ID、coordinator、または member に続けて Member ID を指定します。
 cli-option-message-id = 完全な Message ID か16進8桁を指定して1件を読みます。省略すると受信一覧を表示します。
-cli-option-message-command-id = 元の送信元 Team と Command ID を指定して、以前の書き込みを照合します。宛先を省き、標準入力は </dev/null にします。新規送信では --command-id を外してください。
+cli-option-message-command-id = 元の送信元 Team と Command ID で以前の書き込みを照合します。席に着いた送り主は、記録済みの 1 件を 8 桁の 16 進数でも照合できます。宛先を省き、標準入力は </dev/null にします。新規送信では --command-id を外してください。
 cli-message-lookup-with-write-input =
     メッセージは送信されていません。--command-id は以前の書き込みの照合専用で、宛先や本文の入力と一緒には使えません。
     本文を送るには --command-id を外してください。
@@ -853,7 +854,8 @@ cli-message-conflict = Command ID が記録済みの送信内容と一致しま�
 cli-message-unknown = サーバーが記録したか確認できませんでした。再送するか判断する前に照合してください。
 cli-message-unavailable-outcome = 元の結果を確認できませんでした。すでに記録された可能性があります。再送するか決める前に、権限のある連絡手段で宛先に確認してください。
 cli-message-not-found = この Member は指定のメッセージを利用できません。確認済みの席で受信箱を読んでください。
-cli-message-full-id-required = 短い Message 参照を使えません。通知にある元の Team を選び直し、azami message read --team TEAM --json で受信一覧を開いてください。必要なら次のページに進み、完全な Message ID を指定してください。
+cli-message-lookup-full-id-required = 短い参照から送信記録を特定できません。送信結果にある完全な Command ID と元の Team を指定してください。
+cli-message-full-id-required = 短い Message 参照を使えません。元の Team を選び直し（分からなければ送り主に確認し）、azami message read --team TEAM --json で受信一覧を開いてください。必要なら次のページに進み、完全な Message ID を指定してください。
 cli-message-page-invalid = このページトークンは現在の受信箱で使えません。最初のページから読み直してください。
 cli-message-rate-after = 送信回数の上限に達し、記録されませんでした。新たに送るか判断する前に、少なくとも { $seconds } 秒待ってください。
 cli-message-rate = 送信回数の上限に達し、記録されませんでした。新たに送るか判断する前に待ってください。
@@ -868,10 +870,8 @@ cli-message-recipient-can-read = 本文の保存期限内であれば、受信�
 cli-message-none = 受信したメッセージはありません。
 cli-message-expired = サーバーに保存された本文は期限切れです。
 cli-message-continue = 続きを読むには
-worker-team-message-sender = 送信元 { $team } / { $member }
-worker-team-message = { $run } の { $member } 宛てに非公開メッセージが届いています。
+worker-team-message = 非公開メッセージ · { $address }
     { $command }
-    読んだら、指示が変わらない限り今の作業を続けてください。返事は必要なときだけ Message で送り、Task の Result には仕事の結果を書いてください。
 cli-message-notice-pending = 宛先の窓への通知を待っています。
 cli-message-notice-capacity = 通知の待ち行列が満杯のため省略しました。
 cli-message-notice-expired = 通知の期限が切れました。
@@ -962,7 +962,6 @@ herdr-picker-no-panes = 窓の観測がありません。Worker の接続を確�
 herdr-picker-pending-help = この窓のエージェントを一度操作し、R を押してください。
 herdr-picker-stale-help = この窓の Worker の接続を確かめて R を押してください。
 herdr-picker-unavailable-help = この窓の Worker とエージェントを確かめて R を押してください。
-herdr-picker-connect = チーム一覧を開けません。設定タブでサーバーと Operator の資格情報を確認してください。
 herdr-picker-incompatible = サーバーがこの読み取りに対応していません。Azami の版を揃えて R を押してください。
 herdr-picker-denied = この Operator に読み取り権限がありません。再試行の前に設定したアカウントを確かめてください。
 herdr-picker-read-error = サーバーから一覧を読み取れませんでした。接続を確かめて R を押してください。
@@ -977,9 +976,9 @@ herdr-picker-secret = チーム名か Formation に含まれる資格情報を�
 herdr-picker-empty-teams = この一覧に稼働中のチームはありません。
 herdr-picker-teams-unavailable = チーム一覧を取得できません。
 herdr-picker-settings-readonly = 実効設定 · 読み取り専用
-herdr-picker-settings-error = 設定を読み取れません。手元の Azami の設定を確かめ、開き直してください。
+herdr-picker-settings-error = Azami の設定を読めません。azami config explain で確認してください。
 herdr-picker-endpoint = サーバー
-herdr-picker-endpoint-help = Azami の利用者設定で server_url を設定するか、AZAMI_SERVER_URL を設定して開き直してください。
+herdr-picker-endpoint-help = サーバーが未設定です。server_url を設定し、開き直してください。
 herdr-picker-source = サーバー設定元
 herdr-picker-language = 表示言語
 herdr-picker-language-en = 英語
@@ -988,12 +987,14 @@ herdr-picker-shortcut = 開くキー（Herdr の設定）
 herdr-picker-shortcut-unknown = Herdr のキー設定を読み取れません。
 herdr-picker-authority = 接続に使う資格
 herdr-picker-operator = Operator
-herdr-picker-operator-missing = 接続先を確認し、端末で azami operator save を実行して開き直してください。
+herdr-picker-operator-missing = 端末で azami operator save を実行し、開き直してください。
+herdr-picker-operator-unreadable = Operator の資格を読めません。キーリングか資格ファイルを確認してください。
+herdr-picker-operator-endpoint = Azami のサーバー URL を確認し、開き直してください。
 herdr-picker-keyless = コマンドで開く　herdr plugin action invoke azami.open
 herdr-picker-binding = キーを割り当てる場合は Herdr で未使用のキーに azami.open を指定してください。
 cli-error-task-close-input-unresolved =
     まだ閉じられません。この Task がメンバーの窓に届いたかを確認できていません。下のコマンドで Receipt を確かめ、記録されていたら同じコマンドをもう一度実行してください。
-    記録されないままなら、Operator に azami team abandon-input --help の手順を頼んでください。
+    入力リースと猶予期間が終わっても結果が不明なら、Team の司令塔は azami team abandon-input --help の手順で記録できます。
 cli-error-task-close-input-active = 結果は届いています。入力の期限と猶予が過ぎたら、同じ task close をもう一度実行してください。
 cli-delivery-deferral-history = 過去の延期記録。Task { $assignment }、Delivery { $delivery }。{ cli-delivery-reason }。
 cli-service-install-unchanged = Worker は選択済みの実行ファイルで動作しています。
@@ -1033,8 +1034,8 @@ cli-message-announcement-recorded = メッセージを { $count } 件記録し�
 cli-message-operator = Operator
 cli-message-announcement-relay = 司令塔に中継を頼んでください。
 cli-message-announcement-individual = 一覧で確認し、Team ごとに送ってください。
-worker-team-message-operator = 送信元 Operator
-worker-team-announcement = { $run } の { $member } 宛てのお知らせです。
+worker-team-message-operator = Operator
+worker-team-announcement = お知らせ · { $address }
     { $command }
 cli-message-audience-empty = 記録は0件です。お知らせを受け取れる司令塔がいません。
 cli-message-announcement-expired = 記録は0件です。準備は期限切れで閉じました。書き直す前に宛先を確認してください。
@@ -1046,7 +1047,7 @@ cli-member-rebind-no-candidates = 確認済みの候補がありません。Memb
 cli-member-rebind-restored = 立て直した席
 cli-member-rebind-unsent = 入力を送り直さなかった Task
 cli-member-rebind-continue = 立て直した Member の席から Task を確認してください
-cli-error-member-rebind-ineligible = 新しい席を確かめられませんでした。元の会話がまだ動いているか、選んだ席や観測が変わりました。現在の候補を表示し直してください。
+cli-error-member-rebind-ineligible = 新しい席を確かめられませんでした。参照の期限が切れたか、元の会話がまだ動いているか、選んだ席や観測が変わりました。
 cli-error-member-rebind-unknown = Command ID { $command } の結果は未確認です。もう一度立て直す前に、読み取り専用の照合コマンドで結果を確認してください。
 cli-member-rebind-registered = 後継の Delivery を登録しました。登録時点では入力は未確認です。現在の配送状態を確認してください
 cli-option-reconcile = 元の Command ID と確認済みの TARGET で、書き込みをせずに結果を確かめます。不変のチーム ID を指定してください。
@@ -1054,7 +1055,7 @@ cli-member-rebind-owner-preview = 新しい会話に、この司令塔のチー�
 cli-member-rebind-messages = 立て直した司令塔の席から、保持されている非公開 Message を確認してください
 cli-member-rebind-owner-no-candidates = 同じ窓に確認済みの候補がありません。Worker が現在のローカル会話を確かめてから、候補を表示し直してください。
 cli-error-coordinator-recovery-needs-owner = 司令塔が席を失った場合は、そのチームを所有する Operator に member rebind --operator での復旧を頼んでください。
-cli-option-rebind-target = 候補一覧が示す参照をそのまま指定します。省くと候補を表示します。
+cli-option-rebind-target = 候補一覧が示す 8 桁の確認用参照を 5 分以内に指定します。省くと候補を表示します。
 cli-option-rebind-team = チームを名前か不変の ID で指定します。--operator では不変の ID が必要です。
 cli-option-rebind-operator = チームを所有する Operator として司令塔の席を復旧します。
 cli-option-rebind-command-id = Command ID を指定します。--operator を付けて TARGET を省くと、書き込まずに同じ ID の結果を確認します。
@@ -1090,3 +1091,21 @@ cli-error-operator-credential-save-failed = Operator トークンを保存でき
 cli-error-operator-keyring-removal-unconfirmed = 保護ファイルは削除済みです。キーリングからの削除は未確認です。キーリングにアクセスできるセッションで azami operator forget を再実行してください。
 cli-error-operator-file-removal-unconfirmed = キーリングは削除済みです。保護ファイルの削除は未確認です。HOME または絶対パスの XDG_DATA_HOME と保存先を確認し、azami operator forget を再実行してください。
 cli-error-operator-credential-forget-unconfirmed = キーリングと保護ファイルの両方で削除は未確認です。HOME または絶対パスの XDG_DATA_HOME と保存先を確認し、キーリングにアクセスできる状態で azami operator forget を再実行してください。
+
+cli-error-macos-keychain-save =
+    Operator トークンを保存できませんでした。{ $stage ->
+        [open] 既定のキーリングを開く
+        [find] 項目を検索する
+        [add] 項目を追加する
+       *[update] 項目を更新する
+    }段階で失敗しました（OSStatus { $status }）。{ $interaction_denied ->
+        [true] macOS が認証のための対話を許可しませんでした。GUI の端末からキーリングを確認してください。
+       *[false] このセッションからキーリングを利用できるか確認してください。
+    } 再試行する前に azami config explain で選ばれる資格情報を確認してください。
+
+cli-message-notice-retrying-codex-thread-missing = 再試行待ちです。Worker の Codex の保存先に窓のセッションが見つかりません。
+cli-message-notice-expired-codex-thread-missing = 再試行の期限が切れました。Worker の Codex の保存先に窓のセッションが見つかりませんでした。
+cli-message-notice-deferred-codex-thread-missing = Worker の Codex の保存先に窓のセッションが見つかりませんでした。
+cli-message-notice-short-retrying-codex-thread-missing = 再試行待ち（Codex セッションなし）
+cli-message-notice-short-expired-codex-thread-missing = 期限切れ（Codex セッションなし）
+cli-message-notice-short-deferred-codex-thread-missing = Codex セッションなし

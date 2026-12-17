@@ -858,7 +858,7 @@ async fn notice_observation_gap(replace_generation: bool) {
                     session_id: offer.expected_session_id.clone(),
                     token_digest: [8; 32],
                 },
-                Some("native".into()),
+                (Some("native".into()), false),
                 Some(generation),
                 || Ok(()),
             )

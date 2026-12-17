@@ -63,7 +63,15 @@ pub(super) async fn run(
                 let result = result.map_err(|error| lookup_failure(error, &recovery))?;
                 return match result {
                     WireResult::Recorded(receipt) => {
-                        write_receipt(&receipt, json, language, &command_id, recovery)
+                        let canonical =
+                            receipt.message_id.strip_prefix("message:").ok_or_else(|| {
+                                message_failure(
+                                    ClientError::ProtocolIncompatible.into(),
+                                    WRITE_HELP,
+                                )
+                            })?;
+                        let recovery = lookup_command(&actor.run, canonical);
+                        write_receipt(&receipt, json, language, canonical, recovery)
                     }
                     WireResult::Announcement(receipt) => {
                         write_announcement(&receipt, json, language, &command_id, recovery)
@@ -81,6 +89,7 @@ pub(super) async fn run(
                 };
             }
             MessageCommand::Read(args) => {
+                let exact = args.message.is_some();
                 let action = Action::Read(Box::new(ReadTeamMessage {
                     message_id: args.message.unwrap_or_default(),
                     page_token: args.page_token.unwrap_or_default(),
@@ -115,6 +124,7 @@ pub(super) async fn run(
                     &page,
                     &read_command,
                     args.page_size,
+                    exact,
                     json,
                     language,
                 );
@@ -463,7 +473,7 @@ fn message_metadata_json(receipt: &TeamMessageReceipt) -> Value {
     result
 }
 
-fn notice_label(state: &str, short: bool) -> String {
+fn notice_label(state: &str, reason: Option<&str>, short: bool) -> String {
     let state = match state {
         "pending" => "pending",
         "binding_changed" => "binding-changed",
@@ -477,6 +487,12 @@ fn notice_label(state: &str, short: bool) -> String {
         "turn_started" => "turn-started",
         "input_unknown" => "unknown",
         _ => "unavailable",
+    };
+    let state = match (state, reason) {
+        ("retrying", Some("codex_thread_missing")) => "retrying-codex-thread-missing",
+        ("expired", Some("codex_thread_missing")) => "expired-codex-thread-missing",
+        ("deferred", Some("codex_thread_missing")) => "deferred-codex-thread-missing",
+        _ => state,
     };
     if short {
         format!("cli-message-notice-short-{state}")
@@ -501,8 +517,11 @@ fn notice_needs_follow_up(state: &str) -> bool {
     matches!(notice_status(state), "held" | "not_delivered" | "unknown")
 }
 
-fn add_notice_json(result: &mut Value, state: &str) {
+fn add_notice_json(result: &mut Value, state: &str, reason: Option<&str>) {
     result["notice_state"] = json!(state);
+    if let Some(reason) = reason {
+        result["notice_reason"] = json!(reason);
+    }
     result["notice_status"] = json!(notice_status(state));
 }
 
@@ -542,7 +561,11 @@ fn render_announcement(
             .map(|recipient| {
                 let mut result =
                     json!({"team_id": recipient.team_id, "member_id": recipient.member_id});
-                add_notice_json(&mut result, &recipient.notice_state);
+                add_notice_json(
+                    &mut result,
+                    &recipient.notice_state,
+                    recipient.notice_reason.as_deref(),
+                );
                 result
             })
             .collect();
@@ -571,7 +594,15 @@ fn render_announcement(
                 "{} / {}: {}",
                 recipient.team_id.escape_debug(),
                 recipient.member_id.escape_debug(),
-                render(language, &notice_label(&recipient.notice_state, true), &[])
+                render(
+                    language,
+                    &notice_label(
+                        &recipient.notice_state,
+                        recipient.notice_reason.as_deref(),
+                        true
+                    ),
+                    &[]
+                )
             )?;
         }
         if let Some(next) = next {
@@ -605,7 +636,11 @@ fn write_receipt(
     });
     let result = if json {
         let mut result = message_metadata_json(receipt);
-        add_notice_json(&mut result, &receipt.notice_state);
+        add_notice_json(
+            &mut result,
+            &receipt.notice_state,
+            receipt.notice_reason.as_deref(),
+        );
         if let Some(next) = next {
             result["notice_next"] = json!(next);
         }
@@ -622,7 +657,15 @@ fn write_receipt(
                 receipt.recipient_team_id.escape_debug(),
                 receipt.recipient_member_id.escape_debug(),
                 render(language, "cli-message-notice", &[]),
-                render(language, &notice_label(&receipt.notice_state, false), &[]),
+                render(
+                    language,
+                    &notice_label(
+                        &receipt.notice_state,
+                        receipt.notice_reason.as_deref(),
+                        false
+                    ),
+                    &[]
+                ),
             )?;
             if let Some(next) = next {
                 writeln!(output, "{next}")?;
@@ -648,6 +691,7 @@ fn write_page(
     page: &TeamMessagePage,
     command: &str,
     page_size: Option<u32>,
+    exact: bool,
     json: bool,
     language: Language,
 ) -> Result<(), Failure> {
@@ -678,24 +722,19 @@ fn write_page(
             .receipt
             .as_option()
             .ok_or_else(|| message_failure(ClientError::ProtocolIncompatible.into(), READ_HELP))?;
-        let sender = if receipt.operator_sender {
-            render(language, "cli-message-operator", &[])
-        } else {
-            format!(
-                "{} / {}",
-                receipt.source_team_id.escape_debug(),
-                receipt.source_member_id.escape_debug()
-            )
-        };
-        writeln!(
-            output,
-            "{}  {} → {} / {}",
-            receipt.message_id.escape_debug(),
-            sender,
-            receipt.recipient_team_id.escape_debug(),
-            receipt.recipient_member_id.escape_debug(),
-        )
-        .map_err(Failure::OutputFailed)?;
+        if !exact {
+            let sender = if receipt.operator_sender {
+                render(language, "cli-message-operator", &[])
+            } else {
+                format!(
+                    "{} / {}",
+                    receipt.source_team_id.escape_debug(),
+                    receipt.source_member_id.escape_debug()
+                )
+            };
+            writeln!(output, "{}  {sender}", receipt.message_id.escape_debug())
+                .map_err(Failure::OutputFailed)?;
+        }
         let body = item
             .body
             .as_deref()
@@ -768,6 +807,7 @@ mod tests {
             &page,
             "azami message read --team='run:fixture'",
             Some(1),
+            false,
             false,
             Language::English,
         )

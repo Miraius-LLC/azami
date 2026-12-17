@@ -17,7 +17,7 @@ than maintain a competing copy. `T`, `M`, `K`, `N` mean --team, --member, --task
 | member delete | T | Required M, repeatable | — | — | Members | O; remove explicit seats, never history |
 | member move | T | Explicit destination entries | — | — | ROLE=MEMBER entries, repeatable | O; --move ROLE=MEMBER repeatable; same Member/session; reject unfinished Tasks |
 | team close | Required explicit T | — | — | — | Team | O; never infer target; existing closure checks |
-| team abandon-input | Required explicit T | — | — | — | Team | O only; required --delivery evidence reference, --reason, --command-id |
+| team abandon-input | Required explicit T | — | — | — | Team | C or O; required --delivery evidence reference, --reason, --command-id |
 | team list | — | — | — | Optional N | None | O; all active same-owner Teams across Nodes; never a Team selector disguised as a filter |
 | member show | Optional T | M, default self; coordinator is symbolic target | — | — | Member | O; no selectors returns verified own seats as a list, including zero/multiple |
 | task list | T | — | — | — | None | Own requests, allowed paths, acceptance and cancellation notices; scoped multi-seat reads |
@@ -96,8 +96,8 @@ but must not advertise obsolete forms as accepted commands.
 
 | Deferred feature | Preserved decision, not Stage 1 help |
 | --- | --- |
-| [Team names](../name-teams/design.md) | Required positional name in team create NAME; exact name or ID for T; active name unique per Operator |
-| [Irreversible Team operations](../name-teams/design.md#confirm-irreversible-team-targets-before-writing) | Close, rename, abandon-input and future irreversible Team writes require an explicit immutable Team ID. Names locate the Team for inspection. Rename additionally requires --name and --command-id, with current coordinator or owning Operator authority. |
+| [Team names](../archive/2026-12-17-name-teams/design.md) | Required positional name in team create NAME; exact name or ID for T; active name unique per Operator |
+| [Irreversible Team operations](../archive/2026-12-17-name-teams/design.md#confirm-irreversible-team-targets-before-writing) | Close, rename, abandon-input and future irreversible Team writes require an explicit immutable Team ID. Names locate the Team for inspection. Rename additionally requires --name and --command-id, with current coordinator or owning Operator authority. |
 | Machine names | worker join --name/short-hostname default, worker rename, name-or-ID N |
 | Task titles | task create --title, authorized list/status display; Herdr window labels remain future integration |
 | Messages | Independent message write and message read; questions, replies and cross-Team coordinator contact belong here |
@@ -255,7 +255,7 @@ Tasks. Task close requires an explicit Task. Task create requires an explicit re
 is allowed subject to normal creation permission, but omission is never self.
 
 team close, task cancel and team abandon-input require explicit targets even with
-one candidate. The [Stage 2 naming contract](../name-teams/design.md#confirm-irreversible-team-targets-before-writing)
+one candidate. The [Stage 2 naming contract](../archive/2026-12-17-name-teams/design.md#confirm-irreversible-team-targets-before-writing)
 requires immutable Team IDs for irreversible Team writes. Explicit positional
 targets count. Task cancel's Team may be derived under normal own-context rules,
 but its Task is mandatory. Keep acting identity separate from --member and --task.
@@ -355,11 +355,11 @@ in one Stage 1 candidate; leave immutable historical messages unchanged.
 
 ## Stage 2 retained design constraints
 
-The [Team naming change](../name-teams/proposal.md) owns required names,
+The [Team naming change](../archive/2026-12-17-name-teams/proposal.md) owns required names,
 scoped allocation, exact resolution and recorded renames. Contact uses its
 immutable resolver.
 
-Machine names share the [Team name grammar](../name-teams/design.md#name-allocation-and-selection)
+Machine names share the [Team name grammar](../archive/2026-12-17-name-teams/design.md#name-allocation-and-selection)
 in a separate non-revoked-registration namespace.
 worker join --name defaults to valid short hostname with suffix allocation;
 disconnection does not release names. worker rename uses its own saved Worker

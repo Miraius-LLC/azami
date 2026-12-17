@@ -681,10 +681,20 @@ impl DeliveryInputPermit {
         expected_session_id: &str,
         connection_generation: &str,
     ) -> Option<std::time::Instant> {
+        self.deadline_for(delivery_id, expected_session_id, connection_generation)
+    }
+
+    /// Verify the permit scope and calculate the current local deadline.
+    pub fn deadline_for(
+        &self,
+        delivery_id: &str,
+        expected_session_id: &str,
+        connection_generation: &str,
+    ) -> Option<std::time::Instant> {
         // Sample Instant first so a pause between clock reads can only
         // shorten the deadline passed to the adapter.
         let now = Instant::now();
-        self.into_deadline_at(
+        self.deadline_at(
             delivery_id,
             expected_session_id,
             connection_generation,
@@ -693,8 +703,14 @@ impl DeliveryInputPermit {
         )
     }
 
-    fn into_deadline_at(
-        self,
+    /// Check the lease again immediately before issuing native input.
+    pub fn is_expired(&self) -> bool {
+        Instant::now() >= self.deadline
+            || suspend_aware_now().is_none_or(|now| now >= self.suspend_deadline)
+    }
+
+    fn deadline_at(
+        &self,
         delivery_id: &str,
         expected_session_id: &str,
         connection_generation: &str,
@@ -1085,19 +1101,35 @@ impl ConnectedWorker {
     /// Persists the hook binding before input. Keep the command ID on retries.
     pub async fn bind_delivery_session(
         &self,
-        mut request: BindDeliverySessionRequest,
+        request: BindDeliverySessionRequest,
     ) -> Result<String, ClientError> {
+        Ok(self
+            .bind_delivery_session_with_reference(request)
+            .await?
+            .event_id)
+    }
+
+    /// Persist the binding and report whether the proposed short reference was registered.
+    pub async fn bind_delivery_session_with_reference(
+        &self,
+        mut request: BindDeliverySessionRequest,
+    ) -> Result<azami_protocol::azami::v1::BindDeliverySessionResponse, ClientError> {
         if !self.supports_delivery_receipts() {
             return Err(ClientError::ProtocolIncompatible);
         }
         request.connection_generation.clone_from(&self.generation);
-        self.delivery_command(async |client, options| {
-            client
-                .bind_delivery_session_with_options(request.clone(), options)
-                .await
-                .map(|response| response.into_owned().event_id)
-        })
-        .await
+        let response = self
+            .delivery_reply(async |client, options| {
+                client
+                    .bind_delivery_session_with_options(request.clone(), options)
+                    .await
+                    .map(|response| response.into_owned())
+            })
+            .await?;
+        if response.event_id.is_empty() {
+            return Err(ClientError::ProtocolIncompatible);
+        }
+        Ok(response)
     }
 
     /// Request the sole admission for a bound Delivery in a single RPC attempt.
@@ -1108,6 +1140,19 @@ impl ConnectedWorker {
         expected_session_id: &str,
         bind_event_id: &str,
     ) -> Result<DeliveryInputPermit, ClientError> {
+        self.begin_delivery_input_with_body(delivery_id, expected_session_id, bind_event_id, false)
+            .await
+            .map(|(permit, _)| permit)
+    }
+
+    /// Request the input permit and, for a private route, its optional Message body.
+    pub async fn begin_delivery_input_with_body(
+        &self,
+        delivery_id: &str,
+        expected_session_id: &str,
+        bind_event_id: &str,
+        accepts_private_message_body: bool,
+    ) -> Result<(DeliveryInputPermit, Option<String>), ClientError> {
         if !self.delivery_input_supported {
             return Err(ClientError::ProtocolIncompatible);
         }
@@ -1116,6 +1161,7 @@ impl ConnectedWorker {
             expected_session_id: expected_session_id.to_owned(),
             connection_generation: self.generation.clone(),
             bind_event_id: bind_event_id.to_owned(),
+            accepts_private_message_body,
             ..Default::default()
         };
         let started = Instant::now();
@@ -1149,14 +1195,17 @@ impl ConnectedWorker {
         let deadline = started
             .checked_add(lease)
             .ok_or(ClientError::ProtocolIncompatible)?;
-        Ok(DeliveryInputPermit {
-            admission_event_id: response.admission_event_id,
-            delivery_id: delivery_id.to_owned(),
-            expected_session_id: expected_session_id.to_owned(),
-            connection_generation: self.generation.clone(),
-            deadline,
-            suspend_deadline,
-        })
+        Ok((
+            DeliveryInputPermit {
+                admission_event_id: response.admission_event_id,
+                delivery_id: delivery_id.to_owned(),
+                expected_session_id: expected_session_id.to_owned(),
+                connection_generation: self.generation.clone(),
+                deadline,
+                suspend_deadline,
+            },
+            response.private_message_body,
+        ))
     }
 
     /// Sends existing evidence. Retrying does not send any agent input.
@@ -1187,7 +1236,21 @@ impl ConnectedWorker {
             CallOptions,
         ) -> Result<String, ConnectError>,
     ) -> Result<String, ClientError> {
-        let event_id = with_one_retry(self.unary_budget, async |deadline| {
+        let event_id = self.delivery_reply(send).await?;
+        if event_id.is_empty() {
+            return Err(ClientError::ProtocolIncompatible);
+        }
+        Ok(event_id)
+    }
+
+    async fn delivery_reply<T>(
+        &self,
+        send: impl AsyncFn(
+            &WorkerServiceClient<OriginTransport>,
+            CallOptions,
+        ) -> Result<T, ConnectError>,
+    ) -> Result<T, ClientError> {
+        with_one_retry(self.unary_budget, async |deadline| {
             timeout_at(
                 deadline,
                 send(&self.client, call_options(&self.bearer, deadline)?),
@@ -1196,11 +1259,7 @@ impl ConnectedWorker {
             .map_err(|_| ClientError::DeadlineExceeded)?
             .map_err(delivery_rpc_error)
         })
-        .await?;
-        if event_id.is_empty() {
-            return Err(ClientError::ProtocolIncompatible);
-        }
-        Ok(event_id)
+        .await
     }
 
     /// Whether the server supports a typed oversized-payload deferral.
@@ -1967,7 +2026,7 @@ impl Client {
         .await
     }
 
-    /// Record an unknown input outcome using the Run Operator's credential.
+    /// Record an unknown input outcome using the authenticated caller's credential.
     pub async fn abandon_delivery_input(
         &self,
         request: AbandonDeliveryInputRequest,
@@ -3151,7 +3210,7 @@ fn acknowledged_input_permit_expires_during_host_suspend() {
         (None, Duration::ZERO),
     ] {
         assert_eq!(
-            permit().into_deadline_at("delivery", "session", "generation", awake_now, reading),
+            permit().deadline_at("delivery", "session", "generation", awake_now, reading),
             Some((awake_now + remaining).into_std()),
         );
     }

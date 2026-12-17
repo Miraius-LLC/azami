@@ -3,7 +3,7 @@
 ## Context
 
 Stage 1 uses opaque `run:` IDs and the authorized directory leaves
-`team_name` empty. The [Stage 1 command table](../rename-run-to-team/design.md)
+`team_name` empty. The [Stage 1 command table](../../rename-run-to-team/design.md)
 owns current syntax and names this change as the Stage 2 extension. This
 design applies to the coordinated v0.0.3 launch with a fresh Ledger.
 During development replacement, a recognized pre-naming Ledger receives

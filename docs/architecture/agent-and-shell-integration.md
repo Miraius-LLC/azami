@@ -158,7 +158,7 @@ for that Delivery. A socket write leaves the handoff outcome unknown
 until a matching Receipt or explicit reconciliation resolves it.
 Silence alone does not make resending safe.
 If the input remains unresolved after the input lease and grace period,
-the Operator can record the reason with `azami team abandon-input`.
+the current coordinator can record the reason with `azami team abandon-input` from their verified seat.
 Use the original Team and Delivery IDs, and a reason that describes the
 missing evidence. If a Result is already recorded, the coordinator can
 then close that same Task. Abandonment preserves the Result and records
@@ -282,6 +282,15 @@ With the manifest linked in a development Herdr session, use
 `herdr plugin action invoke azami.open`. Tab and Shift+Tab switch views.
 Escape backs out of editing and review or closes the popup. An optional
 shortcut can bind the `azami.open` plugin action to any unused Herdr key.
+
+The picker is for human operation. Teams can read using the saved
+Operator credential. Opening the picker only reads, and any Operator
+write offered in the picker requires a person to confirm with a key
+inside the screen. An agent can invoke the Herdr action, and Herdr can
+instead open the picker as a regular pane that its pane API can inspect
+and control. Agents must follow Azami's rule against typing into
+windows, including driving either form of the picker with send-keys.
+The picker relies on that rule for the origin of keystrokes.
 
 ### Create a Team from Picker
 

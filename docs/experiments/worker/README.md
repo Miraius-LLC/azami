@@ -18,6 +18,7 @@ Experiments for the Worker in `apps/worker`.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-17 | Latency | Verify Codex thread lookup on the queue endpoint | Adopted | Only the live queue endpoint found the fresh thread. Its warm reads completed within the probe budget without starting another Codex process. | [Record](../worker/codex-store-route-probe.md#preregistration) |
 | 2026-12-15 | Diagnosis | Diagnose managed Worker startup with software SHA-256 | Adopted | Optimizing the existing SHA-256 implementation keeps the same image checks within the existing deadline on the tested Linux configuration. | [Record](../worker/managed-startup-sha256.md#preregistration) |
 | 2026-12-15 | Latency | Measure the private Message notice queue | Adopted | Three slots cut the median paired four-Message burst by 2.69 s outbound and 2.98 s inbound, with each notice enqueued once. | [Record](../worker/message-notice-burst.md#preregistration) |
 
@@ -33,8 +34,15 @@ Experiments for the Worker in `apps/worker`.
 | 2026-12-12 | Diagnosis | Measure the installed Codex Receipt hook deadline margin | On hold | Measure startup through exit under a missing or unresponsive Worker before changing the hook deadline or diagnostic lifecycle. | [Record](../decisions/measure-codex-receipt-hook-deadline-margin.md#trial-record) |
 | 2026-12-12 | Diagnosis | Use the connected Worker deadline for Delivery recovery | On hold | A Worker override can diverge from the recovery estimate. Define how to share the effective budget and bound the wait before changing behavior. | [Record](../decisions/use-worker-deadline-for-delivery-recovery.md#trial-record) |
 
+## Stopped
+
+| Date | Category | Title | Decision | Reason | Details |
+| --- | --- | --- | --- | --- | --- |
+| 2026-12-17 | Latency | Attempt a raw stdio proxy probe against the Codex control socket | Stopped | No response arrived before the harness deadline because the control socket expects WebSocket framing. | [Record](../worker/codex-store-route-probe.md#stopped-attempt) |
+
 ## Revisit conditions
 
+- **Attempt a raw stdio proxy probe against the Codex control socket** — Repeat only if a Codex release exposes a documented newline-framed Unix control endpoint. ([Record](../worker/codex-store-route-probe.md#stopped-attempt))
 - **Measure Codex native queue pickup in an idle standalone session** — Repeat external and same-owner sends at matched polling phases, then validate one turn and one genuine Worker Receipt per enqueue. ([Record](../worker/codex-native-queue-pickup.md#preregistration))
 - **Compare Codex external queue pickup with direct App Server submission** — Verify window-specific seat context and Receipt handling on the actual Herdr setup before an opt-in trial. ([Record](../worker/codex-native-queue-pickup.md#shared-app-server-preregistration))
 - **Measure one Codex App Server per Herdr pane** — Compare a supervised launcher with native Codex queue polling improvements, including real Worker Receipt validation and terminal recovery. ([Record](../worker/codex-native-queue-pickup.md#per-pane-app-server-preregistration))

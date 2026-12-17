@@ -1897,7 +1897,7 @@ async fn input_admission_requires_the_specialized_writer_and_expires_durably() {
     assert_eq!(admission.abandon_after_ms, occurred_at + 60_001);
     assert_eq!(
         f.storage
-            .append_delivery_input_abandonment(&abandon, &f.operator, |_, _, _| Ok(()))
+            .append_delivery_input_abandonment(&abandon, &f.operator, None, |_, _, _| Ok(()))
             .await,
         Err(LedgerError::DeliveryTransition(
             TransitionError::DeliveryInputLeaseActive {
@@ -1926,15 +1926,20 @@ async fn input_admission_requires_the_specialized_writer_and_expires_durably() {
     assert_eq!(changed.rows_affected(), 1);
     let held = f
         .storage
-        .append_delivery_input_abandonment(&abandon, &f.operator, |admitted, deadline, now| {
-            assert_eq!((admitted, deadline), (1, 2));
-            assert!(now > deadline);
-            Err(LedgerError::DeliveryTransition(
-                TransitionError::DeliveryInputLeaseActive {
-                    abandon_after_ms: now + 1,
-                },
-            ))
-        })
+        .append_delivery_input_abandonment(
+            &abandon,
+            &f.operator,
+            None,
+            |admitted, deadline, now| {
+                assert_eq!((admitted, deadline), (1, 2));
+                assert!(now > deadline);
+                Err(LedgerError::DeliveryTransition(
+                    TransitionError::DeliveryInputLeaseActive {
+                        abandon_after_ms: now + 1,
+                    },
+                ))
+            },
+        )
         .await;
     assert!(matches!(
         held,
@@ -1960,12 +1965,12 @@ async fn input_admission_requires_the_specialized_writer_and_expires_durably() {
     ));
     let recorded = f
         .storage
-        .append_delivery_input_abandonment(&abandon, &f.operator, |_, _, _| Ok(()))
+        .append_delivery_input_abandonment(&abandon, &f.operator, None, |_, _, _| Ok(()))
         .await
         .unwrap();
     assert_eq!(
         f.storage
-            .append_delivery_input_abandonment(&abandon, &f.operator, |_, _, _| Ok(()))
+            .append_delivery_input_abandonment(&abandon, &f.operator, None, |_, _, _| Ok(()))
             .await
             .unwrap(),
         recorded

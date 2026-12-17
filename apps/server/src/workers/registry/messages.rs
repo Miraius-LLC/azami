@@ -74,6 +74,7 @@ impl DeliveryRecovery {
                         &offer.delivery,
                         (&self.node, &self.generation),
                         offer.attempt,
+                        false,
                         (&self.credential.0, &self.credential.1),
                         || {
                             self.connections
@@ -105,9 +106,11 @@ impl DeliveryRecovery {
                 purpose: DeliveryPurpose::TeamMessage.into(),
                 notice_attempt: offer.attempt,
                 short_reference,
+                destination_team_name: offer.destination_team_name.unwrap_or_default(),
                 message: Message {
                     message_id: offer.message_id,
                     source_team_id: offer.source_team_id,
+                    source_team_name: offer.source_team_name.unwrap_or_default(),
                     source_member_id: offer.source_member_id,
                     operator_sender: offer.operator_sender,
                     announcement: offer.announcement,

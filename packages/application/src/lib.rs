@@ -3,7 +3,9 @@
 mod authorization;
 mod member_status;
 mod team_directory;
-pub use team_directory::{TeamDirectory, TeamDirectoryEntry, authorize_team_directory};
+pub use team_directory::{
+    TeamDirectory, TeamDirectoryEntry, authorize_team_directory, member_team_directory_owner,
+};
 mod run_commands;
 mod run_reads;
 pub use member_status::{
@@ -15,9 +17,9 @@ pub use run_commands::{
     DeliveryCommand, DeliveryReceiptError, DeliveryReceiptEvidence, RunCommand, RunCommandError,
 };
 pub use run_reads::{
-    DeliveryAbandonmentNotice, DeliveryDeferralNotice, DeliveryPendingNotice, DeliveryReadReceipt,
-    InboxEntry, InboxKind, InboxPage, ReadRunError, RunStatus, TaskCancellation, TaskReportEntry,
-    TaskReportPage, WaitReportItemError,
+    DeliveryAbandonmentNotice, DeliveryAbandonmentSource, DeliveryDeferralNotice,
+    DeliveryPendingNotice, DeliveryReadReceipt, InboxEntry, InboxKind, InboxPage, ReadRunError,
+    RunStatus, TaskCancellation, TaskReportEntry, TaskReportPage, WaitReportItemError,
 };
 
 use std::sync::Arc;

@@ -632,6 +632,16 @@ fn executable_localizes_root_and_nested_help_using_display_precedence() {
             &["Read Worker deployment settings", "--config"][..],
         ),
         (
+            &["--lang", "en", "task", "wait", "--help"][..],
+            "ja",
+            &["azami task wait -p", "--after=0", "A new conversation"][..],
+        ),
+        (
+            &["--lang", "ja", "task", "wait", "--help"][..],
+            "en",
+            &["azami task wait -p", "--after=0", "新しい会話"][..],
+        ),
+        (
             &["--lang", "ja", "--help"][..],
             "en",
             &[
@@ -6272,7 +6282,7 @@ mod worker_connection {
         });
 
         let invoke_with_format =
-            |pane: &str, prefix: &[&str], args: &[&str], body: Option<&'static str>| {
+            |pane: &str, prefix: &[&str], args: &[&str], body: Option<&str>| {
                 let mut command = fixture.directory.azami();
                 if addition == Addition::Messages && ["work-a-pane", "work-b-pane"].contains(&pane)
                 {
@@ -6286,6 +6296,7 @@ mod worker_connection {
                     .args(args)
                     .stdout(Stdio::piped())
                     .stderr(Stdio::piped());
+                let body = body.map(str::to_owned);
                 tokio::task::spawn_blocking(move || {
                     if let Some(body) = body {
                         let mut child = command.stdin(Stdio::piped()).spawn().unwrap();
@@ -6301,7 +6312,7 @@ mod worker_connection {
                     }
                 })
             };
-        let invoke = |pane: &str, args: &[&str], body: Option<&'static str>| {
+        let invoke = |pane: &str, args: &[&str], body: Option<&str>| {
             invoke_with_format(pane, &["--json"], args, body)
         };
         let invoke_seated = |pane: &str, args: &[&str]| {
@@ -6411,21 +6422,15 @@ mod worker_connection {
             let next_line = format!("next: {next}");
             assert_eq!(text.lines().filter(|line| *line == next_line).count(), 1);
             assert!(!text.contains("missing-peer"), "{text}");
-            let (language, language_flag, recorded_label, notice_label) =
+            let (language, language_flag, recorded_label) =
                 if fixture.database_url.starts_with("postgres") {
                     (
                         azami_cli::Language::Japanese,
                         "ja",
                         "メッセージを記録しました",
-                        "宛てに非公開メッセージが届いています",
                     )
                 } else {
-                    (
-                        azami_cli::Language::English,
-                        "en",
-                        "Recorded Message",
-                        "A private Team message is available",
-                    )
+                    (azami_cli::Language::English, "en", "Recorded Message")
                 };
             let grant = operator.grant_worker_pairing().await.unwrap();
             let recipient = Client::enroll_worker(&fixture.origin, 4_000, grant.pairing_input)
@@ -6677,8 +6682,11 @@ mod worker_connection {
             let listener = UnixListener::bind(&native_path).unwrap();
             let host = MessageFixtureHost {
                 path: native_path,
-                fail_first_socket: Arc::new(AtomicBool::new(true)),
+                fail_first_socket: Arc::new(AtomicBool::new(
+                    !fixture.database_url.starts_with("postgres"),
+                )),
             };
+            let codex_retry = fixture.database_url.starts_with("postgres");
             let observation_host = Box::new(host.clone());
             let timing = azami_config::WorkerDeployment::default().resolve().unwrap();
             let catalog = azami_worker::native_input::runtime_catalog(language).unwrap();
@@ -6697,6 +6705,7 @@ mod worker_connection {
             .unwrap()
             .with_delivery_offers();
             let worker_task = Box::pin(async move {
+                let first_store_mismatch = AtomicBool::new(codex_retry);
                 Box::pin(azami_worker::run_connection_with_worker_and_receipts(
                     &receiving_client,
                     timing,
@@ -6706,6 +6715,18 @@ mod worker_connection {
                     },
                     async |worker, gate, offer| {
                         wired.send((worker.clone(), offer.clone())).await.unwrap();
+                        if first_store_mismatch.swap(false, std::sync::atomic::Ordering::SeqCst) {
+                            assert_eq!(offer.notice_attempt, 1);
+                            worker.report_delivery_deferral(azami_client::ReportDeliveryDeferralRequest {
+                                command_id: format!("codex-store-fixture:{}", offer.delivery_id),
+                                delivery_id: offer.delivery_id,
+                                reason: azami_client::DeliveryDeferralReason::NoEligibleNativeRoute.into(),
+                                waiting_detail: azami_client::DeliveryWaitingDetail::CodexThreadMissing.into(),
+                                notice_retry_attempt: 1,
+                                ..Default::default()
+                            }).await?;
+                            return Ok(());
+                        }
                         if offer.notice_attempt == 2 {
                             allow_retry.acquire().await.unwrap().forget();
                         }
@@ -6736,7 +6757,13 @@ mod worker_connection {
                 assert_eq!(first.delivery_id, offer.delivery_id);
                 assert_eq!(first.notice_attempt, 1);
                 assert_eq!(offer.notice_attempt, 2);
-                assert_eq!(notice_lookup().await["notice_state"], "pending");
+                let waiting = notice_lookup().await;
+                if codex_retry {
+                    assert_eq!(waiting["notice_state"], "retrying");
+                    assert_eq!(waiting["notice_reason"], "codex_thread_missing");
+                } else {
+                    assert_eq!(waiting["notice_state"], "pending");
+                }
                 let hold_admission =
                     || proxy.hold_next("POST /azami.v1.WorkerService/BeginDeliveryInput ".into());
                 let paused = hold_admission();
@@ -6846,13 +6873,27 @@ mod worker_connection {
                     .and_then(|suffix| suffix.get(..8))
                     .expect("generated Message identity");
                 assert_eq!(offer.short_reference, reference);
-                assert!(
+                assert_eq!(
                     rendered
                         .lines()
-                        .any(|line| line == format!("azami message read {reference}")),
-                    "native text must include the short read command: {rendered}"
+                        .filter(|line| *line == PRIVATE_TEXT)
+                        .count(),
+                    1
                 );
-                assert!(!rendered.contains(PRIVATE_TEXT));
+                assert!(!rendered.contains("azami message read"));
+                let body = rendered
+                    .strip_prefix("<cross-session-message from-mode=\"default\">\n")
+                    .and_then(|body| body.strip_suffix("\n</cross-session-message>"))
+                    .unwrap();
+                assert!(
+                    body.lines()
+                        .last()
+                        .unwrap()
+                        .starts_with("[azami-delivery:v3 ")
+                );
+                let frame = azami_message::DeliveryFrame::parse(body).unwrap();
+                assert_eq!(frame.delivery_id().len(), 8);
+                assert_eq!(frame.delivery_id(), frame.correlation_token());
                 let denied = invoke_seated(
                     "work-b-pane",
                     &["message", "read", &message.message_id, "--team", target],
@@ -6879,19 +6920,22 @@ mod worker_connection {
                 let short: serde_json::Value = serde_json::from_slice(&short.stdout).unwrap();
                 assert_eq!(short["result"]["messages"][0]["body"], PRIVATE_TEXT);
                 let text = String::from_utf8(read.stdout).unwrap();
-                assert!(text.contains(PRIVATE_TEXT), "{text}");
-                assert!(text.contains(run), "{text}");
-                assert!(rendered.contains(notice_label));
+                assert_eq!(text, format!("{PRIVATE_TEXT}\n"));
+                assert_eq!(
+                    short["result"]["messages"][0]["message_id"],
+                    message.message_id
+                );
+                assert_eq!(short["result"]["messages"][0]["recipient_team_id"], target);
                 assert!(
-                    rendered.contains(&format!("{run} / leader")),
+                    rendered.contains("member-cli/leader"),
                     "notice must identify the original sender"
                 );
                 println!(
                     "notice ({language_flag}): {}",
                     rendered
                         .lines()
-                        .filter(|line| line.contains(notice_label)
-                            || line.contains("azami message read"))
+                        .filter(|line| *line == "member-cli/leader"
+                            || line.starts_with("[azami-delivery:"))
                         .collect::<Vec<_>>()
                         .join("\n")
                 );
@@ -6923,6 +6967,19 @@ mod worker_connection {
                 assert_eq!(result["result"]["notice_state"], "input_unknown");
                 assert_eq!(result["result"]["notice_status"], "unknown");
                 assert_eq!(result["result"]["command_id"], command);
+                let mut short_lookup = fixture.directory.azami();
+                short_lookup
+                    .env("HERDR_PANE_ID", "lead-pane")
+                    .env(azami_config::WORKER_PROVIDER_SOCKET_ENV, &socket)
+                    .args(["--json", "message", "write", "--team", run, "-c", reference])
+                    .stdin(std::fs::File::open("/dev/null").unwrap());
+                let output = tokio::task::spawn_blocking(move || short_lookup.output().unwrap())
+                    .await
+                    .unwrap();
+                assert!(output.status.success(), "{output:?}");
+                let short_result: serde_json::Value =
+                    serde_json::from_slice(&output.stdout).unwrap();
+                assert_eq!(short_result, result);
                 let storage = azami_storage::Storage::connect(&fixture.database_url)
                     .await
                     .unwrap();
@@ -7009,9 +7066,20 @@ mod worker_connection {
                 assert_eq!(mailbox["result"]["messages"][0]["body"], REPLY);
                 println!("reply ({language_flag}): {}", reply.trim());
                 const ANNOUNCEMENT: &str = "Scheduled maintenance fixture";
-                for (args, operator_sender, count) in [
-                    (&["message", "write", "--all", "--team", run][..], false, 1),
-                    (&["message", "write", "--all", "--operator"][..], true, 2),
+                let long_announcement = ANNOUNCEMENT.repeat(100);
+                for (args, operator_sender, count, body) in [
+                    (
+                        &["message", "write", "--all", "--team", run][..],
+                        false,
+                        1,
+                        ANNOUNCEMENT,
+                    ),
+                    (
+                        &["message", "write", "--all", "--operator"][..],
+                        true,
+                        2,
+                        long_announcement.as_str(),
+                    ),
                 ] {
                     if operator_sender {
                         let mut source_panes = panes();
@@ -7035,7 +7103,7 @@ mod worker_connection {
                             .await
                             .unwrap();
                     }
-                    let output = invoke("lead-pane", args, Some(ANNOUNCEMENT)).await.unwrap();
+                    let output = invoke("lead-pane", args, Some(body)).await.unwrap();
                     assert!(output.status.success(), "{output:?}");
                     assert!(!String::from_utf8_lossy(&output.stdout).contains(ANNOUNCEMENT));
                     let result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
@@ -7061,9 +7129,9 @@ mod worker_connection {
                     let native: serde_json::Value = serde_json::from_slice(&notice).unwrap();
                     let rendered = native["message"]["content"].as_str().unwrap();
                     assert_eq!(native["session_id"], MessageFixtureHost::NATIVE_ID);
-                    assert!(rendered.contains("azami message read"));
+                    assert_eq!(rendered.contains("azami message read"), operator_sender);
                     assert!(!rendered.contains("Reply by Message") && !rendered.contains("返信"));
-                    assert!(!rendered.contains(ANNOUNCEMENT));
+                    assert_eq!(rendered.contains(ANNOUNCEMENT), !operator_sender);
                     assert_eq!(rendered.contains("Operator"), operator_sender);
                     let mail = invoke_seated(
                         "work-a-pane",
@@ -7073,7 +7141,7 @@ mod worker_connection {
                     .unwrap();
                     assert!(mail.status.success(), "{mail:?}");
                     let mail: serde_json::Value = serde_json::from_slice(&mail.stdout).unwrap();
-                    assert_eq!(mail["result"]["messages"][0]["body"], ANNOUNCEMENT);
+                    assert_eq!(mail["result"]["messages"][0]["body"], body);
                     assert_eq!(
                         mail["result"]["messages"][0]["source_mode"] == "operator",
                         operator_sender
@@ -8230,6 +8298,17 @@ mod worker_connection {
             .await
             .unwrap();
         let coordinator = Client::new(&fixture.origin, 4_000, credential).unwrap();
+        let wrong_team = coordinator
+            .abandon_delivery_input(azami_client::AbandonDeliveryInputRequest {
+                run_id: "run:another-team".into(),
+                delivery_id: "a1b2c3d4".into(),
+                reason: "Unconfirmed input".into(),
+                command_id: "abandon-outside-team".into(),
+                ..Default::default()
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(wrong_team.code(), "run_actor_required");
         for command_id in ["invalid\ncommand-id", "invalid\tcommand-id", "  "] {
             let error = coordinator
                 .create_task(azami_client::CreateAssignmentRequest {
@@ -8367,10 +8446,11 @@ mod worker_connection {
         let delivered =
             azami_worker::native_input::render_delivery_text(&offer, &token, &catalog).unwrap();
         let expected_header = format!(
-            "Team: {run} | Member: reviewer | Azami Task: task:assign-fixture\nReport (stdin): azami task write --team='{run}' --task='task:assign-fixture' --kind result\nScope and acceptance: azami task list --team='{run}' --json"
+            "Task task:assign-fixture · {}/reviewer\nReport (stdin): azami task write --team='{run}' --task='task:assign-fixture' --kind result\nScope and acceptance: azami task list --team='{run}' --json",
+            run.trim_start_matches("run:")
         );
         let expected_delivery = format!(
-            "{expected_header}\nCheck the scope before working. No manual receipt operation is needed.\nSend your actual result on stdin. For progress or blockers, use --kind progress and say what help you need.\nFollow the next command shown in the error. Check recorded state before retrying an uncertain report. If reporting is unavailable, tell the coordinator here.\n\nReview the change\n\n[azami-delivery:v1 delivery:assign-fixture {token}]"
+            "{expected_header}\n\nReview the change\n\n[azami-delivery:v1 delivery:assign-fixture {token}]"
         );
 
         let add_args = [
@@ -9582,19 +9662,24 @@ mod worker_connection {
         .unwrap();
         assert!(report.status.success(), "{report:?}");
         let session = r#"["fixture","codex","review-session"]"#;
+        use sha2::{Digest as _, Sha256};
+        let reference = "a1b2c3d4";
+        let reference_digest = Sha256::digest(reference).to_vec();
         let bind = worker
-            .bind_delivery_session(BindDeliverySessionRequest {
+            .bind_delivery_session_with_reference(BindDeliverySessionRequest {
                 command_id: "bind-input-fixture".into(),
                 delivery_id: delivery.into(),
                 session_id: session.into(),
                 token_digest: vec![7; 32],
+                short_reference_digest: reference_digest.clone(),
                 native_session_id: Some("review-session".into()),
                 ..Default::default()
             })
             .await
             .unwrap();
+        assert!(bind.short_reference_registered);
         worker
-            .begin_delivery_input(delivery, session, &bind)
+            .begin_delivery_input(delivery, session, &bind.event_id)
             .await
             .unwrap();
 
@@ -9630,6 +9715,7 @@ mod worker_connection {
             "Do not resend based on silence",
             "azami team abandon-input",
             "input lease and grace period",
+            "check whether it has already started in the target pane",
             "azami task list",
             "azami task write",
         ];
@@ -9642,6 +9728,7 @@ mod worker_connection {
             "再送しない",
             "azami team abandon-input",
             "入力リースと猶予期間",
+            "対象のペインですでに作業が始まっていないか確認",
             "azami task list",
             "azami task write",
         ] {
@@ -9750,18 +9837,18 @@ mod worker_connection {
         let abandon = [
             "team",
             "abandon-input",
-            "--operator",
             "--team",
             run,
             "--delivery",
-            delivery,
+            reference,
             "--reason",
             "The Worker could not confirm the input",
             "--command-id",
             "abandon-fixture",
         ];
+        let operator_abandon: Vec<_> = abandon.iter().copied().chain(["--operator"]).collect();
         let (early, early_ja) = tokio::join!(
-            invoke("lead-pane", &abandon, None),
+            invoke("lead-pane", &operator_abandon, None),
             invoke_with_format("lead-pane", &["--lang", "ja"], &abandon, None),
         );
         let early = early.unwrap();
@@ -9811,21 +9898,46 @@ mod worker_connection {
         );
         tokio::time::sleep(remaining).await;
 
-        let abandoned = invoke("lead-pane", &abandon, None).await.unwrap();
+        let before = source_history().await;
+        let mut wrong_team = abandon;
+        wrong_team[3] = "run:another-team";
+        let (wrong_member, wrong_team) = tokio::join!(
+            invoke_seated("review-pane", &abandon),
+            invoke_seated("lead-pane", &wrong_team),
+        );
+        let wrong_member = wrong_member.unwrap();
+        let wrong_team = wrong_team.unwrap();
+        assert_eq!(wrong_member.status.code(), Some(6), "{wrong_member:?}");
+        assert!(!wrong_team.status.success(), "{wrong_team:?}");
+        assert_eq!(source_history().await, before);
+
+        let abandoned = invoke_seated("lead-pane", &abandon).await.unwrap();
         assert!(abandoned.status.success(), "{abandoned:?}");
         let outcome = String::from_utf8_lossy(&abandoned.stdout);
         assert!(
             outcome.contains(r#""delivery_id":"delivery:assign-input-fixture""#),
             "{outcome}"
         );
-        let replay = invoke("lead-pane", &abandon, None).await.unwrap();
+        let mut full_reference = abandon;
+        full_reference[5] = delivery;
+        let replay = invoke_seated("lead-pane", &full_reference).await.unwrap();
         assert!(replay.status.success(), "{replay:?}");
         assert_eq!(replay.stdout, abandoned.stdout);
+        let mut another_command = abandon;
+        another_command[9] = "abandon-already-resolved";
+        let resolved = invoke_seated("lead-pane", &another_command).await.unwrap();
+        assert_eq!(resolved.status.code(), Some(5), "{resolved:?}");
+        let after = source_history().await;
+        let [event] = &after[before.len()..] else {
+            panic!("expected exactly one event after abandoning and replaying");
+        };
+        assert_eq!(event.entry.command_id.as_deref(), Some("abandon-fixture"));
+        assert_eq!(event.entry.actor.member.as_ref().unwrap().0, "leader");
         let status = operator_status().await;
         for field in [
             r#""abandoned_deliveries":1"#,
             r#""latest_pending_delivery":null"#,
-            r#""reason_code":"operator_reported_unknown_outcome""#,
+            r#""reason_code":"coordinator_reported_unknown_outcome""#,
             r#""detail":"The Worker could not confirm the input""#,
         ] {
             assert!(status.contains(field), "{status}");
@@ -9836,7 +9948,7 @@ mod worker_connection {
         assert!(inbox.contains(r#""delivery_abandonment":{"#), "{inbox}");
         assert!(!inbox.contains(r#""guidance""#), "{inbox}");
         assert!(
-            inbox.contains(r#""reason_code":"operator_reported_unknown_outcome""#),
+            inbox.contains(r#""reason_code":"coordinator_reported_unknown_outcome""#),
             "{inbox}"
         );
         let inbox_ja = invoke_with_format("lead-pane", &["--lang", "ja"], &coordinator_inbox, None)
@@ -11081,11 +11193,12 @@ mod worker_connection {
 
         // Reconcile the already-bound native hook after a server outage.
         // The existing Received evidence and the terminal Run stay intact.
-        let command_id = format!("hook-turn-started:{delivery}");
-        let mut request = Some(RecordDeliveryReceiptRequest {
+        let before_reconnect = source_history().await;
+        let command_id = format!("hook-turn-started:{reference}");
+        let late_hook = RecordDeliveryReceiptRequest {
             command_id: command_id.clone(),
             receipt: DeliveryReceipt {
-                delivery_id: delivery.into(),
+                delivery_id: reference.into(),
                 stage: ReceiptStage::TurnStarted.into(),
                 source: ReceiptSource::AgentHook.into(),
                 ..Default::default()
@@ -11093,12 +11206,14 @@ mod worker_connection {
             .into(),
             hook_evidence: azami_client::DeliveryHookEvidence {
                 session_id: "review-session".into(),
-                token_digest: vec![7; 32],
+                token_digest: reference_digest,
                 ..Default::default()
             }
             .into(),
+            require_input_admission: true,
             ..Default::default()
-        });
+        };
+        let mut request = Some(late_hook.clone());
 
         herdr.abort();
         assert!(herdr.await.unwrap_err().is_cancelled());
@@ -11160,6 +11275,37 @@ mod worker_connection {
         let (result, ()) = tokio::join!(foreground, recover);
         result.unwrap();
         let resumed = resumed_server.unwrap();
+        let after_reconnect = source_history().await;
+        let [event] = &after_reconnect[before_reconnect.len()..] else {
+            panic!("expected exactly one late hook event after reconnect");
+        };
+        assert_eq!(
+            &after_reconnect[..before_reconnect.len()],
+            &before_reconnect
+        );
+        let azami_formation::RunTransition::RecordDeliveryReceipt {
+            delivery: canonical,
+            receipt,
+            ..
+        } = &event.entry.event.transition
+        else {
+            panic!("expected a late hook Receipt");
+        };
+        assert_eq!(canonical.0, delivery);
+        assert!(receipt.after_run_end);
+        let replay_worker = worker_client
+            .connect_input_worker(self::report(), true)
+            .await
+            .unwrap();
+        let replayed = replay_worker
+            .record_delivery_receipt(late_hook)
+            .await
+            .unwrap();
+        assert_eq!(replayed, receipt.event_id);
+        assert_eq!(source_history().await, after_reconnect);
+        let status: serde_json::Value = serde_json::from_str(&operator_status().await).unwrap();
+        assert_eq!(status["result"]["ended"], true);
+        assert_eq!(status["result"]["abandoned_deliveries"], 1);
         if addition == Addition::New {
             let restarted_status: serde_json::Value =
                 serde_json::from_str(&operator_status().await).unwrap();
@@ -12705,61 +12851,62 @@ fn installed_codex_hook_records_an_unreachable_worker_and_fails_open() {
 #[cfg(unix)]
 #[test]
 fn installed_claude_hook_keeps_only_the_latest_private_forwarding_failure() {
-    use std::{io::Write as _, os::unix::fs::PermissionsExt as _, process::Stdio};
+    use std::{fs, os::unix::fs::PermissionsExt as _};
 
-    let fixture = ServerConfigFixture::new("claude-hook-diagnostic");
-    let claude = fixture.0.join("claude");
-    let codex = fixture.0.join("codex");
+    let fixture = tempfile::tempdir_in("/tmp").unwrap();
+    let root = fixture.path();
+    let claude = root.join("claude");
+    let codex = root.join("codex");
     let diagnostic = claude.join("azami-hook-receipt-error.log");
-    let runtime = tempfile::tempdir_in("/tmp").unwrap();
-    let install = fixture
-        .azami()
+    let child_command = |program: &str| {
+        let mut command = Command::new(program);
+        command
+            .env_clear()
+            .current_dir(root)
+            .env("HOME", root)
+            .env("CLAUDE_CONFIG_DIR", &claude)
+            .env("CODEX_HOME", &codex)
+            .env("XDG_RUNTIME_DIR", root);
+        command
+    };
+    let install = child_command(env!("CARGO_BIN_EXE_azami"))
         .args(["hooks", "install"])
-        .env("HOME", &fixture.0)
-        .env("CLAUDE_CONFIG_DIR", &claude)
-        .env("CODEX_HOME", &codex)
-        .env("XDG_RUNTIME_DIR", runtime.path())
         .output()
         .unwrap();
     assert!(install.status.success(), "{install:?}");
-    let settings = std::fs::read_to_string(claude.join("settings.json")).unwrap();
+    let settings = fs::read_to_string(claude.join("settings.json")).unwrap();
+    let input = root.join("prompt.json");
     let run = |prompt: String| {
-        let mut child = Command::new("/bin/sh")
-            .args(["-c", installed_receipt_hook(&settings)])
-            .env_clear()
-            .env("HOME", &fixture.0)
-            .env("CLAUDE_CONFIG_DIR", &claude)
-            .env("XDG_RUNTIME_DIR", runtime.path())
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
         let payload = serde_json::json!({
             "hook_event_name": "UserPromptSubmit",
             "session_id": "private-session",
             "prompt": prompt,
         });
-        write!(child.stdin.take().unwrap(), "{payload}").unwrap();
-        let result = child.wait_with_output().unwrap();
+        // Make the complete submission available before the hook starts its deadline.
+        fs::write(&input, payload.to_string()).unwrap();
+        let result = child_command("/bin/sh")
+            .args(["-c", installed_receipt_hook(&settings)])
+            .stdin(fs::File::open(&input).unwrap())
+            .output()
+            .unwrap();
         assert!(result.status.success(), "{result:?}");
         assert!(result.stdout.is_empty() && result.stderr.is_empty());
     };
     run("ordinary prompt".into());
     assert!(!diagnostic.exists());
-    std::fs::write(&diagnostic, "previous failure\n").unwrap();
+    fs::write(&diagnostic, "previous failure\n").unwrap();
     let token = "a".repeat(64);
     run(format!(
         "<cross-session-message from-mode=\"default\">\nprivate body\n\n[azami-delivery:v1 delivery:42 {token}]\n</cross-session-message>"
     ));
-    let record = std::fs::read_to_string(&diagnostic).unwrap();
+    let record = fs::read_to_string(&diagnostic).unwrap();
     assert_eq!(
         record,
         "Claude Code hook receipt not acknowledged (worker_socket_missing): Worker receipt socket not found. Run azami worker status.\n"
     );
     assert!(!codex.join("azami-hook-receipt-error.log").exists());
     assert_eq!(
-        std::fs::metadata(&diagnostic).unwrap().permissions().mode() & 0o777,
+        fs::metadata(&diagnostic).unwrap().permissions().mode() & 0o777,
         0o600
     );
 }
@@ -12767,6 +12914,18 @@ fn installed_claude_hook_keeps_only_the_latest_private_forwarding_failure() {
 #[cfg(unix)]
 #[tokio::test]
 async fn hook_receipt_sends_only_framed_metadata_to_the_local_worker() {
+    verify_installed_hook_receipt(false).await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn installed_hook_forwards_compact_receipts_and_ignores_unreadable_markers() {
+    verify_installed_hook_receipt(true).await;
+}
+
+#[cfg(unix)]
+async fn verify_installed_hook_receipt(compact: bool) {
+    use sha2::{Digest as _, Sha256};
     use std::io::Write;
     use std::process::Stdio;
     use std::time::Duration;
@@ -12803,10 +12962,24 @@ async fn hook_receipt_sends_only_framed_metadata_to_the_local_worker() {
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    let token = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
-    let input = format!(
-        r#"{{"hook_event_name":"UserPromptSubmit","session_id":"observed","turn_id":"fixture-turn","prompt":"private-value\n\n[azami-delivery:v1 delivery:42 {token}]"}}"#
-    );
+    let (id, token) = if compact {
+        ("0123abcd", "0123abcd")
+    } else {
+        (
+            "delivery:42",
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        )
+    };
+    let prompt = if compact {
+        azami_message::DeliveryFrame::append_reference("private-value", token)
+    } else {
+        azami_message::DeliveryFrame::new(id, token)
+            .unwrap()
+            .append_to("private-value")
+    };
+    let input = serde_json::json!({"hook_event_name":"UserPromptSubmit", "session_id":"observed",
+        "turn_id":"fixture-turn", "prompt":prompt})
+    .to_string();
     child
         .stdin
         .take()
@@ -12839,22 +13012,45 @@ async fn hook_receipt_sends_only_framed_metadata_to_the_local_worker() {
         output.status.success() && output.stdout.is_empty() && output.stderr.is_empty(),
         "{output:?}"
     );
-    assert_eq!(request.command_id, "hook-turn-started:delivery:42");
+    assert_eq!(request.command_id, format!("hook-turn-started:{id}"));
     let receipt = request.receipt.as_option().unwrap();
-    assert_eq!(receipt.delivery_id, "delivery:42");
+    assert_eq!(receipt.delivery_id, id);
     assert_eq!(receipt.stage.as_known(), Some(ReceiptStage::TurnStarted));
     assert_eq!(receipt.source.as_known(), Some(ReceiptSource::AgentHook));
     let evidence = request.hook_evidence.as_option().unwrap();
     assert_eq!(evidence.session_id, "observed");
     assert_eq!(
-        evidence.token_digest,
-        [
-            0xff, 0xe0, 0x54, 0xfe, 0x7a, 0xe0, 0xcb, 0x6d, 0xc6, 0x5c, 0x3a, 0xf9, 0xb6, 0x1d,
-            0x52, 0x09, 0xf4, 0x39, 0x85, 0x1d, 0xb4, 0x3d, 0x0b, 0xa5, 0x99, 0x73, 0x37, 0xdf,
-            0x15, 0x46, 0x68, 0xeb
-        ]
+        evidence.token_digest.as_slice(),
+        Sha256::digest(token.as_bytes()).as_slice()
     );
+    assert_eq!(request.require_input_admission, compact);
 
+    if compact {
+        for bad in [
+            "[azami-delivery:v3 not-hex]",
+            "[azami-delivery:v99 0123abcd]",
+        ] {
+            let mut hook = Command::new("/bin/sh")
+                .args(["-c", installed_receipt_hook(&codex_settings)])
+                .env_clear()
+                .env("HOME", &home)
+                .env("XDG_RUNTIME_DIR", daemon_runtime.path())
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap();
+            let input = serde_json::json!({"hook_event_name":"UserPromptSubmit",
+                "session_id":"observed", "turn_id":"fixture-turn",
+                "prompt":format!("private value\n\n{bad}")});
+            write!(hook.stdin.take().unwrap(), "{input}").unwrap();
+            let output = hook.wait_with_output().unwrap();
+            assert!(
+                output.status.success() && output.stdout.is_empty() && output.stderr.is_empty()
+            );
+            assert!(requests.try_recv().is_err());
+        }
+    }
     let output = fixture
         .azami()
         .args(["hook-receipt", "--json"])

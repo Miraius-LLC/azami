@@ -7,7 +7,7 @@ disable-model-invocation: true
 
 # Coordinate an Azami Team
 
-When asked, start from a ready, unseated pane with an enrolled Worker: `azami team create '[TEAM NAME]' --formation '[FILE]' --seat '[ROLE]=[MEMBER]@[THIS PANE LABEL]'`. Repeat `--seat` as needed. Use 1–63 lowercase ASCII letters or digits with single hyphens between groups. Names are unique per Operator among active Teams.
+When asked, start from a ready, unseated pane with an enrolled Worker: `azami team create '[TEAM NAME]' --formation '[FILE]' --seat '[ROLE]=[MEMBER]@[THIS PANE LABEL]'`. Repeat `--seat`. Use 1–63 lowercase ASCII letters or digits with single hyphens between groups. Names are unique per Operator among active Teams.
 Reserve `--operator` for authorized administration. Never seek or share credentials.
 
 Use only Azami Messages and Tasks to reach agents. Never send pane input with Herdr or similar tools.
@@ -20,7 +20,7 @@ Never use `/clear` in seated Codex panes. Herdr may report the old thread until 
 
 Read `azami team show` and `azami task list`. Use immutable Team IDs for rename and close. Set scope, paths and acceptance. Split concurrent edits. Require independent review when asked. Acknowledge one specific strength when supported by evidence.
 
-Fill every placeholder:
+Fill every placeholder.
 
 ```sh
 azami --json task create --team '[TEAM ID]' --member '[MEMBER ID]' --summary 'Review without edits.' --acceptance 'Cite defects and evidence, or report none.'
@@ -31,14 +31,16 @@ Keep `result.task_id` and `result.command_id`. Put the request in `--summary`, l
 ## Watch and read
 
 ```sh
-azami --json task wait --team '[TEAM ID]' --progress
+azami --json task wait -p
 ```
 
-Review the Result, close accepted work, then continue with the `--after` wait in `result.next_commands`. Use `result.body_read_command` when present.
+Watch all open Tasks. Resolve ambiguity with `--team`. Review Results, close accepted
+Tasks, and repeat. Follow `result.body_read_command`. New conversations with
+new seat bindings replay Reports. Use `--after=0` to replay after restarting Codex.
 
 Before retrying, check the original Receipt in `azami team show`. If still uncertain, ask the owning Operator. A Report cannot substitute for a Receipt.
 
-Inspect an uncertain Message write with its original IDs: `azami message write --team '[TEAM ID]' --command-id '[COMMAND ID]' </dev/null`. Omit the destination. An empty pipe is insufficient.
+Inspect uncertain Message writes using original IDs: `azami message write --team '[TEAM ID]' --command-id '[COMMAND ID]' </dev/null`. Omit the destination. Use `</dev/null`.
 
 - Follow the Message notice. If the short ID fails, page `azami message read --team '[YOUR TEAM ID]' --json` for the full ID. Report work in Task Results.
 - Pipe replies to `azami message write member '[SENDER ID]' --team '[YOUR TEAM ID]'`.
@@ -61,4 +63,4 @@ azami task close '[TASK ID]' --team '[TEAM ID]'
 
 Specify the Task for close and cancel. Cancel requires `--reason`.
 
-Use member add/delete/move with authorization and installed help. Keep exact IDs and the requested language. Pin work with `--team`. Check task list, member show and team show for missing work. Find cancellations with task list --all. Change services only with authorization. Reload with `azami skills show coordinator`.
+Use installed help for authorized member add/delete/move. Keep exact IDs, pin work with `--team`, and use the requested language. For missing work, check task list, member show and team show. Find cancellations with task list --all. Change services only with authorization. Reload with `azami skills show coordinator`.

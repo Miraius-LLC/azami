@@ -136,6 +136,7 @@ pub(crate) struct WorkerTransport {
     lifetimes: ServerCredentialLifetimes,
     delivery_input_timing: DeliveryInputTiming,
     hashes: crate::config::TokenHashes,
+    rebind_epoch: Option<String>,
     admission: tokio::sync::Mutex<()>,
     server_phase: Option<tokio::sync::watch::Receiver<crate::ServerPhase>>,
 }
@@ -157,6 +158,7 @@ impl WorkerTransport {
             lifetimes,
             delivery_input_timing: DeliveryInputTiming::default(),
             hashes,
+            rebind_epoch: random_identifier().ok(),
             admission: tokio::sync::Mutex::new(()),
             server_phase: None,
         }
@@ -1079,20 +1081,37 @@ impl WorkerService for WorkerTransport {
             delivery: &delivery,
             occurred_at: now_ms()?,
         };
+        let bind = async |evidence, register_reference| {
+            self.lifecycle
+                .bind_delivery_session_with_credential(
+                    (&node, Some((origin, &digest))),
+                    &command,
+                    evidence,
+                    (request.native_session_id.clone(), register_reference),
+                    Some(&request.connection_generation),
+                    || {
+                        self.connections
+                            .confirm_delivery_generation(&node, &request.connection_generation)
+                    },
+                )
+                .await
+        };
+        if !request.short_reference_digest.is_empty() {
+            let short = hook_evidence(request.session_id.clone(), &request.short_reference_digest)?;
+            match bind(short, true).await {
+                Ok(event_id) => {
+                    return Response::ok(BindDeliverySessionResponse {
+                        event_id,
+                        short_reference_registered: true,
+                        ..Default::default()
+                    });
+                }
+                Err(DeliveryReceiptError::Ledger(LedgerError::DeliveryReferenceConflict)) => {}
+                Err(error) => return Err(delivery_receipt_error(error)),
+            }
+        }
         let evidence = hook_evidence(request.session_id, &request.token_digest)?;
-        let event_id = self
-            .lifecycle
-            .bind_delivery_session_with_credential(
-                (&node, Some((origin, &digest))),
-                &command,
-                evidence,
-                request.native_session_id,
-                Some(&request.connection_generation),
-                || {
-                    self.connections
-                        .confirm_delivery_generation(&node, &request.connection_generation)
-                },
-            )
+        let event_id = bind(evidence, false)
             .await
             .map_err(delivery_receipt_error)?;
         Response::ok(BindDeliverySessionResponse {
@@ -1166,9 +1185,25 @@ impl WorkerService for WorkerTransport {
                 error => delivery_receipt_error(error.into()),
             })?
             .ok_or_else(|| delivery_receipt_error(DeliveryReceiptError::UnknownDelivery))?;
+        // The Worker anchors this duration before requesting admission. The
+        // database's remaining body lifetime therefore only shortens the lease.
+        let mut validity_ms = u64::try_from(timing.0).expect("validated input lease");
+        let private_message_body = if request.accepts_private_message_body {
+            self.storage
+                .admitted_message_notice_body(&delivery, &node)
+                .await
+                .unwrap_or_default()
+                .map(|(body, remaining_ms)| {
+                    validity_ms = validity_ms.min(remaining_ms);
+                    body
+                })
+        } else {
+            None
+        };
         Response::ok(BeginDeliveryInputResponse {
+            private_message_body,
             admission_event_id: event_id,
-            validity_ms: u64::try_from(timing.0).expect("validated input lease"),
+            validity_ms,
             ..Default::default()
         })
     }
@@ -1329,6 +1364,7 @@ impl WorkerService for WorkerTransport {
                     DeliveryDeferralReason::NativeAgentUnsupported
                 }
                 Some(Detail::NativeSocketMissing) => DeliveryDeferralReason::NativeSocketMissing,
+                Some(Detail::CodexThreadMissing) => DeliveryDeferralReason::CodexThreadMissing,
                 _ => reason,
             }
         } else {
@@ -1343,6 +1379,7 @@ impl WorkerService for WorkerTransport {
                         | DeliveryDeferralReason::NoEligibleNativeRoute
                         | DeliveryDeferralReason::NativeExecutableMissing
                         | DeliveryDeferralReason::NativeSocketMissing
+                        | DeliveryDeferralReason::CodexThreadMissing
                         | DeliveryDeferralReason::WorkerAtCapacity
                 )
             {
@@ -1354,6 +1391,7 @@ impl WorkerService for WorkerTransport {
                     &id,
                     (&node, &request.connection_generation),
                     request.notice_retry_attempt,
+                    reason == DeliveryDeferralReason::CodexThreadMissing,
                     (origin, &digest),
                     || {
                         self.connections
@@ -1414,6 +1452,7 @@ impl WorkerService for WorkerTransport {
             .receipt
             .into_option()
             .ok_or_else(|| ConnectError::invalid_argument("Delivery receipt is required"))?;
+        let short_reference = azami_formation::ShortReference::parse(&receipt.delivery_id);
         let evidence = match (
             receipt.stage.as_known(),
             receipt.source.as_known(),
@@ -1458,7 +1497,32 @@ impl WorkerService for WorkerTransport {
                     .ok_or_else(invalid)
             })
             .transpose()?;
-        let delivery = DeliveryId(receipt.delivery_id);
+        let delivery = if let Some(reference) = short_reference {
+            use sha2::{Digest as _, Sha256};
+
+            let reference_digest: [u8; 32] = Sha256::digest(reference.to_string()).into();
+            let (DeliveryReceiptEvidence::AgentHook(hook)
+            | DeliveryReceiptEvidence::LateAgentHook(hook)) = &evidence
+            else {
+                return Err(ConnectError::failed_precondition(
+                    "delivery_receipt_evidence_invalid",
+                ));
+            };
+            if hook.token_digest != reference_digest {
+                return Err(ConnectError::failed_precondition(
+                    "delivery_receipt_evidence_invalid",
+                ));
+            }
+            self.storage
+                .delivery_for_reference(&reference_digest)
+                .await
+                .map_err(|_| registry_unavailable())?
+                .ok_or_else(|| {
+                    ConnectError::failed_precondition("delivery_receipt_evidence_invalid")
+                })?
+        } else {
+            DeliveryId(receipt.delivery_id)
+        };
         let command = DeliveryCommand {
             command_id: &request.command_id,
             delivery: &delivery,

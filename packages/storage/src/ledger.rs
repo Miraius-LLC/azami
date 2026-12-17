@@ -49,6 +49,7 @@ const FENCED_OFFER_VERSION: i64 = 2;
 const NATIVE_BIND_VERSION: i64 = 2;
 const PAYLOAD_SIZE_DEFERRAL_VERSION: i64 = 2;
 const DETAILED_DEFERRAL_VERSION: i64 = 3;
+const CODEX_THREAD_DEFERRAL_VERSION: i64 = 4;
 
 /// A current occupant of an active Run, without credential or session material.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -298,6 +299,7 @@ pub enum LedgerError {
     InvalidCommand,
     ReservedMemberId,
     TaskFullIdRequired,
+    DeliveryReferenceConflict,
     CommandConflict,
     TeamNameConflict,
     TeamNameUnchanged,
@@ -341,6 +343,7 @@ impl LedgerError {
             Self::InvalidCommand => "ledger_invalid_command",
             Self::ReservedMemberId => "reserved_member_id",
             Self::TaskFullIdRequired => "task_full_id_required",
+            Self::DeliveryReferenceConflict => "delivery_reference_conflict",
             Self::CommandConflict => "ledger_command_conflict",
             Self::TeamNameConflict => "team_name_conflict",
             Self::TeamNameUnchanged => "invalid_arguments",
@@ -418,6 +421,7 @@ impl std::fmt::Display for LedgerError {
             }
             Self::CommitUnknown => f.write_str("The ledger could not confirm COMMIT."),
             Self::TaskFullIdRequired => f.write_str("Select the Task by its full ID."),
+            Self::DeliveryReferenceConflict => f.write_str("The Delivery reference is already registered."),
             Self::ReservedMemberId => {
                 f.write_str("Choose a Member ID other than self or coordinator.")
             }
@@ -582,7 +586,7 @@ impl Storage {
         .await
     }
 
-    /// Record evidence, optionally requiring an unresolved original admission for a new receipt.
+    /// Record evidence, optionally requiring the original admission for a new hook receipt.
     ///
     /// # Errors
     /// Returns an error for invalid evidence, credentials, or a failed ledger write.
@@ -592,6 +596,30 @@ impl Storage {
         generation: Option<&str>,
         credential: Option<WorkerCredential<'_>>,
         require_input_admission: bool,
+        confirm_connection: impl FnOnce() -> Result<(), LedgerError> + Send,
+    ) -> Result<LedgerCommandResult, LedgerError> {
+        self.append_worker_delivery_evidence_with_reference(
+            entry,
+            generation,
+            credential,
+            require_input_admission,
+            false,
+            confirm_connection,
+        )
+        .await
+    }
+
+    /// Appends evidence and registers a compact hook reference in the same transaction.
+    ///
+    /// # Errors
+    /// Returns a typed collision or the normal evidence write failure.
+    pub async fn append_worker_delivery_evidence_with_reference(
+        &self,
+        entry: &NewLedgerEvent,
+        generation: Option<&str>,
+        credential: Option<WorkerCredential<'_>>,
+        require_input_admission: bool,
+        register_reference: bool,
         confirm_connection: impl FnOnce() -> Result<(), LedgerError> + Send,
     ) -> Result<LedgerCommandResult, LedgerError> {
         if !matches!(
@@ -607,6 +635,7 @@ impl Storage {
                 generation,
                 credential,
                 require_input_admission,
+                register_reference,
             },
             confirm_connection,
         )
@@ -874,18 +903,25 @@ impl Storage {
     /// Records an unknown input outcome after the input lease and grace period.
     ///
     /// # Errors
-    /// Returns a typed error if the Run Operator is unauthorized or the Delivery
+    /// Returns a typed error if the caller is unauthorized or the Delivery
     /// has no expired, unresolved admission.
     pub async fn append_delivery_input_abandonment(
         &self,
         entry: &NewLedgerEvent,
         actor: &SeatingActor,
+        expected: Option<&SeatBinding>,
         confirm_lease: impl Fn(i64, i64, i64) -> Result<(), LedgerError> + Sync,
     ) -> Result<LedgerCommandResult, LedgerError> {
-        if !matches!(
-            entry.event.transition,
-            RunTransition::AbandonDeliveryInput { .. }
-        ) || !matches!(actor, SeatingActor::Operator { operator_id } if !operator_id.trim().is_empty())
+        let valid_actor = match (actor, expected) {
+            (SeatingActor::Operator { operator_id }, None) => !operator_id.trim().is_empty(),
+            (SeatingActor::Member { .. }, Some(_)) => true,
+            _ => false,
+        };
+        if !valid_actor
+            || !matches!(
+                entry.event.transition,
+                RunTransition::AbandonDeliveryInput { .. }
+            )
         {
             return Err(LedgerError::InvalidCommand);
         }
@@ -893,7 +929,7 @@ impl Storage {
             std::slice::from_ref(entry),
             CommandWrite::End {
                 actor,
-                expected: None,
+                expected,
                 confirm_lease: Some(&confirm_lease),
             },
         )
@@ -1675,24 +1711,13 @@ impl Storage {
                 &run,
                 managed_restart::HoldSubject::Session(expected_session_id),
             ).await?;
-            let bind_matches = history
-                .iter()
-                .rev()
-                .take_while(|row| !matches!(
-                    &row.entry.event.transition,
-                    RunTransition::ReserveFencedDeliveryOffer { delivery: reserved, .. } if reserved == delivery
-                ))
-                .find(|row| matches!(
-                    &row.entry.event.transition,
-                    RunTransition::BindDeliverySession { delivery: bound, .. } if bound == delivery
-                ))
-                .is_some_and(|row| {
-                    row.entry.event_id == bind_event_id
-                        && row.entry.node_id.as_deref() == Some(node)
-                        && matches!(&row.entry.event.transition,
-                            RunTransition::BindDeliverySession { evidence, native_session_id: Some(_), .. }
-                                if evidence.session_id == expected_session_id)
-                });
+            let bind_matches = active_delivery_bind(&history, delivery).is_some_and(|bind| {
+                bind.event_id == bind_event_id
+                    && bind.node_id.as_deref() == Some(node)
+                    && matches!(&bind.event.transition,
+                        RunTransition::BindDeliverySession { evidence, native_session_id: Some(_), .. }
+                            if evidence.session_id == expected_session_id)
+            });
             if !bind_matches {
                 return Err(LedgerError::DeliveryTransition(
                     TransitionError::InvalidReceiptEvidence,
@@ -1762,10 +1787,42 @@ impl Storage {
         transaction.finish(outcome).await
     }
 
-    /// Finds an existing Delivery in the authenticated Worker's Node.
+    /// Resolves a registered native Delivery reference digest.
     ///
     /// # Errors
-    /// Returns an error if reading the registration fails.
+    /// Returns a Ledger read failure.
+    pub async fn delivery_for_reference(
+        &self,
+        digest: &[u8; 32],
+    ) -> Result<Option<DeliveryId>, LedgerError> {
+        let mut read = self.begin_ledger_read().await?;
+        let result = match read.connection() {
+            LedgerConnection::Sqlite(c) => {
+                sqlx::query_scalar::<_, String>(
+                    "SELECT delivery_id FROM azami_delivery_references WHERE digest = $1",
+                )
+                .bind(digest.as_slice())
+                .fetch_optional(c)
+                .await
+            }
+            LedgerConnection::Postgres(c) => {
+                sqlx::query_scalar::<_, String>(
+                    "SELECT delivery_id FROM azami_delivery_references WHERE digest = $1",
+                )
+                .bind(digest.as_slice())
+                .fetch_optional(c)
+                .await
+            }
+        }
+        .map(|value| value.map(DeliveryId))
+        .map_err(|_| LedgerError::Read);
+        read.finish(result).await
+    }
+
+    /// Find the Team owning a Delivery on the authenticated Node.
+    ///
+    /// # Errors
+    /// Returns a Ledger read failure.
     pub async fn delivery_run_for_node(
         &self,
         delivery: &DeliveryId,
@@ -2065,6 +2122,132 @@ fn exact_delivery_admission(
                 RunTransition::AdmitDeliveryInput { delivery: admitted, admission }
                     if admitted == delivery && admission.generation == generation)
     })
+}
+
+async fn register_delivery_reference(
+    connection: LedgerConnection<'_>,
+    digest: &[u8; 32],
+    delivery: &DeliveryId,
+    command: &str,
+) -> Result<(), LedgerError> {
+    const SQL: &str = "INSERT INTO azami_delivery_references (digest, delivery_id, bind_command_id)
+        VALUES ($1, $2, $3)
+        ON CONFLICT (digest) DO UPDATE SET bind_command_id = excluded.bind_command_id
+        WHERE azami_delivery_references.delivery_id = excluded.delivery_id
+          AND azami_delivery_references.bind_command_id = excluded.bind_command_id
+        RETURNING delivery_id";
+    let result = match connection {
+        LedgerConnection::Sqlite(c) => {
+            sqlx::query_scalar::<_, String>(SQL)
+                .bind(digest.as_slice())
+                .bind(&delivery.0)
+                .bind(command)
+                .fetch_optional(c)
+                .await
+        }
+        LedgerConnection::Postgres(c) => {
+            sqlx::query_scalar::<_, String>(SQL)
+                .bind(digest.as_slice())
+                .bind(&delivery.0)
+                .bind(command)
+                .fetch_optional(c)
+                .await
+        }
+    }
+    .map_err(|_| LedgerError::Write)?;
+    result
+        .map(|_| ())
+        .ok_or(LedgerError::DeliveryReferenceConflict)
+}
+
+fn active_delivery_bind<'a>(
+    rows: &'a [LedgerEvent],
+    delivery: &DeliveryId,
+) -> Option<&'a NewLedgerEvent> {
+    rows.iter().rev()
+        .take_while(|row| !matches!(&row.entry.event.transition,
+            RunTransition::ReserveFencedDeliveryOffer { delivery: reserved, .. } if reserved == delivery))
+        .find(|row| matches!(&row.entry.event.transition,
+            RunTransition::BindDeliverySession { delivery: bound, .. } if bound == delivery))
+        .map(|row| &row.entry)
+}
+
+async fn validate_receipt_admission(
+    transaction: &mut LedgerWriteTx,
+    rows: &[LedgerEvent],
+    entry: &NewLedgerEvent,
+    require_input_admission: bool,
+) -> Result<(), LedgerError> {
+    let RunTransition::RecordDeliveryReceipt {
+        delivery,
+        hook_evidence,
+        ..
+    } = &entry.event.transition
+    else {
+        return Err(LedgerError::InvalidCommand);
+    };
+    let invalid_evidence = LedgerError::DeliveryTransition(TransitionError::InvalidReceiptEvidence);
+    if require_input_admission && hook_evidence.is_none() {
+        return Err(invalid_evidence);
+    }
+    // Match the active Bind independent of the ID form in the receipt request.
+    // A reference for a retired Bind grants no authority over a replacement Bind.
+    let Some(bind) = active_delivery_bind(rows, delivery) else {
+        return if require_input_admission {
+            Err(invalid_evidence)
+        } else {
+            Ok(())
+        };
+    };
+    let RunTransition::BindDeliverySession { evidence, .. } = &bind.event.transition else {
+        return Err(LedgerError::InvalidEvent);
+    };
+    const SQL: &str = "SELECT EXISTS (SELECT 1 FROM azami_delivery_references
+        WHERE digest = $1 AND delivery_id = $2 AND bind_command_id = $3)";
+    let registered = if let Some(command) = &bind.command_id {
+        match transaction.connection() {
+            LedgerConnection::Sqlite(connection) => {
+                sqlx::query_scalar::<_, bool>(SQL)
+                    .bind(evidence.token_digest.as_slice())
+                    .bind(&delivery.0)
+                    .bind(command)
+                    .fetch_one(connection)
+                    .await
+            }
+            LedgerConnection::Postgres(connection) => {
+                sqlx::query_scalar::<_, bool>(SQL)
+                    .bind(evidence.token_digest.as_slice())
+                    .bind(&delivery.0)
+                    .bind(command)
+                    .fetch_one(connection)
+                    .await
+            }
+        }
+        .map_err(|_| LedgerError::Read)?
+    } else {
+        false
+    };
+    if !(registered || require_input_admission) {
+        return Ok(());
+    }
+
+    // Abandonment resolves the input fence but leaves the original admission
+    // available for validating evidence. The domain checks the outcome and
+    // matches the hook against the bound native session and token digest.
+    if entry.node_id.is_some()
+        && entry.node_id == bind.node_id
+        && rows.iter().any(|row| {
+            row.entry.node_id == bind.node_id
+                && matches!(&row.entry.event.transition, RunTransition::AdmitDeliveryInput {
+                    delivery: admitted, admission,
+                } if admitted == delivery && admission.bind_event_id == bind.event_id
+                    && admission.expected_session_id == evidence.session_id)
+        })
+    {
+        Ok(())
+    } else {
+        Err(invalid_evidence)
+    }
 }
 
 async fn delivery_run_for_node(
@@ -2388,6 +2571,14 @@ fn transition_schema_version(transition: &RunTransition) -> i64 {
             reason: DeliveryDeferralReason::PayloadTooLarge,
             ..
         } => PAYLOAD_SIZE_DEFERRAL_VERSION,
+        RunTransition::DeferDelivery {
+            reason: DeliveryDeferralReason::CodexThreadMissing,
+            ..
+        } => CODEX_THREAD_DEFERRAL_VERSION,
+        RunTransition::RetryMessageNotice {
+            codex_thread_missing: true,
+            ..
+        } => message_notices::CODEX_RETRY_VERSION,
         RunTransition::DeferDelivery { reason, .. } if reason.has_detail() => {
             DETAILED_DEFERRAL_VERSION
         }
@@ -2425,7 +2616,11 @@ async fn compatible_deferral_reason(
     let (kind, version, fallback) = if reason.has_detail() {
         (
             GatedEventKind::DeliveryDeferred,
-            DETAILED_DEFERRAL_VERSION,
+            if reason == DeliveryDeferralReason::CodexThreadMissing {
+                CODEX_THREAD_DEFERRAL_VERSION
+            } else {
+                DETAILED_DEFERRAL_VERSION
+            },
             reason.without_detail(),
         )
     } else {
@@ -2667,6 +2862,7 @@ enum CommandWrite<'a> {
         generation: Option<&'a str>,
         credential: Option<WorkerCredential<'a>>,
         require_input_admission: bool,
+        register_reference: bool,
     },
     Seating(SeatingPreconditions<'a>),
     BoundMember {
@@ -3033,6 +3229,21 @@ async fn append_in_transaction(
         delivery, evidence, ..
     } = &first.event.transition
     {
+        if matches!(
+            &write,
+            CommandWrite::WorkerEvidence {
+                register_reference: true,
+                ..
+            }
+        ) {
+            register_delivery_reference(
+                transaction.connection(),
+                &evidence.token_digest,
+                delivery,
+                command,
+            )
+            .await?;
+        }
         let (history, holds) = managed_restart::history_with_holds(
             transaction,
             run,
@@ -3467,6 +3678,19 @@ async fn project_command(
             Vec::new(),
         )
     };
+    if matches!(
+        first.event.transition,
+        RunTransition::RecordDeliveryReceipt { .. }
+    ) {
+        let require_input_admission = matches!(
+            &write,
+            CommandWrite::WorkerEvidence {
+                require_input_admission: true,
+                ..
+            }
+        );
+        validate_receipt_admission(transaction, &rows, first, require_input_admission).await?;
+    }
     let admissions = match (&write, &first.event.transition) {
         (
             CommandWrite::BoundMember {
@@ -3538,20 +3762,6 @@ async fn project_command(
         )
     {
         let projection = replay_delivery_projection(&history)?;
-        if matches!(
-            &write,
-            CommandWrite::WorkerEvidence {
-                require_input_admission: true,
-                ..
-            }
-        ) && !matches!(&first.event.transition,
-                RunTransition::RecordDeliveryReceipt { delivery, hook_evidence: Some(_), .. }
-                    if projection.has_unresolved_delivery_input(delivery))
-        {
-            return Err(LedgerError::DeliveryTransition(
-                TransitionError::InvalidReceiptEvidence,
-            ));
-        }
         return apply_delivery_event(projection, &first.event);
     }
     match write {
@@ -4148,7 +4358,7 @@ impl EventRow {
         } else if self.event_type == GatedEventKind::MessageNoticeRegistered.name() {
             message_notices::decode(&self.transition)
         } else if self.event_type == GatedEventKind::MessageNoticeRetryScheduled.name() {
-            message_notices::decode_retry(&self.transition)
+            message_notices::decode_retry(&self.transition, self.schema_version)
         } else if self.event_type == "cancellation_notice_registered" {
             cancellation::decode(&self.transition)
         } else if matches!(
@@ -4187,6 +4397,11 @@ impl EventRow {
             {
                 (self.decode_event_facts()?, None, None)
             }
+            message_notices::CODEX_RETRY_VERSION
+                if self.event_type == GatedEventKind::MessageNoticeRetryScheduled.name() =>
+            {
+                (self.decode_event_facts()?, None, None)
+            }
             NATIVE_BIND_VERSION
                 if self.event_type == GatedEventKind::DeliverySessionBound.name() =>
             {
@@ -4211,7 +4426,7 @@ impl EventRow {
                     None,
                 )
             }
-            DETAILED_DEFERRAL_VERSION
+            DETAILED_DEFERRAL_VERSION | CODEX_THREAD_DEFERRAL_VERSION
                 if self.event_type == GatedEventKind::DeliveryDeferred.name() =>
             {
                 let DetailedDeferralEvent {
@@ -4220,7 +4435,10 @@ impl EventRow {
                     reason,
                 } = serde_json::from_str(&self.transition)
                     .map_err(|_| LedgerError::InvalidEvent)?;
-                if !reason.has_detail() {
+                if !reason.has_detail()
+                    || (self.schema_version == CODEX_THREAD_DEFERRAL_VERSION)
+                        != (reason == DeliveryDeferralReason::CodexThreadMissing)
+                {
                     return Err(LedgerError::InvalidEvent);
                 }
                 (
@@ -5934,6 +6152,42 @@ async fn worker_delivery_fence_contract(storage: Storage) {
             ..
         }
     ));
+    let codex = task("worker-fence-codex-store", "codex-store");
+    storage
+        .append_task_fenced_delivery(&codex, &binding, |_, _| Ok(("generation".into(), true)))
+        .await
+        .unwrap();
+    let codex_delivery = DeliveryId("delivery:worker-fence-codex-store".into());
+    storage
+        .append_worker_deferral_with_credential(
+            &codex_delivery,
+            (&binding.node_id, "generation"),
+            DeliveryDeferralReason::CodexThreadMissing,
+            3,
+            (None, credential),
+            || Ok(()),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    let events = storage.read_run_events(&run).await.unwrap();
+    assert_eq!(
+        events.last().unwrap().schema_version,
+        CODEX_THREAD_DEFERRAL_VERSION
+    );
+    let restored = Run::replay(
+        &events
+            .into_iter()
+            .map(|event| event.entry.event)
+            .collect::<Vec<_>>(),
+    )
+    .unwrap();
+    assert_eq!(
+        restored.delivery_deferral_reason(&codex_delivery),
+        Some(DeliveryDeferralReason::CodexThreadMissing)
+    );
+    assert_eq!(restored.codex_store_deferrals().count(), 1);
+
     let before_deferral = storage.read_run_events(&run).await.unwrap();
     let saved = defer_oversized().await.unwrap().unwrap();
     assert_eq!(defer_oversized().await, Ok(Some(saved.clone())));
