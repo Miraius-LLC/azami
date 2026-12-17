@@ -42,3 +42,7 @@
   non-submission, and a single Receipt on the original Delivery with no
   new input admission. The existing live runtime checks above describe
   the earlier implementation candidate.
+
+## 3. Short confirmation references
+
+- [x] 3.1 Persist eight-digit confirmation references. Verify expiry, authorization, non-reuse, changed placements, Server replacement, and reconciliation for both database adapters.

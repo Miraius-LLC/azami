@@ -209,7 +209,9 @@ async fn sqlite_message_storage_contract() {
     ))
     .await
     .unwrap();
-    contract(storage).await;
+    // The shared contract holds several large ledger futures across polls.
+    // Keep its state out of the enclosing test's stack frame.
+    Box::pin(contract(storage)).await;
 }
 
 #[tokio::test]
@@ -233,7 +235,7 @@ async fn postgres_message_storage_contract() {
         reason = "Storage test uses an isolated disposable schema."
     )]
     let fixture = sqlx::PgPool::connect_with(options).await.unwrap();
-    contract(Storage::from_pool(Pool::Postgres(fixture))).await;
+    Box::pin(contract(Storage::from_pool(Pool::Postgres(fixture)))).await;
     sqlx::query("DROP SCHEMA azami_message_fixture CASCADE")
         .execute(pool)
         .await
@@ -1079,11 +1081,12 @@ async fn contract(storage: Storage) {
     notice_scan_restores_each_team_once(&storage).await;
     announcement_contract(&storage).await;
     member_announcement_excludes_all_seats_on_the_same_binding(&storage).await;
-    coordinator_notice_rebind_preserves_schedule(&storage).await;
-    rebind_writer_order(&storage).await;
+    // Keep the rebind transaction futures off the stack of this shared contract.
+    Box::pin(coordinator_notice_rebind_preserves_schedule(&storage)).await;
+    Box::pin(rebind_writer_order(&storage)).await;
     // The announcement fixture leaves an unreadable Team on another pane.
     // It must not prevent short notices for the valid recipient binding.
-    short_message_references(&storage).await;
+    Box::pin(short_message_references(&storage)).await;
 }
 
 async fn member_announcement_excludes_all_seats_on_the_same_binding(storage: &Storage) {
@@ -2573,15 +2576,80 @@ async fn coordinator_notice_rebind_preserves_schedule(storage: &Storage) {
             .await,
         Err(LedgerError::TargetSessionIneligible)
     ));
+    let authority = RebindAuthority::Owner("owner");
+    let targets = [crate::RebindReferenceTarget {
+        previous: lead.placement.event_id.clone(),
+        node: destination.node_id.clone(),
+        pane: destination.pane_id.clone(),
+        session: destination.session_id.clone(),
+        revision: "replacement-revision".into(),
+        server_epoch: "fixture-epoch".into(),
+    }];
+    let expired = storage
+        .save_rebind_references(&team, recipient, &authority, &targets)
+        .await
+        .unwrap()[0];
+    assert_eq!(
+        storage
+            .read_rebind_reference(&team, recipient, &authority, expired)
+            .await
+            .unwrap()
+            .binding(),
+        destination
+    );
+    assert!(matches!(
+        storage
+            .read_rebind_reference(
+                &team,
+                recipient,
+                &RebindAuthority::Owner("another-owner"),
+                expired
+            )
+            .await,
+        Err(LedgerError::TargetSessionIneligible)
+    ));
+    let mut tx = storage.begin_ledger_write().await.unwrap();
+    execute!(&mut tx, |connection| sqlx::query(
+        "UPDATE azami_rebind_references SET expires_ms = 0 WHERE reference = $1"
+    )
+    .bind(expired.to_string())
+    .execute(connection))
+    .unwrap();
+    tx.finish(Ok(())).await.unwrap();
+    assert!(matches!(
+        storage
+            .read_rebind_reference(&team, recipient, &authority, expired)
+            .await,
+        Err(LedgerError::TargetSessionIneligible)
+    ));
+    assert!(matches!(
+        storage
+            .rebind_member_with_reference(
+                command("expired-reference"),
+                RebindAuthority::Owner("owner"),
+                Some(expired),
+                async |_| -> Result<((), Result<(), LedgerError>), LedgerError> {
+                    panic!("expired reference reached final verification")
+                }
+            )
+            .await,
+        Err(LedgerError::TargetSessionIneligible)
+    ));
     let before = storage.read_run_events(&team).await.unwrap();
     assert!(!before.iter().any(|row| matches!(
         row.entry.event.transition,
         RunTransition::MemberRebound { .. }
     )));
+    let reference = storage
+        .save_rebind_references(&team, recipient, &authority, &targets)
+        .await
+        .unwrap()[0];
+    assert_ne!(reference, expired);
     let outcome = storage
-        .rebind_member(
+        .rebind_member_with_reference(
             command("confirmed-rebind"),
-            RebindAuthority::Owner("owner"),
+            authority,
+            Some(reference),
             async |_| Ok(((), Ok(()))),
         )
         .await

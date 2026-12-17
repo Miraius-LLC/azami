@@ -575,6 +575,7 @@ pub enum RecordedMemberCommand {
         previous_placement: String,
         destination: SeatBinding,
         binding_revision: String,
+        short_reference: Option<String>,
         outcome: Box<super::rebind::RebindOutcome>,
     },
     Report {
@@ -718,6 +719,8 @@ async fn committed_member_command(
                 previous_placement: previous_placement.clone(),
                 destination: destination.clone(),
                 binding_revision: binding_revision.clone(),
+                short_reference: super::rebind::committed_reference(&mut transaction.0, command)
+                    .await?,
                 outcome: Box::new(super::rebind::rebind_outcome(
                     &rows,
                     index,

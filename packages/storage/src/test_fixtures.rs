@@ -4,6 +4,51 @@ use azami_formation::RunId;
 
 use crate::{LedgerError, Storage, ledger::LedgerConnection};
 
+/// Expire a fixture reference and return its Command ID after the production sweep.
+///
+/// # Errors
+/// Returns a ledger error if cleanup does not erase the saved candidate.
+pub async fn expire_and_sweep_rebind_reference(
+    storage: &Storage,
+    reference: &str,
+) -> Result<Option<String>, LedgerError> {
+    let mut tx = storage.begin_ledger_write().await?;
+    let outcome = async {
+        let expire = "UPDATE azami_rebind_references SET expires_ms = 0 WHERE reference = $1";
+        let read = "SELECT target, command_id FROM azami_rebind_references WHERE reference = $1";
+        match tx.connection() {
+            LedgerConnection::Sqlite(conn) => sqlx::query(expire)
+                .bind(reference)
+                .execute(conn)
+                .await
+                .map(|result| result.rows_affected()),
+            LedgerConnection::Postgres(conn) => sqlx::query(expire)
+                .bind(reference)
+                .execute(conn)
+                .await
+                .map(|result| result.rows_affected()),
+        }
+        .map_err(|_| LedgerError::Write)?;
+        let now = crate::ledger::database_time_ms(&mut tx).await?;
+        crate::ledger::rebind::sweep_rebind_references(&mut tx, now).await?;
+        let (target, command): (Option<String>, Option<String>) = match tx.connection() {
+            LedgerConnection::Sqlite(conn) => {
+                sqlx::query_as(read).bind(reference).fetch_one(conn).await
+            }
+            LedgerConnection::Postgres(conn) => {
+                sqlx::query_as(read).bind(reference).fetch_one(conn).await
+            }
+        }
+        .map_err(|_| LedgerError::Read)?;
+        if target.is_some() {
+            return Err(LedgerError::InvalidEvent);
+        }
+        Ok(command)
+    }
+    .await;
+    tx.finish(outcome).await
+}
+
 /// Replace the first Event's schema version in a disposable Team and return its prior value.
 ///
 /// # Errors
