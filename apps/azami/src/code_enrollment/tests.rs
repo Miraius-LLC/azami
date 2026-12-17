@@ -429,6 +429,49 @@ async fn single_and_combined_enrollment_stage_and_select_the_original_credential
     }
 }
 
+#[test]
+fn registration_authority_refusal_guides_the_requester_back_to_registration() {
+    use azami_client::code_enrollment::Refusal;
+
+    let command = Scopes::Worker.command(ORIGIN, true);
+    let failure = Error::Registry(CodeEnrollmentError::Refused {
+        reason: Refusal::AuthorityRejected,
+        retry_after_ms: None,
+    })
+    .failure(command.clone());
+
+    for (language, request, next) in [
+        (
+            Language::English,
+            "The server refused the registration request.",
+            "Use the original registration command again",
+        ),
+        (
+            Language::Japanese,
+            "サーバーが登録要求を拒否しました。",
+            "元の登録コマンドをもう一度実行",
+        ),
+    ] {
+        let report = failure.terminal_report(language);
+        assert_eq!(report.code, "code_enrollment_authority_rejected");
+        assert_eq!(report.exit_code, 6);
+        assert!(!report.retry_safe);
+        assert_eq!(report.next_commands, [command.as_str()]);
+        assert!(report.message.contains(request), "{}", report.message);
+        assert!(report.message.contains(next), "{}", report.message);
+        assert!(
+            !report.message.contains("AZAMI_TOKEN"),
+            "{}",
+            report.message
+        );
+        assert!(
+            !report.message.contains("azami approve"),
+            "{}",
+            report.message
+        );
+    }
+}
+
 #[tokio::test(start_paused = true)]
 async fn expired_pending_code_clears_staging_and_offers_the_registration_command() {
     for scopes in [Scopes::Operator, Scopes::Worker] {

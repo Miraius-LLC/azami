@@ -10,6 +10,7 @@ fn enrollment_approval_refusal_points_to_the_initial_server_token() {
             retry_after_ms: None,
         },
         next: "azami approve".into(),
+        approving: true,
     };
     for (language, token) in [
         (

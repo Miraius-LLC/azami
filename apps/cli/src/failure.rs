@@ -3,7 +3,10 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use azami_client::{ClientError, MemberBindingFailure, RecoveryAction};
+use azami_client::{
+    ClientError, MemberBindingFailure, RecoveryAction,
+    code_enrollment::{CodeEnrollmentError, Refusal as CodeEnrollmentRefusal},
+};
 use azami_i18n::{Language, MessageValue};
 use serde::Serialize;
 use thiserror::Error;
@@ -127,8 +130,9 @@ impl TrustFailure {
 #[error("{}", self.report().message)]
 pub enum Failure {
     CodeEnrollment {
-        error: azami_client::code_enrollment::CodeEnrollmentError,
+        error: CodeEnrollmentError,
         next: String,
+        approving: bool,
     },
     Enrollment {
         error: EnrollmentFailure,
@@ -900,7 +904,7 @@ impl Failure {
             }
             Self::MemberAddMixedModes => ("invalid_arguments", false, "azami member add --help", 2),
             Self::MemberAddMissingTarget => ("missing_target", false, "azami member add --help", 2),
-            Self::CodeEnrollment { error, next } => (
+            Self::CodeEnrollment { error, next, .. } => (
                 error.code(),
                 error.retry_safe(),
                 next.as_str(),
@@ -1565,6 +1569,15 @@ impl Failure {
             Self::OpenTaskWaitCoordinator => "cli-task-wait-coordinator".to_owned(),
             Self::OpenTaskWaitCursor => "cli-task-wait-invalid-cursor".to_owned(),
             Self::OpenTaskWaitUnsupported => "cli-task-wait-unsupported".to_owned(),
+            Self::CodeEnrollment {
+                error:
+                    CodeEnrollmentError::Refused {
+                        reason: CodeEnrollmentRefusal::AuthorityRejected,
+                        ..
+                    },
+                approving: true,
+                ..
+            } => "cli-error-code-enrollment-approval-authority-rejected".to_owned(),
             Self::MissingOperatorCredential => "cli-repair-local-credential".to_owned(),
             Self::MessageLookupWithWriteInput => "cli-message-lookup-with-write-input".to_owned(),
             Self::InvalidTeamSelector { .. } => "cli-error-invalid-team-selector".to_owned(),
