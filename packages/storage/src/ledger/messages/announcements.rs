@@ -204,6 +204,7 @@ pub(super) async fn reserve(
     tx: &mut LedgerWriteTx,
     sender: Sender,
     owner: &str,
+    sender_binding: Option<&SeatBinding>,
     body: [u8; 32],
     response_limit: usize,
 ) -> Result<String, MessageError> {
@@ -213,6 +214,7 @@ pub(super) async fn reserve(
         let team = RunId(team);
         if !matches!(&sender, Sender::Member(actor) if actor.endpoint.team == team)
             && let Some(seat) = coordinator(&mut tx.0, &team, owner).await?
+            && sender_binding != Some(&seat.1)
         {
             seats.push(seat);
         }
@@ -352,7 +354,7 @@ impl Storage {
             }
             command.to_owned()
         } else {
-            reserve(&mut tx, sender, operator, body, response_limit).await?
+            reserve(&mut tx, sender, operator, None, body, response_limit).await?
         };
         let issued = issue(id);
         tx.0.complete(issued.is_ok()).await?;
@@ -471,7 +473,9 @@ async fn write(
         let seat = coordinator(&mut tx.0, &pinned.endpoint.team, owner)
             .await?
             .ok_or(MessageError::DestinationChanged)?;
-        if &seat.0 != pinned {
+        if &seat.0 != pinned
+            || matches!(scope, AnnouncementScope::Member(source) if source.binding == &seat.1)
+        {
             return Err(MessageError::DestinationChanged);
         }
         seats.push(seat);

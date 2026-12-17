@@ -11,8 +11,9 @@ to each Team.
 - Add `azami message write --all-coordinators` for a seated coordinator and
   the same destination with `--operator` for an authenticated Operator.
 - Address only current coordinator seats on active Teams under that
-  Operator on the connected Server. A seated sender excludes their own
-  coordinator seat. An Operator includes every eligible coordinator.
+  Operator on the connected Server. A seated sender excludes every
+  coordinator seat sharing their verified Node, pane, and session.
+  An Operator includes every eligible coordinator.
 - Reuse private Messages and native notices for each recipient. Refuse
   over-limit audiences before preparing a write.
 - Return one public Command ID for read-only lookup. Show the recorded
