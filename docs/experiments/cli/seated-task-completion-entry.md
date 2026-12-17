@@ -129,8 +129,9 @@ cargo nextest run --locked -p azami --test shared_entry_compat \
 ```
 
 Collect the `COMPLETION_SAMPLE,` rows and strip the prefix when writing the
-CSV. The fixture records SQLite legacy CLI compatibility separately from
-the same-version baseline and candidate comparisons.
+CSV. To reproduce the legacy CLI against the candidate before RPC retirement,
+use the integrated revision recorded below. After retirement,
+`AZAMI_TEST_RETIREMENT_CLI` selects a preceding CLI that uses shared entry.
 
 The integrated candidate includes the list entry routes through
 `9c3ef239`. The clean baseline executable reused its verified SHA-256

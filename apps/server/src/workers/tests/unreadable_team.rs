@@ -3,7 +3,14 @@ use azami_application::{InitialSeating, RunCommand, SeatingCommand};
 use azami_formation::{
     FormationDefinition, ReportId, ReportKind, RunStart, SeatingActor, SeatingChange, Task, TaskId,
 };
-use azami_protocol::azami::v1::{CloseAssignmentRequest, ObservationSnapshot};
+use azami_protocol::{
+    FORMATION_PREPARATION_HEADER,
+    azami::v1::{
+        CloseAssignmentRequest, ExecuteFormationEntryRequest, ObservationSnapshot,
+        PrepareFormationEntryRequest,
+    },
+    formation_entry::Intent,
+};
 
 #[tokio::test]
 async fn unreadable_team_does_not_interrupt_worker_delivery_or_close() {
@@ -35,7 +42,8 @@ async fn isolate_unreadable_team(database_url: &str) {
         hashes,
     ));
     let node = "unreadable-team-worker";
-    let origin = "https://worker.example";
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = &format!("http://{}", listener.local_addr().unwrap());
     let credential = digest("unreadable-team-fixture");
     assert!(
         storage
@@ -188,63 +196,59 @@ async fn isolate_unreadable_team(database_url: &str) {
         .expect("an unreadable Team must not interrupt another Team's delivery");
     assert_eq!(delivery.run_id, healthy.0);
     assert_eq!(delivery.delivery_id, "delivery:deliver-healthy");
-    let seat = transport
-        .current_member_seat(
-            node,
-            MemberCredentialBinding {
-                run_id: healthy.0.clone(),
-                member_id: member.0,
-                pane_id: binding.pane_id,
-                session_id: binding.session_id,
-                ..Default::default()
-            },
-        )
-        .await
-        .unwrap();
-    let token = transport
-        .with_current_member_seat((origin, credential), seat, |seat, current, projection| {
-            assert_eq!(current, generation);
-            let now = std::time::Instant::now();
-            let authorization = PendingMemberCredential::prepare(node, seat, projection)
-                .unwrap()
-                .confirm(node, seat, seat, projection, now, transport.lifetimes)
-                .unwrap();
-            Ok(transport
-                .members
-                .lock()
-                .unwrap()
-                .issue(authorization, seat, projection, now)
-                .unwrap()
-                .unwrap())
-        })
-        .await
-        .unwrap();
-    let router = crate::run_commands::router(
-        Arc::clone(&transport.lifecycle),
-        Arc::clone(&transport.connections),
-        hashes,
-    )
-    .layer(axum::Extension(Arc::clone(&transport)));
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!(
-        "http://{}/azami.v1.FormationService/CloseAssignment",
-        listener.local_addr().unwrap()
-    );
+    let router = Arc::clone(&transport).router(false);
     let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-    let response = reqwest::Client::builder()
+    let client = reqwest::Client::builder()
         .no_proxy()
         .timeout(Duration::from_secs(3))
         .build()
-        .unwrap()
-        .post(url)
-        .bearer_auth(token.expose_secret())
-        .header("content-type", "application/proto")
-        .header("connect-protocol-version", "1")
+        .unwrap();
+    let unary = |method| {
+        client
+            .post(format!("{origin}/azami.v1.WorkerService/{method}"))
+            .bearer_auth("unreadable-team-fixture")
+            .header("content-type", "application/proto")
+            .header("connect-protocol-version", "1")
+    };
+    let intent = Intent::TaskClose {
+        task: "task:healthy",
+    };
+    let prepared = unary("PrepareFormationEntry")
         .body(
-            connectrpc::codec::encode_proto(&CloseAssignmentRequest {
-                run_id: healthy.0,
-                assignment_id: "task:healthy".into(),
+            connectrpc::codec::encode_proto(&PrepareFormationEntryRequest {
+                version: 1,
+                route: i32::from(intent.route() as u8).into(),
+                pane_id: binding.pane_id,
+                session_id: binding.session_id,
+                team_id: healthy.0.clone(),
                 command_id: "close-healthy".into(),
+                target_ids: vec!["task:healthy".into()],
+                payload_digest: intent.payload_digest().to_vec(),
+                ..Default::default()
+            })
+            .unwrap(),
+        )
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    let response = unary("ExecuteFormationEntry")
+        .header(
+            FORMATION_PREPARATION_HEADER,
+            prepared.headers()[FORMATION_PREPARATION_HEADER].clone(),
+        )
+        .body(
+            connectrpc::codec::encode_proto(&ExecuteFormationEntryRequest {
+                command: Some(
+                    CloseAssignmentRequest {
+                        run_id: healthy.0,
+                        assignment_id: "task:healthy".into(),
+                        command_id: "close-healthy".into(),
+                        ..Default::default()
+                    }
+                    .into(),
+                ),
                 ..Default::default()
             })
             .unwrap(),

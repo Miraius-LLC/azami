@@ -1045,6 +1045,11 @@ async fn verify_running_worker_replacement(database_url: Option<&str>, interrupt
     use azami_client::{
         CloseAssignmentRequest, CreateAssignmentRequest, EndRunRequest, MemberCredentialBinding,
         ReportKind, SubmitReportRequest,
+        formation_entry::{
+            Intent, PrepareFormationEntryRequest,
+            execute_formation_entry_request::Command as EntryCommand,
+            execute_formation_entry_response::Result as EntryResult,
+        },
     };
 
     // Run the same fixture in a test child to capture its real stderr
@@ -1202,24 +1207,64 @@ async fn verify_running_worker_replacement(database_url: Option<&str>, interrupt
             .await
             .unwrap();
         assert!(!report.report_id.is_empty());
-        let closed = member
-            .close_task(CloseAssignmentRequest {
-                command_id: command_id("close"),
+        let execute = async |intent: Intent<'_>, id: String, command: EntryCommand| {
+            client
+                .clone()
+                .prepare_formation_entry(PrepareFormationEntryRequest {
+                    version: 1,
+                    route: i32::from(intent.route() as u8).into(),
+                    pane_id: binding.pane_id.clone(),
+                    session_id: binding.session_id.clone(),
+                    team_id: run.0.clone(),
+                    target_ids: match intent {
+                        Intent::TaskClose { task } => vec![task.to_owned()],
+                        _ => Vec::new(),
+                    },
+                    command_id: id,
+                    payload_digest: intent.payload_digest().to_vec(),
+                    ..Default::default()
+                })
+                .await
+                .unwrap()
+                .unwrap()
+                .execute(command)
+                .await
+                .unwrap()
+        };
+        let close_id = command_id("close");
+        let closed = execute(
+            Intent::TaskClose {
+                task: &assignment.assignment_id,
+            },
+            close_id.clone(),
+            CloseAssignmentRequest {
+                command_id: close_id,
                 run_id: run.0.clone(),
                 assignment_id: assignment.assignment_id.clone(),
                 ..Default::default()
-            })
-            .await
-            .unwrap();
+            }
+            .into(),
+        )
+        .await;
+        let EntryResult::ClosedTask(closed) = closed else {
+            panic!("expected Task closure");
+        };
         assert_eq!(closed.assignment_id, assignment.assignment_id);
-        let ended = member
-            .end_run(EndRunRequest {
-                command_id: command_id("end"),
+        let end_id = command_id("end");
+        let ended = execute(
+            Intent::TeamClose,
+            end_id.clone(),
+            EndRunRequest {
+                command_id: end_id,
                 run_id: run.0.clone(),
                 ..Default::default()
-            })
-            .await
-            .unwrap();
+            }
+            .into(),
+        )
+        .await;
+        let EntryResult::ClosedTeam(ended) = ended else {
+            panic!("expected Team closure");
+        };
         assert_eq!(ended.run_id, run.0);
         let log = server.read_log();
         assert!(

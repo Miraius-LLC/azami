@@ -41,8 +41,10 @@ cargo nextest run --locked -p azami --test shared_entry_compat \
   --run-ignored all -E 'test(/team_mutations_use_shared_entry$/)' --no-capture
 ```
 
-Compare the `TEAM_MUTATION_SAMPLE,` rows with the recorded CSV. The
-preceding CLI against the candidate Server is measured on SQLite.
+Compare the `TEAM_MUTATION_SAMPLE,` rows with the recorded CSV. To
+reproduce the legacy CLI against the candidate before RPC retirement, use
+the candidate revision recorded for this trial. After retirement,
+`AZAMI_TEST_RETIREMENT_CLI` selects a preceding shared-entry CLI for SQLite.
 
 ## Conditions
 

@@ -1879,9 +1879,7 @@ impl WorkerTransport {
                         .await?,
                 ))
             }
-            WireCommand::ListPanes(request)
-                if route == Route::PaneList && request.run_id.is_empty() =>
-            {
+            WireCommand::ListPanes(_) if route == Route::PaneList => {
                 pending.check_payload(Intent::PaneList)?;
                 self.consume_prepared_read(&pending, token).await?;
                 let panes = crate::run_commands::member_pane_inventory(&self.connections);

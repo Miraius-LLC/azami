@@ -1295,10 +1295,9 @@ fn run_rejection_reads_recovery_from_a_known_seating_detail() {
 }
 
 #[tokio::test]
-async fn writes_assignments_reports_and_closure_with_the_original_member_credential() {
+async fn writes_assignments_and_reports_with_the_original_member_credential() {
     use azami_protocol::azami::v1::{
-        CloseAssignmentRequest, CloseAssignmentResponse, CreateAssignmentRequest,
-        CreateAssignmentResponse, FORMATION_SERVICE_CLOSE_ASSIGNMENT_SPEC,
+        CreateAssignmentRequest, CreateAssignmentResponse,
         FORMATION_SERVICE_CREATE_ASSIGNMENT_SPEC, FORMATION_SERVICE_SUBMIT_REPORT_SPEC, ReportKind,
         SubmitReportRequest, SubmitReportResponse,
     };
@@ -1317,12 +1316,6 @@ async fn writes_assignments_reports_and_closure_with_the_original_member_credent
         assignment_id: "assignment-fixture".into(),
         kind: ReportKind::Result.into(),
         body: "The outcome is verified.".into(),
-        ..Default::default()
-    };
-    let close = CloseAssignmentRequest {
-        command_id: "close-fixture".into(),
-        run_id: "run-fixture".into(),
-        assignment_id: "assignment-fixture".into(),
         ..Default::default()
     };
     let lost_report = SubmitReportRequest {
@@ -1387,24 +1380,6 @@ async fn writes_assignments_reports_and_closure_with_the_original_member_credent
                     }
                 }
             }),
-        )
-        .route(
-            FORMATION_SERVICE_CLOSE_ASSIGNMENT_SPEC.procedure,
-            post({
-                let expected = close.clone();
-                move |headers: HeaderMap, body: Bytes| async move {
-                    assert_eq!(headers[header::AUTHORIZATION], "Bearer fixture-member");
-                    assert_eq!(
-                        CloseAssignmentRequest::decode(&mut body.as_ref()).unwrap(),
-                        expected
-                    );
-                    protobuf(&CloseAssignmentResponse {
-                        run_id: expected.run_id,
-                        assignment_id: expected.assignment_id,
-                        ..Default::default()
-                    })
-                }
-            }),
         );
     let server = TestServer::start(router).await;
     let client = Client::new(
@@ -1425,13 +1400,10 @@ async fn writes_assignments_reports_and_closure_with_the_original_member_credent
     let recovered = client.submit_report(lost_report).await.unwrap();
     assert_eq!(recovered.report_id, "recorded-before-restart");
     assert_eq!(lost_report_attempts.load(Ordering::Relaxed), 3);
-    let closed = client.close_task(close).await.unwrap();
-    assert_eq!(closed.run_id, "run-fixture");
-    assert_eq!(closed.assignment_id, "assignment-fixture");
 }
 
 #[tokio::test]
-async fn ends_the_requested_run_with_the_same_member_credential() {
+async fn ends_the_requested_run_with_the_operator_credential() {
     use azami_protocol::azami::v1::FORMATION_SERVICE_END_RUN_SPEC;
 
     use super::{EndRunRequest, EndRunResponse};
@@ -1441,14 +1413,14 @@ async fn ends_the_requested_run_with_the_same_member_credential() {
             .route(
                 HANDSHAKE_SERVICE_HANDSHAKE_SPEC.procedure,
                 post(|headers: HeaderMap| async move {
-                    assert_eq!(headers[header::AUTHORIZATION], "Bearer fixture-member");
+                    assert_eq!(headers[header::AUTHORIZATION], "Bearer fixture-operator");
                     handshake_response(1, 1, 1)
                 }),
             )
             .route(
                 FORMATION_SERVICE_END_RUN_SPEC.procedure,
                 post(|headers: HeaderMap, body: Bytes| async move {
-                    assert_eq!(headers[header::AUTHORIZATION], "Bearer fixture-member");
+                    assert_eq!(headers[header::AUTHORIZATION], "Bearer fixture-operator");
                     let request = EndRunRequest::decode(&mut body.as_ref()).unwrap();
                     assert_eq!(request.command_id, "end-fixture");
                     assert_eq!(request.run_id, "run-fixture");
@@ -1463,7 +1435,7 @@ async fn ends_the_requested_run_with_the_same_member_credential() {
     let client = Client::new(
         &server.origin,
         5_000,
-        Credential::Member(SecretString::from("fixture-member")),
+        Credential::Client(SecretString::from("fixture-operator")),
     )
     .unwrap();
 

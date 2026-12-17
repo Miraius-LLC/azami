@@ -1565,27 +1565,6 @@ impl CloseArgs {
         }
     }
 
-    /// Record one closure and render the Task and command IDs.
-    ///
-    /// # Errors
-    /// Returns the shared CLI failure for a rejected or uncertain closure, or an output failure.
-    pub async fn execute(
-        self,
-        client: &Client,
-        output: impl Write,
-        json: bool,
-        language: Language,
-    ) -> Result<RecordedWrite, Failure> {
-        let request = self.prepare_request();
-        let id = request.command_id.clone();
-        let inspect = self.actor.status_command();
-        let result = client
-            .close_task(request)
-            .await
-            .map_err(|error| task_completion_failure(error, "close", &id, inspect.clone()))?;
-        Self::write_result(output, result, id, inspect, json, language)
-    }
-
     /// Render a committed closure.
     /// # Errors
     /// Returns a typed failure if the result cannot be written.
