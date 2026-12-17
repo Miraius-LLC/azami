@@ -182,6 +182,7 @@ message TeamMessageReceipt {
   string recipient_member_id = 5;
   int64 accepted_unix_ms = 6;
   string notice_state = 7;
+  optional string notice_reason = 8;
   bool operator_sender = 20;
 }
 
@@ -193,6 +194,7 @@ message CoordinatorAnnouncementRecipient {
   string team_id = 1;
   string member_id = 2;
   string notice_state = 3;
+  optional string notice_reason = 4;
 }
 
 message TeamMessagePending { uint64 remaining_ms = 1; }
@@ -228,12 +230,15 @@ message BeginDeliveryInputRequest {
   string expected_session_id = 2;
   string connection_generation = 3;
   string bind_event_id = 4;
+  // The selected native input path keeps the prompt out of process arguments.
+  bool accepts_private_message_body = 5;
 }
 
 message BeginDeliveryInputResponse {
   string admission_event_id = 1;
   // The Worker measures this period from before sending the RPC.
   uint64 validity_ms = 2;
+  optional string private_message_body = 3;
 }
 
 message MemberCredentialBinding {
@@ -592,6 +597,9 @@ message Delivery {
 
   // The Server confirmed the reference and the recipient seat for shorthand.
   string short_reference = 12;
+
+  // Current display name of the destination Team, when available.
+  string destination_team_name = 13;
 }
 
 // Historical offers default to work. Unknown purposes never authorize input.
@@ -622,6 +630,7 @@ message Message {
   string source_member_id = 4;
   bool operator_sender = 21;
   bool announcement = 22;
+  string source_team_name = 23;
 }
 
 // The evidenced stages of one Delivery. These are separate from Assignment
@@ -687,11 +696,14 @@ message BindDeliverySessionRequest {
   string connection_generation = 5;
   // The runtime-issued session ID expected from the agent hook.
   optional string native_session_id = 6;
+  // Candidate eight-digit reference digest. The full-ID token remains available on collision.
+  bytes short_reference_digest = 7;
 }
 
 message BindDeliverySessionResponse {
   // A matching retry returns the original Event ID.
   string event_id = 1;
+  bool short_reference_registered = 2;
 }
 
 // Correlates a hook observation with the binding saved before submission.
@@ -747,6 +759,7 @@ enum DeliveryWaitingDetail {
   DELIVERY_WAITING_DETAIL_NATIVE_EXECUTABLE_MISSING = 4;
   DELIVERY_WAITING_DETAIL_NATIVE_AGENT_UNSUPPORTED = 5;
   DELIVERY_WAITING_DETAIL_NATIVE_SOCKET_MISSING = 6;
+  DELIVERY_WAITING_DETAIL_CODEX_THREAD_MISSING = 7;
 }
 
 enum DeliveryNativeRoute {
@@ -805,9 +818,10 @@ message DeliveryDeferralNotice {
 enum DeliveryAbandonmentReason {
   DELIVERY_ABANDONMENT_REASON_UNSPECIFIED = 0;
   DELIVERY_ABANDONMENT_REASON_OPERATOR_REPORTED_UNKNOWN_OUTCOME = 1;
+  DELIVERY_ABANDONMENT_REASON_COORDINATOR_REPORTED_UNKNOWN_OUTCOME = 2;
 }
 
-// The Operator recorded an unknown outcome after the input lease expired.
+// Records an unknown input outcome after the input lease and grace period expire.
 message DeliveryAbandonmentNotice {
   string delivery_id = 1;
   string assignment_id = 2;
@@ -1186,6 +1200,8 @@ message MemberStatusObservation {
   optional uint64 age_ms = 5;
   optional string reason = 6;
   optional string label = 7;
+  // The active delivery diagnostic for the current seat, independent of activity.
+  optional string delivery_reason = 8;
 }
 
 message ReadInboxRequest {
@@ -1615,6 +1631,13 @@ message ReadOpenTaskWait {
   int64 after = 1;
   bool progress = 2;
   uint32 hold_ms = 3;
+  // The legacy after field stays zero when resuming from a local checkpoint.
+  OpenTaskWaitPosition checkpoint = 4;
+}
+
+message OpenTaskWaitPosition {
+  int64 sequence = 1;
+  bytes history_proof = 2;
 }
 
 message OpenTaskWait {
@@ -1622,6 +1645,7 @@ message OpenTaskWait {
   uint64 previous_sequence = 2;
   bool has_open_tasks = 3;
   bool held = 4;
+  bytes history_proof = 5;
 }
 
 message WaitReportVisit {

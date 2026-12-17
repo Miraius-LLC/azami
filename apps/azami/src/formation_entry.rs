@@ -475,6 +475,15 @@ async fn execute_write(
     }
 }
 
+pub(super) fn report_observation_interrupted(error: &Failure) -> bool {
+    matches!(
+        error,
+        Failure::MemberConnection(ClientError::MemberBinding(
+            MemberBindingFailure::ObservationMissing | MemberBindingFailure::ObservationUnavailable
+        ))
+    )
+}
+
 async fn execute_read(
     mut prepared: PreparedFormationEntry,
     selector: &MemberArgs,
@@ -487,23 +496,34 @@ async fn execute_read(
     let targets = prepared.scope.target_ids.clone();
     let mut delay = std::time::Duration::from_millis(100);
     loop {
+        let mut expiry = ClientError::DeadlineExceeded;
         match prepared.execute(command.clone()).await {
             Err(
-                ClientError::Unavailable
-                | ClientError::FormationIssuerChanged
-                | ClientError::MemberBinding(MemberBindingFailure::ObservationUnavailable),
-            ) => {}
+                error @ ClientError::MemberBinding(MemberBindingFailure::ObservationUnavailable),
+            ) => expiry = error,
+            Err(ClientError::Unavailable | ClientError::FormationIssuerChanged) => {}
             result => return result.map_err(Failure::MemberConnection),
         }
-        tokio::time::sleep_until((Instant::now() + delay).min(deadline)).await;
-        delay = (delay * 2).min(std::time::Duration::from_secs(1));
-        let next = tokio::time::timeout_at(
-            deadline,
-            prepare(selector, intent, None, false, binding, deadline),
-        )
-        .await
-        .map_err(|_| Failure::MemberConnection(ClientError::DeadlineExceeded))??;
-        prepared = next.ok_or_else(incompatible)?;
+        prepared = loop {
+            tokio::time::sleep_until((Instant::now() + delay).min(deadline)).await;
+            delay = (delay * 2).min(std::time::Duration::from_secs(1));
+            if Instant::now() >= deadline {
+                return Err(Failure::MemberConnection(expiry));
+            }
+            match tokio::time::timeout_at(
+                deadline,
+                prepare(selector, intent, None, false, binding, deadline),
+            )
+            .await
+            {
+                Ok(Err(error)) if report_observation_interrupted(&error) => {
+                    expiry =
+                        ClientError::MemberBinding(MemberBindingFailure::ObservationUnavailable);
+                }
+                Ok(result) => break result?.ok_or_else(incompatible)?,
+                Err(_) => return Err(Failure::MemberConnection(expiry)),
+            }
+        };
         if !same_seats(&prepared.scope.actors, &actors) || prepared.scope.target_ids != targets {
             return Err(Failure::MemberConnection(ClientError::MemberBinding(
                 MemberBindingFailure::BindingChanged,
@@ -1290,33 +1310,43 @@ pub(super) async fn wait_reader(
     binding: &mut Option<MemberConnectionBinding>,
     expected_placement: Option<&str>,
     wait_deadline: Instant,
+    checkpoint: &mut Option<super::open_wait_checkpoint::Checkpoint>,
 ) -> Result<Option<(MemberArgs, azami_client::formation_entry::ReportWaitStart)>, Failure> {
     let open = args.tasks.is_empty();
     let first = open && expected_placement.is_none();
-    let intent = if open {
-        Intent::TaskWaitOpen
-    } else {
-        Intent::TaskWait { tasks: &args.tasks }
-    };
     let mut selected = args.actor.clone();
-    let mut pinned = None::<(Vec<_>, Vec<String>)>;
+    let mut targets = args.tasks.clone();
+    let mut pinned = None::<Vec<_>>;
     let mut retry = super::TaskWaitPolling::new(1);
     while Instant::now() < wait_deadline {
         let deadline = super::wait_preparation_deadline(wait_deadline)?;
         let attempt = async {
+            let intent = if open {
+                Intent::TaskWaitOpen
+            } else {
+                Intent::TaskWait { tasks: &targets }
+            };
             let Some(prepared) = prepare(&selected, intent, None, false, binding, deadline).await?
             else {
-                return if pinned.is_some() {
+                return if pinned.is_some() || expected_placement.is_some() {
                     Err(incompatible())
                 } else {
                     Ok(None)
                 };
             };
             let current = actor(&prepared)?;
-            if let Some((actors, targets)) = &pinned {
-                if !same_seats(&prepared.scope.actors, actors)
-                    || &prepared.scope.target_ids != targets
-                {
+            // The first Prepare resolves short selectors. Every reprepare
+            // sends and checks the already pinned canonical targets.
+            let resolving_targets = pinned.is_none()
+                && expected_placement.is_none()
+                && targets
+                    .iter()
+                    .any(|target| azami_formation::ShortReference::parse(target).is_some());
+            if !resolving_targets && prepared.scope.target_ids != targets {
+                return Err(incompatible());
+            }
+            if let Some(actors) = &pinned {
+                if !same_seats(&prepared.scope.actors, actors) {
                     return Err(Failure::MemberConnection(ClientError::MemberBinding(
                         MemberBindingFailure::BindingChanged,
                     )));
@@ -1337,17 +1367,31 @@ pub(super) async fn wait_reader(
                     return Err(incompatible());
                 }
                 selected = current;
-                pinned = Some((
-                    prepared.scope.actors.clone(),
-                    prepared.scope.target_ids.clone(),
-                ));
+                targets.clone_from(&prepared.scope.target_ids);
+                pinned = Some(prepared.scope.actors.clone());
             }
             let request = if first {
-                Some(azami_client::formation_entry::ReadOpenTaskWait {
+                let mut request = azami_client::formation_entry::ReadOpenTaskWait {
                     after: args.open_wait_after(&selected)?,
                     progress: args.progress,
                     ..Default::default()
-                })
+                };
+                if args.after.is_none()
+                    && checkpoint.is_none()
+                    && let [actor] = prepared.scope.actors.as_slice()
+                    && let Some(binding) = binding.as_ref()
+                {
+                    *checkpoint = super::open_wait_checkpoint::Checkpoint::load(
+                        &binding.origin,
+                        &selected,
+                        &actor.placement_event_id,
+                        args.progress,
+                    );
+                }
+                if let Some(checkpoint) = checkpoint {
+                    checkpoint.apply(&mut request);
+                }
+                Some(request)
             } else {
                 None
             };
@@ -1368,21 +1412,17 @@ pub(super) async fn wait_reader(
             {
                 return Err(Failure::OpenTaskWaitCoordinator);
             }
+            Err(error) if report_observation_interrupted(&error) => {}
             Err(Failure::MemberConnection(
-                ClientError::FormationIssuerChanged
-                | ClientError::Unavailable
-                | ClientError::MemberBinding(MemberBindingFailure::ObservationUnavailable),
-            )) if pinned.is_some() => {}
+                ClientError::FormationIssuerChanged | ClientError::Unavailable,
+            )) if pinned.is_some() || expected_placement.is_some() || first => {}
             Err(
                 Failure::MemberPreparationTimedOut
-                | Failure::MemberConnection(ClientError::DeadlineExceeded | ClientError::Unavailable),
+                | Failure::MemberConnection(ClientError::DeadlineExceeded),
             ) if first => {}
             Err(error) => return Err(error),
         }
-        if first {
-            tokio::time::sleep_until((Instant::now() + retry.delay(false)).min(wait_deadline))
-                .await;
-        }
+        tokio::time::sleep_until((Instant::now() + retry.delay(false)).min(wait_deadline)).await;
     }
     Err(Failure::task_wait_timeout(
         args.open_wait_command(args.after.as_deref(), false),
@@ -1463,8 +1503,12 @@ pub(super) async fn rebind_member(
         as_member: String::new(),
     };
     let command_id = args.command_id();
+    let target = args.target.as_ref().map(|target| {
+        azami_formation::ShortReference::parse(target)
+            .map_or_else(|| target.clone(), |reference| reference.to_string())
+    });
     let lookup = args.operator && args.target.is_none() && command_id.is_some();
-    let intent = match (args.target.as_deref(), lookup) {
+    let intent = match (target.as_deref(), lookup) {
         (Some(target), _) => Intent::MemberRebind {
             member: &args.member,
             target,
@@ -1548,7 +1592,7 @@ pub(super) async fn rebind_member(
         let selected = actor(&proof)?;
         (proof, selected)
     };
-    let request = match (args.target.as_ref(), command_id.as_ref()) {
+    let request = match (target.as_ref(), command_id.as_ref()) {
         (target, Some(id)) => WireCommand::from(RebindMember {
             team_id: selected.run.clone(),
             member_id: args.member.clone(),
@@ -1573,10 +1617,13 @@ pub(super) async fn rebind_member(
     };
     let preview = format!("azami member rebind {member} --team {team}");
     let response = prepared.execute(request).await.map_err(|error| {
-        let inspect = if matches!(
+        let target_changed = matches!(
             error.code(),
             "target_session_ineligible" | "seat_binding_changed"
-        ) {
+        );
+        // A stale target can also be the result of an earlier successful
+        // request. Check an explicitly supplied Command ID before picking again.
+        let inspect = if target_changed && (args.command_id.is_none() || lookup || args.reconcile) {
             preview
         } else if args.operator
             && !lookup
@@ -1588,7 +1635,7 @@ pub(super) async fn rebind_member(
                 azami_cli::quote_shell_word(id)
             )
         } else if !args.operator
-            && let (Some(target), Some(id)) = (&args.target, &command_id)
+            && let (Some(target), Some(id)) = (&target, &command_id)
         {
             format!(
                 "{} --command-id {} --reconcile",

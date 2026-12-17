@@ -22,7 +22,7 @@ pub struct TaskWaitArgs {
     /// Also return on unseen progress; this does not mean the Task is complete.
     #[arg(short = 'p', long)]
     pub progress: bool,
-    /// Resume from next_cursor. When Task IDs are omitted, skip already returned Results too.
+    /// Resume from next_cursor. Use 0 to replay an all-open wait without saving its position.
     #[arg(long)]
     pub after: Option<String>,
 }
@@ -108,6 +108,9 @@ impl TaskWaitArgs {
         let Some(raw) = self.after.as_deref() else {
             return Ok(0);
         };
+        if raw == "0" {
+            return Ok(0);
+        }
         serde_json::from_str::<OpenCursor>(raw)
             .ok()
             .filter(|cursor| {
@@ -674,6 +677,12 @@ mod tests {
         let result = &json["result"];
         assert_eq!(result["kind"], "progress");
         assert_eq!(result["next_commands"].as_array().unwrap().len(), 1);
+        assert!(
+            result["next_commands"][0]
+                .as_str()
+                .unwrap()
+                .contains("--after")
+        );
         args.after = Some(result["next_cursor"].as_str().unwrap().to_owned());
         assert_eq!(args.open_wait_after(&args.actor).unwrap(), 18);
         let rejected = args.open_wait_failure(Failure::OpenTaskWaitCoordinator);

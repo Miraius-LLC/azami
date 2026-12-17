@@ -137,7 +137,7 @@ impl RunLifecycle {
             (node_id, None),
             command,
             evidence,
-            native_session_id,
+            (native_session_id, false),
             generation,
             confirm_connection,
         )
@@ -153,14 +153,14 @@ impl RunLifecycle {
         (node_id, credential): DeliveryWorker<'_>,
         command: &DeliveryCommand<'_>,
         evidence: DeliveryHookEvidence,
-        native_session_id: Option<String>,
+        (native_session_id, register_reference): (Option<String>, bool),
         generation: Option<&str>,
         confirm_connection: impl FnOnce() -> Result<(), LedgerError> + Send,
     ) -> Result<String, DeliveryReceiptError> {
         self.write_delivery_command(
             (node_id, credential),
             command,
-            (None, generation, false),
+            (None, generation, false, register_reference),
             confirm_connection,
             |_| RunTransition::BindDeliverySession {
                 delivery: command.delivery.clone(),
@@ -237,7 +237,7 @@ impl RunLifecycle {
         self.write_delivery_command(
             (node_id, credential),
             command,
-            (source_at, None, require_input_admission),
+            (source_at, None, require_input_admission, false),
             confirm_connection,
             |event_id| RunTransition::RecordDeliveryReceipt {
                 delivery: command.delivery.clone(),
@@ -330,7 +330,12 @@ impl RunLifecycle {
         &self,
         (node_id, credential): DeliveryWorker<'_>,
         command: &DeliveryCommand<'_>,
-        (source_at, generation, require_input_admission): (Option<i64>, Option<&str>, bool),
+        (source_at, generation, require_input_admission, register_reference): (
+            Option<i64>,
+            Option<&str>,
+            bool,
+            bool,
+        ),
         confirm_connection: impl FnOnce() -> Result<(), LedgerError> + Send,
         transition: impl FnOnce(String) -> RunTransition,
     ) -> Result<String, DeliveryReceiptError> {
@@ -357,11 +362,12 @@ impl RunLifecycle {
             },
         };
         self.storage
-            .append_worker_delivery_evidence_checked(
+            .append_worker_delivery_evidence_with_reference(
                 &entry,
                 generation,
                 credential,
                 require_input_admission,
+                register_reference,
                 confirm_connection,
             )
             .await?;
@@ -808,7 +814,7 @@ impl RunLifecycle {
             .await?)
     }
 
-    /// Resolves an admitted Delivery as unknown so the Operator can end the Run.
+    /// Records an admitted Delivery as unknown for the current coordinator or owning Operator.
     ///
     /// # Errors
     /// Returns a typed error for an unauthorized caller or unresolved lease.
@@ -818,27 +824,45 @@ impl RunLifecycle {
         principal: &RunPrincipal,
         delivery: DeliveryId,
         reason: String,
-        confirm_lease: impl Fn(i64, i64, i64) -> Result<(), LedgerError> + Sync,
-    ) -> Result<LedgerCommandResult, RunCommandError> {
-        if !matches!(principal, RunPrincipal::Operator { .. }) {
-            return Err(RunAuthorizationError::Denied.into());
-        }
+        confirm_lease: impl Fn(&DeliveryId, i64, i64, i64) -> Result<(), LedgerError> + Sync,
+    ) -> Result<DeliveryId, RunCommandError> {
+        use sha2::{Digest as _, Sha256};
+
         let actor = self
-            .authorize_command(command, principal, RunIntent::End)
+            .authorize_command(command, principal, RunIntent::AbandonInput)
             .await?;
+        let delivery = match azami_formation::ShortReference::parse(&delivery.0) {
+            Some(reference) => self
+                .storage
+                .delivery_for_reference(&Sha256::digest(reference.to_string()).into())
+                .await?
+                .ok_or(LedgerError::DeliveryTransition(
+                    azami_formation::TransitionError::UnknownDelivery,
+                ))?,
+            None => delivery,
+        };
+        let expected = match principal {
+            RunPrincipal::Member { binding, .. } => Some(binding),
+            _ => None,
+        };
         let entry = command.event(
             RunTransition::AbandonDeliveryInput {
-                delivery,
+                delivery: delivery.clone(),
                 reason,
                 checked_at_ms: command.occurred_at,
             },
             &actor,
-            None,
+            expected,
         );
-        Ok(self
-            .storage
-            .append_delivery_input_abandonment(&entry, &actor, confirm_lease)
-            .await?)
+        self.storage
+            .append_delivery_input_abandonment(
+                &entry,
+                &actor,
+                expected,
+                |admitted, deadline, now| confirm_lease(&delivery, admitted, deadline, now),
+            )
+            .await?;
+        Ok(delivery)
     }
 
     async fn write_member_command(
@@ -927,7 +951,7 @@ impl RunLifecycle {
             .map(|record| record.entry.event)
             .collect();
         let run = Run::replay(&events).map_err(LoadRunError::from)?;
-        let intent = if recorded.is_some() {
+        let intent = if recorded.is_some() && intent != RunIntent::AbandonInput {
             RunIntent::Status
         } else {
             intent

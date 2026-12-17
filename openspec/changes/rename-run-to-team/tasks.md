@@ -12,7 +12,7 @@
 - [ ] 2.2 Implement verified actor resolution with multi-seat read grouping and unique-seat writes; test zero/one/multiple seats, held-versus-created Task defaults, binding changes, selected IDs on failure and no credential fallback.
 - [ ] 2.3 Reuse authorized Member status projection for show/list/status and lookup-only coordinator; test same-Team scope, rejected body input, ordinary Member non-disclosure and unsupported servers.
 - [ ] 2.4 Implement directory/pane reads without --team, with immutable --machine filters and verified context-set authorization; test owner filtering, coordinator Node matching, paging context changes and no new names or credentials.
-- [ ] 2.5 Preserve Operator-only abandon-input evidence checks; verify explicit Team/Delivery requirements and existing --reason/replay semantics.
+- [ ] 2.5 Preserve Team-scoped abandon-input evidence checks; verify explicit Team/Delivery requirements and existing --reason/replay semantics.
 
 - [ ] 2.6 Implement separate atomic member add/delete/move batches, no --plan; verify final-state swaps, destination-first ROLE=MEMBER, unfinished-Task rejection, no partial effects, explicit deletion and no Transfer. Test old seating_intent rejected by new membership syntax and new seating version replay, with verified actor context replacing caller as_member.
 - [ ] 2.7 Verify task list is self-only with assigned work/cancellation notices, task close selects only Task ID, task write requires --kind, and only add/delete/move/wait take multiple primary positional values.
@@ -30,7 +30,7 @@
 
 ## Stage 2 follow-up (not Stage 1 implementation tasks)
 
-- Review [Team naming](../name-teams/proposal.md) separately. Prepare individual Machine rename and Task title changes using the retained design constraints.
+- Review [Team naming](../archive/2026-12-17-name-teams/proposal.md) separately. Prepare individual Machine rename and Task title changes using the retained design constraints.
 - Move all questions/replies/cross-Team communication to message write/read; coordinator remains lookup-only.
 - Add Stage 2 help only alongside its working implementation and tests.
 

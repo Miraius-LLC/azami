@@ -102,6 +102,7 @@ pub(super) fn decode(text: &str) -> serde_json::Result<RunTransition> {
 #[derive(Debug, Clone)]
 pub struct DeliveryRecoveryCandidate {
     pub run: RunId,
+    pub team_name: Option<String>,
     pub delivery: DeliveryId,
     pub destination: SeatBinding,
     pub task: Task,
@@ -138,6 +139,7 @@ impl Storage {
                     let (task, _) = projection.delivery_binding(&delivery).ok_or(LedgerError::InvalidEvent)?;
                     candidates.push(DeliveryRecoveryCandidate {
                         last_outcome: projection.delivery_recovery_outcome(&delivery),
+                        team_name: projection.name().map(|name| name.as_str().to_owned()),
                         run, root: projection.delivery_root(&delivery).ok_or(LedgerError::InvalidEvent)?.clone(),
                         task: projection.task(task).ok_or(LedgerError::InvalidEvent)?.task().clone(),
                         destination: destination.clone(), delivery,

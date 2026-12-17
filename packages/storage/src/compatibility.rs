@@ -17,7 +17,8 @@ use crate::{Backend, MigrationFailure};
 // reason without extending frozen delivery_deferred v1. Previous generic deferrals
 // retain their original meaning; no inference/backfill or table migration occurs.
 // Cancel and notice registration activate and commit together.
-// Detailed deferrals use delivery_deferred v3. Until all readers support it,
+// Codex thread-store deferrals use delivery_deferred v4 with a v1 fallback.
+// Other detailed deferrals use delivery_deferred v3. Until all readers support it,
 // writers keep recording the compatible base reason without a schema migration.
 // Change the generation only when older binaries cannot use the ledger.
 // Assignment cancellation extends the versioned Event registry. Reader
@@ -129,16 +130,27 @@ fn policy(backend: Backend, version: i64) -> Option<Policy> {
             additive_upgrade_bound: Some(Duration::from_millis(250)),
             minimum: BASELINE_GENERATION,
         }),
-        // Building the partial Task reference index scans existing Events.
-        // Require explicit migration without raising the compatibility floor.
+        // The Task index is built over an empty Event table on fresh startup.
+        // Indexing existing Events still requires an explicit migration.
         (Backend::Sqlite, 13) => Some(Policy {
-            fresh_bound: Duration::from_millis(100),
+            fresh_bound: Duration::from_millis(50),
             additive_upgrade_bound: None,
             minimum: BASELINE_GENERATION,
         }),
         (Backend::Postgres, 9) => Some(Policy {
             fresh_bound: Duration::from_millis(500),
             additive_upgrade_bound: None,
+            minimum: BASELINE_GENERATION,
+        }),
+        // Delivery reference registration starts empty and does not rewrite Events.
+        (Backend::Sqlite, 14) => Some(Policy {
+            fresh_bound: Duration::from_millis(25),
+            additive_upgrade_bound: Some(Duration::from_millis(100)),
+            minimum: BASELINE_GENERATION,
+        }),
+        (Backend::Postgres, 10) => Some(Policy {
+            fresh_bound: Duration::from_millis(100),
+            additive_upgrade_bound: Some(Duration::from_millis(100)),
             minimum: BASELINE_GENERATION,
         }),
         // Team names add an empty projection and triggers, with no backfill.
@@ -165,6 +177,13 @@ fn policy(backend: Backend, version: i64) -> Option<Policy> {
             fresh_bound: Duration::from_secs(1),
             additive_upgrade_bound: None,
             minimum: BASELINE_GENERATION + 1,
+        }),
+        // Preview storage starts empty and leaves Events untouched. On a fresh
+        // ledger its two DDL statements follow the empty Delivery reference table.
+        (Backend::Sqlite, 15) | (Backend::Postgres, 11) => Some(Policy {
+            fresh_bound: Duration::from_millis(25),
+            additive_upgrade_bound: Some(Duration::from_millis(500)),
+            minimum: BASELINE_GENERATION,
         }),
         _ => None,
     }

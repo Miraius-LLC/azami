@@ -209,7 +209,9 @@ async fn sqlite_message_storage_contract() {
     ))
     .await
     .unwrap();
-    contract(storage).await;
+    // The shared contract holds several large ledger futures across polls.
+    // Keep its state out of the enclosing test's stack frame.
+    Box::pin(contract(storage)).await;
 }
 
 #[tokio::test]
@@ -233,7 +235,7 @@ async fn postgres_message_storage_contract() {
         reason = "Storage test uses an isolated disposable schema."
     )]
     let fixture = sqlx::PgPool::connect_with(options).await.unwrap();
-    contract(Storage::from_pool(Pool::Postgres(fixture))).await;
+    Box::pin(contract(Storage::from_pool(Pool::Postgres(fixture)))).await;
     sqlx::query("DROP SCHEMA azami_message_fixture CASCADE")
         .execute(pool)
         .await
@@ -331,6 +333,14 @@ async fn short_message_references(storage: &Storage) {
         storage.read_message(local.scope(), reference).await,
         Err(MessageError::FullIdRequired)
     ));
+    assert!(matches!(
+        storage.lookup_message(sender.scope(), reference).await.unwrap(),
+        MessageOutcome::Recorded(result) if result.receipt == first
+    ));
+    assert!(matches!(
+        storage.lookup_message(recipient.scope(), reference).await,
+        Err(MessageError::FullIdRequired)
+    ));
     let later = send(storage, &sender, cross_team, "A later Message").await;
     let body = "A colliding Message for a different recipient";
     let prepared = existing_prepare(
@@ -424,6 +434,10 @@ async fn short_message_references(storage: &Storage) {
             .unwrap(),
         None
     );
+    assert!(matches!(
+        storage.lookup_message(sender.scope(), reference).await,
+        Err(MessageError::FullIdRequired)
+    ));
     let original_binding = recipient.binding.clone();
     let moved = SeatBinding {
         session_id: "short-destination-other-session".into(),
@@ -1067,11 +1081,12 @@ async fn contract(storage: Storage) {
     notice_scan_restores_each_team_once(&storage).await;
     announcement_contract(&storage).await;
     member_announcement_excludes_all_seats_on_the_same_binding(&storage).await;
-    coordinator_notice_rebind_preserves_schedule(&storage).await;
-    rebind_writer_order(&storage).await;
+    // Keep the rebind transaction futures off the stack of this shared contract.
+    Box::pin(coordinator_notice_rebind_preserves_schedule(&storage)).await;
+    Box::pin(rebind_writer_order(&storage)).await;
     // The announcement fixture leaves an unreadable Team on another pane.
     // It must not prevent short notices for the valid recipient binding.
-    short_message_references(&storage).await;
+    Box::pin(short_message_references(&storage)).await;
 }
 
 async fn member_announcement_excludes_all_seats_on_the_same_binding(storage: &Storage) {
@@ -1937,6 +1952,34 @@ async fn notice_reservations(
             .unwrap()
     );
 
+    storage
+        .retry_message_notice(
+            &recovered.delivery,
+            (&recipient.binding.node_id, "round-two"),
+            recovered.attempt,
+            true,
+            (ORIGIN, &[66; 32]),
+            || Ok(()),
+        )
+        .await
+        .unwrap()
+        .expect("unadmitted notice records the store failure");
+    let MessageOutcome::Recorded(waiting) = storage
+        .lookup_message(lead.scope(), &prepared.command_id)
+        .await
+        .unwrap()
+    else {
+        panic!("retry must preserve the Message receipt");
+    };
+    assert!(matches!(
+        waiting.notice,
+        MessageNotice::Pending {
+            retrying: true,
+            codex_thread_missing: true,
+            ..
+        }
+    ));
+
     let mut tx = storage.begin_ledger_write().await.unwrap();
     execute!(&mut tx, |conn| {
         sqlx::query("UPDATE azami_message_notices SET deadline_ms = 1 WHERE delivery_id = $1")
@@ -1955,7 +1998,10 @@ async fn notice_reservations(
         panic!("expiry must preserve the Message receipt");
     };
     assert_eq!(current.receipt.id, message);
-    assert_eq!(current.notice, MessageNotice::State("expired"));
+    assert_eq!(
+        current.notice,
+        MessageNotice::State("expired_codex_thread_missing")
+    );
 }
 
 async fn sweep_full_batch(storage: &Storage, lead: &Seat, route: MessageRoute) {
@@ -2371,6 +2417,7 @@ async fn coordinator_notice_rebind_preserves_schedule(storage: &Storage) {
                 generation: "old-generation".into(),
                 attempt: 1,
                 retry_at_ms: 1,
+                codex_thread_missing: false,
             },
         ),
     )
@@ -2391,6 +2438,13 @@ async fn coordinator_notice_rebind_preserves_schedule(storage: &Storage) {
             )
             .await
             .unwrap()
+    );
+    assert_eq!(
+        storage
+            .admitted_message_notice_body(&admitted_id, node)
+            .await
+            .unwrap(),
+        None
     );
     let bind = fixture_event(
         &format!("worker-bind:{}:old-generation:1", admitted_id.0),
@@ -2423,6 +2477,83 @@ async fn coordinator_notice_rebind_preserves_schedule(storage: &Storage) {
             .is_some()
     );
 
+    assert_eq!(
+        storage
+            .admitted_message_notice_body(&admitted_id, node)
+            .await
+            .unwrap()
+            .map(|(body, _)| body)
+            .as_deref(),
+        Some("Admitted")
+    );
+    assert_eq!(
+        storage
+            .admitted_message_notice_body(&admitted_id, "different-node")
+            .await
+            .unwrap(),
+        None
+    );
+    for (set_expiry, reset_expiry) in [
+        (
+            "UPDATE azami_message_notices SET deadline_ms = $1 WHERE delivery_id = $2",
+            "SELECT deadline_ms FROM azami_message_notices WHERE delivery_id = $1",
+        ),
+        (
+            "UPDATE azami_messages SET expires_ms = $1 WHERE command_id = (SELECT command_id FROM azami_message_notices WHERE delivery_id = $2)",
+            "SELECT expires_ms FROM azami_messages WHERE command_id = (SELECT command_id FROM azami_message_notices WHERE delivery_id = $1)",
+        ),
+    ] {
+        let mut tx = storage.begin_ledger_write().await.unwrap();
+        let original: i64 = query!(&mut tx, |connection| sqlx::query_scalar::<_, i64>(
+            sqlx::AssertSqlSafe(reset_expiry)
+        )
+        .bind(&admitted_id.0)
+        .fetch_one(connection))
+        .unwrap();
+        let now = crate::ledger::database_time_ms(&mut tx).await.unwrap();
+        execute!(&mut tx, |connection| sqlx::query(sqlx::AssertSqlSafe(
+            set_expiry
+        ))
+        .bind(now + 10_000)
+        .bind(&admitted_id.0)
+        .execute(connection))
+        .unwrap();
+        tx.finish(Ok(())).await.unwrap();
+        let (_, remaining) = storage
+            .admitted_message_notice_body(&admitted_id, node)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            (1..=10_000).contains(&remaining),
+            "unexpected private body lease {remaining}"
+        );
+        let mut tx = storage.begin_ledger_write().await.unwrap();
+        execute!(&mut tx, |connection| sqlx::query(sqlx::AssertSqlSafe(
+            set_expiry
+        ))
+        .bind(1_i64)
+        .bind(&admitted_id.0)
+        .execute(connection))
+        .unwrap();
+        tx.finish(Ok(())).await.unwrap();
+        assert!(
+            storage
+                .admitted_message_notice_body(&admitted_id, node)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        let mut tx = storage.begin_ledger_write().await.unwrap();
+        execute!(&mut tx, |connection| sqlx::query(sqlx::AssertSqlSafe(
+            set_expiry
+        ))
+        .bind(original)
+        .bind(&admitted_id.0)
+        .execute(connection))
+        .unwrap();
+        tx.finish(Ok(())).await.unwrap();
+    }
     let mut tx = storage.begin_ledger_write().await.unwrap();
     for (sql, arg) in [
         (
@@ -2477,15 +2608,80 @@ async fn coordinator_notice_rebind_preserves_schedule(storage: &Storage) {
             .await,
         Err(LedgerError::TargetSessionIneligible)
     ));
+    let authority = RebindAuthority::Owner("owner");
+    let targets = [crate::RebindReferenceTarget {
+        previous: lead.placement.event_id.clone(),
+        node: destination.node_id.clone(),
+        pane: destination.pane_id.clone(),
+        session: destination.session_id.clone(),
+        revision: "replacement-revision".into(),
+        server_epoch: "fixture-epoch".into(),
+    }];
+    let expired = storage
+        .save_rebind_references(&team, recipient, &authority, &targets)
+        .await
+        .unwrap()[0];
+    assert_eq!(
+        storage
+            .read_rebind_reference(&team, recipient, &authority, expired)
+            .await
+            .unwrap()
+            .binding(),
+        destination
+    );
+    assert!(matches!(
+        storage
+            .read_rebind_reference(
+                &team,
+                recipient,
+                &RebindAuthority::Owner("another-owner"),
+                expired
+            )
+            .await,
+        Err(LedgerError::TargetSessionIneligible)
+    ));
+    let mut tx = storage.begin_ledger_write().await.unwrap();
+    execute!(&mut tx, |connection| sqlx::query(
+        "UPDATE azami_rebind_references SET expires_ms = 0 WHERE reference = $1"
+    )
+    .bind(expired.to_string())
+    .execute(connection))
+    .unwrap();
+    tx.finish(Ok(())).await.unwrap();
+    assert!(matches!(
+        storage
+            .read_rebind_reference(&team, recipient, &authority, expired)
+            .await,
+        Err(LedgerError::TargetSessionIneligible)
+    ));
+    assert!(matches!(
+        storage
+            .rebind_member_with_reference(
+                command("expired-reference"),
+                RebindAuthority::Owner("owner"),
+                Some(expired),
+                async |_| -> Result<((), Result<(), LedgerError>), LedgerError> {
+                    panic!("expired reference reached final verification")
+                }
+            )
+            .await,
+        Err(LedgerError::TargetSessionIneligible)
+    ));
     let before = storage.read_run_events(&team).await.unwrap();
     assert!(!before.iter().any(|row| matches!(
         row.entry.event.transition,
         RunTransition::MemberRebound { .. }
     )));
+    let reference = storage
+        .save_rebind_references(&team, recipient, &authority, &targets)
+        .await
+        .unwrap()[0];
+    assert_ne!(reference, expired);
     let outcome = storage
-        .rebind_member(
+        .rebind_member_with_reference(
             command("confirmed-rebind"),
-            RebindAuthority::Owner("owner"),
+            authority,
+            Some(reference),
             async |_| Ok(((), Ok(()))),
         )
         .await

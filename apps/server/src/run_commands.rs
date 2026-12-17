@@ -792,6 +792,10 @@ pub(super) async fn create_task_with_authority(
             &destination,
             summary,
         );
+        offer.destination_team_name = result
+            .projection
+            .name()
+            .map_or_else(String::new, |name| name.as_str().to_owned());
         offer.short_reference = lifecycle
             .task_delivery_reference(
                 &run,
@@ -1303,8 +1307,7 @@ async fn abandon_delivery_input(
 ) -> ServiceResult<AbandonDeliveryInputResponse> {
     let principal = authenticate_run_principal(hashes, &context).await?;
     let run = explicit_team_id(request.run_id)?;
-    let delivery = DeliveryId(request.delivery_id);
-    lifecycle
+    let delivery = lifecycle
         .abandon_delivery_input(
             &RunCommand {
                 run: &run,
@@ -1312,11 +1315,11 @@ async fn abandon_delivery_input(
                 occurred_at: now()?,
             },
             &principal,
-            delivery.clone(),
+            DeliveryId(request.delivery_id),
             request.reason,
-            |admitted_at, deadline, now| {
+            |delivery, admitted_at, deadline, now| {
                 workers.confirm_input_lease(
-                    &delivery,
+                    delivery,
                     admitted_at,
                     deadline,
                     now,

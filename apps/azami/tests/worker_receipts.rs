@@ -519,7 +519,7 @@ async fn verify_oversized_codex_payload(database_url: Option<&str>) {
         let codex = root.path().join("codex");
         std::fs::write(
             &codex,
-            "#!/bin/sh\nif [ \"$2\" = --help ]; then echo '--thread --message'; else : > \"$AZAMI_TEST_PAYLOAD_QUEUE_MARKER\"; fi\n",
+            "#!/bin/sh\nif [ \"$2\" = --help ]; then printf '%s\\n' '--thread --message'; else : > \"$AZAMI_TEST_PAYLOAD_QUEUE_MARKER\"; fi\n",
         )
         .unwrap();
         std::fs::set_permissions(&codex, std::fs::Permissions::from_mode(0o700)).unwrap();
@@ -751,7 +751,19 @@ async fn verify_begin_input_recovery(database_url: Option<&str>, retirement: boo
         let codex = root.path().join("codex");
         std::fs::write(
             &codex,
-            "#!/bin/sh\nif [ \"$2\" = --help ]; then echo '--thread --message'; else printf '%s\\n' \"$4\" >> \"$AZAMI_TEST_RECOVERED_QUEUE_INPUT\"; fi\n",
+            r#"#!/bin/sh
+if [ "$2" = --help ]; then printf '%s\n' '--thread --message'; exit; fi
+case "$#:$1:$2:$3" in
+  2:app-server:--stdio:|4:app-server:proxy:--sock) ;;
+  *) exit 1 ;;
+esac
+IFS= read -r initialize || exit 1
+printf '%s\n' '{"id":1,"result":{}}'
+IFS= read -r initialized || exit 1
+IFS= read -r request || exit 1
+printf '%s\n' "$request" >> "$AZAMI_TEST_RECOVERED_QUEUE_INPUT"
+printf '%s\n' '{"id":2,"result":{}}'
+"#,
         )
         .unwrap();
         std::fs::set_permissions(&codex, std::fs::Permissions::from_mode(0o700)).unwrap();
@@ -763,6 +775,7 @@ async fn verify_begin_input_recovery(database_url: Option<&str>, retirement: boo
         let output = tokio::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact", case, "--include-ignored", "--nocapture"])
             .env("PATH", root.path())
+            .env("CODEX_HOME", root.path())
             .env(MARKER, root.path().join("submitted"))
             .kill_on_drop(true)
             .output()
@@ -912,15 +925,18 @@ async fn verify_begin_input_recovery(database_url: Option<&str>, retirement: boo
                 let (original, generation) = original.lock().unwrap().clone().unwrap();
                 assert_ne!(id, original);
                 assert_eq!(worker.generation(), generation);
-                let text = std::fs::read_to_string(&marker).unwrap();
+                let line = std::fs::read_to_string(&marker).unwrap();
+                let request: serde_json::Value = serde_json::from_str(&line).unwrap();
+                let text = request["params"]["input"][0]["text"].as_str().unwrap();
                 assert_eq!(text.matches(SUMMARY).count(), 1);
-                let frame = azami_message::DeliveryFrame::parse(text.trim_end()).unwrap();
-                assert_eq!(frame.delivery_id(), id);
+                let frame = azami_message::DeliveryFrame::parse(text).unwrap();
+                assert_eq!(frame.delivery_id().len(), 8);
+                assert_eq!(frame.delivery_id(), frame.correlation_token());
                 let event = worker
                     .record_delivery_receipt(RecordDeliveryReceiptRequest {
                         command_id: "recovered-observation-receipt".into(),
                         receipt: DeliveryReceipt {
-                            delivery_id: id,
+                            delivery_id: frame.delivery_id().to_owned(),
                             stage: ReceiptStage::TurnStarted.into(),
                             source: ReceiptSource::AgentHook.into(),
                             ..Default::default()
@@ -1605,7 +1621,15 @@ async fn native_hook_receipt_matches_the_canonical_id_and_preserves_the_ledger_b
         SubmissionOutcome, TargetId, WorkerHost, worker::NativeSessionIdentity,
     };
 
+    use sha2::{Digest as _, Sha256};
+
     const NATIVE_SESSION: &str = "native-runtime-session";
+    const TOKEN: &str = "AAECAwQFBgcICQoLDA0ODw";
+    const WRONG_TOKEN: &str = "AAECAwQFBgcICQoLDA0ODA";
+    let prompt = azami_message::DeliveryFrame::new(DELIVERY, TOKEN)
+        .unwrap()
+        .append_to("notice");
+    let frame = azami_message::DeliveryFrame::parse(&prompt).unwrap();
     struct Provider;
 
     impl WorkerHost for Provider {
@@ -1663,13 +1687,13 @@ async fn native_hook_receipt_matches_the_canonical_id_and_preserves_the_ledger_b
             delivery_id: DELIVERY.into(),
             session_id: SESSION.into(),
             native_session_id: Some(NATIVE_SESSION.into()),
-            token_digest: vec![3; 32],
+            token_digest: Sha256::digest(frame.correlation_token().as_bytes()).to_vec(),
             ..Default::default()
         })
         .await
         .unwrap();
 
-    let receipt = |id: &str, byte: u8| RecordDeliveryReceiptRequest {
+    let receipt = |id: &str, token: &str| RecordDeliveryReceiptRequest {
         command_id: "hook-command".into(),
         receipt: DeliveryReceipt {
             delivery_id: DELIVERY.into(),
@@ -1680,24 +1704,28 @@ async fn native_hook_receipt_matches_the_canonical_id_and_preserves_the_ledger_b
         .into(),
         hook_evidence: DeliveryHookEvidence {
             session_id: id.into(),
-            token_digest: vec![byte; 32],
+            token_digest: Sha256::digest(token.as_bytes()).to_vec(),
             ..Default::default()
         }
         .into(),
         ..Default::default()
     };
     let normalize = |request| azami_worker::native_input::validate_hook_receipt(&Provider, request);
-    assert!(normalize(receipt(SESSION, 3)).await.is_none());
+    assert!(normalize(receipt(SESSION, TOKEN)).await.is_none());
     assert!(
         worker
-            .record_delivery_receipt(receipt(SESSION, 3))
+            .record_delivery_receipt(receipt(SESSION, TOKEN))
             .await
             .is_err()
     );
-    assert!(normalize(receipt("replacement", 3)).await.is_none());
-    let wrong_token = normalize(receipt(NATIVE_SESSION, 4)).await.unwrap();
+    assert!(normalize(receipt("replacement", TOKEN)).await.is_none());
+    let wrong_token = normalize(receipt(NATIVE_SESSION, WRONG_TOKEN))
+        .await
+        .unwrap();
     assert!(worker.record_delivery_receipt(wrong_token).await.is_err());
-    let request = normalize(receipt(NATIVE_SESSION, 3)).await.unwrap();
+    let request = normalize(receipt(NATIVE_SESSION, frame.correlation_token()))
+        .await
+        .unwrap();
     let event = worker
         .record_delivery_receipt(request.clone())
         .await
@@ -1717,7 +1745,8 @@ async fn receipt_host_keeps_one_receipt_and_one_input_after_lost_reply_and_child
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
     use azami_client::{
-        BindDeliverySessionRequest, ObservationSnapshot, ObservedPane, ObservedSession,
+        BindDeliverySessionRequest, DeliveryHookEvidence, DeliveryReceipt, ObservationSnapshot,
+        ObservedPane, ObservedSession, ReceiptSource, ReceiptStage, RecordDeliveryReceiptRequest,
         WorkerObservationOutcome, WorkerObservationReport, WorkerRetirementAction,
     };
     use azami_message::DeliveryFrame;
@@ -1883,6 +1912,37 @@ async fn receipt_host_keeps_one_receipt_and_one_input_after_lost_reply_and_child
         .begin_delivery_input(DELIVERY, SESSION, &bind)
         .await
         .unwrap();
+    // Admission is already durable, although no provider has received input.
+    // A hook from the correct session must still supply the delivery challenge.
+    let uncorrelated = RecordDeliveryReceiptRequest {
+        command_id: "hook-with-only-public-reference".into(),
+        receipt: DeliveryReceipt {
+            delivery_id: DELIVERY.into(),
+            stage: ReceiptStage::TurnStarted.into(),
+            source: ReceiptSource::AgentHook.into(),
+            ..Default::default()
+        }
+        .into(),
+        hook_evidence: DeliveryHookEvidence {
+            session_id: NATIVE_SESSION.into(),
+            token_digest: Sha256::digest(b"1234abcd").to_vec(),
+            ..Default::default()
+        }
+        .into(),
+        require_input_admission: true,
+        ..Default::default()
+    };
+    assert_eq!(
+        worker
+            .record_delivery_receipt(uncorrelated)
+            .await
+            .unwrap_err()
+            .code(),
+        "delivery_receipt_evidence_invalid"
+    );
+    assert!(receipt_events(&database_url, &run).await.is_empty());
+    assert_eq!(provider.inputs.load(Ordering::SeqCst), 0);
+
     let input = provider
         .submit(Submission {
             target: &TargetId("pane".into()),

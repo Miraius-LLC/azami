@@ -12,7 +12,7 @@ pub(crate) fn wire_overview(
         .members
         .into_iter()
         .map(|member| {
-            let observation = workers.map_or_else(
+            let mut observation = workers.map_or_else(
                 || wire::MemberStatusObservation {
                     continuity: "unknown".into(),
                     reason: Some(if ended { "run_ended" } else { "not_observed" }.into()),
@@ -20,6 +20,9 @@ pub(crate) fn wire_overview(
                 },
                 |workers| workers.member_observation(member.binding.as_ref(), ended),
             );
+            observation.delivery_reason = member
+                .codex_thread_missing
+                .then(|| "codex_thread_missing".into());
             Ok(wire::RunMemberStatus {
                 is_coordinator: Some(member.is_coordinator),
                 member_id: member.member.0,

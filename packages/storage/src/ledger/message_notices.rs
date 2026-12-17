@@ -9,9 +9,12 @@ pub enum MessageNotice {
     Pending {
         destination: SeatBinding,
         retrying: bool,
+        codex_thread_missing: bool,
     },
     State(&'static str),
 }
+
+pub(super) const CODEX_RETRY_VERSION: i64 = 2;
 
 const DEADLINE_MS: i64 = 300_000;
 
@@ -85,6 +88,8 @@ struct RetryV1 {
     generation: String,
     attempt: u32,
     retry_at_ms: i64,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    codex_thread_missing: bool,
 }
 
 pub(super) fn encode_retry(transition: &RunTransition) -> serde_json::Result<String> {
@@ -93,6 +98,7 @@ pub(super) fn encode_retry(transition: &RunTransition) -> serde_json::Result<Str
         generation,
         attempt,
         retry_at_ms,
+        codex_thread_missing,
     } = transition
     else {
         return Err(serde::ser::Error::custom("Expected a Message notice retry"));
@@ -102,16 +108,29 @@ pub(super) fn encode_retry(transition: &RunTransition) -> serde_json::Result<Str
         generation: generation.clone(),
         attempt: *attempt,
         retry_at_ms: *retry_at_ms,
+        codex_thread_missing: *codex_thread_missing,
     })
 }
 
-pub(super) fn decode_retry(text: &str) -> serde_json::Result<RunTransition> {
+pub(super) fn decode_retry(text: &str, version: i64) -> serde_json::Result<RunTransition> {
     let facts: RetryV1 = serde_json::from_str(text)?;
+    if version
+        != if facts.codex_thread_missing {
+            CODEX_RETRY_VERSION
+        } else {
+            SCHEMA_VERSION
+        }
+    {
+        return Err(serde::ser::Error::custom(
+            "Invalid Message notice retry version",
+        ));
+    }
     Ok(RunTransition::RetryMessageNotice {
         delivery: DeliveryId(facts.delivery),
         generation: facts.generation,
         attempt: facts.attempt,
         retry_at_ms: facts.retry_at_ms,
+        codex_thread_missing: facts.codex_thread_missing,
     })
 }
 
@@ -253,6 +272,7 @@ pub(super) async fn register_with_capacity(
         Ok(MessageNotice::Pending {
             destination,
             retrying: false,
+            codex_thread_missing: false,
         })
     } else {
         Ok(MessageNotice::State(disposition))
@@ -278,12 +298,19 @@ pub(super) async fn state(
     };
     match status.as_str() {
         "skipped_capacity" => return Ok(MessageNotice::State("skipped_capacity")),
-        "expired" => return Ok(MessageNotice::State("expired")),
         "suppressed" => return Ok(MessageNotice::State("suppressed")),
         _ => {}
     }
     let run = load_reoffer_run_from(tx.connection(), &RunId(team)).await?;
     let delivery = DeliveryId(delivery);
+    let codex_thread_missing = run.message_notice_codex_thread_missing(&delivery);
+    if status == "expired" {
+        return Ok(MessageNotice::State(if codex_thread_missing {
+            "expired_codex_thread_missing"
+        } else {
+            "expired"
+        }));
+    }
     if let Some(receipt) = run.delivery_receipts(&delivery).last() {
         return Ok(MessageNotice::State(match receipt.stage {
             DeliveryReceiptStage::Received => "received",
@@ -291,13 +318,25 @@ pub(super) async fn state(
         }));
     }
     if run.delivery_deferral_reason(&delivery).is_some() {
-        return Ok(MessageNotice::State("deferred"));
+        return Ok(MessageNotice::State(
+            if run.delivery_deferral_reason(&delivery)
+                == Some(DeliveryDeferralReason::CodexThreadMissing)
+            {
+                "deferred_codex_thread_missing"
+            } else {
+                "deferred"
+            },
+        ));
     }
     if status == "admitted" {
         return Ok(MessageNotice::State("input_unknown"));
     }
     if deadline <= transaction_time_ms(tx).await? {
-        return Ok(MessageNotice::State("expired"));
+        return Ok(MessageNotice::State(if codex_thread_missing {
+            "expired_codex_thread_missing"
+        } else {
+            "expired"
+        }));
     }
     let Some(destination) = run.message_notice_destination(&delivery) else {
         return Ok(MessageNotice::State("suppressed"));
@@ -307,6 +346,7 @@ pub(super) async fn state(
     }
     Ok(MessageNotice::Pending {
         destination: destination.clone(),
+        codex_thread_missing,
         retrying: run.fenced_delivery_generation(&delivery).is_none()
             && run
                 .message_notice_attempt(&delivery)
@@ -474,6 +514,8 @@ pub struct MessageNoticeOffer {
     pub member: MemberId,
     pub message_id: String,
     pub source_team_id: String,
+    pub source_team_name: Option<String>,
+    pub destination_team_name: Option<String>,
     pub source_member_id: String,
     pub operator_sender: bool,
     pub announcement: bool,
@@ -503,10 +545,11 @@ impl Storage {
         let result = async {
             let rows = db!(
                 &mut tx,
-                |c| sqlx::query_as::<_, (String, String, String, String, String, String, bool, i32)>(
+                |c| sqlx::query_as::<_, (String, String, String, String, String, String, bool, i32, Option<String>)>(
                     "SELECT n.command_id, n.delivery_id, n.team_id, n.member_id, m.source_team, m.source_member,
-                     m.source_operator IS NOT NULL, m.announcement
+                     m.source_operator IS NOT NULL, m.announcement, source.name
                  FROM azami_message_notices n JOIN azami_messages m USING (command_id)
+                 LEFT JOIN azami_active_team_names source ON m.source_team = source.run_id
                  WHERE n.node_id = $1 AND n.state = 'pending' ORDER BY n.deadline_ms, n.delivery_id"
                 )
                 .bind(node)
@@ -515,7 +558,7 @@ impl Storage {
             )?;
             let mut candidates = Vec::new();
             let mut teams = HashMap::new();
-            for (command, delivery, team, member, source_team_id, source_member_id, operator_sender, announcement) in rows {
+            for (command, delivery, team, member, source_team_id, source_member_id, operator_sender, announcement, source_team_name) in rows {
                 let team = RunId(team);
                 let delivery = DeliveryId(delivery);
                 let Some(run) =
@@ -530,6 +573,8 @@ impl Storage {
                     candidates.push(MessageNoticeOffer {
                         message_id: messages::message_id(&command),
                         source_team_id,
+                        source_team_name,
+                        destination_team_name: run.name().map(|name| name.as_str().to_owned()),
                         source_member_id,
                         operator_sender,
                         announcement: announcement != 0,
@@ -542,6 +587,51 @@ impl Storage {
                 }
             }
             Ok(candidates)
+        }
+        .await;
+        tx.finish(result).await
+    }
+
+    /// Read a small, live Message for the private route of an admitted Delivery.
+    ///
+    /// # Errors
+    /// Returns a Ledger read failure.
+    pub async fn admitted_message_notice_body(
+        &self,
+        delivery: &DeliveryId,
+        node: &str,
+    ) -> Result<Option<(String, u64)>, LedgerError> {
+        let mut tx = self.begin_ledger_read().await?;
+        let result = async {
+            let now = transaction_time_ms(&mut tx.0).await?;
+            let body_limit = match tx.connection() {
+                LedgerConnection::Sqlite(_) => "length(CAST(body AS BLOB))",
+                LedgerConnection::Postgres(_) => "octet_length(body)",
+            };
+            let sql = format!(
+                "SELECT body, n.deadline_ms, m.expires_ms FROM azami_message_notices n
+                JOIN azami_messages m USING (command_id)
+                JOIN azami_message_bodies b ON b.sequence = m.sequence
+                WHERE n.delivery_id = $1 AND n.node_id = $2 AND n.state = 'admitted'
+                  AND n.deadline_ms > $3 AND m.expires_ms > $3 AND {body_limit} <= 2048"
+            );
+            let body = db!(
+                &mut tx,
+                |c| sqlx::query_as::<_, (Vec<u8>, i64, i64)>(sqlx::AssertSqlSafe(sql.as_str()))
+                    .bind(&delivery.0)
+                    .bind(node)
+                    .bind(now)
+                    .fetch_optional(c),
+                LedgerError::Read
+            )?;
+            body.map(|(body, notice_deadline, body_deadline)| {
+                let remaining =
+                    u64::try_from(notice_deadline.min(body_deadline).saturating_sub(now))
+                        .map_err(|_| LedgerError::Read)?;
+                let text = String::from_utf8(body).map_err(|_| LedgerError::Read)?;
+                Ok((text, remaining))
+            })
+            .transpose()
         }
         .await;
         tx.finish(result).await
@@ -659,6 +749,7 @@ impl Storage {
         delivery: &DeliveryId,
         worker: (&str, &str),
         attempt: u32,
+        codex_thread_missing: bool,
         credential: (&str, &[u8; 32]),
         confirm_live: impl FnOnce() -> Result<(), LedgerError> + Send,
     ) -> Result<Option<String>, LedgerError> {
@@ -682,6 +773,17 @@ impl Storage {
                     .collect::<Vec<_>>(),
             )
             .map_err(|_| LedgerError::InvalidEvent)?;
+            let kind = GatedEventKind::MessageNoticeRetryScheduled.name();
+            require_active(&mut tx, kind, SCHEMA_VERSION).await?;
+            let codex_thread_missing = if codex_thread_missing {
+                match require_active(&mut tx, kind, CODEX_RETRY_VERSION).await {
+                    Ok(()) => true,
+                    Err(LedgerError::EventKindUnavailable) => false,
+                    Err(error) => return Err(error),
+                }
+            } else {
+                false
+            };
             let now = database_time_ms(&mut tx).await?;
             let backoff_ms = (1000_i64 << attempt.saturating_sub(1).min(5)).min(30_000);
             let event = NewLedgerEvent {
@@ -699,17 +801,12 @@ impl Storage {
                         generation: generation.into(),
                         attempt,
                         retry_at_ms: now.saturating_add(backoff_ms),
+                        codex_thread_missing,
                     },
                 },
             };
             run.apply(&event.event)
                 .map_err(LedgerError::DeliveryTransition)?;
-            require_active(
-                &mut tx,
-                GatedEventKind::MessageNoticeRetryScheduled.name(),
-                SCHEMA_VERSION,
-            )
-            .await?;
             append_worker_event_in_write(&mut tx, &event).await?;
             confirm_live()?;
             Ok(Some(event_id))

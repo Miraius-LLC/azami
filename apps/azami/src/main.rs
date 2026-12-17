@@ -5,6 +5,7 @@ mod build_identity;
 mod formation_entry;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 mod herdr_picker;
+mod open_wait_checkpoint;
 mod team_messages;
 mod worker_notices;
 mod worker_output;
@@ -624,6 +625,10 @@ async fn run_with_context(
         let deadline = azami_client::formation_entry::invocation_deadline()
             .expect("the Task wait deadline was selected at entry");
         #[cfg(unix)]
+        let mut checkpoint = None;
+        #[cfg(not(unix))]
+        let checkpoint = None;
+        #[cfg(unix)]
         let (reader, open) = {
             use azami_client::formation_entry::ReportWaitStart;
             let preparation = task_wait_step(
@@ -633,6 +638,7 @@ async fn run_with_context(
                     &mut binding,
                     None,
                     deadline,
+                    &mut checkpoint,
                 )),
                 tokio::signal::ctrl_c(),
                 "azami task wait --help".into(),
@@ -661,7 +667,13 @@ async fn run_with_context(
             match preparation {
                 Some((actor, ReportWaitStart::Match(report))) => {
                     args.actor = actor;
-                    return args.write_open_match(*report, io::stdout().lock(), json, language);
+                    let pending = checkpoint.and_then(|checkpoint| checkpoint.publish(&report));
+                    open_wait_checkpoint::check_stdout(pending.as_ref())
+                        .map_err(Failure::OutputFailed)?;
+                    let mut output = io::stdout().lock();
+                    args.write_open_match(*report, &mut output, json, language)?;
+                    return open_wait_checkpoint::finish(output, pending)
+                        .map_err(Failure::OutputFailed);
                 }
                 Some((actor, ReportWaitStart::Reader(reader, open))) => {
                     args.actor = actor;
@@ -689,6 +701,7 @@ async fn run_with_context(
             deadline,
             reader,
             open,
+            checkpoint,
         })
     } else {
         None
@@ -854,30 +867,41 @@ async fn run_with_context(
             }
         };
         result.map_err(&classify)?;
+        open_wait_checkpoint::check_stdout(output.checkpoint.as_ref())
+            .map_err(Failure::OutputFailed)?;
+        let mut stdout = io::stdout().lock();
         return publish_selected_output(
-            io::stdout().lock(),
+            &mut stdout,
             &output,
             selected.as_ref(),
             mode,
             source_run.as_deref(),
             json,
         )
+        .and_then(|()| {
+            open_wait_checkpoint::finish(stdout, output.checkpoint.take())
+                .map_err(Failure::OutputFailed)
+        })
         .map_err(|error| match &output.recorded {
             Some(recorded) => classify(recorded.output_failure(error)),
             None => error,
         });
     }
     result?;
-    io::stdout()
-        .lock()
+    open_wait_checkpoint::check_stdout(output.checkpoint.as_ref())
+        .map_err(Failure::OutputFailed)?;
+    let mut stdout = io::stdout().lock();
+    stdout
         .write_all(&output.bytes)
-        .map_err(Failure::OutputFailed)
+        .map_err(Failure::OutputFailed)?;
+    open_wait_checkpoint::finish(stdout, output.checkpoint).map_err(Failure::OutputFailed)
 }
 
 #[derive(Default)]
 struct CommandOutput {
     bytes: Vec<u8>,
     recorded: Option<azami_cli::RecordedWrite>,
+    checkpoint: Option<open_wait_checkpoint::PendingCheckpoint>,
 }
 
 fn publish_selected_output(
@@ -951,6 +975,7 @@ async fn run_command(
     let CommandOutput {
         bytes: output,
         recorded,
+        checkpoint,
     } = output;
     let FormationDispatch {
         mut binding,
@@ -996,6 +1021,7 @@ async fn run_command(
                 json,
                 language,
                 output,
+                checkpoint,
                 binding,
                 wait.expect("Task wait preparation"),
             )
@@ -3380,6 +3406,7 @@ struct TaskWaitPreparation {
     deadline: tokio::time::Instant,
     reader: Option<TaskWaitReader>,
     open: Option<bool>,
+    checkpoint: Option<open_wait_checkpoint::Checkpoint>,
 }
 
 async fn run_task_wait(
@@ -3387,6 +3414,7 @@ async fn run_task_wait(
     json: bool,
     language: azami_cli::Language,
     output: &mut Vec<u8>,
+    pending: &mut Option<open_wait_checkpoint::PendingCheckpoint>,
     mut binding: Option<MemberConnectionBinding>,
     preparation: TaskWaitPreparation,
 ) -> Result<(), Failure> {
@@ -3394,6 +3422,7 @@ async fn run_task_wait(
         deadline,
         reader: initial_reader,
         open,
+        checkpoint,
     } = preparation;
     #[cfg(unix)]
     let configuration = match MemberConfiguration::capture() {
@@ -3432,9 +3461,15 @@ async fn run_task_wait(
                 #[cfg(unix)]
                 if let Some(expected) = placement.as_deref() {
                     let (_, azami_client::formation_entry::ReportWaitStart::Reader(reader, _)) =
-                        formation_entry::wait_reader(args, &mut binding, Some(expected), deadline)
-                            .await?
-                            .ok_or(Failure::MemberConnection(ClientError::ProtocolIncompatible))?
+                        formation_entry::wait_reader(
+                            args,
+                            &mut binding,
+                            Some(expected),
+                            deadline,
+                            &mut None,
+                        )
+                        .await?
+                        .ok_or(Failure::MemberConnection(ClientError::ProtocolIncompatible))?
                     else {
                         return Err(Failure::MemberConnection(ClientError::ProtocolIncompatible));
                     };
@@ -3494,12 +3529,16 @@ async fn run_task_wait(
         let mut has_open = open.ok_or(Failure::OpenTaskWaitUnsupported)?;
         let after = args.open_wait_after(&args.actor)?;
         let command = args.open_wait_command(args.after.as_deref(), json);
-        let request = ReadCommand::from(azami_client::formation_entry::ReadOpenTaskWait {
+        let mut request = azami_client::formation_entry::ReadOpenTaskWait {
             after,
             progress: args.progress,
             hold_ms: azami_client::formation_entry::WAIT_HOLD_MS,
             ..Default::default()
-        });
+        };
+        if let Some(checkpoint) = &checkpoint {
+            checkpoint.apply(&mut request);
+        }
+        let request = ReadCommand::from(request);
         let reply = poll_task_reports(deadline, async || {
             let step = read(request.clone(), &args, command.clone());
             let ReadResult::OpenWait(reply) =
@@ -3526,6 +3565,7 @@ async fn run_task_wait(
             }
             other => args.open_wait_failure(other),
         })?;
+        *pending = checkpoint.and_then(|checkpoint| checkpoint.publish(&reply));
         return args.write_open_match(*reply, output, json, language);
     }
     let mut state = azami_cli::task_wait::TaskWaitState::new(args)?;
@@ -3840,7 +3880,10 @@ async fn task_wait_read<C, T>(
             }
             Err(failure)
                 if match failure {
-                    Failure::MemberPreparationTimedOut => true,
+                    Failure::MemberPreparationTimedOut
+                    | Failure::MemberConnection(ClientError::MemberBinding(
+                        MemberBindingFailure::ObservationMissing,
+                    )) => true,
                     Failure::MemberConnection(error)
                     | Failure::TaskWaitReportsRead { error, .. } => error.retry_safe(),
                     _ => false,
