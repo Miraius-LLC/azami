@@ -67,8 +67,9 @@ create or write SHALL reconcile through the existing recorded-command path.
 - **THEN** the Server rejects the old proof with typed observation unavailability and returns no view
 - **AND** the CLI prepares a fresh proof for the original scope within its existing deadline
 - **AND** changed placement, denied authority, a known binding mismatch, and an unknown proof remain immediate refusals
-- **AND** the Server checks Team directory and Coordinator rebind-preview authority before classifying an observation gap
+- **AND** before classifying an observation gap, the Server checks Team directory authority and verifies both Coordinator authority and target seating for a rebind preview
 - **AND** a Member Message read or read-only send lookup checks its single-use proof and scoped read authority before returning that refusal
+- **AND** a known binding or placement mismatch rejects a Message read or send lookup before checking the requested ID
 
 #### Scenario: Refuse a write before admission while Worker observation recovers
 

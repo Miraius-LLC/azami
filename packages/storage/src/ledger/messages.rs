@@ -390,6 +390,17 @@ async fn source(
     Ok(result)
 }
 
+// Only an observation gap may be deferred until after the scoped lookup.
+fn reject_changed_source(
+    scope: MessageScope<'_>,
+    actor: &MessagePlacement,
+) -> Result<(), LedgerError> {
+    match (scope.confirm_live)(actor) {
+        Ok(()) | Err(LedgerError::MemberObservationUnavailable) => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
 async fn source_placement(
     tx: &mut LedgerTransaction,
     scope: MessageScope<'_>,
@@ -962,12 +973,12 @@ impl Storage {
                 Err(MessageError::Source) => return Ok((MessageOutcome::Unavailable, None)),
                 Err(error) => return Err(error),
             };
+            reject_changed_source(scope, &actor)?;
             let sender = announcements::Sender::Member(actor.clone());
             let outcome = lookup_outcome(&mut tx, command, &sender).await?;
             if matches!(outcome, MessageOutcome::Unavailable) {
                 return Ok((outcome, None));
             }
-            (scope.confirm_live)(&actor)?;
             Ok((outcome, Some(actor)))
         }
         .await;
@@ -1311,7 +1322,7 @@ async fn read_short_message(
     reference: azami_formation::ShortReference,
     actor: &MessageEndpoint,
     now: i64,
-) -> Result<MessageRead, MessageError> {
+) -> Result<ReadRow, MessageError> {
     let low = format!("message-write-{reference}");
     let high = format!("{low}g");
     let matches = short_message_matches(tx, "$2", "$3");
@@ -1330,8 +1341,7 @@ async fn read_short_message(
     .bind(&actor.team.0)
     .bind(&actor.member.0)
     .fetch_optional(conn))?
-    .ok_or(MessageError::FullIdRequired)?
-    .into_message(now)
+    .ok_or(MessageError::FullIdRequired)
 }
 
 // Choose the batch from the partial index before touching bodies. Keep the
@@ -1368,8 +1378,9 @@ impl Storage {
         let mut tx = self.begin_ledger_read().await?.0;
         let result = async {
             let (_, _, actor) = source_placement(&mut tx, scope).await?;
+            reject_changed_source(scope, &actor)?;
             let now = transaction_time_ms(&mut tx).await?;
-            let message = if let Some(reference) = azami_formation::ShortReference::parse(id) {
+            let row = if let Some(reference) = azami_formation::ShortReference::parse(id) {
                 read_short_message(&mut tx, reference, &actor.endpoint, now).await?
             } else {
                 let command = id.strip_prefix("message:").ok_or(MessageError::NotFound)?;
@@ -1381,15 +1392,14 @@ impl Storage {
                     sqlx::query_as::<_, ReadRow>(sqlx::AssertSqlSafe(sql.as_str()))
                         .bind(now).bind(command).bind(&actor.endpoint.team.0).bind(&actor.endpoint.member.0)
                         .fetch_optional(conn)
-                })?.ok_or(MessageError::NotFound)?.into_message(now)?
+                })?.ok_or(MessageError::NotFound)?
             };
-            (scope.confirm_live)(&actor)?;
-            Ok::<_, MessageError>((message, actor))
+            Ok::<_, MessageError>((row, actor, now))
         }.await;
         tx.complete(result.is_ok()).await?;
-        let (message, actor) = result?;
+        let (row, actor, now) = result?;
         (scope.confirm_live)(&actor)?;
-        Ok(message)
+        row.into_message(now)
     }
 
     /// Read one received page under current verified Member authority.
