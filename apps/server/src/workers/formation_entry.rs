@@ -691,6 +691,8 @@ impl WorkerTransport {
                         | Route::TeamList
                         | Route::PaneList
                 );
+                use std::sync::atomic::{AtomicBool, Ordering};
+                let has_directory_owner = AtomicBool::new(false);
                 self.storage
                     .with_member_entry_task_targets(
                         (query, if short_targets { &scope.targets } else { &[] }),
@@ -698,9 +700,31 @@ impl WorkerTransport {
                         placement_access(scope.route),
                         distinguish_unseated,
                         |run, placement, short_targets| {
-                            operation_authorized(&scope, run, placement, &binding, short_targets)
+                            if scope.route == Route::TeamList {
+                                let Ok((_, coordinator)) =
+                                    azami_application::member_team_directory_owner(
+                                        run,
+                                        &placement.seat.role,
+                                    )
+                                else {
+                                    return false;
+                                };
+                                has_directory_owner.fetch_or(coordinator, Ordering::Relaxed);
+                                true
+                            } else {
+                                operation_authorized(
+                                    &scope,
+                                    run,
+                                    placement,
+                                    &binding,
+                                    short_targets,
+                                )
+                            }
                         },
                         |placements, unseated, authorized, targets| {
+                            let authorized = authorized
+                                && (scope.route != Route::TeamList
+                                    || has_directory_owner.load(Ordering::Relaxed));
                             let mut scope = scope.clone();
                             if let Some(targets) = targets {
                                 scope.targets = targets;
@@ -884,11 +908,11 @@ fn operation_authorized(
             recipient: &seat.member,
         }),
         Route::TeamShow if placement.ended => permits(RunIntent::ReadLateDeliveryReceipts),
-        Route::TeamShow
-        | Route::MemberShow
-        | Route::MemberList
-        | Route::TeamList
-        | Route::PaneList => permits(RunIntent::Status),
+        Route::TeamShow | Route::MemberShow | Route::MemberList | Route::PaneList => {
+            permits(RunIntent::Status)
+        }
+        // TeamList aggregates the coordinator's owner across matching seats.
+        Route::TeamList => false,
         Route::MessageRead
         | Route::MessageWrite
         | Route::TeamRename
@@ -1607,12 +1631,9 @@ impl WorkerTransport {
     ) -> Result<(), LedgerError> {
         match self.formation_observation(&pending.binding) {
             Ok(Some(observation)) if observation == pending.observation => Ok(()),
-            // The session still matches, but this Reader predates the Worker connection.
-            Ok(Some((generation, _))) if generation != pending.observation.0 => {
-                Err(LedgerError::MemberObservationUnavailable)
-            }
-            Ok(None) => Err(LedgerError::MemberObservationUnavailable),
-            _ => Err(LedgerError::SeatBindingChanged),
+            // A matching session with newer evidence still requires a fresh proof.
+            Ok(_) => Err(LedgerError::MemberObservationUnavailable),
+            Err(_) => Err(LedgerError::SeatBindingChanged),
         }
     }
 

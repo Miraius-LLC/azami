@@ -137,7 +137,7 @@ impl RunLifecycle {
             (node_id, None),
             command,
             evidence,
-            native_session_id,
+            (native_session_id, false),
             generation,
             confirm_connection,
         )
@@ -153,14 +153,14 @@ impl RunLifecycle {
         (node_id, credential): DeliveryWorker<'_>,
         command: &DeliveryCommand<'_>,
         evidence: DeliveryHookEvidence,
-        native_session_id: Option<String>,
+        (native_session_id, register_reference): (Option<String>, bool),
         generation: Option<&str>,
         confirm_connection: impl FnOnce() -> Result<(), LedgerError> + Send,
     ) -> Result<String, DeliveryReceiptError> {
         self.write_delivery_command(
             (node_id, credential),
             command,
-            (None, generation, false),
+            (None, generation, false, register_reference),
             confirm_connection,
             |_| RunTransition::BindDeliverySession {
                 delivery: command.delivery.clone(),
@@ -237,7 +237,7 @@ impl RunLifecycle {
         self.write_delivery_command(
             (node_id, credential),
             command,
-            (source_at, None, require_input_admission),
+            (source_at, None, require_input_admission, false),
             confirm_connection,
             |event_id| RunTransition::RecordDeliveryReceipt {
                 delivery: command.delivery.clone(),
@@ -330,7 +330,12 @@ impl RunLifecycle {
         &self,
         (node_id, credential): DeliveryWorker<'_>,
         command: &DeliveryCommand<'_>,
-        (source_at, generation, require_input_admission): (Option<i64>, Option<&str>, bool),
+        (source_at, generation, require_input_admission, register_reference): (
+            Option<i64>,
+            Option<&str>,
+            bool,
+            bool,
+        ),
         confirm_connection: impl FnOnce() -> Result<(), LedgerError> + Send,
         transition: impl FnOnce(String) -> RunTransition,
     ) -> Result<String, DeliveryReceiptError> {
@@ -357,11 +362,12 @@ impl RunLifecycle {
             },
         };
         self.storage
-            .append_worker_delivery_evidence_checked(
+            .append_worker_delivery_evidence_with_reference(
                 &entry,
                 generation,
                 credential,
                 require_input_admission,
+                register_reference,
                 confirm_connection,
             )
             .await?;

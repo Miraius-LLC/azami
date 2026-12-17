@@ -141,6 +141,12 @@ fn policy(backend: Backend, version: i64) -> Option<Policy> {
             additive_upgrade_bound: None,
             minimum: BASELINE_GENERATION,
         }),
+        // Delivery reference registration starts empty and does not rewrite Events.
+        (Backend::Sqlite, 14) | (Backend::Postgres, 10) => Some(Policy {
+            fresh_bound: Duration::from_millis(100),
+            additive_upgrade_bound: Some(Duration::from_millis(100)),
+            minimum: BASELINE_GENERATION,
+        }),
         // Team names add an empty projection and triggers, with no backfill.
         (Backend::Sqlite, 8) | (Backend::Postgres, 4) => Some(Policy {
             fresh_bound: Duration::from_secs(1),

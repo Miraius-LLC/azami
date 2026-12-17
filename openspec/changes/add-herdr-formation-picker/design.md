@@ -8,6 +8,21 @@ its live agent session with the same local Worker provider used by CLI
 creation. Resolve the Server and Worker credential through the existing
 Worker configuration and saved enrollment. The context is a pane selector.
 
+## Trust boundary
+
+Picker is a human-operated screen. Its terminal can use the saved
+Operator credential to read Teams. Launching Picker performs reads only.
+Any Operator write exposed in Picker must require an explicit human
+confirmation key in the screen. Initial Team creation uses the enrolled
+Worker and requires the existing review and confirmation.
+
+Herdr can open the action on behalf of an agent and can present Picker
+in a regular pane that the pane API can observe and operate. An agent
+that launches Picker and then drives it using Herdr input automation,
+including send-keys, violates Azami's rule against typing into windows.
+The same rule applies to a regular pane. Picker relies on this rule and
+does not attempt to distinguish hardware keystrokes from injected ones.
+
 Use the shared enrolled create picker read to show eligible vacant
 windows. The first stage uses the launching agent window for the
 coordinator, as required by the shared create command. Other Roles may use
