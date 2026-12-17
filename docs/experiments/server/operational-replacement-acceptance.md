@@ -41,6 +41,91 @@ and its fresh Ledger have a separate
 | Worker-only run | Keep the Server build and process fixed. Replace one managed delivery child at a time using the owned service's live install path. Keep each host and receipt listener running. Check the host identity, old and new child identities, selected artifact, and verified new admission before advancing to the next Node. Observe a Member seat on each affected Node. A probe in one seat provides end-to-end evidence only for that seat. A bootstrap requiring a full service restart is a separate cohort. |
 | Workload | Keep normal CLI reads in flight. For each replacement, exercise a Task assignment, a Progress or Result write, a genuinely pending Task wait, and a real supported agent hook. Allocate distinct operation identities and retain the expected effect per identity. Record the intended boundaries before starting, including a Report or wait outstanding during the switch and a valid Receipt reaching the Worker during the interruption. |
 
+### Run the synthetic operational workload
+
+Use a fresh trial identifier of four to twenty lowercase ASCII letters or
+digits. Open two unused Herdr agent sessions on the probe Node, with
+distinct pane labels and a dedicated Codex home for the receiver. Create
+the synthetic Team from the Operator context, using the deployment-local
+tools directory:
+
+```sh
+"$TOOLS_DIR/criterion3-workload.sh" setup cycle3a probe-lead probe-receiver
+```
+
+The command creates `run:criterion3-cycle3a` with the `lead` and
+`receiver` seats and the `criterion3-probe` Formation. The workload
+validates that immutable Team, its name and Formation before sending
+anything. Run the replacement command from the synthetic lead seat.
+The receiver uses its own dedicated seat to submit the fixed Result
+through the command in the delivered Task.
+
+In the dedicated receiver's Codex home, prepare the standard receipt hook
+using the existing [hook installation procedure](../../architecture/agent-and-shell-integration.md#delivery-receipt-hooks).
+Wrap only that receiver's installed `UserPromptSubmit` command with
+`criterion3-workload.sh hook cycle3a --`, preserving the original Azami
+executable and its `hook-receipt --worker-socket … --codex-home …`
+arguments. Set that command entry's hook timeout to 90 seconds and
+approve it through the normal Codex hook controls. Keep the agent
+configuration and the private trial state out of the checkout. Launch
+both disposable sessions with the probe Node's operational Worker socket
+and matching state and data directories. Keep the production hook
+settings in place.
+
+```sh
+"$TOOLS_DIR/swap-server.run.sh" "$REVISION" run:criterion3-cycle3a cycle3a
+"$TOOLS_DIR/switch-three.sh" "$REVISION" run:criterion3-cycle3a cycle3a
+```
+
+The opt-in probe checks a zero-count baseline for two fixed Command IDs
+per replacement. It sends the first Task before the switch and holds
+only that Task's real receipt hook until a transport gap is sampled.
+The coordinator starts a pending wait on the first Task. A second
+Task create starts when a TCP connection fails during Server replacement
+or the old delivery child exits during Worker replacement. It uses one
+attempt per write and leaves any uncertain outcome visible in the
+record. The receiver's Result commands, the coordinator's report reads,
+and the read-only Ledger audit use those same identities. The audit
+checks exactly one Task, one Report with the intended Command ID,
+and one hook Receipt for each Delivery. The retained hook counter
+separately detects repeated provider hook invocations. A hook count
+alone cannot establish the number of native inputs.
+
+For the Server case, count the boundary only when the real hook's local
+queue record is observed, its invocation fits between confirmed old exit
+and candidate ready after allowing for clock uncertainty, and the original
+Receipt identity subsequently appears in the Ledger. For the Worker case,
+the receiver is on the first replaced Node. The probe checks the same
+managed host and an absent child before and after hook forwarding, the
+durable local record, and the matching Ledger Receipt. A gap too short to
+witness is unobserved. The probe records the outcome of a normal Member
+`team show` over the CLI's resolved HTTPS origin before and after the
+switch. This covers the probe's regular certificate and server-name
+validation. Collect equivalent trust and connection evidence for the
+Workers separately. Retain raw read lanes and collect Member reads from
+the other affected Nodes to qualify the whole Worker sequence.
+
+After Server readiness and the probe's writes settle, capture the
+post-switch PostgreSQL archive using the existing backup connection.
+Use a private directory outside the checkout. Run the restore with the
+exact recorded previous Server image and a matching PostgreSQL image
+already loaded in a local isolated Docker engine.
+
+```sh
+"$TOOLS_DIR/criterion3-fallback.sh" capture cycle3a "$PRIVATE_DIR/post-switch.dump"
+"$TOOLS_DIR/criterion3-fallback.sh" verify cycle3a "$POSTGRES_IMAGE"
+```
+
+The fallback tool restores the archive into a disposable PostgreSQL
+container with networking disabled. The previous Server shares only
+that container's loopback namespace. The tool checks readiness and an
+authenticated synthetic Team read, and compares the Task, Report and
+Receipt counts, migration history and active Event registry of the
+restore before and after startup. The capture does not change the live
+Ledger. The check covers the old Server's startup and read path.
+Worker subscription recovery against the fallback still requires a
+separate observation in the isolated environment.
+
 ### Observation windows and deadlines
 
 - For the Server-only run, use the stop request as the start and the
