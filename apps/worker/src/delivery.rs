@@ -3191,6 +3191,8 @@ exit 1
                 .unwrap();
             let frame = DeliveryFrame::parse(text.strip_suffix('\n').unwrap()).unwrap();
             assert_eq!(frame.delivery_id(), "delivery");
+            assert!(text.contains("[azami-delivery:v2 "));
+            assert_eq!(frame.correlation_token().len(), 22);
             assert!(text.starts_with(
                 "Task assignment:fixture · run:fixture/reviewer\nReport (stdin): azami task write --team='run:fixture' --task='assignment:fixture' --kind result\nScope and acceptance: azami task list --team='run:fixture' --json\n"
             ), "unexpected Codex delivery header");
@@ -3455,12 +3457,12 @@ exit 1
                 .unwrap()
                 .strip_suffix(CLAUDE_MESSAGE_SUFFIX)
                 .unwrap();
-            assert_eq!(
-                DeliveryFrame::parse(body).unwrap().delivery_id(),
-                "delivery"
-            );
+            let frame = DeliveryFrame::parse(body).unwrap();
+            assert_eq!(frame.delivery_id(), "delivery");
+            assert!(body.contains("[azami-delivery:v2 "));
+            assert_eq!(frame.correlation_token().len(), 22);
             assert!(body.starts_with(
-                "Team: run:fixture | メンバー: reviewer | Azami の Task: assignment:fixture\n報告（標準入力）: azami task write --team='run:fixture' --task='assignment:fixture' --kind result\n作業範囲と受け入れ条件: azami task list --team='run:fixture' --json\n"
+                "Task assignment:fixture · run:fixture/reviewer\n報告（標準入力）: azami task write --team='run:fixture' --task='assignment:fixture' --kind result\n作業範囲と受け入れ条件: azami task list --team='run:fixture' --json\n"
             ), "unexpected Claude delivery header");
             assert!(
                 body.split_once("\n\n")
