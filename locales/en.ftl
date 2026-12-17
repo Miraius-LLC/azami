@@ -651,7 +651,7 @@ cli-command-task-cancel = Cancel an explicit Task and record the reason.
 
 cli-command-task-wait =
     From a coordinator seat, azami task wait -p waits for Reports from all open Tasks, including Tasks added while you wait. Add --team if you have multiple eligible seats.
-    Repeat the command to continue. Azami remembers the last Report it printed for this seat and filter when it can verify the Ledger. Use --after=0 to replay or name Task IDs to watch a subset. Without -p, wait returns Results only.
+    Repeat the command to continue. Azami remembers the last Report it printed for this seat and filter when it can verify the Ledger. A new conversation with a new seat binding starts from the beginning. After restarting Codex, use --after=0 to replay even if the same seat binding is restored. Name Task IDs to watch a subset. Without -p, wait returns Results only.
 
 cli-example-member-add = Use azami pane list for window labels (no --operator from a seat). For identity_pending, ask the person in that pane to complete one turn, then inspect again.
 cli-examples-member-add =

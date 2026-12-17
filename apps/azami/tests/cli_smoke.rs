@@ -634,12 +634,12 @@ fn executable_localizes_root_and_nested_help_using_display_precedence() {
         (
             &["--lang", "en", "task", "wait", "--help"][..],
             "ja",
-            &["azami task wait -p", "--after=0"][..],
+            &["azami task wait -p", "--after=0", "A new conversation"][..],
         ),
         (
             &["--lang", "ja", "task", "wait", "--help"][..],
             "en",
-            &["azami task wait -p", "--after=0"][..],
+            &["azami task wait -p", "--after=0", "新しい会話"][..],
         ),
         (
             &["--lang", "ja", "--help"][..],

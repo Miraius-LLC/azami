@@ -671,7 +671,7 @@ async fn run_with_context(
                     open_wait_checkpoint::check_stdout(pending.as_ref())
                         .map_err(Failure::OutputFailed)?;
                     let mut output = io::stdout().lock();
-                    args.write_open_match(*report, &mut output, json, language, pending.is_some())?;
+                    args.write_open_match(*report, &mut output, json, language)?;
                     return open_wait_checkpoint::finish(output, pending)
                         .map_err(Failure::OutputFailed);
                 }
@@ -3569,7 +3569,7 @@ async fn run_task_wait(
             other => args.open_wait_failure(other),
         })?;
         *pending = checkpoint.and_then(|checkpoint| checkpoint.publish(&reply));
-        return args.write_open_match(*reply, output, json, language, pending.is_some());
+        return args.write_open_match(*reply, output, json, language);
     }
     let mut state = azami_cli::task_wait::TaskWaitState::new(args)?;
     let matched = run_task_wait_batches(

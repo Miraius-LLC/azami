@@ -129,7 +129,6 @@ impl TaskWaitArgs {
         mut output: impl Write,
         json: bool,
         language: Language,
-        remember_position: bool,
     ) -> Result<(), Failure> {
         let report = reply
             .report
@@ -155,7 +154,7 @@ impl TaskWaitArgs {
             previous_sequence: reply.previous_sequence,
             kind,
         };
-        let next = self.open_wait_command((!remember_position).then_some(cursor.as_str()), json);
+        let next = self.open_wait_command(Some(&cursor), json);
         let close = (kind == "result").then(|| {
             format!(
                 "azami task close {} --team={}",
@@ -633,14 +632,8 @@ mod tests {
             ),
         ] {
             let mut output = Vec::new();
-            args.write_open_match(
-                reply(ReportKind::Result),
-                &mut output,
-                false,
-                language,
-                false,
-            )
-            .unwrap();
+            args.write_open_match(reply(ReportKind::Result), &mut output, false, language)
+                .unwrap();
             let text = String::from_utf8(output).unwrap();
             assert!(text.contains(close));
             assert!(text.contains("azami task close 'task:a' --team='run:test'"));
@@ -650,14 +643,8 @@ mod tests {
             assert!(report.message.contains(empty), "{report:?}");
             assert_eq!(report.next_commands.len(), 2);
             output = Vec::new();
-            args.write_open_match(
-                reply(ReportKind::Result),
-                &mut output,
-                true,
-                language,
-                false,
-            )
-            .unwrap();
+            args.write_open_match(reply(ReportKind::Result), &mut output, true, language)
+                .unwrap();
             let result: serde_json::Value = serde_json::from_slice(&output).unwrap();
             assert_eq!(
                 result["result"]["next_commands"][0],
@@ -684,7 +671,6 @@ mod tests {
             &mut output,
             true,
             Language::English,
-            true,
         )
         .unwrap();
         let json: serde_json::Value = serde_json::from_slice(&output).unwrap();
@@ -692,7 +678,7 @@ mod tests {
         assert_eq!(result["kind"], "progress");
         assert_eq!(result["next_commands"].as_array().unwrap().len(), 1);
         assert!(
-            !result["next_commands"][0]
+            result["next_commands"][0]
                 .as_str()
                 .unwrap()
                 .contains("--after")

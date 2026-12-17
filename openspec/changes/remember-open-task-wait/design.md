@@ -22,7 +22,7 @@ behavior unchanged in this change.
   legacy sequence at zero. An older Server can ignore the field and safely
   replay. The Server compares a versioned digest of the authorized Team's
   immutable event prefix through the saved Report, including ordered event
-  identities and timestamps. Missing, changed, or unverifiable history
+  identities and timestamps, the current placement event, and the Report filter. Missing, changed, or unverifiable history
   restarts at zero. A Server replacement with the same history can continue.
   A restored prefix that lacks the saved event cannot skip later Reports.
   Compare and select using the existing authorized snapshot. The Server
@@ -31,7 +31,10 @@ behavior unchanged in this change.
   Reports, the body-read command is part of that output. A pipe consumer's
   later processing is outside the contract. Use atomic local
   replacement and avoid overwriting a checkpoint changed by another wait.
-  Local failures may repeat output. There is no server-side reader state.
+  Verify directory ownership and write permissions along the path, reject
+  symbolic links, and require private, user-owned regular files for the
+  position and its lock. All returned continuation commands carry an
+  explicit cursor so they work even if saving fails. There is no server-side reader state.
 - Keep `--after` for deterministic explicit traversal, including a cursor
   at zero for replay. Never feed a local position into the explicit cursor
   field. A Report printed by wait stays open until explicitly closed.

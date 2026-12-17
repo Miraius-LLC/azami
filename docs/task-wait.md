@@ -19,6 +19,10 @@ separately for each Server, Team, seat and Report filter. The Server must
 confirm the history through that position. If it cannot, wait reads from
 the beginning. For large Reports use the displayed body-read command.
 An unavailable local store or an older Server can cause a Report to repeat.
+Use the displayed continuation command to resume from a Report even if Azami
+could not save its position. A new conversation with a new seat binding starts
+from the beginning. After a restart that restores the binding, use
+`--after=0` to replay.
 Use `--after=0` to replay from the beginning without updating the saved
 position. An explicit `--after` continues independently of the local
 position. JSON still returns `result.next_cursor` for explicit continuation.

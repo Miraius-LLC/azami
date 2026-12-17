@@ -21,9 +21,17 @@ pub struct OpenTaskWaitSnapshot {
     pub history_proof: Option<[u8; 32]>,
 }
 
-fn open_wait_history(events: &[LedgerEvent], sequence: i64) -> Option<[u8; 32]> {
+fn open_wait_history(
+    events: &[LedgerEvent],
+    sequence: i64,
+    placement: &str,
+    progress: bool,
+) -> Option<[u8; 32]> {
     let mut hash = Sha256::new();
-    hash.update(b"azami-open-task-wait-history-v1");
+    hash.update(b"azami-open-task-wait-history-v2");
+    hash.update([u8::from(progress)]);
+    hash.update((placement.len() as u64).to_be_bytes());
+    hash.update(placement.as_bytes());
     for row in events.iter().take_while(|row| row.sequence <= sequence) {
         hash.update(row.sequence.to_be_bytes());
         hash.update(row.schema_version.to_be_bytes());
@@ -739,7 +747,7 @@ impl RunLifecycle {
                 });
             }
             let after = checkpoint.map_or(after, |(sequence, proof)| {
-                open_wait_history(&events, sequence)
+                open_wait_history(&events, sequence, &scope.placement.event_id, progress)
                     .filter(|expected| expected.as_slice() == proof)
                     .map_or(0, |_| sequence)
             });
@@ -751,8 +759,14 @@ impl RunLifecycle {
             }) else {
                 return Ok(OpenTaskWaitSnapshot { has_open_tasks: true, matched: None, history_proof: None });
             };
-            let history_proof = checkpoint
-                .and_then(|_| open_wait_history(&events[..=index], events[index].sequence));
+            let history_proof = checkpoint.and_then(|_| {
+                open_wait_history(
+                    &events[..=index],
+                    events[index].sequence,
+                    &scope.placement.event_id,
+                    progress,
+                )
+            });
             let mut prefix = events.into_iter().take(index + 1).rev();
             let (task, mut entry) =
                 report_entry(prefix.next().expect("selected Report")).expect("selected Report");
