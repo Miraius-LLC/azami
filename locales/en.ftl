@@ -1103,10 +1103,14 @@ cli-error-macos-keychain-save =
         [find] looking up the entry
         [add] creating the entry
        *[update] updating the entry
-    } (OSStatus { $status }). { $interaction_denied ->
-        [true] macOS did not allow user interaction. Check the Keychain from a GUI terminal.
-       *[false] Check Keychain access in this session.
-    } Check the selected credential with azami config explain before retrying.
+    } (OSStatus { $status }). { $cause ->
+        [interaction_denied] macOS did not allow user interaction. Check the Keychain from a GUI terminal.
+        [missing_default] Use your usual macOS account with its normal HOME and a default Keychain.
+       *[other] Check Keychain access in this session.
+    } { $registration ->
+        [true] Then repeat the registration command to resume.
+       *[false] Check the selected credential with azami config explain before retrying.
+    }
 
 worker-continuation-moved = Azami moved the seat for { $address } to the Claude conversation branch in use.
 worker-continuation-conflict = Azami kept the seat for { $address } in place because another Member occupies the Claude conversation branch in use.

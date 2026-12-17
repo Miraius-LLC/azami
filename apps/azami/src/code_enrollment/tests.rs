@@ -286,6 +286,7 @@ impl EnrollmentTerminal for TestTerminal {
 #[derive(Clone, Default)]
 struct Keyring {
     shadow: Rc<Cell<bool>>,
+    missing_default: Rc<Cell<bool>>,
 }
 
 impl CredentialKeyring for Keyring {
@@ -293,6 +294,9 @@ impl CredentialKeyring for Keyring {
         &self,
         _: &CredentialTarget,
     ) -> std::result::Result<Option<SecretString>, KeyringError> {
+        if self.missing_default.get() {
+            return Err(KeyringError::Unavailable);
+        }
         Ok(self
             .shadow
             .get()
@@ -304,6 +308,12 @@ impl CredentialKeyring for Keyring {
         _: &CredentialTarget,
         _: &SecretString,
     ) -> std::result::Result<(), KeyringError> {
+        if self.missing_default.get() {
+            return Err(KeyringError::MacWrite {
+                stage: azami_config::MacKeychainStage::Open,
+                status: -25307,
+            });
+        }
         // The existing item must not be silently bypassed by a protected file.
         Err(KeyringError::Unavailable)
     }
@@ -383,6 +393,10 @@ async fn single_and_combined_enrollment_stage_and_select_the_original_credential
         for (scope, candidate) in pending.bearers() {
             let selected = local.active(local_scope(scope)).unwrap().unwrap();
             assert_eq!(selected.secret.expose_secret(), candidate.expose_secret());
+            assert_eq!(
+                selected.source,
+                azami_config::CredentialSource::ProtectedFile
+            );
         }
         assert_eq!(
             paths.configured().unwrap().as_deref(),
@@ -496,6 +510,21 @@ async fn refused_selection_preserves_active_store_and_lost_replies_resume_once()
     ));
     assert_eq!(registry.complete.get(), 0);
     std::fs::remove_file(&paths.config).unwrap();
+
+    keyring.missing_default.set(true);
+    let mut pending = load_pending(&slot).unwrap().unwrap();
+    let error = activate(&registry, &local, &slot, &mut pending, None, &terminal)
+        .await
+        .unwrap_err();
+    let command = scopes.command(ORIGIN, false);
+    let failure = error.failure(command.clone());
+    let report = failure.report();
+    assert_eq!(report.code, "operator_credential_save_unconfirmed");
+    assert_eq!(report.next_commands, [command]);
+    assert!(report.message.contains("-25307"));
+    assert_eq!(registry.complete.get(), 0);
+    assert!(local.active(CredentialScope::Client).unwrap().is_none());
+    keyring.missing_default.set(false);
 
     keyring.shadow.set(true);
     let mut pending = load_pending(&slot).unwrap().unwrap();
