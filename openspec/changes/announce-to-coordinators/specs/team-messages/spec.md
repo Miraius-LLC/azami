@@ -225,7 +225,18 @@ An announcement SHALL pin its recipient placements, sender, body digest
 and deadline when prepared. Submit SHALL recheck authority and the pinned
 placements and record the selected Messages atomically. The first Message
 SHALL carry the public Command ID and pin the child IDs allocated within
-that transaction. Each recipient SHALL use the existing Message notice.
+that transaction. The Server SHALL record a private Message for each
+recipient and register at most one notice for each distinct Node, pane, and
+session binding in the announcement.
+
+#### Scenario: Several eligible seats share a conversation
+
+- **WHEN** several recipient seats have the same Node, pane, and session binding at Submit
+- **THEN** the first seat in Team ID order with available notice capacity gets the notice
+- **AND** a seat that cannot obtain capacity retains the capacity-skipped outcome, and the Server tries the next seat for that binding
+- **AND** once a notice is registered, subsequent seats on that binding have state `not_registered`, and the CLI explains that their recorded Messages can be read in their Teams
+- **AND** a distinct binding is eligible for its own notice, even if it differs only by pane
+- **AND** Command ID lookup returns the original recipients and their notice states without registering more notices
 
 #### Scenario: A pinned placement changes before submit
 

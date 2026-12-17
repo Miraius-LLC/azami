@@ -28,7 +28,7 @@ pub enum SeatingActor {
 }
 
 /// The Worker-verified pane and session identity for a seat.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct SeatBinding {
     pub node_id: String,
     pub pane_id: String,

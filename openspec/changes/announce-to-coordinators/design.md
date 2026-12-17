@@ -131,6 +131,12 @@ original deadline and without resolving the audience again.
 
 Charge the sender's existing write limit once and enforce existing
 per-recipient and Server-wide body and recipient limits for every copy.
+Register notices in Team ID order at Submit. Once a seat obtains capacity
+and gets a notice, later seats on the same Node, pane, and session receive
+their Message without a notice row. Return `not_registered` for those seats
+on the send and on lookup. A seat skipped for capacity does not prevent the
+next seat on the same binding from getting the notice.
+
 Reuse the existing native Message notice and its one read command. Include
 the sender kind and announcement marker in the notice so both languages
 show attribution and omit reply guidance. A sender can put a plain
