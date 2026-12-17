@@ -1099,7 +1099,7 @@ cli-command-operator = 設定したサーバーの Operator トークンを手�
 cli-command-operator-save = 標準入力からトークンを読み、設定したサーバー用に保存します。端末での入力は表示しません。
 cli-command-operator-forget = 設定したサーバー用に保存したトークンを削除します。
 cli-operator-saved = { $origin } の Operator トークンをキーリングに保存しました。
-cli-operator-saved-cleanup-unconfirmed = { $origin } の Operator トークンをキーリングに保存しました。古い保護ファイルの片付けは未確認です。キーリングを使えないときは古い値が選ばれる場合があります。HOME または絶対パスの XDG_DATA_HOME と保存先を確認し、キーリングにアクセスできる状態で azami operator save を再実行してください。
+cli-operator-saved-cleanup-unconfirmed = { $origin } の Operator トークンをキーリングに保存しました。古い保護ファイルの片付けは未確認です。キーリングに保存された値を読み出せないときは古い値が選ばれる場合があります。キーリングへのアクセス、HOME または絶対パスの XDG_DATA_HOME、保存先を確認してから azami operator save を再実行してください。
 cli-operator-saved-protected-file = { $origin } の Operator トークンを保護ファイルに保存しました。キーリングに再びアクセスできると、古いキーリングの値が優先される場合があります。置き換えるには、キーリングにアクセスできるセッションで azami operator save を実行してください。
 cli-operator-forgotten = { $origin } の保存済み Operator トークンをキーリングと保護ファイルから削除しました。
 cli-error-operator-token-invalid = 空白や制御文字を含まないトークンを入力してください。
@@ -1116,8 +1116,11 @@ cli-error-macos-keychain-save =
         [add] 項目を追加する
        *[update] 項目を更新する
     }段階で失敗しました（OSStatus { $status }）。{ $cause ->
-        [interaction_denied] macOS が認証のための対話を許可しませんでした。GUI の端末からキーリングを確認してください。
-        [missing_default] 通常の HOME と既定のキーリングが利用できる、普段の macOS アカウントから実行してください。
+        [interaction_denied] macOS が対話を許可しませんでした。既定のキーチェーンのロックを確認し、macOS にログインしている端末からやり直してください。
+        [missing_default] 普段の macOS アカウントと通常の HOME、既定のキーチェーンが使える端末で実行してください。
+        [authentication_failed] キーチェーンの認証に失敗しました。既定のキーチェーンのロック状態と、macOS の認証要求を確認してください。
+        [permission_denied] macOS が書き込みを拒否しました。キーチェーンに書き込める状態か、この Azami プロセスに項目を保存する権限があるかを確認してください。
+        [cancelled] キーチェーンの要求がキャンセルされました。端末でやり直し、macOS の確認画面に応答してください。
        *[other] このセッションからキーリングを利用できるか確認してください。
     } { $registration ->
         [true] その後、同じコマンドで登録を再開してください。
