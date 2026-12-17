@@ -190,7 +190,10 @@ close and cancel process fixture. Use `AZAMI_TEST_POSTGRES_TEAM_MUTATION_URL`
 for shared-entry Team rename and close. Use `AZAMI_TEST_POSTGRES_OPEN_WAIT_URL`
 for the Team-wide Task wait fixture. Use `AZAMI_TEST_POSTGRES_ANNOUNCEMENT_URL`
 for the announcement request trace and `AZAMI_TEST_POSTGRES_ANNOUNCEMENT_NATIVE_URL`
-for cross-Node Message and announcement notice delivery.
+for cross-Node Message and announcement notice delivery. Use
+`AZAMI_TEST_POSTGRES_UNREADABLE_TEAM_URL` for the Worker test that injects
+an unreadable Event. Its temporary schema version must stay outside the
+Team directory seen by other tests.
 Apply the production migrations in those cases. The setup
 checks database ownership, permission to create objects in the public
 schema, and the absence of tables in that schema. The migration tests
@@ -202,7 +205,10 @@ Pull requests from forks need no repository secrets.
 The Worker connection smoke tests in the Linux workspace job put their
 SQLite fixtures in `/dev/shm` via `AZAMI_TEST_WORKER_SQLITE_DIR`. They use
 WAL and file-backed databases that survive server restarts within a test.
-This keeps fixture commits off the disk used for builds. Local runs use the
+Worker connection and receipt fixtures explicitly apply migrations before
+starting the Server with a new SQLite Ledger. The storage tests cover
+bounded startup migration. The RAM-backed directory keeps fixture commits
+off the disk used for builds. Local runs use the
 system temporary directory by default.
 
 To run the skills recovery test on a RAM-backed volume, set the test-only
