@@ -938,9 +938,17 @@ fn executable_localizes_nested_assignment_close_help() {
 
 #[test]
 fn executable_localizes_delivery_input_abandonment_help() {
-    for (language, expected) in [
-        ("en", "Record an unknown Delivery input outcome"),
-        ("ja", "結果が不明な Delivery の入力"),
+    for (language, expected, deadline) in [
+        (
+            "en",
+            "Record an unknown Delivery input outcome",
+            "input reservation and grace period expire",
+        ),
+        (
+            "ja",
+            "結果が不明な Delivery の入力",
+            "入力の予約期限と猶予期間の満了後",
+        ),
     ] {
         let output = Command::new(env!("CARGO_BIN_EXE_azami"))
             .args(["--lang", language, "team", "abandon-input", "--help"])
@@ -948,7 +956,7 @@ fn executable_localizes_delivery_input_abandonment_help() {
             .unwrap();
         assert!(output.status.success(), "{output:?}");
         let help = String::from_utf8(output.stdout).unwrap();
-        for item in [expected, "--team", "--delivery", "--reason"] {
+        for item in [expected, deadline, "--team", "--delivery", "--reason"] {
             assert!(help.contains(item), "{help}");
         }
         for item in ["--pane", "--session", "--lease"] {
@@ -11831,7 +11839,7 @@ mod worker_connection {
             (
                 &["--lang", "ja"][..],
                 format!(
-                    "Worker の登録を確認し、サーバーの origin {} を保存しました。\n",
+                    "Worker の登録を確認し、サーバーのアドレス {} を保存しました。\n",
                     fixture.origin
                 ),
             ),

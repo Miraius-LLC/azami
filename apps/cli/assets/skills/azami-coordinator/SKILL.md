@@ -49,9 +49,9 @@ Inspect uncertain Message writes with original IDs: `azami message write --team 
 
 ## Restore seats
 
-After continuing foreground Claude Code, enter a prompt yourself.
-Azami can move the seat after verifying the conversation. Check with
-`azami member show --team TEAM-ID`. Use manual recovery if needed.
+A user's normal prompt outside Azami can move the seat to a verified
+foreground Claude Code continuation. Check with `azami member show --team TEAM-ID`.
+Use manual recovery if needed.
 
 Recover with `azami member rebind MEMBER [TARGET]`. Omit TARGET
 to list candidates and copy the reference verbatim. Only for coordinator

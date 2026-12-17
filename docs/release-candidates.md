@@ -19,7 +19,7 @@ The external release resolver has not been certified for RC preparation; use thi
 explicit path instead of `release <version>` (which can create a tag too early).
 
 1. In a clean release checkout, start from the reviewed commit on `develop`
-   that passed a representative end-to-end workflow. Copy
+   that the maintainer used for regular work. Copy
    [the candidate record template](release/candidate-template.md) into a
    version-specific record and fill the known evidence. Missing evidence remains
    explicitly unexecuted and blocks stable promotion.
@@ -94,8 +94,9 @@ check stable latest after uploading also means partial, not a successful release
 
 ## Promote and recover
 
-Record the date, commit, and representative end-to-end workflow for
-both `develop` and the numbered RC. Stable promotion requires independent
+Before stable promotion, record the dates, commits, actual work, outcomes,
+and failures from the maintainer's regular use of both the `develop` build
+and the installed numbered RC. Stable promotion also requires independent
 review, platform and compatibility results for the exact build, successful
 archive installation, confirmation that the prerelease leaves GitHub Latest
 and Homebrew unchanged, and resolution of every blocker. Missing or
