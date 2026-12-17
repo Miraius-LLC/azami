@@ -1296,45 +1296,36 @@ fn macos_keychain_save_identifies_the_failed_stage_and_status() {
 fn macos_keychain_save_distinguishes_authentication_from_permissions() {
     use azami_config::{CredentialError, KeyringError, MacKeychainStage};
 
-    for (status, reason, phrase) in [
-        (
-            -25293,
-            "authentication_failed",
-            "Check the default Keychain's lock state",
-        ),
-        (
-            -61,
-            "permission_denied",
-            "Check that the Keychain is writable",
-        ),
-        (
-            -25244,
-            "permission_denied",
-            "Check that the Keychain is writable",
-        ),
-        (
-            -25292,
-            "permission_denied",
-            "Check that the Keychain is writable",
-        ),
-        (
-            -34018,
-            "permission_denied",
-            "Check that the Keychain is writable",
-        ),
+    for (stage, status, reason) in [
+        (MacKeychainStage::Update, -25293, "authentication_failed"),
+        (MacKeychainStage::Add, -61, "permission_denied"),
+        (MacKeychainStage::Open, -25244, "permission_denied"),
+        (MacKeychainStage::Find, -25292, "permission_denied"),
+        (MacKeychainStage::Update, -34018, "permission_denied"),
     ] {
         let failure = Failure::OperatorCredentialSave {
-            error: CredentialError::Keyring(KeyringError::MacWrite {
-                stage: MacKeychainStage::Update,
-                status,
-            }),
+            error: CredentialError::Keyring(KeyringError::MacWrite { stage, status }),
             resume: None,
         };
+        let (english, japanese) = if reason == "authentication_failed" {
+            (
+                "Check the default Keychain's lock state",
+                "既定のキーチェーンのロック状態",
+            )
+        } else {
+            ("macOS denied access", "macOS がアクセスを拒否しました")
+        };
         let report = failure.report();
-        assert!(report.message.contains(phrase), "{}", report.message);
+        assert!(report.message.contains(english), "{}", report.message);
+        let localized = failure.terminal_report(Language::Japanese);
+        assert!(
+            localized.message.contains(japanese),
+            "{}",
+            localized.message
+        );
         assert_eq!(
             serde_json::to_value(report).unwrap()["keychain"],
-            serde_json::json!({"stage": "update", "os_status": status, "reason": reason})
+            serde_json::json!({"stage": stage.as_str(), "os_status": status, "reason": reason})
         );
     }
 }
