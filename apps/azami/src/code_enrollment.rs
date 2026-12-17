@@ -98,7 +98,11 @@ impl Error {
                 resume: Some(next),
             },
             Self::Trust(error) => Failure::Trust(error),
-            Self::Registry(error) => Failure::CodeEnrollment { error, next },
+            Self::Registry(error) => Failure::CodeEnrollment {
+                error,
+                next,
+                approving: false,
+            },
         }
     }
 }
@@ -279,7 +283,14 @@ pub(crate) async fn approve(
         )
         .await
     };
-    run.await.map_err(|error: Error| error.failure(next))
+    run.await.map_err(|error: Error| match error {
+        Error::Registry(error) => Failure::CodeEnrollment {
+            error,
+            next,
+            approving: true,
+        },
+        other => other.failure(next),
+    })
 }
 
 #[derive(Serialize, Deserialize)]
