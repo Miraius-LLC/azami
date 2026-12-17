@@ -242,7 +242,7 @@ and Member reports.
 | `ledger_event_kind_unavailable` | 5 | No | Check server readiness with `azami server check-ready` and verify that the Ledger supports the required event. |
 | `ledger_command_conflict` | 5 | No | Use the supplied `azami team show --team` command to inspect the requested Team before deciding what to do next. |
 | `delivery_input_unresolved` | 5 | No | Check the supplied `azami team show` for a matching Receipt. If the outcome remains unknown after the input lease and grace period, the Team coordinator can record it with `azami team abandon-input`. |
-| `delivery_input_lease_active` | 5 | No | Wait until the lease and grace period expire. For `task close`, retry the close. For `team abandon-input`, check the supplied `azami team show` again before retrying with the same authority. |
+| `delivery_input_lease_active` | 5 | Yes, after expiry | Wait for the lease and grace period to expire, then repeat the same command. |
 | `team_ended`, `team_has_open_tasks` | 5 | No | Inspect the recorded state or outstanding work before choosing a new action. Follow the help command supplied with the diagnostic. |
 
 From the coordinator's verified seat, use
@@ -254,8 +254,8 @@ belongs to this invocation. Use
 conditions. If the abandonment response is lost, inspect the affected Team
 with the supplied `azami team show --team` command before deciding what to do.
 An active lease diagnostic supplies the same status command. When the server
-supplies the deadline, the terminal shows the earliest abandonment time and
-JSON reports it as `abandon_after_unix_ms`.
+supplies the deadline, the terminal shows the approximate remaining wait in
+seconds and JSON reports the deadline as `abandon_after_unix_ms`.
 
 `azami task close` requires a Result from the current assignment. When that
 Result is recorded and the input lease and grace period have expired, close
