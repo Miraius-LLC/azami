@@ -1119,7 +1119,7 @@ cli-error-macos-keychain-save =
         [interaction_denied] macOS が対話を許可しませんでした。既定のキーチェーンのロックを確認し、macOS にログインしている端末からやり直してください。
         [missing_default] 普段の macOS アカウントと通常の HOME、既定のキーチェーンが使える端末で実行してください。
         [authentication_failed] キーチェーンの認証に失敗しました。既定のキーチェーンのロック状態と、macOS の認証要求を確認してください。
-        [permission_denied] macOS が書き込みを拒否しました。キーチェーンに書き込める状態か、この Azami プロセスに項目を保存する権限があるかを確認してください。
+        [permission_denied] macOS がアクセスを拒否しました。この Azami プロセスにキーチェーンとその項目へのアクセス権限があるか確認してください。
         [cancelled] キーチェーンの要求がキャンセルされました。端末でやり直し、macOS の確認画面に応答してください。
        *[other] このセッションからキーリングを利用できるか確認してください。
     } { $registration ->

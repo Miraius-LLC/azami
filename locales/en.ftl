@@ -1119,7 +1119,7 @@ cli-error-macos-keychain-save =
         [interaction_denied] macOS did not allow user interaction. Check that the default Keychain is unlocked, then retry from a terminal in your macOS login session.
         [missing_default] Use your usual macOS account with its normal HOME and a default Keychain.
         [authentication_failed] Keychain authentication failed. Check the default Keychain's lock state and any macOS authentication prompt.
-        [permission_denied] macOS denied the write. Check that the Keychain is writable and that this Azami process has permission to save the item.
+        [permission_denied] macOS denied access. Check that this Azami process has permission to access the Keychain and its entry.
         [cancelled] The Keychain request was cancelled. Retry from a terminal and respond to the macOS prompt.
        *[other] Check Keychain access in this session.
     } { $registration ->
