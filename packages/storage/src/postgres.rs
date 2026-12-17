@@ -566,11 +566,12 @@ mod tests {
         };
         let mut expected = history().await.unwrap();
         assert_eq!(expected.last().unwrap().0, 10);
-        let rebind = MIGRATIONS
-            .iter()
-            .find(|migration| migration.version == 11)
-            .unwrap();
-        expected.push((11, rebind.checksum.to_vec()));
+        expected.extend(
+            MIGRATIONS
+                .iter()
+                .filter(|migration| migration.version > 10)
+                .map(|migration| (migration.version, migration.checksum.to_vec())),
+        );
         migrate(&upgrade, startup()).await.unwrap();
         assert_eq!(history().await.unwrap(), expected);
         migrate(&upgrade, startup()).await.unwrap();
