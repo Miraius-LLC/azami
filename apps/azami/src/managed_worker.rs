@@ -1753,12 +1753,13 @@ async fn child_bridge(
             next = ready.recv() => {
                 let Some(GenerationReady { worker: connection, open, opened }) = next else { return Ok(()); };
                 let generation = connection.generation().to_owned();
-                let retirement = connection.retire_delivery_generation(
-                    "readiness", azami_client::WorkerRetirementAction::Check,
-                ).await;
-                if replacing {
-                    match retirement {
-                        Ok(()) | Err(ClientError::WorkerRetirement(azami_client::WorkerRetirementRefusal::Unsupported)) => {}
+                // The host requires retirement evidence only when opening a replacement child.
+                let retirement_ready = if replacing {
+                    match connection.retire_delivery_generation(
+                        "readiness", azami_client::WorkerRetirementAction::Check,
+                    ).await {
+                        Ok(()) => true,
+                        Err(ClientError::WorkerRetirement(azami_client::WorkerRetirementRefusal::Unsupported)) => false,
                         Err(error) if error.retry_safe() || error.code() == "worker_delivery_connection_expired" => {
                             link.send(&FromChild::Admission { progress: AdmissionProgress::RetirementCheckWaiting }).await?;
                             // Releasing the unopened generation returns it to the Worker's existing reconnect loop.
@@ -1766,10 +1767,9 @@ async fn child_bridge(
                         }
                         Err(error) => return Err(Error::Transport(error)),
                     }
-                } else if let Err(error) = retirement {
-                    emit(Priority::Routine, format_args!("Managed Worker handover readiness check failed: {}", error.code()));
-                }
-                let retirement_ready = retirement.is_ok();
+                } else {
+                    false
+                };
                 let origin = azami_config::canonical_worker_origin(&origin).ok_or(Error::Protocol)?;
                 link.send(&FromChild::Ready { origin, node: connection.node_id().into(), generation: generation.clone(), retirement_ready }).await?;
                 worker = None;
