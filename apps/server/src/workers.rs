@@ -1330,6 +1330,7 @@ impl WorkerService for WorkerTransport {
                     DeliveryDeferralReason::NativeAgentUnsupported
                 }
                 Some(Detail::NativeSocketMissing) => DeliveryDeferralReason::NativeSocketMissing,
+                Some(Detail::CodexThreadMissing) => DeliveryDeferralReason::CodexThreadMissing,
                 _ => reason,
             }
         } else {

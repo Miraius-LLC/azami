@@ -143,6 +143,7 @@ cli-delivery-reason = { $reason ->
     [worker_incompatible] 接続中の Worker が配送に対応していません
     [native_executable_missing] Worker の PATH で Codex 実行ファイルを見つけられません
     [native_agent_unsupported] 届け先のエージェントに対応するネイティブ経路がありません
+    [codex_thread_missing] Worker の Codex の保存先に窓のセッションが見つかりません
     [native_socket_missing] 届け先のセッションにネイティブソケットがありません
     [binding_changed] 配席の紐付けが変わりました
     [no_eligible_native_route] 利用できるネイティブ経路がありません
@@ -573,6 +574,7 @@ cli-run-members-canceled = 取り消し済み
 cli-run-members-report = 最後に出した報告
 cli-run-members-cancellation = 最後の取り消し
 cli-run-members-observation = 観測
+cli-run-members-codex-thread-missing = 配送を保留しました。窓と Worker が同じ Codex の保存先を使っているか確かめてください。
 cli-run-members-current = 連続性あり
 cli-run-members-stale = 古い観測
 cli-run-members-unknown = 不明
@@ -805,6 +807,7 @@ cli-delivery-wait-maintenance = Worker のメンテナンスが終わったら T
 cli-delivery-wait-capacity = 元の配送を保留したままお待ちください。空きができ、自動復旧を利用できる場合は azami が再提示します。
 cli-delivery-check-executable = 届け先の機械で { $command } を使い、Worker が保存済みの PATH で Codex を見つけられるか確認してください。
 cli-delivery-check-agent = 届け先のペインで動いているエージェントを直接確認してください。その機械で { $command } を使って Worker ログを確認できます。
+cli-delivery-check-codex-store = 届け先の機械で { $command } から Worker が使う Codex を確認します。同じ保存先を使う Codex で窓を開き、席を確かめてください。
 cli-delivery-check-socket = 届け先の機械で { $command } から Worker ログを確認し、届け先のセッションがネイティブソケットを開いているか確かめてください。
 cli-hook-settings-removed = { $provider }: 管理対象の受領フックを削除しました。
 cli-hook-settings-absent = { $provider }: 管理対象の受領フックは見つかりませんでした。
