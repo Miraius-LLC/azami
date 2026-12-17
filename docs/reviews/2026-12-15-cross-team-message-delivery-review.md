@@ -16,13 +16,13 @@ Member in the sender coordinator's own Team. A reply is another Message.
 | --- | --- | --- |
 | Project A | The saved CI-knowhow response contributes to the published reference. The coordinator's pending-delivery log separately records a delivery-check Task for this liaison. | A bounded research request fits Task and Result. A brief check-in still goes through a separate seat and Task, and a follow-up needs another Task or a relay. |
 | Project B | The saved response contains CI and test findings and mentions a follow-up when a new measurement is ready. The coordinator's pending-delivery log records the knowhow Task under the same liaison Team. | The assigned research produced useful output. A later update is useful on its own, while the Task path requires a shared seat and Task context. |
-| dotfiles | A separate liaison definition and a Team-creation script were prepared. The coordinator's incident note records a mismatch between Herdr's reported session and the foreground Claude session on the liaison pane. It also records the coordinator's own report of a different session reference. | The extra Team could supply a seat but could not make the native route usable. Durable retrieval through the recipient's authorized Message view could give them a path to the text while the native route is unavailable. |
+| Project C | A separate liaison definition and a Team-creation script were prepared. The coordinator's incident note records a mismatch between Herdr's reported session and the foreground Claude session on the liaison pane. It also records the coordinator's own report of a different session reference. | The extra Team could supply a seat but could not make the native route usable. Durable retrieval through the recipient's authorized Message view could give them a path to the text while the native route is unavailable. |
 
 These are distinct observations. The published CI reference is dated
 December 14. This December 15 review also inspected the subsequent
 liaison delivery and incident records. It did not establish when each
 reply was sent, whether the pending entries were separate attempts, or
-whether the dotfiles exchange completed. The session diagnostic lacked
+whether that exchange completed. The session diagnostic lacked
 the IDs needed to tie its journal lines to a particular Task. The claim
 that the coordinator collected answers across three projects comes from
 the coordinator's account in the research. The records establish

@@ -748,7 +748,7 @@ mod tests {
         for option in ["--team", "--run", "--as-member"] {
             assert!(Cli::try_parse_from(["azami", "pane", "list", option, "fixture"]).is_err());
         }
-        for id in ["mini", "", "abc", &"z".repeat(64)] {
+        for id in ["not-a-machine-id", "", "abc", &"z".repeat(64)] {
             assert!(Cli::try_parse_from(["azami", "pane", "list", "--machine", id]).is_err());
         }
     }

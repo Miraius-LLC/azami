@@ -122,7 +122,7 @@ Worker の端末で実行してください: azami worker join 'http://127.0.0.1
 ペアリング入力を貼り付けて Enter を押してください（入力は表示されません）:
 ```
 
-## Cancellation follow-up (member-5)
+## Cancellation follow-up
 
 On macOS ARM64, added
 `terminal_join_cancels_while_enrollment_response_is_pending` before changing

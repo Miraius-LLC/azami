@@ -34,7 +34,7 @@ classified state changes; restart rebuilds conservative backoff.
 
 ## Workflow follow-up
 
-- Design reviews by member-6 and member-12 accepted the approach; apply their state-change-only persistence correction.
+- Independent design reviews accepted the approach with one correction: persist only state changes.
 - Archive `add-message-delivery` before this dependent capability delta; inspect archive eligibility separately from strict validation.
 
 ## Implementation verification status

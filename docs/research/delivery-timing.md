@@ -1,6 +1,6 @@
 # Codex Delivery timing research
 
-**Date:** 2026-12-14. **Researcher:** member-9.
+**Date:** 2026-12-14.
 
 **Follow-up:** The need review called for a controlled stage-timing experiment before deciding whether to ship instrumentation. This source adds no timing samples.
 
