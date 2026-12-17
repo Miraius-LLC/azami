@@ -1,0 +1,511 @@
+use super::*;
+use crate::{MigrationMode, WorkerPairingOutcome};
+use std::time::Duration;
+
+const ORIGIN: &str = "https://enrollment.example:8443";
+const KEY: Digest = [41; 32];
+const OPERATOR: Digest = [42; 32];
+const STATIC_WORKER: Digest = [43; 32];
+
+async fn call(storage: &Storage, source: &str, request: Request<'_>) -> Verdict {
+    storage
+        .code_enrollment(
+            Registry {
+                origin: ORIGIN,
+                source,
+                code_key: &KEY,
+            },
+            request,
+        )
+        .await
+        .unwrap()
+}
+
+fn start(id: &str, candidates: Vec<(Scope, Digest)>) -> Request<'_> {
+    Request::Start(Start {
+        id,
+        candidates,
+        requester: [11; 32],
+        label: Some("fixture".into()),
+        replacement: None,
+        current_worker: None,
+    })
+}
+
+fn proof(id: &str) -> Proof<'_> {
+    Proof {
+        lookup: Lookup::Attempt(id),
+        requester: Some([11; 32]),
+    }
+}
+
+fn started(response: Verdict) -> Started {
+    match response {
+        Ok(Reply::Started(started)) => started,
+        Err(error) => panic!("start refused: {error}"),
+        _ => panic!("expected Start response"),
+    }
+}
+
+fn attempt(response: Verdict) -> Attempt {
+    match response {
+        Ok(Reply::Attempt(attempt) | Reply::Completed { attempt, .. }) => attempt,
+        Err(error) => panic!("operation refused: {error}"),
+        _ => panic!("expected attempt response"),
+    }
+}
+
+async fn approve(storage: &Storage, started: &Started) {
+    let code = started.code.as_deref().unwrap();
+    let phrase = started.phrase.as_deref().unwrap();
+    let preview = match call(
+        storage,
+        "approver",
+        Request::Preview {
+            authority: OPERATOR,
+            code,
+        },
+    )
+    .await
+    {
+        Ok(Reply::Preview(preview)) => preview,
+        _ => panic!("expected approval preview"),
+    };
+    assert_eq!(preview.attempt.id, started.attempt.id);
+    assert_eq!(preview.attempt.effects, started.attempt.effects);
+    assert_eq!(preview.attempt.expires_at_ms, started.attempt.expires_at_ms);
+    assert!(matches!(
+        call(
+            storage,
+            "approver",
+            Request::Decide {
+                authority: OPERATOR,
+                handle: &preview.handle,
+                decision: Decision::Approve("WRONG"),
+            }
+        )
+        .await,
+        Err(Refusal::LookupRejected)
+    ));
+    let confirmed = attempt(
+        call(
+            storage,
+            "approver",
+            Request::Decide {
+                authority: OPERATOR,
+                handle: &preview.handle,
+                decision: Decision::Approve(phrase),
+            },
+        )
+        .await,
+    );
+    assert_eq!(confirmed.state, State::Approved);
+    assert!(matches!(
+        call(
+            storage,
+            "approver",
+            Request::Preview {
+                authority: OPERATOR,
+                code,
+            }
+        )
+        .await,
+        Err(Refusal::LookupRejected)
+    ));
+    assert_eq!(
+        attempt(
+            call(
+                storage,
+                "approver",
+                Request::ApprovalStatus {
+                    authority: OPERATOR,
+                    handle: &preview.handle,
+                }
+            )
+            .await
+        ),
+        confirmed
+    );
+}
+
+async fn check_registry(url: &str) {
+    let storage = Storage::open_ledger(url, MigrationMode::Explicit)
+        .await
+        .unwrap();
+    storage
+        .configure_enrollment_registry(Some(&OPERATOR), Some(&STATIC_WORKER), Some(&KEY), false)
+        .await
+        .unwrap();
+    let legacy = [12; 32];
+    assert!(
+        storage
+            .create_worker_pairing("legacy", ORIGIN, &[13; 32], Duration::from_secs(60))
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        storage
+            .redeem_worker_pairing(ORIGIN, &[13; 32], &legacy)
+            .await
+            .unwrap(),
+        WorkerPairingOutcome::Enrolled("legacy".into())
+    );
+    assert!(matches!(
+        call(
+            &storage,
+            "legacy-digest",
+            start("legacy-conflict", vec![(Scope::Client, legacy)])
+        )
+        .await,
+        Err(Refusal::IntentConflict)
+    ));
+    assert!(matches!(
+        call(
+            &storage,
+            "static-digest",
+            start("static-conflict", vec![(Scope::Worker, STATIC_WORKER)])
+        )
+        .await,
+        Err(Refusal::IntentConflict)
+    ));
+
+    let candidates = vec![(Scope::Client, [18; 32]), (Scope::Worker, [19; 32])];
+    let (left, right) = tokio::join!(
+        call(&storage, "left", start("left", candidates.clone())),
+        call(&storage, "right", start("right", candidates.clone())),
+    );
+    let (winner, id, peer) = match (left, right) {
+        (Ok(reply), Err(Refusal::IntentConflict)) => (started(Ok(reply)), "left", "left"),
+        (Err(Refusal::IntentConflict), Ok(reply)) => (started(Ok(reply)), "right", "right"),
+        _ => panic!("only one intent can reserve these candidates"),
+    };
+    let replay = started(call(&storage, peer, start(id, candidates.clone())).await);
+    assert_eq!(replay.attempt, winner.attempt);
+    assert_eq!(replay.code, winner.code);
+    let winner_id = &winner.attempt.id;
+    assert!(matches!(
+        call(
+            &storage,
+            "poll",
+            Request::Poll(Proof {
+                lookup: Lookup::Attempt(winner_id),
+                requester: Some([99; 32]),
+            })
+        )
+        .await,
+        Err(Refusal::RequesterProofRejected)
+    ));
+    assert!(matches!(
+        call(&storage, "poll", Request::Poll(proof(winner_id))).await,
+        Err(Refusal::SlowDown(10_000))
+    ));
+    approve(&storage, &winner).await;
+    assert!(matches!(
+        call(
+            &storage,
+            "complete",
+            Request::Complete(proof(winner_id), candidates[..1].to_vec())
+        )
+        .await,
+        Err(Refusal::CandidateProofRejected)
+    ));
+    assert!(
+        !storage
+            .authenticate_enrolled_client(ORIGIN, &[18; 32])
+            .await
+            .unwrap()
+    );
+
+    // Force the second scope insert to conflict after the Client insert.
+    let node = winner.attempt.effects[1].node_id.as_deref().unwrap();
+    assert!(
+        storage
+            .create_worker_pairing(node, ORIGIN, &[21; 32], Duration::from_secs(60))
+            .await
+            .unwrap()
+    );
+    assert!(
+        storage
+            .code_enrollment(
+                Registry {
+                    origin: ORIGIN,
+                    source: "complete",
+                    code_key: &KEY
+                },
+                Request::Complete(proof(winner_id), candidates.clone())
+            )
+            .await
+            .is_err()
+    );
+    assert!(
+        !storage
+            .authenticate_enrolled_client(ORIGIN, &[18; 32])
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        attempt(call(&storage, "complete", Request::Resume(proof(winner_id))).await).state,
+        State::Approved
+    );
+    assert_eq!(
+        attempt(call(&storage, "cancel", Request::Cancel(proof(winner_id))).await).state,
+        State::Cancelled
+    );
+
+    let enrolled = started(call(&storage, "retry", start("retry", candidates.clone())).await);
+    approve(&storage, &enrolled).await;
+    let enrolled_id = &enrolled.attempt.id;
+    let (left, right) = tokio::join!(
+        call(
+            &storage,
+            "complete",
+            Request::Complete(proof(enrolled_id), candidates.clone())
+        ),
+        call(
+            &storage,
+            "complete",
+            Request::Complete(proof(enrolled_id), candidates.clone())
+        ),
+    );
+    assert_eq!(attempt(left), attempt(right));
+    let active = attempt(call(&storage, "complete", Request::Resume(proof(enrolled_id))).await);
+    assert_eq!(active.state, State::Active);
+    assert!(
+        storage
+            .authenticate_enrolled_client(ORIGIN, &[18; 32])
+            .await
+            .unwrap()
+    );
+    assert!(
+        !storage
+            .authenticate_enrolled_client("https://enrollment.example", &[18; 32])
+            .await
+            .unwrap()
+    );
+    let enrolled_node = active.effects[1].node_id.as_deref().unwrap();
+    assert_eq!(
+        storage
+            .authenticate_worker(ORIGIN, &[19; 32])
+            .await
+            .unwrap()
+            .as_deref(),
+        Some(enrolled_node)
+    );
+    assert!(
+        storage
+            .revoke_worker_registration(enrolled_node)
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        attempt(call(&storage, "complete", Request::Resume(proof(enrolled_id))).await),
+        active
+    );
+    assert_eq!(
+        attempt(
+            call(
+                &storage,
+                "complete",
+                Request::Complete(proof(enrolled_id), candidates.clone()),
+            )
+            .await
+        ),
+        active
+    );
+    assert_eq!(
+        started(call(&storage, "retry", start("retry", candidates.clone())).await).attempt,
+        active
+    );
+    assert_eq!(
+        storage
+            .authenticate_worker(ORIGIN, &[19; 32])
+            .await
+            .unwrap(),
+        None
+    );
+    assert!(
+        storage
+            .authenticate_enrolled_client(ORIGIN, &[18; 32])
+            .await
+            .unwrap()
+    );
+    assert!(matches!(
+        call(
+            &storage,
+            "retained",
+            start("retained", vec![(Scope::Client, [19; 32])])
+        )
+        .await,
+        Err(Refusal::IntentConflict)
+    ));
+
+    for index in 0..3 {
+        let id = format!("start-window-{index}");
+        let row = started(
+            call(
+                &storage,
+                "constrained",
+                start(&id, vec![(Scope::Client, [30 + index; 32])]),
+            )
+            .await,
+        );
+        assert_eq!(row.attempt.state, State::Pending);
+    }
+    assert!(matches!(
+        call(
+            &storage,
+            "constrained",
+            start("fourth", vec![(Scope::Client, [39; 32])])
+        )
+        .await,
+        Err(Refusal::Capacity(_))
+    ));
+
+    let pending = started(
+        call(
+            &storage,
+            "expiring",
+            start("expired", vec![(Scope::Client, [51; 32])]),
+        )
+        .await,
+    );
+    db::set_fixture_deadline(&storage, &pending.attempt.id, 0).await;
+    assert!(matches!(
+        call(
+            &storage,
+            "expired",
+            Request::Poll(proof(&pending.attempt.id))
+        )
+        .await,
+        Err(Refusal::RequesterProofRejected)
+    ));
+    assert_eq!(
+        started(
+            call(
+                &storage,
+                "expiring",
+                start("new", vec![(Scope::Client, [51; 32])])
+            )
+            .await
+        )
+        .attempt
+        .state,
+        State::Pending
+    );
+
+    let pending = started(
+        call(
+            &storage,
+            "code-key",
+            start("code-key", vec![(Scope::Client, [61; 32])]),
+        )
+        .await,
+    );
+    for key in [[92; 32], KEY] {
+        storage
+            .configure_enrollment_registry(Some(&OPERATOR), Some(&STATIC_WORKER), Some(&key), false)
+            .await
+            .unwrap();
+    }
+    let old = started(
+        call(
+            &storage,
+            "code-key",
+            start("code-key", vec![(Scope::Client, [61; 32])]),
+        )
+        .await,
+    );
+    assert_eq!(old.attempt.id, pending.attempt.id);
+    assert_eq!(old.attempt.state, State::Expired);
+    assert!(old.code.is_none());
+    assert!(
+        storage
+            .authenticate_enrolled_client(ORIGIN, &[18; 32])
+            .await
+            .unwrap()
+    );
+
+    db::set_fixture_deadline(&storage, enrolled_id, 0).await;
+    assert!(matches!(
+        call(&storage, "elapsed", Request::Resume(proof(enrolled_id))).await,
+        Err(Refusal::RequesterProofRejected)
+    ));
+    assert!(
+        storage
+            .authenticate_enrolled_client(ORIGIN, &[18; 32])
+            .await
+            .unwrap()
+    );
+
+    db::set_fixture_deadline(&storage, enrolled_id, active.expires_at_ms).await;
+
+    let fresh = [90; 32];
+    storage
+        .configure_enrollment_registry(Some(&fresh), None, Some(&KEY), true)
+        .await
+        .unwrap();
+    drop(storage);
+    let restored = Storage::open_ledger(url, MigrationMode::Explicit)
+        .await
+        .unwrap();
+    assert!(
+        restored
+            .configure_enrollment_registry(Some(&fresh), None, Some(&KEY), false)
+            .await
+            .is_err()
+    );
+    assert!(
+        !restored
+            .authenticate_enrolled_client(ORIGIN, &[18; 32])
+            .await
+            .unwrap()
+    );
+    assert!(matches!(
+        call(&restored, "restore", Request::Resume(proof(enrolled_id))).await,
+        Err(Refusal::RegistryUnavailable)
+    ));
+    assert!(!restored.reset_enrollment_registry(&OPERATOR).await.unwrap());
+    assert!(restored.reset_enrollment_registry(&fresh).await.unwrap());
+    assert!(restored.reset_enrollment_registry(&fresh).await.unwrap());
+    restored
+        .configure_enrollment_registry(Some(&fresh), None, Some(&KEY), false)
+        .await
+        .unwrap();
+    assert!(
+        !restored
+            .authenticate_enrolled_client(ORIGIN, &[18; 32])
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        attempt(call(&restored, "restore", Request::Resume(proof(enrolled_id))).await),
+        active
+    );
+    assert_eq!(
+        restored.authenticate_worker(ORIGIN, &legacy).await.unwrap(),
+        None
+    );
+    assert!(
+        restored
+            .configure_enrollment_registry(Some(&fresh), Some(&STATIC_WORKER), Some(&KEY), false)
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn sqlite_code_enrollment_registry() {
+    let dir = tempfile::tempdir().unwrap();
+    check_registry(&format!(
+        "sqlite://{}?mode=rwc",
+        dir.path().join("registry.db").display()
+    ))
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "requires a dedicated disposable PostgreSQL database supplied by CI"]
+async fn postgres_code_enrollment_registry() {
+    check_registry(&crate::test_postgres_url("AZAMI_TEST_POSTGRES_CODE_ENROLLMENT_URL").unwrap())
+        .await;
+}
