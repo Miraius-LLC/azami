@@ -116,8 +116,12 @@ impl Client {
     ) -> Result<Option<PreparedFormationEntry>, ClientError> {
         let (transport, config, bearer) = self.prepare()?;
         let client = WorkerServiceClient::new(transport.clone(), config.clone());
+        let route = u8::try_from(request.route.to_i32())
+            .ok()
+            .and_then(Route::from_code);
+        let prepares_wait = matches!(route, Some(Route::TaskWait | Route::TaskWaitOpen));
         let reply = retry_unavailable(deadline, async |deadline| {
-            let options = call_options(&bearer, deadline)?;
+            let options = preparation_call_options(&bearer, deadline, prepares_wait)?;
             let reply = timeout_at(
                 deadline,
                 client.prepare_formation_entry_with_options(request.clone(), options),
@@ -138,7 +142,14 @@ impl Client {
                 reply => Ok(reply),
             }
         })
-        .await?;
+        .await
+        .map_err(|error| {
+            if prepares_wait {
+                wait_preparation_deadline_error(error, deadline)
+            } else {
+                error
+            }
+        })?;
         let reply = match reply {
             Ok(reply) => reply,
             Err(error) if error.code == ErrorCode::Unimplemented => {
@@ -370,6 +381,10 @@ impl PreparedFormationEntry {
         let report = matches!(command, Command::WriteTask(_));
         let completion = matches!(command, Command::CloseTask(_) | Command::CancelTask(_));
         let message_submit = matches!(command, Command::SubmitMessage(_));
+        let opens_wait_reader = matches!(
+            command,
+            Command::OpenReportReader(_) | Command::ReadOpenWait(_)
+        );
         let write = message_submit
             || !self.reconcile_only
                 && (report
@@ -383,7 +398,7 @@ impl PreparedFormationEntry {
                     )
                     || matches!(&command, Command::RestartMember(request) if request.fresh));
         let reply = retry_unavailable(self.deadline, async |deadline| {
-            let options = call_options(&self.bearer, deadline)?
+            let options = preparation_call_options(&self.bearer, deadline, opens_wait_reader)?
                 .with_header(FORMATION_PREPARATION_HEADER, self.proof.clone());
             let result = timeout_at(
                 deadline,
@@ -408,7 +423,14 @@ impl PreparedFormationEntry {
                 Err(_) => Err(ClientError::DeadlineExceeded),
             }
         })
-        .await?;
+        .await
+        .map_err(|error| {
+            if opens_wait_reader {
+                wait_preparation_deadline_error(error, self.deadline)
+            } else {
+                error
+            }
+        })?;
         let response = reply.map_err(|error| {
             // An explicit observation refusal from Execute proves admission
             // stopped. A missing response still needs reconciliation.
@@ -565,6 +587,36 @@ impl PreparedReportReader {
         .into_owned()
         .result
         .ok_or(ClientError::ProtocolIncompatible)
+    }
+}
+
+fn preparation_call_options(
+    bearer: &HeaderValue,
+    deadline: Instant,
+    use_outer_timer: bool,
+) -> Result<CallOptions, ClientError> {
+    if !use_outer_timer {
+        return call_options(bearer, deadline);
+    }
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    if remaining.is_zero() {
+        return Err(ClientError::DeadlineExceeded);
+    }
+    // Encode the same Connect wire timeout without arming a second local timer.
+    let millis = remaining.as_millis().min(9_999_999_999);
+    Ok(CallOptions::default()
+        .with_header(AUTHORIZATION, bearer.clone())
+        .with_header(connectrpc::codec::header::TIMEOUT_MS, millis.to_string()))
+}
+
+// The retry layer returns the local deadline error directly. RPC refusals
+// remain inside its successful result until they are classified separately.
+fn wait_preparation_deadline_error(error: ClientError, deadline: Instant) -> ClientError {
+    match error {
+        ClientError::DeadlineExceeded => {
+            ClientError::WaitPreparationDeadlineExceeded(deadline.into_std())
+        }
+        other => other,
     }
 }
 

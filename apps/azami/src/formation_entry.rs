@@ -1429,7 +1429,7 @@ pub(super) async fn wait_reader(
                 .map_err(Failure::MemberConnection)
         }
         .await
-        .map_err(|error| task_wait_preparation_failure(error, deadline, wait_deadline));
+        .map_err(|error| task_wait_preparation_failure(error, wait_deadline));
         match attempt {
             Ok(start) => return Ok(start.map(|start| (selected, start))),
             Err(Failure::MemberConnection(ClientError::ProtocolIncompatible)) if open => {
@@ -1446,7 +1446,7 @@ pub(super) async fn wait_reader(
             )) if pinned.is_some() || expected_placement.is_some() || first => {}
             Err(
                 Failure::MemberPreparationTimedOut { .. }
-                | Failure::MemberConnection(ClientError::DeadlineExceeded),
+                | Failure::MemberConnection(ClientError::WaitPreparationDeadlineExceeded(_)),
             ) if first => {}
             Err(error) => return Err(error),
         }

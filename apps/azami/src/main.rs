@@ -4098,16 +4098,11 @@ async fn wait_report_step<T>(
     .await
 }
 
-fn task_wait_preparation_failure(
-    error: Failure,
-    preparation_deadline: tokio::time::Instant,
-    wait_deadline: tokio::time::Instant,
-) -> Failure {
+fn task_wait_preparation_failure(error: Failure, wait_deadline: tokio::time::Instant) -> Failure {
     let limited_by_wait = match &error {
-        // Local observation can select an earlier deadline than the Prepare RPC.
-        Failure::MemberPreparationTimedOut { deadline } => *deadline == wait_deadline.into_std(),
-        Failure::MemberConnection(ClientError::DeadlineExceeded) => {
-            preparation_deadline == wait_deadline
+        Failure::MemberPreparationTimedOut { deadline }
+        | Failure::MemberConnection(ClientError::WaitPreparationDeadlineExceeded(deadline)) => {
+            *deadline == wait_deadline.into_std()
         }
         _ => false,
     };
@@ -4733,14 +4728,16 @@ mod task_wait_deadline_tests {
                     deadline: deadline.into_std(),
                 }
             } else {
-                Failure::MemberConnection(ClientError::DeadlineExceeded)
+                Failure::MemberConnection(ClientError::WaitPreparationDeadlineExceeded(
+                    deadline.into_std(),
+                ))
             };
             let failure = task_wait_step(
                 deadline,
                 async {
                     tokio::time::timeout_at(deadline, std::future::pending::<()>())
                         .await
-                        .map_err(|_| task_wait_preparation_failure(failure, deadline, deadline))
+                        .map_err(|_| task_wait_preparation_failure(failure, deadline))
                 },
                 std::future::pending(),
                 "retry wait".into(),
@@ -4759,25 +4756,21 @@ mod task_wait_deadline_tests {
             let started = tokio::time::Instant::now();
             let earlier = started + Duration::from_secs(1);
             let overall = started + Duration::from_secs(2);
-            let (failure, preparation) = if local_observation {
-                (
-                    Failure::MemberPreparationTimedOut {
-                        deadline: earlier.into_std(),
-                    },
-                    overall,
-                )
+            let failure = if local_observation {
+                Failure::MemberPreparationTimedOut {
+                    deadline: earlier.into_std(),
+                }
             } else {
-                (
-                    Failure::MemberConnection(ClientError::DeadlineExceeded),
-                    earlier,
-                )
+                Failure::MemberConnection(ClientError::WaitPreparationDeadlineExceeded(
+                    earlier.into_std(),
+                ))
             };
             let wait = task_wait_step(
                 overall,
                 async {
                     tokio::time::timeout_at(earlier, std::future::pending::<()>())
                         .await
-                        .map_err(|_| task_wait_preparation_failure(failure, preparation, overall))
+                        .map_err(|_| task_wait_preparation_failure(failure, overall))
                 },
                 std::future::pending(),
                 "retry wait".into(),

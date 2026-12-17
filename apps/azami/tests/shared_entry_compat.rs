@@ -738,6 +738,7 @@ impl RpcTrace {
                             Some(RpcFault::Refuse(Refusal { status, message })) => {
                                 let (label, code) = match status {
                                     503 => ("Service Unavailable", "unavailable"),
+                                    504 => ("Gateway Timeout", "deadline_exceeded"),
                                     403 => ("Forbidden", "permission_denied"),
                                     412 => ("Precondition Failed", "failed_precondition"),
                                     _ => unreachable!("unsupported fixture response"),
@@ -4698,6 +4699,55 @@ async fn exercise_process_matrix(postgres_base: Option<&str>) {
         mismatches.is_empty(),
         "wrong-seat diagnostics differ from the preceding CLI and Server: {mismatches:?}"
     );
+}
+
+#[tokio::test]
+async fn task_wait_preserves_deadline_exceeded_returned_by_a_preparation_rpc() {
+    let binary = Path::new(CURRENT);
+    let (mut fixture, mut worker, herdr) = credential_fixture().await;
+    successful_member(&fixture, binary, PANE, CREATE, None).await;
+    let trace = fixture.trace.as_ref().unwrap();
+    trace.take();
+    for (route, expected) in [
+        (PREPARE_ENTRY, &[PREPARE_ENTRY][..]),
+        (EXECUTE_ENTRY, &[PREPARE_ENTRY, EXECUTE_ENTRY][..]),
+    ] {
+        trace.refuse(
+            route,
+            Refusal {
+                status: 504,
+                message: "fixture remote deadline exceeded",
+            },
+            false,
+        );
+        let (status, report) = fixture
+            .invoke_from(
+                binary,
+                PANE,
+                &[
+                    "task",
+                    "wait",
+                    "task:matrix-task",
+                    "--team",
+                    TEAM,
+                    "--timeout",
+                    "2",
+                ],
+                None,
+                false,
+            )
+            .await;
+        assert_eq!(status.code(), Some(7), "{report}");
+        assert_eq!(
+            report["code"], "client_deadline_exceeded",
+            "{route}: {report}"
+        );
+        assert!(!report["retry_safe"].as_bool().unwrap());
+        assert_eq!(trace.take(), expected);
+    }
+    stop(&mut worker).await;
+    stop(&mut fixture.server).await;
+    herdr.abort();
 }
 
 #[tokio::test]
