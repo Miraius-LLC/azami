@@ -1,8 +1,8 @@
 # Start a Worker with the Linux user manager
 
-For first-time setup with an existing HTTPS Server, [start Herdr](getting-started.md#before-you-start)
-and follow [approval-code registration](getting-started.md#register-with-a-live-approval-code).
-Select the Worker service in `azami setup`. If the Worker is already running
+For first-time setup with an existing HTTPS Server, run `herdr` in its own
+terminal and leave it open. Follow [approval-code registration](getting-started.md#register-with-a-live-approval-code)
+and select the Worker service in `azami setup`. If the Worker is already running
 in the foreground, [move it to the service](#move-a-foreground-worker-to-the-service).
 
 This guide covers manual installation and maintenance of

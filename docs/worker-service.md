@@ -1,8 +1,8 @@
 # Start a Worker at macOS login
 
-For first-time setup with an existing HTTPS Server, [start Herdr](getting-started.md#before-you-start)
-and follow [approval-code registration](getting-started.md#register-with-a-live-approval-code).
-Select the Worker service in `azami setup`. If the Worker is already
+For first-time setup with an existing HTTPS Server, run `herdr` in its own
+terminal and leave it open. Follow [approval-code registration](getting-started.md#register-with-a-live-approval-code)
+and select the Worker service in `azami setup`. If the Worker is already
 running in the foreground, use [Install and inspect](#install-and-inspect)
 to stop it and move to the service.
 
