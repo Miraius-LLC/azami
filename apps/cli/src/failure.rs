@@ -142,6 +142,10 @@ pub enum Failure {
     InvalidArguments,
     ParseArguments(Box<crate::ParseDiagnostic>),
     MissingOperatorCredential,
+    #[error("Could not save the Operator credential.")]
+    OperatorCredentialSave(#[source] azami_config::CredentialError),
+    #[error("Could not confirm removal of the Operator credential.")]
+    OperatorCredentialForget(#[source] azami_config::CredentialError),
     InvalidTaskCommandId,
     TaskIdPrefixRequired {
         help: String,
@@ -1025,6 +1029,38 @@ impl Failure {
                 false,
                 "azami config explain",
                 12,
+            ),
+            Self::OperatorCredentialSave(azami_config::CredentialError::InvalidToken) => (
+                "operator_token_invalid",
+                false,
+                "azami operator save --help",
+                2,
+            ),
+            Self::OperatorCredentialSave(azami_config::CredentialError::Keyring(
+                azami_config::KeyringError::WriteUnconfirmed,
+            )) => (
+                "operator_credential_save_unconfirmed",
+                false,
+                "azami operator --help",
+                78,
+            ),
+            Self::OperatorCredentialSave(_) => (
+                "operator_credential_save_failed",
+                false,
+                "azami operator save --help",
+                78,
+            ),
+            Self::OperatorCredentialForget(azami_config::CredentialError::ForgetKeyring) => (
+                "operator_keyring_removal_unconfirmed",
+                false,
+                "azami operator forget",
+                78,
+            ),
+            Self::OperatorCredentialForget(_) => (
+                "operator_credential_forget_failed",
+                false,
+                "azami operator forget --help",
+                78,
             ),
             Self::OperatorConnection(error) => {
                 client_classification(*error, None, |action| match action {

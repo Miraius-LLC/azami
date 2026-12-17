@@ -3176,6 +3176,84 @@ mod worker_connection {
         }
     }
 
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn operator_save_and_forget_use_the_disposable_headless_store() {
+        use tokio::io::AsyncWriteExt as _;
+
+        let fixture = ServerFixture::new("operator-save");
+        let server = fixture.start().await;
+        let invoke = |args: &[&str]| {
+            let mut command = tokio::process::Command::from(fixture.directory.azami());
+            command
+                .args(["--lang", "en", "--json"])
+                .args(args)
+                .env("AZAMI_SERVER_URL", &fixture.origin)
+                .env(
+                    "XDG_RUNTIME_DIR",
+                    fixture.directory.0.join("no-session-bus"),
+                )
+                .kill_on_drop(true);
+            command
+        };
+        let save = |input: &'static str| {
+            let mut command = invoke(&["operator", "save"]);
+            async move {
+                let mut child = command
+                    .stdin(std::process::Stdio::piped())
+                    .stdout(std::process::Stdio::piped())
+                    .stderr(std::process::Stdio::piped())
+                    .spawn()
+                    .unwrap();
+                child
+                    .stdin
+                    .take()
+                    .unwrap()
+                    .write_all(input.as_bytes())
+                    .await
+                    .unwrap();
+                child.wait_with_output().await.unwrap()
+            }
+        };
+        let diagnostic = |output: &std::process::Output| {
+            serde_json::from_slice::<serde_json::Value>(&output.stderr).unwrap()
+        };
+
+        let output = save(OPERATOR).await;
+        assert!(output.status.success(), "{output:?}");
+        assert!(!String::from_utf8_lossy(&output.stdout).contains(OPERATOR));
+        assert!(output.stderr.is_empty(), "{output:?}");
+        let result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(result["result"]["operation"], "saved");
+        assert_eq!(result["result"]["origin"], format!("{}/", fixture.origin));
+
+        let output = save("invalid fixture credential").await;
+        assert_eq!(diagnostic(&output)["code"], "operator_token_invalid");
+        assert!(!String::from_utf8_lossy(&output.stderr).contains("invalid fixture credential"));
+
+        let operator = ["team", "list", "--operator"];
+        let output = invoke(&operator).output().await.unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let output = invoke(&operator)
+            .env("AZAMI_TOKEN", "synthetic-invalid-override")
+            .output()
+            .await
+            .unwrap();
+        assert_eq!(output.status.code(), Some(12), "{output:?}");
+
+        let output = invoke(&["operator", "forget"]).output().await.unwrap();
+        assert_eq!(
+            diagnostic(&output)["code"],
+            "operator_keyring_removal_unconfirmed"
+        );
+        let output = invoke(&operator).output().await.unwrap();
+        assert_eq!(
+            diagnostic(&output)["diagnostic"]["reason"],
+            "missing_local_credential"
+        );
+        server.abort();
+    }
+
     #[cfg(unix)]
     #[tokio::test]
     async fn fresh_origin_uses_the_new_operator_token_and_distinguishes_worker_rejection() {

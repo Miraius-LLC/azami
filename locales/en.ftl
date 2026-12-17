@@ -1065,3 +1065,14 @@ cli-error-managed-restart-work-unresolved = This seat has open work or unresolve
 cli-details-agent = Targets and authority: agent run starts Claude Code in your current terminal without requiring a Team seat.
 cli-command-member-restart = Open a new Claude Code conversation after the person exits the old one.
 cli-option-restart-command-id = Inspect the original request in the selected Team without starting another conversation.
+
+cli-command-operator = Manage the local Operator token for the configured server.
+cli-command-operator-save = Save the token from standard input for the configured server. Terminal input is hidden.
+cli-command-operator-forget = Remove the saved token for the configured server.
+cli-operator-saved = Saved the Operator token for { $origin }.
+cli-operator-forgotten = Removed the saved Operator token for { $origin }.
+cli-error-operator-token-invalid = Enter a token without whitespace or control characters.
+cli-error-operator-credential-save-unconfirmed = The keyring did not confirm the save. Check the keyring before trying again.
+cli-error-operator-credential-save-failed = The Operator token could not be saved. Check keyring access and the permissions of the local credential directory.
+cli-error-operator-keyring-removal-unconfirmed = The native keyring could not confirm removal. Open a session with keyring access and run azami operator forget again.
+cli-error-operator-credential-forget-failed = The saved Operator token could not be removed. Check the local credential directory and try again.

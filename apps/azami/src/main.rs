@@ -19,9 +19,9 @@ use std::{
 
 use azami_cli::{
     Command, ConfigCommand, Failure, HookSettingsResult, Language, LocalConfig, MemberArgs,
-    OperatorRead, ServerCommand, SuccessReport, TaskCommand, WorkerCommand, explain_config,
-    member_client, operator_client, quote_shell_word, write_json, write_member_status,
-    write_run_status,
+    OperatorCommand, OperatorRead, ServerCommand, SuccessReport, TaskCommand, WorkerCommand,
+    explain_config, member_client, operator_client, quote_shell_word, write_json,
+    write_member_status, write_run_status,
 };
 use azami_client::{Client, ClientError, Credential, MemberBindingFailure};
 use azami_config::{
@@ -190,6 +190,7 @@ async fn run_invocation(
                     ..
                 }
                 | Command::Config { .. }
+                | Command::Operator { .. }
                 | Command::Run { .. }
                 | Command::Pane { .. }
                 | Command::Task(_)
@@ -1074,6 +1075,9 @@ async fn run_command(
         Command::Config {
             action: ConfigCommand::Explain,
         } => explain_config(json, language_option, &mut *output),
+        Command::Operator { action } => {
+            manage_operator_credential(action, json, language, output).await
+        }
         Command::Run {
             action:
                 azami_cli::RunSubcommand::Status {
@@ -1822,12 +1826,14 @@ fn capture_config_environment_with<T>(
     Ok((prepared, Environment::capture(read)))
 }
 
-fn configured_operator_client() -> Result<Client, Failure> {
-    use std::io::IsTerminal as _;
-
-    let (local, environment) = capture_config_environment(|xdg, home| {
+fn operator_configuration() -> Result<(LocalConfig, Environment), Failure> {
+    capture_config_environment(|xdg, home| {
         LocalConfig::load(xdg.as_deref(), home.as_deref()).map_err(formation_configuration_failure)
-    })?;
+    })
+}
+
+fn configured_operator_client() -> Result<Client, Failure> {
+    let (local, environment) = operator_configuration()?;
     let settings = resolve(local.inputs(), &environment, &Invocation::default())
         .map_err(formation_configuration_failure)?;
     operator_client(
@@ -1835,8 +1841,61 @@ fn configured_operator_client() -> Result<Client, Failure> {
         &CredentialStore::from_environment(),
         None,
         std::env::var_os(CLIENT_TOKEN_ENV),
-        io::stdin().is_terminal(),
+        true,
     )
+}
+
+async fn manage_operator_credential(
+    action: OperatorCommand,
+    json: bool,
+    language: Language,
+    mut output: impl Write,
+) -> Result<(), Failure> {
+    let (local, environment) = operator_configuration()?;
+    let settings = resolve(local.inputs(), &environment, &Invocation::default())
+        .map_err(formation_configuration_failure)?;
+    let origin = settings
+        .server_url
+        .ok_or(Failure::MissingFormationServerOrigin)?;
+    let origin = origin.value.as_str();
+    let store = CredentialStore::from_environment();
+    let (operation, key) = match action {
+        OperatorCommand::Save => {
+            let prompt = (!json).then(|| azami_cli::worker_pairing_operator_prompt(language));
+            let token = worker_pairing::read_operator_credential(
+                prompt.as_deref(),
+                "azami operator save --help",
+            )
+            .await?;
+            store
+                .save_client(origin, token)
+                .map_err(Failure::OperatorCredentialSave)?;
+            ("saved", "cli-operator-saved")
+        }
+        OperatorCommand::Forget => {
+            store
+                .forget_client(origin)
+                .map_err(Failure::OperatorCredentialForget)?;
+            ("forgotten", "cli-operator-forgotten")
+        }
+    };
+    if json {
+        write_json(
+            output,
+            &SuccessReport {
+                result: serde_json::json!({ "origin": origin, "operation": operation }),
+            },
+        )
+    } else {
+        let message = azami_cli::product_catalog(language)
+            .and_then(|catalog| {
+                catalog.render(key, &[("origin", azami_i18n::MessageValue::Text(origin))])
+            })
+            .map_err(io::Error::other)
+            .map_err(Failure::OutputFailed)?;
+        writeln!(output, "{message}")
+    }
+    .map_err(Failure::OutputFailed)
 }
 
 fn operator_create_origin(error: Failure, action: &azami_cli::RunSubcommand) -> Failure {
