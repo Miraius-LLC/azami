@@ -7027,6 +7027,42 @@ async fn prepare_short_task_hides_another_assignees_full_id() {
 }
 
 #[tokio::test]
+async fn missing_full_task_id_is_reported_only_for_a_verified_coordinator() {
+    let binary = Path::new(CURRENT);
+    let (mut fixture, mut worker, herdr) = credential_fixture().await;
+    let missing = "task:unrecorded-task";
+    for selector in [None, Some(TEAM), Some("entry-compat")] {
+        let mut args = vec!["task", "read", missing];
+        if let Some(team) = selector {
+            args.extend(["--team", team]);
+        }
+        let (status, diagnostic) = fixture.invoke_from(binary, PANE, &args, None, false).await;
+        assert_eq!(status.code(), Some(5), "{args:?}: {diagnostic}");
+        assert_eq!(diagnostic["code"], "task_not_found", "{diagnostic}");
+    }
+    for (pane, task, team, code) in [
+        (REVIEW_PANE, missing, TEAM, "team_actor_required"),
+        (PANE, missing, "run:not-seated", "member_selection_no_match"),
+        (PANE, "ffffffff", TEAM, "task_full_id_required"),
+    ] {
+        let (status, diagnostic) = fixture
+            .invoke_from(
+                binary,
+                pane,
+                &["task", "read", task, "--team", team],
+                None,
+                false,
+            )
+            .await;
+        assert!(!status.success(), "{diagnostic}");
+        assert_eq!(diagnostic["code"], code, "{diagnostic}");
+    }
+    stop(&mut worker).await;
+    stop(&mut fixture.server).await;
+    herdr.abort();
+}
+
+#[tokio::test]
 async fn a_short_task_reference_cannot_follow_a_seat_to_another_team() {
     let binary = Path::new(CURRENT);
     let (mut fixture, mut worker, herdr) = credential_fixture().await;
@@ -7155,6 +7191,19 @@ async fn a_short_task_reference_cannot_follow_a_seat_to_another_team() {
         .invoke_from(binary, PANE, &["task", "read", "1234abcd"], None, false)
         .await;
     assert_eq!(unknown_team["next_commands"][0], "azami member show");
+    for task in [original.as_str(), "task:unrecorded-task"] {
+        let (status, diagnostic) = fixture
+            .invoke_from(
+                binary,
+                PANE,
+                &["task", "read", task, "--team", other],
+                None,
+                false,
+            )
+            .await;
+        assert_eq!(status.code(), Some(5), "{diagnostic}");
+        assert_eq!(diagnostic["code"], "task_not_found", "{diagnostic}");
+    }
     let full = format!("task:{second}");
     let read = successful_member(&fixture, binary, PANE, &["task", "read", &full], None).await;
     assert!(

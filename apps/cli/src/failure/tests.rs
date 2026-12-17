@@ -926,6 +926,27 @@ fn team_name_errors_point_to_verified_ids_and_original_authority() {
 }
 
 #[test]
+fn uncertain_task_creation_explains_the_lookup_only_form_in_both_languages() {
+    let failure = Failure::RunWrite {
+        error: ClientError::OutcomeUnknown,
+        subcommand: "assign",
+        command_id: Some("original-task".into()),
+        inspect_command: Some("azami task list --all".into()),
+    };
+    for (language, explanation) in [
+        (Language::English, "creates no Task"),
+        (Language::Japanese, "Task は作成しません"),
+    ] {
+        let report = failure.terminal_report(language);
+        assert_eq!(report.next_commands, ["azami task list --all"]);
+        assert!(!report.retry_safe);
+        assert!(report.message.contains("original-task"));
+        assert!(report.message.contains("--team"));
+        assert!(report.message.contains(explanation));
+    }
+}
+
+#[test]
 fn team_create_unknown_keeps_its_new_id_in_member_mode() {
     let source = crate::MemberArgs {
         run: "run:source".into(),

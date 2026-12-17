@@ -1186,7 +1186,7 @@ pub struct CreateTaskArgs {
     #[arg(long, required = true)]
     acceptance: Vec<String>,
     /// Use this command ID for the write.
-    #[arg(long)]
+    #[arg(long, short = 'c')]
     command_id: Option<String>,
 }
 
