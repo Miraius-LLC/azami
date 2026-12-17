@@ -31,6 +31,12 @@ The [release roadmap](docs/roadmap/v0-0-3.md) gives the scope and order.
   lookups, and `member rebind` targets use the same 8-digit form as Message
   and Task IDs, and short Message notices carry the body. See the
   [command length survey](docs/research/command-length.md).
+- [ ] Retire legacy `member rebind` targets in two releases. In release N,
+  issue eight-digit references and keep accepting coordinator `rebind-v1-…`
+  and Operator `rebind-owner-v1-…` targets. After the Server, Workers, and
+  all CLIs have upgraded to N, remove the legacy target formats in N+1.
+  Verify that successful recoveries can still be reconciled by Command ID.
+  Follow [ADR 0003](docs/adr/0003-protocol-transport-and-auth.md#rpc-and-request-retirement).
 - [ ] Add defaults and shortcuts to everyday commands. Close when an omitted
   target resolves to yourself, the latest item, or the only open item where
   that is unambiguous, and `task wait` without Task IDs keeps its own cursor.

@@ -87,6 +87,18 @@ async fn live_rebind_reference(
     serde_json::from_str(&payload).map_err(|_| LedgerError::Read)
 }
 
+pub(crate) async fn sweep_rebind_references(
+    tx: &mut LedgerWriteTx,
+    now: i64,
+) -> Result<(), LedgerError> {
+    reference_query!(execute tx, |conn| sqlx::query(
+        "UPDATE azami_rebind_references SET target = NULL WHERE reference IN (
+            SELECT reference FROM azami_rebind_references WHERE expires_ms <= $1
+            AND target IS NOT NULL ORDER BY expires_ms, reference LIMIT 128)"
+    ).bind(now).execute(conn))?;
+    Ok(())
+}
+
 pub struct MemberRebind<'a> {
     pub run: &'a RunId,
     pub member: &'a MemberId,
@@ -168,15 +180,7 @@ impl Storage {
             let expires = now
                 .checked_add(REBIND_REFERENCE_MS)
                 .ok_or(LedgerError::Write)?;
-            reference_query!(execute &mut tx,
-                |conn| sqlx::query(
-                    "UPDATE azami_rebind_references SET target = NULL WHERE reference IN (
-                    SELECT reference FROM azami_rebind_references WHERE expires_ms <= $1
-                    AND target IS NOT NULL ORDER BY expires_ms, reference LIMIT 128)"
-                )
-                .bind(now)
-                .execute(conn)
-            )?;
+            sweep_rebind_references(&mut tx, now).await?;
             let actor = authority.reference_authority();
             let mut references = Vec::with_capacity(targets.len());
             for target in targets {
