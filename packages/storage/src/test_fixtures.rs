@@ -49,6 +49,50 @@ pub async fn expire_and_sweep_rebind_reference(
     tx.finish(outcome).await
 }
 
+/// Fill all but one global notice slot in a disposable SQLite test Ledger.
+///
+/// # Errors
+/// Requires a SQLite fixture with an existing Event and writable notice tables.
+pub async fn fill_fixture_notice_capacity(storage: &Storage) -> Result<(), LedgerError> {
+    let mut tx = storage.begin_ledger_write().await?;
+    let result = async {
+        let deadline = crate::ledger::database_time_ms(&mut tx).await?.saturating_add(300_000);
+        let LedgerConnection::Sqlite(conn) = tx.connection() else {
+            return Err(LedgerError::InvalidCommand);
+        };
+        let inserted = sqlx::query(
+            "WITH RECURSIVE slots(n) AS (
+                 VALUES (1) UNION ALL SELECT n + 1 FROM slots WHERE n < 255
+             )
+             INSERT INTO azami_ledger_command_results (command_id, run_id, first_sequence, last_sequence)
+             SELECT 'capacity-fixture-' || slots.n, event.run_id, event.sequence, event.sequence
+             FROM slots CROSS JOIN (
+                 SELECT run_id, sequence FROM azami_ledger_events ORDER BY sequence LIMIT 1
+             ) event",
+        )
+        .execute(&mut *conn)
+        .await
+        .map_err(|_| LedgerError::Write)?;
+        if inserted.rows_affected() != 255 {
+            return Err(LedgerError::InvalidEvent);
+        }
+        sqlx::query(
+            "INSERT INTO azami_message_notices
+                 (command_id, delivery_id, team_id, member_id, node_id, deadline_ms, state)
+             SELECT command_id, 'delivery:' || command_id, run_id, command_id,
+                    'capacity-fixture-node', $1, 'pending'
+             FROM azami_ledger_command_results WHERE command_id LIKE 'capacity-fixture-%'",
+        )
+        .bind(deadline)
+        .execute(conn)
+        .await
+        .map(|_| ())
+        .map_err(|_| LedgerError::Write)
+    }
+    .await;
+    tx.finish(result).await
+}
+
 /// Replace the first Event's schema version in a disposable Team and return its prior value.
 ///
 /// # Errors

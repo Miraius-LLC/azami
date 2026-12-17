@@ -492,7 +492,6 @@ async fn enrolled_create_rejects_replaced_or_revoked_remote_seats() {
                 initial,
                 TeamName::parse(id).unwrap(),
                 (origin, &source_digest),
-                false,
                 async {
                     assert_ne!(
                         id, "revoked-target",
@@ -509,7 +508,7 @@ async fn enrolled_create_rejects_replaced_or_revoked_remote_seats() {
                     workers
                         .check_seating_bindings(&targets)
                         .map_err(|_| LedgerError::TargetSessionIneligible)?;
-                    Ok(guard)
+                    Ok((guard, false))
                 },
             )
             .await;

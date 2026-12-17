@@ -8,14 +8,72 @@ use azami_agent_runtime::{AgentDefinition, NativeRoute};
 use azami_client::{
     ClientError, ConnectedWorker, Delivery, DeliveryAction, DeliveryDeferralReason,
     DeliveryInputPermit, DeliveryNativeRoute, DeliveryNonSubmission, DeliveryNonSubmissionReason,
-    DeliveryReceipt, DeliveryRecoveryOutcome as RecoveryOutcome, DeliveryWaitingDetail,
-    ReceiptSource, ReceiptStage, RecordDeliveryReceiptRequest, ReportDeliveryDeferralRequest,
-    ReportDeliveryRecoveryRequest,
+    DeliveryPurpose, DeliveryReceipt, DeliveryRecoveryOutcome as RecoveryOutcome,
+    DeliveryWaitingDetail, ReceiptSource, ReceiptStage, RecordDeliveryReceiptRequest,
+    ReportDeliveryDeferralRequest, ReportDeliveryRecoveryRequest,
 };
 use azami_message::{DeliveryFrame, HandoffAdapter, HandoffKey, HandoffOutcome};
 use azami_plugin::{
     HandoffEvidence, HostFuture, NonSubmissionReason, Submission, SubmissionOutcome,
 };
+
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum OfferRejection {
+    #[error("unsupported Delivery action")]
+    Action,
+    #[error("missing Delivery identity or binding")]
+    Binding,
+    #[error("unsupported Delivery purpose")]
+    Purpose,
+    #[error("invalid Delivery payload")]
+    Payload,
+}
+
+pub(crate) fn validate_received_offer(offer: &Delivery) -> Result<(), OfferRejection> {
+    match offer.action.as_known() {
+        Some(DeliveryAction::Reconcile) => return Ok(()),
+        Some(DeliveryAction::HandOff | DeliveryAction::CheckRecovery) => {}
+        _ => return Err(OfferRejection::Action),
+    }
+    if offer.delivery_id.is_empty()
+        || offer.pane_id.is_empty()
+        || offer.expected_session_id.is_empty()
+        || (offer.action.as_known() == Some(DeliveryAction::CheckRecovery)
+            && offer.recovery_check_id.is_empty())
+    {
+        return Err(OfferRejection::Binding);
+    }
+    validate_offer_payload(offer)
+}
+
+fn validate_offer_payload(offer: &Delivery) -> Result<(), OfferRejection> {
+    let message = offer.message.as_option().ok_or(OfferRejection::Payload)?;
+    if offer.run_id.is_empty() || offer.member_id.is_empty() {
+        return Err(OfferRejection::Payload);
+    }
+    let guide = message.coordinator_guide_team_name.is_some();
+    match offer.purpose.as_known() {
+        Some(DeliveryPurpose::TeamMessage)
+            if offer.assignment_id.is_empty()
+                && message.body.is_empty()
+                && if guide {
+                    message.message_id.is_empty()
+                        && azami_client::valid_coordinator_guide_team_id(&offer.run_id)
+                } else {
+                    message.message_id.starts_with("message:")
+                } =>
+        {
+            Ok(())
+        }
+        Some(DeliveryPurpose::Work | DeliveryPurpose::TaskCancellation)
+            if !offer.assignment_id.is_empty() && !guide =>
+        {
+            Ok(())
+        }
+        Some(_) => Err(OfferRejection::Payload),
+        None => Err(OfferRejection::Purpose),
+    }
+}
 
 async fn report_recovery(
     worker: &ConnectedWorker,
@@ -1510,6 +1568,7 @@ pub mod native_input {
         reference: Option<&str>,
         private_body: Option<&str>,
     ) -> Result<String, ClientError> {
+        validate_offer_payload(offer).map_err(|_| ClientError::ProtocolIncompatible)?;
         let message = offer
             .message
             .as_option()
@@ -1528,14 +1587,6 @@ pub mod native_input {
         .then_some(offer.short_reference.as_str());
         if offer.purpose.as_known() == Some(azami_client::DeliveryPurpose::TeamMessage) {
             if message.coordinator_guide_team_name.is_some() {
-                if !azami_client::valid_coordinator_guide_team_id(&offer.run_id)
-                    || offer.member_id.is_empty()
-                    || !offer.assignment_id.is_empty()
-                    || !message.message_id.is_empty()
-                    || !message.body.is_empty()
-                {
-                    return Err(ClientError::ProtocolIncompatible);
-                }
                 let text = catalog
                     .render(
                         "worker-picker-coordinator-guide",
@@ -1543,14 +1594,6 @@ pub mod native_input {
                     )
                     .map_err(|_| ClientError::InvalidConfiguration)?;
                 return Ok(append_frame(&text));
-            }
-            if offer.run_id.is_empty()
-                || offer.member_id.is_empty()
-                || !offer.assignment_id.is_empty()
-                || !message.body.is_empty()
-                || !message.message_id.starts_with("message:")
-            {
-                return Err(ClientError::ProtocolIncompatible);
             }
             let command = if let Some(reference) = short {
                 format!("azami message read {reference}")
@@ -1605,12 +1648,6 @@ pub mod native_input {
                 )
                 .map_err(|_| ClientError::InvalidConfiguration)?;
             return Ok(append_frame(&header));
-        }
-        if [&offer.run_id, &offer.member_id, &offer.assignment_id]
-            .into_iter()
-            .any(|id| id.is_empty())
-        {
-            return Err(ClientError::ProtocolIncompatible);
         }
         let task = short.map_or_else(|| display_id(&offer.assignment_id), Cow::Borrowed);
         let scope = short.map_or_else(
@@ -3833,7 +3870,12 @@ printf '%s\n' '{"id":2,"result":{}}'
                     &gate,
                     offer,
                     Duration::from_secs(3),
-                    async |_, _| Ok(program.clone()),
+                    async |_, _| {
+                        Ok(CodexQueue {
+                            executable: program.clone(),
+                            socket: None,
+                        })
+                    },
                 )
                 .await
                 .unwrap();
@@ -4580,7 +4622,7 @@ pub(super) mod tests {
         );
     }
 
-    pub(super) fn append_fixture_field(message: &mut Vec<u8>, tag: u8, value: &[u8]) {
+    pub(crate) fn append_fixture_field(message: &mut Vec<u8>, tag: u8, value: &[u8]) {
         message.push(tag);
         let mut length = value.len();
         while length >= 128 {
@@ -4605,6 +4647,7 @@ pub(super) mod tests {
             "worker.delivery-offers",
             "worker.delivery-input",
             "worker.delivery_recovery",
+            "worker.coordinator-guide",
         ] {
             append_fixture_field(&mut peer, 0x1a, capability.as_bytes());
         }
@@ -4678,7 +4721,8 @@ pub(super) mod tests {
             azami_client::Credential::Worker("fixture-worker".into()),
         )
         .unwrap()
-        .with_delivery_offers();
+        .with_delivery_offers()
+        .with_coordinator_guides();
         let worker = client
             .connect_input_worker(Default::default(), false)
             .await
