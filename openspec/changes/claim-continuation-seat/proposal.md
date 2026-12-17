@@ -10,7 +10,8 @@ deliveries must never move the seat.
 
 - Follow the latest verified unframed UserPromptSubmit in the seated
   lineage when the provider independently verifies its foreground attachment.
-  Count interactive, app and peer input on that verified branch.
+  Count explicit interactive, app, Remote Control and peer input on
+  that verified branch. Exclude Claude's own completion notifications.
 - Move eligible source placements across Teams on the same Node.
   Carry the original placement lineage through subsequent moves.
   Preserve each Member and Role, fence old placements and reservations,

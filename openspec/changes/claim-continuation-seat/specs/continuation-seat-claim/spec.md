@@ -27,6 +27,25 @@ Genuine reports SHALL use the existing Delivery evidence checks.
 - **THEN** it does not move the seat even before its Receipt commits or when the correlation cannot be verified
 - **AND** any genuine Receipt is recorded on its original Delivery
 
+### Requirement: Exclude Claude-generated notifications
+
+The hook SHALL classify explicit and peer input, Claude-generated
+notifications, and unknown input locally. It SHALL forward only
+classification and hook identity, without the prompt body. An unknown
+Claude version, changed hook format or undetermined origin SHALL NOT
+move seats.
+
+#### Scenario: A retained background command completes after a foreground switch
+
+- **WHEN** Claude emits its own completion notification on B
+- **THEN** the hook classifies it as an automatic notification
+- **AND** it does not move seats or advance use order
+
+#### Scenario: Notification evidence cannot be classified
+
+- **WHEN** the version or hook format is unsupported or the hook cannot establish the input class
+- **THEN** no seat is moved
+
 ### Requirement: Verify foreground attachment
 
 The existing provider check SHALL independently establish foreground
