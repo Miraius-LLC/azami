@@ -297,7 +297,7 @@ async fn append_rebind(
         .filter(|id| has_exact_non_submission(rows, id, &old.node_id))
         .collect();
     let notices = if handoff_notices {
-        message_notices::rebind_candidates(tx, &run, request.member, &old).await?
+        message_notices::rebind_candidates(tx, run, request.member, &old).await?
     } else {
         Vec::new()
     };
