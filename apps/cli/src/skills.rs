@@ -27,7 +27,7 @@ impl Agent {
             Self::Claude => ".claude",
         }
     }
-    fn name(self) -> &'static str {
+    pub fn name(self) -> &'static str {
         match self {
             Self::Codex => "codex",
             Self::Claude => "claude",
@@ -138,6 +138,22 @@ pub enum SkillsError {
     },
 }
 impl SkillsError {
+    /// The file or directory involved in this skill operation, when known.
+    pub fn path(&self) -> Option<&std::path::Path> {
+        match self {
+            Self::Layout(path)
+            | Self::Linked(path)
+            | Self::Recovery(path)
+            | Self::Duplicate(path)
+            | Self::Conflict(path)
+            | Self::Busy(path)
+            | Self::CrossDevice(path)
+            | Self::Io { path, .. }
+            | Self::DisabledByCodex { config: path, .. } => Some(path),
+            Self::NoAgent | Self::Home => None,
+        }
+    }
+
     pub(crate) fn classification(&self) -> (&'static str, bool, &'static str, u8) {
         match self {
             Self::NoAgent => (
@@ -184,11 +200,15 @@ impl SkillsError {
             Self::Io { path, .. } => ("cli-skills-io", Some(path)),
         };
         let path = path.map(|p| format!("{p:?}")).unwrap_or_default();
-        localized(
+        let message = localized(
             language,
             key,
             &[("path", azami_i18n::MessageValue::Text(&path))],
-        )
+        );
+        match self {
+            Self::Io { source, .. } => format!("{message} {source}."),
+            _ => message,
+        }
     }
 }
 fn io_error(path: &std::path::Path, source: io::Error) -> SkillsError {
@@ -201,8 +221,62 @@ fn io_error(path: &std::path::Path, source: io::Error) -> SkillsError {
     }
 }
 
+/// Find a local integration using the current PATH.
+pub fn executable_on_path(name: &str) -> Option<PathBuf> {
+    env::split_paths(&env::var_os("PATH")?)
+        .map(|directory| directory.join(name))
+        .find(|path| {
+            std::fs::metadata(path).is_ok_and(|metadata| {
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt as _;
+                    metadata.is_file() && metadata.permissions().mode() & 0o111 != 0
+                }
+                #[cfg(not(unix))]
+                metadata.is_file()
+            })
+        })
+}
+
+/// Inspect the configured provider location without treating access errors as absence.
+pub fn probe_agent(agent: Agent) -> Result<bool, SkillsError> {
+    let (variable, directory) = match agent {
+        Agent::Codex => ("CODEX_HOME", ".codex"),
+        Agent::Claude => ("CLAUDE_CONFIG_DIR", ".claude"),
+    };
+    let config = env::var_os(variable)
+        .filter(|path| !path.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| std::env::home_dir().map(|home| home.join(directory)));
+    if let Some(path) = config {
+        match std::fs::metadata(&path) {
+            Ok(metadata) if metadata.is_dir() => return Ok(true),
+            Ok(_) => return Err(SkillsError::Layout(path)),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(io_error(&path, error)),
+        }
+    }
+    Ok(executable_on_path(agent.name()).is_some())
+}
+
+/// Check the installed skill paths with the standalone status checks.
+pub fn inspect_agent_skills(agent: Agent) -> Result<(), SkillsError> {
+    storage::Context::environment(Some(agent))?.inspect(agent)
+}
+
 /// Execute without server, Worker, or provider configuration mutation.
 pub fn execute(command: SkillsCommand, json: bool, language: Language) -> Result<(), Failure> {
+    execute_to(command, json, language, io::stdout().lock(), true)
+}
+
+/// Run the same installer with a caller-provided result stream.
+pub fn execute_to(
+    command: SkillsCommand,
+    json: bool,
+    language: Language,
+    mut out: impl Write,
+    show_notices: bool,
+) -> Result<(), Failure> {
     if let SkillsCommand::Show { role } = command {
         let selected: &[Bundle] = match role {
             Some(Role::Coordinator) => &BUNDLES[..1],
@@ -210,7 +284,6 @@ pub fn execute(command: SkillsCommand, json: bool, language: Language) -> Result
             None => &BUNDLES,
         };
         let bodies: Vec<_> = selected.iter().map(|b| b.markdown).collect();
-        let mut out = io::stdout().lock();
         if json {
             write_json(&mut out, &SuccessReport { result: bodies })
                 .map_err(Failure::OutputFailed)?;
@@ -229,8 +302,15 @@ pub fn execute(command: SkillsCommand, json: bool, language: Language) -> Result
         }
         return Ok(());
     }
-    let context = storage::Context::environment()?;
+    let selected = match command {
+        SkillsCommand::Install { agent } | SkillsCommand::Uninstall { agent } => agent,
+        _ => None,
+    };
+    let context = storage::Context::environment(selected)?;
     let result = context.run(command, |agent, path, notice| {
+        if !show_notices {
+            return;
+        }
         if let storage::Notice::SkippedCodexSkill { skill, line } = notice {
             let location = format!("{path:?}:{line}");
             eprintln!(
@@ -273,10 +353,8 @@ pub fn execute(command: SkillsCommand, json: bool, language: Language) -> Result
         );
     })?;
     if json {
-        write_json(io::stdout().lock(), &SuccessReport { result })
-            .map_err(Failure::OutputFailed)?;
+        write_json(&mut out, &SuccessReport { result }).map_err(Failure::OutputFailed)?;
     } else {
-        let mut out = io::stdout().lock();
         writeln!(out, "{}", localized(language, "cli-skills-scope", &[]))
             .map_err(Failure::OutputFailed)?;
         for item in result {

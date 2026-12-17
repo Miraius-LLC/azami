@@ -11,7 +11,7 @@ cli-command-explain = 有効な公開設定とその出どころを表示しま�
     ユーザーまたはシステムの設定で client.unary_deadline_ms を指定すると、unary 呼び出しの期限を変更できます。既定は再送可能な呼び出しが 30 秒、それ以外が 10 秒です。
 cli-command-server = 中央サーバーを起動します。
 cli-command-worker = 登録済みの Worker を起動します。
-cli-command-join = 標準入力のペアリング入力で Worker を登録します。端末では入力を表示しません。貼り付けて Enter を押してください。pipe やファイルでは従来どおり最初の行を読みます。JSON モードでは入力案内を表示しません。既存の登録の置き換えには確認または --replace が必要です。
+cli-command-join = 標準入力のペアリング入力で Worker を登録します。端末で承認を受けるには --code を使います。従来の端末入力は表示されません。貼り付けて Enter を押してください。pipe やファイルでは従来どおり最初の行を読みます。JSON モードでは入力案内を表示しません。既存の登録の置き換えには確認または --replace が必要です。
 cli-command-pairing = Operator として Worker のペアリング入力を発行します。標準入力から Client トークンを読み、端末の標準出力に Node ID とペアリング入力を見出し付きで表示し、標準エラー出力に次の join コマンドを示します。
 cli-command-revoke = Operator として Worker の登録を失効させます。
 cli-command-migrate = サーバーのデータベース設定を使い、未適用の台帳マイグレーションを実行します。
@@ -1103,10 +1103,14 @@ cli-error-macos-keychain-save =
         [find] 項目を検索する
         [add] 項目を追加する
        *[update] 項目を更新する
-    }段階で失敗しました（OSStatus { $status }）。{ $interaction_denied ->
-        [true] macOS が認証のための対話を許可しませんでした。GUI の端末からキーリングを確認してください。
-       *[false] このセッションからキーリングを利用できるか確認してください。
-    } 再試行する前に azami config explain で選ばれる資格情報を確認してください。
+    }段階で失敗しました（OSStatus { $status }）。{ $cause ->
+        [interaction_denied] macOS が認証のための対話を許可しませんでした。GUI の端末からキーリングを確認してください。
+        [missing_default] 通常の HOME と既定のキーリングが利用できる、普段の macOS アカウントから実行してください。
+       *[other] このセッションからキーリングを利用できるか確認してください。
+    } { $registration ->
+        [true] その後、同じコマンドで登録を再開してください。
+       *[false] 再試行する前に azami config explain で選ばれる資格情報を確認してください。
+    }
 
 worker-continuation-moved = Azami は { $address } の席を使用中の Claude の会話ブランチに移しました。
 worker-continuation-conflict = 使用中の Claude の会話ブランチには別のメンバーがいるため、Azami は { $address } の席を維持しました。
@@ -1116,3 +1120,120 @@ cli-message-notice-deferred-codex-thread-missing = Worker の Codex の保存先
 cli-message-notice-short-retrying-codex-thread-missing = 再試行待ち（Codex セッションなし）
 cli-message-notice-short-expired-codex-thread-missing = 期限切れ（Codex セッションなし）
 cli-message-notice-short-deferred-codex-thread-missing = Codex セッションなし
+
+cli-command-setup = ローカルのエージェント連携と Worker サービスを準備します。
+cli-option-setup-yes = 確認せずにローカルの設定を適用します。
+cli-option-setup-agent = 指定したエージェントのスキルとフックに絞ります。
+cli-option-hooks-install-agent = 指定したエージェントに絞って導入します。
+cli-setup-environment = 検出した環境
+cli-setup-agents = エージェント
+cli-setup-detected = 検出済み
+cli-setup-absent = 未検出
+cli-setup-skills = スキル
+cli-setup-hooks = フック
+cli-setup-herdr = Herdr プラグイン
+cli-setup-worker = Worker サービス
+cli-setup-ready = 準備完了
+cli-setup-skipped = スキップ
+cli-setup-disabled = インストール済み（無効）
+cli-setup-deferred = Worker の登録待ち
+cli-setup-failed = 失敗
+cli-setup-next = 次のコマンド
+cli-setup-registration = 任意の登録  ·  役割別の次のコマンド
+cli-error-setup-terminal-required = setup の一覧表示と入力には端末が必要です。対話せずに設定する場合は --yes を指定してください。
+cli-error-setup-agent-unavailable = 指定したエージェントが見つかりませんでした。
+cli-error-setup-herdr-failed = Herdr コマンドが失敗しました。
+cli-error-setup-herdr-manifest-missing = このインストールには Azami の Herdr マニフェストが含まれていません。
+cli-setup-group-claude = Claude Code
+cli-setup-group-codex = Codex
+cli-setup-plugins = プラグイン
+cli-setup-herdr-enable = Herdr（導入して有効にする）
+cli-setup-autostart = 自動起動（Worker サービス）
+cli-setup-choose = インストールする項目を選択
+cli-setup-controls = ↑/↓ 移動  スペース 切り替え  Enter 内容を確認  Esc 中止
+cli-setup-language = 言語
+cli-setup-switch-preference = Tab / ←→ 切り替え
+cli-error-setup-language-save = ユーザー設定に表示言語を保存できませんでした。
+cli-setup-review-title = この内容で入れる
+cli-setup-review-install = インストールする部品
+cli-setup-review-config = 書き込む設定（config.toml）
+cli-setup-review-none = なし
+cli-setup-review-controls = ↑/↓ スクロール  Enter インストールと保存  Backspace 編集  Esc 中止
+cli-setup-applying = セットアップを実行しています…
+cli-setup-results = セットアップの結果
+cli-setup-unavailable = 確認できません
+cli-setup-install-operation = インストール
+cli-setup-detect-operation = 状態の確認
+cli-error-setup-incomplete = 確認またはインストールできなかった部品があります。
+cli-error-setup-herdr-timeout = Herdr が { $detail } 秒以内に応答しませんでした。
+cli-error-setup-herdr-exit = Herdr が { $detail } で終了しました。
+cli-error-setup-herdr-connection = Herdr のサービスに接続できませんでした（{ $detail }）。
+cli-error-setup-herdr-status = Herdr が返したプラグイン状態の JSON が正しくありません（{ $detail }）。
+cli-error-setup-herdr-io = Herdr が対象にアクセスできませんでした（{ $detail }）。
+
+cli-command-login = 照合コードを使って Operator 資格情報を登録します。
+cli-command-approve = 確認した端末からの登録内容を確認し、承認します。
+cli-enrollment-origin = サーバー { $origin }
+cli-enrollment-request =
+    サーバー { $origin }
+    承認コード { $code }
+    照合句 { $phrase }
+    Operator に azami approve を実行し、この画面と照合してもらってください。承認を待っています。
+cli-enrollment-enter-code = 承認コード:
+cli-enrollment-enter-phrase = 確認済みの要求端末の画面から照合句を読み、入力してください:
+cli-enrollment-confirm = この変更を承認しますか？ [y/N]
+cli-enrollment-preview =
+    サーバー { $origin }
+    端末のラベル（未確認） { $label }
+    有効期限 { $deadline }
+cli-enrollment-operator-effect = Operator に Team 管理権限を付与します。登録を承認する権限は含まれません。
+cli-enrollment-worker-effect = Worker Node { $node } を登録します。
+cli-enrollment-replace-effect = Node { $node } の Worker 資格情報を置き換えます。
+cli-enrollment-credential-id = 資格情報 { $id }
+cli-enrollment-approved = 承認しました。要求端末で登録を完了できます。
+cli-enrollment-registered = { $origin } への登録が完了しました。
+cli-error-enrollment-terminal-required = この登録コマンドは対話端末で実行してください。
+cli-error-enrollment-origin-mismatch = 有効なサーバーの origin を登録先と一致させてから再実行してください。
+cli-error-enrollment-credential-override = AZAMI_TOKEN を解除してから Operator 資格情報を登録してください。
+cli-error-enrollment-store-unconfirmed = ローカルの資格情報ストアを確認し、同じコマンドで登録を再開してください。
+cli-error-enrollment-slot-busy = 同じ保存先を使っている別の登録が終わるまで待ってください。
+cli-error-enrollment-pending-scope = 元のスコープと置き換えオプションで登録を再開してください。
+cli-error-enrollment-worker-replacement-required = 既存の Worker 登録を確認してください。Node を維持して資格情報を置き換えるには --replace を使います。
+cli-error-enrollment-worker-origin-changed = 保存済みの Worker は別のサーバーに登録されています。置き換えるには、ペアリング入力を用意し、従来の worker join に --replace を付けてください。
+cli-error-enrollment-worker-identity-unconfirmed = 資格情報を置き換える前に既存の Worker 登録を確認してください。
+cli-error-enrollment-inactive = サーバーはこの登録を有効にしませんでした。
+cli-error-enrollment-code-expired = コードの期限が切れました。登録コマンドをもう一度実行して、新しいコードを取得してください。
+cli-error-enrollment-approval-pending = 承認はまだ保留です。要求端末を確認してください。
+cli-error-code-enrollment-unsupported = このサーバーは承認コードによる登録に対応していません。
+cli-error-code-enrollment-invalid-request = サーバーが登録要求を拒否しました。
+cli-error-code-enrollment-lookup-rejected = サーバーが承認または登録要求を確認できませんでした。
+cli-error-code-enrollment-requester-proof-rejected = サーバーが要求元を確認できませんでした。
+cli-error-code-enrollment-candidate-proof-rejected = サーバーが登録予定の資格情報を確認できませんでした。
+cli-error-code-enrollment-authority-rejected = 登録の承認にはデプロイメントの Operator 資格情報を使ってください。
+cli-error-code-enrollment-intent-conflict = 保存済みの登録要求と今回の要求が一致しません。
+cli-error-code-enrollment-capacity = サーバーの登録枠が埋まっています。時間をおいて再実行してください。
+cli-error-code-enrollment-slow-down = 少し待ってから同じ登録操作を再実行してください。
+cli-error-code-enrollment-retry-allocation = サーバーがコードを発行できませんでした。同じコマンドを再実行してください。
+cli-error-code-enrollment-registry-unavailable = 登録情報を利用できません。サーバーを確認してください。
+
+cli-setup-registration-title = Server に登録する · 任意
+cli-setup-register-operator = Operator ログイン
+cli-setup-register-worker = Worker の登録
+cli-setup-register-both = Operator と Worker · 1 回の承認
+cli-setup-register-choice = 番号を選んで進むか、Enter でスキップします。
+cli-setup-register-invalid-choice = 一覧の番号を選ぶか、Enter でスキップしてください。
+cli-setup-register-origin = Server の URL · Enter で確定
+cli-setup-register-origin-empty = Server の HTTPS URL · Enter でスキップ
+cli-setup-register-resume = 単独で実行・再開するコマンド
+cli-setup-register-interrupted = 登録を中断しました。インストール済みの部品はそのまま使えます。
+cli-setup-review-resize = 端末を広げて確認。Esc で中止。
+cli-setup-preserved = 既存の登録を維持
+cli-setup-register-complete = この Server には両方の役割が登録済みです。
+cli-setup-register-resuming = 登録を再開
+cli-setup-not-applicable = この環境では利用できません
+cli-setup-left-stopped = インストール済み・停止のまま
+cli-setup-unconfirmed = Worker サービスの状態を確認できません
+cli-setup-review-language-override = 今回は選んだ言語で表示し、config.toml に保存します。次回は AZAMI_LANG が優先されます。
+cli-setup-service-status = Worker サービスの状態
+cli-setup-not-running = インストール済み・未稼働
+cli-setup-running = 稼働中・準備状態は未確認

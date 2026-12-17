@@ -110,12 +110,28 @@ impl Storage {
         pairing_digest: &[u8; 32],
         lifetime: Duration,
     ) -> Result<bool, WorkerRegistryError> {
+        self.create_worker_pairing_with_authority(node_id, origin, pairing_digest, lifetime, None)
+            .await
+    }
+
+    /// Create a legacy link under the deployment authority's current registry generation.
+    pub async fn create_worker_pairing_with_authority(
+        &self,
+        node_id: &str,
+        origin: &str,
+        pairing_digest: &[u8; 32],
+        lifetime: Duration,
+        authority: Option<&[u8; 32]>,
+    ) -> Result<bool, WorkerRegistryError> {
         let lifetime_ms = i64::try_from(lifetime.as_millis()).map_err(|_| WorkerRegistryError)?;
         let mut transaction = self
             .begin_ledger_write()
             .await
             .map_err(|_| WorkerRegistryError)?;
         let result = async {
+            if let Some(authority) = authority {
+                check_legacy_worker_authority(&mut transaction, authority).await?;
+            }
             let expires_at_ms = database_time_ms(&mut transaction)
                 .await?
                 .checked_add(lifetime_ms)
@@ -159,6 +175,14 @@ impl Storage {
             .map_err(|_| WorkerRegistryError)?;
         let result = async {
             let now_ms = database_time_ms(&mut transaction).await?;
+            let control = crate::code_enrollment::db::control(&mut transaction).await?;
+            if control.recovery != 0
+                || control.conflicts(worker_digest)
+                || crate::code_enrollment::db::is_reserved(&mut transaction, worker_digest).await?
+                || crate::code_enrollment::db::was_static(&mut transaction, worker_digest).await?
+            {
+                return Ok(WorkerPairingOutcome::Invalid);
+            }
             let node = query_worker_connection!(transaction.connection(), |connection| {
                 sqlx::query_scalar(
                     "UPDATE azami_worker_registrations
@@ -175,6 +199,7 @@ impl Storage {
             })
             .map_err(|_| LedgerError::Write)?;
             if let Some(node) = node {
+                crate::code_enrollment::db::reserve(&mut transaction, worker_digest, None).await?;
                 return Ok(WorkerPairingOutcome::Enrolled(node));
             }
 
@@ -225,25 +250,57 @@ impl Storage {
         &self,
         node_id: &str,
     ) -> Result<bool, WorkerRegistryError> {
+        self.revoke_worker_registration_with_authority(node_id, None)
+            .await
+    }
+
+    /// Revoke a Worker under the deployment authority's current registry generation.
+    pub async fn revoke_worker_registration_with_authority(
+        &self,
+        node_id: &str,
+        authority: Option<&[u8; 32]>,
+    ) -> Result<bool, WorkerRegistryError> {
         let mut transaction = self
             .begin_ledger_write()
             .await
             .map_err(|_| WorkerRegistryError)?;
-        let result = query_worker_connection!(transaction.connection(), |connection| {
-            sqlx::query_scalar::<_, String>(
-                "UPDATE azami_worker_registrations
+        let result = async {
+            if let Some(authority) = authority {
+                check_legacy_worker_authority(&mut transaction, authority).await?;
+            }
+            let changed = query_worker_connection!(transaction.connection(), |connection| {
+                sqlx::query_scalar::<_, String>(
+                    "UPDATE azami_worker_registrations
                  SET revoked = TRUE, worker_digest = NULL
                  WHERE node_id = $1 AND NOT revoked
                  RETURNING node_id",
-            )
-            .bind(node_id)
-            .fetch_optional(connection)
-        })
-        .map(|node| node.is_some())
-        .map_err(|_| LedgerError::Write);
+                )
+                .bind(node_id)
+                .fetch_optional(connection)
+            })
+            .map(|node| node.is_some())
+            .map_err(|_| LedgerError::Write)?;
+            if changed {
+                crate::code_enrollment::db::cancel_worker_replacements(&mut transaction, node_id)
+                    .await?;
+            }
+            Ok(changed)
+        }
+        .await;
         transaction
             .finish(result)
             .await
             .map_err(|_| WorkerRegistryError)
     }
+}
+
+async fn check_legacy_worker_authority(
+    tx: &mut LedgerWriteTx,
+    authority: &[u8; 32],
+) -> Result<(), LedgerError> {
+    let control = crate::code_enrollment::db::control(tx).await?;
+    if control.recovery != 0 || !control.authorizes(authority) {
+        return Err(LedgerError::RunActorRequired);
+    }
+    Ok(())
 }

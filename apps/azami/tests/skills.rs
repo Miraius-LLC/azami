@@ -110,7 +110,7 @@ fn isolated_both_provider_detection_and_localized_help() {
 #[cfg(unix)]
 #[test]
 fn linked_provider_parent_explains_preservation_and_offline_alternative() {
-    for parent in [".claude", ".agents"] {
+    for (parent, agent) in [(".claude", "claude"), (".agents", "codex")] {
         let home = tempfile::tempdir().unwrap();
         let target = home.path().join("linked-target");
         fs::create_dir(&target).unwrap();
@@ -121,7 +121,7 @@ fn linked_provider_parent_explains_preservation_and_offline_alternative() {
             (vec!["--lang", "ja"], "シンボリックリンク"),
         ] {
             let mut args = prefix;
-            args.extend(["skills", "install", "--agent", "codex"]);
+            args.extend(["skills", "install", "--agent", agent]);
             let output = run(home.path(), &args);
             assert!(!output.status.success());
             let diagnostic = String::from_utf8(output.stderr).unwrap();

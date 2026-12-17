@@ -71,7 +71,7 @@ checksum = "sha256"
 github-attestations = true
 github-attestations-phase = "host"
 github-attestations-filters = ["azami-x86_64-unknown-linux-gnu.tar.xz", "azami-aarch64-apple-darwin.tar.xz"]
-include = ["THIRD-PARTY-NOTICES.txt"]
+include = ["THIRD-PARTY-NOTICES.txt", "plugins/herdr/popup"]
 
 [workspace.metadata.dist.github-custom-runners]
 aarch64-apple-darwin = "macos-15"

@@ -123,6 +123,8 @@ mod target_tests {
             "AZAMI_TEST_POSTGRES_COORDINATOR_REBIND_URL",
             "AZAMI_TEST_POSTGRES_MEMBER_REPORT_E2E_URL",
             "AZAMI_TEST_POSTGRES_UNREADABLE_TEAM_URL",
+            "AZAMI_TEST_POSTGRES_CODE_ENROLLMENT_URL",
+            "AZAMI_TEST_POSTGRES_WORKER_RECOVERY_URL",
         ];
         const OPTIONAL: &[&str] = &[
             "AZAMI_TEST_POSTGRES_REPORT_LEDGER_URL",
@@ -614,8 +616,39 @@ mod tests {
             .find(|migration| migration.version == 13)
             .unwrap();
         expected.push((13, continuation.checksum.to_vec()));
-        migrate(&upgrade, startup()).await.unwrap();
+        let through_continuation = Migrator {
+            migrations: MIGRATIONS
+                .iter()
+                .filter(|migration| migration.version <= 13)
+                .cloned()
+                .collect::<Vec<_>>()
+                .into(),
+            ..Migrator::DEFAULT
+        };
+        migrate_with(&upgrade, &through_continuation, startup())
+            .await
+            .unwrap();
         assert_eq!(history().await.unwrap(), expected);
+        sqlx::query("INSERT INTO azami_worker_registrations (node_id, origin, worker_digest, pairing_expires_at_ms)
+                     VALUES ('legacy-node', 'https://legacy.example', $1, 0)")
+            .bind(&[37_u8; 32][..]).execute(&upgrade).await.unwrap();
+        assert_eq!(
+            migrate(&upgrade, startup()).await,
+            Err(MigrationFailure::RequiresMigration)
+        );
+        assert_eq!(history().await.unwrap(), expected);
+        migrate(&upgrade, None).await.unwrap();
+        let enrollment = MIGRATIONS
+            .iter()
+            .find(|migration| migration.version == 14)
+            .unwrap();
+        expected.push((14, enrollment.checksum.to_vec()));
+        let digests: Vec<Vec<u8>> =
+            sqlx::query_scalar("SELECT digest FROM azami_enrollment_digests ORDER BY digest")
+                .fetch_all(&upgrade)
+                .await
+                .unwrap();
+        assert_eq!(digests, [vec![7; 32], vec![37; 32]]);
         migrate(&upgrade, startup()).await.unwrap();
         assert_eq!(history().await.unwrap(), expected);
         let allocated: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM azami_active_team_names")

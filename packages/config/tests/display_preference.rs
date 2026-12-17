@@ -115,3 +115,18 @@ fn non_unicode_overrides_do_not_select_a_lower_priority_language() {
         DisplayPreference::Value("ja".into())
     );
 }
+
+#[test]
+fn staged_configuration_does_not_replace_a_concurrent_update() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("config.toml");
+    let old = "version = 1\nlang = 'en'\n";
+    let current = format!("{old}server_url = 'https://fixture.invalid'\n");
+    std::fs::write(&path, &current).unwrap();
+    let error = azami_config::publish_user_config_if_current(&path, Some(old), || {
+        panic!("a stale writer must not publish")
+    })
+    .unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::WouldBlock);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), current);
+}

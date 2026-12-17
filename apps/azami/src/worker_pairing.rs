@@ -349,7 +349,7 @@ impl CredentialInput {
 }
 
 #[cfg(unix)]
-struct Cancellation {
+pub(crate) struct Cancellation {
     interrupt: tokio::signal::unix::Signal,
     terminate: tokio::signal::unix::Signal,
     hangup: tokio::signal::unix::Signal,
@@ -359,7 +359,7 @@ struct Cancellation {
 
 #[cfg(unix)]
 impl Cancellation {
-    fn new() -> Result<Self, Failure> {
+    pub(crate) fn new() -> Result<Self, Failure> {
         use tokio::signal::unix::{SignalKind, signal};
         Ok(Self {
             interrupt: signal(SignalKind::interrupt()).map_err(|_| Failure::WorkerInputFailed)?,
@@ -385,7 +385,7 @@ impl Cancellation {
 }
 
 #[cfg(unix)]
-async fn terminal_line(
+pub(crate) async fn terminal_line(
     prompt: Option<&str>,
     cancellation: &mut Cancellation,
 ) -> Result<zeroize::Zeroizing<String>, Failure> {

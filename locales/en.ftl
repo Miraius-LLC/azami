@@ -11,7 +11,7 @@ cli-command-explain = Show effective public settings and their sources.
     Set client.unary_deadline_ms in the user or system configuration to override the unary deadline. Defaults are 30 seconds for replayable calls and 10 seconds for other calls.
 cli-command-server = Start the central server.
 cli-command-worker = Start the enrolled Node Worker.
-cli-command-join = Enroll this Worker using a one-time pairing input from stdin. Terminal input is hidden; paste the input and press Enter. Pipes and files keep first-line input. JSON mode suppresses prompts. Replacing an existing enrollment requires confirmation or --replace.
+cli-command-join = Enroll this Worker using a one-time pairing input from stdin. Use --code for live approval. Legacy terminal input is hidden; paste the input and press Enter. Pipes and files keep first-line input. JSON mode suppresses prompts. Replacing an existing enrollment requires confirmation or --replace.
 cli-command-pairing = Issue a one-time Worker pairing input as an Operator. Read the Client token from stdin; display labeled Node ID and pairing input on terminal stdout, with the next join command on stderr.
 cli-command-revoke = Revoke a Worker registration as an Operator.
 cli-command-migrate = Apply pending ledger migrations using the server's database settings.
@@ -1103,10 +1103,14 @@ cli-error-macos-keychain-save =
         [find] looking up the entry
         [add] creating the entry
        *[update] updating the entry
-    } (OSStatus { $status }). { $interaction_denied ->
-        [true] macOS did not allow user interaction. Check the Keychain from a GUI terminal.
-       *[false] Check Keychain access in this session.
-    } Check the selected credential with azami config explain before retrying.
+    } (OSStatus { $status }). { $cause ->
+        [interaction_denied] macOS did not allow user interaction. Check the Keychain from a GUI terminal.
+        [missing_default] Use your usual macOS account with its normal HOME and a default Keychain.
+       *[other] Check Keychain access in this session.
+    } { $registration ->
+        [true] Then repeat the registration command to resume.
+       *[false] Check the selected credential with azami config explain before retrying.
+    }
 
 worker-continuation-moved = Azami moved the seat for { $address } to the Claude conversation branch in use.
 worker-continuation-conflict = Azami kept the seat for { $address } in place because another Member occupies the Claude conversation branch in use.
@@ -1116,3 +1120,120 @@ cli-message-notice-deferred-codex-thread-missing = The Worker could not find the
 cli-message-notice-short-retrying-codex-thread-missing = Held: Codex thread missing
 cli-message-notice-short-expired-codex-thread-missing = Expired: Codex thread missing
 cli-message-notice-short-deferred-codex-thread-missing = Codex thread missing
+
+cli-command-setup = Prepare local agent integrations and the Worker service.
+cli-option-setup-yes = Apply the local plan without prompting.
+cli-option-setup-agent = Limit setup to this agent's skills and hooks.
+cli-option-hooks-install-agent = Limit installation to this agent.
+cli-setup-environment = Detected environment
+cli-setup-agents = Agents
+cli-setup-detected = detected
+cli-setup-absent = not detected
+cli-setup-skills = Skills
+cli-setup-hooks = Hooks
+cli-setup-herdr = Herdr plugin
+cli-setup-worker = Worker service
+cli-setup-ready = ready
+cli-setup-skipped = skipped
+cli-setup-disabled = installed but disabled
+cli-setup-deferred = waiting for Worker registration
+cli-setup-failed = failed
+cli-setup-next = Next command
+cli-setup-registration = Optional registration  ·  Next commands by role
+cli-error-setup-terminal-required = Setup requires terminal input and a terminal for prompts. Use --yes to apply the local plan without prompting.
+cli-error-setup-agent-unavailable = The selected agent was not detected.
+cli-error-setup-herdr-failed = The Herdr command failed.
+cli-error-setup-herdr-manifest-missing = This installation does not contain the Azami Herdr manifest.
+cli-setup-group-claude = Claude Code
+cli-setup-group-codex = Codex
+cli-setup-plugins = Plugins
+cli-setup-herdr-enable = Herdr (install and enable)
+cli-setup-autostart = Start automatically (Worker service)
+cli-setup-choose = Select what to install
+cli-setup-controls = ↑/↓ Move   Space Toggle   Enter Review   Esc Cancel
+cli-setup-language = Language
+cli-setup-switch-preference = Tab / ←→ Switch
+cli-error-setup-language-save = Could not save the display language in the user configuration.
+cli-setup-review-title = Review setup plan
+cli-setup-review-install = Components to install
+cli-setup-review-config = Settings to write (config.toml)
+cli-setup-review-none = None
+cli-setup-review-controls = ↑/↓ Scroll   Enter Install and save   Backspace Edit   Esc Cancel
+cli-setup-applying = Applying setup…
+cli-setup-results = Setup results
+cli-setup-unavailable = cannot verify
+cli-setup-install-operation = Install
+cli-setup-detect-operation = Read status
+cli-error-setup-incomplete = Some setup components could not be checked or installed.
+cli-error-setup-herdr-timeout = Herdr did not respond within { $detail } seconds.
+cli-error-setup-herdr-exit = Herdr returned { $detail }.
+cli-error-setup-herdr-connection = Herdr could not connect to its service ({ $detail }).
+cli-error-setup-herdr-status = Herdr returned invalid plugin status JSON at { $detail }.
+cli-error-setup-herdr-io = Herdr could not access the target: { $detail }.
+
+cli-command-login = Register an Operator credential with a live approval code.
+cli-command-approve = Review and approve a registration from a verified device.
+cli-enrollment-origin = Server { $origin }
+cli-enrollment-request =
+    Server { $origin }
+    Approval code { $code }
+    Verification phrase { $phrase }
+    Ask the Operator to run azami approve and compare this screen. Waiting for approval.
+cli-enrollment-enter-code = Approval code:
+cli-enrollment-enter-phrase = Read the phrase from the verified requester's live screen and enter it here:
+cli-enrollment-confirm = Approve these changes? [y/N]
+cli-enrollment-preview =
+    Server { $origin }
+    Device label (unverified) { $label }
+    Expires at { $deadline }
+cli-enrollment-operator-effect = Grant Operator Team management. Enrollment administration is excluded.
+cli-enrollment-worker-effect = Register Worker Node { $node }.
+cli-enrollment-replace-effect = Replace the Worker credential for Node { $node }.
+cli-enrollment-credential-id = Credential { $id }
+cli-enrollment-approved = Approved. The requester can finish registration.
+cli-enrollment-registered = Registration is ready on { $origin }.
+cli-error-enrollment-terminal-required = An interactive terminal is required for this registration command.
+cli-error-enrollment-origin-mismatch = Set the effective Server origin to the exact registration origin and repeat the command.
+cli-error-enrollment-credential-override = Unset AZAMI_TOKEN before registering an Operator credential.
+cli-error-enrollment-store-unconfirmed = Check the local credential store and repeat the same command to resume registration.
+cli-error-enrollment-slot-busy = Wait for the other registration using this local slot.
+cli-error-enrollment-pending-scope = Resume the registration with the original scopes and replacement option.
+cli-error-enrollment-worker-replacement-required = Review the existing Worker registration. Use --replace to keep its Node and replace its credential.
+cli-error-enrollment-worker-origin-changed = The saved Worker belongs to another Server. To replace that registration, use legacy Worker join with --replace and a pairing input.
+cli-error-enrollment-worker-identity-unconfirmed = Verify the existing Worker enrollment before replacing its credential.
+cli-error-enrollment-inactive = The Server did not activate this registration.
+cli-error-enrollment-code-expired = The approval code expired. To request a new code, repeat the registration command.
+cli-error-enrollment-approval-pending = Approval is still pending. Check the requesting terminal.
+cli-error-code-enrollment-unsupported = This Server does not support approval-code enrollment.
+cli-error-code-enrollment-invalid-request = The Server rejected the enrollment request.
+cli-error-code-enrollment-lookup-rejected = The Server could not verify this approval or enrollment attempt.
+cli-error-code-enrollment-requester-proof-rejected = The Server could not verify the requester.
+cli-error-code-enrollment-candidate-proof-rejected = The Server could not verify the proposed credentials.
+cli-error-code-enrollment-authority-rejected = Use the deployment Operator credential to approve enrollment.
+cli-error-code-enrollment-intent-conflict = The stored enrollment request differs from this attempt.
+cli-error-code-enrollment-capacity = The Server has reached its enrollment capacity. Try again later.
+cli-error-code-enrollment-slow-down = Wait before repeating this enrollment operation.
+cli-error-code-enrollment-retry-allocation = The Server could not allocate a code. Repeat the same command.
+cli-error-code-enrollment-registry-unavailable = The enrollment registry is unavailable. Check the Server.
+
+cli-setup-registration-title = Register with a Server · Optional
+cli-setup-register-operator = Operator login
+cli-setup-register-worker = Worker registration
+cli-setup-register-both = Operator and Worker · One approval
+cli-setup-register-choice = Choose a number to continue, or press Enter to skip.
+cli-setup-register-invalid-choice = Choose one of the listed numbers, or press Enter to skip.
+cli-setup-register-origin = Server URL · Press Enter to confirm
+cli-setup-register-origin-empty = Server HTTPS URL · Press Enter to skip
+cli-setup-register-resume = Standalone registration or resume
+cli-setup-register-interrupted = Registration stopped. Installed components remain available.
+cli-setup-review-resize = Enlarge terminal to review. Esc cancels.
+cli-setup-preserved = existing registration preserved
+cli-setup-register-complete = Both roles are already registered for this Server.
+cli-setup-register-resuming = Resume registration
+cli-setup-not-applicable = unavailable in this environment
+cli-setup-left-stopped = installed and still stopped
+cli-setup-unconfirmed = Worker service status unconfirmed
+cli-setup-review-language-override = This run uses the selected language and saves it in config.toml. AZAMI_LANG still takes precedence on the next run.
+cli-setup-service-status = Worker service status
+cli-setup-not-running = installed but not running
+cli-setup-running = running; readiness unconfirmed

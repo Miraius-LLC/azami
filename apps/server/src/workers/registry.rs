@@ -133,6 +133,7 @@ impl RetirementPause {
 struct Connection {
     subscription_dropped: bool,
     generation: String,
+    credential: Option<[u8; 32]>,
     deadline: watch::Sender<Instant>,
     observations_changed: watch::Sender<()>,
     resources: WorkerResources,
@@ -222,10 +223,22 @@ impl WorkerConnections {
         Instant::now()
     }
 
+    #[cfg(test)]
     pub(crate) fn connect(
         &self,
         node_id: &str,
         generation: &str,
+        resources: WorkerResources,
+        capabilities: Vec<String>,
+    ) {
+        self.connect_generation(node_id, generation, None, resources, capabilities);
+    }
+
+    pub(super) fn connect_generation(
+        &self,
+        node_id: &str,
+        generation: &str,
+        credential: Option<[u8; 32]>,
         resources: WorkerResources,
         capabilities: Vec<String>,
     ) {
@@ -238,6 +251,7 @@ impl WorkerConnections {
         node.connection = Some(Connection {
             subscription_dropped: false,
             generation: generation.to_owned(),
+            credential,
             deadline: watch::Sender::new(Instant::now() + self.lease_timeout),
             observations_changed: watch::Sender::new(()),
             resources,
@@ -1107,6 +1121,18 @@ impl WorkerConnections {
 
     pub(crate) fn revoke(&self, node_id: &str) {
         self.nodes().remove(node_id);
+    }
+
+    pub(super) fn revoke_credential(&self, node_id: &str, credential: &[u8; 32]) {
+        let mut nodes = self.nodes();
+        if nodes
+            .get(node_id)
+            .and_then(|node| node.connection.as_ref())
+            .and_then(|connection| connection.credential.as_ref())
+            == Some(credential)
+        {
+            nodes.remove(node_id);
+        }
     }
 
     fn nodes(&self) -> MutexGuard<'_, HashMap<String, Node>> {

@@ -1,6 +1,9 @@
 //! Assemble the application libraries into the azami executable.
 
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub mod brand_logo;
 mod build_identity;
+mod code_enrollment;
 #[cfg(unix)]
 mod formation_entry;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -8,7 +11,10 @@ mod herdr_picker;
 mod open_wait_checkpoint;
 #[cfg(unix)]
 mod private_state;
+mod setup;
 mod team_messages;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+mod terminal_screen;
 mod worker_notices;
 mod worker_output;
 mod worker_pairing;
@@ -215,7 +221,7 @@ fn run_hook_receipt(hook: azami_cli::HookReceiptInvocation) {
 }
 
 async fn run_invocation(
-    invocation: azami_cli::ParsedInvocation,
+    mut invocation: azami_cli::ParsedInvocation,
     worker_output: &mut worker_output::WorkerOutput,
 ) -> u8 {
     let writes_result = matches!(
@@ -227,6 +233,8 @@ async fn run_invocation(
                     ..
                 }
                 | Command::Config { .. }
+                | Command::Login { .. }
+                | Command::Approve { .. }
                 | Command::Operator { .. }
                 | Command::Run { .. }
                 | Command::Pane { .. }
@@ -240,6 +248,7 @@ async fn run_invocation(
                 }
                 | Command::Hooks { .. }
                 | Command::Skills { .. }
+                | Command::Setup { .. }
                 | Command::HookReceipt
         ))
     );
@@ -256,6 +265,16 @@ async fn run_invocation(
     );
     let result = match invocation.command {
         Ok(None) => return 0,
+        Ok(Some(Command::Setup { yes, agent })) => {
+            setup::run(
+                yes,
+                agent,
+                invocation.json,
+                &mut invocation.language,
+                invocation.language_option.is_some(),
+            )
+            .await
+        }
         Ok(Some(command)) => {
             use std::io::IsTerminal as _;
             let interactive = !invocation.json
@@ -1072,6 +1091,9 @@ async fn run_command(
             .await
         }
         Command::Member(_) => Err(Failure::InvalidArguments),
+        Command::Setup { .. } => {
+            unreachable!("setup shares its selected language with the final diagnostic")
+        }
         Command::Skills { action } => azami_cli::skills::execute(action, json, language),
         Command::Server {
             config,
@@ -1163,6 +1185,20 @@ async fn run_command(
         Command::Config {
             action: ConfigCommand::Explain,
         } => explain_config(json, language_option, stdin_is_terminal(), &mut *output),
+        Command::Login {
+            server,
+            with_worker,
+        } => {
+            let scopes = if with_worker {
+                code_enrollment::Scopes::Both
+            } else {
+                code_enrollment::Scopes::Operator
+            };
+            code_enrollment::register(&server, scopes, false, json, language).await
+        }
+        Command::Approve { server } => {
+            code_enrollment::approve(server.as_deref(), json, language).await
+        }
         Command::Operator { action } => {
             manage_operator_credential(action, json, language, output).await
         }
@@ -1339,13 +1375,9 @@ async fn run_command(
             }),
         Command::Help { .. } => Err(Failure::InvalidArguments),
         Command::Hooks {
-            action: azami_cli::HooksCommand::Install,
+            action: azami_cli::HooksCommand::Install { agent },
         } => {
-            #[cfg(unix)]
-            let socket = Some(validated_receipt_socket_path(Failure::HookInstallFailed)?);
-            #[cfg(not(unix))]
-            let socket: Option<PathBuf> = None;
-            let result = azami_cli::install_agent_hooks(socket.as_deref())?;
+            let result = install_hooks(agent)?;
             if json {
                 result.write(&mut *output, true, language)
             } else {
@@ -1371,6 +1403,19 @@ async fn run_command(
         Command::HookReceipt => Ok(()),
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         Command::HerdrPickerPopup => herdr_picker::run(language, json).await,
+    }
+}
+
+fn install_hooks(agent: Option<azami_cli::skills::Agent>) -> Result<HookSettingsResult, Failure> {
+    #[cfg(unix)]
+    let socket = (agent != Some(azami_cli::skills::Agent::Claude))
+        .then(|| validated_receipt_socket_path(Failure::HookInstallFailed))
+        .transpose()?;
+    #[cfg(not(unix))]
+    let socket: Option<PathBuf> = None;
+    match agent {
+        Some(agent) => azami_cli::install_agent_hooks_for(agent, socket.as_deref()),
+        None => azami_cli::install_agent_hooks(socket.as_deref()),
     }
 }
 
@@ -1968,9 +2013,14 @@ async fn manage_operator_credential(
                     next_command: SAVE_HELP,
                 });
             }
-            let saved = store
-                .save_client(origin, token)
-                .map_err(Failure::OperatorCredentialSave)?;
+            let _lock =
+                code_enrollment::lock_operator_store(&store, origin, "azami operator save")?;
+            let saved = store.save_client(origin, token).map_err(|error| {
+                Failure::OperatorCredentialSave {
+                    error,
+                    resume: None,
+                }
+            })?;
             let keyring_may_override = saved.source == CredentialSource::ProtectedFile;
             let key = if keyring_may_override {
                 "cli-operator-saved-protected-file"
@@ -1989,6 +2039,8 @@ async fn manage_operator_credential(
             )
         }
         OperatorCommand::Forget => {
+            let _lock =
+                code_enrollment::lock_operator_store(&store, origin, "azami operator forget")?;
             let removal = store
                 .forget_client(origin)
                 .map_err(formation_configuration_failure)?;
@@ -2478,8 +2530,22 @@ async fn run_worker(
         | WorkerCommand::Status
         | WorkerCommand::Restart
         | WorkerCommand::Uninstall => Err(Failure::InvalidArguments),
-        WorkerCommand::Join { replace, .. } => {
+        WorkerCommand::Join {
+            replace,
+            code,
+            server,
+        } => {
             timing()?;
+            if code {
+                return code_enrollment::register(
+                    &server,
+                    code_enrollment::Scopes::Worker,
+                    replace,
+                    json,
+                    language,
+                )
+                .await;
+            }
             // Inspection also considers the previous configured origin. An
             // invalid environment override cannot veto a valid explicit join.
             let configured = resolve(local.inputs(), &environment, &Invocation::default())

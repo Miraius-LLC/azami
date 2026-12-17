@@ -72,6 +72,12 @@ impl Terminal {
     }
 
     pub fn output(&mut self) -> String {
+        String::from_utf8(self.read_output())
+            .unwrap()
+            .replace("\r\n", "\n")
+    }
+
+    fn read_output(&mut self) -> Vec<u8> {
         let mut bytes = Vec::new();
         let mut chunk = [0u8; 4096];
         loop {
@@ -82,16 +88,26 @@ impl Terminal {
                 Err(error) => panic!("PTY read failed: {error}"),
             }
         }
-        String::from_utf8(bytes).unwrap().replace("\r\n", "\n")
+        bytes
     }
 
     pub fn wait_output(&mut self, child: &mut Child, expected: &str) -> String {
-        let until = Instant::now() + Duration::from_secs(10);
-        let mut output = String::new();
+        self.wait_output_for(child, expected, Duration::from_secs(10))
+    }
+
+    pub fn wait_output_for(
+        &mut self,
+        child: &mut Child,
+        expected: &str,
+        timeout: Duration,
+    ) -> String {
+        let until = Instant::now() + timeout;
+        let mut bytes = Vec::new();
         loop {
-            output.push_str(&self.output());
+            bytes.extend(self.read_output());
+            let output = String::from_utf8_lossy(&bytes);
             if output.contains(expected) {
-                return output;
+                return output.replace("\r\n", "\n");
             }
             if child.try_wait().unwrap().is_some() || Instant::now() >= until {
                 let _ = child.kill();
@@ -103,12 +119,16 @@ impl Terminal {
     }
 
     pub fn assert_restored(&self) {
+        self.assert_modes_restored();
+        assert_eq!(fcntl_getfl(&self.slave).unwrap(), self.flags);
+    }
+
+    pub fn assert_modes_restored(&self) {
         let restored = tcgetattr(&self.slave).unwrap();
         assert_eq!(restored.local_modes, self.original.local_modes);
         assert_eq!(restored.input_modes, self.original.input_modes);
         assert_eq!(restored.output_modes, self.original.output_modes);
         assert_eq!(restored.control_modes, self.original.control_modes);
-        assert_eq!(fcntl_getfl(&self.slave).unwrap(), self.flags);
     }
 }
 

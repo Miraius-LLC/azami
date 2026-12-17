@@ -4,12 +4,12 @@ use std::{
     ffi::OsString,
     hash::{BuildHasher, RandomState},
     io::{Read, Write},
-    path::PathBuf,
+    path::{Path, PathBuf},
     str::FromStr,
 };
 
 use azami_client::{
-    AbandonDeliveryInputRequest, ApplySeatingPlanRequest, AssignmentCancellation,
+    AbandonDeliveryInputRequest, ApplySeatingPlanRequest, AssignmentCancellation, CaCertificates,
     CancelAssignmentRequest, Client, ClientError, CloseAssignmentRequest, CreateAssignmentRequest,
     CreateAssignmentResponse, Credential, DeliveryAbandonmentNotice, DeliveryAbandonmentReason,
     DeliveryDeferralNotice, DeliveryDeferralReason, DeliveryNativeRoute,
@@ -23,6 +23,7 @@ use azami_client::{
 };
 use azami_config::{
     CredentialKeyring, CredentialScope, CredentialStore, CredentialTarget, ResolvedSettings,
+    load_worker_trust, worker_trust_path,
 };
 
 use azami_i18n::{Language, MessageValue};
@@ -99,6 +100,23 @@ pub fn member_client(
     )
 }
 
+/// Resolve the protected trust anchors for this exact HTTPS origin.
+pub fn provisioned_ca(origin: &str) -> Result<Option<CaCertificates>, crate::TrustFailure> {
+    let xdg = std::env::var_os("XDG_CONFIG_HOME");
+    let home = std::env::var_os("HOME");
+    let Some(path) = worker_trust_path(
+        xdg.as_deref().map(Path::new),
+        home.as_deref().map(Path::new),
+        origin,
+    ) else {
+        return Ok(None);
+    };
+    load_worker_trust(&path)
+        .map_err(|_| crate::TrustFailure::Load)?
+        .map(|pem| CaCertificates::from_pem(&pem).map_err(|_| crate::TrustFailure::Load))
+        .transpose()
+}
+
 fn formation_client(
     settings: &ResolvedSettings<'_>,
     select_credential: impl FnOnce(&str) -> Result<Credential, Failure>,
@@ -110,13 +128,17 @@ fn formation_client(
         .ok_or(Failure::MissingFormationServerOrigin)?;
     let origin = server.value.as_str();
     let credential = select_credential(origin)?;
-    Client::new(
+    let client = Client::new(
         origin,
         settings.non_replayable_unary_deadline_ms().get(),
         credential,
     )
-    .map(|client| client.with_replayable_unary_deadline(settings.unary_deadline_ms.value))
-    .map_err(map_error)
+    .map_err(map_error)?
+    .with_replayable_unary_deadline(settings.unary_deadline_ms.value);
+    match provisioned_ca(origin)? {
+        Some(ca) => client.with_private_ca(ca).map_err(map_error),
+        None => Ok(client),
+    }
 }
 
 /// End the selected Run using an already configured shared client.

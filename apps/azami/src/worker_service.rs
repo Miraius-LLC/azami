@@ -850,11 +850,26 @@ async fn verify_install_provider(
     saved: bool,
     invoking_pane: Option<&str>,
 ) -> Result<(), Error> {
-    let snapshot = provider_snapshot(&plan.provider_socket)
+    verify_provider(
+        &plan.provider_socket,
+        &plan.provider_source,
+        saved,
+        invoking_pane,
+    )
+    .await
+}
+
+async fn verify_provider(
+    socket: &Path,
+    source: &str,
+    saved: bool,
+    invoking_pane: Option<&str>,
+) -> Result<(), Error> {
+    let snapshot = provider_snapshot(socket)
         .await
         .ok_or(Error::ProviderUnavailable)?;
-    if let Some(pane) = invoking_pane
-        .filter(|pane| !saved && plan.provider_source == "default" && !pane.trim().is_empty())
+    if let Some(pane) =
+        invoking_pane.filter(|pane| !saved && source == "default" && !pane.trim().is_empty())
         && !snapshot.panes.iter().any(|item| item.target.0 == pane)
     {
         return Err(Error::ProviderPaneUnverified);
@@ -938,6 +953,7 @@ async fn plan(
     executable: Option<&Path>,
     working_directory: Option<&Path>,
     path: String,
+    require_enrollment: bool,
 ) -> Result<Plan, Failure> {
     let cwd = std::env::current_dir().map_err(|_| Failure::Service(Error::ConfigurationInvalid))?;
     let xdg = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from);
@@ -972,16 +988,18 @@ async fn plan(
     let origin = super::worker_origin_path(xdg.as_deref(), Some(&paths.home))
         .ok_or(Failure::Service(Error::ConfigurationInvalid))?;
     super::apply_saved_worker_origin(&mut settings, Some(&origin))?;
-    let origin = settings
-        .server_url
-        .as_ref()
-        .ok_or(Failure::Service(Error::ConfigurationInvalid))?;
-    // Validate existing enrollment without making any server connection.
-    super::enrolled_worker_client(
-        origin.value.as_str(),
-        settings.non_replayable_unary_deadline_ms().get(),
-    )?;
-    let provider_source = if socket_env.is_some() {
+    if require_enrollment {
+        let origin = settings
+            .server_url
+            .as_ref()
+            .ok_or(Failure::Service(Error::ConfigurationInvalid))?;
+        // Validate existing enrollment without making any server connection.
+        super::enrolled_worker_client(
+            origin.value.as_str(),
+            settings.non_replayable_unary_deadline_ms().get(),
+        )?;
+    }
+    let provider_source: String = if socket_env.is_some() {
         "AZAMI_WORKER_PROVIDER_SOCKET"
     } else if settings.worker_provider_socket.is_some() {
         "worker.provider_socket"
@@ -1006,6 +1024,12 @@ async fn plan(
                 .join("herdr/herdr.sock")
         });
     let provider_socket = absolute(&provider, &cwd).map_err(Failure::Service)?;
+    if !require_enrollment {
+        let pane = std::env::var("HERDR_PANE_ID").ok();
+        verify_provider(&provider_socket, &provider_source, false, pane.as_deref())
+            .await
+            .map_err(Failure::Service)?;
+    }
     let mut environment = BTreeMap::from([
         (
             "HOME".into(),
@@ -1042,16 +1066,16 @@ async fn plan(
 }
 
 #[derive(Serialize)]
-struct Status {
+pub(super) struct Status {
     component: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
-    install_outcome: Option<InstallOutcome>,
+    pub(super) install_outcome: Option<InstallOutcome>,
     path_updated: bool,
     manager: &'static str,
     installed: bool,
-    loaded: bool,
+    pub(super) loaded: bool,
     enabled: Option<bool>,
-    readiness: &'static str,
+    pub(super) readiness: &'static str,
     executable_entry: Option<PathBuf>,
     selected_build: Option<String>,
     running_build: Option<Build>,
@@ -1060,7 +1084,7 @@ struct Status {
     startup_mode: &'static str,
     boot_start: Option<bool>,
     login_required: Option<bool>,
-    state: String,
+    pub(super) state: String,
     pid: Option<u32>,
     provider_availability: &'static str,
     server_connection: &'static str,
@@ -1344,6 +1368,10 @@ pub(super) async fn run(
     json: bool,
     language: Language,
 ) -> Result<(), Failure> {
+    run_with_output(config, action, json, language, true).await
+}
+
+fn service_paths() -> Result<Paths, Failure> {
     let home = std::env::var_os("HOME")
         .map(PathBuf::from)
         .filter(|home| home.is_absolute())
@@ -1352,7 +1380,61 @@ pub(super) async fn run(
     if uid == 0 {
         return Err(Failure::Service(Error::ConfigurationInvalid));
     }
-    let paths = Paths::new(home, uid, LABEL.into());
+    Ok(Paths::new(home, uid, LABEL.into()))
+}
+
+pub(super) async fn inspect_setup_state() -> Result<(), Failure> {
+    let paths = service_paths()?;
+    let manager = systemd::NativeManager(paths.platform);
+    let path = service_path(std::env::var_os("PATH").as_deref()).map_err(Failure::Service)?;
+    if path.is_empty() {
+        return Err(Failure::Service(Error::WorkerPathEmpty));
+    }
+    // Without a saved plan, establish whether there is an endpoint to support
+    // before probing the user's service manager.
+    if !paths
+        .manifest()
+        .try_exists()
+        .map_err(|_| Failure::Service(Error::DefinitionConflict))?
+    {
+        plan(&paths, None, None, None, path, false).await?;
+    }
+    let (saved, _) = owned(&paths, &manager).map_err(Failure::Service)?;
+    match saved {
+        Some(saved) if paths.plist.is_file() => {
+            if !executable_available(&saved.plan.executable) {
+                return Err(Failure::Service(Error::ExecutableUnavailable {
+                    path: format!("{:?}", saved.plan.executable),
+                }));
+            }
+            Ok(())
+        }
+        Some(saved) => verify_install_provider(&saved.plan, true, None)
+            .await
+            .map_err(Failure::Service),
+        None => Ok(()),
+    }
+}
+
+pub(super) async fn setup_install(action: &WorkerCommand) -> Result<Status, Failure> {
+    let paths = service_paths()?;
+    let manager = systemd::NativeManager(paths.platform);
+    let path = std::env::var_os("PATH");
+    apply_action(&paths, &manager, None, action, None, path.as_deref()).await
+}
+
+pub(super) fn setup_definition() -> Option<PathBuf> {
+    service_paths().ok().map(|paths| paths.plist)
+}
+
+pub(super) async fn run_with_output(
+    config: Option<&Path>,
+    action: &WorkerCommand,
+    json: bool,
+    language: Language,
+    write_result: bool,
+) -> Result<(), Failure> {
+    let paths = service_paths()?;
     let manager = systemd::NativeManager(paths.platform);
     let path = std::env::var_os("PATH");
     let result = apply_action(
@@ -1360,12 +1442,15 @@ pub(super) async fn run(
         &manager,
         config,
         action,
-        json,
-        language,
+        write_result.then_some((json, language)),
         path.as_deref(),
     )
     .await?;
-    render_status(std::io::stdout().lock(), &result, json, language).map_err(Failure::OutputFailed)
+    if write_result {
+        render_status(std::io::stdout().lock(), &result, json, language)
+            .map_err(Failure::OutputFailed)?;
+    }
+    Ok(())
 }
 
 async fn apply_action(
@@ -1373,8 +1458,7 @@ async fn apply_action(
     manager: &impl Manager,
     config: Option<&Path>,
     action: &WorkerCommand,
-    json: bool,
-    language: Language,
+    presentation: Option<(bool, Language)>,
     path: Option<&OsStr>,
 ) -> Result<Status, Failure> {
     if matches!(action, WorkerCommand::Status) {
@@ -1420,30 +1504,33 @@ async fn apply_action(
                     executable.as_deref(),
                     working_directory.as_deref(),
                     path,
+                    true,
                 )
                 .await?
             };
 
-            let message = |key| azami_cli::service_message(language, key);
-            if json {
-                let mut output = std::io::stderr().lock();
-                write_json(&mut output, &serde_json::json!({"service_plan": plan}))
-                    .map_err(Failure::OutputFailed)?;
-            } else {
-                eprintln!("{}", message("plan"));
-                eprintln!(
-                    "  executable: {}
+            if let Some((json, language)) = presentation {
+                let message = |key| azami_cli::service_message(language, key);
+                if json {
+                    let mut output = std::io::stderr().lock();
+                    write_json(&mut output, &serde_json::json!({"service_plan": plan}))
+                        .map_err(Failure::OutputFailed)?;
+                } else {
+                    eprintln!("{}", message("plan"));
+                    eprintln!(
+                        "  executable: {}
   Herdr: {} ({})
   working directory: {}
   config: {}",
-                    plan.executable.display(),
-                    plan.provider_socket.display(),
-                    plan.provider_source,
-                    plan.working_directory.display(),
-                    plan.config
-                        .as_ref()
-                        .map_or_else(|| "(default)".into(), |path| path.display().to_string())
-                );
+                        plan.executable.display(),
+                        plan.provider_socket.display(),
+                        plan.provider_source,
+                        plan.working_directory.display(),
+                        plan.config
+                            .as_ref()
+                            .map_or_else(|| "(default)".into(), |path| path.display().to_string())
+                    );
+                }
             }
 
             let has_definition = paths.plist.exists();
@@ -1457,17 +1544,23 @@ async fn apply_action(
                 verify_install_provider(&plan, saved.is_some(), invoking_pane.as_deref())
                     .await
                     .map_err(Failure::Service)?;
-                if json {
-                    write_json(
-                        std::io::stderr().lock(),
-                        &serde_json::json!({
-                            "provider_verification": "available",
-                            "provider_source": plan.provider_source
-                        }),
-                    )
-                    .map_err(Failure::OutputFailed)?;
-                } else {
-                    eprintln!("{} ({})", message("verified"), plan.provider_source);
+                if let Some((json, language)) = presentation {
+                    if json {
+                        write_json(
+                            std::io::stderr().lock(),
+                            &serde_json::json!({
+                                "provider_verification": "available",
+                                "provider_source": plan.provider_source
+                            }),
+                        )
+                        .map_err(Failure::OutputFailed)?;
+                    } else {
+                        eprintln!(
+                            "{} ({})",
+                            azami_cli::service_message(language, "verified"),
+                            plan.provider_source
+                        );
+                    }
                 }
             }
             if let Some((manifest, path)) = saved.as_mut().zip(path_update) {
