@@ -42,7 +42,10 @@ create or write SHALL reconcile through the existing recorded-command path.
 - **WHEN** the Ledger confirms the original placement and Report authority, but a pane has no observed session or the Worker connection changes between preparation and execution
 - **THEN** the Server reports transient observation unavailability without returning any Report or reusing a spent proof
 - **AND** the client prepares again for the same placement and targets within the original deadline
+- **AND** a refreshed revision for the same session requires a fresh proof, including within the same Worker connection
+- **AND** a gap in local observations during initial wait, Reader renewal or Report read recovery does not reset the original deadline or the verified placement
 - **AND** a different observed session or denied authority remains a refusal, with guidance to inspect the Member seat
+- **AND** Team directory preparation requires the same active coordinator ownership as the directory read before treating missing observation as retryable
 
 #### Scenario: Renew a pending Task wait across reader lifetimes
 
