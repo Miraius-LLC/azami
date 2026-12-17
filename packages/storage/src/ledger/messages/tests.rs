@@ -95,6 +95,17 @@ async fn seed_team_with_roles<const N: usize>(
         },
         digest: [worker_id + 64; 32],
     });
+    seed_team_seats(storage, &team, owner, name, &seats).await;
+    seats
+}
+
+async fn seed_team_seats(
+    storage: &Storage,
+    team: &RunId,
+    owner: &str,
+    name: Option<TeamName>,
+    seats: &[Seat],
+) {
     let RunTransition::Start(mut start) = v1::decode(
         include_str!("../../../tests/fixtures/ledger-v1.jsonl")
             .lines()
@@ -113,7 +124,7 @@ async fn seed_team_with_roles<const N: usize>(
     let operator = SeatingActor::Operator {
         operator_id: owner.into(),
     };
-    let start_id = format!("{id}-start");
+    let start_id = format!("{}-start", team.0);
     let entry = |event_id: &str, transition| NewLedgerEvent {
         event_id: event_id.into(),
         occurred_at: 1,
@@ -138,7 +149,7 @@ async fn seed_team_with_roles<const N: usize>(
                 operator_id: owner.into(),
                 communication_tag: None,
                 source_run: None,
-                seats: N,
+                seats: seats.len(),
             },
         ),
         Some(&operator),
@@ -147,7 +158,7 @@ async fn seed_team_with_roles<const N: usize>(
     )
     .await
     .unwrap();
-    for seat in &seats {
+    for seat in seats {
         append(
             tx.connection(),
             &entry(
@@ -166,7 +177,6 @@ async fn seed_team_with_roles<const N: usize>(
         .unwrap();
     }
     tx.finish(Ok(())).await.unwrap();
-    seats
 }
 
 async fn existing_prepare(
@@ -828,8 +838,116 @@ async fn contract(storage: Storage) {
     );
     notice_scan_restores_each_team_once(&storage).await;
     announcement_contract(&storage).await;
+    member_announcement_excludes_all_seats_on_the_same_binding(&storage).await;
     coordinator_notice_rebind_preserves_schedule(&storage).await;
     rebind_writer_order(&storage).await;
+}
+
+async fn member_announcement_excludes_all_seats_on_the_same_binding(storage: &Storage) {
+    const OWNER: &str = "shared-seat-announcement-owner";
+    const BODY: &[u8] = b"Announcement for other seats";
+    let digest = Sha256::digest(BODY).into();
+    worker(storage, "announcement-shared-seat-node", 46).await;
+    let node = "announcement-shared-seat-node";
+    let [lead, _] = seed_team(storage, "run:announcement-source", OWNER, node, 46).await;
+    let [other, _] = seed_team(storage, "run:announcement-peer", OWNER, node, 46).await;
+    let alias_team = RunId("run:announcement-alias".into());
+    let alias = Seat {
+        placement: MemberPlacement {
+            seat: ActiveMemberSeat {
+                run: alias_team.clone(),
+                member: MemberId("second-lead".into()),
+                ..lead.placement.seat.clone()
+            },
+            event_id: "announcement-alias-placement".into(),
+            ..lead.placement.clone()
+        },
+        binding: lead.binding.clone(),
+        digest: lead.digest,
+    };
+    seed_team_seats(
+        storage,
+        &alias_team,
+        OWNER,
+        None,
+        std::slice::from_ref(&alias),
+    )
+    .await;
+    let id = storage
+        .prepare_entry_message(
+            crate::MemberEntryQuery {
+                binding: &lead.binding,
+                team: Some(&lead.placement.seat.run),
+                team_name: None,
+                authorize: None,
+                allow_ended_coordinator: false,
+                infer_task: false,
+            },
+            lead.scope().credential,
+            MessageEntryIntent::Fresh(MessageDestination::AllCoordinators {
+                response_limit: usize::MAX,
+            }),
+            digest,
+            |placements| {
+                let [source] = placements.try_into().map_err(|_| MessageError::Source)?;
+                Ok((source, ()))
+            },
+            |_, (), id, announcement| {
+                assert!(announcement);
+                Ok::<_, MessageError>(id)
+            },
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    let receipt = storage
+        .submit_announcement(
+            AnnouncementScope::Member(lead.scope()),
+            &id,
+            BODY,
+            || Ok(()),
+        )
+        .await
+        .unwrap();
+    let teams: Vec<_> = receipt
+        .recipients
+        .into_iter()
+        .map(|recipient| recipient.endpoint.team)
+        .collect();
+    assert_eq!(teams, [other.team()]);
+
+    // Simulate a preparation made before matching bindings were excluded.
+    let mut tx = storage.begin_ledger_write().await.unwrap();
+    let (_, _, sender) = source(&mut tx.0, lead.scope()).await.unwrap();
+    let old = announcements::reserve(
+        &mut tx,
+        announcements::Sender::Member(sender),
+        OWNER,
+        None,
+        digest,
+        usize::MAX,
+    )
+    .await
+    .unwrap();
+    tx.finish(Ok(())).await.unwrap();
+    assert_eq!(
+        storage
+            .submit_announcement(AnnouncementScope::Member(lead.scope()), &old, BODY, || Ok(
+                ()
+            ))
+            .await,
+        Err(MessageError::DestinationChanged)
+    );
+    for excluded in [&lead, &alias] {
+        assert!(
+            storage
+                .message_inbox(excluded.scope(), None, None)
+                .await
+                .unwrap()
+                .messages
+                .is_empty()
+        );
+    }
 }
 
 async fn announcement_contract(storage: &Storage) {
