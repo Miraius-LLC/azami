@@ -1079,11 +1079,12 @@ async fn contract(storage: Storage) {
     notice_scan_restores_each_team_once(&storage).await;
     announcement_contract(&storage).await;
     member_announcement_excludes_all_seats_on_the_same_binding(&storage).await;
-    coordinator_notice_rebind_preserves_schedule(&storage).await;
-    rebind_writer_order(&storage).await;
+    // Keep the rebind transaction futures off the stack of this shared contract.
+    Box::pin(coordinator_notice_rebind_preserves_schedule(&storage)).await;
+    Box::pin(rebind_writer_order(&storage)).await;
     // The announcement fixture leaves an unreadable Team on another pane.
     // It must not prevent short notices for the valid recipient binding.
-    short_message_references(&storage).await;
+    Box::pin(short_message_references(&storage)).await;
 }
 
 async fn member_announcement_excludes_all_seats_on_the_same_binding(storage: &Storage) {

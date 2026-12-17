@@ -5310,11 +5310,24 @@ async fn check_coordinator_recovery(database: Option<&str>) {
             .to_string()
             .contains("azami message read")
     );
+    assert_eq!(
+        azami_storage::test_fixtures::expire_and_sweep_rebind_reference(&storage, target)
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("recover-coordinator")
+    );
     let stored_result = history(&storage).await;
+    let (success, expired) = fixture.invoke(binary, &cmd).await;
+    assert!(!success, "{expired}");
+    assert_eq!(expired["code"], "target_session_ineligible");
+    assert_eq!(expired["next_commands"][0], next, "{expired}");
+    assert_eq!(history(&storage).await, stored_result);
     assert_eq!(
         fixture.invoke(binary, &inspect).await,
         (true, recovered.clone())
     );
+    assert_eq!(history(&storage).await, stored_result);
     assert_eq!(
         stored_result
             .iter()
@@ -5686,6 +5699,30 @@ async fn check_member_rebind(database: Option<&str>) {
         .invoke_from(binary, PANE, &old_placement, None, false)
         .await;
     assert_eq!(changed.1["code"], "seat_binding_changed");
+    assert!(
+        changed.1["next_commands"][0]
+            .as_str()
+            .unwrap()
+            .contains("--command-id 'fresh-command-with-old-reference' --reconcile")
+    );
+    assert_eq!(
+        azami_storage::test_fixtures::expire_and_sweep_rebind_reference(&storage, apply[3])
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("fixture-rebind")
+    );
+    let recorded_after_sweep = history(&storage).await;
+    let expired = fixture.invoke_from(binary, PANE, &apply, None, false).await;
+    assert!(!expired.0.success(), "{}", expired.1);
+    assert_eq!(expired.1["code"], "target_session_ineligible");
+    assert_eq!(expired.1["next_commands"], lost.1["next_commands"]);
+    assert_eq!(history(&storage).await, recorded_after_sweep);
+    assert_eq!(
+        successful_member(&fixture, binary, PANE, &inspect, None).await,
+        restored
+    );
+    assert_eq!(history(&storage).await, recorded_after_sweep);
     let inventory = successful_member(&fixture, binary, SUCCESSOR_PANE, &["pane", "list"], None)
         .await
         .to_string();

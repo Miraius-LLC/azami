@@ -1600,10 +1600,13 @@ pub(super) async fn rebind_member(
     };
     let preview = format!("azami member rebind {member} --team {team}");
     let response = prepared.execute(request).await.map_err(|error| {
-        let inspect = if matches!(
+        let target_changed = matches!(
             error.code(),
             "target_session_ineligible" | "seat_binding_changed"
-        ) {
+        );
+        // A stale target can also be the result of an earlier successful
+        // request. Check an explicitly supplied Command ID before picking again.
+        let inspect = if target_changed && (args.command_id.is_none() || lookup || args.reconcile) {
             preview
         } else if args.operator
             && !lookup
@@ -1615,7 +1618,7 @@ pub(super) async fn rebind_member(
                 azami_cli::quote_shell_word(id)
             )
         } else if !args.operator
-            && let (Some(target), Some(id)) = (&args.target, &command_id)
+            && let (Some(target), Some(id)) = (&target, &command_id)
         {
             format!(
                 "{} --command-id {} --reconcile",
