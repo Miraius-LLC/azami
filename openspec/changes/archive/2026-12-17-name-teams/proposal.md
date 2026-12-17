@@ -32,7 +32,7 @@ purpose and can be used without copying a long opaque ID.
 
 ### Modified Capabilities
 
-None. The [Stage 1 Team interface](../rename-run-to-team/design.md) remains the
+None. The [Stage 1 Team interface](../../rename-run-to-team/design.md) remains the
 baseline. Its Stage 2 table links to this change for the naming contract.
 
 ## Impact
@@ -40,6 +40,6 @@ baseline. Its Stage 2 table links to this change for the naming contract.
 Team creation, Team and Member selectors, the directory and status, the
 CLI help and diagnostics, and the application, protocol and ledger paths
 used to persist and resolve names. This design follows both
-[need reviews](../../../docs/reviews/team-names-need-member-3.md) and the
-[independent review](../../../docs/reviews/team-names-need-member-10.md),
+[need reviews](../../../../docs/reviews/team-names-need-member-3.md) and the
+[independent review](../../../../docs/reviews/team-names-need-member-10.md),
 with required names as the release decision.

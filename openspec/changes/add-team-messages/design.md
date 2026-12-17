@@ -45,7 +45,7 @@ device. Reject pipe and file input without reading from it, including a
 pipe whose producer has yet to write. Show `</dev/null` in shell guidance
 so automated callers can use the lookup regardless of inherited stdin.
 
-Reuse the Team naming design in `openspec/changes/name-teams/design.md`
+Reuse the Team naming design in `openspec/changes/archive/2026-12-17-name-teams/design.md`
 (`name-teams` at `c1cd5e39`). A name is an exact active address within the
 sender's stored Operator on the current Server. `coordinator` and `member`
 are route words for this positional argument. Teams may still bear those
