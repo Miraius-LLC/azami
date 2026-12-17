@@ -3742,7 +3742,10 @@ async fn task_wait_read<C, T>(
             }
             Err(failure)
                 if match failure {
-                    Failure::MemberPreparationTimedOut => true,
+                    Failure::MemberPreparationTimedOut
+                    | Failure::MemberConnection(ClientError::MemberBinding(
+                        MemberBindingFailure::ObservationMissing,
+                    )) => true,
                     Failure::MemberConnection(error)
                     | Failure::TaskWaitReportsRead { error, .. } => error.retry_safe(),
                     _ => false,
