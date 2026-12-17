@@ -40,10 +40,6 @@ The [release roadmap](docs/roadmap/v0-0-3.md) gives the scope and order.
 - [ ] Add defaults and shortcuts to everyday commands. Close when an omitted
   target resolves to yourself, the latest item, or the only open item where
   that is unambiguous, and `task wait` without Task IDs keeps its own cursor.
-- [ ] Remove RPCs marked for retirement in the next release: the seated
-  Member paths of `ListMemberPanes`, `CloseAssignment`, `CancelAssignment`,
-  `RenameTeam`, and `EndRun`. Close when no current CLI calls them. Follow
-  [ADR 0003](docs/adr/0003-protocol-transport-and-auth.md#rpc-and-request-retirement).
 - [ ] Let a seat follow its conversation. Close when a conversation that
   continues a seated one in the foreground (clear, fork, or resume) takes
   over the seat after its first prompt that Azami did not deliver, with no

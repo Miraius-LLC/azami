@@ -896,7 +896,7 @@ async fn verified_worker_binding_exchanges_a_member_credential_for_handlers() {
         .migrate(azami_storage::MigrationMode::Explicit)
         .await
         .unwrap();
-    let _reader = storage.register_ledger_reader().await.unwrap();
+    let reader = Arc::new(storage.register_ledger_reader().await.unwrap());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let origin = format!("http://{}", listener.local_addr().unwrap());
     let worker = "worker-credential-fixture";
@@ -1002,13 +1002,6 @@ async fn verified_worker_binding_exchanges_a_member_credential_for_handlers() {
         role: role.clone(),
         binding: binding.clone(),
     };
-    let reads = crate::authenticated_api(
-        crate::formation_reads::router_with_connections(
-            Arc::clone(&transport.lifecycle),
-            Arc::clone(&transport.connections),
-        ),
-        hashes,
-    );
     let probe = crate::authenticated_api(
         Router::new().route(
             "/principal",
@@ -1023,17 +1016,20 @@ async fn verified_worker_binding_exchanges_a_member_credential_for_handlers() {
             ),
         ),
         hashes,
-    );
-    let router = Arc::clone(&transport)
-        .router(false)
-        .merge(probe)
-        .merge(crate::run_commands::router(
-            Arc::clone(&transport.lifecycle),
-            Arc::clone(&transport.connections),
-            hashes,
-        ))
-        .merge(reads)
-        .layer(axum::Extension(Arc::clone(&transport)));
+    )
+    .layer(axum::Extension(Arc::clone(&transport)));
+    let (_phase, phase) = tokio::sync::watch::channel(crate::ServerPhase::Ready);
+    let router = crate::api_router(
+        Arc::clone(&transport),
+        hashes,
+        false,
+        crate::ApiAdmission {
+            reader,
+            phase,
+            active: Arc::new(tokio::sync::RwLock::new(())),
+        },
+    )
+    .merge(probe);
     let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
     let http = reqwest::Client::builder()
         .no_proxy()
@@ -1407,7 +1403,7 @@ async fn verified_worker_binding_exchanges_a_member_credential_for_handlers() {
     crate::run_commands::tests::assert_assignment_and_report_rpcs(
         &transport.storage,
         &http,
-        &origin,
+        (&origin, worker),
         token,
         assignee_token,
     )
@@ -1949,12 +1945,11 @@ async fn verified_worker_binding_exchanges_a_member_credential_for_handlers() {
 
     // Ordinary Members get only the closed inventory through shared entry.
     use azami_protocol::{
-        FORMATION_PREPARATION_HEADER, MEMBER_PANE_LIST_CAPABILITY,
+        FORMATION_PREPARATION_HEADER,
         azami::v1::{
             ExecuteFormationEntryRequest, ExecuteFormationEntryResponse, ListActiveTeamsRequest,
-            ListMemberPanesRequest, ListMemberPanesResponse, PrepareFormationEntryRequest,
-            ReadPickerViewRequest, ReadPickerViewResponse,
-            execute_formation_entry_response::Result as EntryResult,
+            ListMemberPanesRequest, PrepareFormationEntryRequest, ReadPickerViewRequest,
+            ReadPickerViewResponse, execute_formation_entry_response::Result as EntryResult,
         },
         formation_entry::Intent,
     };
@@ -1974,7 +1969,7 @@ async fn verified_worker_binding_exchanges_a_member_credential_for_handlers() {
     let prepare_inventory = |bearer: &str, pane: &str, session: &str| {
         prepare_list(bearer, pane, session, Intent::PaneList)
     };
-    let execute_list = |proof: &reqwest::Response, command| {
+    let execute_entry = |proof: &reqwest::Response, command| {
         unary("WorkerService/ExecuteFormationEntry", worker)
             .header(
                 FORMATION_PREPARATION_HEADER,
@@ -1994,7 +1989,7 @@ async fn verified_worker_binding_exchanges_a_member_credential_for_handlers() {
         .unwrap()
         .error_for_status()
         .unwrap();
-    let inventory = execute_list(
+    let inventory = execute_entry(
         &prepared_inventory,
         ListMemberPanesRequest::default().into(),
     )
@@ -2012,7 +2007,7 @@ async fn verified_worker_binding_exchanges_a_member_credential_for_handlers() {
         peer: PeerCompatibility {
             version: 1,
             minimum_supported_version: 1,
-            capabilities: vec![MEMBER_PANE_LIST_CAPABILITY.into()],
+            capabilities: vec!["formation.member-pane-list".into()],
             ..Default::default()
         }
         .into(),
@@ -2029,32 +2024,22 @@ async fn verified_worker_binding_exchanges_a_member_credential_for_handlers() {
         .unwrap()
         .to_owned_message();
     assert!(
-        negotiated
+        !negotiated
             .peer
             .capabilities
             .iter()
-            .any(|id| id == MEMBER_PANE_LIST_CAPABILITY)
+            .any(|id| id == "formation.member-pane-list")
     );
-    let legacy_inventory = |bearer: &str, team: &str| {
-        unary("FormationService/ListMemberPanes", bearer).body(
-            connectrpc::codec::encode_proto(&ListMemberPanesRequest {
-                run_id: team.into(),
-                ..Default::default()
-            })
-            .unwrap(),
-        )
-    };
-    let previous_cli = legacy_inventory(reviewer, &run.0)
+    let retired = unary("FormationService/ListMemberPanes", reviewer)
+        .body(Vec::new())
         .send()
         .await
-        .unwrap()
-        .error_for_status()
         .unwrap();
-    let previous_cli: ListMemberPanesResponse =
-        connectrpc::codec::decode_proto(&previous_cli.bytes().await.unwrap()).unwrap();
-    assert_eq!(*inventory, previous_cli);
+    assert_eq!(retired.status(), StatusCode::NOT_IMPLEMENTED);
+    let error: serde_json::Value = serde_json::from_slice(&retired.bytes().await.unwrap()).unwrap();
+    assert_eq!(error["code"], "unimplemented");
 
-    let replay = execute_list(
+    let replay = execute_entry(
         &prepared_inventory,
         ListMemberPanesRequest::default().into(),
     )
@@ -2079,7 +2064,7 @@ async fn verified_worker_binding_exchanges_a_member_credential_for_handlers() {
         (StatusCode::BAD_REQUEST, "invalid_arguments"),
         (StatusCode::FORBIDDEN, "formation_preparation_rejected"),
     ] {
-        let response = execute_list(&proof, invalid_page.clone().into())
+        let response = execute_entry(&proof, invalid_page.clone().into())
             .send()
             .await
             .unwrap();
@@ -2088,12 +2073,6 @@ async fn verified_worker_binding_exchanges_a_member_credential_for_handlers() {
             serde_json::from_str(&response.text().await.unwrap()).unwrap();
         assert_eq!(error["message"], message);
     }
-    let other_team = legacy_inventory(reviewer, "run:operator-run")
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(other_team.status(), StatusCode::FORBIDDEN);
-
     assert_eq!(inventory.panes.len(), 4);
     assert_eq!(
         inventory.panes.iter().filter(|pane| pane.eligible).count(),
@@ -2280,13 +2259,18 @@ async fn verified_worker_binding_exchanges_a_member_credential_for_handlers() {
     .unwrap();
     let end = end_request(&run_id, "end");
 
-    for (rpc, body) in [
-        ("FormationService/EndRun", end.clone()),
-        ("FormationService/ApplySeatingPlan", seat.clone()),
-    ] {
-        let rejected = unary(rpc, reviewer).body(body).send().await.unwrap();
-        assert_eq!(rejected.status(), StatusCode::FORBIDDEN, "{rpc}");
-    }
+    let rejected = unary("FormationService/EndRun", reviewer)
+        .body(end.clone())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(rejected.status(), StatusCode::UNAUTHORIZED);
+    let rejected = unary("FormationService/ApplySeatingPlan", reviewer)
+        .body(seat.clone())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(rejected.status(), StatusCode::FORBIDDEN);
     let accepted = unary("FormationService/ApplySeatingPlan", coordinator)
         .body(seat)
         .send()
@@ -2314,8 +2298,28 @@ async fn verified_worker_binding_exchanges_a_member_credential_for_handlers() {
         .unwrap()
         .error_for_status()
         .unwrap();
-    let accepted = unary("FormationService/EndRun", coordinator)
-        .body(end)
+    let prepared_end = unary("WorkerService/PrepareFormationEntry", worker)
+        .body(
+            connectrpc::codec::encode_proto(&PrepareFormationEntryRequest {
+                version: 1,
+                route: i32::from(Intent::TeamClose.route() as u8).into(),
+                team_id: run_id.0.clone(),
+                pane_id: "pane".into(),
+                session_id: "session".into(),
+                command_id: "end".into(),
+                payload_digest: Intent::TeamClose.payload_digest().to_vec(),
+                ..Default::default()
+            })
+            .unwrap(),
+        )
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    let end: azami_protocol::azami::v1::EndRunRequest =
+        connectrpc::codec::decode_proto(&end).unwrap();
+    let accepted = execute_entry(&prepared_end, end.into())
         .send()
         .await
         .unwrap();

@@ -269,8 +269,7 @@ service FormationService {
   // Validate a TOML Formation and start a Run when it is valid.
   rpc StartRun(StartRunRequest) returns (StartRunResponse);
 
-  // Keep legacy Member credential acceptance through the migration release.
-  // Retire that authority in release N+1 per ADR 0003. Operator calls remain.
+  // Requires Operator authority. Seated Members use shared Formation entry.
   rpc RenameTeam(RenameTeamRequest) returns (RenameTeamResponse);
 
   // Create a bounded Assignment and schedule its Message for Delivery.
@@ -279,20 +278,14 @@ service FormationService {
   // Record a progress or result report from the assigned Member.
   rpc SubmitReport(SubmitReportRequest) returns (SubmitReportResponse);
 
-  // Accept a result and close a non-code Assignment as the current coordinator.
-  // Keep the Member credential route through release N. Remove this RPC in N+1
-  // once all clients use ExecuteFormationEntry, per ADR 0003.
-  rpc CloseAssignment(CloseAssignmentRequest) returns (CloseAssignmentResponse);
-  // Keep legacy Member credential acceptance through release N. Remove that
-  // authority in N+1 per ADR 0003. Explicit Operator cancellation remains.
+  // Requires Operator authority. Seated Members use shared Formation entry.
   rpc CancelAssignment(CancelAssignmentRequest) returns (CancelAssignmentResponse);
 
   // Apply a confirmed batch of seating changes to an existing Run.
   rpc ApplySeatingPlan(ApplySeatingPlanRequest) returns (ApplySeatingPlanResponse);
 
   // End a Run once the lifecycle permits closure.
-  // Keep legacy Member credential acceptance through the migration release.
-  // Retire that authority in release N+1 per ADR 0003. Operator calls remain.
+  // Requires Operator authority. Seated Members use shared Formation entry.
   rpc EndRun(EndRunRequest) returns (EndRunResponse);
 
   // Record an unknown input outcome once the admission has expired.
@@ -306,11 +299,6 @@ service FormationService {
 
   // Read reports for an Assignment from the server's ledger.
   rpc ListAssignmentReports(ListAssignmentReportsRequest) returns (ListAssignmentReportsResponse);
-
-  // Minimal deployment inventory for a verified active Member.
-  // Requires formation.member-pane-list.
-  // Remove in the next release after the shared-entry CLI is deployed.
-  rpc ListMemberPanes(ListMemberPanesRequest) returns (ListMemberPanesResponse);
 
   // Read visible pane observations and optional Run seating for a picker.
   // Requires formation.picker-view.
@@ -1432,7 +1420,8 @@ message DiscoverMemberSeatsResponse {
 
 // Deliberately separate from the coordinator's full picker projection.
 message ListMemberPanesRequest {
-  string run_id = 1;
+  reserved 1;
+  reserved "run_id";
 }
 
 message ListMemberPanesResponse {
