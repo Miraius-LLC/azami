@@ -113,16 +113,21 @@ struct MemberSeatSnapshot {
 }
 
 impl MemberSeatSnapshot {
-    fn eligible_binding(run: &Run, member: &MemberId) -> Option<MemberBinding> {
-        MemberBinding::from_run(run, member)
-            .or_else(|| MemberBinding::ended_coordinator(run, member))
+    fn eligible_binding(
+        run: &Run,
+        member: &MemberId,
+        placement_event: &str,
+    ) -> Option<MemberBinding> {
+        MemberBinding::from_run(run, member, placement_event)
+            .or_else(|| MemberBinding::ended_coordinator(run, member, placement_event))
     }
 
     fn matches(run: &Run, binding: &MemberBinding, role: &RoleId, ended: bool) -> bool {
         let member = MemberId(binding.member_id.clone());
         run.is_ended() == ended
             && run.member_role(&member) == Some(role)
-            && Self::eligible_binding(run, &member).as_ref() == Some(binding)
+            && Self::eligible_binding(run, &member, &binding.placement_event).as_ref()
+                == Some(binding)
     }
 }
 
@@ -327,14 +332,13 @@ impl WorkerTransport {
         node: &str,
         binding: MemberCredentialBinding,
     ) -> Result<MemberSeatSnapshot, ConnectError> {
-        let (run, sequence) = self
-            .lifecycle
-            .load_run_snapshot(&RunId(binding.run_id))
+        let member = MemberId(binding.member_id);
+        let (run, sequence, placement_event) = self
+            .load_member_placement(&RunId(binding.run_id), &member)
             .await
             .map_err(|_| registry_unavailable())?
             .ok_or_else(member_binding_rejected)?;
-        let member = MemberId(binding.member_id);
-        let binding = MemberSeatSnapshot::eligible_binding(&run, &member)
+        let binding = MemberSeatSnapshot::eligible_binding(&run, &member, &placement_event)
             .filter(|seat| {
                 seat.node_id == node
                     && seat.pane_id == binding.pane_id
@@ -362,9 +366,14 @@ impl WorkerTransport {
         + Send,
     ) -> Result<T, ConnectError> {
         let seat = &snapshot.binding;
+        let member = MemberId(seat.member_id.clone());
         self.storage
             .with_member_credential_snapshot(
-                (snapshot.run, snapshot.sequence),
+                (
+                    snapshot.run,
+                    snapshot.sequence,
+                    (&member, &seat.placement_event),
+                ),
                 &seat.node_id,
                 origin,
                 &digest,
@@ -413,20 +422,19 @@ impl WorkerTransport {
             .ok_or(MemberAuthFailure::Rejected)?;
         let run_id = RunId(binding.run_id);
         let member = MemberId(binding.member_id);
-        let run = self
-            .lifecycle
-            .load_run(&run_id)
+        let (run, _, placement_event) = self
+            .load_member_placement(&run_id, &member)
             .await
             .map_err(|_| MemberAuthFailure::Rejected)?
             .ok_or(MemberAuthFailure::Rejected)?;
-        let seat =
-            MemberBinding::occupant_binding(&run, &member).ok_or(MemberAuthFailure::Rejected)?;
+        let seat = MemberBinding::occupant_binding(&run, &member, &placement_event)
+            .ok_or(MemberAuthFailure::Rejected)?;
         if !self.member_credential_is_current(&token, &seat) {
             return Err(MemberAuthFailure::Rejected);
         }
         if run.is_ended()
             && (!allow_ended_coordinator
-                || MemberBinding::ended_coordinator(&run, &member).is_none())
+                || MemberBinding::ended_coordinator(&run, &member, &placement_event).is_none())
         {
             return Err(MemberAuthFailure::RunEnded);
         }
@@ -443,7 +451,30 @@ impl WorkerTransport {
             member,
             role,
             binding,
+            placement_event: Some(placement_event),
         })
+    }
+
+    async fn load_member_placement(
+        &self,
+        run: &RunId,
+        member: &MemberId,
+    ) -> Result<Option<(Run, i64, String)>, LedgerError> {
+        let history = self.storage.read_run_events(run).await?;
+        let Some((last, placement)) = history
+            .last()
+            .zip(azami_storage::placement_event_id(&history, member))
+        else {
+            return Ok(None);
+        };
+        let sequence = last.sequence;
+        let placement = placement.to_owned();
+        let events = history
+            .into_iter()
+            .map(|row| row.entry.event)
+            .collect::<Vec<_>>();
+        let run = Run::replay(&events).map_err(|_| LedgerError::InvalidEvent)?;
+        Ok(Some((run, sequence, placement)))
     }
 
     pub(crate) fn recheck_member_credential(

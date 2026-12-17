@@ -97,6 +97,7 @@ async fn reads_committed_work_without_delivery_and_pages_only_the_recipient() {
 
     let operator = RunPrincipal::deployment_operator();
     let principal = RunPrincipal::Member {
+        placement_event: None,
         run: run.clone(),
         member: member.clone(),
         role: member_role.clone(),
@@ -194,6 +195,7 @@ async fn reads_committed_work_without_delivery_and_pages_only_the_recipient() {
         .await
         .unwrap();
     let coordinator = RunPrincipal::Member {
+        placement_event: None,
         run: run.clone(),
         member: lead.clone(),
         role: RoleId("lead".into()),
@@ -385,6 +387,7 @@ async fn reads_committed_work_without_delivery_and_pages_only_the_recipient() {
     register(&new_delivery, binding("successor")).await;
     received(&new_delivery, "successor-received").await;
     let principal = RunPrincipal::Member {
+        placement_event: None,
         run: run.clone(),
         member: successor.clone(),
         role: member_role,

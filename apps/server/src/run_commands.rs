@@ -330,8 +330,8 @@ async fn start_run(
             .await
             .map_err(ledger_error)?
     } else {
+        let principal = principal.ok_or_else(worker_create_denied)?;
         let authority = principal
-            .ok_or_else(worker_create_denied)?
             .authorize_start(&start.definition.id, source.as_ref())
             .map_err(authorization_error)?;
         let mut confirmed = None;
@@ -351,6 +351,7 @@ async fn start_run(
                     seats: plan.changes,
                 },
                 name,
+                principal.placement_event(),
                 |_| {
                     confirmed
                         .get_or_insert_with(|| workers.check_seating_bindings(&plan.targets))
@@ -1201,14 +1202,19 @@ fn confirm_role_add_actor(
             run,
             member,
             binding,
+            placement_event,
             ..
         } => {
+            let placement_event = placement_event
+                .clone()
+                .ok_or(LedgerError::RunActorRequired)?;
             let seat = crate::worker_access::MemberBinding {
                 run_id: run.0.clone(),
                 member_id: member.0.clone(),
                 node_id: binding.node_id.clone(),
                 pane_id: binding.pane_id.clone(),
                 session_id: binding.session_id.clone(),
+                placement_event,
             };
             crate::workers_for_member(context.extensions())
                 .is_ok_and(|workers| workers.recheck_member_credential(context.headers(), &seat))

@@ -17,6 +17,7 @@ pub enum RunPrincipal {
         member: MemberId,
         role: RoleId,
         binding: SeatBinding,
+        placement_event: Option<String>,
     },
 }
 
@@ -59,6 +60,16 @@ impl RunPrincipal {
     pub fn deployment_operator() -> Self {
         Self::Operator {
             operator_id: "operator".into(),
+        }
+    }
+
+    /// The original placement proved by a legacy Member credential.
+    pub fn placement_event(&self) -> Option<&str> {
+        match self {
+            Self::Member {
+                placement_event, ..
+            } => placement_event.as_deref(),
+            _ => None,
         }
     }
 

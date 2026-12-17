@@ -137,10 +137,31 @@ fn run_hook_receipt(hook: azami_cli::HookReceiptInvocation) {
         return;
     };
     runtime.block_on(async {
-        let submission =
-            tokio::task::spawn_blocking(|| azami_cli::read_hook_submission(io::stdin().lock()));
+        let submission = tokio::task::spawn_blocking(move || {
+            let input = io::stdin().lock();
+            if installed_codex {
+                azami_cli::read_hook_submission(input).map(azami_cli::ClaudeHook::Prompt)
+            } else {
+                azami_cli::read_claude_hook(input)
+            }
+        });
         let Ok(Ok(Some(submission))) = timeout_at(deadline, submission).await else {
             return;
+        };
+        let submission = match submission {
+            azami_cli::ClaudeHook::Prompt(submission) => submission,
+            azami_cli::ClaudeHook::ClearStart(session) => {
+                if let Some(report) = HookUseReport::from_clear_start(session) {
+                    let _ = forward_use_until(&socket, &report, deadline).await;
+                }
+                return;
+            }
+            azami_cli::ClaudeHook::ClearEnd(session) => {
+                if let Some(report) = HookUseReport::from_clear_end(session) {
+                    let _ = forward_use_until(&socket, &report, deadline).await;
+                }
+                return;
+            }
         };
         if !installed_codex
             && let Some(prompt_id) = submission.claude_prompt_id

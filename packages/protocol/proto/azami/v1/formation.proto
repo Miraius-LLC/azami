@@ -483,6 +483,8 @@ message ClaimContinuationSeatRequest {
   string destination_revision = 7;
   string scope_revision = 8;
   string foreground_launch = 9;
+  string anchor_launch = 10;
+  int64 prompt_expires_at_ms = 11;
 }
 
 message ClaimContinuationSeatResponse {

@@ -335,12 +335,9 @@ pub(super) async fn read_member_placements_inspecting(
     Ok(placements)
 }
 
-// Occupancy is resolved by the validated Run replay. For an effective
-// occupant, walk back to the last Event that installed their binding.
-pub(super) fn placement_event_id<'a>(
-    history: &'a [LedgerEvent],
-    member: &MemberId,
-) -> Option<&'a str> {
+/// Find the latest Event that placed a Member. Callers resolve current
+/// occupancy separately through the validated Run replay.
+pub fn placement_event_id<'a>(history: &'a [LedgerEvent], member: &MemberId) -> Option<&'a str> {
     history.iter().rev().find_map(|row| {
         let placed = match &row.entry.event.transition {
             RunTransition::ChangeSeat(

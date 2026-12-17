@@ -37,6 +37,7 @@ async fn seed(lifecycle: &RunLifecycle, id: &str, owner: &str, node: &str) -> Ru
         }, |_| true,
     ).await.unwrap();
     RunPrincipal::Member {
+        placement_event: None,
         run,
         member: MemberId("leader".into()),
         role: RoleId("lead".into()),
@@ -106,6 +107,7 @@ async fn directory_filters_owner_and_coordinator_machine_without_live_workers() 
         "b"
     );
     let ordinary = RunPrincipal::Member {
+        placement_event: None,
         run: RunId("a".into()),
         member: MemberId("helper".into()),
         role: RoleId("helper".into()),

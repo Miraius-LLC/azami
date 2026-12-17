@@ -11,3 +11,11 @@
 - [x] 2.1 Run SQLite and PostgreSQL acceptance with the same conversation seated in several Teams. Move every eligible seat together, preserve Member and Role, and leave a Team-local conflict unchanged while notifying its coordinator. Verify a subsequent B-to-C move leaves both the skipped A seat and the pre-existing B seat intact. Reject changed source or target bindings, placement Events, generation or revisions under the writer.
 - [x] 2.2 Test racing forks, A→B→A, delayed hooks, same-branch use advancing the watermark and Worker reconnect or restart. Reconcile lost responses before and after commit without expanding the committed scope or duplicating notices.
 - [x] 2.3 Race old CLI and old input admission with the commit. Verify proven-unsent successors, admitted or uncertain attempts remaining on the original Delivery, and late Receipts staying there. Check the original Message deadline, slot and retry state, and verify Coordinator and Owner behavior stays within its original scope.
+
+## 3. Address implementation review
+
+- [x] 3.1 Corroborate positive provider lineage and reject unrelated resumes in the same launch.
+- [x] 3.2 Resolve the continuation anchor from Server-recorded foreground observations and document the Node trust boundary.
+- [x] 3.3 Fence Member credentials and legacy writes with the placement Event, and verify retired credentials and input permits after a round trip.
+- [x] 3.4 Enforce the prompt freshness deadline under the Ledger writer.
+- [x] 3.5 Document the input classifier's residual risk and verify the final batch 37 merge.

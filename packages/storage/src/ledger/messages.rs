@@ -869,6 +869,7 @@ impl Storage {
                     occurred_at: now,
                     source_at: None,
                     actor: LedgerActor {
+                        expected_placement_event: None,
                         member: Some(actor.endpoint.member.clone()),
                         role: Some(actor.role.clone()),
                         session_id: Some(scope.binding.session_id.clone()),

@@ -25,6 +25,8 @@ pub struct ContinuationUse<'a> {
     pub prompt: &'a str,
     pub revision: &'a str,
     pub scope_revision: &'a str,
+    pub expires_at_ms: i64,
+    pub anchor_launch: &'a str,
 }
 
 impl ContinuationUse<'_> {
@@ -52,7 +54,21 @@ impl ContinuationUse<'_> {
             self.order,
             self.prompt,
             self.revision,
+            self.expires_at_ms,
+            self.anchor_launch,
         ))
+    }
+
+    fn check_fresh(&self) -> Result<(), LedgerError> {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()
+            .and_then(|elapsed| i64::try_from(elapsed.as_millis()).ok())
+            .ok_or(LedgerError::TargetSessionIneligible)?;
+        if now >= self.expires_at_ms {
+            return Err(LedgerError::TargetSessionIneligible);
+        }
+        Ok(())
     }
 
     fn recorded_intent(&self) -> Result<String, LedgerError> {
@@ -183,6 +199,7 @@ impl Storage {
             if let Some(result) = recorded(&mut tx.0, use_event, &intent).await? {
                 return Ok((Ok((result, true)), None));
             }
+            use_event.check_fresh()?;
             let current = plan(&mut tx.0, credential, use_event).await?;
             if &current != expected || !current.has_scope() {
                 return Err(LedgerError::SeatBindingChanged);
@@ -196,7 +213,12 @@ impl Storage {
             )
             .await?;
             let (guard, checked) = confirm().await;
-            Ok((checked.map(|()| (outcome, false)), Some(guard)))
+            Ok((
+                checked
+                    .and_then(|()| use_event.check_fresh())
+                    .map(|()| (outcome, false)),
+                Some(guard),
+            ))
         }
         .await;
         let (result, guard) = result.unwrap_or_else(|error| (Err(error), None));

@@ -89,12 +89,35 @@ Role.
 - **WHEN** an event is from another Node, another UID or an unrelated window on the same account
 - **THEN** it cannot move any of the source seats
 
+### Requirement: Resolve the source anchor from Server observations
+
+The source anchor SHALL resolve to a foreground session the Server
+observed for that pane and launch in the authenticated Worker
+connection generation.
+
+#### Scenario: A Worker claims a session outside its observations
+
+- **WHEN** a claim names an anchor whose pane, launch, and session were never observed together in this connection generation
+- **THEN** the Server does not move seats
+
+#### Scenario: The same foreground process opens an unrelated conversation
+
+- **WHEN** the observed session changes within the same process without positive evidence linking that session to the seated conversation
+- **THEN** neither the previous placement nor its pending Delivery moves
+
 ### Requirement: Keep first-hook identity and Worker ingress order
 
 The Worker SHALL retain the prompt ID and ingress order while waiting
 within a bounded window for the peer and lineage evidence. The writer
 SHALL compare and record the highest accepted use in the current
-Worker generation, including use on the current branch.
+Worker generation, including use on the current branch. The writer
+SHALL reject expired evidence after acquiring the writer and before
+completing a new move.
+
+#### Scenario: Writer contention outlasts the prompt deadline
+
+- **WHEN** the verified evidence expires while the writer is busy
+- **THEN** the claim leaves the placement and its Deliveries unchanged
 
 #### Scenario: Initial foreground hook precedes evidence
 
@@ -114,6 +137,12 @@ atomically. It SHALL record the affected Team outcomes with the use
 event and notify each coordinator once. Lookup of the original
 committed intent SHALL return those outcomes without expanding the
 seats or committing again.
+
+#### Scenario: The Member returns to the original branch
+
+- **WHEN** a Member's placement moves from A to B and back to A
+- **THEN** the Member credential uses the new placement Event
+- **AND** bearers and input permits for the retired placements cannot authorize new writes
 
 #### Scenario: An affected coordinator moves
 
