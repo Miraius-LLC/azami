@@ -2593,6 +2593,25 @@ async fn task_completion_samples(
             }
             trace.take_all();
             trace.take_requests();
+            if arm == "new" && database.is_none() && sample == 0 && operation == "close" {
+                trace.refuse(
+                    EXECUTE_ENTRY,
+                    Refusal {
+                        status: 412,
+                        message: "delivery_input_lease_active",
+                    },
+                    false,
+                );
+                let before = history(&storage).await;
+                let (status, error) = fixture.invoke_from(cli, PANE, &args, None, false).await;
+                assert_eq!(status.code(), Some(5), "{error}");
+                assert_eq!(error["code"], "delivery_input_lease_active");
+                assert_eq!(error["retry_safe"], true);
+                assert!(error.get("abandon_after_unix_ms").is_none());
+                assert_eq!(trace.take_all(), [PREPARE_ENTRY, EXECUTE_ENTRY]);
+                trace.take_requests();
+                assert_eq!(history(&storage).await, before);
+            }
             let result = successful_member(&fixture, cli, PANE, &args, None).await;
             let paths = trace.take_all();
             let counts = trace.take_requests();

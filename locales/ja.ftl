@@ -107,7 +107,7 @@ cli-option-delivery = Delivery の ID または 8 桁の短い参照を指定し
 cli-option-reason = 入力の結果が不明なままである理由を記録します。
 cli-option-abandon-input-command-id = コマンド ID を指定します。
 cli-delivery-input-abandoned = Delivery { $id } の入力結果を不明として記録しました（command { $command }）。
-cli-next-delivery-input-abandon-at = Unix 時刻 { $unix_ms } ミリ秒以降に入力を放棄できます。
+cli-next-delivery-input-retry-in = あと約 { $seconds } 秒待って、同じコマンドを再実行してください。
 cli-receipt-stage = { $stage ->
     [sent] 送信
     [received] 受領
@@ -323,7 +323,7 @@ cli-error-run-actor-required = この Team の操作を許可された資格情�
 cli-error-run-ended = この Team はすでに終了しています。
 cli-error-run-has-open-tasks = Team を終了する前に、未完了の Task に対処してください。
 cli-error-delivery-input-unresolved = Delivery の入力結果が未確定です。Team の状態で対応する Receipt を確認し、入力結果が確定してからやり直してください。入力リースと猶予期間が終わっても不明なら、Team の司令塔が azami team abandon-input で結果を記録できます。
-cli-error-delivery-input-lease-active = Delivery の入力を放棄するには、入力リースと猶予期間が終わるまで待ってください。
+cli-error-delivery-input-lease-active = Delivery の入力リースと猶予期間が終わってから、同じコマンドを再実行してください。
 cli-error-delivery-input-already-admitted = この Delivery には入力許可がすでに発行されています。
 cli-error-delivery-invalid-transition = Delivery の現在の状態では、この操作を実行できません。
 cli-error-ledger-command-conflict = このコマンド ID は別の操作で使用されています。新しい ID を選ぶ前に、元の操作を確認してください。

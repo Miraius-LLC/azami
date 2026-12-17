@@ -9905,55 +9905,56 @@ mod worker_connection {
             "abandon-fixture",
         ];
         let operator_abandon: Vec<_> = abandon.iter().copied().chain(["--operator"]).collect();
-        let (early, early_ja) = tokio::join!(
+        let (early, early_en, early_ja) = tokio::join!(
             invoke("lead-pane", &operator_abandon, None),
+            invoke_with_format("lead-pane", &["--lang", "en"], &abandon, None),
             invoke_with_format("lead-pane", &["--lang", "ja"], &abandon, None),
         );
         let early = early.unwrap();
         assert_eq!(early.status.code(), Some(5), "{early:?}");
         assert!(early.stdout.is_empty(), "{early:?}");
         let diagnostic = String::from_utf8(early.stderr).unwrap();
-        for field in [
-            r#""code":"delivery_input_lease_active""#,
-            r#""retry_safe":false"#,
-            r#""next_commands":["azami team show --team='run:member-cli' --operator"]"#,
+        let report: serde_json::Value = serde_json::from_str(&diagnostic).unwrap();
+        assert_eq!(report["code"], "delivery_input_lease_active");
+        assert_eq!(report["retry_safe"], true);
+        assert_eq!(
+            report["next_commands"],
+            serde_json::json!(["azami team show --team='run:member-cli' --operator"])
+        );
+        let deadline = report["abandon_after_unix_ms"].as_u64().unwrap();
+        for (output, prefix, suffix) in [
+            (
+                early_en,
+                "Wait about ",
+                " s, then run the same command again.",
+            ),
+            (
+                early_ja,
+                "あと約 ",
+                " 秒待って、同じコマンドを再実行してください。",
+            ),
         ] {
-            assert!(diagnostic.contains(field), "{diagnostic}");
+            let output = output.unwrap();
+            assert_eq!(output.status.code(), Some(5), "{output:?}");
+            let terminal = String::from_utf8(output.stderr).unwrap();
+            assert!(
+                terminal.contains("next: azami team show --team='run:member-cli'"),
+                "{terminal}"
+            );
+            let seconds = terminal
+                .lines()
+                .filter_map(|line| line.strip_prefix(prefix))
+                .find_map(|line| line.strip_suffix(suffix))
+                .unwrap_or_else(|| panic!("{terminal}"))
+                .parse::<u64>()
+                .unwrap();
+            assert!((1..=7).contains(&seconds), "{terminal}");
         }
-        let deadline = diagnostic
-            .split_once(r#""abandon_after_unix_ms":"#)
-            .unwrap()
-            .1
-            .split([',', '}'])
-            .next()
-            .unwrap()
-            .parse::<u64>()
-            .unwrap();
-        let early_ja = early_ja.unwrap();
-        assert_eq!(early_ja.status.code(), Some(5), "{early_ja:?}");
-        let japanese = String::from_utf8(early_ja.stderr).unwrap();
-        assert!(
-            japanese.contains("next: azami team show --team='run:member-cli'"),
-            "{japanese}"
-        );
-        let japanese_deadline = japanese
-            .lines()
-            .find_map(|line| line.strip_prefix("Unix 時刻 "))
-            .and_then(|line| line.strip_suffix(" ミリ秒以降に入力を放棄できます。"))
-            .unwrap()
-            .parse::<u64>()
-            .unwrap();
 
-        // The server projects its monotonic safety deadline onto wall time
-        // for each RPC. Use the later of the two independently reported times.
         let now = std::time::SystemTime::now();
-        let available =
-            std::time::UNIX_EPOCH + Duration::from_millis(deadline.max(japanese_deadline));
+        let available = std::time::UNIX_EPOCH + Duration::from_millis(deadline);
         let remaining = available.duration_since(now).unwrap_or_default();
-        assert!(
-            remaining <= Duration::from_millis(6_001),
-            "{diagnostic}\n{japanese}"
-        );
+        assert!(remaining <= Duration::from_millis(6_001), "{diagnostic}");
         tokio::time::sleep(remaining).await;
 
         let before = source_history().await;
