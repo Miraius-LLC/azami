@@ -4,15 +4,16 @@
 
 - [ ] 1.1 Add typed reference parsing and validate the existing full-ID paths. Reuse the shared Formation read and its authorization snapshot.
 - [ ] 1.2 Select an indexed Message prefix lookup on SQLite and PostgreSQL. Preserve expired identity metadata, bound the query, and confirm the statement and row counts against the full-ID read before selecting the implementation. Follow the experiment guide if comparing performance.
-- [ ] 1.3 Derive eligible short Message commands in the existing Worker notice path. Test missing seats, multiple seats, cross-Team and unauthorized lookup, sent and received Messages, collision with expired metadata, the full fallback, and unchanged body-free handoff frames on both backends.
+- [ ] 1.3 Derive eligible short Message commands in the existing Worker notice path. Test the full fallback for missing, multiple, or different Teams in the recipient window and for an older or unknown receiving CLI. Test sent and received reads, unauthorized lookup, collisions with expired metadata, and unchanged body-free handoff frames on both backends.
+- [ ] 1.4 Introduce a collision after a short notice is emitted. Verify the recipient can find the original full Message ID through a later authorized JSON inbox page and the sender can reconcile with the original full Command ID and empty stdin without sending again.
 
 ## 2. Task references and command syntax
 
-- [ ] 2.1 Resolve Task references against all retained tasks in the selected Team. Test custom full IDs, authorized and hidden collisions, mixed full and short wait targets, and closed or canceled matches.
-- [ ] 2.2 Pin resolved full identities in wait continuations and first Report preparations. Exercise a changed seat, closed Task, and uncertain Report outcome using the pinned originals.
+- [ ] 2.1 Resolve Task references across all retained Teams and states, using the existing authority for the selected Team. Test custom full IDs, hidden collisions without identity or count disclosures, mixed full and short wait targets, and closed, canceled, or expired matches. Test Team A and Team B with the same eight digits, move the caller from A to B, and verify the old short reference cannot read, wait for, or write to B's Task. Include duplicate full Task IDs in different Teams.
+- [ ] 2.2 Pin the full Task IDs and immutable Team at Prepare and reuse them for Execute, wait continuations, and reconciliation. Exercise an inferred Team, a seat move between Prepare and Execute, a closed Task and an uncertain Report outcome using the pinned originals.
 - [ ] 2.3 Add the explicit positional Message Member selector and the planned short flags. Exercise existing spellings, conflicting selectors, immutable Team scopes, and stdin rejection on Message reconciliation.
 
 ## 3. Output and verification
 
-- [ ] 3.1 Update text output, help, Agent skills, and recovery examples in English and Japanese. Keep stable JSON identity fields and the existing report, paging, and wait payloads. Compare the changed examples with the command length survey.
+- [ ] 3.1 Update notices, the Task Delivery template, help, Agent skills, and recovery examples in English and Japanese. Exercise short and full forms and preserve canonical JSON identities. Count only the command lines that actually shrink, keeping existing report, paging, and wait payloads.
 - [ ] 3.2 Verify generated protocol artifacts if needed, strict OpenSpec, and the normal workspace and PostgreSQL gates. Exercise older stored identities and any supported mix that may receive full or short notice commands.

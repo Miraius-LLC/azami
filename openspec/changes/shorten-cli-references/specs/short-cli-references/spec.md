@@ -10,10 +10,10 @@ copy while preserving authorization, stable recovery, and durable identities.
 ### Requirement: Resolve short references under established authority
 
 Exact Message read, Task read, initial explicit Task wait and first Report
-with an immutable Team SHALL accept eight ASCII hex digits or a full ID.
-Short references SHALL resolve against retained identities after selecting
-the Team and actor, with the operation's existing authority in the same
-storage snapshot. A reference SHALL NOT substitute another identity or Team.
+SHALL accept eight ASCII hex digits or a full ID. A short reference SHALL
+resolve only if unique across retained records of its type in the Ledger.
+The caller SHALL select scope through the existing verified-seat rules.
+Lookup SHALL apply existing authority within that scope.
 
 #### Scenario: Read a Message from a verified seat
 
@@ -26,21 +26,22 @@ storage snapshot. A reference SHALL NOT substitute another identity or Team.
 - **WHEN** a short Message reference collides, including with an identity whose body expired
 - **THEN** the command SHALL NOT return any Message for that reference
 - **AND** a collision that is not already evident from authorized records has the same diagnostic as an unavailable reference
-- **AND** the CLI supplies a recovery hint that uses an authorized full ID, without exposing hidden identities or counts
+- **AND** the CLI requires a full ID and returns no hidden record's Team, identity, count, or content
+- **AND** a caller may infer the existence of another match if a previously usable reference fails while the full ID still works
 
 #### Scenario: Refuse a Task collision outside the default list
 
-- **WHEN** two Task IDs in the selected Team share a reference and one is closed, canceled, or off-page
-- **THEN** a short selector SHALL NOT choose the other Task
+- **WHEN** two retained Task records share a reference, including across Teams or when one is closed, canceled, expired, or off-page
+- **THEN** a short selector SHALL require a full ID and SHALL NOT choose either Task, even after the caller's seat moves to the other Team
 - **AND** no Reader or Report is started for the ambiguous reference
-- **AND** a unique authorized full Task ID can be supplied instead
+- **AND** the same nondisclosure rules apply as for Messages
 
 #### Scenario: Preserve the original Target for reporting and continuations
 
-- **WHEN** an authorized first Report uses a short Task reference with an explicit immutable Team, or a wait starts with short references
-- **THEN** the resolved full IDs are pinned before dispatch
-- **AND** revalidation, recovery help and wait continuations SHALL use the original Team and canonical targets
-- **AND** if Report scope is missing or a Task changes eligibility before commit, the CLI and Server fail without recording a Report against another Task
+- **WHEN** an authorized first Report or an initial wait uses short references from one applicable verified seat, with or without an explicit Team
+- **THEN** Prepare pins the original Team and the full Task IDs
+- **AND** Execute, continuations and reconciliation SHALL use those canonical identities
+- **AND** a Task that changes eligibility before commit SHALL NOT redirect a Report to another Task
 
 #### Scenario: Require explicit scope when several seats are applicable
 
@@ -57,15 +58,27 @@ SHALL keep canonical IDs.
 
 #### Scenario: Send a short native Message notice
 
-- **WHEN** the standard Message notice targets a verified seat, the short reference is eligible, and the advertised syntax is supported
+- **WHEN** a Message reference is unique, the recipient window has one verified Team and it is the destination Team, and the receiving CLI is known to support short reads
 - **THEN** the notice includes `azami message read 1a2b3c4d` without a Team flag, type prefix, or body
 - **AND** the offer and handoff correlation frame keep the original canonical IDs
 
 #### Scenario: A short reference is unavailable for display
 
-- **WHEN** a reference is ambiguous, ineligible, or unsupported by the selected notice path
-- **THEN** human-facing output uses the canonical reference, and a copyable notice retains explicit Team scope
+- **WHEN** the reference is ambiguous or the unique recipient Team or receiving CLI support cannot be established
+- **THEN** a copyable notice uses the full ID and explicit immutable Team
 - **AND** canonical JSON identity fields keep their original values in either case
+
+#### Scenario: Recover a Message after a later collision
+
+- **WHEN** a previously emitted short Message reference becomes ambiguous
+- **THEN** guidance directs the recipient to the original Team's authorized JSON inbox and its page token to find the full Message ID for an exact read
+- **AND** guidance directs the sender to the original immutable Team and full Command ID for a read-only receipt lookup with `</dev/null`
+
+#### Scenario: Shorten routine Task Delivery instructions
+
+- **WHEN** a Task reference is unique, the receiving window selects the destination Team uniquely, and the CLI is known to support the short forms
+- **THEN** the Result and scope commands omit the Team and the Result command uses the short Task reference
+- **AND** when these conditions cannot be confirmed, the commands use full IDs and explicit Team
 
 ### Requirement: Shorten common invocation syntax without changing intent
 

@@ -6,8 +6,8 @@ Agent handoffs and recovery commands repeatedly carry full object IDs and Team s
 
 ## What Changes
 
-- Accept unprefixed eight-digit hexadecimal references for Messages and generated Task IDs. Preserve exact full IDs and define when a prefix is unavailable or ambiguous.
-- Use short Message notice commands and compact human-readable references where they resolve safely. Keep canonical identities in JSON and allow a short reference as an additive field.
+- Accept unprefixed eight-digit hexadecimal references for Messages and generated Task IDs only when unique across the retained Ledger. Preserve exact full IDs and define the collision recovery paths.
+- Shorten routine Message notices and Task Delivery commands when the destination window has a unique Team and the receiving CLI supports the syntax. Keep canonical identities in JSON.
 - Use the verified seat for ordinary source Team selection. Keep explicit immutable targets for saved destinations, irreversible operations, and recovery commands that must stay in the original scope.
 - Use shorter syntax for frequently repeated options and a positional Member recipient for Message writes. Preserve full Command IDs, their input safety, and cursor semantics.
 
