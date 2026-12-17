@@ -26,7 +26,7 @@ is needed so parser, help and contact designs do not promise conflicting syntax.
   Finish in-flight legacy seating retries with the old CLI before upgrade.
 - Defer names, rename, titles, message write/read and cross-Team contact to Stage 2.
   member show coordinator is lookup only. See the separate
-  [Team naming proposal](../name-teams/proposal.md).
+  [Team naming proposal](../archive/2026-12-17-name-teams/proposal.md).
 
 ## Capabilities
 
