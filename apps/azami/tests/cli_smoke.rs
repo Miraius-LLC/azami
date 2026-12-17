@@ -12851,61 +12851,62 @@ fn installed_codex_hook_records_an_unreachable_worker_and_fails_open() {
 #[cfg(unix)]
 #[test]
 fn installed_claude_hook_keeps_only_the_latest_private_forwarding_failure() {
-    use std::{io::Write as _, os::unix::fs::PermissionsExt as _, process::Stdio};
+    use std::{fs, os::unix::fs::PermissionsExt as _};
 
-    let fixture = ServerConfigFixture::new("claude-hook-diagnostic");
-    let claude = fixture.0.join("claude");
-    let codex = fixture.0.join("codex");
+    let fixture = tempfile::tempdir_in("/tmp").unwrap();
+    let root = fixture.path();
+    let claude = root.join("claude");
+    let codex = root.join("codex");
     let diagnostic = claude.join("azami-hook-receipt-error.log");
-    let runtime = tempfile::tempdir_in("/tmp").unwrap();
-    let install = fixture
-        .azami()
+    let child_command = |program: &str| {
+        let mut command = Command::new(program);
+        command
+            .env_clear()
+            .current_dir(root)
+            .env("HOME", root)
+            .env("CLAUDE_CONFIG_DIR", &claude)
+            .env("CODEX_HOME", &codex)
+            .env("XDG_RUNTIME_DIR", root);
+        command
+    };
+    let install = child_command(env!("CARGO_BIN_EXE_azami"))
         .args(["hooks", "install"])
-        .env("HOME", &fixture.0)
-        .env("CLAUDE_CONFIG_DIR", &claude)
-        .env("CODEX_HOME", &codex)
-        .env("XDG_RUNTIME_DIR", runtime.path())
         .output()
         .unwrap();
     assert!(install.status.success(), "{install:?}");
-    let settings = std::fs::read_to_string(claude.join("settings.json")).unwrap();
+    let settings = fs::read_to_string(claude.join("settings.json")).unwrap();
+    let input = root.join("prompt.json");
     let run = |prompt: String| {
-        let mut child = Command::new("/bin/sh")
-            .args(["-c", installed_receipt_hook(&settings)])
-            .env_clear()
-            .env("HOME", &fixture.0)
-            .env("CLAUDE_CONFIG_DIR", &claude)
-            .env("XDG_RUNTIME_DIR", runtime.path())
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
         let payload = serde_json::json!({
             "hook_event_name": "UserPromptSubmit",
             "session_id": "private-session",
             "prompt": prompt,
         });
-        write!(child.stdin.take().unwrap(), "{payload}").unwrap();
-        let result = child.wait_with_output().unwrap();
+        // Make the complete submission available before the hook starts its deadline.
+        fs::write(&input, payload.to_string()).unwrap();
+        let result = child_command("/bin/sh")
+            .args(["-c", installed_receipt_hook(&settings)])
+            .stdin(fs::File::open(&input).unwrap())
+            .output()
+            .unwrap();
         assert!(result.status.success(), "{result:?}");
         assert!(result.stdout.is_empty() && result.stderr.is_empty());
     };
     run("ordinary prompt".into());
     assert!(!diagnostic.exists());
-    std::fs::write(&diagnostic, "previous failure\n").unwrap();
+    fs::write(&diagnostic, "previous failure\n").unwrap();
     let token = "a".repeat(64);
     run(format!(
         "<cross-session-message from-mode=\"default\">\nprivate body\n\n[azami-delivery:v1 delivery:42 {token}]\n</cross-session-message>"
     ));
-    let record = std::fs::read_to_string(&diagnostic).unwrap();
+    let record = fs::read_to_string(&diagnostic).unwrap();
     assert_eq!(
         record,
         "Claude Code hook receipt not acknowledged (worker_socket_missing): Worker receipt socket not found. Run azami worker status.\n"
     );
     assert!(!codex.join("azami-hook-receipt-error.log").exists());
     assert_eq!(
-        std::fs::metadata(&diagnostic).unwrap().permissions().mode() & 0o777,
+        fs::metadata(&diagnostic).unwrap().permissions().mode() & 0o777,
         0o600
     );
 }
