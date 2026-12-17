@@ -13,6 +13,14 @@ use axum::{
     routing::post,
 };
 use axum_server::tls_rustls::RustlsConfig;
+use azami_client::{
+    CaCertificates,
+    code_enrollment::{
+        AttemptLookup, CodeEnrollmentBearerProof, CodeEnrollmentCandidate, CodeEnrollmentClient,
+        CodeEnrollmentProofRequest, CompleteCodeEnrollmentRequest, DecideCodeEnrollmentRequest,
+        Decision, EnrollmentScope, State,
+    },
+};
 use azami_protocol::{
     CODE_ENROLLMENT_CAPABILITY,
     azami::v1::{
@@ -25,8 +33,10 @@ use azami_protocol::{
     },
 };
 use buffa::Message;
+use secrecy::ExposeSecret as _;
+use sha2::{Digest as _, Sha256};
 
-use super::{FixtureCa, OPERATOR, import};
+use super::{FixtureCa, OPERATOR, Server, azami, import, success};
 
 use crate::pairing_terminal::{Terminal, finish};
 
@@ -224,4 +234,97 @@ async fn imported_ca_authenticates_handshake_and_enrollment_at_the_exact_origin(
 
     server.abort();
     other_server.abort();
+}
+
+#[tokio::test]
+async fn an_operator_enrolled_over_private_tls_can_read_teams_with_the_normal_cli() {
+    let scratch = tempfile::tempdir().unwrap();
+    let home = scratch.path().join("operator");
+    fs::create_dir(&home).unwrap();
+    let ca = FixtureCa::new();
+    let server = Server::start(&scratch.path().join("server"), &ca, false).await;
+    let origin = &server.origin;
+    let bundle = serde_json::json!({"result":{"origin":origin,"ca_pem":ca.pem}});
+    import(&home, &bundle, origin).await;
+
+    let client = CodeEnrollmentClient::new(origin, 4_000)
+        .unwrap()
+        .with_private_ca(CaCertificates::from_pem(ca.pem.as_bytes()).unwrap())
+        .unwrap();
+    let operator = OPERATOR.into();
+    let candidate = "fixture-enrolled-operator-bearer";
+    let requester_proof = vec![41; 32];
+    let started = client
+        .start(
+            StartCodeEnrollmentRequest {
+                start_id: "registered-operator-team-list".to_owned(),
+                requester_proof: requester_proof.clone(),
+                candidates: vec![CodeEnrollmentCandidate {
+                    scope: EnrollmentScope::Client.into(),
+                    bearer_digest: Sha256::digest(candidate).to_vec(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            },
+            None,
+        )
+        .await
+        .unwrap();
+    let preview = client
+        .preview(
+            &operator,
+            PreviewCodeEnrollmentRequest {
+                code: started.code.unwrap().expose_secret().to_owned(),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    client
+        .decide(
+            &operator,
+            DecideCodeEnrollmentRequest {
+                approval_handle: preview.approval_handle,
+                decision: Decision::Approve.into(),
+                verification_phrase: Some(
+                    started
+                        .verification_phrase
+                        .unwrap()
+                        .expose_secret()
+                        .to_owned(),
+                ),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    let active = client
+        .complete(CompleteCodeEnrollmentRequest {
+            proof: CodeEnrollmentProofRequest {
+                attempt: Some(AttemptLookup::AttemptId(started.attempt.attempt_id)),
+                requester_proof,
+                ..Default::default()
+            }
+            .into(),
+            candidates: vec![CodeEnrollmentBearerProof {
+                scope: EnrollmentScope::Client.into(),
+                bearer: candidate.as_bytes().to_vec(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(active.state.as_known(), Some(State::Active));
+
+    let read = success(
+        azami(&home)
+            .env("AZAMI_SERVER_URL", origin)
+            .env("AZAMI_TOKEN", candidate)
+            .args(["team", "list", "--operator"])
+            .output()
+            .await
+            .unwrap(),
+    );
+    assert_eq!(read["result"]["teams"], serde_json::json!([]));
 }

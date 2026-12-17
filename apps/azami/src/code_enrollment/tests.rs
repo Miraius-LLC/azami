@@ -4,7 +4,7 @@ use std::{
 };
 
 use azami_client::code_enrollment::CodeEnrollmentEffect;
-use azami_config::{Environment, KeyringError, load_worker_origin};
+use azami_config::{Environment, KeyringError, load_worker_origin, save_worker_origin};
 use std::path::Path;
 
 use super::*;
@@ -26,6 +26,7 @@ struct FakeRegistry {
     lose_complete: Cell<bool>,
     lose_decision: Cell<bool>,
     lose_resume: Cell<bool>,
+    reject_resume: Cell<bool>,
     revoked: Cell<Option<EnrollmentScope>>,
 }
 
@@ -44,6 +45,7 @@ impl Default for FakeRegistry {
             lose_complete: Cell::new(false),
             lose_decision: Cell::new(false),
             lose_resume: Cell::new(false),
+            reject_resume: Cell::new(false),
             revoked: Cell::new(None),
         }
     }
@@ -137,6 +139,13 @@ impl Registry for FakeRegistry {
     async fn resume(&self, proof: CodeEnrollmentProofRequest) -> Result<CodeEnrollmentAttempt> {
         self.verify_proof(&proof);
         self.resumes.set(self.resumes.get() + 1);
+        if self.reject_resume.get() {
+            return Err(CodeEnrollmentError::Refused {
+                reason: azami_client::code_enrollment::Refusal::RequesterProofRejected,
+                retry_after_ms: None,
+            }
+            .into());
+        }
         if self.lose_resume.replace(false) {
             return Err(ClientError::DeadlineExceeded.into());
         }
@@ -174,6 +183,9 @@ impl Registry for FakeRegistry {
         secret: SecretString,
         expected_node: Option<&str>,
     ) -> Result<()> {
+        if self.reject_resume.get() {
+            return Err(ClientError::RemoteAuthenticationRejected.into());
+        }
         assert_eq!(self.state.get(), State::Active);
         let start = self.start.borrow();
         let expected = start
@@ -444,6 +456,112 @@ async fn expired_pending_code_clears_staging_and_offers_the_registration_command
             "azami login 'https://registration.example:8443'"
         };
         assert_eq!(advice.next_commands, [command]);
+    }
+}
+
+#[tokio::test]
+async fn worker_resume_and_promotion_preserve_a_newly_selected_origin() {
+    const OTHER: &str = "https://other.example";
+    let directory = tempfile::tempdir().unwrap();
+    let (paths, store, _) = fixture(directory.path());
+    let local = LocalStores {
+        store: &store,
+        paths: &paths,
+        origin: ORIGIN,
+        scopes: Scopes::Worker,
+    };
+    let slot = store.lock_pending_enrollment(ORIGIN).unwrap();
+    let mut pending = Pending::new(local.scopes, false, None).unwrap();
+    let registry = FakeRegistry::default();
+    registry.state.set(State::Approved);
+    let approved = registry
+        .start(pending.start().unwrap(), None)
+        .await
+        .unwrap();
+    pending.record(&approved.attempt, ORIGIN).unwrap();
+    pending.save(&slot).unwrap();
+
+    let other = CredentialTarget::new(OTHER, CredentialScope::Worker).unwrap();
+    store
+        .save_enrollment(&other, Ok("other-worker-fixture".into()))
+        .unwrap();
+    save_worker_origin(&paths.worker, OTHER).unwrap();
+    let terminal = TestTerminal::default();
+    let mut resumed = load_pending(&slot).unwrap().unwrap();
+    assert!(matches!(
+        activate(&registry, &local, &slot, &mut resumed, None, &terminal).await,
+        Err(Error::Local(LocalError::WorkerOrigin))
+    ));
+    assert_eq!(registry.complete.get(), 0);
+    assert!(matches!(
+        local.promote(
+            CredentialScope::Worker,
+            pending.worker.clone().unwrap().into()
+        ),
+        Err(Error::Local(LocalError::WorkerOrigin))
+    ));
+    assert_eq!(load_worker_origin(&paths.worker).unwrap(), OTHER);
+    assert_eq!(
+        store
+            .resolve(&other, None, None, false)
+            .unwrap()
+            .unwrap()
+            .secret
+            .expose_secret(),
+        "other-worker-fixture"
+    );
+    assert!(local.active(CredentialScope::Worker).unwrap().is_none());
+}
+
+#[tokio::test]
+async fn approved_expiry_releases_the_slot_but_an_unknown_outcome_preserves_it() {
+    for complete_started in [false, true] {
+        let directory = tempfile::tempdir().unwrap();
+        let (paths, store, _) = fixture(directory.path());
+        let local = LocalStores {
+            store: &store,
+            paths: &paths,
+            origin: ORIGIN,
+            scopes: Scopes::Both,
+        };
+        let slot = store.lock_pending_enrollment(ORIGIN).unwrap();
+        let mut pending = Pending::new(local.scopes, false, None).unwrap();
+        let registry = FakeRegistry::default();
+        registry.state.set(State::Approved);
+        let approved = registry
+            .start(pending.start().unwrap(), None)
+            .await
+            .unwrap();
+        pending.record(&approved.attempt, ORIGIN).unwrap();
+        pending.complete_started = complete_started;
+        pending.save(&slot).unwrap();
+        let terminal = TestTerminal::default();
+
+        registry.reject_resume.set(true);
+        assert!(
+            activate(&registry, &local, &slot, &mut pending, None, &terminal)
+                .await
+                .is_err()
+        );
+        let mut pending = load_pending(&slot).unwrap().unwrap();
+        assert!(pending.proof.is_some() && pending.operator.is_some() && pending.worker.is_some());
+        assert!(!pending.active);
+
+        registry.reject_resume.set(false);
+        registry.state.set(State::Expired);
+        let error = activate(&registry, &local, &slot, &mut pending, None, &terminal)
+            .await
+            .unwrap_err();
+        assert!(matches!(error, Error::Local(LocalError::CodeExpired)));
+        assert_eq!(
+            error
+                .failure(local.scopes.command(ORIGIN, false))
+                .report()
+                .code,
+            "enrollment_code_expired"
+        );
+        assert!(load_pending(&slot).unwrap().is_none());
+        assert_eq!(registry.complete.get(), 0);
     }
 }
 

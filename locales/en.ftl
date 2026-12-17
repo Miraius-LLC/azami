@@ -1135,7 +1135,7 @@ cli-enrollment-confirm = Approve these changes? [y/N]
 cli-enrollment-preview =
     Server { $origin }
     Device label (unverified) { $label }
-    Expires at Unix time { $deadline } ms
+    Expires at { $deadline }
 cli-enrollment-operator-effect = Grant Operator Team management. Enrollment administration is excluded.
 cli-enrollment-worker-effect = Register Worker Node { $node }.
 cli-enrollment-replace-effect = Replace the Worker credential for Node { $node }.
@@ -1149,6 +1149,7 @@ cli-error-enrollment-store-unconfirmed = Check the local credential store and re
 cli-error-enrollment-slot-busy = Wait for the other registration using this local slot.
 cli-error-enrollment-pending-scope = Resume the registration with the original scopes and replacement option.
 cli-error-enrollment-worker-replacement-required = Review the existing Worker registration. Use --replace to keep its Node and replace its credential.
+cli-error-enrollment-worker-origin-changed = The saved Worker belongs to another Server. To replace that registration, use legacy Worker join with --replace and a pairing input.
 cli-error-enrollment-worker-identity-unconfirmed = Verify the existing Worker enrollment before replacing its credential.
 cli-error-enrollment-inactive = The Server did not activate this registration.
 cli-error-enrollment-code-expired = The approval code expired. To request a new code, repeat the registration command.

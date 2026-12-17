@@ -103,15 +103,21 @@ impl<K: CredentialKeyring> LocalStores<'_, K> {
             .resolve(&target, None, self.paths.token.clone(), true)?)
     }
 
+    pub(super) fn check_worker_origin(&self) -> Result<()> {
+        if !self.scopes.worker() {
+            return Ok(());
+        }
+        match load_worker_origin(&self.paths.worker) {
+            Ok(origin) if origin != self.origin => Err(LocalError::WorkerOrigin.into()),
+            Ok(_) => Ok(()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(_) => Err(LocalError::Store.into()),
+        }
+    }
+
     pub(super) async fn replacement(&self, replace: bool) -> Result<Option<String>> {
         if !self.scopes.worker() {
             return Ok(None);
-        }
-        match load_worker_origin(&self.paths.worker) {
-            Ok(origin) if origin != self.origin => return Err(LocalError::Origin.into()),
-            Ok(_) => {}
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(_) => return Err(LocalError::Store.into()),
         }
         let Some(previous) = self.active(CredentialScope::Worker)? else {
             return if replace {
@@ -132,6 +138,7 @@ impl<K: CredentialKeyring> LocalStores<'_, K> {
     }
 
     pub(super) fn prepare(&self, pending: &Pending) -> Result<()> {
+        self.check_worker_origin()?;
         let configured = self.check_origin()?;
         let origins =
             OriginSave::stage(self.paths, self.origin, self.scopes, configured.is_none())?;
@@ -146,7 +153,7 @@ impl<K: CredentialKeyring> LocalStores<'_, K> {
             return Err(LocalError::Origin.into());
         }
         origins.check_current()?;
-        Ok(())
+        self.check_worker_origin()
     }
 
     fn selects(&self, scope: CredentialScope, secret: &secrecy::SecretString) -> Result<bool> {
@@ -164,6 +171,9 @@ impl<K: CredentialKeyring> LocalStores<'_, K> {
             CredentialScope::Client => Scopes::Operator,
             CredentialScope::Worker => Scopes::Worker,
         };
+        if scopes.worker() {
+            self.check_worker_origin()?;
+        }
         let configured = self.check_scope_origin(scopes)?;
         let origins = OriginSave::stage(self.paths, self.origin, scopes, configured.is_none())?;
         origins.check_current()?;
@@ -181,6 +191,9 @@ impl<K: CredentialKeyring> LocalStores<'_, K> {
             if !self.selects(scope, &secret)? {
                 return Err(LocalError::Store.into());
             }
+        }
+        if scopes.worker() {
+            self.check_worker_origin()?;
         }
         origins.publish()?;
         let configured = self.check_scope_origin(scopes)?;
