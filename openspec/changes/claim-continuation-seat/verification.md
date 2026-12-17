@@ -1,5 +1,7 @@
 # Claude 2.1.348 submission-origin probe
 
+## Submission origin comparison
+
 Use the disposable macOS setup from the
 [background lineage trial](../../../docs/research/claude-seat-lineage.md).
 Keep A running, start B with `claude --bg --fork-session --resume OLD.jsonl`,
@@ -28,9 +30,42 @@ listener. Using the full session UUID instead of the background job
 ID did not confirm attachment in two initial attempts. Neither
 attempt supplied the interactive half of the comparison.
 
-In the reported case, the person's input in B would qualify once a
-provider links the interactive ingress to B's accepted prompt ID.
-The current hook alone cannot establish that fact, even if B's
-lineage, process, user and socket are verified. The probe did not
-exercise a product seat move, a provider with positive human-ingress
-evidence or the Worker and Ledger acceptance tests.
+The fields do not establish human origin, even with verified lineage,
+process, user and socket. The follow-up trial below uses Azami's own
+Delivery correlation.
+
+## Background use comparison
+
+One follow-up trial used the same isolated Claude release and a
+background B launched with `--bg --fork-session --resume OLD.jsonl`.
+A stayed alive. The kernel socket peer matched B's PID and UID.
+The initial transcript sample had not yet exposed the shared records.
+After the turns completed, B's transcript included the A seed, copied
+record IDs and a parent link to A.
+
+All inputs used B's registered native socket. The scratch SQLite model
+started with A's seat and matching Bind/admission facts for the marked
+controls. It applied the proposed rule to real Claude UserPromptSubmit
+events. The installed Azami hook sent reports to the scratch Receipt
+listener, which checked the original Delivery ID, session and token
+before acknowledging a match.
+
+| Input | Reports accepted by the scratch Receipt listener | Model placement writes |
+| --- | ---: | ---: |
+| Framed Task | 1 | 0 |
+| Framed Message notice | 1 | 0 |
+| Unframed native prompt as an app surrogate | 0 | 1 |
+| Replay of the same unframed hook | 0 new | 0 |
+| Recognizable frame with a wrong token, on a separate model seat initially at A | 0 | 1 |
+
+The main model made one A→B move and kept the Member. The mismatched
+frame produced a hook report, which the listener refused. It still
+counted as use in the separate control. The fixture used real Claude,
+the installed Azami hook and a loopback model stub. It modeled the
+placement writer and admission evidence. It did not use the original
+app, Herdr, a deployed Worker or a production Ledger.
+
+The reported background-app case fits the proposed rule: a verified
+unframed prompt in B can move the seat while A remains alive, without
+evidence that the prompt was entered by a person. The historical input
+and a product seat transfer remain unverified.
