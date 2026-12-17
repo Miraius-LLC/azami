@@ -63,6 +63,7 @@ async fn offer_deferrals_distinguish_observation_loss_from_a_binding_change() {
         session_id: "session-a".into(),
     };
     let coordinator = RunPrincipal::Member {
+        placement_event: None,
         run: run.clone(),
         member: leader.clone(),
         role: lead_role.clone(),
@@ -996,7 +997,9 @@ async fn verified_worker_binding_exchanges_a_member_credential_for_handlers() {
         observation_capabilities(),
     );
 
+    let created = transport.storage.read_run_events(&run).await.unwrap();
     let expected = RunPrincipal::Member {
+        placement_event: azami_storage::placement_event_id(&created, &member).map(str::to_owned),
         run: run.clone(),
         member: member.clone(),
         role: role.clone(),
@@ -1801,6 +1804,7 @@ async fn verified_worker_binding_exchanges_a_member_credential_for_handlers() {
         .unwrap();
     let RunPrincipal::Member {
         binding: caller_binding,
+        placement_event,
         ..
     } = caller
     else {
@@ -1812,6 +1816,7 @@ async fn verified_worker_binding_exchanges_a_member_credential_for_handlers() {
         member_id: member.0.clone(),
         pane_id: caller_binding.pane_id,
         session_id: caller_binding.session_id,
+        placement_event: placement_event.unwrap(),
     };
     assert!(transport.recheck_member_credential(&caller_headers, &caller_seat));
     let worker_proof = prepare(verified_binding("session")).await;
@@ -2576,6 +2581,7 @@ id = 'lead'
                     occurred_at: 2,
                 },
                 &RunPrincipal::Member {
+                    placement_event: None,
                     run: run.clone(),
                     member: member.clone(),
                     role: role.clone(),
@@ -3031,6 +3037,7 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase) {
         ).await.unwrap();
     let task = TaskId("assignment".into());
     let coordinator = RunPrincipal::Member {
+        placement_event: None,
         run: run.clone(),
         member: member.clone(),
         role,
@@ -4385,6 +4392,7 @@ id = 'lead'
                     occurred_at: 2,
                 },
                 &RunPrincipal::Member {
+                    placement_event: None,
                     run: run.clone(),
                     member: member.clone(),
                     role: role.clone(),
@@ -4713,6 +4721,7 @@ id = 'lead'
             .lifecycle
             .read_inbox(
                 &RunPrincipal::Member {
+                    placement_event: None,
                     run: run.clone(),
                     member: member.clone(),
                     role: role.clone(),
@@ -4778,6 +4787,7 @@ id = 'lead'
                     occurred_at: 6,
                 },
                 &RunPrincipal::Member {
+                    placement_event: None,
                     run: run.clone(),
                     member: member.clone(),
                     role: role.clone(),
@@ -4988,6 +4998,7 @@ id = 'lead'
         .unwrap();
 
     let principal = RunPrincipal::Member {
+        placement_event: None,
         run: run.clone(),
         member: member.clone(),
         role: role.clone(),
@@ -5288,6 +5299,7 @@ async fn prepared_write_and_revocation(storage: Storage) {
         |_| true,
     ).await.unwrap();
     let principal = RunPrincipal::Member {
+        placement_event: None,
         run: run.clone(),
         member: member.clone(),
         role,

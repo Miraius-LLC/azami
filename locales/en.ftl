@@ -1102,6 +1102,8 @@ cli-error-macos-keychain-save =
        *[false] Check Keychain access in this session.
     } Check the selected credential with azami config explain before retrying.
 
+worker-continuation-moved = Azami moved the seat for { $address } to the Claude conversation branch in use.
+worker-continuation-conflict = Azami kept the seat for { $address } in place because another Member occupies the Claude conversation branch in use.
 cli-message-notice-retrying-codex-thread-missing = Held for retry. The Worker could not find the thread in its Codex store.
 cli-message-notice-expired-codex-thread-missing = The retry expired. The Worker could not find the thread in its Codex store.
 cli-message-notice-deferred-codex-thread-missing = The Worker could not find the thread in its Codex store.

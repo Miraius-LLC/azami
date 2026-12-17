@@ -22,6 +22,8 @@ enum RecoveryEvent {
         delivery: String,
         predecessor: String,
         destination: v1::Binding,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        source_pane: Option<String>,
     },
     Observed {
         delivery: String,
@@ -42,10 +44,12 @@ pub(super) fn encode(transition: &RunTransition) -> serde_json::Result<String> {
             delivery,
             predecessor,
             destination,
+            source_pane,
         } => RecoveryEvent::NoticeRebound {
             delivery: delivery.0.clone(),
             predecessor: predecessor.0.clone(),
             destination: destination.into(),
+            source_pane: source_pane.clone(),
         },
         RunTransition::RegisterReboundDelivery {
             delivery,
@@ -87,10 +91,12 @@ pub(super) fn decode(text: &str) -> serde_json::Result<RunTransition> {
             delivery,
             predecessor,
             destination,
+            source_pane,
         } => RunTransition::RebindMessageNotice {
             delivery: DeliveryId(delivery),
             predecessor: DeliveryId(predecessor),
             destination: destination.into(),
+            source_pane,
         },
         RecoveryEvent::Observed { delivery, outcome } => RunTransition::RecordDeliveryRecovery {
             delivery: DeliveryId(delivery),

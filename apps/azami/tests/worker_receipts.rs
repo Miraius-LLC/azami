@@ -164,6 +164,7 @@ async fn worker_cutover_proceeds_with_only_closed_task_reservations() {
     );
 
     let principal = RunPrincipal::Member {
+        placement_event: None,
         run: run.clone(),
         member: MemberId("member".into()),
         role: RoleId("coordinator".into()),
@@ -2680,6 +2681,7 @@ async fn seed_delivery_with_id(database_url: &str, run: &RunId, node: &str, id: 
                 occurred_at: 2,
             },
             &RunPrincipal::Member {
+                placement_event: None,
                 run: run.clone(),
                 member: member.clone(),
                 role,

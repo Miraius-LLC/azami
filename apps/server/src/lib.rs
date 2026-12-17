@@ -32,7 +32,9 @@ use axum::{
 use axum_server::{Handle, tls_rustls::RustlsConfig};
 use azami_application::RunPrincipal;
 use azami_core::{Hooks, ServerStarted};
-use azami_storage::{Backend, LedgerError, LedgerReaderLease, MigrationMode, Storage};
+use azami_storage::{
+    Backend, LedgerError, LedgerReaderLease, MIGRATION_STARTUP_BUDGET, MigrationMode, Storage,
+};
 use secrecy::{ExposeSecret as _, SecretString};
 use sha2::{Digest as _, Sha256};
 use subtle::ConstantTimeEq as _;
@@ -601,7 +603,7 @@ async fn migrate_at_startup(database_url: SecretString) -> io::Result<Storage> {
     Storage::open_ledger(
         database_url.expose_secret(),
         MigrationMode::Startup {
-            budget: STARTUP_BUDGET,
+            budget: MIGRATION_STARTUP_BUDGET,
         },
     )
     .await

@@ -520,6 +520,7 @@ async fn write(
                     by: source.endpoint.member.clone(),
                 },
                 LedgerActor {
+                    expected_placement_event: None,
                     member: Some(source.endpoint.member.clone()),
                     role: Some(source.role.clone()),
                     session_id: Some(scope.binding.session_id.clone()),

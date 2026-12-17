@@ -493,7 +493,7 @@ async fn sqlite_startup_keeps_the_connection_and_restores_its_busy_timeout() {
 
     migrate(
         &pool,
-        Some(Instant::now() + std::time::Duration::from_secs(10)),
+        Some(Instant::now() + crate::MIGRATION_STARTUP_BUDGET),
     )
     .await
     .unwrap();
@@ -628,7 +628,16 @@ async fn sqlite_applies_team_naming_migration_on_an_existing_ledger() {
         .find(|migration| migration.version == 16)
         .unwrap();
     expected.push((16, guides.checksum.to_vec()));
-    migrate(&pool, None).await.unwrap();
+    let through_picker = Migrator {
+        migrations: MIGRATIONS
+            .iter()
+            .filter(|migration| migration.version <= 16)
+            .cloned()
+            .collect::<Vec<_>>()
+            .into(),
+        ..Migrator::DEFAULT
+    };
+    migrate_with(&pool, &through_picker, None).await.unwrap();
     assert_eq!(history().await.unwrap(), expected);
     assert!(
         notices().await.unwrap() == before,
@@ -642,6 +651,13 @@ async fn sqlite_applies_team_naming_migration_on_an_existing_ledger() {
     .unwrap();
     assert_eq!(guides_for_existing_notices, 0);
 
+    let continuation = MIGRATIONS
+        .iter()
+        .find(|migration| migration.version == 17)
+        .unwrap();
+    expected.push((17, continuation.checksum.to_vec()));
+    migrate(&pool, startup_deadline()).await.unwrap();
+    assert_eq!(history().await.unwrap(), expected);
     migrate(&pool, startup_deadline()).await.unwrap();
     assert_eq!(history().await.unwrap(), expected);
 }

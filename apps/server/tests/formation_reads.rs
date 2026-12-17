@@ -70,12 +70,14 @@ async fn serves_committed_formation_reads_at_the_authenticated_boundary() {
         .await
         .unwrap();
     let principal = RunPrincipal::Member {
+        placement_event: None,
         run: run.clone(),
         member: member.clone(),
         role: role.clone(),
         binding: binding.clone(),
     };
     let stale_member = RunPrincipal::Member {
+        placement_event: None,
         run: run.clone(),
         member: member.clone(),
         role,

@@ -442,7 +442,7 @@ impl RunLifecycle {
         else {
             return Err(RunAuthorizationError::Denied.into());
         };
-        let event = command.event(
+        let mut event = command.event(
             RunTransition::IssueTask {
                 by: member.clone(),
                 task,
@@ -450,6 +450,7 @@ impl RunLifecycle {
             &actor,
             Some(binding),
         );
+        event.actor.expected_placement_event = principal.placement_event().map(str::to_owned);
         match self
             .storage
             .append_task_fenced_delivery(&event, binding, reserve)
@@ -549,7 +550,7 @@ impl RunLifecycle {
         else {
             return Err(RunAuthorizationError::Denied.into());
         };
-        let entry = command.event(
+        let mut entry = command.event(
             RunTransition::CloseTask {
                 by: member.clone(),
                 task: task.clone(),
@@ -557,6 +558,7 @@ impl RunLifecycle {
             &actor,
             Some(binding),
         );
+        entry.actor.expected_placement_event = principal.placement_event().map(str::to_owned);
         Ok(self
             .storage
             .append_task_close_with_admission(&entry, binding, confirm_lease, admission)
@@ -597,7 +599,8 @@ impl RunLifecycle {
             RunPrincipal::Member { binding, .. } => Some(binding),
             _ => None,
         };
-        let entry = command.event(RunTransition::CancelTask { task, reason }, &actor, expected);
+        let mut entry = command.event(RunTransition::CancelTask { task, reason }, &actor, expected);
+        entry.actor.expected_placement_event = principal.placement_event().map(str::to_owned);
         Ok(self
             .storage
             .append_task_cancellation_with_admission(&entry, &actor, expected, admission)
@@ -660,7 +663,7 @@ impl RunLifecycle {
                 },
                 revision,
                 changes,
-                intent_digest,
+                (intent_digest, principal.placement_event()),
                 binding_is_current,
             )
             .await?)
@@ -701,7 +704,7 @@ impl RunLifecycle {
             entries: changes.len(),
         })
         .chain(changes.iter().cloned().map(RunTransition::ChangeSeat));
-        let entries = azami_storage::seating_entries(
+        let mut entries = azami_storage::seating_entries(
             &SeatingCommand {
                 run: command.run,
                 command_id: command.command_id,
@@ -711,6 +714,7 @@ impl RunLifecycle {
             header,
             events,
         );
+        entries[0].actor.expected_placement_event = principal.placement_event().map(str::to_owned);
         Ok(self
             .storage
             .append_role_add_command(
@@ -807,7 +811,8 @@ impl RunLifecycle {
             RunPrincipal::Member { binding, .. } => Some(binding),
             _ => None,
         };
-        let entry = command.event(RunTransition::End, &actor, expected);
+        let mut entry = command.event(RunTransition::End, &actor, expected);
+        entry.actor.expected_placement_event = principal.placement_event().map(str::to_owned);
         Ok(self
             .storage
             .append_run_end_with_admission(&entry, &actor, expected, admission)
@@ -845,7 +850,7 @@ impl RunLifecycle {
             RunPrincipal::Member { binding, .. } => Some(binding),
             _ => None,
         };
-        let entry = command.event(
+        let mut entry = command.event(
             RunTransition::AbandonDeliveryInput {
                 delivery: delivery.clone(),
                 reason,
@@ -854,6 +859,7 @@ impl RunLifecycle {
             &actor,
             expected,
         );
+        entry.actor.expected_placement_event = principal.placement_event().map(str::to_owned);
         self.storage
             .append_delivery_input_abandonment(
                 &entry,
@@ -880,7 +886,8 @@ impl RunLifecycle {
             return Err(RunAuthorizationError::Denied.into());
         };
 
-        let event = command.event(transition(member.clone()), &actor, Some(binding));
+        let mut event = command.event(transition(member.clone()), &actor, Some(binding));
+        event.actor.expected_placement_event = principal.placement_event().map(str::to_owned);
         let result = match body {
             Some(body) => {
                 self.storage
@@ -973,6 +980,7 @@ impl RunCommand<'_> {
                 role,
                 session_id,
             } => LedgerActor {
+                expected_placement_event: None,
                 member: Some(member.clone()),
                 role: Some(role.clone()),
                 session_id: Some(session_id.clone()),

@@ -1,6 +1,8 @@
 //! Server state for the pane observations reported by one Node.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
+
+use azami_formation::SeatBinding;
 use std::time::SystemTime;
 use tokio::time::Instant;
 
@@ -10,6 +12,7 @@ pub struct SessionObservation {
     pub agent_runtime_id: Option<String>,
     pub activity: Option<String>,
     pub continuity_only: bool,
+    pub foreground_launch: Option<String>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -32,8 +35,18 @@ impl PaneObservation {
             .map(|session| session.session_id.as_str())
     }
 
+    pub(crate) fn foreground_launch(&self) -> Option<&str> {
+        self.session
+            .as_ref()
+            .and_then(|session| session.foreground_launch.as_deref())
+    }
+
     fn is_valid(&self) -> bool {
-        !self.pane_id.is_empty() && self.session_id().is_none_or(|id| !id.is_empty())
+        !self.pane_id.is_empty()
+            && self.session_id().is_none_or(|id| !id.is_empty())
+            && self.foreground_launch().is_none_or(|launch| {
+                launch.len() == 64 && launch.bytes().all(|byte| byte.is_ascii_hexdigit())
+            })
     }
 }
 
@@ -124,6 +137,7 @@ pub struct ObservationProjection {
     current: bool,
     last: Option<LastReport>,
     panes: HashMap<String, ProjectedPane>,
+    foreground_history: VecDeque<(SeatBinding, String)>,
 }
 
 impl ObservationProjection {
@@ -136,6 +150,7 @@ impl ObservationProjection {
             current: false,
             last: None,
             panes: HashMap::new(),
+            foreground_history: VecDeque::new(),
         }
     }
 
@@ -146,6 +161,7 @@ impl ObservationProjection {
             self.active = true;
             self.current = false;
             self.last = None;
+            self.foreground_history.clear();
         }
     }
 
@@ -318,7 +334,49 @@ impl ObservationProjection {
                 return ReportOutcome::SnapshotRequired;
             }
         }
+        let changed = match report {
+            ObservationReport::Snapshot(panes) => panes.as_slice(),
+            ObservationReport::PaneUpdated(pane) => std::slice::from_ref(pane),
+            _ => &[],
+        };
+        for pane in changed {
+            if let Some(launch) = pane.foreground_launch()
+                && let Some(session) = pane.session_id()
+                && pane.can_seat_or_deliver()
+            {
+                let entry = (
+                    SeatBinding {
+                        node_id: self.node_id.clone(),
+                        pane_id: pane.pane_id.clone(),
+                        session_id: session.into(),
+                    },
+                    launch.into(),
+                );
+                if let Some(index) = self
+                    .foreground_history
+                    .iter()
+                    .position(|seen| seen == &entry)
+                {
+                    self.foreground_history.remove(index);
+                } else if self.foreground_history.len() == 512 {
+                    self.foreground_history.pop_front();
+                }
+                self.foreground_history.push_back(entry);
+            }
+        }
         ReportOutcome::Accepted
+    }
+
+    pub(crate) fn observed_foreground(
+        &self,
+        candidate: &SeatBinding,
+        launch: &str,
+    ) -> Option<&SeatBinding> {
+        self.foreground_history
+            .iter()
+            .find_map(|(binding, observed_launch)| {
+                (binding == candidate && observed_launch == launch).then_some(binding)
+            })
     }
 
     fn project(
@@ -329,7 +387,9 @@ impl ObservationProjection {
         received_tick: Instant,
     ) -> ProjectedPane {
         let matching_binding = self.panes.get(&pane.pane_id).filter(|previous| {
-            self.current && previous.observation.session_id() == pane.session_id()
+            self.current
+                && previous.observation.session_id() == pane.session_id()
+                && previous.observation.foreground_launch() == pane.foreground_launch()
         });
         let revision = matching_binding.map_or_else(
             || BindingRevision {
@@ -362,6 +422,7 @@ mod tests {
             label: None,
             session: Some(SessionObservation {
                 continuity_only: false,
+                foreground_launch: None,
                 session_id: session_id.into(),
                 agent_runtime_id: None,
                 activity: None,
@@ -381,6 +442,49 @@ mod tests {
             ReportOutcome::Accepted
         );
         projection
+    }
+
+    #[test]
+    fn continuation_anchor_requires_a_foreground_observation_of_the_exact_launch() {
+        let mut projection = current_projection();
+        let mut anchor = SeatBinding {
+            node_id: NODE.into(),
+            pane_id: PANE.into(),
+            session_id: SESSION.into(),
+        };
+        let mut foreground = observed_pane(SESSION);
+        foreground.session.as_mut().unwrap().foreground_launch = Some("a".repeat(64));
+        projection.report(
+            NODE,
+            GENERATION,
+            2,
+            ObservationReport::PaneUpdated(foreground),
+        );
+        projection.report(
+            NODE,
+            GENERATION,
+            3,
+            ObservationReport::PaneUpdated(observed_pane("unrelated")),
+        );
+        assert_eq!(
+            projection.observed_foreground(&anchor, &"a".repeat(64)),
+            Some(&anchor)
+        );
+        assert_eq!(
+            projection.observed_foreground(&anchor, &"b".repeat(64)),
+            None
+        );
+        anchor.session_id = "unrelated".into();
+        assert_eq!(
+            projection.observed_foreground(&anchor, &"a".repeat(64)),
+            None
+        );
+        anchor.session_id = SESSION.into();
+        projection.reconnect("new-generation");
+        assert_eq!(
+            projection.observed_foreground(&anchor, &"a".repeat(64)),
+            None
+        );
     }
 
     #[test]

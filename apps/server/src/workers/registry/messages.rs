@@ -35,6 +35,15 @@ impl DeliveryRecovery {
             }
         };
         for offer in candidates {
+            if offer.continuation.is_some()
+                && !self
+                    .connections
+                    .capabilities(&self.node, &self.generation)?
+                    .iter()
+                    .any(|capability| capability == azami_protocol::WORKER_CONTINUATION_CAPABILITY)
+            {
+                continue;
+            }
             let guide = offer.coordinator_guide;
             if guide && !valid_coordinator_guide_team_id(&offer.team.0) {
                 continue;
@@ -113,6 +122,10 @@ impl DeliveryRecovery {
                     Err(error) => return Err(recovery_error(error)),
                 }
             }
+            let (continuation_member_id, continuation_moved) = offer.continuation.map_or_else(
+                || (String::new(), None),
+                |(member, moved)| (member, Some(moved)),
+            );
             return Ok(Some(Delivery {
                 delivery_id: offer.delivery.0,
                 run_id: offer.team.0,
@@ -131,6 +144,8 @@ impl DeliveryRecovery {
                     source_member_id: offer.source_member_id,
                     operator_sender: offer.operator_sender,
                     announcement: offer.announcement,
+                    continuation_member_id,
+                    continuation_moved,
                     // Field presence identifies a guide. Its text uses the Team ID.
                     coordinator_guide_team_name: guide.then(String::new),
                     ..Default::default()

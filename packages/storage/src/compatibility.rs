@@ -160,8 +160,14 @@ fn policy(backend: Backend, version: i64) -> Option<Policy> {
             additive_upgrade_bound: None,
             minimum: BASELINE_GENERATION,
         }),
-        // Team names add an empty projection and triggers on a fresh ledger,
-        // with no backfill. Keep the existing upgrade allowance.
+        // Continuation ordering, scope and results start in empty tables.
+        // The Worker-attributed rebind envelope has its own reader gate.
+        (Backend::Sqlite, 17) | (Backend::Postgres, 13) => Some(Policy {
+            fresh_bound: Duration::from_millis(250),
+            additive_upgrade_bound: Some(Duration::from_millis(250)),
+            minimum: BASELINE_GENERATION,
+        }),
+        // Team names add an empty projection and triggers on a fresh ledger.
         (Backend::Sqlite, 8) | (Backend::Postgres, 4) => Some(Policy {
             fresh_bound: Duration::from_millis(match backend {
                 Backend::Sqlite => 750,

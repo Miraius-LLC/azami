@@ -68,6 +68,7 @@ async fn seated_run_in(database: &str) -> Fixture {
         |_| true,
     ).await.unwrap();
     let principal = |member: &MemberId, role: &RoleId, binding: SeatBinding| RunPrincipal::Member {
+        placement_event: None,
         run: run.clone(),
         member: member.clone(),
         role: role.clone(),
@@ -377,6 +378,7 @@ async fn cancellation_after_handover_is_visible_to_the_successor() {
         .unwrap();
 
     let principal = RunPrincipal::Member {
+        placement_event: None,
         run: f.run.clone(),
         member: successor.clone(),
         role,
@@ -2395,12 +2397,14 @@ async fn task_list_cursor_tracks_team_and_seat_placement() {
 
     let operator = RunPrincipal::deployment_operator();
     let principal = |run: &RunId, role: &RoleId| RunPrincipal::Member {
+        placement_event: None,
         run: run.clone(),
         role: role.clone(),
         member: member.clone(),
         binding: binding.clone(),
     };
     let coordinator = RunPrincipal::Member {
+        placement_event: None,
         run: team.clone(),
         role: RoleId("coordinator".into()),
         member: MemberId("lead-other".into()),
