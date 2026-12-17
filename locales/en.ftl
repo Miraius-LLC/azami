@@ -1206,6 +1206,7 @@ cli-enrollment-approved = Approved. The requester can finish registration.
 cli-enrollment-registered = Registration is ready on { $origin }.
 cli-error-enrollment-terminal-required = An interactive terminal is required for this registration command.
 cli-error-enrollment-origin-mismatch = Set the effective Server origin to the exact registration origin and repeat the command.
+cli-error-enrollment-https-required = Use an HTTPS Server URL for code registration. To try a local HTTP Server, follow the legacy pairing steps in “Try a local SQLite server” in docs/getting-started.md.
 cli-error-enrollment-credential-override = Unset AZAMI_TOKEN before registering an Operator credential.
 cli-error-enrollment-store-unconfirmed = Check the local credential store and repeat the same command to resume registration.
 cli-error-enrollment-slot-busy = Wait for the other registration using this local slot.

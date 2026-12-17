@@ -76,6 +76,15 @@ impl Registration {
     }
 
     pub(super) async fn inspect(origin: &str, inspection: Inspection) -> Self {
+        if !origin.starts_with("https://") {
+            return Self {
+                diagnostics: vec![Failure::Enrollment {
+                    error: EnrollmentFailure::HttpsRequired,
+                    next: "azami setup".into(),
+                }],
+                ..Self::default()
+            };
+        }
         match code_enrollment::pending_setup(origin) {
             Ok(Some(resume)) => {
                 return Self {
@@ -300,6 +309,7 @@ pub(super) fn blocks_registration(error: &Failure) -> bool {
         error,
         Failure::Enrollment {
             error: EnrollmentFailure::Override
+                | EnrollmentFailure::HttpsRequired
                 | EnrollmentFailure::Origin
                 | EnrollmentFailure::WorkerOrigin,
             ..
