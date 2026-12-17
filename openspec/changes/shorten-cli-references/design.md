@@ -155,6 +155,28 @@ for a Task, including line breaks and the correlation trailer. The Task
 fixture includes its unchanged nine-character body. The before renderer
 was commit f38c62e9.
 
+### Separate continuation classification from receipt evidence
+
+An eight-hex-digit Delivery reference is sufficient for the continuation
+classifier. It treats any Azami marker, including one it cannot correlate, as
+input for which it must leave seats alone. A future public-only trailer can
+use a full Delivery ID if the Ledger cannot establish prefix uniqueness.
+
+A public reference cannot establish a receipt under the current native
+protocol. BeginDeliveryInput records permission before the Worker starts
+native submission. Neither the Codex queue process nor the Claude socket
+returns evidence that identifies the submitted input as the turn reported by
+the hook. A user submission in the same native session can reproduce a visible
+reference while a Delivery is admitted, even if native input has never been
+sent. Matching that reference and admission would allow a false
+TurnStarted and could settle an unresolved Delivery.
+
+Keep the current receipt challenge until the provider can supply independent
+submission evidence tied to the same Delivery and native turn, or until the
+product explicitly adopts public-only markers without this hook receipt on
+routes that lack such evidence. The continuation classifier does not require a
+receipt or a challenge to hold the seat in place.
+
 ### Resolve Tasks across the Ledger and pin the selected Team
 
 Use the same Ledger-wide uniqueness rule for Task references, with the
