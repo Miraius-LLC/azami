@@ -1362,6 +1362,8 @@ mod hook_install_tests {
 pub struct HookSubmission {
     pub session_id: String,
     pub prompt: String,
+    /// Present only on the qualified Claude hook payload.
+    pub claude_prompt_id: Option<String>,
 }
 
 /// Return the observed prompt and session for the acceptance event alone.
@@ -1371,15 +1373,34 @@ pub fn read_hook_submission(input: impl std::io::Read) -> Option<HookSubmission>
         hook_event_name: String,
         session_id: String,
         prompt: String,
+        #[serde(flatten)]
+        fields: serde_json::Map<String, serde_json::Value>,
     }
 
-    let event: Event = serde_json::from_reader(std::io::BufReader::new(input)).ok()?;
+    let mut event: Event = serde_json::from_reader(std::io::BufReader::new(input)).ok()?;
     if event.hook_event_name != "UserPromptSubmit" || event.session_id.trim().is_empty() {
         return None;
     }
+    let claude_prompt_id = if event.fields.len() == 4
+        && ["cwd", "permission_mode", "transcript_path"]
+            .into_iter()
+            .all(|field| {
+                event
+                    .fields
+                    .get(field)
+                    .is_some_and(serde_json::Value::is_string)
+            }) {
+        match event.fields.remove("prompt_id") {
+            Some(serde_json::Value::String(id)) => Some(id),
+            _ => None,
+        }
+    } else {
+        None
+    };
     Some(HookSubmission {
         session_id: event.session_id,
         prompt: event.prompt,
+        claude_prompt_id,
     })
 }
 
@@ -1398,6 +1419,25 @@ mod receipt_hook_input_tests {
         );
         assert!(read_hook_submission(json.replace("observed", " ").as_bytes()).is_none());
         assert!(read_hook_submission(&b"not json"[..]).is_none());
+    }
+
+    #[test]
+    fn a_changed_hook_payload_keeps_receipts_but_has_no_use_identity() {
+        let json = r#"{"hook_event_name":"UserPromptSubmit","session_id":"observed","prompt":"body","transcript_path":"fixture","cwd":"fixture","permission_mode":"default","prompt_id":"prompt"}"#;
+        assert_eq!(
+            read_hook_submission(json.as_bytes())
+                .unwrap()
+                .claude_prompt_id
+                .as_deref(),
+            Some("prompt")
+        );
+        let changed = json.replace(
+            r#""prompt_id":"prompt""#,
+            r#""prompt_id":"prompt","new_field":true"#,
+        );
+        let submission = read_hook_submission(changed.as_bytes()).unwrap();
+        assert!(submission.claude_prompt_id.is_none());
+        assert_eq!(submission.prompt, "body");
     }
 }
 
