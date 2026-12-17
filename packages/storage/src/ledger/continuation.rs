@@ -27,6 +27,9 @@ pub struct ContinuationUse<'a> {
     pub scope_revision: &'a str,
     pub expires_at_ms: i64,
     pub anchor_launch: &'a str,
+    pub anchor_transcript: &'a str,
+    pub destination_launch: &'a str,
+    pub destination_transcript: &'a str,
 }
 
 impl ContinuationUse<'_> {
@@ -35,6 +38,17 @@ impl ContinuationUse<'_> {
             || self.order <= 0
             || self.prompt.is_empty()
             || self.revision.is_empty()
+            || [
+                self.anchor_launch,
+                self.anchor_transcript,
+                self.destination_launch,
+                self.destination_transcript,
+            ]
+            .iter()
+            .any(|id| id.is_empty())
+            || (self.anchor == self.destination
+                && (self.anchor_launch, self.anchor_transcript)
+                    != (self.destination_launch, self.destination_transcript))
             || self.anchor.node_id != self.destination.node_id
             || [self.anchor, self.destination].into_iter().any(|binding| {
                 binding.node_id.is_empty()
@@ -56,6 +70,9 @@ impl ContinuationUse<'_> {
             self.revision,
             self.expires_at_ms,
             self.anchor_launch,
+            self.anchor_transcript,
+            self.destination_launch,
+            self.destination_transcript,
         ))
     }
 
@@ -273,13 +290,23 @@ async fn recorded(
     .transpose()
 }
 
+#[derive(FromRow)]
+struct StoredBranch {
+    launch: String,
+    transcript: String,
+    #[sqlx(flatten)]
+    lineage: Lineage,
+}
+
 async fn lineage_at(
     tx: &mut LedgerTransaction,
     binding: &SeatBinding,
+    launch: &str,
+    transcript: &str,
 ) -> Result<Option<Lineage>, LedgerError> {
-    query!(tx, |db| {
-        sqlx::query_as(
-            "SELECT l.lineage_id, l.head_pane, l.head_session, l.generation,
+    let branch = query!(tx, |db| {
+        sqlx::query_as::<_, StoredBranch>(
+            "SELECT b.launch, b.transcript, l.lineage_id, l.head_pane, l.head_session, l.generation,
                     l.use_order, l.placements
              FROM azami_continuation_branches b
              JOIN azami_continuation_lineages l USING (node_id, lineage_id)
@@ -291,7 +318,15 @@ async fn lineage_at(
         .fetch_optional(db)
         .await
     })
-    .map_err(|_| LedgerError::Read)
+    .map_err(|_| LedgerError::Read)?;
+    branch
+        .map(|branch| {
+            if branch.launch != launch || branch.transcript != transcript {
+                return Err(LedgerError::TargetSessionIneligible);
+            }
+            Ok(branch.lineage)
+        })
+        .transpose()
 }
 
 async fn plan(
@@ -301,7 +336,13 @@ async fn plan(
 ) -> Result<ContinuationPlan, LedgerError> {
     let intent = use_event.digest()?;
     authenticate(tx, credential, use_event).await?;
-    let lineage = lineage_at(tx, use_event.anchor).await?;
+    let lineage = lineage_at(
+        tx,
+        use_event.anchor,
+        use_event.anchor_launch,
+        use_event.anchor_transcript,
+    )
+    .await?;
     if lineage.as_ref().is_some_and(|lineage| {
         lineage.generation == use_event.generation && lineage.use_order >= use_event.order
     }) {
@@ -310,9 +351,14 @@ async fn plan(
     let target_baseline = if use_event.anchor == use_event.destination {
         None
     } else {
-        lineage_at(tx, use_event.destination)
-            .await?
-            .filter(|occupied| lineage.as_ref() != Some(occupied))
+        lineage_at(
+            tx,
+            use_event.destination,
+            use_event.destination_launch,
+            use_event.destination_transcript,
+        )
+        .await?
+        .filter(|occupied| lineage.as_ref() != Some(occupied))
     };
     if target_baseline.as_ref().is_some_and(|occupied| {
         occupied.placements.is_some()
@@ -514,6 +560,8 @@ async fn apply(
                 &destination.node_id,
                 &plan.source.pane_id,
                 &plan.source.session_id,
+                use_event.anchor_launch,
+                use_event.anchor_transcript,
             ))?
         };
         let scope = if moving {
@@ -545,16 +593,29 @@ async fn apply(
             .map(|result| result.rows_affected())
         })
         .map_err(|_| LedgerError::Write)?;
-        for branch in [use_event.anchor, destination] {
+        for (branch, launch, transcript) in [
+            (
+                use_event.anchor,
+                use_event.anchor_launch,
+                use_event.anchor_transcript,
+            ),
+            (
+                destination,
+                use_event.destination_launch,
+                use_event.destination_transcript,
+            ),
+        ] {
             query!(&mut tx.0, |db| {
                 sqlx::query(
-                    "INSERT INTO azami_continuation_branches (node_id, pane_id, session_id, lineage_id)
-                     VALUES ($1, $2, $3, $4)
+                    "INSERT INTO azami_continuation_branches (node_id, pane_id, session_id, launch, transcript, lineage_id)
+                     VALUES ($1, $2, $3, $4, $5, $6)
                      ON CONFLICT (node_id, pane_id, session_id) DO UPDATE SET lineage_id = excluded.lineage_id",
                 )
                 .bind(&branch.node_id)
                 .bind(&branch.pane_id)
                 .bind(&branch.session_id)
+                .bind(launch)
+                .bind(transcript)
                 .bind(&lineage)
                 .execute(db).await
                 .map(|result| result.rows_affected())

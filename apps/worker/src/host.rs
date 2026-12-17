@@ -299,13 +299,26 @@ impl ObservationReports {
     }
 }
 
-pub(crate) fn foreground_launch((pid, start): (u32, std::num::NonZeroU64)) -> String {
+pub(crate) fn foreground_launch((pid, start): (u32, std::num::NonZeroU64)) -> Option<String> {
     use sha2::{Digest as _, Sha256};
 
     let mut digest = Sha256::new();
+    // Linux start times are relative to boot, unlike the macOS process timestamp.
+    #[cfg(target_os = "linux")]
+    {
+        static BOOT_ID: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+        let boot_id = BOOT_ID
+            .get_or_init(|| {
+                std::fs::read_to_string("/proc/sys/kernel/random/boot_id")
+                    .ok()
+                    .filter(|value| !value.trim().is_empty())
+            })
+            .as_ref()?;
+        digest.update(boot_id.trim().as_bytes());
+    }
     digest.update(pid.to_be_bytes());
     digest.update(start.get().to_be_bytes());
-    hex::encode(digest.finalize())
+    Some(hex::encode(digest.finalize()))
 }
 
 fn observed_pane(
@@ -323,7 +336,7 @@ fn observed_pane(
             .map(|definition| definition.id.as_str().to_owned()),
         activity: session.activity.clone(),
         continuity_only,
-        foreground_launch: launch.map(foreground_launch),
+        foreground_launch: launch.and_then(foreground_launch),
         ..ObservedSession::default()
     });
     ObservedPane {

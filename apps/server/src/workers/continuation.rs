@@ -46,6 +46,8 @@ impl WorkerTransport {
             || !bounded(generation)
             || !digest_text(&request.foreground_launch)
             || !digest_text(&request.anchor_launch)
+            || !digest_text(&request.anchor_transcript)
+            || !digest_text(&request.destination_transcript)
             || request.prompt_expires_at_ms <= 0
             || (action != Action::Observe
                 && (!digest_text(&request.destination_revision)
@@ -108,6 +110,9 @@ impl WorkerTransport {
             scope_revision: &request.scope_revision,
             expires_at_ms: request.prompt_expires_at_ms,
             anchor_launch: &request.anchor_launch,
+            anchor_transcript: &request.anchor_transcript,
+            destination_launch: &request.foreground_launch,
+            destination_transcript: &request.destination_transcript,
         };
         let credential = (origin, &digest);
         if action == Action::Lookup {

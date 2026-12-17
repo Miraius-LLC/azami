@@ -485,6 +485,8 @@ message ClaimContinuationSeatRequest {
   string foreground_launch = 9;
   string anchor_launch = 10;
   int64 prompt_expires_at_ms = 11;
+  string anchor_transcript = 12;
+  string destination_transcript = 13;
 }
 
 message ClaimContinuationSeatResponse {

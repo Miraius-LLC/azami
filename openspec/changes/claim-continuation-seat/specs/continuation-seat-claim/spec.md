@@ -27,13 +27,14 @@ Genuine reports SHALL use the existing Delivery evidence checks.
 - **THEN** it does not move the seat even before its Receipt commits or when the correlation cannot be verified
 - **AND** any genuine Receipt is recorded on its original Delivery
 
-### Requirement: Exclude Claude-generated notifications
+### Requirement: Exclude recognized automatic notifications
 
-The hook SHALL classify explicit and peer input, Claude-generated
-notifications, and unknown input locally. It SHALL forward only
-classification and hook identity, without the prompt body. An unknown
-Claude version, changed hook format or undetermined origin SHALL NOT
-move seats.
+The hook SHALL classify the input locally and forward only classification
+and hook identity without the prompt body. Known completion envelopes,
+whitespace, other input starting with `<`, unsupported Claude versions,
+and changed hook formats SHALL NOT move seats. Qualifying unmarked
+plaintext on an eligible branch MAY move seats without an independent
+assertion of who sent it.
 
 #### Scenario: A retained background command completes after a foreground switch
 
@@ -43,8 +44,15 @@ move seats.
 
 #### Scenario: Notification evidence cannot be classified
 
-- **WHEN** the version or hook format is unsupported or the hook cannot establish the input class
+- **WHEN** the version or hook format is unsupported
 - **THEN** no seat is moved
+
+#### Scenario: An indistinguishable plain automatic input is counted
+
+- **WHEN** an automatic submission has the same qualifying plain input shape as user or peer input
+- **THEN** the observed branch may move the seat
+- **AND** until the seat moves again, the replacement placement may receive Deliveries and exercise Member authority
+- **AND** a later move does not undo those effects
 
 ### Requirement: Verify foreground attachment
 
@@ -89,6 +97,19 @@ Role.
 - **WHEN** an event is from another Node, another UID or an unrelated window on the same account
 - **THEN** it cannot move any of the source seats
 
+### Requirement: Scope delegated continuation authority to the enrolled Node
+
+Node enrollment SHALL authorize its registered Worker to request moves of
+eligible seats on that Node using local foreground and lineage checks.
+The Server SHALL use the Worker as the authority for those local facts.
+The delegation SHALL NOT authorize another Node or widen ordinary Owner
+or Coordinator permissions.
+
+#### Scenario: An enrolled Worker presents a continuation claim
+
+- **WHEN** the authenticated Worker presents matching observations and lineage evidence for its own Node
+- **THEN** the Server may move eligible seats without separate Owner or Coordinator approval
+
 ### Requirement: Resolve the source anchor from Server observations
 
 The source anchor SHALL resolve to a foreground session the Server
@@ -104,6 +125,22 @@ connection generation.
 
 - **WHEN** the observed session changes within the same process without positive evidence linking that session to the seated conversation
 - **THEN** neither the previous placement nor its pending Delivery moves
+
+### Requirement: Bind persisted branches to their launch and transcript
+
+The Ledger SHALL persist the process launch and a transcript file
+identifier for each continuation branch. Existing anchor and destination
+branches SHALL match both identifiers before the writer may use their lineage.
+
+#### Scenario: A restarted process reuses a stored pane and session
+
+- **WHEN** the current Worker observes the same pane and session in a different process launch after losing its local history
+- **THEN** the claim does not reattach to the stored branch or move seats
+
+#### Scenario: The transcript has been replaced
+
+- **WHEN** a claim names a stored branch with a different transcript file identity
+- **THEN** the claim does not reattach to the stored branch or move seats
 
 ### Requirement: Keep first-hook identity and Worker ingress order
 

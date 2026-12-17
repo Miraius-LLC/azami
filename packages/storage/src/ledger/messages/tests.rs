@@ -3371,7 +3371,10 @@ async fn continuation_contract(storage: Storage) {
         revision: "revision-b",
         scope_revision: "original-scope",
         expires_at_ms: now + 30_000,
-        anchor_launch: "launch",
+        anchor_launch: "launch-a",
+        anchor_transcript: "transcript-a",
+        destination_launch: "launch-b",
+        destination_transcript: "transcript-b",
     };
     let old = ContinuationUse {
         order: 1,
@@ -3505,9 +3508,62 @@ async fn continuation_contract(storage: Storage) {
     let lead_id = MemberId("lead".into());
     let b_rows = storage.read_run_events(&team).await.unwrap();
     let b_placement = crate::placement_event_id(&b_rows, &lead_id).unwrap();
+    // Simulate a Worker that lost its local history and now proposes A as
+    // both endpoints. The persisted branch must not lead it to B's seats.
+    for (launch, transcript) in [
+        ("new-launch-a", "transcript-a"),
+        ("launch-a", "replaced-transcript-a"),
+    ] {
+        let recreated = ContinuationUse {
+            anchor: &a,
+            destination: &a,
+            anchor_launch: launch,
+            destination_launch: launch,
+            anchor_transcript: transcript,
+            destination_transcript: transcript,
+            generation: "new-worker-generation",
+            order: 1,
+            prompt: "recreated-anchor",
+            revision: "new-observation-a",
+            ..first
+        };
+        assert!(matches!(
+            storage.plan_continuation(credential, &recreated).await,
+            Err(LedgerError::TargetSessionIneligible)
+        ));
+        assert_eq!(
+            storage
+                .recorded_continuation(credential, &recreated)
+                .await
+                .unwrap(),
+            None
+        );
+    }
+    let replacement_target = ContinuationUse {
+        anchor: &b,
+        destination: &a,
+        anchor_launch: "launch-b",
+        anchor_transcript: "transcript-b",
+        destination_launch: "launch-a",
+        destination_transcript: "replaced-transcript-a",
+        order: 3,
+        prompt: "replacement-target",
+        ..first
+    };
+    assert!(matches!(
+        storage
+            .plan_continuation(credential, &replacement_target)
+            .await,
+        Err(LedgerError::TargetSessionIneligible)
+    ));
+    assert_eq!(storage.read_run_events(&team).await.unwrap(), b_rows);
     let second = ContinuationUse {
         anchor: &b,
         destination: &c,
+        anchor_launch: "launch-b",
+        anchor_transcript: "transcript-b",
+        destination_launch: "launch-c",
+        destination_transcript: "transcript-c",
         order: 3,
         prompt: "second",
         revision: "revision-c",
@@ -3535,6 +3591,8 @@ async fn continuation_contract(storage: Storage) {
     let same = ContinuationUse {
         destination: &c,
         anchor: &c,
+        anchor_launch: "launch-c",
+        anchor_transcript: "transcript-c",
         order: 5,
         prompt: "same",
         ..second
@@ -3575,6 +3633,8 @@ async fn continuation_contract(storage: Storage) {
     let returned = ContinuationUse {
         anchor: &a,
         destination: &a,
+        destination_launch: "launch-a",
+        destination_transcript: "transcript-a",
         order: 6,
         prompt: "returned",
         revision: "revision-a",

@@ -29,8 +29,11 @@ notifications matching the known envelope do not count, even when
 they carry the current session marker and a prompt ID. Exclude whitespace
 and other input starting with `<`. Plain automatic input with the same
 version, hook shape and body class as a person's submission can be
-indistinguishable. Accept this residual risk because the next qualifying
-human input on the intended branch can return the seat.
+indistinguishable. The deployment accepts this risk. A qualifying human
+input on the intended branch can return the seat. In the meantime the
+new placement can receive Deliveries, issue Member credentials, and
+perform operations allowed by that Member's Role. A later move leaves
+those effects in place.
 
 ### Extend the existing hook entry
 
@@ -43,8 +46,8 @@ the recognized native wrapper, if present. Treat the notification envelope
 as excluded even if its body is malformed. Never promote ambiguous
 structured input to explicit use. Gate classification on the verified
 Claude version and recognized hook payload shape. An unsupported version,
-changed shape or undetermined origin returns unknown and cannot move a
-seat, including when the version cannot be established. Require the
+changed shape or unsupported structured input cannot move a seat,
+including when the version cannot be established. Require the
 explicit-input and completion controls to pass before qualifying a new
 version or payload format.
 
@@ -100,16 +103,29 @@ if full evidence arrives within the observation window. Cancel it on
 Claude process replacement, Worker generation change or expiry. Otherwise wait for a
 new unmarked prompt. Never replay transcript history.
 
-The enrolled Worker is the Node's trusted agent for local foreground,
-kernel identity, Claude hook and lineage checks. The Server does not
-independently attest the Node's processes, user-owned transcripts or
-the origin of plaintext prompts. The Worker can present a candidate
-anchor within its own Node, and the Server resolves it against its
-previously recorded foreground observations for the exact pane, launch
-and session in the authenticated connection generation. Only this
-observed binding, and the Ledger's recorded lineage head and placement
-Events, establish the source. An observation from another generation
-cannot authorize the move.
+Enrolling a Node authorizes its registered Worker to move eligible
+seats on that Node through continuation claims. The Worker is the
+trusted authority for local foreground attachment, kernel identity,
+hook classification and conversation lineage. The Server checks its
+recorded observations and Ledger bindings and does not independently
+attest local hook origin or lineage. This delegation has no authority
+over another Node and leaves ordinary Owner and Coordinator permissions
+unchanged.
+
+The Server resolves the proposed anchor against its recorded
+foreground pane, launch and session in the authenticated connection
+generation. A persisted branch pins both the process launch and a
+digest of the open transcript's device, inode and creation timestamp.
+A filesystem without creation timestamps cannot qualify an automatic
+move. The process launch includes the operating system's boot identity
+when process start times are relative to boot. The writer
+compares both identifiers for any existing anchor or destination
+before using the stored lineage. A reused pane and Claude UUID cannot
+attach a fresh process to an earlier branch. A replaced transcript
+requires explicit seat recovery. The Worker validates the fork
+source's observed identity on the open file and reads ancestry through
+that same descriptor. The destination identity is captured on the
+descriptor used to read the destination's ancestry.
 
 The shared ledger writer compares and records the highest verified
 use order for the conversation lineage within its current Worker
@@ -186,3 +202,12 @@ or conflict, with no prompt text. Resolve it against the current coordinator pla
 if the coordinator is moving it reaches the new branch. Its own
 framed input and authenticated Receipt follow the ordinary Delivery
 path and are subject to the same exclusion from use.
+
+### Apply Picker before Continuation on existing Ledgers
+
+Batch 36 can apply batch 37's rebind references at startup. Picker's
+notice migration requires an explicit upgrade for an existing Ledger.
+A Ledger at the Picker prefix can apply Continuation at startup.
+The development candidate that applied Continuation while skipping
+Picker, or applied the earlier Continuation SQL with a different
+checksum, is outside that upgrade history.

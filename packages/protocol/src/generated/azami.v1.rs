@@ -8263,6 +8263,10 @@ pub struct ClaimContinuationSeatRequest {
     pub anchor_launch: ::buffa::alloc::string::String,
     /// Field 11: `prompt_expires_at_ms`
     pub prompt_expires_at_ms: i64,
+    /// Field 12: `anchor_transcript`
+    pub anchor_transcript: ::buffa::alloc::string::String,
+    /// Field 13: `destination_transcript`
+    pub destination_transcript: ::buffa::alloc::string::String,
     #[doc(hidden)]
     pub __buffa_unknown_fields: ::buffa::UnknownFields,
 }
@@ -8280,6 +8284,8 @@ impl ::core::fmt::Debug for ClaimContinuationSeatRequest {
             .field("foreground_launch", &self.foreground_launch)
             .field("anchor_launch", &self.anchor_launch)
             .field("prompt_expires_at_ms", &self.prompt_expires_at_ms)
+            .field("anchor_transcript", &self.anchor_transcript)
+            .field("destination_transcript", &self.destination_transcript)
             .finish()
     }
 }
@@ -8370,6 +8376,17 @@ impl ::buffa::Message for ClaimContinuationSeatRequest {
                     + ::buffa::types::int64_encoded_len(self.prompt_expires_at_ms)
                         as u64;
         }
+        if !self.anchor_transcript.is_empty() {
+            size
+                += 1u64
+                    + ::buffa::types::string_encoded_len(&self.anchor_transcript) as u64;
+        }
+        if !self.destination_transcript.is_empty() {
+            size
+                += 1u64
+                    + ::buffa::types::string_encoded_len(&self.destination_transcript)
+                        as u64;
+        }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
         ::buffa::saturate_size(size)
     }
@@ -8425,6 +8442,12 @@ impl ::buffa::Message for ClaimContinuationSeatRequest {
         }
         if self.prompt_expires_at_ms != 0i64 {
             ::buffa::types::put_int64_field(11u32, self.prompt_expires_at_ms, buf);
+        }
+        if !self.anchor_transcript.is_empty() {
+            ::buffa::types::put_string_field(12u32, &self.anchor_transcript, buf);
+        }
+        if !self.destination_transcript.is_empty() {
+            ::buffa::types::put_string_field(13u32, &self.destination_transcript, buf);
         }
         self.__buffa_unknown_fields.write_to(buf);
     }
@@ -8526,6 +8549,20 @@ impl ::buffa::Message for ClaimContinuationSeatRequest {
                 )?;
                 self.prompt_expires_at_ms = ::buffa::types::decode_int64(buf)?;
             }
+            12u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(&mut self.anchor_transcript, buf)?;
+            }
+            13u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(&mut self.destination_transcript, buf)?;
+            }
             _ => {
                 self.__buffa_unknown_fields
                     .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
@@ -8545,6 +8582,8 @@ impl ::buffa::Message for ClaimContinuationSeatRequest {
         self.foreground_launch.clear();
         self.anchor_launch.clear();
         self.prompt_expires_at_ms = 0i64;
+        self.anchor_transcript.clear();
+        self.destination_transcript.clear();
         self.__buffa_unknown_fields.clear();
     }
 }
@@ -41753,6 +41792,10 @@ pub mod __buffa {
             pub anchor_launch: &'a str,
             /// Field 11: `prompt_expires_at_ms`
             pub prompt_expires_at_ms: i64,
+            /// Field 12: `anchor_transcript`
+            pub anchor_transcript: &'a str,
+            /// Field 13: `destination_transcript`
+            pub destination_transcript: &'a str,
             pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
         }
         impl<'a> ::buffa::MessageView<'a> for ClaimContinuationSeatRequestView<'a> {
@@ -41912,6 +41955,22 @@ pub mod __buffa {
                             &mut cur,
                         )?;
                     }
+                    12u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        view.anchor_transcript = ::buffa::types::borrow_str(&mut cur)?;
+                    }
+                    13u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        view.destination_transcript = ::buffa::types::borrow_str(
+                            &mut cur,
+                        )?;
+                    }
                     _ => {
                         ::buffa::encoding::skip_field_depth(tag, &mut cur, ctx.depth())?;
                         let span_len = before_tag.len() - cur.len();
@@ -41968,6 +42027,8 @@ pub mod __buffa {
                     foreground_launch: self.foreground_launch.to_string(),
                     anchor_launch: self.anchor_launch.to_string(),
                     prompt_expires_at_ms: self.prompt_expires_at_ms,
+                    anchor_transcript: self.anchor_transcript.to_string(),
+                    destination_transcript: self.destination_transcript.to_string(),
                     __buffa_unknown_fields: self
                         .__buffa_unknown_fields
                         .to_owned()?
@@ -42053,6 +42114,19 @@ pub mod __buffa {
                                 self.prompt_expires_at_ms,
                             ) as u64;
                 }
+                if !self.anchor_transcript.is_empty() {
+                    size
+                        += 1u64
+                            + ::buffa::types::string_encoded_len(&self.anchor_transcript)
+                                as u64;
+                }
+                if !self.destination_transcript.is_empty() {
+                    size
+                        += 1u64
+                            + ::buffa::types::string_encoded_len(
+                                &self.destination_transcript,
+                            ) as u64;
+                }
                 size += self.__buffa_unknown_fields.encoded_len() as u64;
                 ::buffa::saturate_size(size)
             }
@@ -42119,6 +42193,20 @@ pub mod __buffa {
                     ::buffa::types::put_int64_field(
                         11u32,
                         self.prompt_expires_at_ms,
+                        buf,
+                    );
+                }
+                if !self.anchor_transcript.is_empty() {
+                    ::buffa::types::put_string_field(
+                        12u32,
+                        &self.anchor_transcript,
+                        buf,
+                    );
+                }
+                if !self.destination_transcript.is_empty() {
+                    ::buffa::types::put_string_field(
+                        13u32,
+                        &self.destination_transcript,
                         buf,
                     );
                 }
@@ -42289,6 +42377,16 @@ pub mod __buffa {
             #[must_use]
             pub fn prompt_expires_at_ms(&self) -> i64 {
                 self.0.reborrow().prompt_expires_at_ms
+            }
+            /// Field 12: `anchor_transcript`
+            #[must_use]
+            pub fn anchor_transcript(&self) -> &'_ str {
+                self.0.reborrow().anchor_transcript
+            }
+            /// Field 13: `destination_transcript`
+            #[must_use]
+            pub fn destination_transcript(&self) -> &'_ str {
+                self.0.reborrow().destination_transcript
             }
         }
         impl ::core::convert::From<

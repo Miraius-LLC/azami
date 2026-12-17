@@ -374,6 +374,9 @@ pub struct ClaudeHookCaller {
     pub ancestry: Vec<(u32, NonZeroU64)>,
 }
 
+/// Device, inode, creation seconds and nanoseconds for an open transcript.
+pub type ClaudeTranscriptId = [u64; 4];
+
 /// Live foreground identity and process start marker for a verified use hook.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ForegroundClaudePrompt {
@@ -381,6 +384,8 @@ pub struct ForegroundClaudePrompt {
     pub anchor_target: TargetId,
     pub anchor_binding: SessionId,
     pub anchor_process: (u32, NonZeroU64),
+    pub anchor_transcript: Option<ClaudeTranscriptId>,
+    pub transcript: Option<ClaudeTranscriptId>,
     pub process_id: u32,
     pub process_generation: NonZeroU64,
 }

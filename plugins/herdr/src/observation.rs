@@ -985,45 +985,6 @@ mod tests {
 
     use super::*;
 
-    #[tokio::test]
-    async fn opening_pane_prompt_stops_if_the_session_changed() {
-        let directory = tempfile::tempdir_in("/tmp").unwrap();
-        let socket = directory.path().join("herdr.sock");
-        let listener = UnixListener::bind(&socket).unwrap();
-        let mock = tokio::spawn(async move {
-            let (stream, _) = listener.accept().await.unwrap();
-            let mut stream = BufReader::new(stream);
-            let mut line = String::new();
-            stream.read_line(&mut line).await.unwrap();
-            assert_eq!(
-                serde_json::from_str::<Value>(&line).unwrap()["method"],
-                "session.snapshot"
-            );
-            stream.get_mut().write_all(concat!(
-                r#"{"id":"snapshot","result":{"type":"session_snapshot","snapshot":{"panes":[{"pane_id":"lead","agent_session":{"agent":"codex","source":"fixture","kind":"id","value":"replacement"}}]}}}"#,
-                "\n",
-            ).as_bytes()).await.unwrap();
-            line.clear();
-            assert_eq!(stream.read_line(&mut line).await.unwrap(), 0);
-            listener
-        });
-        assert!(
-            prompt_opening_pane(
-                &socket,
-                "lead",
-                r#"["fixture","codex","original"]"#,
-                "guide"
-            )
-            .await
-            .is_err()
-        );
-        let listener = mock.await.unwrap().into_std().unwrap();
-        assert_eq!(
-            listener.accept().unwrap_err().kind(),
-            std::io::ErrorKind::WouldBlock
-        );
-    }
-
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     #[test]
     fn a_clear_requires_matching_end_and_start_from_the_observed_launch() {
@@ -1044,6 +1005,8 @@ mod tests {
             anchor_target: target.clone(),
             anchor_binding: cleared.binding.clone(),
             anchor_process: process,
+            anchor_transcript: None,
+            transcript: None,
             process_id: process.0,
             process_generation: process.1,
         };

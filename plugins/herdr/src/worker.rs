@@ -234,15 +234,16 @@ impl WorkerHost for HerdrWorkerHost {
                             return Ok(None);
                         };
                         let history = self.launches.history();
-                        let anchor = if let Some(clear) = self.launches.clear_anchor(&prompt) {
-                            Some(clear)
-                        } else {
-                            resolve_continuation_anchor(&prompt, &history).await?
-                        };
-                        if let Some(anchor) = anchor {
+                        let clear = self.launches.clear_anchor(&prompt);
+                        if let Some((anchor, target)) =
+                            resolve_continuation_anchor(&prompt, &history, clear).await?
+                            && let Some(source) = anchor.transcript
+                        {
                             prompt.anchor_target = anchor.target;
                             prompt.anchor_binding = anchor.binding;
                             prompt.anchor_process = anchor.process;
+                            prompt.anchor_transcript = Some(source.id);
+                            prompt.transcript = Some(target.id);
                             self.launches.refresh();
                             return Ok(Some(prompt));
                         }
@@ -265,10 +266,20 @@ impl WorkerHost for HerdrWorkerHost {
                 return Ok(false);
             };
             self.launches.refresh();
-            Ok(observed.identity == prompt.identity
-                && observed.generation() == (prompt.process_id, prompt.process_generation)
-                && !observed.continuity_only
-                && observed.version.as_deref() == Some("2.1.348"))
+            if observed.identity != prompt.identity
+                || observed.generation() != (prompt.process_id, prompt.process_generation)
+                || observed.continuity_only
+                || observed.version.as_deref() != Some("2.1.348")
+            {
+                return Ok(false);
+            }
+            let process = observed.generation();
+            let session = prompt.identity.id.clone();
+            let transcript =
+                tokio::task::spawn_blocking(move || observed_claude_transcript(process, &session))
+                    .await
+                    .map_err(|_| HostUnavailable)?;
+            Ok(transcript.is_some_and(|transcript| Some(transcript.id) == prompt.transcript))
         })
     }
 
@@ -487,18 +498,35 @@ async fn capture_hook_ancestry(
 async fn resolve_continuation_anchor(
     prompt: &ForegroundClaudePrompt,
     history: &[crate::observation::ClaudeLaunch],
-) -> Result<Option<crate::observation::ClaudeLaunch>, HostUnavailable> {
+    clear: Option<crate::observation::ClaudeLaunch>,
+) -> Result<Option<(crate::observation::ClaudeLaunch, ClaudeTranscript)>, HostUnavailable> {
     let prompt = prompt.clone();
     let history = history.to_vec();
-    tokio::task::spawn_blocking(move || continuation_anchor(&prompt, &history))
-        .await
-        .map_err(|_| HostUnavailable)
+    tokio::task::spawn_blocking(move || {
+        let process = (prompt.process_id, prompt.process_generation);
+        let config = claude_process_config(process.0)?;
+        let path = claude_transcript(&config, &prompt.identity.id)?;
+        let (target, mut destination) = ClaudeTranscript::open(path)?;
+        let anchor = if let Some(clear) = clear {
+            clear.transcript.as_ref()?.open_matching()?;
+            clear
+        } else {
+            continuation_anchor(&prompt, &history, &config, &target, &mut destination)?
+        };
+        let uid = worker_effective_uid()?;
+        (process_stamp(process.0, uid)?.0 == process.1).then_some((anchor, target))
+    })
+    .await
+    .map_err(|_| HostUnavailable)
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 fn continuation_anchor(
     prompt: &ForegroundClaudePrompt,
     history: &[crate::observation::ClaudeLaunch],
+    config: &Path,
+    target: &ClaudeTranscript,
+    destination: &mut std::fs::File,
 ) -> Option<crate::observation::ClaudeLaunch> {
     use crate::observation::{ClaudeLaunch, matches_claude_session};
 
@@ -548,25 +576,23 @@ fn continuation_anchor(
         if sources.any(|other| other.target != anchor.target) {
             return None;
         }
-        let config = claude_process_config(process.0)?;
-        let source = ClaudeTranscript::resolve(&config, source_id)?;
-        if anchor.transcript.as_ref() != Some(&source) {
-            return None;
-        }
+        let captured = anchor.transcript.as_ref()?;
         if source_path.extension().is_some_and(|ext| ext == "jsonl")
-            && source_path.canonicalize().ok()? != source.path
+            && source_path.canonicalize().ok()? != captured.path
         {
             return None;
         }
         if fork {
-            if source_id == prompt.identity.id {
+            if source_id == prompt.identity.id
+                || claude_transcript(config, source_id)? != captured.path
+            {
                 return None;
             }
-            let destination = claude_transcript(&config, &prompt.identity.id)?;
-            if !shares_transcript_ancestry(&source.path, &destination) {
+            let source = captured.open_matching()?;
+            if !shares_transcript_ancestry(source, destination) {
                 return None;
             }
-        } else if source_id != prompt.identity.id {
+        } else if source_id != prompt.identity.id || captured != target {
             return None;
         }
         if !fork
@@ -590,7 +616,7 @@ fn continuation_anchor(
         target: prompt.identity.target.clone(),
         binding: prompt.identity.binding.clone(),
         process,
-        transcript: None,
+        transcript: Some(target.clone()),
     })
 }
 
@@ -598,22 +624,44 @@ fn continuation_anchor(
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct ClaudeTranscript {
     path: PathBuf,
-    device: u64,
-    inode: u64,
+    id: azami_plugin::worker::ClaudeTranscriptId,
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 impl ClaudeTranscript {
-    fn resolve(config: &Path, session: &str) -> Option<Self> {
+    fn open(path: PathBuf) -> Option<(Self, std::fs::File)> {
+        use rustix::fs::{Mode, OFlags, open};
         use std::os::unix::fs::MetadataExt as _;
 
-        let path = claude_transcript(config, session)?;
-        let metadata = std::fs::symlink_metadata(&path).ok()?;
-        metadata.is_file().then_some(Self {
-            path,
-            device: metadata.dev(),
-            inode: metadata.ino(),
-        })
+        let file = std::fs::File::from(
+            open(
+                &path,
+                OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK,
+                Mode::empty(),
+            )
+            .ok()?,
+        );
+        let metadata = file.metadata().ok()?;
+        if !metadata.is_file() {
+            return None;
+        }
+        let created = metadata
+            .created()
+            .ok()?
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()?;
+        let id = [
+            metadata.dev(),
+            metadata.ino(),
+            created.as_secs(),
+            u64::from(created.subsec_nanos()),
+        ];
+        Some((Self { path, id }, file))
+    }
+
+    fn open_matching(&self) -> Option<std::fs::File> {
+        let (opened, file) = Self::open(self.path.clone())?;
+        (opened.id == self.id).then_some(file)
     }
 }
 
@@ -626,7 +674,8 @@ pub(crate) fn observed_claude_transcript(
     if process_stamp(pid, uid)?.0 != generation {
         return None;
     }
-    let transcript = ClaudeTranscript::resolve(&claude_process_config(pid)?, session)?;
+    let config = claude_process_config(pid)?;
+    let (transcript, _) = ClaudeTranscript::open(claude_transcript(&config, session)?)?;
     (process_stamp(pid, uid)?.0 == generation).then_some(transcript)
 }
 
@@ -693,7 +742,7 @@ fn claude_transcript(config: &Path, session: &str) -> Option<PathBuf> {
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
-fn shares_transcript_ancestry(source: &Path, destination: &Path) -> bool {
+fn shares_transcript_ancestry(source: std::fs::File, destination: &mut std::fs::File) -> bool {
     use std::collections::HashSet;
 
     let mut ancestors = HashSet::new();
@@ -725,23 +774,11 @@ struct TranscriptRecord {
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 fn transcript_records(
-    path: &Path,
+    file: impl std::io::Read,
     mut found: impl FnMut(TranscriptRecord) -> bool,
 ) -> Option<bool> {
-    use rustix::fs::{Mode, OFlags, open};
-    use std::io::{BufRead as _, BufReader, Read as _};
+    use std::io::{BufRead as _, BufReader};
 
-    let file = std::fs::File::from(
-        open(
-            path,
-            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK,
-            Mode::empty(),
-        )
-        .ok()?,
-    );
-    if !file.metadata().ok()?.is_file() {
-        return None;
-    }
     for line in BufReader::new(file.take(2 * 1024 * 1024)).split(b'\n') {
         if let Ok(record) = serde_json::from_slice::<TranscriptRecord>(&line.ok()?)
             && found(record)
@@ -956,6 +993,8 @@ impl ClaudeObservation {
             anchor_target: self.identity.target.clone(),
             anchor_binding: self.identity.binding.clone(),
             anchor_process: self.generation(),
+            anchor_transcript: None,
+            transcript: None,
             identity: self.identity,
             process_id: self.foreground.pid,
             process_generation: self.foreground.generation,
@@ -1370,11 +1409,24 @@ mod tests {
             anchor_target: target,
             anchor_binding: identity.binding.clone(),
             anchor_process: (pid, generation),
+            anchor_transcript: None,
+            transcript: None,
             process_id: pid,
             process_generation: generation,
             identity,
         };
-        let candidate = continuation_anchor(&prompt, std::slice::from_ref(&original)).unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("unrelated.jsonl");
+        std::fs::write(&path, "{}\n").unwrap();
+        let (target, mut file) = ClaudeTranscript::open(path).unwrap();
+        let candidate = continuation_anchor(
+            &prompt,
+            std::slice::from_ref(&original),
+            directory.path(),
+            &target,
+            &mut file,
+        )
+        .unwrap();
         assert_eq!(candidate.binding, prompt.identity.binding);
         assert_ne!(candidate.binding, original.binding);
     }
@@ -1390,11 +1442,26 @@ mod tests {
             "{\"uuid\":\"second\",\"parentUuid\":\"first\"}\n",
         );
         std::fs::write(&source, ancestry).unwrap();
-        assert!(!shares_transcript_ancestry(&source, &fork));
+        let (captured, _) = ClaudeTranscript::open(source.clone()).unwrap();
+        assert!(ClaudeTranscript::open(fork.clone()).is_none());
+        let check = || {
+            let mut destination = ClaudeTranscript::open(fork.clone()).unwrap().1;
+            shares_transcript_ancestry(captured.open_matching().unwrap(), &mut destination)
+        };
         std::fs::write(&fork, "{\"uuid\":\"other\",\"parentUuid\":\"first\"}\n").unwrap();
-        assert!(!shares_transcript_ancestry(&source, &fork));
+        assert!(!check());
         std::fs::write(&fork, ancestry).unwrap();
-        assert!(shares_transcript_ancestry(&source, &fork));
+        assert!(check());
+
+        // A rename-replacement after the identity check cannot change the bytes
+        // read from the validated descriptor. A later resume rejects the new file.
+        let opened = captured.open_matching().unwrap();
+        let replacement = directory.path().join("replacement.jsonl");
+        std::fs::write(&replacement, "{}\n").unwrap();
+        std::fs::rename(&replacement, &source).unwrap();
+        let mut destination = ClaudeTranscript::open(fork).unwrap().1;
+        assert!(shares_transcript_ancestry(opened, &mut destination));
+        assert!(captured.open_matching().is_none());
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
