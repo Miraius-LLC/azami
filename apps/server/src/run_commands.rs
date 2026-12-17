@@ -1375,8 +1375,7 @@ async fn abandon_delivery_input(
 ) -> ServiceResult<AbandonDeliveryInputResponse> {
     let principal = authenticate_run_principal(hashes, &context).await?;
     let run = explicit_team_id(request.run_id)?;
-    let delivery = DeliveryId(request.delivery_id);
-    lifecycle
+    let delivery = lifecycle
         .abandon_delivery_input(
             &RunCommand {
                 run: &run,
@@ -1384,11 +1383,11 @@ async fn abandon_delivery_input(
                 occurred_at: now()?,
             },
             &principal,
-            delivery.clone(),
+            DeliveryId(request.delivery_id),
             request.reason,
-            |admitted_at, deadline, now| {
+            |delivery, admitted_at, deadline, now| {
                 workers.confirm_input_lease(
-                    &delivery,
+                    delivery,
                     admitted_at,
                     deadline,
                     now,

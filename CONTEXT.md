@@ -128,8 +128,8 @@ The terms under **Avoid** can have other meanings in their own contexts.
   A **Ledger reader lease** keeps a server in the set of readers that must
   support a new Event version before activation. Readiness also depends on
   a current lease. An **input admission** is a one-time permit for a
-  Delivery. Its expiry lets the Operator abandon unresolved input
-  explicitly. The admission can still require reconciliation after expiry.
+  Delivery. Its expiry lets the current coordinator or owning Operator abandon
+  unresolved input explicitly. The admission can still require reconciliation after expiry.
 
   **Avoid** permanent lock or session as names for a Lease.
 - **Event** is an immutable record of a fact, such as a Task transition

@@ -137,6 +137,7 @@ pub(crate) struct WorkerTransport {
     lifetimes: ServerCredentialLifetimes,
     delivery_input_timing: DeliveryInputTiming,
     hashes: crate::config::TokenHashes,
+    rebind_epoch: Option<String>,
     admission: tokio::sync::Mutex<()>,
     server_phase: Option<tokio::sync::watch::Receiver<crate::ServerPhase>>,
 }
@@ -158,6 +159,7 @@ impl WorkerTransport {
             lifetimes,
             delivery_input_timing: DeliveryInputTiming::default(),
             hashes,
+            rebind_epoch: random_identifier().ok(),
             admission: tokio::sync::Mutex::new(()),
             server_phase: None,
         }
@@ -1375,6 +1377,7 @@ impl WorkerService for WorkerTransport {
                     DeliveryDeferralReason::NativeAgentUnsupported
                 }
                 Some(Detail::NativeSocketMissing) => DeliveryDeferralReason::NativeSocketMissing,
+                Some(Detail::CodexThreadMissing) => DeliveryDeferralReason::CodexThreadMissing,
                 _ => reason,
             }
         } else {
@@ -1389,6 +1392,7 @@ impl WorkerService for WorkerTransport {
                         | DeliveryDeferralReason::NoEligibleNativeRoute
                         | DeliveryDeferralReason::NativeExecutableMissing
                         | DeliveryDeferralReason::NativeSocketMissing
+                        | DeliveryDeferralReason::CodexThreadMissing
                         | DeliveryDeferralReason::WorkerAtCapacity
                 )
             {
@@ -1400,6 +1404,7 @@ impl WorkerService for WorkerTransport {
                     &id,
                     (&node, &request.connection_generation),
                     request.notice_retry_attempt,
+                    reason == DeliveryDeferralReason::CodexThreadMissing,
                     (origin, &digest),
                     || {
                         self.connections

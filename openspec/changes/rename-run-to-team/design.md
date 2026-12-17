@@ -17,7 +17,7 @@ than maintain a competing copy. `T`, `M`, `K`, `N` mean --team, --member, --task
 | member delete | T | Required M, repeatable | — | — | Members | O; remove explicit seats, never history |
 | member move | T | Explicit destination entries | — | — | ROLE=MEMBER entries, repeatable | O; --move ROLE=MEMBER repeatable; same Member/session; reject unfinished Tasks |
 | team close | Required explicit T | — | — | — | Team | O; never infer target; existing closure checks |
-| team abandon-input | Required explicit T | — | — | — | Team | O only; required --delivery evidence reference, --reason, --command-id |
+| team abandon-input | Required explicit T | — | — | — | Team | C or O; required --delivery evidence reference, --reason, --command-id |
 | team list | — | — | — | Optional N | None | O; all active same-owner Teams across Nodes; never a Team selector disguised as a filter |
 | member show | Optional T | M, default self; coordinator is symbolic target | — | — | Member | O; no selectors returns verified own seats as a list, including zero/multiple |
 | task list | T | — | — | — | None | Own requests, allowed paths, acceptance and cancellation notices; scoped multi-seat reads |

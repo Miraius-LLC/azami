@@ -565,11 +565,31 @@ async fn sqlite_applies_team_naming_migration_on_an_existing_ledger() {
         .unwrap();
     assert_eq!(message_notices, 0);
 
-    migrate(&pool, None).await.unwrap();
-    migrate(&pool, startup_deadline()).await.unwrap();
-    let history: i64 = sqlx::query_scalar("SELECT MAX(version) FROM _sqlx_migrations")
-        .fetch_one(&pool)
-        .await
+    let batch_36 = Migrator {
+        migrations: MIGRATIONS
+            .iter()
+            .filter(|migration| migration.version <= 14)
+            .cloned()
+            .collect::<Vec<_>>()
+            .into(),
+        ..Migrator::DEFAULT
+    };
+    migrate_with(&pool, &batch_36, None).await.unwrap();
+    let history = || {
+        sqlx::query_as::<_, (i64, Vec<u8>)>(
+            "SELECT version, checksum FROM _sqlx_migrations ORDER BY version",
+        )
+        .fetch_all(&pool)
+    };
+    let mut expected = history().await.unwrap();
+    assert_eq!(expected.last().unwrap().0, 14);
+    let rebind = MIGRATIONS
+        .iter()
+        .find(|migration| migration.version == 15)
         .unwrap();
-    assert_eq!(history, MIGRATIONS.iter().last().unwrap().version);
+    expected.push((15, rebind.checksum.to_vec()));
+    migrate(&pool, startup_deadline()).await.unwrap();
+    assert_eq!(history().await.unwrap(), expected);
+    migrate(&pool, startup_deadline()).await.unwrap();
+    assert_eq!(history().await.unwrap(), expected);
 }
