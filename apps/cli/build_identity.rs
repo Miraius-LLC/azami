@@ -8,6 +8,7 @@ pub const INPUTS: &[&str] = &[
     "plugins",
     "locales",
     "xtask",
+    "assets/brand",
     "Cargo.toml",
     "Cargo.lock",
     "rust-toolchain.toml",

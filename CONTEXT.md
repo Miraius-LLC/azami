@@ -89,11 +89,9 @@ The terms under **Avoid** can have other meanings in their own contexts.
 
 - **Repository policy** is versioned workflow configuration discovered
   at the Git root as either `.config/azami.toml` or `.azami.toml`.
-  Policy for accepting a Candidate is pinned to its integration base.
-- **Configuration lock** constrains permitted overrides. A server
-  deployment lock governs server decisions such as automatic Candidate
-  acceptance. A local lock applies to the user's own CLI and picker
-  operations.
+  See [repository policy settings](docs/configuration.md#repository-policy).
+  Repositories and their tools own verification and shipping under
+  [ADR 0014](docs/adr/0014-keep-checks-and-shipping-outside-core.md).
 - **Presentation language** is the viewer's language for human-readable
   interface text. Preferences are resolved by the client.
 - **Communication language** governs shared Formation communication.
@@ -161,8 +159,9 @@ current boundary.
 - **Candidate acceptance** is the Formation decision that authorizes a
   Candidate for Integration into a specified repository ref. The
   `candidate_accepted` Event records that **Integration authorization**.
-  The planned Integration workflow leaves the Git operation to a Shipper
-  Member.
+  The design pinned acceptance policy to the integration base and used a
+  server deployment lock to govern automatic acceptance. It assigned the
+  Git operation to a Shipper Member.
 - **Integration** is the process of verifying and landing an authorized
   Candidate on the configured repository ref, or confirming that the
   Candidate head is already in the ref's history.
