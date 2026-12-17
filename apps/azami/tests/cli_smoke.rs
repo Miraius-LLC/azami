@@ -6718,8 +6718,12 @@ mod worker_connection {
                 let short: serde_json::Value = serde_json::from_slice(&short.stdout).unwrap();
                 assert_eq!(short["result"]["messages"][0]["body"], PRIVATE_TEXT);
                 let text = String::from_utf8(read.stdout).unwrap();
-                assert!(text.contains(PRIVATE_TEXT), "{text}");
-                assert!(text.contains(run), "{text}");
+                assert_eq!(text, format!("{PRIVATE_TEXT}\n"));
+                assert_eq!(
+                    short["result"]["messages"][0]["message_id"],
+                    message.message_id
+                );
+                assert_eq!(short["result"]["messages"][0]["recipient_team_id"], target);
                 assert!(rendered.contains(notice_label));
                 assert!(
                     rendered.contains("member-cli/leader"),

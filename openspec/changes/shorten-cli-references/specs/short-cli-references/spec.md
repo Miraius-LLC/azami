@@ -82,6 +82,12 @@ SHALL keep canonical IDs.
 - **THEN** the Result and scope commands omit the Team and the Result command uses the short Task reference
 - **AND** when these conditions cannot be confirmed, the commands use full IDs and explicit Team
 
+#### Scenario: Display one exact Message read
+
+- **WHEN** a verified user reads one Message by short or complete ID as text
+- **THEN** the CLI prints the safely rendered body or expiry notice without an identifier heading
+- **AND** an inbox listing retains the full Message ID and sender, and JSON keeps canonical identities
+
 ### Requirement: Keep routine native input concise
 
 The Worker SHALL use one localized address line and omit repeated workflow
