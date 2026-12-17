@@ -1,0 +1,466 @@
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
+
+use azami_client::code_enrollment::CodeEnrollmentEffect;
+use azami_config::{Environment, KeyringError, load_worker_origin};
+use std::path::Path;
+
+use super::*;
+
+const ORIGIN: &str = "https://registration.example:8443";
+const FIXTURE_CODE: &str = "TEST-CODE";
+const FIXTURE_PHRASE: &str = "fixture blue river";
+
+struct FakeRegistry {
+    state: Cell<State>,
+    start: RefCell<Option<StartCodeEnrollmentRequest>>,
+    starts: Cell<usize>,
+    complete: Cell<usize>,
+    decisions: Cell<usize>,
+    status: Cell<usize>,
+    resumes: Cell<usize>,
+    lose_start: Cell<bool>,
+    lose_complete: Cell<bool>,
+    lose_decision: Cell<bool>,
+    lose_resume: Cell<bool>,
+}
+
+impl Default for FakeRegistry {
+    fn default() -> Self {
+        Self {
+            state: Cell::new(State::Pending),
+            start: RefCell::default(),
+            starts: Cell::new(0),
+            complete: Cell::new(0),
+            decisions: Cell::new(0),
+            status: Cell::new(0),
+            resumes: Cell::new(0),
+            lose_start: Cell::new(false),
+            lose_complete: Cell::new(false),
+            lose_decision: Cell::new(false),
+            lose_resume: Cell::new(false),
+        }
+    }
+}
+
+impl FakeRegistry {
+    fn attempt(&self) -> CodeEnrollmentAttempt {
+        let start = self.start.borrow();
+        CodeEnrollmentAttempt {
+            attempt_id: "attempt".into(),
+            origin: ORIGIN.into(),
+            state: self.state.get().into(),
+            expires_at_unix_ms: 9_999_999_999_999,
+            effects: start
+                .as_ref()
+                .unwrap()
+                .candidates
+                .iter()
+                .rev()
+                .map(|candidate| {
+                    let worker = candidate.scope.as_known() == Some(EnrollmentScope::Worker);
+                    CodeEnrollmentEffect {
+                        scope: candidate.scope,
+                        node_id: worker.then(|| "node:fixture".into()),
+                        credential_id: Some(
+                            if worker {
+                                "worker-public"
+                            } else {
+                                "operator-public"
+                            }
+                            .into(),
+                        ),
+                        ..Default::default()
+                    }
+                })
+                .collect(),
+            poll_after_ms: Some(5_000),
+            ..Default::default()
+        }
+    }
+
+    fn verify_proof(&self, proof: &CodeEnrollmentProofRequest) {
+        let start = self.start.borrow();
+        let start = start.as_ref().unwrap();
+        assert_eq!(proof.requester_proof, start.requester_proof);
+        match proof.attempt.as_ref().unwrap() {
+            AttemptLookup::AttemptId(id) => assert_eq!(id, "attempt"),
+            AttemptLookup::StartId(id) => assert_eq!(id, &start.start_id),
+        }
+    }
+}
+
+impl Registry for FakeRegistry {
+    async fn start(
+        &self,
+        request: StartCodeEnrollmentRequest,
+        _: Option<&SecretString>,
+    ) -> Result<StartedEnrollment> {
+        self.starts.set(self.starts.get() + 1);
+        {
+            let mut start = self.start.borrow_mut();
+            if let Some(previous) = start.as_ref() {
+                assert_eq!(previous, &request);
+            } else {
+                assert_eq!(request.requester_proof.len(), 32);
+                if let [first, second] = request.candidates.as_slice() {
+                    assert_ne!(first.bearer_digest, second.bearer_digest);
+                }
+                *start = Some(request);
+            }
+        }
+        if self.lose_start.replace(false) {
+            return Err(ClientError::OutcomeUnknown.into());
+        }
+        Ok(StartedEnrollment {
+            attempt: self.attempt(),
+            code: (self.state.get() == State::Pending).then(|| FIXTURE_CODE.into()),
+            verification_phrase: (self.state.get() == State::Pending)
+                .then(|| FIXTURE_PHRASE.into()),
+        })
+    }
+
+    async fn poll(&self, proof: CodeEnrollmentProofRequest) -> Result<CodeEnrollmentAttempt> {
+        self.verify_proof(&proof);
+        Ok(self.attempt())
+    }
+
+    async fn resume(&self, proof: CodeEnrollmentProofRequest) -> Result<CodeEnrollmentAttempt> {
+        self.verify_proof(&proof);
+        self.resumes.set(self.resumes.get() + 1);
+        if self.lose_resume.replace(false) {
+            return Err(ClientError::DeadlineExceeded.into());
+        }
+        Ok(self.attempt())
+    }
+
+    async fn complete(
+        &self,
+        request: CompleteCodeEnrollmentRequest,
+    ) -> Result<CodeEnrollmentAttempt> {
+        self.verify_proof(request.proof.as_option().unwrap());
+        let start = self.start.borrow();
+        let candidates = &start.as_ref().unwrap().candidates;
+        assert_eq!(request.candidates.len(), candidates.len());
+        for proof in request.candidates {
+            let previous = candidates
+                .iter()
+                .find(|entry| entry.scope == proof.scope)
+                .unwrap();
+            assert_eq!(&Sha256::digest(proof.bearer)[..], previous.bearer_digest);
+        }
+        self.complete.set(self.complete.get() + 1);
+        self.state.set(State::Active);
+        if self.lose_complete.replace(false) {
+            self.lose_resume.set(true);
+            return Err(ClientError::OutcomeUnknown.into());
+        }
+        Ok(self.attempt())
+    }
+
+    async fn preview(
+        &self,
+        _: &SecretString,
+        request: PreviewCodeEnrollmentRequest,
+    ) -> Result<CodeEnrollmentPreview> {
+        assert_eq!(request.code, FIXTURE_CODE);
+        assert_eq!(self.state.get(), State::Pending);
+        Ok(CodeEnrollmentPreview {
+            approval_handle: "handle".into(),
+            attempt: self.attempt().into(),
+            ..Default::default()
+        })
+    }
+
+    async fn decide(
+        &self,
+        _: &SecretString,
+        request: DecideCodeEnrollmentRequest,
+    ) -> Result<CodeEnrollmentAttempt> {
+        assert_eq!(request.approval_handle, "handle");
+        assert_eq!(request.decision.as_known(), Some(Decision::Approve));
+        assert_eq!(request.verification_phrase.as_deref(), Some(FIXTURE_PHRASE));
+        self.decisions.set(self.decisions.get() + 1);
+        self.state.set(State::Approved);
+        if self.lose_decision.replace(false) {
+            return Err(ClientError::OutcomeUnknown.into());
+        }
+        Ok(self.attempt())
+    }
+
+    async fn approval_status(
+        &self,
+        _: &SecretString,
+        request: CodeEnrollmentApprovalStatusRequest,
+    ) -> Result<CodeEnrollmentAttempt> {
+        assert_eq!(request.approval_handle, "handle");
+        self.status.set(self.status.get() + 1);
+        Ok(self.attempt())
+    }
+}
+
+#[derive(Default)]
+struct TestTerminal {
+    requester_display: Cell<bool>,
+    preview: Cell<bool>,
+    entered_phrase: Cell<bool>,
+    confirm: bool,
+}
+
+impl EnrollmentTerminal for TestTerminal {
+    fn request(&self, origin: &str, code: &SecretString, phrase: &SecretString) -> Result<()> {
+        assert_eq!(origin, ORIGIN);
+        assert_eq!(code.expose_secret(), FIXTURE_CODE);
+        assert_eq!(phrase.expose_secret(), FIXTURE_PHRASE);
+        self.requester_display.set(true);
+        Ok(())
+    }
+
+    async fn code(&self, origin: &str) -> Result<SecretString> {
+        assert_eq!(origin, ORIGIN);
+        Ok(FIXTURE_CODE.into())
+    }
+
+    fn preview(&self, preview: &CodeEnrollmentPreview) -> Result<()> {
+        let attempt = preview.attempt.as_option().unwrap();
+        assert_eq!(attempt.origin, ORIGIN);
+        assert!(!format!("{preview:?}").contains(FIXTURE_PHRASE));
+        self.preview.set(true);
+        Ok(())
+    }
+
+    async fn phrase(&self) -> Result<SecretString> {
+        assert!(self.preview.get());
+        self.entered_phrase.set(true);
+        Ok(FIXTURE_PHRASE.into())
+    }
+
+    async fn confirm(&self) -> Result<bool> {
+        assert!(self.entered_phrase.get());
+        Ok(self.confirm)
+    }
+
+    fn approved(&self) -> Result<()> {
+        Ok(())
+    }
+}
+
+#[derive(Clone, Default)]
+struct Keyring {
+    shadow: Rc<Cell<bool>>,
+}
+
+impl CredentialKeyring for Keyring {
+    fn read(
+        &self,
+        _: &CredentialTarget,
+    ) -> std::result::Result<Option<SecretString>, KeyringError> {
+        Ok(self
+            .shadow
+            .get()
+            .then(|| "existing-operator-fixture".into()))
+    }
+
+    fn write(
+        &self,
+        _: &CredentialTarget,
+        _: &SecretString,
+    ) -> std::result::Result<(), KeyringError> {
+        // The existing item must not be silently bypassed by a protected file.
+        Err(KeyringError::Unavailable)
+    }
+}
+
+fn fixture(directory: &Path) -> (Paths, CredentialStore<Keyring>, Keyring) {
+    let config = directory.join("config/azami/config.toml");
+    let paths = Paths {
+        worker: config.with_file_name("worker-origin"),
+        config,
+        environment: Environment::default(),
+        budget: 1_000,
+        token: None,
+    };
+    let keyring = Keyring::default();
+    (
+        paths,
+        CredentialStore::new(Some(directory.join("credentials")), keyring.clone()),
+        keyring,
+    )
+}
+
+#[tokio::test(start_paused = true)]
+async fn single_and_combined_enrollment_stage_and_select_the_original_credentials() {
+    for scopes in [Scopes::Operator, Scopes::Worker, Scopes::Both] {
+        let directory = tempfile::tempdir().unwrap();
+        let (paths, store, _) = fixture(directory.path());
+        let local = LocalStores {
+            store: &store,
+            paths: &paths,
+            origin: ORIGIN,
+            scopes,
+        };
+        let slot = store.lock_pending_enrollment(ORIGIN).unwrap();
+        let mut pending = Pending::new(scopes, false, None).unwrap();
+        pending.save(&slot).unwrap();
+        let terminal = TestTerminal::default();
+        let registry = FakeRegistry::default();
+        registry.lose_decision.set(true);
+        let approve = async {
+            while !terminal.requester_display.get() {
+                tokio::task::yield_now().await;
+            }
+            let operator = SecretString::from("operator-authority-fixture");
+            assert!(matches!(
+                review_approval(&registry, ORIGIN, &operator, &TestTerminal::default()).await,
+                Err(Error::Local(LocalError::ApprovalPending))
+            ));
+            assert_eq!(registry.decisions.get(), 0);
+            assert!(!paths.config.exists() && !paths.worker.exists());
+            review_approval(
+                &registry,
+                ORIGIN,
+                &operator,
+                &TestTerminal {
+                    confirm: true,
+                    ..TestTerminal::default()
+                },
+            )
+            .await
+            .unwrap();
+        };
+        let (active, ()) = tokio::join!(
+            activate(&registry, &local, &slot, &mut pending, None, &terminal),
+            approve
+        );
+        assert!(state_of(&active.unwrap(), State::Active));
+        assert_eq!(
+            (
+                registry.starts.get(),
+                registry.decisions.get(),
+                registry.status.get(),
+                registry.complete.get()
+            ),
+            (1, 1, 1, 1)
+        );
+        for (scope, candidate) in pending.bearers() {
+            let selected = local.active(local_scope(scope)).unwrap().unwrap();
+            assert_eq!(selected.secret.expose_secret(), candidate.expose_secret());
+        }
+        assert_eq!(
+            paths.configured().unwrap().as_deref(),
+            scopes.operator().then_some(ORIGIN)
+        );
+        assert_eq!(
+            load_worker_origin(&paths.worker).ok().as_deref(),
+            scopes.worker().then_some(ORIGIN)
+        );
+        assert!(load_pending(&slot).unwrap().unwrap().proof.is_none());
+    }
+}
+
+#[tokio::test]
+async fn refused_selection_preserves_active_store_and_lost_replies_resume_once() {
+    let directory = tempfile::tempdir().unwrap();
+    let (mut paths, store, keyring) = fixture(directory.path());
+    let scopes = Scopes::Both;
+    paths.token = Some("override-fixture".into());
+    assert!(matches!(
+        LocalStores {
+            store: &store,
+            paths: &paths,
+            origin: ORIGIN,
+            scopes
+        }
+        .check_origin(),
+        Err(Error::Local(LocalError::Override))
+    ));
+    paths.token = None;
+    paths.environment = Environment::capture(|key| {
+        (key == "AZAMI_SERVER_URL").then(|| "https://different.example:8443".into())
+    });
+    assert!(matches!(
+        LocalStores {
+            store: &store,
+            paths: &paths,
+            origin: ORIGIN,
+            scopes
+        }
+        .check_origin(),
+        Err(Error::Local(LocalError::Origin))
+    ));
+    paths.environment = Environment::default();
+    let local = LocalStores {
+        store: &store,
+        paths: &paths,
+        origin: ORIGIN,
+        scopes,
+    };
+    let slot = store.lock_pending_enrollment(ORIGIN).unwrap();
+    let mut pending = Pending::new(scopes, false, None).unwrap();
+    pending.save(&slot).unwrap();
+    let terminal = TestTerminal::default();
+    let registry = FakeRegistry::default();
+    registry.lose_start.set(true);
+    assert!(matches!(
+        activate(&registry, &local, &slot, &mut pending, None, &terminal).await,
+        Err(Error::Registry(CodeEnrollmentError::Connection(
+            ClientError::OutcomeUnknown
+        )))
+    ));
+    registry.state.set(State::Approved);
+    std::fs::create_dir_all(paths.config.parent().unwrap()).unwrap();
+    std::fs::write(
+        &paths.config,
+        "version = 1\nserver_url = 'https://changed.example'\n",
+    )
+    .unwrap();
+    let mut pending = load_pending(&slot).unwrap().unwrap();
+    assert!(matches!(
+        activate(&registry, &local, &slot, &mut pending, None, &terminal).await,
+        Err(Error::Local(LocalError::Origin))
+    ));
+    assert_eq!(registry.complete.get(), 0);
+    std::fs::remove_file(&paths.config).unwrap();
+
+    keyring.shadow.set(true);
+    let mut pending = load_pending(&slot).unwrap().unwrap();
+    assert!(matches!(
+        activate(&registry, &local, &slot, &mut pending, None, &terminal).await,
+        Err(Error::Local(LocalError::Store))
+    ));
+    assert_eq!(registry.complete.get(), 0);
+    assert_eq!(
+        local
+            .active(CredentialScope::Client)
+            .unwrap()
+            .unwrap()
+            .secret
+            .expose_secret(),
+        "existing-operator-fixture"
+    );
+    assert!(local.active(CredentialScope::Worker).unwrap().is_none());
+    assert!(!paths.config.exists() && !paths.worker.exists());
+    keyring.shadow.set(false);
+    registry.lose_complete.set(true);
+    // Lose the read-only lookup too, then simulate a fresh invocation.
+    let mut pending = load_pending(&slot).unwrap().unwrap();
+    assert!(
+        activate(&registry, &local, &slot, &mut pending, None, &terminal)
+            .await
+            .is_err()
+    );
+    assert_eq!(registry.complete.get(), 1);
+    assert!(local.active(CredentialScope::Worker).unwrap().is_none());
+    let mut pending = load_pending(&slot).unwrap().unwrap();
+    assert!(state_of(
+        &activate(&registry, &local, &slot, &mut pending, None, &terminal)
+            .await
+            .unwrap(),
+        State::Active
+    ));
+    assert_eq!(registry.complete.get(), 1);
+    assert_eq!(registry.starts.get(), 2);
+    assert!(pending.proof.is_none());
+}

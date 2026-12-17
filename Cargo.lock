@@ -369,6 +369,8 @@ dependencies = [
  "clap",
  "connectrpc",
  "crossterm",
+ "getrandom 0.4.4",
+ "hex",
  "nix",
  "proc_pidinfo",
  "rustix",

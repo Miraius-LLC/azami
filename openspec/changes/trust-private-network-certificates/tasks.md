@@ -37,6 +37,8 @@ the actual SQL.
 
 - [x] Verify unit 1 with regenerated bindings, legacy wire fixtures,
   capability negotiation, and the workspace check.
+- [x] Verify unit 4 against the shared-client contract with a fake registry.
+  Live Server and private-CA integration remain part of the merge check.
 - [ ] Verify the remaining work units with their focused checks.
 - [ ] Before shipping N, run strict OpenSpec validation and workspace
   verification with disposable PostgreSQL. Test planned replacement and
