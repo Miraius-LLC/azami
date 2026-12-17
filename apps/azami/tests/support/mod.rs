@@ -8,6 +8,13 @@ use azami_core::Hooks;
 use azami_server::Config;
 use tokio::task::JoinHandle;
 
+/// Prepares an empty Ledger for tests that exercise Worker behavior after startup.
+pub async fn migrate_fixture_ledger(database_url: &str) {
+    azami_storage::Storage::open_ledger(database_url, azami_storage::MigrationMode::Explicit)
+        .await
+        .expect("fixture Ledger migration");
+}
+
 /// Retains the original listeners for the lifetime of a test, including restarts.
 pub struct ServerListeners {
     api: TcpListener,
