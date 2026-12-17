@@ -170,7 +170,7 @@ Read help SHALL explain that authorized output can survive in transcripts.
 
 #### Scenario: Transfer a Role or close a Team
 
-- **WHEN** a successor, an invalidated seat, an Operator credential, or a Worker credential requests a body
+- **WHEN** a successor, an invalidated seat, an Operator credential, or a Worker credential requests a body through the inbox read
 - **THEN** the Server discloses neither the body nor the existence of a Message outside the verified original endpoint
 
 #### Scenario: Lose seat or Node authority during read
@@ -206,25 +206,28 @@ Read help SHALL explain that authorized output can survive in transcripts.
 The CLI SHALL read body text from bounded standard input. The Server SHALL
 reject recognized credentials at the ledger boundary and use private content
 storage. Body text SHALL appear only in authorized read output, with terminal
-control sequences rendered safely. Write output, Worker-bound RPCs for notices, notice frames, logs,
-diagnostics, and commands SHALL omit the body.
+control sequences rendered safely, or through admitted private native input.
+Write output, unadmitted offers, receipt trailers, logs, diagnostics, and
+process arguments SHALL omit the body.
 
 #### Scenario: Reject a secret or oversized body
 
 - **WHEN** a submission exceeds the size bound or contains a recognized credential
 - **THEN** it records neither a Message nor a notice and the diagnostic omits the supplied text
 
-### Requirement: Send an optional native pointer with verified admission
+### Requirement: Send an optional private native notice with verified admission
 
 The Server and Worker SHALL reuse verified native Delivery and Receipt handling
-for Message notices. The notice SHALL identify the recorded sender and give one
-scoped `message read` command with the Message ID. Admission SHALL recheck the
-pinned recipient, placement, authority and Node generation.
+for Message notices. The notice SHALL identify the recorded sender and include
+the admitted private body up to 2 KiB or one scoped `message read` command.
+Admission SHALL recheck the pinned recipient, placement, authority and Node
+generation before disclosing a body. Native input can persist in transcripts.
 
 #### Scenario: Read a notice during a Task
 
-- **WHEN** the Worker renders a Message notice
-- **THEN** it puts the read command on its own line and tells the recipient to continue their Task unless the Message changes it, reply by Message when needed, and use Task Results for work outcomes
+- **WHEN** the Worker renders a pointer notice
+- **THEN** it puts the read command on its own line
+- **AND** the Agent skills explain when to continue the Task, reply by Message, or report a Task Result
 
 #### Scenario: Lose the native route or change the destination
 

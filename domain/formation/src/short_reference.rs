@@ -5,6 +5,12 @@
 pub struct ShortReference(u32);
 
 impl ShortReference {
+    /// Represent four bytes of externally supplied randomness.
+    #[must_use]
+    pub const fn from_bytes(bytes: [u8; 4]) -> Self {
+        Self(u32::from_be_bytes(bytes))
+    }
+
     /// Extract the abbreviated reference from a generated Message ID.
     #[must_use]
     pub fn from_message_id(id: &str) -> Option<Self> {
