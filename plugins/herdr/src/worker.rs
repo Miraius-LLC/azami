@@ -186,19 +186,10 @@ impl WorkerHost for HerdrWorkerHost {
             let Ok(observed) = resolve_claude(&self.socket, &identity.target).await else {
                 return Ok(None);
             };
-            if observed.continuity_only
-                || observed.identity.id != session
-                || observed.foreground.pid != caller
-                || observed.version.as_deref() != Some("2.1.348")
-                || verified_hook_caller(peer_pid, session).await? != Some(caller)
-            {
+            if verified_hook_caller(peer_pid, session).await? != Some(caller) {
                 return Ok(None);
             }
-            Ok(Some(ForegroundClaudePrompt {
-                identity: observed.identity,
-                process_id: observed.foreground.pid,
-                process_generation: observed.foreground.generation,
-            }))
+            Ok(observed.into_verified_prompt(caller, session))
         })
     }
 
@@ -562,6 +553,18 @@ impl ClaudeObservation {
         (self.foreground.pid, self.foreground.generation)
     }
 
+    fn into_verified_prompt(self, caller: u32, session: &str) -> Option<ForegroundClaudePrompt> {
+        (!self.continuity_only
+            && self.identity.id == session
+            && self.foreground.pid == caller
+            && self.version.as_deref() == Some("2.1.348"))
+        .then_some(ForegroundClaudePrompt {
+            identity: self.identity,
+            process_id: self.foreground.pid,
+            process_generation: self.foreground.generation,
+        })
+    }
+
     fn socket(self) -> Result<NativeSocket, NativeRouteRejection> {
         if self.continuity_only {
             return Err(NativeRouteRejection::SocketMissing);
@@ -920,6 +923,35 @@ mod tests {
     use azami_plugin::{SessionId, TargetId};
 
     use super::*;
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn use_requires_the_qualified_live_foreground_runtime() {
+        let observation = |version: Option<&str>, continuity_only| ClaudeObservation {
+            identity: crate::observation::claude_identity(&TargetId("pane".into()), "new".into()),
+            foreground: ClaudeForeground {
+                pid: 42,
+                generation: NonZeroU64::new(5).unwrap(),
+                path: None,
+            },
+            continuity_only,
+            version: version.map(str::to_owned),
+        };
+        let qualified = Some("2.1.348");
+        let verified = observation(qualified, false)
+            .into_verified_prompt(42, "new")
+            .unwrap();
+        assert_eq!(verified.process_generation.get(), 5);
+        for candidate in [
+            observation(None, false).into_verified_prompt(42, "new"),
+            observation(Some("2.1.351"), false).into_verified_prompt(42, "new"),
+            observation(qualified, true).into_verified_prompt(42, "new"),
+            observation(qualified, false).into_verified_prompt(43, "new"),
+            observation(qualified, false).into_verified_prompt(42, "old"),
+        ] {
+            assert_eq!(candidate, None);
+        }
+    }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
