@@ -26,7 +26,7 @@ use azami_cli::{
 use azami_client::{Client, ClientError, Credential, MemberBindingFailure};
 use azami_config::{
     CLIENT_TOKEN_ENV, CredentialScope, CredentialSource, CredentialStore, CredentialTarget,
-    Environment, FileLayer, Invocation, Origin, Resolved, ResolvedSettings,
+    Environment, FileLayer, Invocation, Origin, RemovalStatus, Resolved, ResolvedSettings,
     WORKER_PROVIDER_SOCKET_ENV, WorkerDeployment, load_worker_deployment, load_worker_origin,
     resolve, resolve_worker, save_worker_origin, user_config_path,
 };
@@ -1074,7 +1074,7 @@ async fn run_command(
         }
         Command::Config {
             action: ConfigCommand::Explain,
-        } => explain_config(json, language_option, &mut *output),
+        } => explain_config(json, language_option, stdin_is_terminal(), &mut *output),
         Command::Operator { action } => {
             manage_operator_credential(action, json, language, output).await
         }
@@ -1832,9 +1832,12 @@ fn operator_configuration() -> Result<(LocalConfig, Environment), Failure> {
     })
 }
 
-fn configured_operator_client() -> Result<Client, Failure> {
+fn stdin_is_terminal() -> bool {
     use std::io::IsTerminal as _;
+    io::stdin().is_terminal()
+}
 
+fn configured_operator_client() -> Result<Client, Failure> {
     let (local, environment) = operator_configuration()?;
     let settings = resolve(local.inputs(), &environment, &Invocation::default())
         .map_err(formation_configuration_failure)?;
@@ -1843,7 +1846,7 @@ fn configured_operator_client() -> Result<Client, Failure> {
         &CredentialStore::from_environment(),
         None,
         std::env::var_os(CLIENT_TOKEN_ENV),
-        io::stdin().is_terminal(),
+        stdin_is_terminal(),
     )
 }
 
@@ -1873,19 +1876,22 @@ async fn manage_operator_credential(
                     next_command: SAVE_HELP,
                 });
             }
-            let source = store
+            let saved = store
                 .save_client(origin, token)
                 .map_err(Failure::OperatorCredentialSave)?;
-            let keyring_may_override = source == CredentialSource::ProtectedFile;
+            let keyring_may_override = saved.source == CredentialSource::ProtectedFile;
             let key = if keyring_may_override {
                 "cli-operator-saved-protected-file"
+            } else if saved.protected_file_cleanup == Some(RemovalStatus::Unconfirmed) {
+                "cli-operator-saved-cleanup-unconfirmed"
             } else {
                 "cli-operator-saved"
             };
             (
                 key,
                 serde_json::json!({
-                    "origin": origin, "operation": "saved", "source": source,
+                    "origin": origin, "operation": "saved", "source": saved.source,
+                    "protected_file_cleanup": saved.protected_file_cleanup,
                     "keyring_may_override": keyring_may_override
                 }),
             )

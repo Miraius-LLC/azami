@@ -81,7 +81,6 @@ fn forget_client_clears_both_backends_without_touching_other_credentials() {
     let worker = target(CredentialScope::Worker);
     let other =
         CredentialTarget::new("https://other.example.test", CredentialScope::Client).unwrap();
-    headless.save_client(ORIGIN, ORIGINAL.into()).unwrap();
     headless
         .save_client(other.origin().as_str(), ORIGINAL.into())
         .unwrap();
@@ -89,6 +88,7 @@ fn forget_client_clears_both_backends_without_touching_other_credentials() {
     store
         .save_client("https://example.test:443", ORIGINAL.into())
         .unwrap();
+    headless.save_client(ORIGIN, ORIGINAL.into()).unwrap();
     assert_eq!(
         store
             .resolve(&client, None, None, true)
@@ -113,7 +113,7 @@ fn unavailable_keyring_is_reported_even_when_forget_removes_the_protected_file()
         FakeKeyring::headless(),
     );
     assert_eq!(
-        store.save_client(ORIGIN, ORIGINAL.into()).unwrap(),
+        store.save_client(ORIGIN, ORIGINAL.into()).unwrap().source,
         CredentialSource::ProtectedFile
     );
     let result = store.forget_client(ORIGIN).unwrap();
@@ -128,19 +128,25 @@ fn unavailable_keyring_is_reported_even_when_forget_removes_the_protected_file()
 }
 
 #[test]
-fn keyring_recovery_can_shadow_a_new_saved_file() {
+fn keyring_recovery_clears_the_fallback_after_a_confirmed_save() {
     let root = tempfile::tempdir().unwrap();
     let directory = Some(root.path().join("credentials"));
     let available = CredentialStore::new(directory.clone(), FakeKeyring::default());
     let unavailable = CredentialStore::new(directory, FakeKeyring::headless());
     let client = target(CredentialScope::Client);
     assert_eq!(
-        available.save_client(ORIGIN, ORIGINAL.into()).unwrap(),
+        available
+            .save_client(ORIGIN, ORIGINAL.into())
+            .unwrap()
+            .source,
         CredentialSource::Keyring
     );
     let replacement = "fixture-replacement";
     assert_eq!(
-        unavailable.save_client(ORIGIN, replacement.into()).unwrap(),
+        unavailable
+            .save_client(ORIGIN, replacement.into())
+            .unwrap()
+            .source,
         CredentialSource::ProtectedFile
     );
     let resolve = |store: &CredentialStore<FakeKeyring>| {
@@ -152,8 +158,74 @@ fn keyring_recovery_can_shadow_a_new_saved_file() {
     };
     assert_eq!(resolve(&unavailable).expose_secret(), replacement);
     assert_eq!(resolve(&available).expose_secret(), ORIGINAL);
-    available.save_client(ORIGIN, replacement.into()).unwrap();
-    assert_eq!(resolve(&available).expose_secret(), replacement);
+    let newest = "fixture-keyring-refresh";
+    let saved = available.save_client(ORIGIN, newest.into()).unwrap();
+    assert_eq!(saved.source, CredentialSource::Keyring);
+    assert_eq!(saved.protected_file_cleanup, Some(RemovalStatus::Cleared));
+    assert_eq!(resolve(&available).expose_secret(), newest);
+    assert!(
+        unavailable
+            .resolve(&client, None, None, true)
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[test]
+fn confirmed_keyring_save_reports_an_unsafe_fallback_as_unconfirmed() {
+    let root = tempfile::tempdir().unwrap();
+    let directory = root.path().join("credentials");
+    symlink(root.path(), &directory).unwrap();
+    let store = CredentialStore::new(Some(directory), FakeKeyring::default());
+    let saved = store.save_client(ORIGIN, ORIGINAL.into()).unwrap();
+    assert_eq!(saved.source, CredentialSource::Keyring);
+    assert_eq!(
+        saved.protected_file_cleanup,
+        Some(RemovalStatus::Unconfirmed)
+    );
+    let credential = store
+        .resolve(&target(CredentialScope::Client), None, None, true)
+        .unwrap()
+        .unwrap();
+    assert_eq!(credential.secret.expose_secret(), ORIGINAL);
+}
+
+#[test]
+fn unconfirmed_keyring_save_keeps_the_existing_fallback() {
+    let root = tempfile::tempdir().unwrap();
+    let directory = Some(root.path().join("credentials"));
+    let headless = CredentialStore::new(directory.clone(), FakeKeyring::headless());
+    headless.save_client(ORIGIN, ORIGINAL.into()).unwrap();
+    let store = CredentialStore::new(
+        directory,
+        FakeKeyring {
+            write_unconfirmed: true,
+            ..FakeKeyring::default()
+        },
+    );
+    assert!(matches!(
+        store.save_client(ORIGIN, "fixture-replacement".into()),
+        Err(CredentialError::Keyring(KeyringError::WriteUnconfirmed))
+    ));
+    let fallback = headless
+        .resolve(&target(CredentialScope::Client), None, None, true)
+        .unwrap()
+        .unwrap();
+    assert_eq!(fallback.secret.expose_secret(), ORIGINAL);
+}
+
+#[test]
+fn forget_client_cannot_confirm_an_unknown_protected_file_location() {
+    let store = CredentialStore::new(None, FakeKeyring::default());
+    let saved = store.save_client(ORIGIN, ORIGINAL.into()).unwrap();
+    assert_eq!(saved.source, CredentialSource::Keyring);
+    assert_eq!(
+        saved.protected_file_cleanup,
+        Some(RemovalStatus::Unconfirmed)
+    );
+    let result = store.forget_client(ORIGIN).unwrap();
+    assert_eq!(result.keyring, RemovalStatus::Cleared);
+    assert_eq!(result.protected_file, RemovalStatus::Unconfirmed);
 }
 
 #[test]
