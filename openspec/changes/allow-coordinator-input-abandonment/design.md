@@ -8,3 +8,8 @@
   Delivery ID in the selected Team's transition and command comparison.
 - Preserve the input lease, monotonic grace check, recorded actor and reason,
   and the existing behavior when the write outcome is unknown.
+
+- Validate an admission-required Receipt against the active Bind and the
+  original admission on the authenticated Node. Resolve hook references
+  through the existing registry. Keep Receipt acceptance independent of the
+  unresolved-input predicate that fences abandonment and closure.

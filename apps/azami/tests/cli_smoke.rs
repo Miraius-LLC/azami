@@ -9662,19 +9662,24 @@ mod worker_connection {
         .unwrap();
         assert!(report.status.success(), "{report:?}");
         let session = r#"["fixture","codex","review-session"]"#;
+        use sha2::{Digest as _, Sha256};
+        let reference = "a1b2c3d4";
+        let reference_digest = Sha256::digest(reference).to_vec();
         let bind = worker
-            .bind_delivery_session(BindDeliverySessionRequest {
+            .bind_delivery_session_with_reference(BindDeliverySessionRequest {
                 command_id: "bind-input-fixture".into(),
                 delivery_id: delivery.into(),
                 session_id: session.into(),
                 token_digest: vec![7; 32],
+                short_reference_digest: reference_digest.clone(),
                 native_session_id: Some("review-session".into()),
                 ..Default::default()
             })
             .await
             .unwrap();
+        assert!(bind.short_reference_registered);
         worker
-            .begin_delivery_input(delivery, session, &bind)
+            .begin_delivery_input(delivery, session, &bind.event_id)
             .await
             .unwrap();
 
@@ -9710,6 +9715,7 @@ mod worker_connection {
             "Do not resend based on silence",
             "azami team abandon-input",
             "input lease and grace period",
+            "check whether it has already started in the target pane",
             "azami task list",
             "azami task write",
         ];
@@ -9722,6 +9728,7 @@ mod worker_connection {
             "再送しない",
             "azami team abandon-input",
             "入力リースと猶予期間",
+            "対象のペインですでに作業が始まっていないか確認",
             "azami task list",
             "azami task write",
         ] {
@@ -9833,7 +9840,7 @@ mod worker_connection {
             "--team",
             run,
             "--delivery",
-            delivery,
+            reference,
             "--reason",
             "The Worker could not confirm the input",
             "--command-id",
@@ -9911,7 +9918,9 @@ mod worker_connection {
             outcome.contains(r#""delivery_id":"delivery:assign-input-fixture""#),
             "{outcome}"
         );
-        let replay = invoke_seated("lead-pane", &abandon).await.unwrap();
+        let mut full_reference = abandon;
+        full_reference[5] = delivery;
+        let replay = invoke_seated("lead-pane", &full_reference).await.unwrap();
         assert!(replay.status.success(), "{replay:?}");
         assert_eq!(replay.stdout, abandoned.stdout);
         let mut another_command = abandon;
@@ -11184,11 +11193,12 @@ mod worker_connection {
 
         // Reconcile the already-bound native hook after a server outage.
         // The existing Received evidence and the terminal Run stay intact.
-        let command_id = format!("hook-turn-started:{delivery}");
-        let mut request = Some(RecordDeliveryReceiptRequest {
+        let before_reconnect = source_history().await;
+        let command_id = format!("hook-turn-started:{reference}");
+        let late_hook = RecordDeliveryReceiptRequest {
             command_id: command_id.clone(),
             receipt: DeliveryReceipt {
-                delivery_id: delivery.into(),
+                delivery_id: reference.into(),
                 stage: ReceiptStage::TurnStarted.into(),
                 source: ReceiptSource::AgentHook.into(),
                 ..Default::default()
@@ -11196,12 +11206,14 @@ mod worker_connection {
             .into(),
             hook_evidence: azami_client::DeliveryHookEvidence {
                 session_id: "review-session".into(),
-                token_digest: vec![7; 32],
+                token_digest: reference_digest,
                 ..Default::default()
             }
             .into(),
+            require_input_admission: true,
             ..Default::default()
-        });
+        };
+        let mut request = Some(late_hook.clone());
 
         herdr.abort();
         assert!(herdr.await.unwrap_err().is_cancelled());
@@ -11263,6 +11275,37 @@ mod worker_connection {
         let (result, ()) = tokio::join!(foreground, recover);
         result.unwrap();
         let resumed = resumed_server.unwrap();
+        let after_reconnect = source_history().await;
+        let [event] = &after_reconnect[before_reconnect.len()..] else {
+            panic!("expected exactly one late hook event after reconnect");
+        };
+        assert_eq!(
+            &after_reconnect[..before_reconnect.len()],
+            &before_reconnect
+        );
+        let azami_formation::RunTransition::RecordDeliveryReceipt {
+            delivery: canonical,
+            receipt,
+            ..
+        } = &event.entry.event.transition
+        else {
+            panic!("expected a late hook Receipt");
+        };
+        assert_eq!(canonical.0, delivery);
+        assert!(receipt.after_run_end);
+        let replay_worker = worker_client
+            .connect_input_worker(self::report(), true)
+            .await
+            .unwrap();
+        let replayed = replay_worker
+            .record_delivery_receipt(late_hook)
+            .await
+            .unwrap();
+        assert_eq!(replayed, receipt.event_id);
+        assert_eq!(source_history().await, after_reconnect);
+        let status: serde_json::Value = serde_json::from_str(&operator_status().await).unwrap();
+        assert_eq!(status["result"]["ended"], true);
+        assert_eq!(status["result"]["abandoned_deliveries"], 1);
         if addition == Addition::New {
             let restarted_status: serde_json::Value =
                 serde_json::from_str(&operator_status().await).unwrap();
@@ -12808,61 +12851,62 @@ fn installed_codex_hook_records_an_unreachable_worker_and_fails_open() {
 #[cfg(unix)]
 #[test]
 fn installed_claude_hook_keeps_only_the_latest_private_forwarding_failure() {
-    use std::{io::Write as _, os::unix::fs::PermissionsExt as _, process::Stdio};
+    use std::{fs, os::unix::fs::PermissionsExt as _};
 
-    let fixture = ServerConfigFixture::new("claude-hook-diagnostic");
-    let claude = fixture.0.join("claude");
-    let codex = fixture.0.join("codex");
+    let fixture = tempfile::tempdir_in("/tmp").unwrap();
+    let root = fixture.path();
+    let claude = root.join("claude");
+    let codex = root.join("codex");
     let diagnostic = claude.join("azami-hook-receipt-error.log");
-    let runtime = tempfile::tempdir_in("/tmp").unwrap();
-    let install = fixture
-        .azami()
+    let child_command = |program: &str| {
+        let mut command = Command::new(program);
+        command
+            .env_clear()
+            .current_dir(root)
+            .env("HOME", root)
+            .env("CLAUDE_CONFIG_DIR", &claude)
+            .env("CODEX_HOME", &codex)
+            .env("XDG_RUNTIME_DIR", root);
+        command
+    };
+    let install = child_command(env!("CARGO_BIN_EXE_azami"))
         .args(["hooks", "install"])
-        .env("HOME", &fixture.0)
-        .env("CLAUDE_CONFIG_DIR", &claude)
-        .env("CODEX_HOME", &codex)
-        .env("XDG_RUNTIME_DIR", runtime.path())
         .output()
         .unwrap();
     assert!(install.status.success(), "{install:?}");
-    let settings = std::fs::read_to_string(claude.join("settings.json")).unwrap();
+    let settings = fs::read_to_string(claude.join("settings.json")).unwrap();
+    let input = root.join("prompt.json");
     let run = |prompt: String| {
-        let mut child = Command::new("/bin/sh")
-            .args(["-c", installed_receipt_hook(&settings)])
-            .env_clear()
-            .env("HOME", &fixture.0)
-            .env("CLAUDE_CONFIG_DIR", &claude)
-            .env("XDG_RUNTIME_DIR", runtime.path())
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
         let payload = serde_json::json!({
             "hook_event_name": "UserPromptSubmit",
             "session_id": "private-session",
             "prompt": prompt,
         });
-        write!(child.stdin.take().unwrap(), "{payload}").unwrap();
-        let result = child.wait_with_output().unwrap();
+        // Make the complete submission available before the hook starts its deadline.
+        fs::write(&input, payload.to_string()).unwrap();
+        let result = child_command("/bin/sh")
+            .args(["-c", installed_receipt_hook(&settings)])
+            .stdin(fs::File::open(&input).unwrap())
+            .output()
+            .unwrap();
         assert!(result.status.success(), "{result:?}");
         assert!(result.stdout.is_empty() && result.stderr.is_empty());
     };
     run("ordinary prompt".into());
     assert!(!diagnostic.exists());
-    std::fs::write(&diagnostic, "previous failure\n").unwrap();
+    fs::write(&diagnostic, "previous failure\n").unwrap();
     let token = "a".repeat(64);
     run(format!(
         "<cross-session-message from-mode=\"default\">\nprivate body\n\n[azami-delivery:v1 delivery:42 {token}]\n</cross-session-message>"
     ));
-    let record = std::fs::read_to_string(&diagnostic).unwrap();
+    let record = fs::read_to_string(&diagnostic).unwrap();
     assert_eq!(
         record,
         "Claude Code hook receipt not acknowledged (worker_socket_missing): Worker receipt socket not found. Run azami worker status.\n"
     );
     assert!(!codex.join("azami-hook-receipt-error.log").exists());
     assert_eq!(
-        std::fs::metadata(&diagnostic).unwrap().permissions().mode() & 0o777,
+        fs::metadata(&diagnostic).unwrap().permissions().mode() & 0o777,
         0o600
     );
 }
