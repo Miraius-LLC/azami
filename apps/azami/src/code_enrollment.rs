@@ -178,12 +178,12 @@ pub(crate) async fn register(
         } else {
             None
         };
-        local.check_origin()?;
         let slot = store.lock_pending_enrollment(origin)?;
         let mut pending = match load_pending(&slot)? {
             Some(pending) if pending.scopes == scopes && pending.replace == replace => pending,
             Some(_) => return Err(LocalError::PendingScope.into()),
             None => {
+                local.check_origin()?;
                 let replacement = local.replacement(replace).await?;
                 let pending = Pending::new(scopes, replace, replacement)?;
                 pending.save(&slot)?;
@@ -457,22 +457,61 @@ pub(super) fn check_setup_registration(
         Paths::capture()?.check_registration_origin(origin, scopes)?;
         Ok(())
     };
-    check().map_err(|error| {
-        let next = match error {
-            Error::Local(LocalError::Origin) => "azami config explain",
-            Error::Local(LocalError::WorkerOrigin) => "azami worker status",
-            _ => "azami setup",
-        };
-        error.failure(next.into())
-    })
+    check().map_err(setup_registration_failure)
 }
 
-pub(super) fn pending_setup(origin: &str) -> std::result::Result<Option<(Scopes, bool)>, Failure> {
-    let find = || -> Result<_> {
-        let record = CredentialStore::from_environment().pending_enrollment(origin)?;
-        Ok(parse_pending(record)?.map(|pending| (pending.scopes, pending.replace)))
+fn setup_registration_failure(error: Error) -> Failure {
+    let next = match error {
+        Error::Local(LocalError::Origin) => "azami config explain",
+        Error::Local(LocalError::WorkerOrigin) => "azami worker status",
+        _ => "azami setup",
     };
-    find().map_err(|error| error.failure("azami login --help".into()))
+    error.failure(next.into())
+}
+
+pub(super) struct SetupResume {
+    pub(super) scopes: Scopes,
+    pub(super) replace: bool,
+    pub(super) available: bool,
+    pub(super) diagnostics: Vec<Failure>,
+}
+
+pub(super) fn pending_setup(origin: &str) -> std::result::Result<Option<SetupResume>, Failure> {
+    let inspect = || -> Result<_> {
+        let record = CredentialStore::from_environment().pending_enrollment(origin)?;
+        let Some(pending) = parse_pending(record)? else {
+            return Ok(None);
+        };
+        let paths = Paths::capture()?;
+        // Once Complete may have committed, activation reconciles each
+        // saved candidate independently. Keep the original attempt scopes
+        // in the resume command, even when one candidate is blocked locally.
+        let checks = if pending.active || pending.complete_started {
+            [
+                pending.operator.as_ref().map(|_| Scopes::Operator),
+                pending.worker.as_ref().map(|_| Scopes::Worker),
+            ]
+        } else {
+            [Some(pending.scopes), None]
+        };
+        let mut resume = SetupResume {
+            scopes: pending.scopes,
+            replace: pending.replace,
+            available: false,
+            diagnostics: Vec::new(),
+        };
+        for scope in checks.into_iter().flatten() {
+            match paths.check_registration_origin(Some(origin), scope) {
+                Ok(_) => resume.available = true,
+                Err(error) => resume.diagnostics.push(setup_registration_failure(error)),
+            }
+        }
+        if !resume.available && resume.diagnostics.is_empty() {
+            return Err(LocalError::Store.into());
+        }
+        Ok(Some(resume))
+    };
+    inspect().map_err(setup_registration_failure)
 }
 
 fn load_pending(slot: &PendingEnrollmentSlot) -> Result<Option<Pending>> {
