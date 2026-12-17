@@ -39,3 +39,34 @@ Explicit Task targets and explicit continuation cursors SHALL remain independent
 #### Scenario: The coordinator starts another conversation
 - **WHEN** a new conversation has a new placement
 - **THEN** help and the coordinator skill SHALL explain that wait starts from the beginning and give the replay command for a conversation that keeps its placement
+
+### Requirement: Default to the latest authorized Task Report
+Task read SHALL select a verified Team and a Task before ordering Reports.
+An omitted Task ID is allowed for a single open Task held by the selected
+Member. Ambiguous selections SHALL stop and include a bounded list of
+authorized candidates.
+
+#### Scenario: Select the latest within one Task
+- **WHEN** a Task read has one authorized target and no explicit history option
+- **THEN** it SHALL return the single latest Report by Ledger sequence, with unavailable body metadata preserved
+
+#### Scenario: Read paged Report history
+- **WHEN** the caller selects history or specifies a paging option
+- **THEN** the read SHALL use the existing ascending history and continuation contract
+
+### Requirement: Default to the latest received Message
+Message read without an ID or explicit history option SHALL return at most one
+Message in descending Ledger sequence for one verified recipient. Multiple
+applicable seats SHALL stop with bounded authorized Team candidates.
+
+#### Scenario: Repeat a default read
+- **WHEN** a recipient repeats a successful default read
+- **THEN** the CLI SHALL return the latest received Message at each read and keep no local read state
+
+#### Scenario: Browse the same history page
+- **WHEN** the caller repeats a history page with the same token
+- **THEN** the CLI SHALL display the Messages in that page again, with expired body metadata preserved
+
+#### Scenario: Read an exact Message or use paging options
+- **WHEN** the caller supplies a Message ID or requests a history page
+- **THEN** the CLI SHALL preserve exact reads and the existing history continuation contract

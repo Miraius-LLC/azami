@@ -88,47 +88,7 @@ pub(super) async fn run(
                     )),
                 };
             }
-            MessageCommand::Read(args) => {
-                let exact = args.message.is_some();
-                let action = Action::Read(Box::new(ReadTeamMessage {
-                    message_id: args.message.unwrap_or_default(),
-                    page_token: args.page_token.unwrap_or_default(),
-                    page_size: args.page_size.unwrap_or_default(),
-                    ..Default::default()
-                }));
-                let (actor, result) = shared_read(action, args.team.as_deref()).await?;
-                let read_command =
-                    format!("azami message read --team={}", quote_shell_word(&actor.run));
-                let result = result.map_err(|error| {
-                    let next = match error {
-                        MessageCallError::FullIdRequired => {
-                            return message_full_id_required(
-                                args.team.as_ref().and(Some(actor.run.as_str())),
-                            );
-                        }
-                        MessageCallError::Source => "azami member show",
-                        MessageCallError::NotFound | MessageCallError::Page => &read_command,
-                        MessageCallError::BodyMissing => "",
-                        _ => READ_HELP,
-                    };
-                    message_failure(error, next)
-                })?;
-                let WireResult::Page(page) = result else {
-                    return Err(message_failure(
-                        ClientError::ProtocolIncompatible.into(),
-                        READ_HELP,
-                    ));
-                };
-                return write_page(
-                    io::stdout().lock(),
-                    &page,
-                    &read_command,
-                    args.page_size,
-                    exact,
-                    json,
-                    language,
-                );
-            }
+            MessageCommand::Read(args) => return read_messages(args, json, language).await,
         };
         send(
             args,
@@ -141,15 +101,80 @@ pub(super) async fn run(
 }
 
 #[cfg(unix)]
+async fn read_messages(
+    args: azami_cli::team_messages::MessageReadArgs,
+    json: bool,
+    language: Language,
+) -> Result<(), Failure> {
+    let exact = args.message.is_some();
+    let latest = !exact && !args.history && args.page_size.is_none() && args.page_token.is_none();
+    let action = Action::Read(Box::new(ReadTeamMessage {
+        message_id: args.message.unwrap_or_default(),
+        page_token: args.page_token.unwrap_or_default(),
+        page_size: if latest {
+            1
+        } else {
+            args.page_size.unwrap_or_default()
+        },
+        ..Default::default()
+    }));
+    let (actor, result) = shared_read(action, args.team.as_deref()).await?;
+    let read_command = message_history_command(&actor.run);
+    let result = result.map_err(|error| {
+        let next = match error {
+            MessageCallError::FullIdRequired => {
+                return message_full_id_required(args.team.as_ref().map(|_| actor.run.as_str()));
+            }
+            MessageCallError::Source => "azami member show",
+            MessageCallError::NotFound | MessageCallError::Page => &read_command,
+            MessageCallError::BodyMissing => "",
+            _ => READ_HELP,
+        };
+        message_failure(error, next)
+    })?;
+    let WireResult::Page(mut page) = result else {
+        return Err(message_failure(
+            ClientError::ProtocolIncompatible.into(),
+            READ_HELP,
+        ));
+    };
+    if latest {
+        if page.messages.len() > 1 {
+            return Err(message_failure(
+                ClientError::ProtocolIncompatible.into(),
+                READ_HELP,
+            ));
+        }
+        // History starts explicitly with --history or a paging option.
+        page.next_page_token.clear();
+    }
+    crate::private_state::writable_stdout().map_err(Failure::OutputFailed)?;
+    let mut output = io::stdout().lock();
+    write_page(
+        &mut output,
+        &page,
+        &read_command,
+        args.page_size,
+        exact,
+        json,
+        language,
+    )?;
+    output.flush().map_err(Failure::OutputFailed)
+}
+
+#[cfg(unix)]
+fn message_history_command(team: &str) -> String {
+    format!(
+        "azami message read --team={} --history",
+        quote_shell_word(team)
+    )
+}
+
+#[cfg(unix)]
 fn message_full_id_required(team: Option<&str>) -> Failure {
     let next = team.map_or_else(
         || "azami member show".to_owned(),
-        |team| {
-            format!(
-                "azami message read --team={} --json",
-                quote_shell_word(team)
-            )
-        },
+        |team| format!("{} --json", message_history_command(team)),
     );
     message_failure(MessageCallError::FullIdRequired, next)
 }
@@ -767,7 +792,7 @@ mod tests {
         let explicit = message_full_id_required(Some("run:original"));
         assert_eq!(
             explicit.report().next_commands,
-            ["azami message read --team='run:original' --json"]
+            ["azami message read --team='run:original' --history --json"]
         );
         for (language, original) in [
             (Language::English, "original Team"),

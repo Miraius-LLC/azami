@@ -477,7 +477,7 @@ impl TaskWaitState {
                     }
                     writeln!(
                         notices,
-                        "azami task read {} --team={}",
+                        "azami task read {} --team={} --history",
                         quote_shell_word(task),
                         quote_shell_word(&self.args.actor.run)
                     )

@@ -51,7 +51,7 @@ and listings only when requested through an explicit option. The existing
 `--json` output contract applies independently of these display rules.
 
 To read Task reports before accepting a result, run
-`azami task read TASK --team TEAM`.
+`azami task read TASK --team TEAM --history`.
 The command uses the Member identity verified by the local Worker.
 Reports appear in ledger order. In JSON, a missing report body is
 `null`. Use the returned `next_page_token` as `--page-token` to read
@@ -400,7 +400,7 @@ using the same command ID, original input, and verified Member placement.
 A matching recorded Report returns its original report ID. If the
 lookup is unavailable, times out, or finds no matching record, the CLI
 returns `client_outcome_unknown` and supplies an inspection command.
-Use `azami task read TASK --team TEAM` to check the recorded outcome.
+Use `azami task read TASK --team TEAM --history` to check the recorded outcome.
 When a failure supplies a retry command, pass the original Report body
 on standard input. The diagnostic leaves the body private.
 See the [unary deadline](../configuration.md#set-the-client-unary-deadline)
@@ -411,6 +411,14 @@ status command and inspect the Task's report history. If you can
 continue with the original request, use the same origin, Team, Member,
 Task, report kind, command ID, and standard-input body. Use
 `azami task write --help` for the `--command-id` option.
+
+### Reading Task Reports
+
+`azami task read` returns the latest Progress or Result by Ledger sequence
+within one Task. Omit the Task ID if the verified Member holds exactly one
+open Task. If the seat or Task is ambiguous, choose from the listed candidates
+with `--team` or `--task`. Use `--history` for ascending Report history.
+`--page-size` and `--page-token` also select history.
 
 ### Report body availability
 
@@ -650,9 +658,12 @@ Use `azami message write coordinator` for the current Team's coordinator,
 `azami message write member --member MEMBER_ID` for a Member on the same Team,
 or `azami message write TEAM_ID` as coordinator to contact another Team's
 coordinator. Write the private body on standard input. Use `--team` to select
-your own verified seat when needed. Use `azami message read` for the mailbox
-or `azami message read MESSAGE_ID` for one Message. Reading can place the body
-in your terminal or agent transcript.
+your own verified seat when needed. Use `azami message read` for the latest
+received Message, `azami message read --history` for the paged inbox,
+or `azami message read MESSAGE_ID` for an exact read. Repeating a history
+page can show the same Messages again. Use the returned page token to reach
+older Messages. Expired Messages show their metadata. Reading can place the
+body in your terminal or agent transcript.
 
 Use `azami message write --all` to notify the other active coordinators
 under the same Operator. The audience excludes all coordinator seats

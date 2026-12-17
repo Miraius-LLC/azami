@@ -123,6 +123,7 @@ pub enum Intent<'a> {
         task: Option<&'a str>,
         after: i64,
         page_size: u32,
+        latest: bool,
     },
     TaskWait {
         tasks: &'a [String],
@@ -236,10 +237,16 @@ impl<'a> Intent<'a> {
                 return report_payload_digest(kind, Sha256::digest(body).into());
             }
             Self::TaskRead {
-                after, page_size, ..
+                after,
+                page_size,
+                latest,
+                ..
             } => {
                 digest.update(after.to_be_bytes());
                 digest.update(page_size.to_be_bytes());
+                if latest {
+                    digest.update([1]);
+                }
             }
             Self::TaskList { cursor, open_only } => {
                 if open_only {
@@ -304,6 +311,8 @@ pub fn wait_visit_size(visit: &impl buffa::Message) -> u32 {
 }
 
 /// Negotiated support for the fixed v1 wait batch.
+pub const LATEST_TASK_REPORT_CAPABILITY: &str = "formation.latest-task-report-v1";
+
 pub const WAIT_BATCH_CAPABILITY: &str = "formation.wait-batch-v1";
 
 #[cfg(test)]

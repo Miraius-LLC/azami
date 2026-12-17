@@ -5,7 +5,7 @@ use super::*;
 pub enum MemberTaskSelection {
     None,
     One(TaskId),
-    Ambiguous,
+    Ambiguous(Vec<TaskId>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -308,7 +308,13 @@ pub(super) async fn read_member_placements_inspecting(
                             match run.unique_open_task_for(member) {
                                 Ok(Some(task)) => MemberTaskSelection::One(task.clone()),
                                 Ok(None) => MemberTaskSelection::None,
-                                Err(_) => MemberTaskSelection::Ambiguous,
+                                Err(_) => MemberTaskSelection::Ambiguous(
+                                    run.open_tasks_for(member)
+                                        .into_iter()
+                                        .take(5)
+                                        .cloned()
+                                        .collect(),
+                                ),
                             }
                         }),
                     };

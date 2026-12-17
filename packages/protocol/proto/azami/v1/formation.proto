@@ -162,6 +162,7 @@ message ReadTeamMessage {
   string message_id = 1;
   string page_token = 2;
   uint32 page_size = 3;
+  reserved 4;
 }
 
 message TeamMessageResponse {
@@ -883,6 +884,10 @@ message TeamNameCandidates {
   repeated string team_ids = 1;
 }
 
+message ReadSelectionCandidates {
+  repeated string ids = 1;
+}
+
 message RenameTeamResponse {
   string team_id = 1;
   string team_name = 2;
@@ -1272,6 +1277,9 @@ message ListAssignmentReportsRequest {
 
   // The Run that owns this Assignment.
   string run_id = 4;
+
+  // Return at most the latest report. Cannot be combined with paging.
+  bool latest = 5;
 }
 
 // A page of report records ordered by the ledger.
@@ -1281,6 +1289,9 @@ message ListAssignmentReportsResponse {
 
   // Token for the next page. Empty when this is the last page.
   string next_page_token = 2;
+
+  // Confirms that the server used latest selection.
+  bool latest = 3;
 }
 
 // A recorded Member report as visible to the coordinator or another

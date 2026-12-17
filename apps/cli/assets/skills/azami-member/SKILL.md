@@ -23,7 +23,7 @@ Use `azami member show` without a target to see your own seats. Match the delive
 
 When blocked, promptly write Progress with what you tried and what is needed, then wait. If Azami reporting is unavailable, explain the blocker in this conversation.
 
-Before writing a Result, list received Messages with `azami message read --team '[TEAM ID]'`. Read new instructions by Message ID and incorporate them.
+Before writing a Result, check the latest received Message with `azami message read --team '[TEAM ID]'`. Repeating a `--history` page shows its Messages again. Incorporate relevant instructions.
 
 Report bodies come from stdin. Replace placeholders and choose a delimiter absent from the body:
 
@@ -35,9 +35,9 @@ AZAMI_REPORT
 
 Use `--kind progress` for questions, updates or blockers. Provide acceptance evidence and distinguish executed from skipped checks. The coordinator closes the Task.
 
-With one open Task in your verified seat, use `azami task write -k result` or `azami task read` without its ID. Use delivered IDs when several Tasks are open.
+With one open Task in your verified seat, omit its ID for `azami task write -k result` or `azami task read`. Read returns the latest Report. Use `--history` for Report history. Use delivered IDs on ambiguity.
 
-- Use the notified Message command. If its short ID fails, page `azami message read --team '[YOUR TEAM ID]' --json` for the full ID.
+- Use the notified Message command. If its short ID fails, page `azami message read --team '[YOUR TEAM ID]' --history --json` for the full ID.
 - After reading, continue your Task unless directed otherwise. Reply by Message when needed. Use Task Results for work outcomes.
 - Pipe text to `azami message write coordinator --team '[YOUR TEAM ID]'` or to `azami message write member '[RECIPIENT ID]' --team '[YOUR TEAM ID]'` for another seated Member on your active Team. Find recipient IDs with `azami member list --team '[YOUR TEAM ID]'`. For a reply, use the sender ID shown by `message read`.
 - To contact another Team's coordinator, ask your own coordinator to send the Message.
