@@ -696,6 +696,7 @@ impl Operation<'_, '_> {
         match action {
             RequesterAction::Complete(candidates) => self.complete(row, candidates).await,
             RequesterAction::Cancel => self.cancel(row).await,
+            RequesterAction::Resume if row.state == State::Active => Ok(Ok(completed(&row))),
             RequesterAction::Poll | RequesterAction::Resume => self.poll(row).await,
         }
     }
