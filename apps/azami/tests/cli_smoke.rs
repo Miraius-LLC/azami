@@ -4448,23 +4448,35 @@ mod worker_connection {
             azami_config::CredentialScope::Worker,
         )
         .unwrap();
-        azami_config::CredentialStore::new(
+        let store = azami_config::CredentialStore::new(
             Some(fixture.directory.0.join("data/azami/credentials")),
             azami_config::OsKeyring,
-        )
-        .save_enrollment(&target, Ok(enrolled.credential))
-        .unwrap();
+        );
+        store
+            .save_enrollment(&target, Ok(enrolled.credential.clone()))
+            .unwrap();
         azami_config::save_worker_origin(
             &fixture.directory.0.join("xdg/azami/worker-origin"),
             &fixture.origin,
         )
         .unwrap();
         let worker_client = fixture.worker_client();
-        let worker = worker_client
-            .connect_observing_worker(report())
-            .await
-            .unwrap();
-        let _delivery = worker.subscribe_deliveries().await.unwrap();
+        let worker = if popup.is_some() {
+            let client = worker_client.clone().with_delivery_offers();
+            let client = if matches!(
+                popup,
+                Some(picker::Scenario::Create(_, picker::Guide::Supported))
+            ) {
+                client.with_coordinator_guides()
+            } else {
+                client
+            };
+            client.connect_input_worker(report(), true).await
+        } else {
+            worker_client.connect_observing_worker(report()).await
+        }
+        .unwrap();
+        let mut deliveries = worker.subscribe_deliveries().await.unwrap();
         let report_panes = |sequence, verification_session: Option<&'static str>, duplicate| {
             let worker = &worker;
             async move {
@@ -4507,33 +4519,40 @@ mod worker_connection {
         let socket_dir = tempfile::tempdir_in("/tmp").unwrap();
         let socket = socket_dir.path().join("herdr.sock");
         let listener = tokio::net::UnixListener::bind(&socket).unwrap();
-        let withhold_prompt_reply = matches!(popup, Some(picker::Scenario::Create("ja")));
-        let prompts = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-        let captured = prompts.clone();
+        let proxy = if matches!(popup, Some(picker::Scenario::Create("ja", _))) {
+            let proxy =
+                response_loss::Proxy::preserving_backend_origin(fixture.listeners.api_address())
+                    .await;
+            let target = azami_config::CredentialTarget::new(
+                &proxy.origin,
+                azami_config::CredentialScope::Worker,
+            )
+            .unwrap();
+            store
+                .save_enrollment(&target, Ok(enrolled.credential))
+                .unwrap();
+            azami_config::save_worker_origin(
+                &fixture.directory.0.join("xdg/azami/worker-origin"),
+                &proxy.origin,
+            )
+            .unwrap();
+            fixture.directory.write(
+                "xdg/azami/config.toml",
+                "version = 1\n[client]\nunary_deadline_ms = 2000\n",
+            );
+            Some(proxy)
+        } else {
+            None
+        };
         let herdr = tokio::spawn(async move {
             loop {
                 let (stream, _) = listener.accept().await.unwrap();
-                let captured = captured.clone();
                 tokio::spawn(async move {
                     let mut stream = BufReader::new(stream);
                     let mut request = String::new();
                     stream.read_line(&mut request).await.unwrap();
                     let frame: serde_json::Value = serde_json::from_str(&request).unwrap();
-                    if frame["method"] == "agent.prompt" {
-                        captured.lock().unwrap().push(frame.clone());
-                        if !withhold_prompt_reply {
-                            let reply = serde_json::json!({
-                                "id": frame["id"],
-                                "result": {"type": "agent_prompted", "agent": {"pane_id": "lead-pane"}}
-                            });
-                            stream
-                                .get_mut()
-                                .write_all(format!("{reply}\n").as_bytes())
-                                .await
-                                .unwrap();
-                        }
-                        return;
-                    }
+                    assert_ne!(frame["method"], "agent.prompt");
                     let reply = if request.contains("events.subscribe") {
                         r#"{"id":"observations","result":{"type":"subscription_started"}}"#
                     } else {
@@ -4550,10 +4569,18 @@ mod worker_connection {
         });
         if let Some(scenario) = popup {
             match scenario {
-                picker::Scenario::Create(language) => {
-                    picker::exercise(&fixture, &socket, &operator, language, &prompts, || async {
-                        report_panes(2, Some("replacement-session"), false).await;
-                    })
+                picker::Scenario::Create(language, guide) => {
+                    picker::exercise(
+                        &fixture,
+                        &socket,
+                        &operator,
+                        (language, guide),
+                        &mut deliveries,
+                        proxy.as_ref(),
+                        || async {
+                            report_panes(2, Some("replacement-session"), false).await;
+                        },
+                    )
                     .await;
                 }
                 picker::Scenario::ShortReview => {

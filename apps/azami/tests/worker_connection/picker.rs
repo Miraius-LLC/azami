@@ -18,8 +18,14 @@ use rustix::{
 use super::{ServerFixture, enrolled_team_create_fixture};
 
 pub(super) enum Scenario {
-    Create(&'static str),
+    Create(&'static str, Guide),
     ShortReview,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Guide {
+    Supported,
+    Unavailable,
 }
 
 fn resize(terminal: &File, width: u16, height: u16) {
@@ -134,7 +140,7 @@ impl Drop for Popup {
 async fn enrolled_popup_creates_with_the_reviewed_seats_in_english() {
     enrolled_team_create_fixture(
         ServerFixture::new("popup-create-en"),
-        Some(Scenario::Create("en")),
+        Some(Scenario::Create("en", Guide::Supported)),
     )
     .await;
 }
@@ -143,7 +149,16 @@ async fn enrolled_popup_creates_with_the_reviewed_seats_in_english() {
 async fn enrolled_popup_explains_a_stale_seat_and_preserves_the_draft_in_japanese() {
     enrolled_team_create_fixture(
         ServerFixture::new("popup-create-ja"),
-        Some(Scenario::Create("ja")),
+        Some(Scenario::Create("ja", Guide::Supported)),
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn enrolled_popup_preserves_the_last_message_slot_on_a_pre_guide_worker() {
+    enrolled_team_create_fixture(
+        ServerFixture::new("popup-pre-guide-worker"),
+        Some(Scenario::Create("en", Guide::Unavailable)),
     )
     .await;
 }
@@ -152,8 +167,9 @@ pub(super) async fn exercise(
     fixture: &ServerFixture,
     socket: &Path,
     operator: &Client,
-    language: &str,
-    prompts: &std::sync::Mutex<Vec<serde_json::Value>>,
+    (language, guide): (&str, Guide),
+    deliveries: &mut azami_client::DeliverySubscription,
+    proxy: Option<&super::response_loss::Proxy>,
     change_window: impl AsyncFnOnce(),
 ) {
     let ja = language == "ja";
@@ -191,7 +207,6 @@ pub(super) async fn exercise(
     assert!(reviewed.contains("lead  →  lead desk"), "{reviewed}");
     assert!(reviewed.contains("verify  →  verify desk"), "{reviewed}");
     assert!(teams().await.is_empty());
-    assert!(prompts.lock().unwrap().is_empty());
 
     if !ja {
         // Escape returns to the draft without dispatch. A fresh review is required.
@@ -213,7 +228,6 @@ pub(super) async fn exercise(
     });
     assert!(refused.contains("demo") && refused.contains(if ja { "R を押し" } else { "Press R" }));
     assert!(teams().await.is_empty());
-    assert!(prompts.lock().unwrap().is_empty());
     println!("refusal {language}: {refused}");
     popup.press(b"r");
     let refreshed = tokio::task::block_in_place(|| {
@@ -226,22 +240,31 @@ pub(super) async fn exercise(
     assert!(refreshed.contains("demo") && refreshed.contains("lead"));
     popup.press(b"\x1b[D\r");
     tokio::task::block_in_place(|| popup.frame(review));
+    let lost =
+        proxy.map(|proxy| proxy.hold_next("POST /azami.v1.FormationService/StartRun ".into()));
     popup.press(b"c");
-    let success = tokio::task::block_in_place(|| popup.frame(created));
-    if ja {
-        assert!(success.contains("案内未確認。窓に案内がなければ、"));
-        assert!(success.contains("azami skills show coordinator"));
-        assert!(success.contains("を読むよう頼んでください。"), "{success}");
-        resize(&popup.terminal, 40, 15);
-        popup.press(b"?");
-        let narrow = tokio::task::block_in_place(|| popup.frame("を読むよう頼んでください。"));
-        assert!(
-            narrow.contains(created) && narrow.contains("azami skills show coordinator"),
-            "{narrow}"
-        );
-    } else {
-        assert!(success.contains("Coordinator guide sent to this pane (accepted by Herdr)."));
+    if let Some(lost) = lost {
+        tokio::time::timeout(Duration::from_secs(5), lost.arrived)
+            .await
+            .unwrap()
+            .unwrap();
+        lost.forward.send(()).unwrap();
+        let response = tokio::time::timeout(Duration::from_secs(5), lost.responded)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(response.contains(" 200 "), "{response}");
+        tokio::task::block_in_place(|| popup.frame("チームの作成結果を確認できません"));
+        // Keep the committed response inaccessible until the client's retry budget ends.
+        drop(lost.return_response);
+        assert_eq!(teams().await.len(), 1);
+        popup.press(b"\r");
     }
+    let success = tokio::task::block_in_place(|| popup.frame(created));
+    assert!(
+        success.contains("azami skills show coordinator"),
+        "{success}"
+    );
     let listed = teams().await;
     assert_eq!(listed.len(), 1);
     assert_eq!(listed[0].team_name.as_deref(), Some("demo"));
@@ -258,22 +281,94 @@ pub(super) async fn exercise(
         popup.press(key);
         tokio::task::block_in_place(|| popup.frame(created));
     }
-    let prompts = prompts.lock().unwrap();
-    assert_eq!(prompts.len(), 1);
-    assert_eq!(prompts[0]["params"]["target"], "lead-pane");
-    let text = prompts[0]["params"]["text"].as_str().unwrap();
-    assert_eq!(text.lines().count(), 4, "{text}");
-    assert!(text.contains(&listed[0].team_id), "{text}");
-    assert!(text.contains("`azami skills show coordinator`"), "{text}");
+    let pane = "lead-pane";
+    if guide == Guide::Supported {
+        let offer = tokio::time::timeout(Duration::from_secs(4), deliveries.receive())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(offer.pane_id, pane);
+        assert_eq!(offer.run_id, listed[0].team_id);
+        assert_eq!(offer.member_id, "member-1");
+        assert_eq!(
+            offer.expected_session_id,
+            r#"["fixture","codex","lead-session"]"#
+        );
+        assert_eq!(
+            offer.message.coordinator_guide_team_name.as_deref(),
+            Some("")
+        );
+    } else {
+        let storage = azami_storage::Storage::connect(&fixture.database_url)
+            .await
+            .unwrap();
+        azami_storage::test_fixtures::fill_fixture_notice_capacity(&storage)
+            .await
+            .unwrap();
+        let mut command = fixture.directory.azami();
+        command
+            .env("AZAMI_SERVER_URL", &fixture.origin)
+            .env(azami_config::CLIENT_TOKEN_ENV, super::OPERATOR)
+            .args(["message", "write", "--all", "--operator"]);
+        let output = tokio::process::Command::from(command)
+            .stdin(File::open(fixture.directory.0.join("formation.toml")).unwrap())
+            .output()
+            .await
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let offer = tokio::time::timeout(Duration::from_secs(4), deliveries.receive())
+            .await
+            .expect("ordinary Message reaches the pre-guide Worker")
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            offer.purpose.as_known(),
+            Some(azami_client::DeliveryPurpose::TeamMessage)
+        );
+        assert_eq!(offer.run_id, listed[0].team_id);
+        assert_eq!(offer.pane_id, pane);
+        assert!(offer.message.message_id.starts_with("message:"));
+        assert!(offer.message.coordinator_guide_team_name.is_none());
+    }
     assert!(
-        text.contains(if ja {
-            "この Team で何をしますか？"
-        } else {
-            "What would you like this Team to do?"
-        }),
-        "{text}"
+        tokio::time::timeout(Duration::from_millis(1200), deliveries.receive())
+            .await
+            .is_err()
     );
-    println!("prompt {language}: {text}");
+
+    let from_coordinator = |args: &[&str]| {
+        let mut command = fixture.directory.azami();
+        command
+            .env_remove("AZAMI_SERVER_URL")
+            .env_remove(azami_config::CLIENT_TOKEN_ENV)
+            .env_remove("CLAUDE_CODE_SESSION_ID")
+            .env("HERDR_PANE_ID", pane)
+            .env(azami_config::WORKER_PROVIDER_SOCKET_ENV, socket)
+            .args(args);
+        tokio::process::Command::from(command).output()
+    };
+    let own = from_coordinator(&["member", "show", "--json"])
+        .await
+        .unwrap();
+    assert!(own.status.success(), "{own:?}");
+    let result: serde_json::Value = serde_json::from_slice(&own.stdout).unwrap();
+    let contexts = result["result"]["contexts"].as_array().unwrap();
+    assert_eq!(contexts.len(), 1);
+    assert_eq!(contexts[0]["result"]["team_id"], listed[0].team_id);
+    assert_eq!(contexts[0]["actor"]["member_id"], "member-1");
+    let seat = &contexts[0]["result"]["member_overview"]["members"][0];
+    assert_eq!(seat["role_id"], "lead");
+    assert_eq!(seat["seat"]["pane_id"], pane);
+    let guide = from_coordinator(&["skills", "show", "coordinator"])
+        .await
+        .unwrap();
+    assert!(guide.status.success(), "{guide:?}");
+    assert!(
+        String::from_utf8(guide.stdout)
+            .unwrap()
+            .contains("Coordinate an Azami Team")
+    );
     assert!(
         !fixture
             .directory

@@ -102,10 +102,38 @@ prevented creation and what the user can do next in English and Japanese.
 - **THEN** Picker displays the original immutable Team ID and offers a read-only lookup with the same Command ID and intent
 - **AND** an inconclusive lookup preserves the unknown outcome during the open popup
 
-#### Scenario: Offer the coordinator guide once
+#### Scenario: Register one guide when creating a Team
 
-- **WHEN** creation is confirmed directly or by lookup in the open popup
-- **THEN** Picker offers the localized guide once to the original coordinator pane if its captured session still matches
-- **AND** the committed Team name and ID remain visible with a separate Herdr acceptance or unconfirmed prompt status
-- **AND** an unconfirmed prompt tells the user to ask the agent in that pane to read the coordinator skill
-- **AND** the popup never retries a prompt or sends one while creation is unconfirmed
+- **WHEN** an enrolled picker Worker commits a Team with its original opening session seated as coordinator
+- **THEN** the create command registers one native guide Delivery addressed to that exact seat binding if the current Worker generation supports guides and notice capacity is available
+- **AND** the localized guide identifies the Team by its validated ID, attributes creation to an enrolled Worker, and points to `azami skills show coordinator`
+- **AND** repeating the create command or reading its committed result does not register another guide
+
+#### Scenario: The coordinator session changes before input
+
+- **WHEN** the committed coordinator pane disappears or presents a different session before input
+- **THEN** the native delivery path sends no guide to that pane
+- **AND** the guide is never moved to a replacement seat or sent through Herdr prompt
+
+#### Scenario: The guide is unavailable
+
+- **WHEN** Team creation commits and the guide could not be registered or handed off
+- **THEN** the popup still shows the committed Team and directs the user to ask the coordinator to read the skill if the guide does not appear
+
+#### Scenario: Server and Worker builds differ during replacement
+
+- **WHEN** the Worker generation has not advertised support for coordinator guides
+- **THEN** the Server registers no guide or pending notice for that create and continues ordinary Delivery on that connection
+- **AND** the popup shows the skill command as a manual fallback
+
+#### Scenario: An earlier Server handles a Picker create
+
+- **WHEN** a new Picker submits a create to a Server that supports enrolled Team creation and predates coordinator guides
+- **THEN** the Server commits the Team through the existing create route
+- **AND** the popup shows the committed Team and the manual skill command
+
+#### Scenario: An incompatible offer arrives on a negotiated stream
+
+- **WHEN** a Worker receives a malformed or unsupported Delivery offer
+- **THEN** the Worker refuses that offer before it requests input admission
+- **AND** it continues receiving on the same stream

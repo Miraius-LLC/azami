@@ -105,19 +105,6 @@ impl HerdrWorkerHost {
     pub fn matches_claude_session(binding: &azami_plugin::SessionId, session: &str) -> bool {
         crate::observation::matches_claude_session(binding, session)
     }
-
-    /// Offer a setup prompt using this host's captured socket.
-    ///
-    /// # Errors
-    /// Returns an error if the session changed or Herdr acceptance is unconfirmed.
-    pub async fn prompt_opening_pane(
-        &self,
-        pane: &str,
-        session: &str,
-        text: &str,
-    ) -> Result<(), HostUnavailable> {
-        crate::observation::prompt_opening_pane(&self.socket, pane, session, text).await
-    }
 }
 
 impl WorkerHost for HerdrWorkerHost {

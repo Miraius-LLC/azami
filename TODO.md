@@ -25,12 +25,6 @@ The [release roadmap](docs/roadmap/v0-0-3.md) gives the scope and order.
    people use the Azami workflow without workarounds and record the outcome.
    Record any issue that prevented completing the day.
 
-### Then, in v0.0.3
-
-1. [ ] [Finish the Herdr picker](openspec/changes/add-herdr-formation-picker/proposal.md).
-   Close when creating a Team from the popup delivers one initial Message
-   to the verified coordinator, who can start work from that seat.
-
 ## Later releases
 
 - [ ] Finish shortening references. Close when delivery markers, Command ID

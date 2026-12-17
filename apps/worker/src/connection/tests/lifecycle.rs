@@ -68,12 +68,24 @@ async fn fixture(script: Vec<Reply>) -> (Client, tokio::task::JoinHandle<()>) {
                         handshake,
                     ));
                     let body = if hold {
+                        let mut malformed = vec![56, 1];
+                        field(&mut malformed, 10, b"malformed-delivery");
                         let mut delivery = vec![56, 1];
                         field(&mut delivery, 10, b"fixture-delivery");
-                        let mut frame = vec![0];
-                        frame.extend(u32::try_from(delivery.len()).unwrap().to_be_bytes());
-                        frame.extend(delivery);
-                        frame
+                        field(&mut delivery, 18, b"run:fixture");
+                        field(&mut delivery, 26, b"task:fixture");
+                        field(&mut delivery, 34, b"member-1");
+                        field(&mut delivery, 42, b"fixture-pane");
+                        field(&mut delivery, 50, &[]);
+                        field(&mut delivery, 66, b"fixture-session");
+
+                        let mut frames = Vec::new();
+                        for offer in [malformed, delivery] {
+                            frames.push(0);
+                            frames.extend(u32::try_from(offer.len()).unwrap().to_be_bytes());
+                            frames.extend(offer);
+                        }
+                        frames
                     } else {
                         vec![2, 0, 0, 0, 2, b'{', b'}']
                     };

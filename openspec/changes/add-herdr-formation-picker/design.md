@@ -54,9 +54,25 @@ popup. No popup-specific durable record is needed for this stage.
 
 ## Existing views and deferred work
 
-Once creation is confirmed, the popup offers the localized coordinator
-guide once to the pane that opened it, using the Herdr provider boundary.
-See the [first coordinator notice](../../../docs/research/first-coordinator-notice.md).
+The enrolled picker requests a fixed guide as part of create. The storage
+writer registers it against the committed create command and original
+coordinator binding. It uses the same queue, lease and native input gates as
+Message notices, without creating a mailbox Message or a general Worker send
+authority. Registration rolls back to a savepoint if it fails. Lookup reads
+the original create result without registering a guide. The popup reports
+Team success independently and gives the skill command if the guide is absent.
+The Server checks the current Worker generation's capability under the same
+observation guard as the final seat checks. Only a supporting generation can
+cause a guide to be registered. Guide offers also require the capability at
+reservation time. Earlier Workers keep the queue capacity available for
+ordinary Deliveries. The Worker rejects malformed offers and unknown offer
+types before input admission and continues consuming its current stream. The create request uses an optional field that earlier
+Servers can ignore while returning the same committed create result.
+
+The guide's text uses fixed localized wording and a Team ID with a `run:`
+prefix followed by 1 to 64 ASCII letters, digits, hyphens, or underscores.
+The Server validates the ID when registering and offering a guide, and the
+Worker validates it before rendering. The popup can still show the Team name.
 
 Teams retains its existing authorized reads and Settings its existing
 read-only view. Popup recovery across process

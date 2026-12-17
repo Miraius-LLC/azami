@@ -713,38 +713,6 @@ async fn read_snapshot(socket: &Path) -> Result<SessionSnapshot, ContinuityLost>
     Ok(snapshot.snapshot)
 }
 
-/// Offer one local setup prompt to the pane captured by the popup.
-///
-/// # Errors
-/// A stale binding or an unconfirmed Herdr response is reported without retry.
-pub(crate) async fn prompt_opening_pane(
-    socket: &Path,
-    pane: &str,
-    session: &str,
-    text: &str,
-) -> Result<(), HostUnavailable> {
-    tokio::time::timeout(OBSERVATION_SNAPSHOT_BUDGET, async {
-        let panes = snapshot(socket).await?;
-        let observed = panes
-            .get(pane)
-            .and_then(|observed| observed.session.as_ref());
-        if !observed.is_some_and(|agent| agent.id.0 == session) {
-            return Err(ContinuityLost::Gap);
-        }
-        let mut wire = Wire::connect(socket).await?;
-        let id = "coordinator-prompt";
-        wire.request(id, "agent.prompt", json!({"target": pane, "text": text}))
-            .await?;
-        let reply = wire.response(id, "agent_prompted").await?;
-        (reply["agent"]["pane_id"].as_str() == Some(pane))
-            .then_some(())
-            .ok_or(ContinuityLost::Gap)
-    })
-    .await
-    .map_err(|_| HostUnavailable)?
-    .map_err(|_| HostUnavailable)
-}
-
 pub(crate) async fn receipt_snapshot_match(
     socket: &Path,
     id: &str,

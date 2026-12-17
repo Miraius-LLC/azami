@@ -36,6 +36,20 @@ pub fn start_run_id(command_id: &str) -> String {
     format!("run:{command_id}")
 }
 
+/// Validate the Team ID before inserting it into a coordinator guide.
+#[must_use]
+pub fn valid_coordinator_guide_team_id(id: &str) -> bool {
+    id.strip_prefix("run:").is_some_and(|suffix| {
+        (1..=64).contains(&suffix.len())
+            && suffix
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+    })
+}
+
+/// Capability for handling fixed coordinator guides on the Message notice stream.
+pub const WORKER_COORDINATOR_GUIDE_CAPABILITY: &str = "worker.coordinator-guide";
+
 /// Capability for exchanging a scoped pairing input for an enrolled credential.
 pub const ENROLLMENT_CAPABILITY: &str = "auth.enrollment";
 
