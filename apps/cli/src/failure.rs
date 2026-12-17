@@ -389,7 +389,9 @@ pub enum Failure {
     },
     OperatorConnection(ClientError),
     MemberConnection(ClientError),
-    MemberPreparationTimedOut,
+    MemberPreparationTimedOut {
+        deadline: std::time::Instant,
+    },
     ReportRetry {
         error: ClientError,
         retry_command: String,
@@ -1171,7 +1173,7 @@ impl Failure {
                     _ => "azami config explain",
                 })
             }
-            Self::MemberPreparationTimedOut => {
+            Self::MemberPreparationTimedOut { .. } => {
                 ("client_deadline_exceeded", false, "azami member show", 7)
             }
             Self::MemberConnection(error @ ClientError::MemberBinding(stage)) => (
@@ -1351,7 +1353,9 @@ impl Failure {
                     MemberBindingFailure::ObservationUnavailable,
                 )) => vec![next_command],
                 Self::MemberConnection(ClientError::MemberBinding(_))
-                | Self::MemberPreparationTimedOut => vec![next_command, "azami worker --help"],
+                | Self::MemberPreparationTimedOut { .. } => {
+                    vec![next_command, "azami worker --help"]
+                }
                 _ => vec![next_command],
             },
             diagnostic: match self {
@@ -1578,7 +1582,9 @@ impl Failure {
                 error: ClientError::MemberBinding(stage),
                 ..
             } => Some(*stage),
-            Self::MemberPreparationTimedOut => Some(MemberBindingFailure::VerificationTimedOut),
+            Self::MemberPreparationTimedOut { .. } => {
+                Some(MemberBindingFailure::VerificationTimedOut)
+            }
             _ => None,
         }
     }
