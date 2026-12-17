@@ -12,12 +12,12 @@ use std::{
     path::PathBuf,
 };
 
-use azami_cli::{Failure, Language, LocalConfig, operator_client, product_catalog};
+use azami_cli::{Failure, Language, LocalConfig, product_catalog};
 use azami_client::{
     ActiveTeam, Client, ListActiveTeamsRequest, ObservationFreshness, ReadPickerViewResponse,
     ReadRunStatusRequest, ReadRunStatusResponse, SeatingIssueReason,
 };
-use azami_config::{CLIENT_TOKEN_ENV, CredentialStore, Invocation, PublicValue, resolve};
+use azami_config::{Invocation, PublicValue, resolve};
 use azami_formation::FormationDefinition;
 use azami_i18n::Catalog;
 use create::{Enrolled, Outcome};
@@ -261,19 +261,45 @@ fn public_settings() -> Result<Settings, Failure> {
     })
 }
 
-fn operator_read_client() -> Result<Client, Failure> {
-    let (local, environment) = super::capture_config_environment(|xdg, home| {
-        LocalConfig::load(xdg.as_deref(), home.as_deref()).map_err(|_| Failure::InvalidArguments)
-    })?;
-    let settings = resolve(local.inputs(), &environment, &Invocation::default())
-        .map_err(|_| Failure::InvalidArguments)?;
-    operator_client(
-        &settings,
-        &CredentialStore::from_environment(),
-        None,
-        env::var_os(CLIENT_TOKEN_ENV),
-        false,
-    )
+fn open_shortcuts() -> Option<Vec<String>> {
+    let path = env::var_os("HERDR_CONFIG_PATH")
+        .map(PathBuf::from)
+        .or_else(|| {
+            let directory = env::var_os("XDG_CONFIG_HOME")
+                .map(PathBuf::from)
+                .or_else(|| env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))?;
+            Some(directory.join("herdr/config.toml"))
+        })?;
+    match fs::read_to_string(path) {
+        Ok(config) => configured_open_shortcuts(&config),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Some(Vec::new()),
+        Err(_) => None,
+    }
+}
+
+fn configured_open_shortcuts(config: &str) -> Option<Vec<String>> {
+    let config: toml::Table = toml::from_str(config).ok()?;
+    let commands = config
+        .get("keys")
+        .and_then(|keys| keys.get("command"))
+        .and_then(toml::Value::as_array);
+    let mut shortcuts = Vec::new();
+    for command in commands.into_iter().flatten() {
+        if command.get("type").and_then(toml::Value::as_str) == Some("plugin_action")
+            && command.get("command").and_then(toml::Value::as_str) == Some("azami.open")
+            && let Some(keys) = command.get("key")
+        {
+            let keys = keys
+                .as_array()
+                .map_or(std::slice::from_ref(keys), Vec::as_slice);
+            for key in keys.iter().filter_map(toml::Value::as_str) {
+                if !key.trim().is_empty() && !shortcuts.iter().any(|shortcut| shortcut == key) {
+                    shortcuts.push(key.to_owned());
+                }
+            }
+        }
+    }
+    Some(shortcuts)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -347,6 +373,7 @@ struct Popup {
     enrolled: Option<Enrolled>,
     outcome: Option<Outcome>,
     workspace: Option<String>,
+    open_shortcuts: Option<Vec<String>>,
     directory: Option<PathBuf>,
 }
 
@@ -368,6 +395,7 @@ impl Popup {
             enrolled: None,
             outcome: None,
             workspace: None,
+            open_shortcuts: Some(Vec::new()),
             directory: None,
         }
     }
@@ -680,7 +708,8 @@ pub(super) async fn run(language: Language, json: bool) -> Result<(), Failure> {
         .ok()
         .and_then(|json| serde_json::from_str::<Context>(&json).ok())
         .unwrap_or_default();
-    let mut popup = Popup::start(public_settings(), operator_read_client().ok());
+    let mut popup = Popup::start(public_settings(), super::configured_operator_client().ok());
+    popup.open_shortcuts = open_shortcuts();
     popup.language = language;
     popup.source_pane = context
         .focused_pane_id
