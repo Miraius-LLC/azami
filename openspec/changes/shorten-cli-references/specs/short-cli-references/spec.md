@@ -97,9 +97,17 @@ address line and retain immutable IDs for explicit command scope.
 #### Scenario: Correlate a compact Delivery frame
 
 - **WHEN** the Worker injects a native Message or Task notice
-- **THEN** the trailer retains the Azami Delivery marker and carries a reversible Delivery ID and fresh cryptographically random tag
-- **AND** the hook forwards the original canonical Delivery ID and the bound tag continues to be checked against the native session
+- **THEN** the trailer carries a fresh eight-digit hexadecimal Delivery reference registered as part of the bind
+- **AND** a conflicting registration uses the complete Delivery ID and independent challenge
+- **AND** receipt processing resolves the canonical Delivery ID and verifies the authenticated Worker, native session, matching challenge, and durable input admission
 - **AND** an unreadable Azami marker never qualifies as ordinary user input for continuation classification
+
+#### Scenario: Send a small private Message through verified native input
+
+- **WHEN** admission succeeds for a verified private native route and a live body up to 2 KiB is available
+- **THEN** the Worker includes the body in the native input without placing it in process arguments or diagnostics
+- **AND** if a private route or eligible body is unavailable, the body stays out of the notice and the notice retains its read command
+- **AND** native enqueue alone does not establish a TurnStarted receipt
 
 ### Requirement: Shorten common invocation syntax without changing intent
 
@@ -119,3 +127,9 @@ SHALL remain accepted.
 - **THEN** it uses `-c` with the original full Command ID, explicit immutable source Team and `</dev/null`
 - **AND** the lookup remains read-only and accepts the equivalent `--command-id` spelling
 - **AND** a short option does not authorize a different caller or change the Command ID value
+
+#### Scenario: Look up an ordinary recorded Message by its short reference
+
+- **WHEN** the original seated sender supplies the unique eight-digit reference with `message write -c` and empty stdin
+- **THEN** the CLI returns the same recorded outcome and canonical Command ID without submitting a Message
+- **AND** missing, conflicting, and unauthorized references ask for the complete Command ID without exposing other records
