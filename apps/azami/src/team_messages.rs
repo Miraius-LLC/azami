@@ -577,7 +577,10 @@ fn render_announcement(
     let next = receipt
         .recipients
         .iter()
-        .any(|recipient| notice_needs_follow_up(&recipient.notice_state))
+        .any(|recipient| {
+            recipient.notice_state != "not_registered"
+                && notice_needs_follow_up(&recipient.notice_state)
+        })
         .then(|| render(language, "cli-message-announcement-follow-up", &[]));
     if json {
         let recipients: Vec<_> = receipt
@@ -614,20 +617,21 @@ fn render_announcement(
             )
         )?;
         for recipient in &receipt.recipients {
+            let label = if recipient.notice_state == "not_registered" {
+                "cli-message-announcement-no-separate-notice".into()
+            } else {
+                notice_label(
+                    &recipient.notice_state,
+                    recipient.notice_reason.as_deref(),
+                    true,
+                )
+            };
             writeln!(
                 output,
                 "{} / {}: {}",
                 recipient.team_id.escape_debug(),
                 recipient.member_id.escape_debug(),
-                render(
-                    language,
-                    &notice_label(
-                        &recipient.notice_state,
-                        recipient.notice_reason.as_deref(),
-                        true
-                    ),
-                    &[]
-                )
+                render(language, &label, &[])
             )?;
         }
         if let Some(next) = next {
@@ -850,13 +854,24 @@ mod tests {
     fn announcement_text_uses_short_states_and_one_read_hint() {
         let command = "message-write-fixture";
         let lookup = lookup_command("run:fixture", command);
-        for (language, received, deferred) in [
-            (Language::English, "Handed off", "Could not notify"),
-            (Language::Japanese, "引き渡し済み", "通知不可"),
+        for (language, received, deferred, no_notice) in [
+            (
+                Language::English,
+                "Handed off",
+                "Could not notify",
+                "Message recorded. No separate notice. Read it in this Team.",
+            ),
+            (
+                Language::Japanese,
+                "引き渡し済み",
+                "通知不可",
+                "Message 記録済み。個別通知なし（この Team で読めます）。",
+            ),
         ] {
             for states in [
                 ["received", "pending", "turn_started"],
                 ["received", "deferred", "expired"],
+                ["received", "not_registered", "turn_started"],
             ] {
                 let mut receipt = CoordinatorAnnouncementReceipt::default();
                 receipt
@@ -887,6 +902,13 @@ mod tests {
                         output
                             .lines()
                             .any(|line| line == format!("run:fixture-1 / lead: {deferred}"))
+                    );
+                }
+                if states[1] == "not_registered" {
+                    assert!(
+                        output
+                            .lines()
+                            .any(|line| line == format!("run:fixture-1 / lead: {no_notice}"))
                     );
                 }
                 assert_eq!(output.lines().last(), Some(lookup.as_str()));

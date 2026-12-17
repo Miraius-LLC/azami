@@ -1047,6 +1047,7 @@ herdr-picker-unknown-help = Enter 元の結果を確認  ·  Esc 閉じる
 
 cli-message-audience-limit = 記録は0件です。稼働中の Team が64件、または着席済みのコーディネーターが32人を超えています。{ $advice }
 cli-message-announcement-recorded = メッセージを { $count } 件記録しました。
+cli-message-announcement-no-separate-notice = Message 記録済み。個別通知なし（この Team で読めます）。
 cli-message-operator = Operator
 cli-message-announcement-relay = コーディネーターに中継を頼んでください。
 cli-message-announcement-individual = 一覧で確認し、Team ごとに送ってください。
