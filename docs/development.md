@@ -85,9 +85,10 @@ the plain `azami 0.0.3` output.
 
 `clean` and `dirty` cover `apps`, `packages`, `domain`, `plugins`, `locales`,
 `xtask`, `assets/brand`, `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml`,
-`.cargo`, and `.config/clippy.toml`. Nonignored untracked inputs count as dirty;
-documentation-only edits do not. This describes the build inputs observed
-at compilation, not the current working directory when the binary runs.
+`.cargo`, and `.config/clippy.toml`. Nonignored untracked inputs count as dirty.
+Edits to documentation within these paths, such as
+`assets/brand/terminal-logo.md`, also count. The source state reflects these
+paths at compilation.
 Cargo watches existing build inputs, Git index/HEAD/reflog/ref paths, and
 linked worktree `.git` files. Git discovery uses `--no-optional-locks`, so
 it does not refresh the watched index itself. The build helper also records

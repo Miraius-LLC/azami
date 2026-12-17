@@ -1,10 +1,13 @@
 # Start a Worker at macOS login
 
-For first-time setup, follow [Getting started](getting-started.md) and
-select the Worker service in `azami setup`. This guide covers manual
-installation and maintenance of the LaunchAgent for your macOS user.
-Enroll the Worker and start Herdr before installing the service manually.
-For Linux, see the [systemd Worker guide](worker-service-linux.md).
+For first-time setup with an existing HTTPS Server, [start Herdr](getting-started.md#before-you-start)
+and follow [approval-code registration](getting-started.md#register-with-a-live-approval-code).
+Select the Worker service in `azami setup`. If the Worker is already
+running in the foreground, use [Install and inspect](#install-and-inspect)
+to stop it and move to the service.
+
+This guide covers manual installation and maintenance of the LaunchAgent
+for your macOS user. For Linux, see the [systemd Worker guide](worker-service-linux.md).
 
 For a coordinated CLI, Worker, and Server update from an earlier
 development build, follow the [upgrade procedure](operations/upgrade-v0-0-3.md).

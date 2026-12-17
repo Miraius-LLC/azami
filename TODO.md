@@ -27,11 +27,13 @@ The [release roadmap](docs/roadmap/v0-0-3.md) gives the scope and order.
 
 ## Later releases
 
-- [ ] Record live acceptance for `azami setup` and approval-code registration.
-  Cover combined registration with the macOS Keychain, Worker service
-  registration under launchd and systemd, an upgrade between two packaged
-  builds, and a person completing the flow on a new machine. Close when
-  each succeeds without manual recovery, including on a live Linux session.
+- [ ] Record live acceptance for `azami setup` and approval-code registration
+  against a Server on a different machine. On macOS, verify combined
+  registration stores the Operator credential in the native Keychain and
+  installs the Worker service under launchd. On Linux, verify Worker service
+  installation in a live systemd user session. Close when these checks, an
+  upgrade between two packaged builds, and a person completing the flow on
+  a new machine all succeed without manual recovery.
 - [ ] Retire legacy pairing input in two releases. Release N makes approval
   codes the default and keeps issuing and redeeming pairing input. Remove the
   legacy path in N+1 after the Server, Workers, and CLIs have upgraded and
