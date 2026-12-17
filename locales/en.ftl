@@ -1090,3 +1090,14 @@ cli-error-operator-credential-save-failed = The Operator token could not be save
 cli-error-operator-keyring-removal-unconfirmed = Protected file cleared. Keyring removal is unconfirmed. From a session with keyring access, repeat azami operator forget.
 cli-error-operator-file-removal-unconfirmed = Keyring cleared. Protected file removal is unconfirmed. Check HOME or an absolute XDG_DATA_HOME and the credential directory, then repeat azami operator forget.
 cli-error-operator-credential-forget-unconfirmed = Removal is unconfirmed in both stores. Check HOME or an absolute XDG_DATA_HOME and the credential directory, then repeat azami operator forget with keyring access.
+
+cli-error-macos-keychain-save =
+    Could not save the Operator token. Keychain failed while { $stage ->
+        [open] opening the default keychain
+        [find] looking up the entry
+        [add] creating the entry
+       *[update] updating the entry
+    } (OSStatus { $status }). { $interaction_denied ->
+        [true] macOS did not allow user interaction. Check the Keychain from a GUI terminal.
+       *[false] Check Keychain access in this session.
+    } Check the selected credential with azami config explain before retrying.

@@ -160,6 +160,30 @@ pub enum KeyringError {
         "The operating system keyring did not confirm the save. Check the keyring before trying again."
     )]
     WriteUnconfirmed,
+    #[error("macOS Keychain {stage:?} failed (OSStatus {status}).")]
+    MacWrite {
+        stage: MacKeychainStage,
+        status: i32,
+    },
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum MacKeychainStage {
+    Open,
+    Find,
+    Add,
+    Update,
+}
+
+impl MacKeychainStage {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Open => "open",
+            Self::Find => "find",
+            Self::Add => "add",
+            Self::Update => "update",
+        }
+    }
 }
 
 /// The host keyring interface also allows tests to exercise headless resolution.
@@ -199,6 +223,29 @@ impl CredentialKeyring for OsKeyring {
         }
     }
 
+    #[cfg(target_os = "macos")]
+    fn write(&self, target: &CredentialTarget, secret: &SecretString) -> Result<(), KeyringError> {
+        use security_framework::os::macos::keychain::{SecKeychain, SecPreferencesDomain};
+
+        let store = SecKeychain::default_for_domain(SecPreferencesDomain::User)
+            .map_err(|error| mac_keychain_write_error(MacKeychainStage::Open, error.code()))?;
+        let account = target.account();
+        let bytes = secret.expose_secret().as_bytes();
+        match store.find_generic_password(KEYRING_SERVICE, &account) {
+            Ok((_, mut item)) => item
+                .set_password(bytes)
+                .map_err(|error| mac_keychain_write_error(MacKeychainStage::Update, error.code())),
+            Err(error) if error.code() == ERR_SEC_ITEM_NOT_FOUND => store
+                .add_generic_password(KEYRING_SERVICE, &account, bytes)
+                .map_err(|error| mac_keychain_write_error(MacKeychainStage::Add, error.code())),
+            Err(error) => Err(mac_keychain_write_error(
+                MacKeychainStage::Find,
+                error.code(),
+            )),
+        }
+    }
+
+    #[cfg(not(target_os = "macos"))]
     fn write(&self, target: &CredentialTarget, secret: &SecretString) -> Result<(), KeyringError> {
         Self::entry(target)?
             .set_password(secret.expose_secret())
@@ -223,6 +270,22 @@ fn keyring_access_error(error: keyring::Error) -> KeyringError {
     }
 }
 
+#[cfg(target_os = "macos")]
+const ERR_SEC_ITEM_NOT_FOUND: i32 = -25300;
+#[cfg(target_os = "macos")]
+const ERR_SEC_INTERACTION_NOT_ALLOWED: i32 = -25308;
+
+#[cfg(target_os = "macos")]
+fn mac_keychain_write_error(stage: MacKeychainStage, status: i32) -> KeyringError {
+    match (stage, status) {
+        // Add runs only after lookup confirms the item is missing. This status
+        // specifically refuses the interaction required to create the item.
+        (MacKeychainStage::Add, ERR_SEC_INTERACTION_NOT_ALLOWED) => KeyringError::Unavailable,
+        _ => KeyringError::MacWrite { stage, status },
+    }
+}
+
+#[cfg(any(not(target_os = "macos"), test))]
 fn keyring_write_error(error: keyring::Error) -> KeyringError {
     match error {
         // An error from the native write may arrive after the store applied it.
@@ -231,6 +294,28 @@ fn keyring_write_error(error: keyring::Error) -> KeyringError {
             KeyringError::WriteUnconfirmed
         }
         _ => KeyringError::Failed,
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+#[test]
+fn only_creation_denied_for_lack_of_interaction_can_use_the_protected_file() {
+    assert!(matches!(
+        mac_keychain_write_error(MacKeychainStage::Add, ERR_SEC_INTERACTION_NOT_ALLOWED),
+        KeyringError::Unavailable
+    ));
+
+    for (stage, status) in [
+        (MacKeychainStage::Open, ERR_SEC_INTERACTION_NOT_ALLOWED),
+        (MacKeychainStage::Find, ERR_SEC_INTERACTION_NOT_ALLOWED),
+        (MacKeychainStage::Update, ERR_SEC_INTERACTION_NOT_ALLOWED),
+        (MacKeychainStage::Add, -25299),
+    ] {
+        assert!(matches!(
+            mac_keychain_write_error(stage, status),
+            KeyringError::MacWrite { stage: actual_stage, status: actual_status }
+                if (actual_stage, actual_status) == (stage, status)
+        ));
     }
 }
 
