@@ -504,6 +504,7 @@ impl WorkerTransport {
         let selected_team = scope.team.as_ref().map(|value| RunId(value.clone()));
         let authorization_scope = team_name.as_ref().map(|_| scope.clone());
         let missing_task_coordinators = AtomicUsize::new(0);
+        let unseated_rebind_target = AtomicBool::new(false);
         let full_task = match (scope.route, scope.targets.as_slice()) {
             (Route::TaskRead, [task]) if azami_formation::ShortReference::parse(task).is_none() => {
                 Some(azami_formation::TaskId(task.clone()))
@@ -634,6 +635,11 @@ impl WorkerTransport {
                     "member_pane_unseated",
                 )));
             }
+            if placements.len() == 1 && unseated_rebind_target.load(Ordering::Relaxed) {
+                return Ok(Err(super::rebind::rebind_error(
+                    LedgerError::TargetSessionIneligible,
+                )));
+            }
             let Some(observation) = observation else {
                 return Ok(Err(if authorized && !placements.is_empty() {
                     ConnectError::unavailable(azami_protocol::MEMBER_OBSERVATION_UNAVAILABLE)
@@ -755,13 +761,17 @@ impl WorkerTransport {
                                 if team_name.is_none() {
                                     record_missing_task(run, &placement.seat.role);
                                 }
-                                operation_authorized(
+                                let authorized = operation_authorized(
                                     &scope,
                                     run,
                                     placement,
                                     &binding,
                                     short_targets,
-                                )
+                                );
+                                if authorized && rebind_target_unseated(&scope, run) {
+                                    unseated_rebind_target.store(true, Ordering::Relaxed);
+                                }
+                                authorized
                             }
                         },
                         |placements, unseated, authorized, targets| {
@@ -1001,6 +1011,13 @@ fn operation_authorized(
         | Route::TeamClose
         | Route::MemberRestart => true,
     }
+}
+
+fn rebind_target_unseated(scope: &RequestedEntry, run: &azami_formation::Run) -> bool {
+    scope.route == Route::MemberRebindPreview
+        && run
+            .seat_binding(&azami_formation::MemberId(scope.targets[0].clone()))
+            .is_none()
 }
 
 use azami_application::RunPrincipal;
@@ -1747,6 +1764,7 @@ impl WorkerTransport {
             pending.request.route,
             Route::TaskRead | Route::TaskWait | Route::TaskWaitOpen | Route::MemberRebindPreview
         );
+        let unseated_rebind_target = AtomicBool::new(false);
         let result = self
             .storage
             .with_member_entry_authority(
@@ -1763,21 +1781,31 @@ impl WorkerTransport {
                 false,
                 |run, placement| {
                     // Prepare has already resolved any short references in this scope.
-                    !check_operation_authority
+                    let authorized = !check_operation_authority
                         || operation_authorized(
                             &pending.request,
                             run,
                             placement,
                             &pending.binding,
                             None,
-                        )
+                        );
+                    if authorized && rebind_target_unseated(&pending.request, run) {
+                        unseated_rebind_target.store(true, Ordering::Relaxed);
+                    }
+                    authorized
                 },
                 |placements, _, authorized| {
                     let current = PreparedEntry {
                         placements,
                         ..pending.clone()
                     };
-                    if authorized {
+                    if unseated_rebind_target.load(Ordering::Relaxed) {
+                        self.consume_entry_proof(&current, token)
+                            .map_err(|_| LedgerError::SeatBindingChanged)?;
+                        self.formation_observation(&current.binding)
+                            .map_err(|_| LedgerError::SeatBindingChanged)?;
+                        Err(LedgerError::TargetSessionIneligible)
+                    } else if authorized {
                         self.consume_read_proof(&current, token)
                     } else {
                         // Preserve the read path's specific denial after proof validation.
@@ -1795,6 +1823,7 @@ impl WorkerTransport {
                 | LedgerError::InvalidEvent
                 | LedgerError::UnsupportedSchemaVersion(_) => EntryError::Rejected.rpc_error(),
                 LedgerError::MemberObservationUnavailable => prepared_observation_error(error),
+                LedgerError::TargetSessionIneligible => super::rebind::rebind_error(error),
                 _ => super::registry_unavailable(),
             });
         self.finish_prepared_attempt(pending, token, result)
