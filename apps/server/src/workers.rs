@@ -1184,18 +1184,25 @@ impl WorkerService for WorkerTransport {
                 error => delivery_receipt_error(error.into()),
             })?
             .ok_or_else(|| delivery_receipt_error(DeliveryReceiptError::UnknownDelivery))?;
+        // The Worker anchors this duration before requesting admission. The
+        // database's remaining body lifetime therefore only shortens the lease.
+        let mut validity_ms = u64::try_from(timing.0).expect("validated input lease");
         let private_message_body = if request.accepts_private_message_body {
             self.storage
                 .admitted_message_notice_body(&delivery, &node)
                 .await
                 .unwrap_or_default()
+                .map(|(body, remaining_ms)| {
+                    validity_ms = validity_ms.min(remaining_ms);
+                    body
+                })
         } else {
             None
         };
         Response::ok(BeginDeliveryInputResponse {
             private_message_body,
             admission_event_id: event_id,
-            validity_ms: u64::try_from(timing.0).expect("validated input lease"),
+            validity_ms,
             ..Default::default()
         })
     }
@@ -1452,7 +1459,7 @@ impl WorkerService for WorkerTransport {
             }
             (Some(ReceiptStage::TurnStarted), Some(ReceiptSource::AgentHook), Some(hook)) => {
                 let evidence = hook_evidence(hook.session_id, &hook.token_digest)?;
-                if request.require_input_admission || short_reference.is_some() {
+                if request.require_input_admission {
                     DeliveryReceiptEvidence::LateAgentHook(evidence)
                 } else {
                     DeliveryReceiptEvidence::AgentHook(evidence)
@@ -1490,7 +1497,9 @@ impl WorkerService for WorkerTransport {
             use sha2::{Digest as _, Sha256};
 
             let reference_digest: [u8; 32] = Sha256::digest(reference.to_string()).into();
-            let DeliveryReceiptEvidence::LateAgentHook(hook) = &evidence else {
+            let (DeliveryReceiptEvidence::AgentHook(hook)
+            | DeliveryReceiptEvidence::LateAgentHook(hook)) = &evidence
+            else {
                 return Err(ConnectError::failed_precondition(
                     "delivery_receipt_evidence_invalid",
                 ));

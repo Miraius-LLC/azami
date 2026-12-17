@@ -12804,6 +12804,18 @@ fn installed_claude_hook_keeps_only_the_latest_private_forwarding_failure() {
 #[cfg(unix)]
 #[tokio::test]
 async fn hook_receipt_sends_only_framed_metadata_to_the_local_worker() {
+    verify_installed_hook_receipt(false).await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn installed_hook_forwards_compact_receipts_and_ignores_unreadable_markers() {
+    verify_installed_hook_receipt(true).await;
+}
+
+#[cfg(unix)]
+async fn verify_installed_hook_receipt(compact: bool) {
+    use sha2::{Digest as _, Sha256};
     use std::io::Write;
     use std::process::Stdio;
     use std::time::Duration;
@@ -12840,10 +12852,24 @@ async fn hook_receipt_sends_only_framed_metadata_to_the_local_worker() {
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    let token = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
-    let input = format!(
-        r#"{{"hook_event_name":"UserPromptSubmit","session_id":"observed","turn_id":"fixture-turn","prompt":"private-value\n\n[azami-delivery:v1 delivery:42 {token}]"}}"#
-    );
+    let (id, token) = if compact {
+        ("0123abcd", "0123abcd")
+    } else {
+        (
+            "delivery:42",
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        )
+    };
+    let prompt = if compact {
+        azami_message::DeliveryFrame::append_reference("private-value", token)
+    } else {
+        azami_message::DeliveryFrame::new(id, token)
+            .unwrap()
+            .append_to("private-value")
+    };
+    let input = serde_json::json!({"hook_event_name":"UserPromptSubmit", "session_id":"observed",
+        "turn_id":"fixture-turn", "prompt":prompt})
+    .to_string();
     child
         .stdin
         .take()
@@ -12876,22 +12902,45 @@ async fn hook_receipt_sends_only_framed_metadata_to_the_local_worker() {
         output.status.success() && output.stdout.is_empty() && output.stderr.is_empty(),
         "{output:?}"
     );
-    assert_eq!(request.command_id, "hook-turn-started:delivery:42");
+    assert_eq!(request.command_id, format!("hook-turn-started:{id}"));
     let receipt = request.receipt.as_option().unwrap();
-    assert_eq!(receipt.delivery_id, "delivery:42");
+    assert_eq!(receipt.delivery_id, id);
     assert_eq!(receipt.stage.as_known(), Some(ReceiptStage::TurnStarted));
     assert_eq!(receipt.source.as_known(), Some(ReceiptSource::AgentHook));
     let evidence = request.hook_evidence.as_option().unwrap();
     assert_eq!(evidence.session_id, "observed");
     assert_eq!(
-        evidence.token_digest,
-        [
-            0xff, 0xe0, 0x54, 0xfe, 0x7a, 0xe0, 0xcb, 0x6d, 0xc6, 0x5c, 0x3a, 0xf9, 0xb6, 0x1d,
-            0x52, 0x09, 0xf4, 0x39, 0x85, 0x1d, 0xb4, 0x3d, 0x0b, 0xa5, 0x99, 0x73, 0x37, 0xdf,
-            0x15, 0x46, 0x68, 0xeb
-        ]
+        evidence.token_digest.as_slice(),
+        Sha256::digest(token.as_bytes()).as_slice()
     );
+    assert_eq!(request.require_input_admission, compact);
 
+    if compact {
+        for bad in [
+            "[azami-delivery:v3 not-hex]",
+            "[azami-delivery:v99 0123abcd]",
+        ] {
+            let mut hook = Command::new("/bin/sh")
+                .args(["-c", installed_receipt_hook(&codex_settings)])
+                .env_clear()
+                .env("HOME", &home)
+                .env("XDG_RUNTIME_DIR", daemon_runtime.path())
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap();
+            let input = serde_json::json!({"hook_event_name":"UserPromptSubmit",
+                "session_id":"observed", "turn_id":"fixture-turn",
+                "prompt":format!("private value\n\n{bad}")});
+            write!(hook.stdin.take().unwrap(), "{input}").unwrap();
+            let output = hook.wait_with_output().unwrap();
+            assert!(
+                output.status.success() && output.stdout.is_empty() && output.stderr.is_empty()
+            );
+            assert!(requests.try_recv().is_err());
+        }
+    }
     let output = fixture
         .azami()
         .args(["hook-receipt", "--json"])

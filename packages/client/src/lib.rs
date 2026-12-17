@@ -681,10 +681,20 @@ impl DeliveryInputPermit {
         expected_session_id: &str,
         connection_generation: &str,
     ) -> Option<std::time::Instant> {
+        self.deadline_for(delivery_id, expected_session_id, connection_generation)
+    }
+
+    /// Verify the permit scope and calculate the current local deadline.
+    pub fn deadline_for(
+        &self,
+        delivery_id: &str,
+        expected_session_id: &str,
+        connection_generation: &str,
+    ) -> Option<std::time::Instant> {
         // Sample Instant first so a pause between clock reads can only
         // shorten the deadline passed to the adapter.
         let now = Instant::now();
-        self.into_deadline_at(
+        self.deadline_at(
             delivery_id,
             expected_session_id,
             connection_generation,
@@ -693,8 +703,14 @@ impl DeliveryInputPermit {
         )
     }
 
-    fn into_deadline_at(
-        self,
+    /// Check the lease again immediately before issuing native input.
+    pub fn is_expired(&self) -> bool {
+        Instant::now() >= self.deadline
+            || suspend_aware_now().is_none_or(|now| now >= self.suspend_deadline)
+    }
+
+    fn deadline_at(
+        &self,
         delivery_id: &str,
         expected_session_id: &str,
         connection_generation: &str,
@@ -3216,7 +3232,7 @@ fn acknowledged_input_permit_expires_during_host_suspend() {
         (None, Duration::ZERO),
     ] {
         assert_eq!(
-            permit().into_deadline_at("delivery", "session", "generation", awake_now, reading),
+            permit().deadline_at("delivery", "session", "generation", awake_now, reading),
             Some((awake_now + remaining).into_std()),
         );
     }

@@ -237,7 +237,7 @@ impl DeliveryInputGate {
         route: NativeRoute,
         request: Submission<'_>,
     ) -> Option<SubmissionOutcome> {
-        let lease_deadline = permit.into_deadline(
+        let lease_deadline = permit.deadline_for(
             &self.delivery_id,
             &request.expected_session.0,
             &self.connection_generation,
@@ -260,6 +260,7 @@ impl DeliveryInputGate {
                         deadline,
                         ..request
                     },
+                    &permit,
                 )
                 .await,
         )
@@ -274,6 +275,7 @@ pub trait NativeDelivery: Send + Sync {
         &'a self,
         route: NativeRoute,
         request: Submission<'a>,
+        permit: &'a DeliveryInputPermit,
     ) -> HostFuture<'a, SubmissionOutcome>;
 }
 
@@ -1777,8 +1779,10 @@ pub mod native_input {
             &'a self,
             route: NativeRoute,
             request: Submission<'a>,
+            permit: &'a DeliveryInputPermit,
         ) -> HostFuture<'a, SubmissionOutcome> {
             Box::pin(async move {
+                let expired = || permit.is_expired();
                 let Some(Ok(sessions)) = until(
                     request.deadline,
                     self.host.native_sessions_at(request.target),
@@ -1807,15 +1811,23 @@ pub mod native_input {
                 }
                 match (&self.endpoint, route) {
                     (Endpoint::Codex(executable), NativeRoute::SessionQueue) => {
-                        submit_codex(executable, &self.identity.id, request).await
+                        submit_codex(executable, &self.identity.id, request, expired).await
                     }
                     #[cfg(target_os = "linux")]
                     (Endpoint::Claude(socket), NativeRoute::SessionSocket) => {
-                        submit_claude(self.offer, self.host, socket, &self.identity, request).await
+                        submit_claude(
+                            self.offer,
+                            self.host,
+                            socket,
+                            &self.identity,
+                            request,
+                            expired,
+                        )
+                        .await
                     }
                     #[cfg(target_os = "macos")]
                     (Endpoint::Claude(socket), NativeRoute::SessionSocket) => {
-                        submit_macos_claude(self.offer, self.host, socket, request).await
+                        submit_macos_claude(self.offer, self.host, socket, request, expired).await
                     }
                     _ => SubmissionOutcome::Unavailable,
                 }
@@ -1987,13 +1999,16 @@ pub mod native_input {
         executable: &std::path::Path,
         session: &str,
         request: Submission<'_>,
+        permit_expired: impl Fn() -> bool,
     ) -> SubmissionOutcome {
         let before_input = || {
-            SubmissionOutcome::DefinitiveNonSubmission(if Instant::now() >= request.deadline {
-                NonSubmissionReason::DeadlineExpired
-            } else {
-                NonSubmissionReason::RejectedBeforeInput
-            })
+            SubmissionOutcome::DefinitiveNonSubmission(
+                if Instant::now() >= request.deadline || permit_expired() {
+                    NonSubmissionReason::DeadlineExpired
+                } else {
+                    NonSubmissionReason::RejectedBeforeInput
+                },
+            )
         };
         let ready = until(request.deadline, async {
             let mut connection = CodexConnection::open(executable).await?;
@@ -2016,7 +2031,7 @@ pub mod native_input {
                 "clientUserMessageId": message_id,
             },
         });
-        if Instant::now() >= request.deadline {
+        if Instant::now() >= request.deadline || permit_expired() {
             return before_input();
         }
         let _ = until(request.deadline, async {
@@ -2035,6 +2050,7 @@ pub mod native_input {
         socket: &NativeSocket,
         identity: &NativeSessionIdentity,
         request: Submission<'_>,
+        permit_expired: impl Fn() -> bool,
     ) -> SubmissionOutcome {
         use tokio::{io::AsyncWriteExt as _, net::UnixStream};
         let Some(Ok(mut stream)) = until(request.deadline, UnixStream::connect(&socket.path)).await
@@ -2067,7 +2083,7 @@ pub mod native_input {
             _ => return defer_claude_input(offer, NativeRouteRejection::ObservationUnavailable),
         }
         let payload = claude_payload(&identity.id, request.text);
-        if Instant::now() >= request.deadline {
+        if Instant::now() >= request.deadline || permit_expired() {
             return SubmissionOutcome::DefinitiveNonSubmission(
                 NonSubmissionReason::DeadlineExpired,
             );
@@ -2101,6 +2117,7 @@ pub mod native_input {
         host: &dyn WorkerHost,
         expected: &NativeSocket,
         request: Submission<'_>,
+        permit_expired: impl Fn() -> bool,
     ) -> SubmissionOutcome {
         use tokio::net::UnixStream;
 
@@ -2137,7 +2154,7 @@ pub mod native_input {
             expected,
             Some(&observed),
             payload.as_bytes(),
-            request.deadline,
+            (request.deadline, permit_expired),
         )
         .await
     }
@@ -2184,7 +2201,7 @@ pub mod native_input {
         expected: &NativeSocket,
         observed: Option<&NativeSocket>,
         payload: &[u8],
-        deadline: Instant,
+        (deadline, permit_expired): (Instant, impl FnOnce() -> bool),
     ) -> SubmissionOutcome {
         use nix::sys::socket::{getsockopt, sockopt::LocalPeerPid};
         use nix::unistd::getpeereid;
@@ -2209,7 +2226,7 @@ pub mod native_input {
         if peer_pid != expected.process_id {
             return defer_claude_input(offer, NativeRouteRejection::PeerPidMismatch);
         }
-        if Instant::now() >= deadline {
+        if Instant::now() >= deadline || permit_expired() {
             return defer_claude_input(offer, NativeRouteRejection::DeadlineExpired);
         }
         // Reconcile once any input may have reached the verified stream.
@@ -2291,7 +2308,8 @@ pub mod native_input {
                         expected_session: &binding,
                         text: "fixture input",
                         deadline: Instant::now() + Duration::from_secs(1),
-                    }
+                    },
+                    || false,
                 ),
                 async {
                     let (mut connection, _) = listener.accept().await.unwrap();
@@ -2366,7 +2384,10 @@ pub mod native_input {
                     &expected,
                     observed.as_ref(),
                     payload,
-                    (tokio::time::Instant::now() + Duration::from_secs(1)).into_std(),
+                    (
+                        (tokio::time::Instant::now() + Duration::from_secs(1)).into_std(),
+                        || false,
+                    ),
                 )
                 .await;
                 let mut received = Vec::new();
@@ -2663,6 +2684,7 @@ pub mod native_input {
                         text: "fixture input",
                         deadline,
                     },
+                    || false,
                 ),
                 async {
                     let (mut peer, _) =
@@ -3609,6 +3631,37 @@ printf '%s\n' '{"id":2,"result":{}}'
         }
 
         #[tokio::test]
+        async fn codex_rechecks_private_input_expiry_after_initialization() {
+            let directory = tempfile::tempdir().unwrap();
+            let program = queue_fixture(directory.path());
+            let content = std::fs::read_to_string(&program).unwrap();
+            std::fs::write(
+                &program,
+                content.replace(
+                    r#"printf '%s\n' '{"id":1,"result":{}}'"#,
+                    r#": > "$(dirname "$0")/initialization-finished"
+printf '%s\n' '{"id":1,"result":{}}'"#,
+                ),
+            )
+            .unwrap();
+            let target = TargetId("pane".into());
+            let session = SessionId(SESSION.into());
+            let request = Submission {
+                target: &target,
+                expected_session: &session,
+                text: "private fixture body",
+                deadline: Instant::now() + Duration::from_secs(3),
+            };
+            let finished = directory.path().join("initialization-finished");
+            assert_eq!(
+                submit_codex(&program, SESSION, request, || finished.is_file()).await,
+                SubmissionOutcome::DefinitiveNonSubmission(NonSubmissionReason::DeadlineExpired)
+            );
+            assert!(finished.is_file());
+            assert!(!directory.path().join("transcript").exists());
+        }
+
+        #[tokio::test]
         async fn codex_gets_one_private_message_or_pointer_over_stdin() {
             let canonical = format!("message:message-write-1a2b3c4d{}", "0".repeat(56));
             for (reference, body, compact, expected) in [
@@ -4125,6 +4178,7 @@ pub(super) mod tests {
             &'a self,
             _: NativeRoute,
             _: Submission<'a>,
+            _: &'a DeliveryInputPermit,
         ) -> HostFuture<'a, SubmissionOutcome> {
             panic!("an admission refusal must prevent any adapter call")
         }
@@ -4345,6 +4399,7 @@ pub(super) mod tests {
                 &'a self,
                 route: NativeRoute,
                 request: Submission<'a>,
+                _: &'a DeliveryInputPermit,
             ) -> HostFuture<'a, SubmissionOutcome> {
                 assert_eq!(route, NativeRoute::SessionSocket);
                 assert_eq!(request.expected_session.0, "session");
@@ -4942,16 +4997,12 @@ pub mod hook_receipts {
         deadline: Instant,
         connect: impl AsyncFnOnce() -> io::Result<UnixStream>,
     ) -> Result<(), (String, HookForwardFailure)> {
-        let message = prompt
-            .strip_prefix(super::native_input::CLAUDE_MESSAGE_PREFIX)
-            .and_then(|body| body.strip_suffix(super::native_input::CLAUDE_MESSAGE_SUFFIX))
-            .unwrap_or(prompt);
+        let HookPrompt::Receipt(frame) = classify_hook_prompt(prompt) else {
+            return Ok(());
+        };
         if session_id.trim().is_empty() {
             return Ok(());
         }
-        let Some(frame) = DeliveryFrame::parse(message) else {
-            return Ok(());
-        };
         let report = HookReport {
             delivery_id: Cow::Borrowed(frame.delivery_id()),
             session_id: Cow::Borrowed(session_id),
@@ -4960,6 +5011,34 @@ pub mod hook_receipts {
         forward_report(report, deadline, connect)
             .await
             .map_err(|failure| (frame.delivery_id().to_owned(), failure))
+    }
+
+    /// Classification for continuation eligibility, independent of receipt outcome.
+    #[derive(Debug, PartialEq, Eq)]
+    enum HookPrompt<'a> {
+        Receipt(DeliveryFrame<'a>),
+        UnreadableMarker,
+        AutomaticNotification,
+        Unknown,
+        Unmarked,
+    }
+
+    fn classify_hook_prompt(prompt: &str) -> HookPrompt<'_> {
+        let message = prompt
+            .strip_prefix(super::native_input::CLAUDE_MESSAGE_PREFIX)
+            .and_then(|body| body.strip_suffix(super::native_input::CLAUDE_MESSAGE_SUFFIX))
+            .unwrap_or(prompt);
+        match DeliveryFrame::parse(message) {
+            Some(frame) => HookPrompt::Receipt(frame),
+            None if DeliveryFrame::contains_marker(prompt) => HookPrompt::UnreadableMarker,
+            None if message.trim_start().starts_with("<task-notification>") => {
+                HookPrompt::AutomaticNotification
+            }
+            None if message.trim().is_empty() || message.trim_start().starts_with('<') => {
+                HookPrompt::Unknown
+            }
+            None => HookPrompt::Unmarked,
+        }
     }
 
     async fn forward_report(
@@ -6032,6 +6111,42 @@ pub mod hook_receipts {
             fs::remove_file(root.path().join("hooks/receipt.lock")).unwrap();
             fs::remove_dir(root.path().join("hooks")).unwrap();
             fs::remove_dir(root.path()).unwrap();
+        }
+
+        #[tokio::test]
+        async fn continuation_exclusion_is_independent_of_receipt_acknowledgement() {
+            let valid = DeliveryFrame::append_reference("fixture", "0123abcd");
+            assert!(matches!(
+                classify_hook_prompt(&valid),
+                HookPrompt::Receipt(_)
+            ));
+            let failure = forward_with_connector(
+                "fixture",
+                &valid,
+                Instant::now() + HOOK_RECEIPT_BUDGET,
+                async || Err(std::io::ErrorKind::NotFound.into()),
+            )
+            .await;
+            assert!(failure.is_err());
+            assert!(matches!(
+                classify_hook_prompt(&valid),
+                HookPrompt::Receipt(_)
+            ));
+            for invalid in [
+                "body\n\n[azami-delivery:v3 xyz]",
+                "body\n\n[azami-delivery:v99 0123abcd]",
+            ] {
+                assert_eq!(classify_hook_prompt(invalid), HookPrompt::UnreadableMarker);
+                forward_with_connector(
+                    "fixture",
+                    invalid,
+                    Instant::now() + HOOK_RECEIPT_BUDGET,
+                    async || panic!("unreadable marker must not open a receipt connection"),
+                )
+                .await
+                .unwrap();
+            }
+            assert_eq!(classify_hook_prompt("ordinary input"), HookPrompt::Unmarked);
         }
 
         #[tokio::test]
