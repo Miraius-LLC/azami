@@ -337,6 +337,7 @@ impl WorkerTransport {
 
     fn wire_announcement(&self, receipt: AnnouncementReceipt) -> WireResult {
         WireResult::Announcement(Box::new(CoordinatorAnnouncementReceipt {
+            command_id: Some(receipt.command_id),
             recipients: receipt
                 .recipients
                 .into_iter()

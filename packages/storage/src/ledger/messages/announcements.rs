@@ -69,6 +69,7 @@ impl AnnouncementScope<'_> {
 /// Recorded Messages and their current notice states.
 #[derive(Debug, PartialEq, Eq)]
 pub struct AnnouncementReceipt {
+    pub command_id: String,
     pub recipients: Vec<AnnouncementRecipient>,
 }
 
@@ -232,8 +233,8 @@ pub(super) async fn reserve(
     if recipients.len() > RECIPIENT_LIMIT {
         return Err(MessageError::AudienceLimit);
     }
-    // Allow room for tags, length prefixes, and the longest notice state.
-    let response_size = recipients.iter().fold(16_usize, |bytes, recipient| {
+    // Include framing and the generated 78-byte Command ID in the receipt.
+    let response_size = recipients.iter().fold(96_usize, |bytes, recipient| {
         bytes
             .saturating_add(64)
             .saturating_add(recipient.endpoint.team.0.len())
@@ -298,7 +299,10 @@ async fn receipt(
             notice: message_notices::state(tx, command).await?,
         });
     }
-    Ok(AnnouncementReceipt { recipients })
+    Ok(AnnouncementReceipt {
+        command_id: id.into(),
+        recipients,
+    })
 }
 
 pub(super) async fn lookup_recorded(
@@ -590,5 +594,8 @@ async fn write(
         recipients.push(AnnouncementRecipient { endpoint, notice });
     }
     scope.confirm(&intent.sender)?;
-    Ok(AnnouncementReceipt { recipients })
+    Ok(AnnouncementReceipt {
+        command_id: id.into(),
+        recipients,
+    })
 }

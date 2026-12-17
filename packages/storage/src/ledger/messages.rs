@@ -955,17 +955,6 @@ impl Storage {
                 Err(error) => return Err(error),
             };
             let sender = announcements::Sender::Member(actor.clone());
-            if let Some(reference) = azami_formation::ShortReference::parse(command) {
-                let id = resolve_message_command(&mut tx, reference)
-                    .await?
-                    .ok_or(MessageError::FullIdRequired)?;
-                let result =
-                    lookup_outcome(&mut tx, &id, &sender, || (scope.confirm_live)(&actor)).await?;
-                return match result {
-                    MessageOutcome::Recorded(_) => Ok(result),
-                    _ => Err(MessageError::FullIdRequired),
-                };
-            }
             lookup_outcome(&mut tx, command, &sender, || (scope.confirm_live)(&actor)).await
         }
         .await;
@@ -998,8 +987,26 @@ impl Storage {
     }
 }
 
-// Announcement records use the original sender even when a recipient has left.
 async fn lookup_outcome(
+    tx: &mut LedgerTransaction,
+    command: &str,
+    sender: &announcements::Sender,
+    confirm: impl FnOnce() -> Result<(), LedgerError> + Send,
+) -> Result<MessageOutcome, MessageError> {
+    let Some(reference) = azami_formation::ShortReference::parse(command) else {
+        return lookup_exact_outcome(tx, command, sender, confirm).await;
+    };
+    let id = resolve_message_command(tx, reference)
+        .await?
+        .ok_or(MessageError::FullIdRequired)?;
+    match lookup_exact_outcome(tx, &id, sender, confirm).await? {
+        outcome @ (MessageOutcome::Recorded(_) | MessageOutcome::Announcement(_)) => Ok(outcome),
+        _ => Err(MessageError::FullIdRequired),
+    }
+}
+
+// Announcement records use the original sender even when a recipient has left.
+async fn lookup_exact_outcome(
     tx: &mut LedgerTransaction,
     command: &str,
     sender: &announcements::Sender,

@@ -715,3 +715,6 @@ recipient's notice state. Include a reply address in the body if needed.
 If a write's outcome is uncertain, run the supplied lookup command with the
 original Command ID and standard input redirected from `/dev/null`. A lookup
 reports the recorded or pending outcome without resubmitting the body.
+For a recorded send, the original sender may also pass the eight-digit
+reference with `-c`, keeping the original Team or explicit Operator mode.
+The lookup returns the full Command ID.

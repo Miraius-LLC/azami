@@ -1166,6 +1166,20 @@ async fn member_announcement_excludes_all_seats_on_the_same_binding(storage: &St
         )
         .await
         .unwrap();
+    let short = azami_formation::ShortReference::from_message_id(&message_id(&id))
+        .unwrap()
+        .to_string();
+    let MessageOutcome::Announcement(short_lookup) =
+        storage.lookup_message(lead.scope(), &short).await.unwrap()
+    else {
+        panic!("recorded announcement must be reachable by its short reference");
+    };
+    assert_eq!(short_lookup, receipt);
+    assert_eq!(short_lookup.command_id, id);
+    assert_eq!(
+        storage.lookup_message(other.scope(), &short).await,
+        Err(MessageError::FullIdRequired)
+    );
     let mut teams: Vec<_> = receipt
         .recipients
         .into_iter()
@@ -1388,6 +1402,24 @@ async fn announcement_contract(storage: &Storage) {
     };
     let id = start().await.unwrap();
     let committed = submit(&id).await.unwrap();
+    let short = azami_formation::ShortReference::from_message_id(&message_id(&id))
+        .unwrap()
+        .to_string();
+    assert_eq!(committed.command_id, id);
+    let MessageOutcome::Announcement(short_lookup) = storage
+        .lookup_operator_announcement(OWNER, &short)
+        .await
+        .unwrap()
+    else {
+        panic!("the original Operator must be able to look up the recorded announcement");
+    };
+    assert_eq!(short_lookup, committed);
+    assert_eq!(
+        storage
+            .lookup_operator_announcement("other-operator", &short)
+            .await,
+        Err(MessageError::FullIdRequired)
+    );
     assert_eq!(
         committed
             .recipients
@@ -1444,7 +1476,26 @@ async fn announcement_contract(storage: &Storage) {
         MessageOutcome::Unavailable
     );
 
+    let child_short = azami_formation::ShortReference::from_message_id(&message_id(&child))
+        .unwrap()
+        .to_string();
+    assert_eq!(
+        storage
+            .lookup_operator_announcement(OWNER, &child_short)
+            .await,
+        Err(MessageError::FullIdRequired)
+    );
+
     let limited = start().await.unwrap();
+    let pending_short = azami_formation::ShortReference::from_message_id(&message_id(&limited))
+        .unwrap()
+        .to_string();
+    assert_eq!(
+        storage
+            .lookup_operator_announcement(OWNER, &pending_short)
+            .await,
+        Err(MessageError::FullIdRequired)
+    );
     let mut tx = storage.begin_ledger_write().await.unwrap();
     let saved: i64 = query!(tx, |conn| sqlx::query_scalar(
         "SELECT bytes FROM azami_message_body_usage WHERE team = '' AND member = ''"

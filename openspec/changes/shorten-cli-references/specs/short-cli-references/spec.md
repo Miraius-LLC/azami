@@ -143,8 +143,10 @@ SHALL remain accepted.
 - **AND** the lookup remains read-only and accepts the equivalent `--command-id` spelling
 - **AND** a short option does not authorize a different caller or change the Command ID value
 
-#### Scenario: Look up an ordinary recorded Message by its short reference
+#### Scenario: Look up a recorded send by its short reference
 
-- **WHEN** the original seated sender supplies the unique eight-digit reference with `message write -c` and empty stdin
-- **THEN** the CLI returns the same recorded outcome and canonical Command ID without submitting a Message
-- **AND** missing, conflicting, and unauthorized references ask for the complete Command ID without exposing other records
+- **WHEN** the original seated sender, or the original Operator of an announcement, supplies a unique eight-digit reference with `message write -c` and empty stdin
+- **THEN** the CLI returns the same recorded outcome and canonical Command ID, including in the generated lookup command, without submitting a Message
+- **AND** announcements resolve only by the public root Command ID, while all retained Message identities still count toward ambiguity
+- **AND** missing, conflicting, unauthorized, or uncommitted references ask for the complete Command ID without exposing other records
+- **AND** Operator lookup retains explicit Operator mode and seated lookup retains the original Team

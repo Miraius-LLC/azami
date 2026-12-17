@@ -192,6 +192,7 @@ message TeamMessageReceipt {
 
 message CoordinatorAnnouncementReceipt {
   repeated CoordinatorAnnouncementRecipient recipients = 1;
+  optional string command_id = 2;
 }
 
 message CoordinatorAnnouncementRecipient {
