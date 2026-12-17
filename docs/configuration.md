@@ -95,9 +95,9 @@ moving the separate v0.0.1 working-directory deployment file.
 ### Keep credentials separate
 
 Keep Client and Worker token values out of both configuration files.
-Interactive Clients can use the login Keychain on macOS or Secret Service
-on Linux. Workers use owner-only files, independent of a desktop session.
-An interactive Client without a usable keyring can use an existing owner-only
+Configured Operator commands can use the login Keychain on macOS or Secret
+Service on Linux. Workers use owner-only files, independent of a desktop session.
+A Client without a usable keyring can use an existing owner-only
 file for the configured origin. These files are under
 `$XDG_DATA_HOME/azami/credentials` when `XDG_DATA_HOME` is absolute,
 or `$HOME/.local/share/azami/credentials` otherwise. There is no
@@ -108,12 +108,38 @@ When the CLI can select a credential for the configured server, the JSON
 explanation reports its kind in `result.credential_source`. For example,
 `environment` indicates a Client credential supplied by `AZAMI_TOKEN`.
 The explanation omits the token, storage path, and credential identifier.
+It only checks saved credentials when standard input is a TTY.
 On headless Linux, `protected_file` confirms the Client selected an
-existing protected file. If the origin has no saved Client credential,
-use its Operator token through `AZAMI_TOKEN` or the documented standard
-input for the command that accepts it. Config explanation and explicit
-token use leave saved files unchanged. Workers on the same host save
-their own credential through `azami worker join SERVER` and use the same
+existing protected file.
+
+Run `azami operator save` from the Operator's own account and enter the
+token at the hidden prompt. This saves locally for the effective
+`server_url`. The next Operator request checks whether the server accepts
+the token. For example, run `azami team list --operator` directly in a
+terminal without setting `AZAMI_TOKEN`. Saved tokens are selected only when
+standard input is a TTY. Non-interactive agents, including agents running
+under the same OS account, cannot use the saved token through a command
+with redirected standard input. A process with access to the account
+may be able to allocate its own TTY or access the store directly.
+Use separate OS accounts when those processes must be isolated.
+
+If save reports that it used the protected file, an older keyring entry
+may take precedence when keyring access returns. Run `azami operator save`
+again with keyring access to replace that entry and clear the protected
+file for the same origin. If cleanup is unconfirmed, check the local
+credential directory before repeating the save.
+
+Run `azami operator forget` for the same server origin to remove its saved
+Client token. The command reports the outcome for each store. If keyring
+removal cannot be confirmed, run it again from a session with access to
+that keyring. An unknown protected file location also reports unconfirmed.
+Check `HOME` or an absolute `XDG_DATA_HOME` before retrying. An explicit `AZAMI_TOKEN` still takes
+precedence and must be unset separately. Forgetting a token does not revoke
+it on the server.
+
+Config explanation and explicit token use leave saved files unchanged.
+Workers on the same host save their own credential through
+`azami worker join SERVER` and use the same
 account and data directory on restart.
 
 On Linux, Secret Service can match a same-named entry in another collection, and saving can report an unconfirmed result if there is no default collection.

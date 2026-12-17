@@ -153,6 +153,12 @@ pub enum Command {
         #[command(subcommand)]
         action: ConfigCommand,
     },
+    /// Manage the local Operator token for the configured server.
+    #[command(display_order = 103)]
+    Operator {
+        #[command(subcommand)]
+        action: OperatorCommand,
+    },
     /// Run the enrolled Node Worker.
     #[command(display_order = 101)]
     Worker {
@@ -186,6 +192,14 @@ pub enum AgentCommand {
 #[derive(Clone, Copy, clap::ValueEnum)]
 pub enum ManagedAgentRuntime {
     Claude,
+}
+
+#[derive(Subcommand)]
+pub enum OperatorCommand {
+    /// Save the token from standard input, with hidden terminal input.
+    Save,
+    /// Remove the saved token for the configured server.
+    Forget,
 }
 
 #[derive(Subcommand)]
@@ -259,7 +273,7 @@ pub enum ServerCommand {
 pub enum WorkerCommand {
     /// Run the enrolled Node Worker.
     Start,
-    /// Start the enrolled Worker at login in this user session.
+    /// Start the enrolled Worker at login or refresh its saved PATH.
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     Install {
         /// Preserve this executable entry for future restarts.

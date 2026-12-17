@@ -461,12 +461,11 @@ Only the existing non-secret environment allowlist is persisted. This keeps
 Codex and dependencies such as node available to both LaunchAgent and systemd
 Workers without importing shell profiles or credential variables.
 
-An identical install from another terminal keeps the saved PATH and says so.
-To change it, finish active work, run `azami worker uninstall`, then run
-`azami worker install` from the terminal whose PATH can run Codex, preserving
-the intended Herdr socket/configuration. Restart alone does not change PATH.
-Older registrations with only system directories remain readable and receive
-minimal-PATH guidance; their files are not rewritten automatically.
+Run `azami worker install` from the terminal whose PATH can run Codex. A
+changed PATH is saved for the next Worker start without stopping the service.
+Run `azami worker restart` to apply it to a running Worker. A stopped Worker
+uses it at the next start. The Herdr socket and other settings stay as saved.
+Install refuses a PATH with no usable absolute entries.
 
 Install/status show the Codex executable found with the saved environment
 and working directory, using delivery's `codex queue --help` capability check.

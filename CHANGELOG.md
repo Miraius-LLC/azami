@@ -4,13 +4,16 @@
 
 ## Unreleased
 
+- **Refresh the Worker PATH on reinstall**: Run `azami worker install` from the intended terminal to save PATH for the next Worker start. Run `azami worker restart` to apply it to a running Worker.
 - **Use eight-digit Message and Task references**: From a verified seat, read a private Message or read, wait for, or report on a Task with a unique short ID. Native notices and Task Delivery instructions use short commands when the recipient Team and reference are unambiguous. Full IDs continue to work. Run `azami server migrate` with the server's database settings before starting this version against an existing database.
 - **Keep native delivery notices short**: Verified private agent input can include Message bodies up to 2 KiB. Larger Messages keep a read command. Message and Task notices use compact Delivery markers.
+- **Keep Task Report reads working through Worker reconnection**: `task read` and `task wait` recover a temporarily missing session observation for the same authorized seat within the original deadline. Task creation, closure, cancellation, and Message submission refused before recording can be retried when the observation returns. A different session still requires checking the seat.
+
 - **Restart managed Claude Code after exit**: A seated coordinator can start one fresh conversation in the same terminal and seat a new Member in the original Role after the Worker verifies it.
 - **Recover Delivery after a brief observation gap**: Keep verified pane observations when a refresh reaches its deadline. A bound Message notice can wait for its destination observation to return within the original admission deadline.
 - **Resume Delivery after a Worker retirement pause**: An offered Task or bound Message notice can be delivered after the same Worker generation resumes.
 
-- **Announce to active coordinators**: `message write --all-coordinators` (or `--all`) records one Message for each seated coordinator of the active Teams in one request. A coordinator's own seat is excluded; `--operator` reaches every eligible coordinator. Look up the outcome with the first Command ID. Ask for replies in the body when needed.
+- **Announce to active coordinators**: `message write --all-coordinators` (or `--all`) records one Message for each eligible coordinator in one request. A seated sender excludes all their seats in the current pane and session. `--operator` reaches every eligible coordinator. Look up the outcome with the first Command ID. Ask for replies in the body when needed.
 - **Wait for every open Task**: `task wait --team TEAM` without Task IDs returns the next Report on any open Task of the Team, including Tasks created during the wait.
 - **Fewer round trips for seated commands**: Seated `team list`, `member list`, `pane list`, `task close`, `task cancel`, `team rename`, and `team close` use the shared command entry: one connection and two RPCs instead of three connections and seven RPCs.
 - **Name every selected pane awaiting its first turn**: When Team creation or `member add` stops because agent sessions are pending, it lists the affected panes before making any changes. Leave those panes untouched and ask a person to complete the first turn in each one.

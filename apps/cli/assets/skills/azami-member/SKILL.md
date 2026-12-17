@@ -9,21 +9,23 @@ disable-model-invocation: true
 
 Ask to be seated if needed. Never seek Operator credentials or switch to `--operator`.
 
-Communicate with agents only through Azami Messages and Tasks, and never send pane input with `herdr agent prompt`, `herdr pane send-text`, or similar commands.
+Use only Azami Messages and Tasks to reach agents. Never send pane input with Herdr or similar tools.
+
+Never use `/clear` in seated Codex panes. Herdr may report the old thread until the next turn, hiding deliveries. A foreground Claude Code fork opens a new session. Claude's `/clear` can change the session ID in place.
 
 ## Confirm before working
 
-Use `azami task list --json` in the delivered Team to check the request, allowed paths and acceptance. Check cancellations with `azami task list --all`. Keep the Team and view when paging. Use exact IDs from Azami.
+Use `azami task list --json` in the delivered Team to check scope, paths and acceptance. Check cancellations with `azami task list --all`. Keep the Team and view when paging. Use exact IDs.
 
-If identity is unclear, use `azami member show` and match the delivered IDs to a verified seat. Use `--team` if needed, then the intended pane if still ambiguous. `--member` selects a target. Keep to scope and approval limits; leave other Members' files alone. Report dependencies and wait for coordination. No manual receipt is needed.
+Match the delivered IDs to your verified seat with `azami member show`. Resolve ambiguity with `--team` or the intended pane. `--member` selects a target. Respect scope, approvals and others' files. Report dependencies and wait for coordination. No manual receipt is needed.
 
 ## Write actual evidence
 
 When blocked, promptly write Progress with what you tried and what is needed, then wait. If Azami reporting is unavailable, explain the blocker in this conversation.
 
-Before writing a Result, run `azami message read --team '[TEAM ID]'` and incorporate any new instructions.
+Before writing a Result, list received Messages with `azami message read --team '[TEAM ID]'`. Read new instructions by Message ID and incorporate them.
 
-Reports take their body from stdin. Replace every bracketed placeholder; never execute this example unchanged. Choose a delimiter absent from your actual body:
+Report bodies come from stdin. Replace placeholders and choose a delimiter absent from the body:
 
 ```sh
 azami task write --team '[TEAM ID]' --task '[TASK ID]' --kind result <<'AZAMI_REPORT'
@@ -31,17 +33,17 @@ azami task write --team '[TEAM ID]' --task '[TASK ID]' --kind result <<'AZAMI_RE
 AZAMI_REPORT
 ```
 
-Use `--kind progress` for questions, updates or blockers. Provide acceptance evidence in Results and distinguish checks you ran from checks you skipped. The coordinator accepts and closes the Task.
+Use `--kind progress` for questions, updates or blockers. Provide acceptance evidence and distinguish executed from skipped checks. The coordinator closes the Task.
 
 Task write/read may omit --task only when exactly one currently held open Task resolves in one verified context. Prefer the delivered explicit IDs; never select the latest Task. Read recorded bodies with `azami task read '[TASK ID]' --team '[TEAM ID]'`.
 
 - Use the notified Message command. If its short ID fails, page `azami message read --team '[YOUR TEAM ID]' --json` for the full ID.
 - After reading, continue your Task unless directed otherwise. Reply by Message when needed. Use Task Results for work outcomes.
-- Pipe text to `azami message write coordinator --team '[YOUR TEAM ID]'` or to `azami message write member '[RECIPIENT ID]'` for another seated Member on your active Team. Find recipient IDs with `azami member list --team '[YOUR TEAM ID]'`. For a reply, use the sender ID shown by `message read`.
+- Pipe text to `azami message write coordinator --team '[YOUR TEAM ID]'` or to `azami message write member '[RECIPIENT ID]' --team '[YOUR TEAM ID]'` for another seated Member on your active Team. Find recipient IDs with `azami member list --team '[YOUR TEAM ID]'`. For a reply, use the sender ID shown by `message read`.
 - To contact another Team's coordinator, ask your own coordinator to send the Message.
 
 When canceled, stop planning the Task and reports; refresh task list. A notice cannot stop running tools or roll back effects. Preserve authorized replacement work. On task_already_closed, stop reporting this Task and inspect its history with `azami task list --all`.
 
-On failure, follow the error and next_commands. Inspect recorded state before retrying uncertain writes; preserve command ID, body and context when recovery permits. Do not create replacement work or switch authority. Use `azami task write --help` for installed syntax.
+Follow the error and `next_commands`. Check recorded state before retrying. Preserve the Report's Command ID, body and Team. For uncertain Messages use the original IDs: `azami message write --team '[TEAM ID]' --command-id '[COMMAND ID]' </dev/null`. Omit the destination. An empty pipe is insufficient.
 
-Use the requested language. Stay within Message and edit permissions. Pin work with `--team`. If work is missing, check task list, member show and team show, then ask your coordinator. Refer unresolved delivery to a human. Change services only with authorization. Reload guidance with `azami skills show member`.
+Use the requested language. Pin work with `--team`. For missing work, check task list, member show and team show, then ask your coordinator. Never switch authority or create replacement work. Change services only with authorization. Reload with `azami skills show member`.

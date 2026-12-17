@@ -208,6 +208,9 @@ async fn send(
     let (actor, command_id, result) = formation_entry::send_message(team, draft, body.into_bytes())
         .await
         .map_err(|error| match error {
+            Failure::MemberConnection(ClientError::MemberBinding(
+                azami_client::MemberBindingFailure::ObservationUnavailable,
+            )) => error,
             Failure::MemberConnection(error) => write_failure(
                 MessageCallError::from_shared(error),
                 &inspect,
@@ -217,8 +220,14 @@ async fn send(
             error => message_seat_failure(error),
         })?;
     let recovery = lookup_command(&actor.run, &command_id);
-    let result =
-        result.map_err(|error| write_failure(error, &inspect, team_address, Some(&recovery)))?;
+    let result = result.map_err(|error| match error {
+        MessageCallError::Connection(
+            error @ ClientError::MemberBinding(
+                azami_client::MemberBindingFailure::ObservationUnavailable,
+            ),
+        ) => Failure::MemberConnection(error).for_member(&actor),
+        error => write_failure(error, &inspect, team_address, Some(&recovery)),
+    })?;
     match result {
         WireResult::Recorded(receipt) => {
             write_receipt(&receipt, json, language, &command_id, recovery)

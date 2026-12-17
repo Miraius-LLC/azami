@@ -279,7 +279,7 @@ cli-member-no-pane = This terminal has no Herdr pane context for a Member seat, 
 cli-read-unseated-operator = This terminal has no verified Member seat for this read. Use a seated agent pane, or specify --operator from a terminal configured with the Operator credential.
 cli-read-unseated-operator-team = This terminal has no verified Member seat for this read. Use a seated agent pane, or specify --operator and an explicit Team from a terminal configured with the Operator credential.
 cli-read-unseated-operator-member = This terminal has no verified Member seat for this read. Use a seated agent pane, or specify --operator, an explicit Team, and a Member other than self from a terminal configured with the Operator credential.
-cli-member-observation-unavailable = Member seat verification stopped at observation because no current pane and agent session observation is available. For a managed Worker on this machine, run azami worker status. For a manually started Worker, check its output.
+cli-member-observation-unavailable = Member seat verification stopped at observation because no current pane and agent session observation is available. For a managed Worker on this machine, run azami worker status. For a manually started Worker, check its output. When observations return, retry the same command.
 cli-member-observation-missing = The selected Herdr observation could not verify this pane. Compare the socket shown by azami worker status with the socket of the session containing this pane.
 cli-member-binding-changed = Member seat verification stopped because the observed binding changed during the check. Interact with the agent in that pane once, then run azami member show to verify your seat.
 cli-member-caller-session-mismatch = Azami could not select your seat because this Claude Code session differs from the one Herdr sees for the pane. If you are in the correct pane, wait for Herdr to update, then run azami member show in the same pane. If you are in the wrong pane, ask a person to resume the session from the correct pane.
@@ -340,6 +340,7 @@ cli-error-coordinator-role-required = Keep the Coordinator Role occupied in the 
 
 cli-error-service-manager-unavailable = The login service manager is unavailable. Execute this command in your logged-in user session with its service manager available.
 
+cli-error-service-worker-path-empty = The invoking PATH contains no usable absolute directories. To fix this, run azami worker install from the terminal with the PATH you want the Worker to use.
 cli-error-service-configuration-invalid = The service configuration is invalid. Check absolute executable, configuration, and runtime paths.
 
 cli-error-service-definition-conflict = The service files or loaded job do not match the owned definition. Inspect them before making changes. If this service was installed before the worker start command cutover, use the previous binary to run azami worker uninstall, then use this binary to run azami worker install. Do not edit the owned files to bypass this check.
@@ -360,7 +361,7 @@ cli-error-service-foreground-worker = A foreground Worker is running. Stop it yo
 cli-error-service-provider-unavailable = The selected Herdr socket is unavailable or did not answer as Herdr. Start Herdr at that path before installing.
 cli-error-service-provider-pane-unverified = Worker installation stopped before registration because the default Herdr socket could not verify the current pane. Find the socket of the Herdr session containing this pane, then run azami worker install with AZAMI_WORKER_PROVIDER_SOCKET set to that path.
 
-cli-command-worker-install = Start the enrolled Worker at login in this user session.
+cli-command-worker-install = Start the enrolled Worker at login or refresh its saved PATH.
 
 cli-command-worker-status = Inspect the owned login service, process, and logs.
 
@@ -533,9 +534,11 @@ cli-error-member-add-missing-target = Provide ROLE@LABEL as a positional argumen
 cli-option-add = Add only to vacant Roles, with automatic Member IDs; repeat ROLE@LABEL entries.
 
 cli-service-codex = Codex executable (saved service environment)
-cli-service-saved-path = Uses the saved PATH. To change it, run azami worker uninstall, then azami worker install from the intended terminal.
-cli-service-codex-unavailable = No usable Codex queue command was found in the saved PATH. Installation can continue, but delivery to Codex windows will not work. Make codex and its dependencies available on PATH, then run azami worker uninstall and azami worker install.
-cli-service-minimal-path = The saved PATH contains only system directories. To include tools installed elsewhere, run azami worker uninstall, then azami worker install from the intended terminal.
+cli-service-path-restart = Saved the new PATH. To apply it to the running Worker, run azami worker restart.
+cli-service-path-next-start = Saved the new PATH. It will apply the next time the Worker starts.
+cli-service-saved-path = Uses the saved PATH. To change it, run azami worker install from the intended terminal.
+cli-service-codex-unavailable = No usable Codex queue command was found in the saved PATH. Installation can continue, but delivery to Codex windows will not work. Make codex and its dependencies available on PATH, then run azami worker install.
+cli-service-minimal-path = The saved PATH contains only system directories. To include tools installed elsewhere, run azami worker install from the intended terminal.
 
 cli-error-team-not-found = The Team does not exist. Verify the Team ID and server origin.
 
@@ -938,7 +941,7 @@ herdr-picker-edit-help = Enter apply  ·  Esc cancel
 herdr-picker-review-help = Esc back
 herdr-picker-review-resize = Make this window larger to review every seat.
 herdr-picker-teams-help = ↑↓ select  Enter detail  R refresh  M more  Tab tabs  Esc close
-herdr-picker-file = Formation TOML
+herdr-picker-file = Team definition file
 herdr-picker-name = Team name
 herdr-picker-team-id = Team ID
 herdr-picker-roles = Roles
@@ -955,13 +958,13 @@ herdr-picker-no-panes = No pane observations to display. Check the Worker connec
 herdr-picker-pending-help = Interact with the agent in this pane once, then press R.
 herdr-picker-stale-help = Check the Worker connection for this pane, then press R.
 herdr-picker-unavailable-help = Check the Worker and agent in this pane, then press R.
-herdr-picker-connect = No Operator connection. Check Settings and the Azami Operator setup, then reopen.
+herdr-picker-connect = Cannot open the Team list. Check the server and Operator credentials in Settings.
 herdr-picker-incompatible = The server does not support this read. Use matching Azami builds, then press R.
 herdr-picker-denied = This Operator cannot read the selected data. Check the configured account before retrying.
 herdr-picker-read-error = The server did not return this view. Check the connection, then press R.
 herdr-picker-changed = A selected binding changed. Unchanged choices were kept. Review the seating again.
-herdr-picker-file-error = Cannot load a valid Formation TOML. Press F and check the file and its Role definitions.
-herdr-picker-required = A Formation TOML and Team name are required. Use F and N.
+herdr-picker-file-error = Cannot load a valid Team definition file. Press F and check the file and its Role definitions.
+herdr-picker-required = A Team definition file and name are required. Use F and N.
 herdr-picker-conflict = A Role or pane is selected more than once. Change the conflicting choices.
 herdr-picker-coordinator-required = The coordinator seat is empty. Assign its Role to a ready pane.
 herdr-picker-review = Review initial seating
@@ -975,9 +978,13 @@ herdr-picker-endpoint = Server
 herdr-picker-endpoint-help = Set server_url in Azami's user configuration or set AZAMI_SERVER_URL, then reopen.
 herdr-picker-source = Server source
 herdr-picker-language = Language
-herdr-picker-authority = Authority
+herdr-picker-language-en = English
+herdr-picker-language-ja = Japanese
+herdr-picker-shortcut = Open shortcut (Herdr config)
+herdr-picker-shortcut-unknown = Cannot read the Herdr shortcut settings.
+herdr-picker-authority = Connection credential
 herdr-picker-operator = Operator
-herdr-picker-operator-missing = Operator setup needed
+herdr-picker-operator-missing = Check the server, run azami operator save in a terminal, then reopen.
 herdr-picker-keyless = Open without a binding: herdr plugin action invoke azami.open
 herdr-picker-binding = To add a shortcut, bind azami.open to an unused key in Herdr.
 cli-error-task-close-input-unresolved =
@@ -1065,3 +1072,17 @@ cli-error-managed-restart-work-unresolved = This seat has open work or unresolve
 cli-details-agent = Targets and authority: agent run starts Claude Code in your current terminal without requiring a Team seat.
 cli-command-member-restart = Open a new Claude Code conversation after the person exits the old one.
 cli-option-restart-command-id = Inspect the original request in the selected Team without starting another conversation.
+
+cli-command-operator = Manage the local Operator token for the configured server.
+cli-command-operator-save = Save the token from standard input for the configured server. Terminal input is hidden.
+cli-command-operator-forget = Remove the saved token for the configured server.
+cli-operator-saved = Saved the Operator token for { $origin } in the keyring.
+cli-operator-saved-cleanup-unconfirmed = Saved the Operator token for { $origin } in the keyring. Cleanup of the old protected file is unconfirmed. An older token may be used if the keyring becomes unavailable. Check HOME or an absolute XDG_DATA_HOME and the credential directory, then repeat azami operator save with keyring access.
+cli-operator-saved-protected-file = Saved the Operator token for { $origin } in the protected file. An older keyring entry can take precedence once the keyring is available. To replace it, run azami operator save from a session with keyring access.
+cli-operator-forgotten = Cleared the saved Operator token for { $origin } from the keyring and protected file.
+cli-error-operator-token-invalid = Enter a token without whitespace or control characters.
+cli-error-operator-credential-save-unconfirmed = The keyring did not confirm the save. Check the keyring before trying again.
+cli-error-operator-credential-save-failed = The Operator token could not be saved. Check keyring access and the permissions of the local credential directory.
+cli-error-operator-keyring-removal-unconfirmed = Protected file cleared. Keyring removal is unconfirmed. From a session with keyring access, repeat azami operator forget.
+cli-error-operator-file-removal-unconfirmed = Keyring cleared. Protected file removal is unconfirmed. Check HOME or an absolute XDG_DATA_HOME and the credential directory, then repeat azami operator forget.
+cli-error-operator-credential-forget-unconfirmed = Removal is unconfirmed in both stores. Check HOME or an absolute XDG_DATA_HOME and the credential directory, then repeat azami operator forget with keyring access.

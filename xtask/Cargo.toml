@@ -13,12 +13,12 @@ thiserror = "2"
 proc-macro2 = { version = "1", features = ["span-locations"] }
 syn = { version = "3", features = ["full", "visit"] }
 tempfile = "3"
+sha2.workspace = true
 
 [target.'cfg(any(target_os = "macos", target_os = "linux"))'.dependencies]
 getrandom = "0.4"
 rustix = { version = "1", features = ["process"] }
 nix = { version = "0.32", features = ["term", "process", "signal", "fs"] }
-sha2.workspace = true
 tokio = { version = "1", features = ["rt", "signal", "time", "macros"] }
 zeroize = "1"
 

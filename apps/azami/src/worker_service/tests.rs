@@ -217,6 +217,7 @@ async fn loaded_stopped_install_is_noop_and_start_failure_preserves_files() {
 async fn repeat_worker_install_keeps_running_pid_and_leaves_stopped_jobs_alone() {
     let (_temp, paths, mut plan) = fixture();
     plan.executable = "/bin/sh".into();
+    plan.environment.insert("PATH".into(), MINIMAL_PATH.into());
     {
         let _lock = lock(&paths).unwrap();
         prepare_files(&paths, &plan).unwrap();
@@ -238,9 +239,17 @@ async fn repeat_worker_install_keeps_running_pid_and_leaves_stopped_jobs_alone()
     for job in [Some(running), Some(stopped), None] {
         let pid = job.as_ref().and_then(|job| job.pid);
         *manager.job.borrow_mut() = job;
-        let status = apply_action(&paths, &manager, None, &command, false, Language::English)
-            .await
-            .unwrap();
+        let status = apply_action(
+            &paths,
+            &manager,
+            None,
+            &command,
+            false,
+            Language::English,
+            Some(OsStr::new(MINIMAL_PATH)),
+        )
+        .await
+        .unwrap();
         assert_eq!(status.pid, pid);
         assert_eq!(
             status.install_outcome,

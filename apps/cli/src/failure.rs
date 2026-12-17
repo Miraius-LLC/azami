@@ -95,8 +95,9 @@ pub enum Failure {
     #[error("The server rejected the Operator token supplied on standard input.")]
     PairingOperatorTokenRejected,
     #[error("The Operator token supplied on standard input could not be sent.")]
-    PairingOperatorTokenInvalid {
+    OperatorTokenInvalid {
         reference: bool,
+        next_command: &'static str,
     },
     SelectedMember {
         run: String,
@@ -145,6 +146,10 @@ pub enum Failure {
     InvalidArguments,
     ParseArguments(Box<crate::ParseDiagnostic>),
     MissingOperatorCredential,
+    #[error("Could not save the Operator credential.")]
+    OperatorCredentialSave(#[source] azami_config::CredentialError),
+    #[error("Could not confirm removal of the Operator credential.")]
+    OperatorCredentialForget(azami_config::CredentialRemoval),
     InvalidTaskCommandId,
     TaskIdPrefixRequired {
         help: String,
@@ -398,6 +403,8 @@ pub struct FailureReport<'a> {
     /// Existing Worker registrations that need explicit replacement approval.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub previous_enrollments: Option<&'a [crate::worker_pairing::EnrollmentImpact]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub credential_removal: Option<azami_config::CredentialRemoval>,
     #[serde(skip)]
     next_note: Option<String>,
     #[serde(skip)]
@@ -695,12 +702,15 @@ impl Failure {
                 operator_read.next_command(),
                 2,
             ),
-            Self::PairingOperatorTokenRejected | Self::PairingOperatorTokenInvalid { .. } => (
+            Self::PairingOperatorTokenRejected => (
                 "client_authentication_failed",
                 false,
                 "azami worker pairing --help",
                 12,
             ),
+            Self::OperatorTokenInvalid { next_command, .. } => {
+                ("client_authentication_failed", false, *next_command, 12)
+            }
             Self::ExplicitTeamSeatUnavailable { inspect } => {
                 ("member_selection_no_match", false, inspect.as_str(), 2)
             }
@@ -726,6 +736,9 @@ impl Failure {
             }
             Self::Service(ServiceFailure::ActivationBusy) => {
                 ("service_activation_busy", true, "azami worker install", 5)
+            }
+            Self::Service(error @ ServiceFailure::WorkerPathEmpty) => {
+                (error.code(), false, "azami worker install", 5)
             }
             Self::Service(error @ ServiceFailure::ProviderPaneUnverified) => {
                 (error.code(), false, "azami worker install --help", 5)
@@ -1044,6 +1057,35 @@ impl Failure {
                 "azami config explain",
                 12,
             ),
+            Self::OperatorCredentialSave(azami_config::CredentialError::InvalidToken) => (
+                "operator_token_invalid",
+                false,
+                "azami operator save --help",
+                2,
+            ),
+            Self::OperatorCredentialSave(azami_config::CredentialError::Keyring(
+                azami_config::KeyringError::WriteUnconfirmed,
+            )) => (
+                "operator_credential_save_unconfirmed",
+                false,
+                "azami operator --help",
+                78,
+            ),
+            Self::OperatorCredentialSave(_) => (
+                "operator_credential_save_failed",
+                false,
+                "azami operator save --help",
+                78,
+            ),
+            Self::OperatorCredentialForget(status) => {
+                use azami_config::RemovalStatus::Unconfirmed;
+                let code = match (status.keyring, status.protected_file) {
+                    (Unconfirmed, Unconfirmed) => "operator_credential_forget_unconfirmed",
+                    (Unconfirmed, _) => "operator_keyring_removal_unconfirmed",
+                    _ => "operator_file_removal_unconfirmed",
+                };
+                (code, false, "azami operator forget", 78)
+            }
             Self::OperatorConnection(error) => {
                 client_classification(*error, None, |action| match action {
                     RecoveryAction::UpdateClient | RecoveryAction::CheckVersion => {
@@ -1055,14 +1097,25 @@ impl Failure {
             Self::MemberPreparationTimedOut => {
                 ("client_deadline_exceeded", false, "azami member show", 7)
             }
-            Self::MemberConnection(error @ ClientError::MemberBinding(stage))
-            | Self::RunWrite {
+            Self::MemberConnection(error @ ClientError::MemberBinding(stage)) => (
+                error.code(),
+                *stage == MemberBindingFailure::ObservationUnavailable,
+                member_binding_guidance(*stage).2,
+                error.exit_code(),
+            ),
+            Self::RunWrite {
                 error: error @ ClientError::MemberBinding(stage),
                 ..
             } => (
                 error.code(),
                 false,
                 member_binding_guidance(*stage).2,
+                error.exit_code(),
+            ),
+            Self::MemberConnection(error) if error.code() == "run_actor_required" => (
+                task_code(error.code()),
+                false,
+                "azami member show",
                 error.exit_code(),
             ),
             Self::MemberConnection(error) => {
@@ -1208,6 +1261,9 @@ impl Failure {
                 Self::ParseArguments(detail) if detail.help != next_command => {
                     vec![detail.help.as_str(), next_command]
                 }
+                Self::MemberConnection(ClientError::MemberBinding(
+                    MemberBindingFailure::ObservationUnavailable,
+                )) => vec![next_command],
                 Self::MemberConnection(ClientError::MemberBinding(_))
                 | Self::MemberPreparationTimedOut => vec![next_command, "azami worker --help"],
                 _ => vec![next_command],
@@ -1253,6 +1309,10 @@ impl Failure {
             },
             previous_enrollments: match self {
                 Self::WorkerReplacementRequired { previous } => Some(previous),
+                _ => None,
+            },
+            credential_removal: match self {
+                Self::OperatorCredentialForget(status) => Some(*status),
                 _ => None,
             },
             next_note,
@@ -1329,12 +1389,12 @@ impl Failure {
                 "cli-error-task-close-input-active".to_owned()
             }
             Self::PairingOperatorTokenRejected => "cli-worker-pairing-operator-rejected".to_owned(),
-            Self::PairingOperatorTokenInvalid { reference: true } => {
-                "cli-worker-pairing-operator-reference".to_owned()
-            }
-            Self::PairingOperatorTokenInvalid { reference: false } => {
-                "cli-worker-pairing-operator-invalid".to_owned()
-            }
+            Self::OperatorTokenInvalid {
+                reference: true, ..
+            } => "cli-worker-pairing-operator-reference".to_owned(),
+            Self::OperatorTokenInvalid {
+                reference: false, ..
+            } => "cli-worker-pairing-operator-invalid".to_owned(),
             Self::UnseatedRead { operator_read, .. } => operator_read.message_key().to_owned(),
             Self::OperatorTokenInputCancelled { .. } => {
                 "cli-operator-token-input-cancelled".to_owned()
@@ -1421,6 +1481,14 @@ impl Failure {
                 ..
             }
             | Self::RunWrite {
+                error: ClientError::MemberBinding(stage),
+                ..
+            }
+            | Self::TaskReportsRead {
+                error: ClientError::MemberBinding(stage),
+                ..
+            }
+            | Self::TaskWaitReportsRead {
                 error: ClientError::MemberBinding(stage),
                 ..
             } => Some(*stage),
@@ -1945,6 +2013,8 @@ pub enum ServiceFailure {
     ManagerUnavailable,
     #[error("service configuration invalid")]
     ConfigurationInvalid,
+    #[error("Worker PATH has no usable absolute entries")]
+    WorkerPathEmpty,
     #[error("saved service executable is unavailable at {path}")]
     ExecutableUnavailable { path: String },
     #[error("service definition conflict")]
@@ -1984,6 +2054,7 @@ impl ServiceFailure {
             Self::RecoveryRequired { .. } => "service_recovery_required",
             Self::ManagerUnavailable => "service_manager_unavailable",
             Self::ConfigurationInvalid => "service_configuration_invalid",
+            Self::WorkerPathEmpty => "service_worker_path_empty",
             Self::DefinitionConflict => "service_definition_conflict",
             Self::ExecutableUnavailable { .. } => "service_executable_unavailable",
             Self::StartFailed => "service_start_failed",
