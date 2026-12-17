@@ -177,8 +177,11 @@ CI prepares separate, empty databases for PostgreSQL report, Stage B,
 cross-Team Message, seated list, Task completion, Team mutation, open Task wait,
 and coordinator announcement smoke tests.
 Use `AZAMI_TEST_POSTGRES_REPORT_LEDGER_URL` for new report ledger cases
-and `AZAMI_TEST_POSTGRES_REPORT_E2E_URL` for new report server cases in
-`cli_smoke`. Use `AZAMI_TEST_POSTGRES_STAGE_B_URL` for the Stage B Role addition
+and `AZAMI_TEST_POSTGRES_REPORT_E2E_URL` for report server cases.
+`AZAMI_TEST_POSTGRES_MEMBER_REPORT_E2E_URL` supplies the Member report smoke
+test in `cli_smoke`. Give that test its own empty database because it compares
+the entire Team directory before and after creating a Team.
+Use `AZAMI_TEST_POSTGRES_STAGE_B_URL` for the Stage B Role addition
 and retry smoke test. Use `AZAMI_TEST_POSTGRES_MESSAGE_E2E_URL` for Message reads
 and lookup. Use
 `AZAMI_TEST_POSTGRES_SEATED_LIST_URL` for the shared-entry seated lists.
