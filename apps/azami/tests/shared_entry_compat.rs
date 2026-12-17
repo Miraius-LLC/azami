@@ -2403,7 +2403,7 @@ async fn message_notice_session_change_is_visible_to_the_sender() {
         );
         assert_eq!(
             result["lookup_command"],
-            format!("azami message write --team='{TEAM}' --command-id='{id}' </dev/null")
+            format!("azami message write --team='{TEAM}' -c '{id}' </dev/null")
         );
     }
     assert_eq!(read_notice().await, (Some((1, 0)), false));
@@ -2767,7 +2767,7 @@ async fn check_announcement_entry(database: Option<&str>) {
     assert_eq!(result["code"], "client_outcome_unknown");
     let next = result["next_commands"][0].as_str().unwrap();
     let id = next
-        .strip_prefix("azami message write --operator --command-id='")
+        .strip_prefix("azami message write --operator -c '")
         .and_then(|command| command.strip_suffix("' </dev/null"))
         .expect("the unknown outcome must preserve the original Command ID");
     assert!(id.starts_with("message-write-"));
@@ -2854,7 +2854,7 @@ async fn check_announcement_entry(database: Option<&str>) {
     assert_eq!(
         result["next_commands"],
         serde_json::json!([format!(
-            "azami message write --operator --command-id='{original_id}' </dev/null"
+            "azami message write --operator -c '{original_id}' </dev/null"
         )])
     );
     assert_eq!(
@@ -6524,5 +6524,136 @@ async fn managed_claude_lost_reservation_reply_preserves_the_read_only_lookup() 
     assert_eq!(second.phase, "waiting");
     assert!(second.successor_session_id.is_empty());
     stop(&mut worker).await;
+    herdr.abort();
+}
+
+#[tokio::test]
+async fn a_short_task_reference_cannot_follow_a_seat_to_another_team() {
+    let binary = Path::new(CURRENT);
+    let (mut fixture, mut worker, herdr) = credential_fixture().await;
+    let operator =
+        Client::new(&fixture.origin, 4_000, Credential::Client(OPERATOR.into())).unwrap();
+    let first = format!("assign-1234abcd{}", "a".repeat(24));
+    let second = format!("assign-1234abcd{}", "b".repeat(24));
+    let create = async |team: &str, id: &str| {
+        let mut args = CREATE.to_vec();
+        args[3] = team;
+        *args.last_mut().unwrap() = id;
+        successful_member(&fixture, binary, PANE, &args, None).await;
+    };
+    create(TEAM, &first).await;
+    successful_member(
+        &fixture,
+        binary,
+        REVIEW_PANE,
+        &["task", "write", "1234ABCD", "-k", "result"],
+        Some(REPORT),
+    )
+    .await;
+    let read = successful_member(&fixture, binary, PANE, &["task", "read", "1234abcd"], None).await;
+    assert_eq!(
+        read["result"]["reports"][0]["task_id"],
+        format!("task:{first}")
+    );
+    let waited = successful_member(
+        &fixture,
+        binary,
+        PANE,
+        &["task", "wait", "1234abcd", "--timeout", "3"],
+        None,
+    )
+    .await;
+    assert!(
+        waited.to_string().contains(&format!("task:{first}")),
+        "{waited}"
+    );
+
+    let pane_view = operator.read_picker_view(Default::default()).await.unwrap();
+    let seats = [
+        ("lead", "leader", PANE),
+        ("review", "reviewer", REVIEW_PANE),
+    ]
+    .into_iter()
+    .map(|(role, member, pane)| {
+        let entry = pane_view
+            .panes
+            .iter()
+            .find(|entry| entry.pane.pane_id == pane)
+            .unwrap();
+        SeatAdd {
+            role_id: role.into(),
+            member_id: member.into(),
+            target: SeatTarget {
+                node_id: entry.node_id.clone(),
+                pane_id: pane.into(),
+                session_id: entry.pane.session.session_id.clone(),
+                binding_revision: entry.binding_revision.clone().expect("verified seat"),
+                ..Default::default()
+            }
+            .into(),
+            ..Default::default()
+        }
+    })
+    .collect();
+    let original = format!("task:{first}");
+    successful_member(
+        &fixture,
+        binary,
+        PANE,
+        &["task", "close", &original, "--team", TEAM],
+        None,
+    )
+    .await;
+    operator
+        .end_run(azami_client::EndRunRequest {
+            run_id: TEAM.into(),
+            command_id: "finish-original-short-task-team".into(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let other = "run:second-short-task-team";
+    operator.start_run(StartRunRequest {
+        team_name: "second-short-task-team".into(),
+        command_id: "second-short-task-team".into(),
+        formation_toml: "version = 1\nid = 'entry-compat'\ncoordinator = 'lead'\n[[roles]]\nid = 'lead'\n[[roles]]\nid = 'review'\n".into(),
+        initial_seats: seats,
+        ..Default::default()
+    }).await.unwrap();
+    create(other, &second).await;
+    for (pane, args, body) in [
+        (PANE, &["task", "read", "1234abcd"][..], None),
+        (
+            PANE,
+            &["task", "wait", "1234abcd", "--timeout", "3"][..],
+            None,
+        ),
+        (
+            REVIEW_PANE,
+            &["task", "write", "1234abcd", "-k", "result"][..],
+            Some(REPORT),
+        ),
+    ] {
+        let (status, failure) = fixture.invoke_from(binary, pane, args, body, false).await;
+        assert_eq!(status.code(), Some(5), "{args:?}: {failure}");
+        assert_eq!(failure["code"], "task_full_id_required", "{failure}");
+        assert!(!failure.to_string().contains(&first));
+    }
+    let full = format!("task:{second}");
+    let read = successful_member(&fixture, binary, PANE, &["task", "read", &full], None).await;
+    assert!(
+        read["result"]["reports"].as_array().unwrap().is_empty(),
+        "{read}"
+    );
+    successful_member(
+        &fixture,
+        binary,
+        REVIEW_PANE,
+        &["task", "write", &full, "-k", "result"],
+        Some(REPORT),
+    )
+    .await;
+    stop(&mut worker).await;
+    stop(&mut fixture.server).await;
     herdr.abort();
 }

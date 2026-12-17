@@ -340,6 +340,29 @@ async fn sweep_expired_messages(storage: &Storage) -> ! {
     }
 }
 
+async fn backfill_task_references(storage: &Storage) {
+    loop {
+        let delay = match timeout(
+            REPORT_PURGE_BUDGET,
+            storage.advance_task_reference_backfill(),
+        )
+        .await
+        {
+            Ok(Ok(true)) => return,
+            Ok(Ok(false)) => Duration::from_millis(100),
+            Ok(Err(error)) => {
+                tracing::warn!(%error, "Could not backfill Task references");
+                MESSAGE_SWEEP_INTERVAL
+            }
+            Err(_) => {
+                tracing::warn!("Task reference backfill reached its deadline");
+                MESSAGE_SWEEP_INTERVAL
+            }
+        };
+        tokio::time::sleep(delay).await;
+    }
+}
+
 const READINESS_PHASE_HEADER: &str = "azami-readiness";
 const READINESS_REASON_HEADER: &str = "azami-readiness-reason";
 const STARTING_PHASE: &str = "starting";
@@ -767,7 +790,13 @@ async fn serve_inner(
         tokio::pin!(api_server, renew_reader);
         let (signal_result, renewal_stopped) = {
             let purge_reports = purge_expired_reports(&storage);
-            let sweep_messages = sweep_expired_messages(&storage);
+            let sweep_messages = async {
+                let (never, ()) = tokio::join!(
+                    sweep_expired_messages(&storage),
+                    backfill_task_references(&storage)
+                );
+                never
+            };
             tokio::pin!(purge_reports, sweep_messages);
             tokio::select! {
                 result = &mut api_server => return result,

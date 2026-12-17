@@ -267,6 +267,23 @@ async fn resume_active_team_from_develop_ledger(url: &str) {
         budget: std::time::Duration::from_secs(10),
     };
     let replacement = Storage::open_ledger(url, startup).await.unwrap();
+    assert!(replacement.advance_task_reference_backfill().await.unwrap());
+    let indexed = "SELECT EXISTS (SELECT 1 FROM azami_task_references WHERE task_id = 'assignment' AND run_id = 'run:pre-naming-team')";
+    let indexed: bool = if url.starts_with("sqlite:") {
+        sqlx::query_scalar(indexed)
+            .fetch_one(&mut SqliteConnection::connect(url).await.unwrap())
+            .await
+            .unwrap()
+    } else {
+        sqlx::query_scalar(indexed)
+            .fetch_one(&mut PgConnection::connect(url).await.unwrap())
+            .await
+            .unwrap()
+    };
+    assert!(
+        indexed,
+        "the original Task identity remains in the derived index"
+    );
     let reader = replacement.register_ledger_reader().await.unwrap();
     assert_eq!(replacement.read_run_events(&run).await.unwrap(), before);
     let teams = replacement.read_team_directory_snapshot().await.unwrap();

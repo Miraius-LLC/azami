@@ -2872,7 +2872,8 @@ async fn report_retry_diagnostic_requires_the_original_stdin() {
     let socket = socket_directory.path().join("herdr.sock");
     let listener = UnixListener::bind(&socket).unwrap();
     let body = "A private report body";
-    let next = "azami task write --team='fixture-run' --task='assignment:fixture' --kind=result --command-id='fixture-report'";
+    let next =
+        "azami task write 'assignment:fixture' --team='fixture-run' -k result -c 'fixture-report'";
     let english = "pass the original Report body on standard input";
 
     let mut child = fixture
@@ -6445,9 +6446,7 @@ mod worker_connection {
             assert!(!sent.contains(PRIVATE_TEXT), "{sent}");
             let lookup_line = sent.lines().last().unwrap();
             let sent_command = lookup_line
-                .strip_prefix(&format!(
-                    "azami message write --team='{run}' --command-id='"
-                ))
+                .strip_prefix(&format!("azami message write --team='{run}' -c '"))
                 .and_then(|command| command.strip_suffix("' </dev/null"))
                 .expect("successful send prints the sender's exact lookup command");
             println!("send ({language_flag}): {}", sent.trim());
@@ -7064,7 +7063,7 @@ mod worker_connection {
             assert_eq!(diagnostic["retry_safe"], false);
             let next = diagnostic["next_commands"][0].as_str().unwrap();
             let command = next
-                .strip_prefix("azami message write --team='run:member-cli' --command-id='")
+                .strip_prefix("azami message write --team='run:member-cli' -c '")
                 .and_then(|command| command.strip_suffix("' </dev/null"))
                 .expect("only the exact read-only lookup is offered");
             let after = (
@@ -8654,7 +8653,7 @@ mod worker_connection {
         ];
         let progress_body = "Review underway";
         if addition == Addition::Vacant {
-            let command = "azami task write --team='run:member-cli' --task='task:assign-fixture' --kind=progress --command-id='progress-fixture'";
+            let command = "azami task write 'task:assign-fixture' --team='run:member-cli' -k progress -c 'progress-fixture'";
             for (observations, exit, code, reason, stage) in [
                 (
                     vec![SnapshotReply::Unavailable],
@@ -9835,7 +9834,7 @@ mod worker_connection {
             assert_eq!(
                 diagnostic["next_commands"],
                 serde_json::json!([format!(
-                    "azami task write --team='{run}' --task='{observation_assignment}' --kind=result --command-id='observation-report'"
+                    "azami task write '{observation_assignment}' --team='{run}' -k result -c 'observation-report'"
                 )])
             );
         }

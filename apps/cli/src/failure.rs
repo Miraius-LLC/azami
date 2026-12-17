@@ -657,6 +657,12 @@ impl Failure {
                 "azami task create --help",
                 2,
             ),
+            Self::TaskSelection(crate::task_selection::SelectionError::FullIdRequired) => (
+                "task_full_id_required",
+                false,
+                "azami task list --all --json",
+                5,
+            ),
             Self::TaskSelection(error) => (error.code(), false, "azami task list", 2),
             Self::MemberSelection(error) => (error.code(), false, "azami member show", 2),
             Self::UnseatedRead {

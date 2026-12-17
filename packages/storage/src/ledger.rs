@@ -19,6 +19,7 @@ pub mod managed_restart;
 pub(super) mod member_entry;
 mod message_notices;
 pub mod messages;
+mod task_references;
 use member_entry::{MemberWriteAdmission, MemberWriteOutcome, admit_member_write_in_transaction};
 // storage names. See tests/fixtures/v0.0.2/README.md before renaming fields.
 mod cancellation;
@@ -296,6 +297,7 @@ pub enum LedgerError {
     InvalidEvent,
     InvalidCommand,
     ReservedMemberId,
+    TaskFullIdRequired,
     CommandConflict,
     TeamNameConflict,
     TeamNameUnchanged,
@@ -338,6 +340,7 @@ impl LedgerError {
             Self::InvalidEvent => "ledger_invalid_event",
             Self::InvalidCommand => "ledger_invalid_command",
             Self::ReservedMemberId => "reserved_member_id",
+            Self::TaskFullIdRequired => "task_full_id_required",
             Self::CommandConflict => "ledger_command_conflict",
             Self::TeamNameConflict => "team_name_conflict",
             Self::TeamNameUnchanged => "invalid_arguments",
@@ -414,6 +417,7 @@ impl std::fmt::Display for LedgerError {
                 f.write_str("Choose a name different from the Team's current name.")
             }
             Self::CommitUnknown => f.write_str("The ledger could not confirm COMMIT."),
+            Self::TaskFullIdRequired => f.write_str("Select the Task by its full ID."),
             Self::ReservedMemberId => {
                 f.write_str("Choose a Member ID other than self or coordinator.")
             }
