@@ -1952,6 +1952,34 @@ async fn notice_reservations(
             .unwrap()
     );
 
+    storage
+        .retry_message_notice(
+            &recovered.delivery,
+            (&recipient.binding.node_id, "round-two"),
+            recovered.attempt,
+            true,
+            (ORIGIN, &[66; 32]),
+            || Ok(()),
+        )
+        .await
+        .unwrap()
+        .expect("unadmitted notice records the store failure");
+    let MessageOutcome::Recorded(waiting) = storage
+        .lookup_message(lead.scope(), &prepared.command_id)
+        .await
+        .unwrap()
+    else {
+        panic!("retry must preserve the Message receipt");
+    };
+    assert!(matches!(
+        waiting.notice,
+        MessageNotice::Pending {
+            retrying: true,
+            codex_thread_missing: true,
+            ..
+        }
+    ));
+
     let mut tx = storage.begin_ledger_write().await.unwrap();
     execute!(&mut tx, |conn| {
         sqlx::query("UPDATE azami_message_notices SET deadline_ms = 1 WHERE delivery_id = $1")
@@ -1970,7 +1998,10 @@ async fn notice_reservations(
         panic!("expiry must preserve the Message receipt");
     };
     assert_eq!(current.receipt.id, message);
-    assert_eq!(current.notice, MessageNotice::State("expired"));
+    assert_eq!(
+        current.notice,
+        MessageNotice::State("expired_codex_thread_missing")
+    );
 }
 
 async fn sweep_full_batch(storage: &Storage, lead: &Seat, route: MessageRoute) {
@@ -2386,6 +2417,7 @@ async fn coordinator_notice_rebind_preserves_schedule(storage: &Storage) {
                 generation: "old-generation".into(),
                 attempt: 1,
                 retry_at_ms: 1,
+                codex_thread_missing: false,
             },
         ),
     )

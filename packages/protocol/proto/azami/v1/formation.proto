@@ -182,6 +182,7 @@ message TeamMessageReceipt {
   string recipient_member_id = 5;
   int64 accepted_unix_ms = 6;
   string notice_state = 7;
+  optional string notice_reason = 8;
   bool operator_sender = 20;
 }
 
@@ -193,6 +194,7 @@ message CoordinatorAnnouncementRecipient {
   string team_id = 1;
   string member_id = 2;
   string notice_state = 3;
+  optional string notice_reason = 4;
 }
 
 message TeamMessagePending { uint64 remaining_ms = 1; }
@@ -769,6 +771,7 @@ enum DeliveryWaitingDetail {
   DELIVERY_WAITING_DETAIL_NATIVE_EXECUTABLE_MISSING = 4;
   DELIVERY_WAITING_DETAIL_NATIVE_AGENT_UNSUPPORTED = 5;
   DELIVERY_WAITING_DETAIL_NATIVE_SOCKET_MISSING = 6;
+  DELIVERY_WAITING_DETAIL_CODEX_THREAD_MISSING = 7;
 }
 
 enum DeliveryNativeRoute {
@@ -1208,6 +1211,8 @@ message MemberStatusObservation {
   optional uint64 age_ms = 5;
   optional string reason = 6;
   optional string label = 7;
+  // The active delivery diagnostic for the current seat, independent of activity.
+  optional string delivery_reason = 8;
 }
 
 message ReadInboxRequest {
