@@ -36,11 +36,15 @@ and register without running setup.
 terminal for the checklist. Show the available skills and hooks grouped
 under each detected provider, then the available plugins and the Worker
 service's automatic-start option where applicable. Start with every
-visible item checked. Up and Down move between items, Space toggles a
-checkbox, and Enter confirms the checked plan in installer dependency
-order. Esc cancels before any installer runs. The Herdr row says it will
-enable the plugin when confirmed. Forward the confirmed selection through
-each installer and preserve its remaining consent and ownership checks.
+visible item checked. Up and Down move between items and Space toggles a
+checkbox. Enter opens a review screen that shows which components will
+be installed and which preferences will be written to `config.toml`.
+Enter on that screen submits the plan. Only then write the confirmed
+preferences and invoke existing installers in dependency order. Esc or
+Ctrl-C on either screen discards the plan without changes. The selected
+Herdr row authorizes enabling that plugin on submission. Forward the
+confirmed selection through each installer and preserve its remaining
+consent and ownership checks.
 Without those terminals, report the applicable explicit invocation and
 exit before mutation. With `--yes`, show and apply the detected or narrowed
 plan without prompts, even when invoked from a TTY. This is consent to
@@ -87,9 +91,9 @@ identifiers and English diagnostic text across languages.
 
 Put the language field first on the interactive checklist, initialized
 from that same resolver. Tab or either horizontal arrow switches between
-Japanese and English and redraws the screen in that language. Enter
-applies the selected language for the rest of the invocation and saves
-a changed value to the existing user configuration's top-level `lang`.
+Japanese and English and redraws the screen in that language. The final
+submission applies the selected language for the rest of the invocation
+and saves a changed value to the existing user configuration's top-level `lang`.
 Use the standard config path and atomic write; preserve the other
 settings and comments. Esc leaves the file alone. An explicit `--lang`
 or `--yes` skips this field and its write.
@@ -98,7 +102,7 @@ or `--yes` skips this field and its write.
 the start of the checklist, with the initial and selected values in
 memory. Each field resolves its initial value from the existing user
 setting and its established defaults. Language uses the shared CLI
-resolver described above. On Enter, each changed field uses the
+resolver described above. On final submission, each changed field uses the
 configuration layer's existing write path. Escape discards the edits.
 With `--yes`, setup bypasses preference editing and persistence. The user
 configuration remains the only source of stored preferences. Language

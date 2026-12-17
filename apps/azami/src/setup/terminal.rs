@@ -139,11 +139,10 @@ pub(super) fn select(
         if let Event::Key(key) = event::read()?
             && key.kind != KeyEventKind::Release
         {
+            if cancelled(key.code, key.modifiers) {
+                return Ok(None);
+            }
             match (key.code, key.modifiers) {
-                (KeyCode::Esc, _) => return Ok(None),
-                (KeyCode::Char('c'), modifiers) if modifiers.contains(KeyModifiers::CONTROL) => {
-                    return Ok(None);
-                }
                 (KeyCode::Up, _) => focus = focus.saturating_sub(1),
                 (KeyCode::Down, _) => {
                     focus = (focus + 1).min((preferences.len() + selected.len()).saturating_sub(1));
@@ -163,7 +162,99 @@ pub(super) fn select(
                         *checked = !*checked;
                     }
                 }
-                (KeyCode::Enter, _) => return Ok(Some(selected)),
+                (KeyCode::Enter, _) if key.kind == KeyEventKind::Press => {
+                    let confirmed = review(
+                        screen.output(),
+                        components,
+                        &selected,
+                        preferences,
+                        language,
+                    )?;
+                    return Ok(confirmed.then_some(selected));
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+fn cancelled(code: KeyCode, modifiers: KeyModifiers) -> bool {
+    code == KeyCode::Esc
+        || (code == KeyCode::Char('c') && modifiers.contains(KeyModifiers::CONTROL))
+}
+
+fn review(
+    output: &mut impl Write,
+    components: &[Component],
+    selected: &[bool],
+    preferences: &[Preference],
+    language: Language,
+) -> io::Result<bool> {
+    let text = |key| setup_message(language, key);
+    let mut rows = vec![text("review-install")];
+    rows.extend(
+        components
+            .iter()
+            .zip(selected)
+            .filter(|&(_, checked)| *checked)
+            .map(|(component, _)| format!("  {}", component.label(language))),
+    );
+    if rows.len() == 1 {
+        rows.push(format!("  {}", text("review-none")));
+    }
+    let config_heading = rows.len();
+    rows.push(text("review-config"));
+    rows.extend(
+        preferences
+            .iter()
+            .filter(|preference| preference.changed())
+            .map(|preference| format!("  {}: {}", text(preference.label()), preference.value())),
+    );
+    if rows.len() == config_heading + 1 {
+        rows.push(format!("  {}", text("review-none")));
+    }
+    let mut top = 0usize;
+    loop {
+        let size = rustix::termios::tcgetwinsize(io::stderr())?;
+        let height = size.ws_row;
+        let header = u16::from(height > 1);
+        let footer = u16::from(height > 2);
+        let body = usize::from(height.saturating_sub(header + footer).max(1));
+        let bottom = rows.len().saturating_sub(body);
+        top = top.min(bottom);
+        queue!(output, Clear(ClearType::All))?;
+        if header != 0 {
+            queue!(
+                output,
+                MoveTo(0, 0),
+                Print(clip(&text("review-title"), size.ws_col))
+            )?;
+        }
+        for (row, line) in rows.iter().skip(top).take(body).enumerate() {
+            queue!(
+                output,
+                MoveTo(0, header + row as u16),
+                Print(clip(line, size.ws_col))
+            )?;
+        }
+        if footer != 0 {
+            queue!(
+                output,
+                MoveTo(0, height - 1),
+                Print(clip(&text("review-controls"), size.ws_col))
+            )?;
+        }
+        output.flush()?;
+        if let Event::Key(key) = event::read()?
+            && key.kind != KeyEventKind::Release
+        {
+            if cancelled(key.code, key.modifiers) {
+                return Ok(false);
+            }
+            match key.code {
+                KeyCode::Up => top = top.saturating_sub(1),
+                KeyCode::Down => top = (top + 1).min(bottom),
+                KeyCode::Enter if key.kind == KeyEventKind::Press => return Ok(true),
                 _ => {}
             }
         }

@@ -1,4 +1,4 @@
-//! Editable setup values stay in memory until the checklist is accepted.
+//! Editable setup values stay in memory until the setup plan is confirmed.
 
 use std::path::PathBuf;
 
@@ -61,15 +61,23 @@ impl Preference {
         }
     }
 
-    pub(super) fn save_if_changed(&self) -> Result<(), Failure> {
+    pub(super) fn changed(&self) -> bool {
         match self {
-            Self::Language { initial, selected } if initial != selected => {
+            Self::Language { initial, selected } => initial != selected,
+        }
+    }
+
+    pub(super) fn save_if_changed(&self) -> Result<(), Failure> {
+        if !self.changed() {
+            return Ok(());
+        }
+        match self {
+            Self::Language { selected, .. } => {
                 let xdg = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from);
                 let home = std::env::var_os("HOME").map(PathBuf::from);
                 azami_config::save_user_language(xdg.as_deref(), home.as_deref(), selected.tag())
                     .map_err(Failure::SetupLanguageSave)
             }
-            _ => Ok(()),
         }
     }
 }
