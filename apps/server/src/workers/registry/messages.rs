@@ -1,7 +1,11 @@
 //! Discover private Message notices without using the live Task queue.
 use super::*;
 use azami_formation::TransitionError;
-use azami_protocol::azami::v1::{DeliveryAction, DeliveryPurpose, Message};
+use azami_protocol::{
+    WORKER_COORDINATOR_GUIDE_CAPABILITY,
+    azami::v1::{DeliveryAction, DeliveryPurpose, Message},
+    valid_coordinator_guide_team_id,
+};
 
 impl DeliveryRecovery {
     pub(super) async fn next_message_notice(&mut self) -> Result<Option<Delivery>, ConnectError> {
@@ -9,11 +13,17 @@ impl DeliveryRecovery {
             return Ok(None);
         }
         self.next_message_scan = Instant::now() + RECOVERY_SCAN_INTERVAL;
+        let guides_supported = self
+            .connections
+            .capabilities(&self.node, &self.generation)?
+            .iter()
+            .any(|capability| capability == WORKER_COORDINATOR_GUIDE_CAPABILITY);
         let candidates = match self
             .storage
             .scan_message_notice_candidates(
                 &self.node,
                 &self.generation,
+                guides_supported,
                 &mut self.unreadable_teams,
             )
             .await
@@ -25,6 +35,10 @@ impl DeliveryRecovery {
             }
         };
         for offer in candidates {
+            let guide = offer.coordinator_guide;
+            if guide && !valid_coordinator_guide_team_id(&offer.team.0) {
+                continue;
+            }
             let Some(revision) = self
                 .connections
                 .recovery_binding(&offer.destination, &self.generation)
@@ -59,12 +73,15 @@ impl DeliveryRecovery {
             }
             #[cfg(test)]
             self.connections.pause_after_recovery_commit().await;
-            let short_reference = self
-                .storage
-                .message_notice_reference(&offer)
-                .await
-                .unwrap_or_default()
-                .map_or_else(String::new, |reference| reference.to_string());
+            let short_reference = if guide {
+                String::new()
+            } else {
+                self.storage
+                    .message_notice_reference(&offer)
+                    .await
+                    .unwrap_or_default()
+                    .map_or_else(String::new, |reference| reference.to_string())
+            };
             if let Err(binding_lost) = confirm() {
                 // The offer is still local to the Server. Release the reservation
                 // without interrupting other deliveries on this Worker stream.
@@ -114,6 +131,8 @@ impl DeliveryRecovery {
                     source_member_id: offer.source_member_id,
                     operator_sender: offer.operator_sender,
                     announcement: offer.announcement,
+                    // Field presence identifies a guide. Its text uses the Team ID.
+                    coordinator_guide_team_name: guide.then(String::new),
                     ..Default::default()
                 }
                 .into(),

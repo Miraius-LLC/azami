@@ -106,6 +106,42 @@ azami server migrate --config server.toml
 azami server start --config server.toml
 ```
 
+### Rehearse coordinator guide migrations
+
+SQLite migration 0016 rebuilds the Message notice table. PostgreSQL
+migration 0012 replaces its Message foreign key with a command-result
+foreign key. For an existing Ledger, stop its writers, verify a
+[pre-switch backup](upgrade-v0-0-3.md#back-up-the-ledger-for-every-cutover-or-replacement),
+and apply these migrations with `azami server migrate --config server.toml`
+before restarting the Server. Workers that have not advertised coordinator
+guide support still receive ordinary Deliveries. The Picker shows the
+manual skill command when the guide is unavailable.
+
+On 2026-12-17, a local macOS rehearsal used an isolated PostgreSQL 19
+restore from the development deployment backup. The SQLite rehearsal used
+a separate 0015 test database seeded with pending and expired notice rows
+from the [synthetic fixture](../../packages/storage/tests/fixtures/sqlite-pre-guide-notices.sql).
+
+| Backend | Migration | Explicit command elapsed |
+| --- | --- | ---: |
+| PostgreSQL 19 | 0011 to 0012 | 48 ms |
+| SQLite | 0015 to 0016 | 106 ms |
+
+Both databases preserved their existing Event, command-result, and notice
+rows through migration. The candidate became ready on both backends.
+SQLite also passed its integrity and foreign-key checks. The recorded
+durations are single observations from these rehearsals.
+
+Both previous Servers, `4b566e70` and `aa5d7c19`, refused the migrated
+Ledger with `ledger_generation_incompatible`. To run either older Server,
+restore a verified pre-switch backup into a separate database and verify
+readiness before reconnecting Workers. The rehearsal verified readiness
+with `aa5d7c19` on both restored databases.
+To preserve writes made after the backup, use a Server build that accepts
+the applied migration history and activated Event versions, or reconcile
+those writes before resuming from the backup. Follow the
+[restore procedure](#restore-a-ledger-backup) before reconnecting Workers.
+
 ### Roll back detailed delivery deferrals
 
 The Ledger keeps writing base deferral reasons while a live reader does not

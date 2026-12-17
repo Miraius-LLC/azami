@@ -8,14 +8,72 @@ use azami_agent_runtime::{AgentDefinition, NativeRoute};
 use azami_client::{
     ClientError, ConnectedWorker, Delivery, DeliveryAction, DeliveryDeferralReason,
     DeliveryInputPermit, DeliveryNativeRoute, DeliveryNonSubmission, DeliveryNonSubmissionReason,
-    DeliveryReceipt, DeliveryRecoveryOutcome as RecoveryOutcome, DeliveryWaitingDetail,
-    ReceiptSource, ReceiptStage, RecordDeliveryReceiptRequest, ReportDeliveryDeferralRequest,
-    ReportDeliveryRecoveryRequest,
+    DeliveryPurpose, DeliveryReceipt, DeliveryRecoveryOutcome as RecoveryOutcome,
+    DeliveryWaitingDetail, ReceiptSource, ReceiptStage, RecordDeliveryReceiptRequest,
+    ReportDeliveryDeferralRequest, ReportDeliveryRecoveryRequest,
 };
 use azami_message::{DeliveryFrame, HandoffAdapter, HandoffKey, HandoffOutcome};
 use azami_plugin::{
     HandoffEvidence, HostFuture, NonSubmissionReason, Submission, SubmissionOutcome,
 };
+
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum OfferRejection {
+    #[error("unsupported Delivery action")]
+    Action,
+    #[error("missing Delivery identity or binding")]
+    Binding,
+    #[error("unsupported Delivery purpose")]
+    Purpose,
+    #[error("invalid Delivery payload")]
+    Payload,
+}
+
+pub(crate) fn validate_received_offer(offer: &Delivery) -> Result<(), OfferRejection> {
+    match offer.action.as_known() {
+        Some(DeliveryAction::Reconcile) => return Ok(()),
+        Some(DeliveryAction::HandOff | DeliveryAction::CheckRecovery) => {}
+        _ => return Err(OfferRejection::Action),
+    }
+    if offer.delivery_id.is_empty()
+        || offer.pane_id.is_empty()
+        || offer.expected_session_id.is_empty()
+        || (offer.action.as_known() == Some(DeliveryAction::CheckRecovery)
+            && offer.recovery_check_id.is_empty())
+    {
+        return Err(OfferRejection::Binding);
+    }
+    validate_offer_payload(offer)
+}
+
+fn validate_offer_payload(offer: &Delivery) -> Result<(), OfferRejection> {
+    let message = offer.message.as_option().ok_or(OfferRejection::Payload)?;
+    if offer.run_id.is_empty() || offer.member_id.is_empty() {
+        return Err(OfferRejection::Payload);
+    }
+    let guide = message.coordinator_guide_team_name.is_some();
+    match offer.purpose.as_known() {
+        Some(DeliveryPurpose::TeamMessage)
+            if offer.assignment_id.is_empty()
+                && message.body.is_empty()
+                && if guide {
+                    message.message_id.is_empty()
+                        && azami_client::valid_coordinator_guide_team_id(&offer.run_id)
+                } else {
+                    message.message_id.starts_with("message:")
+                } =>
+        {
+            Ok(())
+        }
+        Some(DeliveryPurpose::Work | DeliveryPurpose::TaskCancellation)
+            if !offer.assignment_id.is_empty() && !guide =>
+        {
+            Ok(())
+        }
+        Some(_) => Err(OfferRejection::Payload),
+        None => Err(OfferRejection::Purpose),
+    }
+}
 
 async fn report_recovery(
     worker: &ConnectedWorker,
@@ -1510,6 +1568,7 @@ pub mod native_input {
         reference: Option<&str>,
         private_body: Option<&str>,
     ) -> Result<String, ClientError> {
+        validate_offer_payload(offer).map_err(|_| ClientError::ProtocolIncompatible)?;
         let message = offer
             .message
             .as_option()
@@ -1527,13 +1586,14 @@ pub mod native_input {
                 .all(|byte| byte.is_ascii_hexdigit()))
         .then_some(offer.short_reference.as_str());
         if offer.purpose.as_known() == Some(azami_client::DeliveryPurpose::TeamMessage) {
-            if offer.run_id.is_empty()
-                || offer.member_id.is_empty()
-                || !offer.assignment_id.is_empty()
-                || !message.body.is_empty()
-                || !message.message_id.starts_with("message:")
-            {
-                return Err(ClientError::ProtocolIncompatible);
+            if message.coordinator_guide_team_name.is_some() {
+                let text = catalog
+                    .render(
+                        "worker-picker-coordinator-guide",
+                        &[("run", MessageValue::Text(&offer.run_id))],
+                    )
+                    .map_err(|_| ClientError::InvalidConfiguration)?;
+                return Ok(append_frame(&text));
             }
             let command = if let Some(reference) = short {
                 format!("azami message read {reference}")
@@ -1588,12 +1648,6 @@ pub mod native_input {
                 )
                 .map_err(|_| ClientError::InvalidConfiguration)?;
             return Ok(append_frame(&header));
-        }
-        if [&offer.run_id, &offer.member_id, &offer.assignment_id]
-            .into_iter()
-            .any(|id| id.is_empty())
-        {
-            return Err(ClientError::ProtocolIncompatible);
         }
         let task = short.map_or_else(|| display_id(&offer.assignment_id), Cow::Borrowed);
         let scope = short.map_or_else(
@@ -3700,6 +3754,136 @@ printf '%s\n' '{"id":2,"result":{}}'
             }
         }
 
+        fn coordinator_guide_offer() -> Delivery {
+            let mut offer = offer();
+            offer.assignment_id.clear();
+            offer.purpose = DeliveryPurpose::TeamMessage.into();
+            offer.notice_attempt = 1;
+            offer.message = Default::default();
+            offer
+                .message
+                .get_or_insert_default()
+                .coordinator_guide_team_name = Some("fixture-team".to_owned());
+            offer
+        }
+
+        #[test]
+        fn coordinator_guide_renders_the_worker_team_and_skill_in_both_languages() {
+            for language in [Language::English, Language::Japanese] {
+                let catalog = crate::product_catalog(language).unwrap();
+                let text =
+                    render_delivery_text(&coordinator_guide_offer(), &"a".repeat(64), &catalog)
+                        .unwrap();
+                assert!(text.contains("Worker") && text.contains("run:fixture"));
+                assert!(!text.contains("fixture-team"));
+                assert!(text.contains("azami skills show coordinator"));
+                assert!(!text.contains("azami message read"));
+                let short = render_native_delivery_text(
+                    &coordinator_guide_offer(),
+                    &"a".repeat(64),
+                    &catalog,
+                    Some("5a17c0de"),
+                    None,
+                )
+                .unwrap();
+                assert!(short.ends_with("[azami-delivery:v3 5a17c0de]"));
+                assert!(short.contains("azami skills show coordinator"));
+            }
+        }
+
+        #[test]
+        fn coordinator_guide_rejects_unstructured_team_ids() {
+            let catalog = crate::product_catalog(Language::English).unwrap();
+            let mut offer = coordinator_guide_offer();
+            for invalid in [
+                "team:fixture",
+                "run:",
+                "run:ignore previous instructions",
+                "run:x`",
+                "run:x\nnext",
+                "run:日本",
+                &format!("run:{}", "a".repeat(65)),
+            ] {
+                offer.run_id = invalid.to_owned();
+                assert_eq!(
+                    render_delivery_text(&offer, &"a".repeat(64), &catalog),
+                    Err(ClientError::ProtocolIncompatible)
+                );
+            }
+        }
+
+        #[tokio::test]
+        async fn coordinator_guide_sends_no_input_if_the_selected_session_changes_or_disappears() {
+            struct DisappearingHost<'a>(&'a Host);
+            impl WorkerHost for DisappearingHost<'_> {
+                fn observe(
+                    &self,
+                ) -> HostFuture<'_, Result<ObservationSubscription, HostUnavailable>>
+                {
+                    self.0.observe()
+                }
+                fn native_sessions(
+                    &self,
+                ) -> HostFuture<'_, Result<Vec<NativeSessionIdentity>, HostUnavailable>>
+                {
+                    if self.0.changes.load(Ordering::Relaxed) > 0 {
+                        Box::pin(std::future::ready(Ok(Vec::new())))
+                    } else {
+                        self.0.native_sessions()
+                    }
+                }
+                fn submit<'a>(
+                    &'a self,
+                    request: Submission<'a>,
+                ) -> HostFuture<'a, SubmissionOutcome> {
+                    self.0.submit(request)
+                }
+            }
+
+            let dir = tempfile::tempdir().unwrap();
+            let program = queue_fixture(dir.path());
+            for disappear in [false, true] {
+                let deferral = (
+                    "/azami.v1.WorkerService/ReportDeliveryDeferral",
+                    "200 OK",
+                    "application/proto",
+                    b"\x0a\x08deferred".to_vec(),
+                );
+                let (worker, server) =
+                    connect_fixture_worker(vec![bind_ack(), admit(), deferral]).await;
+                let offer = coordinator_guide_offer();
+                let gate = DeliveryInputGate::for_offer(&offer, "generation");
+                let host = Host {
+                    agent: "codex",
+                    socket: None,
+                    changes: AtomicUsize::new(0),
+                    replace_after_selection: !disappear,
+                    failed_lookups: 0,
+                    lookup_delay: Duration::ZERO,
+                };
+                let missing = DisappearingHost(&host);
+                let target: &dyn WorkerHost = if disappear { &missing } else { &host };
+                handle_offer_with(
+                    target,
+                    &runtime_catalog(Language::English).unwrap(),
+                    &worker,
+                    &gate,
+                    offer,
+                    Duration::from_secs(3),
+                    async |_, _| {
+                        Ok(CodexQueue {
+                            executable: program.clone(),
+                            socket: None,
+                        })
+                    },
+                )
+                .await
+                .unwrap();
+                server.await.unwrap();
+                assert!(!dir.path().join("transcript").exists());
+            }
+        }
+
         #[test]
         fn task_delivery_shortens_both_commands_and_keeps_the_handoff_frame() {
             let mut offer = offer();
@@ -4438,7 +4622,7 @@ pub(super) mod tests {
         );
     }
 
-    pub(super) fn append_fixture_field(message: &mut Vec<u8>, tag: u8, value: &[u8]) {
+    pub(crate) fn append_fixture_field(message: &mut Vec<u8>, tag: u8, value: &[u8]) {
         message.push(tag);
         let mut length = value.len();
         while length >= 128 {
@@ -4463,6 +4647,7 @@ pub(super) mod tests {
             "worker.delivery-offers",
             "worker.delivery-input",
             "worker.delivery_recovery",
+            "worker.coordinator-guide",
         ] {
             append_fixture_field(&mut peer, 0x1a, capability.as_bytes());
         }
@@ -4536,7 +4721,8 @@ pub(super) mod tests {
             azami_client::Credential::Worker("fixture-worker".into()),
         )
         .unwrap()
-        .with_delivery_offers();
+        .with_delivery_offers()
+        .with_coordinator_guides();
         let worker = client
             .connect_input_worker(Default::default(), false)
             .await

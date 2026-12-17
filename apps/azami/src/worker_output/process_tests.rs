@@ -268,7 +268,13 @@ async fn serve_request(
         while let Some(Some(id)) = commands.recv().await {
             let mut offer = vec![56, 1]; // HandOff
             field(&mut offer, 10, id.as_bytes());
+            field(&mut offer, 18, b"run:fixture");
+            field(&mut offer, 26, b"task:fixture");
+            field(&mut offer, 34, b"member-1");
             field(&mut offer, 42, b"fixture-pane");
+            let mut message = Vec::new();
+            field(&mut message, 18, b"Fixture work");
+            field(&mut offer, 50, &message);
             field(&mut offer, 66, b"fixture-session");
             let mut frame = vec![0];
             frame.extend(u32::try_from(offer.len()).unwrap().to_be_bytes());

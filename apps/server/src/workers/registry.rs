@@ -142,6 +142,17 @@ struct Connection {
 }
 
 impl Connection {
+    fn supports_delivery_recovery(&self) -> bool {
+        [
+            WORKER_DELIVERY_OFFERS_CAPABILITY,
+            WORKER_DELIVERY_INPUT_CAPABILITY,
+            WORKER_DELIVERY_REOFFER_CAPABILITY,
+            WORKER_OBSERVATIONS_CAPABILITY,
+        ]
+        .into_iter()
+        .all(|capability| self.capabilities.iter().any(|id| id == capability))
+    }
+
     fn is_live(&self, now: Instant) -> bool {
         !self.subscription_dropped && *self.deadline.borrow() > now
     }
@@ -397,15 +408,7 @@ impl WorkerConnections {
     fn recovery_observations(&self, node: &str, generation: &str) -> Option<watch::Receiver<()>> {
         let mut nodes = self.nodes();
         let connection = current(&mut nodes, node, generation).ok()?;
-        if ![
-            WORKER_DELIVERY_OFFERS_CAPABILITY,
-            WORKER_DELIVERY_INPUT_CAPABILITY,
-            WORKER_DELIVERY_REOFFER_CAPABILITY,
-            WORKER_OBSERVATIONS_CAPABILITY,
-        ]
-        .into_iter()
-        .all(|capability| connection.capabilities.iter().any(|id| id == capability))
-        {
+        if !connection.supports_delivery_recovery() {
             return None;
         }
         Some(connection.observations_changed.subscribe())
@@ -679,6 +682,21 @@ impl WorkerConnections {
         Ok(current(&mut self.nodes(), node_id, generation)?
             .capabilities
             .clone())
+    }
+
+    /// Check the guide capability while the caller holds the create observation guard.
+    pub(crate) fn supports_coordinator_guide(&self, node_id: &str) -> bool {
+        self.nodes()
+            .get(node_id)
+            .and_then(|node| node.connection.as_ref())
+            .is_some_and(|connection| {
+                connection.is_live(Instant::now())
+                    && connection.supports_delivery_recovery()
+                    && connection
+                        .capabilities
+                        .iter()
+                        .any(|id| id == azami_protocol::WORKER_COORDINATOR_GUIDE_CAPABILITY)
+            })
     }
 
     pub(super) fn with_active_projection<T>(

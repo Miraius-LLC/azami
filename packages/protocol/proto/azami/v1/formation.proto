@@ -643,6 +643,7 @@ message Message {
   bool operator_sender = 21;
   bool announcement = 22;
   string source_team_name = 23;
+  optional string coordinator_guide_team_name = 24;
 }
 
 // The evidenced stages of one Delivery. These are separate from Assignment
@@ -865,6 +866,7 @@ message WorkerCreateSource {
   string session_id = 2;
   // Stable digest of the caller's complete draft, used for scoped reconciliation.
   bytes intent_digest = 3;
+  bool coordinator_guide = 4;
 }
 
 // Identifies the new Run and its recorded start facts.

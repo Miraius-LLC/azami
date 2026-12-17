@@ -15,7 +15,10 @@ use crate::hook_receipts::{
     MAX_PENDING_RECEIPTS, ReceiptStore, acknowledge_intake, log_intake_failure, receipt_delivery_id,
 };
 use crate::{
-    delivery::{DeliveryInputGate, defer_capacity_offer, defer_unroutable_offer, delivery_refused},
+    delivery::{
+        DeliveryInputGate, defer_capacity_offer, defer_unroutable_offer, delivery_refused,
+        validate_received_offer,
+    },
     diagnostics::{Priority, emit},
     host::ObservationReports,
     managed_connection::{self, AdmissionProgress, ManagedConnection},
@@ -390,6 +393,8 @@ async fn run_connections(
             let reports_observations = host.is_some() || reports.is_some();
             let worker = if input_gate_enabled {
                 client
+                    .clone()
+                    .with_coordinator_guides()
                     .connect_input_worker(report.clone(), reports_observations)
                     .await?
             } else if reports_observations {
@@ -640,7 +645,7 @@ async fn serve_connection(
             offer = async {
                 match queued.take() {
                     Some(offer) => Ok(Some(offer)),
-                    None => subscription.receive().await,
+                    None => receive_compatible_offer(&mut subscription).await,
                 }
             } => offer,
         };
@@ -670,7 +675,7 @@ async fn serve_connection(
             }
         };
         let interrupted = supervise_delivery(
-            async || subscription.receive().await,
+            async || receive_compatible_offer(&mut subscription).await,
             |offer| defer_capacity_offer(worker, offer),
             stop,
             delivery.as_mut(),
@@ -1147,6 +1152,21 @@ impl QueuedOffers {
     fn take(&mut self) -> Option<Delivery> {
         self.work.take().or_else(|| self.notices.pop_front())
     }
+}
+
+async fn receive_compatible_offer(
+    subscription: &mut DeliverySubscription,
+) -> Result<Option<Delivery>, ClientError> {
+    while let Some(offer) = subscription.receive().await? {
+        match validate_received_offer(&offer) {
+            Ok(()) => return Ok(Some(offer)),
+            Err(reason) => emit(
+                Priority::Routine,
+                format_args!("Delivery offer rejected: {reason}"),
+            ),
+        }
+    }
+    Ok(None)
 }
 
 fn is_message_notice_offer(offer: &Delivery) -> bool {

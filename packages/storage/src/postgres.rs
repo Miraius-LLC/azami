@@ -571,8 +571,33 @@ mod tests {
             .find(|migration| migration.version == 11)
             .unwrap();
         expected.push((11, rebind.checksum.to_vec()));
-        migrate(&upgrade, startup()).await.unwrap();
+        let through_rebind = Migrator {
+            migrations: MIGRATIONS
+                .iter()
+                .filter(|migration| migration.version <= 11)
+                .cloned()
+                .collect::<Vec<_>>()
+                .into(),
+            ..Migrator::DEFAULT
+        };
+        migrate_with(&upgrade, &through_rebind, startup())
+            .await
+            .unwrap();
         assert_eq!(history().await.unwrap(), expected);
+
+        assert_eq!(
+            migrate(&upgrade, startup()).await,
+            Err(MigrationFailure::RequiresMigration)
+        );
+        assert_eq!(history().await.unwrap(), expected);
+        let guides = MIGRATIONS
+            .iter()
+            .find(|migration| migration.version == 12)
+            .unwrap();
+        expected.push((12, guides.checksum.to_vec()));
+        migrate(&upgrade, None).await.unwrap();
+        assert_eq!(history().await.unwrap(), expected);
+
         migrate(&upgrade, startup()).await.unwrap();
         assert_eq!(history().await.unwrap(), expected);
         let allocated: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM azami_active_team_names")
