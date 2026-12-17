@@ -265,8 +265,10 @@ user-run command and report effective startup scope or unknown.
 
 Worker install SHALL save the invoking PATH's absolute entries in order and
 discard relative/empty entries, without expanding the environment allowlist.
-Repeat install SHALL preserve the saved PATH and explain uninstall/install
-for changes. Existing minimal-PATH manifests SHALL remain readable.
+Repeat install SHALL save only the filtered PATH from the invoking terminal for
+the next Worker start. It SHALL reject a PATH with no usable absolute entries
+before changing ownership data. Existing minimal-PATH manifests SHALL remain
+readable.
 
 #### Scenario: Codex depends on another PATH runtime
 
@@ -277,8 +279,20 @@ for changes. Existing minimal-PATH manifests SHALL remain readable.
 #### Scenario: Repeat install from a different terminal
 
 - **WHEN** only the invoking terminal PATH differs
-- **THEN** install keeps the saved PATH without conflict or replacement
-- **AND** it explains how to reinstall with a new PATH
+- **THEN** install atomically saves the new PATH in the owned manifest and preserves all other settings
+- **AND** the manager definition and the Worker process are left as found
+- **AND** the CLI explains that the PATH takes effect at the next start, or with `azami worker restart` for a running Worker
+
+#### Scenario: PATH save is interrupted
+
+- **WHEN** an install is interrupted before or after publishing the new manifest
+- **THEN** the next install can verify the same manager definition against either complete manifest
+- **AND** it does not have to unload, reload or start the Worker to finish saving PATH
+
+#### Scenario: No usable PATH entries
+
+- **WHEN** the filtered PATH has no usable absolute entries
+- **THEN** install refuses the change and guides the caller to retry from a terminal with a usable PATH
 
 #### Scenario: Codex cannot run in the saved environment
 
