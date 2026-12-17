@@ -547,6 +547,32 @@ impl Storage {
         tx.finish(result).await
     }
 
+    /// Check whether an offered Message can use a short read command.
+    ///
+    /// # Errors
+    /// Returns a storage failure. The caller can still use the full command.
+    pub async fn message_notice_reference(
+        &self,
+        offer: &MessageNoticeOffer,
+    ) -> Result<Option<azami_formation::ShortReference>, LedgerError> {
+        let Some(reference) = azami_formation::ShortReference::from_message_id(&offer.message_id)
+        else {
+            return Ok(None);
+        };
+        let mut tx = self.begin_ledger_read().await?;
+        let result = async {
+            if !messages::message_reference_matches(&mut tx.0, reference, &offer.message_id).await?
+            {
+                return Ok(None);
+            }
+            recipient_has_unique_team(&mut tx.0, &offer.destination, &offer.team, &offer.member)
+                .await
+                .map(|unique| unique.then_some(reference))
+        }
+        .await;
+        tx.finish(result).await
+    }
+
     /// Recheck the pinned seat and reserve the original Delivery inside the writer.
     pub async fn reserve_message_notice(
         &self,

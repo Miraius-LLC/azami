@@ -650,6 +650,14 @@ async fn run_with_context(
             if preparation.is_none() && args.tasks.is_empty() {
                 return Err(Failure::OpenTaskWaitUnsupported);
             }
+            if preparation.is_none()
+                && args
+                    .tasks
+                    .iter()
+                    .any(|task| azami_formation::ShortReference::parse(task).is_some())
+            {
+                return Err(Failure::task_full_id_required(&args.actor.run));
+            }
             match preparation {
                 Some((actor, ReportWaitStart::Match(report))) => {
                     args.actor = actor;
@@ -657,6 +665,13 @@ async fn run_with_context(
                 }
                 Some((actor, ReportWaitStart::Reader(reader, open))) => {
                     args.actor = actor;
+                    if args
+                        .tasks
+                        .iter()
+                        .any(|task| azami_formation::ShortReference::parse(task).is_some())
+                    {
+                        args.tasks = reader.target_ids().to_vec();
+                    }
                     (
                         Some(TaskWaitReader {
                             reader: TaskWaitChannel::Prepared(reader),

@@ -9747,6 +9747,10 @@ pub struct Delivery {
     ///
     /// Field 11: `notice_attempt`
     pub notice_attempt: u32,
+    /// The Server confirmed the reference and the recipient seat for shorthand.
+    ///
+    /// Field 12: `short_reference`
+    pub short_reference: ::buffa::alloc::string::String,
     #[doc(hidden)]
     pub __buffa_unknown_fields: ::buffa::UnknownFields,
 }
@@ -9764,6 +9768,7 @@ impl ::core::fmt::Debug for Delivery {
             .field("recovery_check_id", &self.recovery_check_id)
             .field("purpose", &self.purpose)
             .field("notice_attempt", &self.notice_attempt)
+            .field("short_reference", &self.short_reference)
             .finish()
     }
 }
@@ -9845,6 +9850,11 @@ impl ::buffa::Message for Delivery {
             size
                 += 1u64 + ::buffa::types::uint32_encoded_len(self.notice_attempt) as u64;
         }
+        if !self.short_reference.is_empty() {
+            size
+                += 1u64
+                    + ::buffa::types::string_encoded_len(&self.short_reference) as u64;
+        }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
         ::buffa::saturate_size(size)
     }
@@ -9898,6 +9908,9 @@ impl ::buffa::Message for Delivery {
         }
         if self.notice_attempt != 0u32 {
             ::buffa::types::put_uint32_field(11u32, self.notice_attempt, buf);
+        }
+        if !self.short_reference.is_empty() {
+            ::buffa::types::put_string_field(12u32, &self.short_reference, buf);
         }
         self.__buffa_unknown_fields.write_to(buf);
     }
@@ -9997,6 +10010,13 @@ impl ::buffa::Message for Delivery {
                 )?;
                 self.notice_attempt = ::buffa::types::decode_uint32(buf)?;
             }
+            12u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(&mut self.short_reference, buf)?;
+            }
             _ => {
                 self.__buffa_unknown_fields
                     .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
@@ -10016,6 +10036,7 @@ impl ::buffa::Message for Delivery {
         self.recovery_check_id.clear();
         self.purpose = ::buffa::EnumValue::from(0);
         self.notice_attempt = 0u32;
+        self.short_reference.clear();
         self.__buffa_unknown_fields.clear();
     }
 }
@@ -43455,6 +43476,10 @@ pub mod __buffa {
             ///
             /// Field 11: `notice_attempt`
             pub notice_attempt: u32,
+            /// The Server confirmed the reference and the recipient seat for shorthand.
+            ///
+            /// Field 12: `short_reference`
+            pub short_reference: &'a str,
             pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
         }
         impl<'a> ::buffa::MessageView<'a> for DeliveryView<'a> {
@@ -43592,6 +43617,13 @@ pub mod __buffa {
                         )?;
                         view.notice_attempt = ::buffa::types::decode_uint32(&mut cur)?;
                     }
+                    12u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        view.short_reference = ::buffa::types::borrow_str(&mut cur)?;
+                    }
                     _ => {
                         ::buffa::encoding::skip_field_depth(tag, &mut cur, ctx.depth())?;
                         let span_len = before_tag.len() - cur.len();
@@ -43634,6 +43666,7 @@ pub mod __buffa {
                     recovery_check_id: self.recovery_check_id.to_string(),
                     purpose: self.purpose,
                     notice_attempt: self.notice_attempt,
+                    short_reference: self.short_reference.to_string(),
                     __buffa_unknown_fields: self
                         .__buffa_unknown_fields
                         .to_owned()?
@@ -43714,6 +43747,12 @@ pub mod __buffa {
                             + ::buffa::types::uint32_encoded_len(self.notice_attempt)
                                 as u64;
                 }
+                if !self.short_reference.is_empty() {
+                    size
+                        += 1u64
+                            + ::buffa::types::string_encoded_len(&self.short_reference)
+                                as u64;
+                }
                 size += self.__buffa_unknown_fields.encoded_len() as u64;
                 ::buffa::saturate_size(size)
             }
@@ -43772,6 +43811,9 @@ pub mod __buffa {
                 }
                 if self.notice_attempt != 0u32 {
                     ::buffa::types::put_uint32_field(11u32, self.notice_attempt, buf);
+                }
+                if !self.short_reference.is_empty() {
+                    ::buffa::types::put_string_field(12u32, &self.short_reference, buf);
                 }
                 self.__buffa_unknown_fields.write_to(buf);
             }
@@ -43942,6 +43984,13 @@ pub mod __buffa {
             #[must_use]
             pub fn notice_attempt(&self) -> u32 {
                 self.0.reborrow().notice_attempt
+            }
+            /// The Server confirmed the reference and the recipient seat for shorthand.
+            ///
+            /// Field 12: `short_reference`
+            #[must_use]
+            pub fn short_reference(&self) -> &'_ str {
+                self.0.reborrow().short_reference
             }
         }
         impl ::core::convert::From<::buffa::OwnedView<DeliveryView<'static>>>

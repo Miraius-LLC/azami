@@ -92,6 +92,11 @@ pub(super) async fn run(
                     format!("azami message read --team={}", quote_shell_word(&actor.run));
                 let result = result.map_err(|error| {
                     let next = match error {
+                        MessageCallError::FullIdRequired => {
+                            return message_full_id_required(
+                                args.team.as_ref().and(Some(actor.run.as_str())),
+                            );
+                        }
                         MessageCallError::Source => "azami member show",
                         MessageCallError::NotFound | MessageCallError::Page => &read_command,
                         MessageCallError::BodyMissing => "",
@@ -126,6 +131,20 @@ pub(super) async fn run(
 }
 
 #[cfg(unix)]
+fn message_full_id_required(team: Option<&str>) -> Failure {
+    let next = team.map_or_else(
+        || "azami member show".to_owned(),
+        |team| {
+            format!(
+                "azami message read --team={} --json",
+                quote_shell_word(team)
+            )
+        },
+    );
+    message_failure(MessageCallError::FullIdRequired, next)
+}
+
+#[cfg(unix)]
 async fn send(
     args: azami_cli::team_messages::MessageWriteArgs,
     body: String,
@@ -148,7 +167,7 @@ async fn send(
                 "azami member show".to_owned(),
             ),
             Some("member") => (
-                Destination::OwnMemberId(args.member.expect("checked recipient")),
+                Destination::OwnMemberId(args.recipient().expect("checked recipient").to_owned()),
                 format!("azami member list{scope}"),
             ),
             Some(target) => {
@@ -243,7 +262,7 @@ async fn operator_message(
     };
     let recovery = |id: &str| {
         format!(
-            "azami message write --operator --command-id={} </dev/null",
+            "azami message write --operator -c {} </dev/null",
             quote_shell_word(id)
         )
     };
@@ -311,7 +330,7 @@ fn message_seat_failure(error: Failure) -> Failure {
 
 fn lookup_command(team: &str, command: &str) -> String {
     format!(
-        "azami message write --team={} --command-id={} </dev/null",
+        "azami message write --team={} -c {} </dev/null",
         quote_shell_word(team),
         quote_shell_word(command)
     )
@@ -692,6 +711,29 @@ fn write_page(
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
+    #[test]
+    fn short_message_recovery_never_uses_an_inferred_team() {
+        let absent = message_full_id_required(None);
+        assert_eq!(absent.report().next_commands, ["azami member show"]);
+        let explicit = message_full_id_required(Some("run:original"));
+        assert_eq!(
+            explicit.report().next_commands,
+            ["azami message read --team='run:original' --json"]
+        );
+        for (language, original) in [
+            (Language::English, "original Team"),
+            (Language::Japanese, "元の Team"),
+        ] {
+            assert!(
+                explicit
+                    .terminal_report(language)
+                    .message
+                    .contains(original)
+            );
+        }
+    }
+
     #[test]
     fn invalid_text_is_rejected_without_echoing_it() {
         let private = [b"private fixture".as_slice(), &[0xff]].concat();
@@ -798,9 +840,7 @@ mod tests {
         assert!(!after.retry_safe);
         assert_eq!(
             after.next_commands,
-            [
-                "azami message write --team='run:fixture' --command-id='message-write-original' </dev/null"
-            ]
+            ["azami message write --team='run:fixture' -c 'message-write-original' </dev/null"]
         );
     }
 }

@@ -107,6 +107,7 @@ async fn prepare_entry(
                 "member_selection_ambiguous" => {
                     Failure::MemberSelection(member_selection::SelectionError::Ambiguous)
                 }
+                "task_full_id_required" => Failure::task_full_id_required(&actor.run),
                 "task_selection_no_match" => {
                     Failure::TaskSelection(task_selection::SelectionError::NoMatch)
                 }
@@ -871,6 +872,9 @@ pub(super) async fn dispatch_single_task(
                 if reconcile_only {
                     return Err(report_outcome_unknown(&request.command_id, &args.actor.run));
                 }
+                if azami_formation::ShortReference::parse(&request.assignment_id).is_some() {
+                    return Err(Failure::task_full_id_required(&args.actor.run));
+                }
                 *saved_input = Some(request.body);
                 return Ok(false);
             };
@@ -881,16 +885,15 @@ pub(super) async fn dispatch_single_task(
             let target = target.clone();
             request.assignment_id.clone_from(&target);
             let id = request.command_id.clone();
-            let retry = format!(
-                "azami task write --team={} --task={} --kind={} --command-id={}",
-                azami_cli::quote_shell_word(&selected.run),
-                azami_cli::quote_shell_word(&target),
+            let retry = azami_cli::report_retry_command(
+                &selected.run,
+                &target,
                 if kind == azami_client::ReportKind::Result {
                     "result"
                 } else {
                     "progress"
                 },
-                azami_cli::quote_shell_word(&id),
+                &id,
             );
             let outcome = execute_write(
                 prepared,
@@ -964,6 +967,9 @@ pub(super) async fn dispatch_single_task(
             )
             .await?
             else {
+                if azami_formation::ShortReference::parse(&request.assignment_id).is_some() {
+                    return Err(Failure::task_full_id_required(&args.actor.run));
+                }
                 return Ok(false);
             };
             let selected = actor(&prepared)?;

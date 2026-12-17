@@ -62,6 +62,7 @@ cli-option-summary = Describe the work the receiving Member should do.
 cli-option-touching = Allow edits to this repository-relative path. Repeat to add paths.
 cli-option-acceptance = State what must be true before accepting the result. Repeat --acceptance for each condition.
 cli-option-task = Select the Task by its ID.
+cli-option-task-reference = Select the Task by its full ID or eight hexadecimal digits.
 cli-option-kind = Select progress or result. The report text is read from standard input.
 cli-option-task-wait-after = Resume a Result or Progress wait from next_cursor. With Task IDs omitted, already returned Results are skipped.
 cli-option-after = Continue after the sequence returned by the previous page.
@@ -600,6 +601,7 @@ cli-cancellation-worker-unsupported = This Worker does not support cancellation 
 
 cli-error-task-selection-no-match = No open Task is assigned to this Member. Use azami task list and specify --task.
 cli-error-task-selection-ambiguous = Several open Tasks are assigned to this Member. Use azami task list and specify --task.
+cli-error-task-full-id-required = The short Task reference is unavailable. Select the original Team shown in the notice, open its history with azami task list --team TEAM --all --json, and use the full Task ID.
 
 cli-self-default = Omit selectors to use your own seat. For multiple seats, use --team; team list and pane list are exceptions.
 
@@ -813,22 +815,23 @@ cli-command-message-read = Read received Messages or one Message you sent or rec
 cli-example-message-write =
     Coordinators can find other Team coordinators using the team_name or team_id column of azami team list.
     Pass the recipient Team name or ID as the positional argument. --team selects your own source Team.
-    Send: cat message.txt | azami message write target --team source
-    Use a Team ID for a saved address or a Team named coordinator or member: cat message.txt | azami message write run:target --team run:source
+    Send: azami message write target < message.txt
+    Use a Team ID for a saved address or a Team named coordinator or member: azami message write run:target < message.txt
     All coordinators except yourself: azami message write --all < notice.txt (add --operator to include every coordinator).
-    Any seated Member can send to another seated Member on the same active Team: cat reply.txt | azami message write member --team run:source --member MEMBER_ID
-    Use azami member list --team run:source to find recipient IDs, or use the sender ID shown by azami message read for a reply.
-    Check a previous write: azami message write --team run:source --command-id COMMAND </dev/null
+    Any seated Member can send to another seated Member on the same active Team: azami message write member MEMBER_ID < reply.txt
+    Use azami member list to find recipient IDs, or use the sender ID shown by azami message read for a reply.
+    Check a previous write: azami message write --team run:source -c COMMAND </dev/null
 cli-example-message-read =
+    Read from your seat: azami message read 1a2b3c4d
     To reply across Teams, pass the source Team ID shown on the left as the destination:
-    cat reply.txt | azami message write run:original-source --team run:your-team
-    This addresses the Team's coordinator. To reply to a Member on your own Team, use the shown source Member ID with message write member --member MEMBER_ID.
+    azami message write run:original-source < reply.txt
+    This addresses the Team's coordinator. To reply to a Member on your own Team, use the shown source Member ID with message write member MEMBER_ID.
 cli-example-team-list-message =
     The team_name and team_id columns supply destinations for azami message write.
     An empty coordinator_node_id means the Team has no seated coordinator to receive a Message.
 cli-option-message-page-size = Return 1 to 50 Messages per page. The default is 20.
-cli-option-message-destination = Choose a recipient Team name or ID, coordinator, or member with --member.
-cli-option-message-id = Read one immutable Message ID. Omit it to list received Messages.
+cli-option-message-destination = Choose a recipient Team name or ID, coordinator, or member followed by a Member ID.
+cli-option-message-id = Read one full Message ID or eight hex digits. Omit it to list received Messages.
 cli-option-message-command-id = Look up an earlier write using its original Command ID and source Team. Use </dev/null and omit the destination. To send a new Message, omit --command-id.
 cli-message-lookup-with-write-input =
     The Message was not sent. --command-id is only for looking up an earlier write and cannot be combined with a destination or body input.
@@ -850,6 +853,7 @@ cli-message-conflict = The Command ID conflicts with the recorded intent. Look u
 cli-message-unknown = The server did not confirm whether the Message was recorded. Look up the outcome before deciding to send again.
 cli-message-unavailable-outcome = The original outcome could not be verified. A commit is still possible. Confirm with the intended recipient through an authorized channel before deciding whether to send again.
 cli-message-not-found = The requested Message is unavailable to this Member. Read the mailbox for the verified seat.
+cli-message-full-id-required = The short Message reference is unavailable. Select the original Team shown in the notice and open azami message read --team TEAM --json. Follow the page token if needed and use the full Message ID.
 cli-message-page-invalid = This page token cannot be used for the current mailbox. Start again from the first page.
 cli-message-rate-after = The write rate limit was reached before recording. Wait at least { $seconds } seconds before deciding whether to send again.
 cli-message-rate = The write rate limit was reached before recording. Wait before deciding whether to send again.

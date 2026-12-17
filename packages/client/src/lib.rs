@@ -290,6 +290,7 @@ impl RunRejection {
         "member_selection_ambiguous",
         "task_selection_no_match",
         "task_selection_ambiguous",
+        "task_full_id_required",
         "ledger_command_conflict",
         "source_formation_mismatch",
         "ledger_event_kind_unavailable",
