@@ -1317,7 +1317,7 @@ impl WorkerService for WorkerTransport {
             .await;
         // An Operator who observes the durable row first may already have
         // started a conservative wait. Neither observation precedes commit.
-        let event_id = self
+        let admission = self
             .connections
             .observe_committed_input_admission(&delivery, committed, Instant::now)
             .map_err(|error| match error {
@@ -1328,8 +1328,9 @@ impl WorkerService for WorkerTransport {
             })?
             .ok_or_else(|| delivery_receipt_error(DeliveryReceiptError::UnknownDelivery))?;
         // The Worker anchors this duration before requesting admission. The
-        // database's remaining body lifetime therefore only shortens the lease.
-        let mut validity_ms = u64::try_from(timing.0).expect("validated input lease");
+        // notice deadline already caps it. A requested body's remaining lifetime
+        // can only shorten it further.
+        let mut validity_ms = admission.validity_ms;
         let private_message_body = if request.accepts_private_message_body {
             self.storage
                 .admitted_message_notice_body(&delivery, &node)
@@ -1344,7 +1345,7 @@ impl WorkerService for WorkerTransport {
         };
         Response::ok(BeginDeliveryInputResponse {
             private_message_body,
-            admission_event_id: event_id,
+            admission_event_id: admission.event_id,
             validity_ms,
             ..Default::default()
         })

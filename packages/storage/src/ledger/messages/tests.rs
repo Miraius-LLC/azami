@@ -2472,22 +2472,43 @@ async fn coordinator_notice_rebind_preserves_schedule(storage: &Storage) {
         .append_worker_delivery_evidence_for_offer(&bind, Some("old-generation"), || Ok(()))
         .await
         .unwrap();
-    assert!(
-        storage
-            .append_delivery_input_admission(
-                &admitted_id,
-                &lead.binding.node_id,
-                DeliveryInputBinding {
-                    generation: "old-generation",
-                    expected_session_id: &lead.binding.session_id,
-                    bind_event_id: &bind.event_id,
-                },
-                (1_000, 0),
-                || Ok(()),
-            )
-            .await
-            .unwrap()
-            .is_some()
+    let mut tx = storage.begin_ledger_write().await.unwrap();
+    let deadline: i64 = query!(&mut tx, |connection| sqlx::query_scalar::<_, i64>(
+        "SELECT deadline_ms FROM azami_message_notices WHERE delivery_id = $1"
+    )
+    .bind(&admitted_id.0)
+    .fetch_one(connection))
+    .unwrap();
+    tx.finish(Ok(())).await.unwrap();
+
+    let admission = storage
+        .append_delivery_input_with_credential(
+            &admitted_id,
+            &lead.binding.node_id,
+            DeliveryInputBinding {
+                generation: "old-generation",
+                expected_session_id: &lead.binding.session_id,
+                bind_event_id: &bind.event_id,
+            },
+            (600_000, 0),
+            Some((ORIGIN, &member.digest)),
+            |_| Ok(()),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    let admitted_at = storage
+        .read_run_events(&team)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|event| event.entry.event_id == admission.event_id)
+        .unwrap()
+        .entry
+        .occurred_at;
+    assert_eq!(
+        admission.validity_ms,
+        u64::try_from(deadline - admitted_at).unwrap()
     );
 
     assert_eq!(
