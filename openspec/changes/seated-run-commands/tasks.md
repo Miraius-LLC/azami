@@ -3,7 +3,7 @@
 Verified Team authority and filling vacant Roles (Stage A) were implemented
 under the original commands, then moved to `run seat --add`. The
 [proposal](proposal.md) extends those operations to creating Roles with
-initial seats (Stage B). Each change requires its own review.
+initial seats (Stage B). Each change requires review before implementation.
 
 ## 1. Explicit seated authority
 
@@ -38,7 +38,7 @@ and use `member add`, `member show`,
 
 ## 4. Prepare support for creating Roles with initial seats
 
-- [ ] 4.1 Review the decided additive non-coordinator Role scope in ADR 0011 and verify the vacant-Role operation before implementing new Role creation; retain the general capacity-expansion acceptance goal.
+- [ ] 4.1 Before implementing creation of Roles with initial seats, review the non-coordinator Role scope in ADR 0011 and confirm that the acceptance checks for filling vacant Roles are complete. Retain the acceptance goal of expanding an active Team beyond its original Roles.
 
 ## 5. Create Roles with initial seats
 
