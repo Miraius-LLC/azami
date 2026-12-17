@@ -1,3 +1,6 @@
+#[path = "code_enrollment_trust.rs"]
+mod code_enrollment;
+
 use std::{
     fs,
     io::Write as _,
@@ -35,6 +38,16 @@ impl FixtureCa {
             issuer: Issuer::new(params, key),
         }
     }
+
+    fn leaf(&self, expired: bool) -> (String, String) {
+        let mut leaf = CertificateParams::new(vec!["127.0.0.1".into()]).unwrap();
+        if expired {
+            leaf.not_after = rcgen::date_time_ymd(2000, 1, 1);
+        }
+        let key = KeyPair::generate().unwrap();
+        let certificate = leaf.signed_by(&key, &self.issuer).unwrap();
+        (certificate.pem(), key.serialize_pem())
+    }
 }
 
 struct Server {
@@ -47,17 +60,11 @@ struct Server {
 impl Server {
     async fn start(path: &Path, ca: &FixtureCa, expired: bool) -> Self {
         fs::create_dir(path).unwrap();
-        let mut leaf = CertificateParams::new(vec!["127.0.0.1".into()]).unwrap();
-        if expired {
-            leaf.not_after = rcgen::date_time_ymd(2000, 1, 1);
-        }
-        let leaf_key = KeyPair::generate().unwrap();
-        let leaf = leaf.signed_by(&leaf_key, &ca.issuer).unwrap();
+        let (certificate, private_key) = ca.leaf(expired);
         let cert = path.join("server.pem");
         let key = path.join("server-key.pem");
         let ca_file = path.join("ca.pem");
-        fs::write(&cert, leaf.pem()).unwrap();
-        let private_key = leaf_key.serialize_pem();
+        fs::write(&cert, certificate).unwrap();
         fs::write(&key, &private_key).unwrap();
         // A mixed input file must still export only the public CA cert.
         fs::write(&ca_file, format!("{}{private_key}", ca.pem)).unwrap();

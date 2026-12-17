@@ -82,14 +82,22 @@ pub(crate) fn client(
     credential: Credential,
 ) -> Result<Client, Failure> {
     let client = Client::new(server, deadline_ms, credential).map_err(super::worker_failure)?;
+    match load(server)? {
+        Some(ca) => client.with_private_ca(ca).map_err(super::worker_failure),
+        None => Ok(client),
+    }
+}
+
+pub(crate) fn load(server: &str) -> Result<Option<CaCertificates>, TrustFailure> {
     let Some(path) = slot(server) else {
-        return Ok(client);
+        return Ok(None);
     };
     let Some(pem) = load_worker_trust(&path).map_err(|_| TrustFailure::Load)? else {
-        return Ok(client);
+        return Ok(None);
     };
-    let ca = CaCertificates::from_pem(&pem).map_err(|_| TrustFailure::Load)?;
-    client.with_private_ca(ca).map_err(super::worker_failure)
+    CaCertificates::from_pem(&pem)
+        .map(Some)
+        .map_err(|_| TrustFailure::Load)
 }
 
 fn https_origin(server: &str) -> Option<String> {

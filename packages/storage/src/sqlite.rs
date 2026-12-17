@@ -656,8 +656,38 @@ async fn sqlite_applies_team_naming_migration_on_an_existing_ledger() {
         .find(|migration| migration.version == 17)
         .unwrap();
     expected.push((17, continuation.checksum.to_vec()));
-    migrate(&pool, startup_deadline()).await.unwrap();
+    let through_continuation = Migrator {
+        migrations: MIGRATIONS
+            .iter()
+            .filter(|migration| migration.version <= 17)
+            .cloned()
+            .collect::<Vec<_>>()
+            .into(),
+        ..Migrator::DEFAULT
+    };
+    migrate_with(&pool, &through_continuation, startup_deadline())
+        .await
+        .unwrap();
     assert_eq!(history().await.unwrap(), expected);
+    sqlx::query("INSERT INTO azami_worker_registrations (node_id, origin, worker_digest, pairing_expires_at_ms)
+                 VALUES ('legacy-node', 'https://legacy.example', $1, 0)")
+        .bind(&[37_u8; 32][..]).execute(&pool).await.unwrap();
+    assert_eq!(
+        migrate(&pool, startup_deadline()).await,
+        Err(MigrationFailure::RequiresMigration)
+    );
+    assert_eq!(history().await.unwrap(), expected);
+    migrate(&pool, None).await.unwrap();
+    let enrollment = MIGRATIONS
+        .iter()
+        .find(|migration| migration.version == 18)
+        .unwrap();
+    expected.push((18, enrollment.checksum.to_vec()));
+    let digest: Vec<u8> = sqlx::query_scalar("SELECT digest FROM azami_enrollment_digests")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(digest, [37; 32]);
     migrate(&pool, startup_deadline()).await.unwrap();
     assert_eq!(history().await.unwrap(), expected);
 }

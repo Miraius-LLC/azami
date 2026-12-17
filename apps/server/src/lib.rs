@@ -98,7 +98,7 @@ async fn authorize(
             Ok(principal) => principal,
             Err(_) => workers_for_member(extensions)
                 .map_err(member_authorization_response)?
-                .authenticate_member(headers, true)
+                .context_principal(headers, extensions, true)
                 .await
                 .map_err(member_authorization_response)?,
         }
@@ -152,7 +152,7 @@ async fn authenticated_principal(
         Ok(principal) => Ok(principal),
         Err(_) => {
             workers_for_member(extensions)?
-                .authenticate_member(headers, false)
+                .context_principal(headers, extensions, false)
                 .await
         }
     }
@@ -234,6 +234,11 @@ fn api_router(
     tls: bool,
     admission: ApiAdmission,
 ) -> Router {
+    if workers.enrollment_recovery_required {
+        return workers
+            .recovery_router()
+            .layer(middleware::from_fn_with_state(admission, admit_api));
+    }
     let lifecycle = Arc::clone(&workers.lifecycle);
     let reads = authenticated_api(
         formation_reads::router_with_connections(
@@ -242,8 +247,7 @@ fn api_router(
         ),
         hashes,
     );
-    api(hashes)
-        .merge(reads)
+    workers::with_request_origin(api(hashes).merge(reads), tls)
         .merge(Arc::clone(&workers).router(tls))
         .merge(workers::with_request_origin(
             run_commands::router(
@@ -671,6 +675,7 @@ async fn serve_inner(
         None => None,
     };
     let database_url = database_url(&mut config, remote)?;
+    let enrollment_code_key = config.startup_enrollment_code_key()?;
 
     #[cfg(unix)]
     let mut sigterm = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
@@ -710,6 +715,12 @@ async fn serve_inner(
         result = &mut signal => return result,
         result = migrate_at_startup(database_url) => result?,
     };
+    storage.configure_enrollment_registry(
+        config.token_hashes.client.as_ref(),
+        config.token_hashes.worker.as_ref(),
+        enrollment_code_key.as_ref(),
+        config.enrollment_recovery_required,
+    ).await.map_err(|_| invalid("Enrollment registry configuration conflicts with existing credentials or requires recovery reset"))?;
     let storage = Arc::new(storage);
 
     let listener = match api_listener {
@@ -750,6 +761,7 @@ async fn serve_inner(
             config.credential_lifetimes(),
             config.token_hashes,
         )
+        .with_code_enrollment(enrollment_code_key, config.enrollment_recovery_required)
         .with_delivery_input_timing(config.delivery_input_timing)
         .with_formation_entry_capacity(config.formation_entry_capacity)
         .with_server_phase(phase.subscribe()),
@@ -765,7 +777,7 @@ async fn serve_inner(
             active: Arc::clone(&active_api),
         },
     )
-    .into_make_service();
+    .into_make_service_with_connect_info::<SocketAddr>();
     let api_server = async move {
         match tls {
             Some(tls) => {

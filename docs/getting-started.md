@@ -55,6 +55,29 @@ Join saves the server address and the Worker credential for this machine.
 azami worker join http://127.0.0.1:7420
 ```
 
+### Register with a live approval code
+
+On an HTTPS Server that supports code enrollment, choose the command for
+the scopes this OS account needs. Replace the example origin with the
+verified Server origin, including its port when required.
+
+For a private CA, use `azami worker trust-import FILE` on each participating
+account before registering. Use the bundle for that exact origin from the
+[Server administrator](conventions/cli.md#setup-and-remote-access).
+
+| Registration | Request command |
+| --- | --- |
+| Operator | `azami login https://server.example` |
+| Worker | `azami worker join https://server.example --code` |
+| Operator and Worker | `azami login https://server.example --with-worker` |
+
+On the approving terminal, use the deployment Operator credential and
+`azami approve https://server.example`. Enter the code, review the
+origin and effects, and enter the verification phrase from the requesting
+terminal's live screen. Confirm only after identifying that device.
+If registration is interrupted, repeat the original request command on
+the same account to resume.
+
 ## 2. Seat the panes
 
 Install the Codex integration and Azami receipt hooks before opening the

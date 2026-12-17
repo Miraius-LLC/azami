@@ -18,8 +18,8 @@ use std::{
 pub use credentials::{
     CLIENT_TOKEN_ENV, ClientCredentialSave, CredentialError, CredentialKeyring, CredentialRemoval,
     CredentialScope, CredentialSource, CredentialStore, CredentialTarget, EnrollmentRejected,
-    ExposeSecret, KeyringError, MacKeychainStage, OsKeyring, RemovalStatus, ResolvedCredential,
-    SecretString, credential_directory,
+    ExposeSecret, KeyringError, MacKeychainStage, OsKeyring, PendingEnrollmentSlot, RemovalStatus,
+    ResolvedCredential, SecretString, credential_directory,
 };
 pub use explain::{
     ConfigExplanation, ExplainedLock, ExplainedSetting, ExplainedSource, PublicValue, SourceKind,
@@ -275,6 +275,12 @@ impl ServerFileConfig {
     }
 
     fn overlay(&mut self, newer: Self) {
+        self.enrollment_code_key = newer
+            .enrollment_code_key
+            .or(self.enrollment_code_key.take());
+        self.enrollment_recovery_required = newer
+            .enrollment_recovery_required
+            .or(self.enrollment_recovery_required);
         self.formation_entry_capacity = newer
             .formation_entry_capacity
             .or(self.formation_entry_capacity);
