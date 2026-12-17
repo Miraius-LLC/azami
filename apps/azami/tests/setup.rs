@@ -164,7 +164,9 @@ fn an_optional_failure_keeps_independent_steps_and_registration_guidance() {
 }
 
 fn interactive(root: &Path, agents: &[&str]) -> (pairing_terminal::Terminal, std::process::Child) {
-    spawn_setup(env(root, agents).env("LC_ALL", "ja_JP.UTF-8").arg("setup"))
+    // macOS gets its native language from Core Foundation, independently of LC_ALL.
+    // Set the starting language without disabling the editable language choice.
+    spawn_setup(env(root, agents).env("AZAMI_LANG", "ja").arg("setup"))
 }
 
 fn spawn_setup(command: &mut Command) -> (pairing_terminal::Terminal, std::process::Child) {
@@ -268,8 +270,9 @@ fn interactive_setup_shows_one_localized_checklist_and_applies_toggles() {
     assert!(!plan.contains("フック (claude)"), "{plan}");
     assert!(!root.path().join("home/.claude").exists());
     terminal.send(b"\r");
-    terminal.wait_output(&mut child, "\x1b[?1049l");
-    skip_registration(&mut terminal, &mut child, "ja");
+    // The screen exit and registration prompt can arrive in the same PTY read.
+    let registration = skip_registration(&mut terminal, &mut child, "ja");
+    assert!(registration.contains("\x1b[?1049l"), "{registration}");
     let output = pairing_terminal::finish(child);
     terminal.assert_modes_restored();
     assert!(output.status.success(), "{output:?}");
@@ -451,7 +454,7 @@ fn interactive_language_change_preserves_user_settings() {
     fs::create_dir_all(config.parent().unwrap()).unwrap();
     let initial = "# personal preferences\nversion = 1\nlang = 'en' # display only\n\n[client]\n\n";
     fs::write(&config, initial).unwrap();
-    let (mut terminal, mut child) = interactive(root.path(), &["claude"]);
+    let (mut terminal, mut child) = spawn_setup(env(root.path(), &["claude"]).arg("setup"));
     let first = terminal.wait_output(&mut child, "Esc Cancel");
     assert!(first.contains("Language  [ English ]"), "{first}");
     terminal.send(b"\x1b[A\x1b[C");
@@ -627,8 +630,8 @@ fn interactive_unavailable_hook_keeps_its_reason_and_cannot_be_selected() {
         assert!(plan.contains(skills), "{plan}");
         assert!(!plan.contains(hooks), "{plan}");
         terminal.send(b"\r");
-        terminal.wait_output(&mut child, "\x1b[?1049l");
-        skip_registration(&mut terminal, &mut child, language);
+        let registration = skip_registration(&mut terminal, &mut child, language);
+        assert!(registration.contains("\x1b[?1049l"), "{registration}");
         let output = pairing_terminal::finish(child);
         assert_eq!(output.status.code(), Some(5), "{output:?}");
         let result = String::from_utf8(output.stdout).unwrap();
@@ -904,7 +907,7 @@ fn preference_save_failure_is_reported_after_other_installers_finish() {
     let config = root.path().join("config/azami/config.toml");
     let (mut terminal, mut child) = spawn_setup(
         env(root.path(), &["claude"])
-            .env("LC_ALL", "ja_JP.UTF-8")
+            .env("AZAMI_LANG", "ja")
             .args(["setup", "--agent", "claude"]),
     );
     terminal.wait_output(&mut child, "Esc 中止");
