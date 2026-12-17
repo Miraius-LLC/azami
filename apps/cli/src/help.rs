@@ -263,6 +263,11 @@ fn localize(mut command: Command, catalog: &Catalog, parent: Option<&str>) -> Co
                 "restart-command-id"
             }
             _ if id == "after" && parent == Some("task") && name == "list" => "task-list-after",
+            _ if id == "yes" && name == "setup" => "setup-yes",
+            _ if id == "agent" && name == "setup" => "setup-agent",
+            _ if id == "agent" && name == "install" && parent == Some("hooks") => {
+                "hooks-install-agent"
+            }
             _ if id == "all" && parent == Some("task") && name == "list" => "task-list-all",
             _ => id,
         };
@@ -279,7 +284,9 @@ pub(super) fn topic(language: Language, topic: Option<&str>) -> String {
     let mut root = command(language);
     if topic == Some("setup") {
         let mut text = String::new();
-        for name in ["server", "worker", "hooks", "config", "operator", "skills"] {
+        for name in [
+            "setup", "server", "worker", "hooks", "config", "operator", "skills",
+        ] {
             if let Some(child) = root.find_subcommand_mut(name) {
                 text.push_str(&child.render_long_help().to_string());
                 text.push('\n');

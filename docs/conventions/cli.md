@@ -517,34 +517,33 @@ writing the origin. The current Worker connection generation stays valid.
 If a pairing input expired or there is no saved credential, have the
 Operator issue a new pairing input.
 
-Interactive and non-interactive `azami setup`, automated Tailscale
-address selection, and Client pairing are planned. See the
+Short-code registration and automated Tailscale address selection are
+planned. See the
 [private-network pairing proposal](../../openspec/changes/trust-private-network-certificates/proposal.md).
 
 ## Installation and updates
 
 Install Azami using the [Getting started guide](../getting-started.md#install-azami).
-Use the [Delivery receipt hook guide](../architecture/agent-and-shell-integration.md#delivery-receipt-hooks)
-for `azami hooks install`, `azami hooks uninstall`, and their effects on
-provider settings. If no Azami receipt handlers are present, uninstall
-succeeds and leaves the provider settings unchanged.
+Run `azami setup` in a terminal to review and select local integrations.
+For automation, use `azami setup --yes` (`-y`). With no terminal, setup
+requires that explicit choice before writing. `--agent codex` or
+`--agent claude` selects just that agent's skills and receipt hooks.
+Setup reports the outcome for each component and shows existing
+registration commands for missing credentials. Enabling the Herdr
+plugin takes an explicit interactive choice or `herdr plugin enable azami`.
 
-For planned plugin, skill, and MCP installation, configuration, and updates,
-see the [plugin lifecycle ADR](../adr/0006-plugins.md#installation-and-updates).
+Update the binary through its original package channel. Run
+`azami setup` again to reconcile installed integrations, or update an
+individual component with its installer. See the
+[Delivery receipt hook guide](../architecture/agent-and-shell-integration.md#delivery-receipt-hooks)
+for hook installation and removal. For planned plugin, skill, and MCP
+installation behavior, see the
+[plugin lifecycle ADR](../adr/0006-plugins.md#installation-and-updates).
 
 For v0.0.3 use matching server, Worker, and CLI builds. On a protocol
 incompatibility, check `azami --version` and the running server and
-Worker build identities. Replace the mismatched component through its
-original installation channel. See
-[Install Azami](../getting-started.md#install-azami) and
+Worker build identities. See
 [identify a running build](../operations/server.md#identify-a-running-server-or-worker).
-
-The planned `azami update` command detects the installation channel.
-It directs Homebrew and mise users to their package managers. For a
-direct installation, it verifies checksums before atomically switching
-the `current` symlink. The planned version check caches results for
-20 hours, supports opt-out, and stays silent during non-interactive use
-and CI.
 
 ## Shell integration
 

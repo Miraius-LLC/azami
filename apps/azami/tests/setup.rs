@@ -1,0 +1,205 @@
+#![cfg(unix)]
+
+#[allow(dead_code)]
+#[path = "support/pairing_terminal.rs"]
+mod pairing_terminal;
+
+use std::{
+    fs,
+    os::unix::fs::PermissionsExt as _,
+    path::{Path, PathBuf},
+    process::{Command, Output, Stdio},
+};
+
+use serde_json::Value;
+
+fn env(root: &Path, agents: &[&str]) -> Command {
+    let home = root.join("home");
+    let bin = root.join("bin");
+    fs::create_dir_all(&home).unwrap();
+    fs::create_dir_all(&bin).unwrap();
+    for program in agents {
+        let path = bin.join(program);
+        fs::write(&path, "#!/bin/sh\nexit 1\n").unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let mut command = Command::new(env!("CARGO_BIN_EXE_azami"));
+    command
+        .env_clear()
+        .env("HOME", home)
+        .env("XDG_CONFIG_HOME", root.join("config"))
+        .env("XDG_RUNTIME_DIR", root.join("run"))
+        .env("PATH", bin)
+        .current_dir(root);
+    command
+}
+
+fn result(output: &Output) -> Value {
+    assert!(output.status.success(), "{output:?}");
+    serde_json::from_slice::<Value>(&output.stdout).unwrap()["result"].clone()
+}
+
+#[test]
+fn no_tty_or_ci_creates_nothing_without_yes() {
+    let root = tempfile::tempdir().unwrap();
+    let output = env(root.path(), &["claude"])
+        .env("CI", "true")
+        .args(["setup", "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    let diagnostic: Value = serde_json::from_slice(&output.stderr).unwrap();
+    assert_eq!(diagnostic["code"], "setup_terminal_required");
+    assert_eq!(diagnostic["next_commands"][0], "azami setup --yes");
+    assert!(!root.path().join("home/.claude").exists());
+    assert!(output.stdout.is_empty());
+}
+
+#[test]
+fn yes_filters_components_and_repeat_keeps_owned_files_and_json() {
+    let root = tempfile::tempdir().unwrap();
+    let run = |language, yes| {
+        env(root.path(), &["claude", "codex"])
+            .args([
+                "--lang", language, "setup", yes, "--agent", "claude", "--json",
+            ])
+            .output()
+            .unwrap()
+    };
+    let first = result(&run("en", "--yes"));
+    assert_eq!(first["steps"].as_array().unwrap().len(), 2);
+    for step in first["steps"].as_array().unwrap() {
+        assert_eq!(step["agent"], "claude");
+        assert_eq!(step["outcome"], "ready", "{step}");
+    }
+    let home = root.path().join("home");
+    assert!(!home.join(".codex").exists());
+    let paths = [
+        home.join(".claude/settings.json"),
+        home.join(".claude/skills/azami-member/SKILL.md"),
+    ];
+    let snapshot = |paths: &[PathBuf]| {
+        paths
+            .iter()
+            .map(|path| {
+                use std::os::unix::fs::MetadataExt as _;
+                let metadata = fs::metadata(path).unwrap();
+                (
+                    metadata.ino(),
+                    metadata.modified().unwrap(),
+                    fs::read(path).unwrap(),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    let before = snapshot(&paths);
+    let second = result(&run("ja", "-y"));
+    assert_eq!(first, second);
+    assert_eq!(before, snapshot(&paths));
+}
+
+#[test]
+fn an_optional_failure_keeps_independent_steps_and_registration_guidance() {
+    let root = tempfile::tempdir_in("/tmp").unwrap();
+    let mut command = env(root.path(), &["codex"]);
+    let codex = root.path().join("home/.codex");
+    fs::create_dir(&codex).unwrap();
+    fs::write(codex.join("hooks.json"), "invalid JSON").unwrap();
+    let report = result(&command.args(["setup", "--yes", "--json"]).output().unwrap());
+    assert_eq!(report["steps"][0]["outcome"], "ready", "{report}");
+    assert_eq!(report["steps"][1]["outcome"], "failed", "{report}");
+    assert_eq!(
+        report["steps"][1]["next_command"],
+        "azami hooks install --agent codex"
+    );
+    assert_eq!(report["steps"][2]["outcome"], "deferred", "{report}");
+    assert!(
+        report["registration_commands"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|command| command == "azami worker join SERVER")
+    );
+    assert_eq!(
+        fs::read_to_string(codex.join("hooks.json")).unwrap(),
+        "invalid JSON"
+    );
+    assert!(!root.path().join("config/azami/worker-origin").exists());
+}
+
+#[test]
+fn interactive_setup_uses_shared_language_and_selects_each_component() {
+    let root = tempfile::tempdir().unwrap();
+    let mut terminal = pairing_terminal::Terminal::new();
+    let mut command = env(root.path(), &["claude"]);
+    let mut child = command
+        .env("LC_ALL", "ja_JP.UTF-8")
+        .arg("setup")
+        .stdin(terminal.slave.try_clone().unwrap())
+        .stderr(terminal.slave.try_clone().unwrap())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let first = terminal.wait_output(&mut child, "スキル (claude)");
+    assert!(first.contains("検出した環境"), "{first}");
+    assert!(!first.contains("codex"), "{first}");
+    terminal.send(b"\n");
+    terminal.wait_output(&mut child, "フック (claude)");
+    terminal.send(b"n\n");
+    terminal.wait_output(&mut child, "Worker サービス");
+    terminal.send(b"n\n");
+    let output = pairing_terminal::finish(child);
+    assert!(output.status.success(), "{output:?}");
+    let result = String::from_utf8(output.stdout).unwrap();
+    assert!(result.contains("スキル (claude)"), "{result}");
+    assert!(result.contains("準備完了"), "{result}");
+    assert!(!root.path().join("home/.claude/settings.json").exists());
+    assert!(!root.path().join("home/.codex").exists());
+}
+
+#[test]
+fn non_interactive_herdr_link_preserves_explicit_enablement_and_converges() {
+    let root = tempfile::tempdir().unwrap();
+    let run = || {
+        env(root.path(), &[])
+            .args(["setup", "-y", "--json"])
+            .output()
+            .unwrap()
+    };
+    let bin = root.path().join("bin");
+    fs::create_dir(&bin).unwrap();
+    let herdr = bin.join("herdr");
+    fs::write(
+        &herdr,
+        r#"#!/bin/sh
+case "$2" in
+    list)
+        if [ -f "$HOME/manifest" ]; then
+            read -r manifest < "$HOME/manifest"
+            printf '{"result":{"plugins":[{"manifest_path":"%s","enabled":false}]}}\n' "$manifest"
+        else
+            printf '{"result":{"plugins":[]}}\n'
+        fi
+        ;;
+    link)
+        [ "$4" = --disabled ] && [ -f "$3" ] || exit 1
+        printf '%s\n' "$3" > "$HOME/manifest"
+        printf 'link\n' >> "$HOME/herdr-operations"
+        ;;
+    *) exit 1 ;;
+esac
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&herdr, fs::Permissions::from_mode(0o755)).unwrap();
+    let first = result(&run());
+    let step = &first["steps"][0];
+    assert_eq!(step["component"], "herdr_plugin");
+    assert_eq!(step["outcome"], "disabled", "{step}");
+    assert_eq!(step["next_command"], "herdr plugin enable azami");
+    assert_eq!(first, result(&run()));
+    assert_eq!(
+        fs::read_to_string(root.path().join("home/herdr-operations")).unwrap(),
+        "link\n"
+    );
+}

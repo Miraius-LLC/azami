@@ -1344,6 +1344,16 @@ pub(super) async fn run(
     json: bool,
     language: Language,
 ) -> Result<(), Failure> {
+    run_with_output(config, action, json, language, true).await
+}
+
+pub(super) async fn run_with_output(
+    config: Option<&Path>,
+    action: &WorkerCommand,
+    json: bool,
+    language: Language,
+    write_result: bool,
+) -> Result<(), Failure> {
     let home = std::env::var_os("HOME")
         .map(PathBuf::from)
         .filter(|home| home.is_absolute())
@@ -1365,7 +1375,11 @@ pub(super) async fn run(
         path.as_deref(),
     )
     .await?;
-    render_status(std::io::stdout().lock(), &result, json, language).map_err(Failure::OutputFailed)
+    if write_result {
+        render_status(std::io::stdout().lock(), &result, json, language)
+            .map_err(Failure::OutputFailed)?;
+    }
+    Ok(())
 }
 
 async fn apply_action(
