@@ -94,6 +94,16 @@ Use the standard config path and atomic write; preserve the other
 settings and comments. Esc leaves the file alone. An explicit `--lang`
 or `--yes` skips this field and its write.
 
+**Machine preferences.** Keep editable preferences in an ordered list at
+the start of the checklist, with the initial and selected values in
+memory. Each field resolves its initial value from the existing user
+setting and its established defaults. Language uses the shared CLI
+resolver described above. On Enter, each changed field uses the
+configuration layer's existing write path. Escape discards the edits.
+With `--yes`, setup bypasses preference editing and persistence. The user
+configuration remains the only source of stored preferences. Language
+is the only editable field in this delivery.
+
 Component selection and results live in the invocation. Preserve installer-owned
 configuration. Optional failures do not stop other installers; return
 the failed step and its individual retry command. Same-build repeats
