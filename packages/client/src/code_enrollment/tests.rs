@@ -320,6 +320,26 @@ fn unrecognized_refusals_do_not_become_legacy_capability_absence() {
     );
 }
 
+#[test]
+fn enrollment_commit_unknown_uses_the_existing_outcome_recovery() {
+    let error = rpc_error(ConnectError::unavailable("write outcome unknown"), true);
+    assert_eq!(
+        error,
+        CodeEnrollmentError::Connection(ClientError::OutcomeUnknown)
+    );
+    assert_eq!(error.next_action(), RecoveryAction::InspectOutcome);
+    assert_eq!(
+        refusal(&CodeEnrollmentRejection {
+            code: Refusal::RegistryUnavailable.into(),
+            ..Default::default()
+        }),
+        CodeEnrollmentError::Refused {
+            reason: Refusal::RegistryUnavailable,
+            retry_after_ms: None,
+        }
+    );
+}
+
 #[tokio::test]
 async fn missing_or_unknown_write_outcomes_require_reconciliation() {
     for attempt in [

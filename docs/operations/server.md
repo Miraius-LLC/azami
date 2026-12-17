@@ -571,7 +571,7 @@ at startup. A restart expires unapproved codes. Run the same
 a fresh code. Existing approvals and activated credentials remain valid.
 
 For a deployment that needs the same code-index key across restarts or
-Server instances, set the optional `enrollment_code_key` in the protected
+planned replacements, set the optional `enrollment_code_key` in the protected
 deployment configuration to a shared secret of 32 random bytes encoded
 as 64 hexadecimal digits. The Ledger stores only the key ID. Apply the
 registry migration explicitly to an existing Ledger with the old writers
@@ -583,7 +583,10 @@ deployment configuration forward and record the source, target and
 verification in the replacement record. A routine restart against the
 same Ledger needs no recovery setting.
 
-For recovery from a backup outside that handoff:
+For recovery from a backup outside that handoff, stop every Server that
+uses the same Ledger before starting recovery. Run only one Server in
+recovery mode until the reset has completed. Running multiple Servers
+against a shared Ledger is outside the scope of the initial release.
 
 1. Set `enrollment_recovery_required = true` in the protected deployment
    file before starting the replacement. Configure a fresh static
