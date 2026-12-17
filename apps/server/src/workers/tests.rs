@@ -2499,16 +2499,17 @@ async fn replacement_server_reoffers_delivery(database_url: &str) {
     };
     let node = "upgrade-redelivery-node";
     let origin = "https://upgrade-redelivery.example";
+    let pairing = digest("upgrade-redelivery-pairing-fixture");
     let credential = digest("upgrade-redelivery-fixture");
     assert!(
         storage
-            .create_worker_pairing(node, origin, &[31; 32], Duration::from_secs(60))
+            .create_worker_pairing(node, origin, &pairing, Duration::from_secs(60))
             .await
             .unwrap()
     );
     assert_eq!(
         storage
-            .redeem_worker_pairing(origin, &[31; 32], &credential)
+            .redeem_worker_pairing(origin, &pairing, &credential)
             .await
             .unwrap(),
         WorkerPairingOutcome::Enrolled(node.into())
@@ -4267,16 +4268,17 @@ async fn deferred_capacity_burst(
     };
     let node = "deferred-capacity-node";
     let origin = "https://deferred-capacity.example";
+    let pairing = digest("deferred-capacity-pairing-fixture");
     let credential = digest("deferred-capacity-fixture");
     assert!(
         storage
-            .create_worker_pairing(node, origin, &[31; 32], Duration::from_secs(60))
+            .create_worker_pairing(node, origin, &pairing, Duration::from_secs(60))
             .await
             .unwrap()
     );
     assert_eq!(
         storage
-            .redeem_worker_pairing(origin, &[31; 32], &credential)
+            .redeem_worker_pairing(origin, &pairing, &credential)
             .await
             .unwrap(),
         WorkerPairingOutcome::Enrolled(node.into())

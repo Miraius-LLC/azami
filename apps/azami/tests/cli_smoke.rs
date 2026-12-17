@@ -3250,6 +3250,7 @@ mod worker_connection {
                 azami_storage::test_fixtures::create_concurrent_sqlite_fixture(path)
                     .await
                     .unwrap();
+                super::support::migrate_fixture_ledger(&self.database_url).await;
             }
             self.listeners.start(&self.config).await
         }

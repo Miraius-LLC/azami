@@ -88,10 +88,7 @@ async fn worker_cutover_proceeds_with_only_closed_task_reservations() {
     let root = tempfile::tempdir().unwrap();
     let listeners = ServerListeners::reserve();
     let origin = format!("http://{}", listeners.api_address());
-    let database_url = format!(
-        "sqlite://{}?mode=rwc",
-        root.path().join("ledger.db").display()
-    );
+    let database_url = receipt_database_url(root.path(), None).await;
     let config = server_config(root.path().join("server.toml"), &database_url, &listeners);
     let server = listeners.start(&config).await;
     let operator = Client::new(
@@ -265,12 +262,7 @@ async fn verify_accepted_hook_receipt_recovery(database_url: Option<&str>) {
         .expect("the isolated Codex configuration must contain its installed hook");
     let listeners = ServerListeners::reserve();
     let origin = format!("http://{}", listeners.api_address());
-    let database_url = database_url.map(str::to_owned).unwrap_or_else(|| {
-        format!(
-            "sqlite://{}?mode=rwc",
-            root.path().join("ledger.db").display()
-        )
-    });
+    let database_url = receipt_database_url(root.path(), database_url).await;
     let initial = server_config(root.path().join("initial.toml"), &database_url, &listeners);
     let replacement = server_config(
         root.path().join("replacement.toml"),
@@ -543,12 +535,7 @@ async fn verify_oversized_codex_payload(database_url: Option<&str>) {
 
     let listeners = ServerListeners::reserve();
     let origin = format!("http://{}", listeners.api_address());
-    let database_url = database_url.map(str::to_owned).unwrap_or_else(|| {
-        format!(
-            "sqlite://{}?mode=rwc",
-            root.path().join("ledger.db").display()
-        )
-    });
+    let database_url = receipt_database_url(root.path(), database_url).await;
     let config = server_config(root.path().join("server.toml"), &database_url, &listeners);
     let server = listeners.start(&config).await;
     let operator = Client::new(
@@ -792,12 +779,7 @@ printf '%s\n' '{"id":2,"result":{}}'
     };
     let listeners = ServerListeners::reserve();
     let origin = format!("http://{}", listeners.api_address());
-    let database_url = database_url.map(str::to_owned).unwrap_or_else(|| {
-        format!(
-            "sqlite://{}?mode=rwc",
-            root.path().join("ledger.db").display()
-        )
-    });
+    let database_url = receipt_database_url(root.path(), database_url).await;
     let config = server_config(root.path().join("server.toml"), &database_url, &listeners);
     let server = listeners.start(&config).await;
     let operator = Client::new(
@@ -1098,12 +1080,7 @@ async fn verify_running_worker_replacement(database_url: Option<&str>, interrupt
     let root = tempfile::tempdir().unwrap();
     let listeners = ServerListeners::reserve();
     let origin = format!("http://{}", listeners.api_address());
-    let database_url = database_url.map(str::to_owned).unwrap_or_else(|| {
-        format!(
-            "sqlite://{}?mode=rwc",
-            root.path().join("ledger.db").display()
-        )
-    });
+    let database_url = receipt_database_url(root.path(), database_url).await;
     let initial = server_config(root.path().join("initial.toml"), &database_url, &listeners);
     let replacement = server_config(
         root.path().join("replacement.toml"),
@@ -1656,10 +1633,7 @@ async fn native_hook_receipt_matches_the_canonical_id_and_preserves_the_ledger_b
     let listeners = ServerListeners::reserve();
     let listen = listeners.api_address();
     let origin = format!("http://{listen}");
-    let database_url = format!(
-        "sqlite://{}?mode=rwc",
-        root.path().join("ledger.db").display()
-    );
+    let database_url = receipt_database_url(root.path(), None).await;
     let config = server_config(root.path().join("server.toml"), &database_url, &listeners);
     let server = listeners.start(&config).await;
     let operator = Client::new(
@@ -1809,10 +1783,7 @@ async fn receipt_host_keeps_one_receipt_and_one_input_after_lost_reply_and_child
     let root = tempfile::tempdir_in("/tmp").unwrap();
     let listeners = ServerListeners::reserve();
     let origin = format!("http://{}", listeners.api_address());
-    let database_url = format!(
-        "sqlite://{}?mode=rwc",
-        root.path().join("ledger.db").display()
-    );
+    let database_url = receipt_database_url(root.path(), None).await;
     let config = server_config(root.path().join("server.toml"), &database_url, &listeners);
     let server = listeners.start(&config).await;
     let operator = Client::new(
@@ -2191,7 +2162,7 @@ async fn managed_worker_replaces_child_after_installer_disconnect_and_preserves_
 
     let listeners = ServerListeners::reserve();
     let origin = format!("http://{}", listeners.api_address());
-    let url = format!("sqlite://{}?mode=rwc", root.join("ledger.db").display());
+    let url = receipt_database_url(&root, None).await;
     let server_config_path = server_config(root.join("server.toml"), &url, &listeners);
     let server = listeners.start(&server_config_path).await;
     stage("server ready");
@@ -2442,10 +2413,7 @@ async fn verify_receipt_recovery(recovery: Recovery) {
     let listeners = ServerListeners::reserve();
     let listen = listeners.api_address();
     let origin = format!("http://{listen}");
-    let database_url = format!(
-        "sqlite://{}?mode=rwc",
-        root.path().join("ledger.db").display()
-    );
+    let database_url = receipt_database_url(root.path(), None).await;
     let original = server_config(root.path().join("original.toml"), &database_url, &listeners);
     let mut server = listeners.start(&original).await;
     let operator = Client::new(
@@ -2536,6 +2504,15 @@ fn receipt_fixture_holds_both_ports_before_server_start() {
         let error = TcpListener::bind(address).expect_err("fixture should still own its port");
         assert_eq!(error.kind(), std::io::ErrorKind::AddrInUse);
     }
+}
+
+async fn receipt_database_url(root: &Path, postgres_url: Option<&str>) -> String {
+    if let Some(url) = postgres_url {
+        return url.to_owned();
+    }
+    let url = format!("sqlite://{}?mode=rwc", root.join("ledger.db").display());
+    support::migrate_fixture_ledger(&url).await;
+    url
 }
 
 fn server_config(path: PathBuf, database_url: &str, listeners: &ServerListeners) -> PathBuf {
