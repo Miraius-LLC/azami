@@ -223,6 +223,10 @@ fn fixture_command(path: &Path, binary: &Path) -> Command {
         .env_clear()
         .current_dir(path)
         .env("HOME", path.join("home"))
+        .env(
+            "XDG_STATE_HOME",
+            path.canonicalize().unwrap().join("home/.local/state"),
+        )
         .env("XDG_CONFIG_HOME", path.join("config"))
         .env("XDG_DATA_HOME", path.join("data"))
         .env("XDG_RUNTIME_DIR", path.join("runtime"))
@@ -4092,6 +4096,19 @@ async fn postgres_open_task_wait_follows_reports_and_preserves_continuation() {
     check_open_task_wait(Some(&url)).await;
 }
 
+fn wait_checkpoint_files(fixture: &Fixture) -> Vec<std::path::PathBuf> {
+    std::fs::read_dir(
+        fixture
+            .directory
+            .path()
+            .join("home/.local/state/azami/open-task-wait"),
+    )
+    .unwrap()
+    .map(|entry| entry.unwrap().path())
+    .filter(|path| path.extension().is_some_and(|ext| ext == "json"))
+    .collect()
+}
+
 async fn check_open_task_wait(database: Option<&str>) {
     let binary = Path::new(CURRENT);
     let (mut fixture, mut worker, herdr) = seated_fixture(binary, database, None).await;
@@ -4141,6 +4158,17 @@ async fn check_open_task_wait(database: Option<&str>) {
         }
         // The first snapshot was empty and the held read has not subscribed yet.
         successful_member(&fixture, binary, PANE, CREATE, None).await;
+        let mut progress = WRITE.to_vec();
+        progress[7] = "progress";
+        progress[9] = "matrix-progress";
+        successful_member(
+            &fixture,
+            binary,
+            REVIEW_PANE,
+            &progress,
+            Some("Review started."),
+        )
+        .await;
         successful_member(&fixture, binary, REVIEW_PANE, WRITE, Some(REPORT)).await;
         trace.take();
         release_held.send(()).unwrap();
@@ -4213,6 +4241,75 @@ async fn check_open_task_wait(database: Option<&str>) {
     assert_eq!(next["result"]["body"], "Review found a failure.");
     assert_eq!(trace.take(), [PREPARE_ENTRY, EXECUTE_ENTRY]);
 
+    // This result is already read using an explicit cursor but remains unread
+    // by the local continuation. A failed stdout must not consume it.
+    let failed_output = fixture_command(fixture.directory.path(), binary)
+        .env_remove(azami_config::CLIENT_TOKEN_ENV)
+        .env("HERDR_PANE_ID", PANE)
+        .env(azami_config::WORKER_PROVIDER_SOCKET_ENV, &fixture.socket)
+        .args(["--json"])
+        .args(wait)
+        .stdin(Stdio::null())
+        .stdout(Stdio::from(std::fs::File::open("/dev/null").unwrap()))
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap()
+        .wait_with_output()
+        .await
+        .unwrap();
+    assert_eq!(failed_output.status.code(), Some(74));
+    let failure: serde_json::Value = serde_json::from_slice(&failed_output.stderr).unwrap();
+    assert_eq!(failure["code"], "output_failed");
+    let [results_position]: [std::path::PathBuf; 1] =
+        wait_checkpoint_files(&fixture).try_into().unwrap();
+    let lock = std::fs::OpenOptions::new()
+        .write(true)
+        .open(results_position.with_extension("lock"))
+        .unwrap();
+    lock.try_lock().unwrap();
+    let unsaved = successful_member(&fixture, binary, PANE, &wait, None).await;
+    assert_eq!(unsaved["result"]["report_id"], "report:other-report");
+    assert!(
+        unsaved["result"]["next_commands"][1]
+            .as_str()
+            .unwrap()
+            .contains("--after")
+    );
+    drop(lock);
+
+    let remembered = successful_member(&fixture, binary, PANE, &wait, None).await;
+    assert_eq!(remembered["result"]["report_id"], "report:other-report");
+    assert!(
+        remembered["result"]["next_commands"][1]
+            .as_str()
+            .unwrap()
+            .contains("--after")
+    );
+
+    let (status, exhausted) = fixture.invoke_from(binary, PANE, &wait, None, false).await;
+    assert_eq!(status.code(), Some(7), "{exhausted}");
+    let mut progress = wait.to_vec();
+    progress.push("-p");
+    let other_filter = successful_member(&fixture, binary, PANE, &progress, None).await;
+    assert_eq!(
+        other_filter["result"]["report_id"],
+        "report:matrix-progress"
+    );
+    let progress_position = wait_checkpoint_files(&fixture)
+        .into_iter()
+        .find(|path| path != &results_position)
+        .unwrap();
+    std::fs::copy(&results_position, progress_position).unwrap();
+    let repeated = successful_member(&fixture, binary, PANE, &progress, None).await;
+    assert_eq!(repeated["result"]["report_id"], "report:matrix-progress");
+    let mut replay = wait.to_vec();
+    replay.push("--after=0");
+    let first_again = successful_member(&fixture, binary, PANE, &replay, None).await;
+    assert_eq!(first_again["result"]["report_id"], "report:matrix-report");
+    let (status, exhausted) = fixture.invoke_from(binary, PANE, &wait, None, false).await;
+    assert_eq!(status.code(), Some(7), "{exhausted}");
+
     let (status, wrong_mode) = fixture
         .invoke_from(
             binary,
@@ -4237,10 +4334,14 @@ async fn check_open_task_wait(database: Option<&str>) {
             .unwrap()
             .contains("wait mode")
     );
-    for _ in 0..3 {
-        let repeated = successful_member(&fixture, binary, PANE, &wait, None).await;
-        assert_eq!(repeated["result"]["report_id"], "report:matrix-report");
-    }
+    // Same numeric position with different history must not skip any Report.
+    let mut value: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&results_position).unwrap()).unwrap();
+    assert_eq!(value["sequence"], remembered["result"]["sequence"]);
+    value["history_proof"] = serde_json::to_value([0u8; 32]).unwrap();
+    std::fs::write(results_position, serde_json::to_vec(&value).unwrap()).unwrap();
+    let repeated = successful_member(&fixture, binary, PANE, &wait, None).await;
+    assert_eq!(repeated["result"]["report_id"], "report:matrix-report");
     successful_member(
         &fixture,
         binary,
@@ -4639,7 +4740,7 @@ async fn check_open_wait_body_race(change: &'static str) {
         fixture
     });
     let result = lifecycle
-        .read_open_task_wait(&principal, &team, 0, false, scope)
+        .read_open_task_wait(&principal, &team, 0, false, None, scope)
         .await;
     let mut fixture = write.await.unwrap();
     if change == "transfer" {
@@ -4662,13 +4763,15 @@ async fn check_open_wait_body_race(change: &'static str) {
         .await;
         assert_eq!(next["result"]["body"], REPORT);
     } else if change == "assignee" {
-        let (_, matched) = result.unwrap();
-        assert_eq!(matched.unwrap().1.body.as_deref(), Some(REPORT));
+        assert_eq!(
+            result.unwrap().matched.unwrap().1.body.as_deref(),
+            Some(REPORT)
+        );
     } else {
-        let (has_open, report) = result.unwrap();
-        assert!(!has_open);
+        let snapshot = result.unwrap();
+        assert!(!snapshot.has_open_tasks);
         assert!(
-            report.is_none(),
+            snapshot.matched.is_none(),
             "a closed or canceled Task returned a Report"
         );
         if change == "cancel" {
@@ -4988,9 +5091,7 @@ async fn open_task_wait_keeps_large_and_expired_report_matches() {
     let marker = expired["result"]["next_cursor"].as_str().unwrap();
     let body = "\\".repeat(40 * 1024);
     successful_member(&fixture, binary, REVIEW_PANE, WRITE, Some(&body)).await;
-    let mut resume = wait.to_vec();
-    resume.extend(["--after", marker]);
-    let oversized = successful_member(&fixture, binary, PANE, &resume, None).await;
+    let oversized = successful_member(&fixture, binary, PANE, &wait, None).await;
     assert_eq!(oversized["result"]["report_id"], "report:matrix-report");
     assert!(oversized["result"]["body"].is_null());
     assert!(
@@ -5000,6 +5101,16 @@ async fn open_task_wait_keeps_large_and_expired_report_matches() {
             .contains("azami task read 'task:matrix-task'")
     );
     assert_ne!(oversized["result"]["next_cursor"], marker);
+    let (status, exhausted) = fixture
+        .invoke_from(
+            binary,
+            PANE,
+            &["task", "wait", "--team", TEAM, "--timeout", "1"],
+            None,
+            false,
+        )
+        .await;
+    assert_eq!(status.code(), Some(7), "{exhausted}");
     stop(&mut worker).await;
     stop(&mut fixture.server).await;
     herdr.abort();
@@ -5036,6 +5147,10 @@ async fn check_coordinator_recovery(database: Option<&str>) {
 
     successful_member(&fixture, binary, PANE, CREATE, None).await;
     successful_member(&fixture, binary, REVIEW_PANE, WRITE, Some(REPORT)).await;
+    let wait = ["task", "wait", "--team", TEAM, "--timeout", "2"];
+    let first = successful_member(&fixture, binary, PANE, &wait, None).await;
+    let [original_position]: [std::path::PathBuf; 1] =
+        wait_checkpoint_files(&fixture).try_into().unwrap();
     let session_file = fixture.socket.with_file_name("fixture-leader-session");
     let observe = async |session: &str| {
         std::fs::write(&session_file, session).unwrap();
@@ -5367,6 +5482,19 @@ async fn check_coordinator_recovery(database: Option<&str>) {
         None,
     )
     .await;
+
+    let fresh = successful_member(&fixture, binary, PANE, &wait, None).await;
+    assert_eq!(fresh["result"]["report_id"], first["result"]["report_id"]);
+    let new_position = wait_checkpoint_files(&fixture)
+        .into_iter()
+        .find(|path| path != &original_position)
+        .unwrap();
+    std::fs::copy(original_position, new_position).unwrap();
+    let repeated = successful_member(&fixture, binary, PANE, &wait, None).await;
+    assert_eq!(
+        repeated["result"]["report_id"],
+        first["result"]["report_id"]
+    );
 
     let sender_view = successful_member(&fixture, binary, REVIEW_PANE, &notice_lookup, None).await;
     assert_eq!(sender_view["result"]["message_id"], message);
