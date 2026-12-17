@@ -565,12 +565,17 @@ After restoring a backup, wait until five minutes have elapsed since its cutoff 
 ### Enrollment after Server replacement or restore
 
 Short-code enrollment requires verified TLS and a configured deployment
-Operator. Set `enrollment_code_key` to a protected deployment secret of
-32 random bytes encoded as 64 hexadecimal digits. Keep it outside the
-Ledger and share it across the Servers of the deployment. Changing
-this key invalidates unapproved codes. Activated credentials remain
-valid. Apply the registry migration explicitly to an existing Ledger
-with the old writers stopped before starting this build.
+Operator. By default the Server generates a new code-index key in memory
+at startup. A restart expires unapproved codes. Run the same
+`azami login` or `azami worker join --code` command again to request
+a fresh code. Existing approvals and activated credentials remain valid.
+
+For a deployment that needs the same code-index key across restarts or
+Server instances, set the optional `enrollment_code_key` in the protected
+deployment configuration to a shared secret of 32 random bytes encoded
+as 64 hexadecimal digits. The Ledger stores only the key ID. Apply the
+registry migration explicitly to an existing Ledger with the old writers
+stopped before starting this build.
 
 For a planned replacement, stop the old writer and transfer its final
 Ledger or a verified copy made after it stopped. Carry the protected
