@@ -18,10 +18,9 @@ use azami_protocol::azami::v1::{
     CreateAssignmentResponse, Delivery, DeliveryAction, DeliveryInputLeaseActive, EndRunRequest,
     EndRunResponse, FORMATION_SERVICE_ABANDON_DELIVERY_INPUT_SPEC,
     FORMATION_SERVICE_APPLY_SEATING_PLAN_SPEC, FORMATION_SERVICE_CANCEL_ASSIGNMENT_SPEC,
-    FORMATION_SERVICE_CLOSE_ASSIGNMENT_SPEC, FORMATION_SERVICE_CREATE_ASSIGNMENT_SPEC,
-    FORMATION_SERVICE_END_RUN_SPEC, FORMATION_SERVICE_LIST_MEMBER_PANES_SPEC,
+    FORMATION_SERVICE_CREATE_ASSIGNMENT_SPEC, FORMATION_SERVICE_END_RUN_SPEC,
     FORMATION_SERVICE_READ_PICKER_VIEW_SPEC, FORMATION_SERVICE_RENAME_TEAM_SPEC,
-    FORMATION_SERVICE_START_RUN_SPEC, FORMATION_SERVICE_SUBMIT_REPORT_SPEC, ListMemberPanesRequest,
+    FORMATION_SERVICE_START_RUN_SPEC, FORMATION_SERVICE_SUBMIT_REPORT_SPEC,
     ListMemberPanesResponse, MemberPane, Message, ObservationFreshness, PickerSeat, PickerSeating,
     ReadPickerViewRequest, ReadPickerViewResponse, RenameTeamRequest, RenameTeamResponse,
     ReportKind as WireReportKind, SeatTarget, SeatingChange as WireSeatingChange, StartRunRequest,
@@ -50,12 +49,10 @@ pub(crate) fn router(
     let start = FORMATION_SERVICE_START_RUN_SPEC;
     let rename = FORMATION_SERVICE_RENAME_TEAM_SPEC;
     let view = FORMATION_SERVICE_READ_PICKER_VIEW_SPEC;
-    let panes = FORMATION_SERVICE_LIST_MEMBER_PANES_SPEC;
     let end = FORMATION_SERVICE_END_RUN_SPEC;
     let abandon = FORMATION_SERVICE_ABANDON_DELIVERY_INPUT_SPEC;
     let seat = FORMATION_SERVICE_APPLY_SEATING_PLAN_SPEC;
     let create = FORMATION_SERVICE_CREATE_ASSIGNMENT_SPEC;
-    let close = FORMATION_SERVICE_CLOSE_ASSIGNMENT_SPEC;
     let cancel = FORMATION_SERVICE_CANCEL_ASSIGNMENT_SPEC;
     let report = FORMATION_SERVICE_SUBMIT_REPORT_SPEC;
     let service =
@@ -81,19 +78,6 @@ pub(crate) fn router(
                     move |context, request| {
                         let lifecycle = Arc::clone(&lifecycle);
                         async move { rename_team(&lifecycle, hashes, context, request).await }
-                    }
-                }),
-            )
-            .route(
-                panes.service(),
-                panes.method(),
-                FnHandler::new({
-                    let lifecycle = Arc::clone(&lifecycle);
-                    let workers = Arc::clone(&workers);
-                    move |context, request| {
-                        let lifecycle = Arc::clone(&lifecycle);
-                        let workers = Arc::clone(&workers);
-                        async move { list_member_panes(&lifecycle, &workers, hashes, context, request).await }
                     }
                 }),
             )
@@ -148,19 +132,6 @@ pub(crate) fn router(
                 }),
             )
             .route(
-                close.service(),
-                close.method(),
-                FnHandler::new({
-                    let lifecycle = Arc::clone(&lifecycle);
-                    let workers = Arc::clone(&workers);
-                    move |context, request| {
-                        let lifecycle = Arc::clone(&lifecycle);
-                        let workers = Arc::clone(&workers);
-                        async move { close_task(&lifecycle, &workers, hashes, context, request).await }
-                    }
-                }),
-            )
-            .route(
                 cancel.service(),
                 cancel.method(),
                 FnHandler::new({
@@ -200,11 +171,9 @@ pub(crate) fn router(
         .route_service(start.procedure, service.clone())
         .route_service(rename.procedure, service.clone())
         .route_service(view.procedure, service.clone())
-        .route_service(panes.procedure, service.clone())
         .route_service(end.procedure, service.clone())
         .route_service(abandon.procedure, service.clone())
         .route_service(create.procedure, service.clone())
-        .route_service(close.procedure, service.clone())
         .route_service(cancel.procedure, service.clone())
         .route_service(report.procedure, service.clone())
         .route_service(seat.procedure, service)
@@ -414,15 +383,8 @@ async fn rename_team(
     context: RequestContext,
     request: RenameTeamRequest,
 ) -> ServiceResult<RenameTeamResponse> {
-    let principal = authenticate_run_principal(hashes, &context).await?;
-    rename_team_with_authority(
-        lifecycle,
-        &principal,
-        request,
-        || confirm_role_add_actor(&principal, &context),
-        None,
-    )
-    .await
+    let principal = require_run_operator(hashes, &context)?;
+    rename_team_with_authority(lifecycle, &principal, request, || Ok(()), None).await
 }
 
 pub(crate) async fn rename_team_with_authority(
@@ -465,25 +427,6 @@ fn explicit_team_id(value: String) -> Result<RunId, ConnectError> {
         return Err(ConnectError::invalid_argument("team_target_id_required"));
     }
     Ok(RunId(value))
-}
-
-async fn list_member_panes(
-    lifecycle: &RunLifecycle,
-    workers: &WorkerConnections,
-    hashes: TokenHashes,
-    context: RequestContext,
-    request: ListMemberPanesRequest,
-) -> ServiceResult<ListMemberPanesResponse> {
-    let principal = authenticate_run_principal(hashes, &context).await?;
-    if !matches!(principal, RunPrincipal::Member { .. }) {
-        return Err(authorization_error(RunAuthorizationError::Denied));
-    }
-    lifecycle
-        .load_authorized_run(&principal, &RunId(request.run_id), RunIntent::Status)
-        .await
-        .map_err(load_error)?
-        .ok_or_else(run_not_found)?;
-    Response::ok(member_pane_inventory(workers))
 }
 
 pub(crate) fn member_pane_inventory(workers: &WorkerConnections) -> ListMemberPanesResponse {
@@ -916,17 +859,6 @@ pub(super) fn task_offer(
     }
 }
 
-async fn close_task(
-    lifecycle: &RunLifecycle,
-    workers: &WorkerConnections,
-    hashes: TokenHashes,
-    context: RequestContext,
-    request: CloseAssignmentRequest,
-) -> ServiceResult<CloseAssignmentResponse> {
-    let principal = authenticate_run_principal(hashes, &context).await?;
-    close_task_with_authority(lifecycle, workers, principal, request, None).await
-}
-
 pub(crate) async fn close_task_with_authority(
     lifecycle: &RunLifecycle,
     workers: &WorkerConnections,
@@ -986,7 +918,7 @@ async fn cancel_task(
     context: RequestContext,
     request: CancelAssignmentRequest,
 ) -> ServiceResult<CancelAssignmentResponse> {
-    let principal = authenticate_run_principal(hashes, &context).await?;
+    let principal = require_run_operator(hashes, &context)?;
     cancel_task_with_authority(lifecycle, principal, request, None).await
 }
 
@@ -1333,7 +1265,7 @@ async fn end_run(
     context: RequestContext,
     request: EndRunRequest,
 ) -> ServiceResult<EndRunResponse> {
-    let principal = authenticate_run_principal(hashes, &context).await?;
+    let principal = require_run_operator(hashes, &context)?;
     end_run_with_authority(lifecycle, &principal, request, None).await
 }
 
@@ -1399,6 +1331,17 @@ async fn abandon_delivery_input(
         delivery_id: delivery.0,
         ..Default::default()
     }))
+}
+
+fn require_run_operator(
+    hashes: TokenHashes,
+    context: &RequestContext,
+) -> Result<RunPrincipal, ConnectError> {
+    match crate::bearer_principal(hashes, context.headers()) {
+        Ok(principal @ RunPrincipal::Operator { .. }) => Ok(principal),
+        Ok(_) => Err(ledger_error(LedgerError::RunActorRequired)),
+        Err(_) => Err(ConnectError::unauthenticated("Caller credential rejected")),
+    }
 }
 
 async fn authenticate_run_principal(
@@ -1597,7 +1540,7 @@ pub(crate) mod tests {
     pub(crate) async fn assert_assignment_and_report_rpcs(
         storage: &Storage,
         http: &reqwest::Client,
-        origin: &str,
+        (origin, worker): (&str, &str),
         coordinator_token: &str,
         assignee_token: &str,
     ) {
@@ -1650,19 +1593,65 @@ pub(crate) mod tests {
             Some(TaskCreateDeliveryStatus::Unspecified)
         );
 
-        let close_procedure = "FormationService/CloseAssignment";
-        let close_request = connectrpc::codec::encode_proto(&CloseAssignmentRequest {
+        let close_request = CloseAssignmentRequest {
             command_id: "close-assignment-fixture".into(),
             run_id: "run:member-fixture".into(),
             assignment_id: assigned.assignment_id.clone(),
             ..Default::default()
-        })
-        .unwrap();
-        let too_early = unary(close_procedure, coordinator_token)
-            .body(close_request.clone())
+        };
+        let retired = unary("FormationService/CloseAssignment", coordinator_token)
+            .body(connectrpc::codec::encode_proto(&close_request).unwrap())
             .send()
             .await
             .unwrap();
+        assert_eq!(retired.status(), StatusCode::NOT_FOUND);
+        let close = async |pane: &str, session: &str| {
+            use azami_protocol::{
+                FORMATION_PREPARATION_HEADER,
+                azami::v1::{ExecuteFormationEntryRequest, PrepareFormationEntryRequest},
+                formation_entry::Intent,
+            };
+            let intent = Intent::TaskClose {
+                task: &close_request.assignment_id,
+            };
+            let prepared = unary("WorkerService/PrepareFormationEntry", worker)
+                .body(
+                    connectrpc::codec::encode_proto(&PrepareFormationEntryRequest {
+                        version: 1,
+                        route: i32::from(intent.route() as u8).into(),
+                        pane_id: pane.into(),
+                        session_id: session.into(),
+                        team_id: close_request.run_id.clone(),
+                        target_ids: vec![close_request.assignment_id.clone()],
+                        command_id: close_request.command_id.clone(),
+                        payload_digest: intent.payload_digest().to_vec(),
+                        ..Default::default()
+                    })
+                    .unwrap(),
+                )
+                .send()
+                .await
+                .unwrap();
+            if !prepared.status().is_success() {
+                return prepared;
+            }
+            unary("WorkerService/ExecuteFormationEntry", worker)
+                .header(
+                    FORMATION_PREPARATION_HEADER,
+                    prepared.headers()[FORMATION_PREPARATION_HEADER].clone(),
+                )
+                .body(
+                    connectrpc::codec::encode_proto(&ExecuteFormationEntryRequest {
+                        command: Some(close_request.clone().into()),
+                        ..Default::default()
+                    })
+                    .unwrap(),
+                )
+                .send()
+                .await
+                .unwrap()
+        };
+        let too_early = close("pane", "session").await;
         assert!(!too_early.status().is_success());
         assert!(
             too_early
@@ -1753,22 +1742,21 @@ pub(crate) mod tests {
             Some(report_body)
         );
 
-        let denied = unary(close_procedure, assignee_token)
-            .body(close_request.clone())
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(denied.status(), StatusCode::FORBIDDEN);
+        let denied = close("other-pane", "other-session").await;
+        assert!(!denied.status().is_success());
+        assert_eq!(storage.read_run_events(&run_id).await.unwrap(), events);
 
         for _ in 0..2 {
-            let closed = unary(close_procedure, coordinator_token)
-                .body(close_request.clone())
-                .send()
-                .await
-                .unwrap();
+            use azami_protocol::azami::v1::{
+                ExecuteFormationEntryResponse, execute_formation_entry_response::Result as Reply,
+            };
+            let closed = close("pane", "session").await;
             assert_eq!(closed.status(), StatusCode::OK);
-            let closed: CloseAssignmentResponse =
+            let result: ExecuteFormationEntryResponse =
                 connectrpc::codec::decode_proto(&closed.bytes().await.unwrap()).unwrap();
+            let Some(Reply::ClosedTask(closed)) = result.result else {
+                panic!("expected Task closure");
+            };
             assert_eq!(closed.run_id, run_id.0);
             assert_eq!(closed.assignment_id, assigned.assignment_id);
         }
@@ -1783,6 +1771,52 @@ pub(crate) mod tests {
                 task: TaskId(assigned.assignment_id),
             },
         );
+
+        for (procedure, body) in [
+            (
+                "FormationService/CancelAssignment",
+                connectrpc::codec::encode_proto(&CancelAssignmentRequest {
+                    command_id: "cancel-retired".into(),
+                    run_id: run_id.0.clone(),
+                    assignment_id: close_request.assignment_id.clone(),
+                    reason: "Fixture cancellation".into(),
+                    ..Default::default()
+                })
+                .unwrap(),
+            ),
+            (
+                "FormationService/RenameTeam",
+                connectrpc::codec::encode_proto(&RenameTeamRequest {
+                    command_id: "rename-retired".into(),
+                    team_id: run_id.0.clone(),
+                    name: "fixture-renamed".into(),
+                    ..Default::default()
+                })
+                .unwrap(),
+            ),
+            (
+                "FormationService/EndRun",
+                connectrpc::codec::encode_proto(&EndRunRequest {
+                    run_id: run_id.0.clone(),
+                    command_id: "end-retired".into(),
+                    ..Default::default()
+                })
+                .unwrap(),
+            ),
+        ] {
+            let response = unary(procedure, coordinator_token)
+                .body(body)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::UNAUTHORIZED, "{procedure}");
+            let detail: serde_json::Value =
+                serde_json::from_str(&response.text().await.unwrap()).unwrap();
+            assert_eq!(
+                detail["message"], "Caller credential rejected",
+                "{procedure}"
+            );
+        }
 
         for (token, run) in [
             (assignee_token, run_id.0.as_str()),
@@ -1799,7 +1833,7 @@ pub(crate) mod tests {
                 .send()
                 .await
                 .unwrap();
-            assert_eq!(response.status(), StatusCode::FORBIDDEN);
+            assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
         }
         assert_eq!(storage.read_run_events(&run_id).await.unwrap(), settled);
     }

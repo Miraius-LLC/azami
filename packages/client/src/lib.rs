@@ -1909,7 +1909,7 @@ impl Client {
         })
     }
 
-    /// Rename an explicitly identified Team through the selected credential.
+    /// Rename an explicitly identified Team as its Operator.
     ///
     /// # Errors
     /// Returns a classified authority, intent or transport failure.
@@ -1951,7 +1951,7 @@ impl Client {
         .await
     }
 
-    /// End a Run using the authenticated caller's existing credential.
+    /// End a Run as its Operator.
     pub async fn end_run(&self, request: EndRunRequest) -> Result<EndRunResponse, ClientError> {
         self.formation_unary(
             ReplayPolicy::Mutation,
@@ -2005,7 +2005,7 @@ impl Client {
         .await
     }
 
-    /// Cancel open work as its Run Operator or current coordinator.
+    /// Cancel open work as its Run Operator.
     pub async fn cancel_task(
         &self,
         request: CancelAssignmentRequest,
@@ -2016,28 +2016,6 @@ impl Client {
             |error| self.classify_ledger_write_rpc_error(error, false),
             async |client, options| match client
                 .cancel_assignment_with_options(request.clone(), options)
-                .await
-            {
-                Ok(response) => Ok(Ok(response.into_owned())),
-                Err(error) => task_completion_rejection(error),
-            },
-        )
-        .await?
-    }
-
-    /// Accept a recorded result as the current coordinator.
-    ///
-    /// Recover an uncertain outcome with the original command ID and actor.
-    pub async fn close_task(
-        &self,
-        request: CloseAssignmentRequest,
-    ) -> Result<CloseAssignmentResponse, TaskCompletionError> {
-        self.formation_unary(
-            ReplayPolicy::Mutation,
-            None,
-            |error| self.classify_ledger_write_rpc_error(error, false),
-            async |client, options| match client
-                .close_assignment_with_options(request.clone(), options)
                 .await
             {
                 Ok(response) => Ok(Ok(response.into_owned())),

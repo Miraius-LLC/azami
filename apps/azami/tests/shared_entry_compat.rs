@@ -2509,9 +2509,9 @@ async fn check_task_completion(database: Option<&str>) {
     }
     task_completion_samples(candidate, candidate, database, "new", [0, 1]).await;
     if database.is_none()
-        && let Some(old) = baseline.as_deref()
+        && let Some(previous) = std::env::var_os("AZAMI_TEST_RETIREMENT_CLI").map(PathBuf::from)
     {
-        task_completion_samples(candidate, old, None, "preceding-cli", [0]).await;
+        task_completion_samples(candidate, &previous, None, "preceding-shared-cli", [0]).await;
     }
 }
 
@@ -2524,6 +2524,11 @@ async fn task_completion_samples(
 ) {
     let (mut fixture, mut worker, herdr) = seated_fixture(server, database, None).await;
     let trace = fixture.trace.as_ref().unwrap();
+    if arm == "preceding-shared-cli" {
+        trace.take_all();
+        successful_member(&fixture, cli, PANE, &["pane", "list"], None).await;
+        assert_eq!(trace.take_all(), [PREPARE_ENTRY, EXECUTE_ENTRY]);
+    }
     if arm == "new" && database.is_none() {
         trace.take_all();
         trace.take_requests();
@@ -2580,7 +2585,7 @@ async fn task_completion_samples(
             if operation == "cancel" {
                 assert_eq!(result["result"]["notice"]["task_id"], task);
             }
-            if arm == "new" {
+            if arm != "old" {
                 assert_eq!(paths, [PREPARE_ENTRY, EXECUTE_ENTRY]);
                 assert_eq!(counts, (1, 2));
                 let retry = successful_member(&fixture, cli, PANE, &args, None).await;
@@ -3024,9 +3029,10 @@ async fn check_team_mutations(database: Option<&str>) {
         assert_eq!(current, previous);
     }
     if database.is_none()
-        && let Some(old) = baseline.as_deref()
+        && let Some(previous) = std::env::var_os("AZAMI_TEST_RETIREMENT_CLI").map(PathBuf::from)
     {
-        let mixed = team_mutation_samples(candidate, old, None, "preceding-cli", 1).await;
+        let mixed =
+            team_mutation_samples(candidate, &previous, None, "preceding-shared-cli", 1).await;
         assert_eq!(mixed.as_slice(), &current[..2]);
     }
 }
@@ -3088,7 +3094,7 @@ async fn team_mutation_samples(
             if operation == "rename" {
                 assert_eq!(result["result"]["team_name"], name);
             }
-            if arm == "new" {
+            if arm != "old" {
                 assert_eq!(paths, [PREPARE_ENTRY, EXECUTE_ENTRY]);
                 assert_eq!(counts, (1, 2));
                 if operation == "rename" {
