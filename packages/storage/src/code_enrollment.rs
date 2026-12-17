@@ -206,6 +206,10 @@ struct Row {
 }
 
 impl Row {
+    fn unapproved_code_expired(&self) -> bool {
+        self.state == State::Expired && self.record.authority.is_none()
+    }
+
     fn attempt(&self) -> Attempt {
         Attempt {
             id: self.id.clone(),
@@ -422,7 +426,7 @@ impl Operation<'_, '_> {
             {
                 return Ok(Err(Refusal::IntentConflict));
             }
-            if self.now >= row.deadline {
+            if self.now >= row.deadline && !row.unapproved_code_expired() {
                 return Ok(Err(Refusal::RequesterProofRejected));
             }
             return Ok(Ok(self.started(&row)));
@@ -641,7 +645,8 @@ impl Operation<'_, '_> {
     ) -> Result<Verdict, LedgerError> {
         let mut row = db::lookup(self.tx, self.registry.origin, proof.lookup).await?;
         let valid = row.as_ref().is_some_and(|row| {
-            proof.requester.is_some_and(|proof| row.binds(proof)) && self.now < row.deadline
+            proof.requester.is_some_and(|proof| row.binds(proof))
+                && (self.now < row.deadline || row.unapproved_code_expired())
         });
         let recovery = valid
             && row

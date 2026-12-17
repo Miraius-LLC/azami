@@ -49,13 +49,17 @@ pub struct Config {
     pub(crate) database_url: Option<SecretString>,
     pub(crate) tls: Option<(PathBuf, PathBuf)>,
     pub(crate) token_hashes: TokenHashes,
-    pub(crate) enrollment_code_key: Option<TokenHash>,
+    enrollment_code_key: Option<TokenHash>,
     pub(crate) enrollment_recovery_required: bool,
     credential_lifetimes: ServerCredentialLifetimes,
     pub(crate) formation_entry_capacity: Option<std::num::NonZeroUsize>,
     worker_lease_timeout: std::time::Duration,
     pub(crate) delivery_input_timing: DeliveryInputTiming,
 }
+
+#[derive(Debug, thiserror::Error)]
+#[error("Could not generate the enrollment code key")]
+struct EnrollmentKeyGeneration;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum ListenerConfigError {
@@ -138,6 +142,18 @@ impl Config {
     #[must_use]
     pub fn deployment_file(&self) -> Option<&Path> {
         self.deployment_file.as_deref()
+    }
+
+    pub(crate) fn startup_enrollment_code_key(&self) -> io::Result<Option<TokenHash>> {
+        if self.tls.is_none() || self.token_hashes.client.is_none() {
+            return Ok(None);
+        }
+        if let Some(key) = self.enrollment_code_key {
+            return Ok(Some(key));
+        }
+        let mut key = [0; 32];
+        getrandom::fill(&mut key).map_err(|_| io::Error::other(EnrollmentKeyGeneration))?;
+        Ok(Some(key))
     }
 
     /// Whether the original server environment supplied the Ledger URL.

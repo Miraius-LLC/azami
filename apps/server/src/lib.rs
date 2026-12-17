@@ -675,6 +675,7 @@ async fn serve_inner(
         None => None,
     };
     let database_url = database_url(&mut config, remote)?;
+    let enrollment_code_key = config.startup_enrollment_code_key()?;
 
     #[cfg(unix)]
     let mut sigterm = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
@@ -717,7 +718,7 @@ async fn serve_inner(
     storage.configure_enrollment_registry(
         config.token_hashes.client.as_ref(),
         config.token_hashes.worker.as_ref(),
-        config.enrollment_code_key.as_ref(),
+        enrollment_code_key.as_ref(),
         config.enrollment_recovery_required,
     ).await.map_err(|_| invalid("Enrollment registry configuration conflicts with existing credentials or requires recovery reset"))?;
     let storage = Arc::new(storage);
@@ -760,10 +761,7 @@ async fn serve_inner(
             config.credential_lifetimes(),
             config.token_hashes,
         )
-        .with_code_enrollment(
-            config.enrollment_code_key,
-            config.enrollment_recovery_required,
-        )
+        .with_code_enrollment(enrollment_code_key, config.enrollment_recovery_required)
         .with_delivery_input_timing(config.delivery_input_timing)
         .with_formation_entry_capacity(config.formation_entry_capacity)
         .with_server_phase(phase.subscribe()),

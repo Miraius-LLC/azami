@@ -61,6 +61,10 @@ nonce up to four total draws in the creation transaction. On exhaustion
 return a typed retryable failure without assigning a duplicate code or
 resetting the caller's budget. Rotation of the code-index key invalidates
 unapproved codes. Existing proof-bound approvals are unaffected.
+A TLS Server with a deployment Operator generates a 32-byte key in memory
+at every startup unless the deployment supplies an explicit key. The
+Ledger stores the key ID. A requester who proves ownership of an expired
+unapproved attempt receives `Expired` and can start a new registration.
 
 Use one enrollment admission implementation backed by the existing
 registry, writer fence and database time. Evaluate the following

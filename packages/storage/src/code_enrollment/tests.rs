@@ -370,15 +370,18 @@ async fn check_registry(url: &str) {
         .await,
     );
     db::set_fixture_deadline(&storage, &pending.attempt.id, 0).await;
-    assert!(matches!(
-        call(
-            &storage,
-            "expired",
-            Request::Poll(proof(&pending.attempt.id))
+    assert_eq!(
+        attempt(
+            call(
+                &storage,
+                "expired",
+                Request::Poll(proof(&pending.attempt.id)),
+            )
+            .await
         )
-        .await,
-        Err(Refusal::RequesterProofRejected)
-    ));
+        .state,
+        State::Expired
+    );
     assert_eq!(
         started(
             call(
@@ -418,6 +421,10 @@ async fn check_registry(url: &str) {
     assert_eq!(old.attempt.id, pending.attempt.id);
     assert_eq!(old.attempt.state, State::Expired);
     assert!(old.code.is_none());
+    assert_eq!(
+        attempt(call(&storage, "code-key", Request::Poll(proof(&old.attempt.id))).await),
+        old.attempt
+    );
     assert!(
         storage
             .authenticate_enrolled_client(ORIGIN, &[18; 32])
