@@ -75,7 +75,7 @@ because repository tools own Git evidence and Integration.
 ## 5. Phase 1 acceptance
 
 - [ ] 5.1 Follow the documented install and setup flow on one x86-64 Linux
-  Node and two Arm64 macOS Nodes on one tailnet. Run the
+  Node and two Arm64 macOS Nodes on one Tailscale network (tailnet). Run the
   [Phase 1 acceptance checks](../../../docs/adr/0007-phase-1-scope-and-central-server.md#phase-1-acceptance)
   against one SQLite server with at least one Member in an existing Herdr
   session on each Node. Capture the Run, seating, cross-Node Delivery, report,
@@ -88,7 +88,7 @@ because repository tools own Git evidence and Integration.
 
 - [x] 6.1 Create `packages/application` in v0.0.2 for the shared lifecycle operations used by server entry points serving CLI and picker clients.
 
-The MCP lifecycle entry points are tracked in
+The Model Context Protocol (MCP) lifecycle entry points are tracked in
 [MCP tools task 2.1](../define-mcp-tools/tasks.md#2-serve-the-phase-1-tools).
 
 - [x] 6.2 Implement atomic initial seating and apply-plan commands with authenticated Operator and Member identities, per-seat observation checks, explicit transfers and reseats, and scoped seating-plan revisions. Exercise the Member identity boundary with test inputs.

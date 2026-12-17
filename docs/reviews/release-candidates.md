@@ -32,15 +32,15 @@ is the baseline; stable comparator and plugin baseline selection remain unchange
   new version-parser tests. Moving the test module below production items fixed
   the issue; the final workspace check result is recorded below.
 
-The pinned reusable platform workflow's setup hook is inspected at
-[its exact source revision](https://github.com/fujimogn/develop-tools-action/blob/7ce51359bd9e1d0aada850bf83836bf35f2f0608/.github/workflows/platform-check.yml).
-It runs the repository setup command before nextest, allowing each called platform
+The [reusable platform verification workflow at the inspected revision](https://github.com/fujimogn/develop-tools-action/blob/7ce51359bd9e1d0aada850bf83836bf35f2f0608/.github/workflows/platform-check.yml)
+runs the repository setup command before nextest, allowing each called platform
 to reject a checkout SHA mismatch. Actual hosted runner execution remains unexecuted.
 
 ## Release evidence still required
 
-Fixture success is not public channel or candidate runtime evidence. Real two-platform
-archive/attestation installation, the project owner's daily use, public latest/tap invariants,
+Fixture success is not public channel or candidate runtime evidence. Real
+archive and attestation installation on both platforms, maintainer records of routine
+use on the exact development and candidate revisions, public latest and tap checks,
 and candidate-specific SQLite/PostgreSQL upgrade/rollback exercises remain
 unexecuted. No in-place RC-to-0.0.2 downgrade is promised without old-reader evidence.
 The record template requires backup-only recovery with a stated data-loss cutoff

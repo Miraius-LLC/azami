@@ -3,7 +3,8 @@
 ## Why
 
 Give users one approval to add a machine to a deployment, whether it
-already trusts a public CA, tailnet endpoint, or provisioned private CA.
+already trusts a public CA, a Tailscale network (tailnet) endpoint, or a
+provisioned private CA.
 
 ## What Changes
 

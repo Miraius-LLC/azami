@@ -2,15 +2,16 @@
 
 ## Context
 
-Base `67cc2684` includes shared command entry and `06793289`. The
+Base `67cc2684` includes [shared command entry](../share-formation-command-entry/proposal.md) and `06793289`. The
 latter fixed the in-process cursor reset. `TaskWaitState::request` uses
 the server token while paging and the last consumed page's sequence at
 the tail. `consume` advances the page only after processing it. The same
 invocation already avoids fetching consumed pages again at the CLI
 boundary. However, the Server still reads and replays the full Team
 history for each page, then reads and replays it again for nonempty
-pages to authorize the retained-body query. This distinction matters
-for Do 6 and for assessing the remaining database work.
+pages to authorize the retained-body query. This separates the
+[Task wait cursor fix](../../../docs/research/whole-system-review-2026-12-15.md#do-in-order)
+from the remaining Server-side history reads and replays.
 [Wait state](../../../apps/cli/src/task_wait.rs#L112),
 [prepared reader](../../../apps/server/src/workers/formation_entry.rs#L853),
 [report read](../../../packages/application/src/run_reads.rs#L450).

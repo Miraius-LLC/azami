@@ -13,7 +13,7 @@ No fresh workflow, Herdr input, benchmark, build, or test was executed.
 
 ## Verified facts
 
-- **What works today.** An assignee can submit a question/blocker as stdin to
+- **What the CLI supported at `b132548`.** An assignee can submit a question/blocker as stdin to
   the historical Progress write for the selected Run, Member and Task, with `--kind progress`.
   Stdin is read once; empty input is rejected (`apps/cli/src/formation.rs:746`).
   The coordinator can wait with the wait command for the selected Run, coordinator and Task, with `--progress`, read the historical report reader with the same selectors, then
@@ -45,12 +45,12 @@ No fresh workflow, Herdr input, benchmark, build, or test was executed.
   Earlier reports stay with the old Task; reading both histories requires
   separate Task reads, with pagination as needed. A cancelled Task cannot
   accept further reports (`domain/formation/src/run.rs:1177`, `:1205`).
-- **Observed instance, not a frequency study.** During this investigation,
-  progress reporting on the original proposal Task returned
-  `task_already_closed`, exit 5; inbox showed it cancelled and replaced by this
-  research Task. This replacement changed scope deliberately, so it is not
-  evidence that a reply alone required cancellation. The coordinator described
-  repeated answer-only recreations today, but supplied no count, denominator,
+- **Observed cancellation and replacement on 2026-12-14.** A progress
+  write to a canceled proposal Task returned `task_already_closed`, exit 5.
+  The inbox showed a replacement Task with deliberately different scope.
+  This case does not establish that sending a reply alone required cancellation.
+  An operator separately reported repeated Task recreation just to send answers,
+  but supplied no count, denominator,
   elapsed times, or preserved sample set. Frequency and labor time are unmeasured;
   the two-invocation minimum above is code-derived, not timed.
 
