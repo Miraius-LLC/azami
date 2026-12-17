@@ -1699,6 +1699,7 @@ impl Storage {
             |_| confirm_connection(),
         )
         .await
+        .map(|admission| admission.map(|admission| admission.event_id))
     }
 
     /// Admits fenced input after revalidating the supplied Worker credential.
@@ -1713,7 +1714,7 @@ impl Storage {
         (lease_ms, grace_ms): (i64, i64),
         credential: Option<WorkerCredential<'_>>,
         confirm_connection: impl FnOnce(Option<&SeatBinding>) -> Result<(), LedgerError> + Send,
-    ) -> Result<Option<String>, LedgerError> {
+    ) -> Result<Option<CommittedDeliveryInput>, LedgerError> {
         let DeliveryInputBinding {
             generation,
             expected_session_id,
@@ -1793,19 +1794,23 @@ impl Storage {
                 .apply(&entry.event)
                 .map_err(LedgerError::DeliveryTransition)?;
             append_worker_event_in_write(&mut transaction, &entry).await?;
-            if projection.is_message_notice(delivery) {
-                message_notices::admit(&mut transaction, delivery, occurred_at).await?;
+            let is_notice = projection.is_message_notice(delivery);
+            let mut validity_ms = lease_ms;
+            if is_notice {
+                let deadline = message_notices::admit(&mut transaction, delivery, occurred_at).await?;
+                validity_ms = validity_ms.min(deadline.saturating_sub(occurred_at));
             }
+            let validity_ms = u64::try_from(validity_ms).map_err(|_| LedgerError::InvalidCommand)?;
             // The writer excludes closure until commit. Decide admission while
             // the connection is still current, after any awaited ledger work.
             confirm_connection(
-                if projection.is_message_notice(delivery) {
+                if is_notice {
                     projection.message_notice_destination(delivery)
                 } else {
                     projection.delivery_destination(delivery)
                 },
             )?;
-            Ok(Some(event_id))
+            Ok(Some(CommittedDeliveryInput { event_id, validity_ms }))
         }
         .await;
         transaction.finish(outcome).await
@@ -1874,6 +1879,13 @@ impl Storage {
             }
         }
     }
+}
+
+/// A durable input admission with a lease capped by any notice deadline.
+#[derive(Debug, PartialEq, Eq)]
+pub struct CommittedDeliveryInput {
+    pub event_id: String,
+    pub validity_ms: u64,
 }
 
 /// A fenced Delivery whose unchanged destination may accept a replacement offer.

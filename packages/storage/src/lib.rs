@@ -28,9 +28,9 @@ pub use ledger::rebind::{MemberRebind, RebindAuthority, RebindOutcome, RebindRef
 pub use ledger::team_names::TeamRename;
 pub use ledger::write_secrets::contains_ledger_secret;
 pub use ledger::{
-    ActiveMemberSeat, CancellationOffer, DeliveryRecoveryCandidate, DeliveryReoffer, LedgerActor,
-    LedgerCommandResult, LedgerError, LedgerEvent, MessageNoticeOffer, NewLedgerEvent,
-    SeatingCommand, seating_entries,
+    ActiveMemberSeat, CancellationOffer, CommittedDeliveryInput, DeliveryRecoveryCandidate,
+    DeliveryReoffer, LedgerActor, LedgerCommandResult, LedgerError, LedgerEvent,
+    MessageNoticeOffer, NewLedgerEvent, SeatingCommand, seating_entries,
 };
 pub use ledger::{continuation, managed_restart};
 #[doc(hidden)]

@@ -156,19 +156,24 @@ are several. The eight-digit reference is an explicit trade-off for shorter
 routine notices. A visible marker can be copied in the same session, and
 hashing the reference does not make its 32 bits stronger.
 
-Include a live private Message of up to 2 KiB after admission when the
-verified native route can send it privately. It can persist in that agent's
-conversation history. Larger or unavailable bodies keep the scoped read
-command. The private input permit ends at the earliest of the input lease,
+On the verified Codex queue route, include a live private Message of up to
+2 KiB after admission. It can persist in that agent's conversation history.
+Larger or unavailable bodies keep the scoped read command. The Claude Code
+session socket uses the same read-command notice without requesting the body,
+so it stays compact when a remote client displays the entire input. The private input permit ends at the earliest of the input lease,
 notice deadline, and body expiry. Before sending bytes, the Worker checks
 that deadline again and reports definitive non-submission if it elapsed. The Codex adapter sends JSON-RPC directly to the protected local
 App Server WebSocket on Unix and verifies the socket peer's user. If the
 default control socket is absent, an App Server on stdio queues the input
 for a standalone session using the same thread ID and persisted queue.
-Neither route puts bodies in argv. An invalid socket never triggers a
-second route. [Codex queue implementation](https://github.com/openai/codex/blob/rust-v0.178.0/codex-rs/tui/src/session_queue_commands.rs). Claude Code uses
-its verified session socket. An enqueue acknowledgement does not record
-a receipt. The native TurnStarted hook still establishes the receipt.
+Neither Codex transport puts bodies in argv. An invalid socket never triggers
+a second route. [Codex queue implementation](https://github.com/openai/codex/blob/rust-v0.178.0/codex-rs/tui/src/session_queue_commands.rs).
+An enqueue acknowledgement does not record a receipt. The native TurnStarted
+hook still establishes the receipt.
+
+The Message sender label abbreviates generated `member-` IDs with 64
+lowercase hexadecimal digits to the first eight digits followed by an
+ellipsis. Replies use the full sender ID returned by `message read --json`.
 
 With the rendered Japanese fixtures, a Message pointer falls from 144 to
 85 Unicode characters, or 56 when the nine-character sample body is

@@ -1254,13 +1254,15 @@ pub mod native_input {
             } else {
                 None
             };
+            let accepts_private_body = route == NativeRoute::SessionQueue
+                && offer.purpose.as_known() == Some(DeliveryPurpose::TeamMessage);
             let begin = async || {
                 worker
                     .begin_delivery_input_with_body(
                         &offer.delivery_id,
                         &binding.0,
                         &event,
-                        offer.purpose.as_known() == Some(DeliveryPurpose::TeamMessage),
+                        accepts_private_body,
                     )
                     .await
             };
@@ -1290,7 +1292,9 @@ pub mod native_input {
                 AdmissionStep::BeginInput,
                 result,
             )?;
-            let private_body = private_body.as_deref().filter(|body| body.len() <= 2048);
+            let private_body = private_body
+                .as_deref()
+                .filter(|body| accepts_private_body && body.len() <= 2048);
             let text = if compact_reference.is_some() || private_body.is_some() {
                 Some(render_native_delivery_text(
                     &offer,
@@ -1635,7 +1639,7 @@ pub mod native_input {
                 display_address(
                     &message.source_team_name,
                     &message.source_team_id,
-                    &message.source_member_id,
+                    &message_sender_label(&message.source_member_id),
                 )
             };
             let address = if short.is_some() {
@@ -1720,6 +1724,20 @@ pub mod native_input {
             )
             .map_err(|_| ClientError::InvalidConfiguration)?;
         Ok(append_frame(&format!("{header}\n\n{}", message.body)))
+    }
+
+    fn message_sender_label(member: &str) -> Cow<'_, str> {
+        match member.strip_prefix("member-") {
+            Some(suffix)
+                if suffix.len() == 64
+                    && suffix
+                        .bytes()
+                        .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f')) =>
+            {
+                Cow::Owned(format!("member-{}…", &suffix[..8]))
+            }
+            _ => Cow::Borrowed(member),
+        }
     }
 
     fn display_address(name: &str, team: &str, member: &str) -> String {
@@ -3067,6 +3085,18 @@ printf '%s\n' '{"id":2,"result":{}}'
             )
         }
 
+        fn begin_input_request(accepts_private_body: bool) -> Vec<u8> {
+            let mut request = Vec::new();
+            append_fixture_field(&mut request, 0x0a, b"delivery");
+            append_fixture_field(&mut request, 0x12, BINDING.as_bytes());
+            append_fixture_field(&mut request, 0x1a, b"generation");
+            append_fixture_field(&mut request, 0x22, b"bind");
+            if accepts_private_body {
+                request.extend([0x28, 1]);
+            }
+            request
+        }
+
         #[tokio::test]
         async fn existing_receipt_outcome_and_oversized_payload_keep_safe_guidance() {
             for (recorded, language) in [
@@ -4044,6 +4074,7 @@ printf '%s\n' '{"id":1,"result":{}}'"#,
                     true,
                     "small private body".to_owned(),
                 ),
+                ("1a2b3c4d", Some("é".repeat(1024)), true, "é".repeat(1024)),
                 (
                     "1a2b3c4d",
                     Some("x".repeat(2049)),
@@ -4121,7 +4152,8 @@ printf '%s\n' '{"id":1,"result":{}}'"#,
                 assert!(!text.contains(&"x".repeat(2049)));
                 assert!(!transcript.contains("assignment body"));
                 assert!(!transcript.contains("azami task write"));
-                server.await.unwrap();
+                let requests = server.await.unwrap();
+                assert_eq!(requests[1], begin_input_request(true));
             }
         }
 
@@ -4183,6 +4215,207 @@ printf '%s\n' '{"id":1,"result":{}}'"#,
                 server.await.unwrap();
             }
             assert!(!dir.path().join("transcript").exists());
+        }
+
+        #[test]
+        fn message_sender_label_preserves_ordinary_member_ids() {
+            for member in [
+                "lead".to_owned(),
+                "member-8".into(),
+                format!("member-{}", "f".repeat(63)),
+                format!("member-{}", "G".repeat(64)),
+            ] {
+                assert_eq!(message_sender_label(&member), member);
+            }
+        }
+
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        #[tokio::test]
+        async fn claude_uses_a_read_notice_without_requesting_the_private_body() {
+            use tokio::{io::AsyncReadExt as _, net::UnixListener};
+
+            let directory = tempfile::tempdir_in("/tmp").unwrap();
+            let path = directory.path().join("peer.sock");
+            let listener = UnixListener::bind(&path).unwrap();
+            let mut bind = bind_ack();
+            bind.3.extend([0x10, 1]);
+            let mut admission = admit();
+            // An unsolicited body must not appear on the socket either.
+            append_fixture_field(&mut admission.3, 0x1a, b"private fixture body");
+            let (worker, server) = connect_fixture_worker(vec![bind, admission]).await;
+
+            let mut offer = offer();
+            offer.assignment_id.clear();
+            offer.purpose = DeliveryPurpose::TeamMessage.into();
+            offer.short_reference = "1a2b3c4d".into();
+            let message = offer.message.get_or_insert_default();
+            message.message_id = format!("message:message-write-1a2b3c4d{}", "0".repeat(56));
+            message.body.clear();
+            message.source_team_id = "run:source-team".into();
+            message.source_team_name = "source-team".into();
+            message.source_member_id = format!("member-01234567{}", "a".repeat(56));
+            let gate = DeliveryInputGate::for_offer(&offer, "generation");
+            let host = Host {
+                agent: "claude",
+                changes: AtomicUsize::new(0),
+                replace_after_selection: false,
+                failed_lookups: 0,
+                lookup_delay: Duration::ZERO,
+                socket: Some(NativeSocket {
+                    path,
+                    process_id: std::process::id(),
+                    #[cfg(target_os = "macos")]
+                    process_generation: std::num::NonZeroU64::MIN,
+                    #[cfg(target_os = "macos")]
+                    identity: NativeSessionIdentity {
+                        target: TargetId("pane".into()),
+                        binding: SessionId(BINDING.into()),
+                        agent_label: "claude".into(),
+                        id: SESSION.into(),
+                    },
+                }),
+            };
+            handle_offer_with(
+                &host,
+                &runtime_catalog(Language::English).unwrap(),
+                &worker,
+                &gate,
+                offer,
+                Duration::from_secs(3),
+                async |_, _| panic!("Claude cannot select the queue"),
+            )
+            .await
+            .unwrap();
+            let requests = server.await.unwrap();
+            assert_eq!(requests[1], begin_input_request(false));
+            let (mut peer, _) = tokio::time::timeout(Duration::from_secs(1), listener.accept())
+                .await
+                .unwrap()
+                .unwrap();
+            let mut bytes = Vec::new();
+            peer.read_to_end(&mut bytes).await.unwrap();
+            let wire: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(wire["session_id"], SESSION);
+            let text = wire["message"]["content"]
+                .as_str()
+                .unwrap()
+                .strip_prefix(CLAUDE_MESSAGE_PREFIX)
+                .unwrap()
+                .strip_suffix(CLAUDE_MESSAGE_SUFFIX)
+                .unwrap();
+            let receipt = DeliveryFrame::reference(text).unwrap();
+            assert_eq!(receipt.len(), 8);
+            assert!(receipt.bytes().all(|byte| byte.is_ascii_hexdigit()));
+            assert_eq!(
+                text,
+                format!(
+                    "Private Message · source-team/member-01234567…
+azami message read 1a2b3c4d
+
+[azami-delivery:v3 {receipt}]"
+                )
+            );
+        }
+
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        #[tokio::test]
+        async fn expired_claude_notice_admission_reports_not_sent_without_opening_the_socket() {
+            use tokio::net::UnixListener;
+
+            let directory = tempfile::tempdir_in("/tmp").unwrap();
+            let path = directory.path().join("peer.sock");
+            let listener = UnixListener::bind(&path).unwrap();
+            let mut admission = admit();
+            // Model a body-free notice with at most 10 ms left of its lease.
+            admission.3 = b"\x10\x0a\x0a\x09admission".to_vec();
+            let (worker, server) = connect_fixture_worker(vec![admission, deferral_ack()]).await;
+
+            let mut offer = offer();
+            offer.assignment_id.clear();
+            offer.purpose = DeliveryPurpose::TeamMessage.into();
+            let gate = DeliveryInputGate::for_offer(&offer, "generation");
+            let target = TargetId("pane".into());
+            let binding = SessionId(BINDING.into());
+            let identity = NativeSessionIdentity {
+                target: target.clone(),
+                binding: binding.clone(),
+                id: SESSION.into(),
+                agent_label: "claude".into(),
+            };
+            let socket = NativeSocket {
+                path,
+                process_id: std::process::id(),
+                #[cfg(target_os = "macos")]
+                process_generation: std::num::NonZeroU64::MIN,
+                #[cfg(target_os = "macos")]
+                identity: identity.clone(),
+            };
+            let host = Host {
+                agent: "claude",
+                socket: Some(socket.clone()),
+                changes: AtomicUsize::new(0),
+                replace_after_selection: false,
+                failed_lookups: 0,
+                lookup_delay: Duration::ZERO,
+            };
+            let native = SelectedInput {
+                offer: &offer,
+                host: &host,
+                identity,
+                endpoint: Endpoint::Claude(socket),
+            };
+            let attempt_deadline = Instant::now() + Duration::from_secs(3);
+            let disposition = route_delivery(
+                &gate,
+                &native,
+                NativeRoute::SessionSocket,
+                Submission {
+                    target: &target,
+                    expected_session: &binding,
+                    text: "Private Message · fixture/member",
+                    deadline: attempt_deadline,
+                },
+                async {
+                    let permit = worker
+                        .begin_delivery_input("delivery", BINDING, "bind")
+                        .await?;
+                    // Hold the acknowledged permit until the notice deadline has
+                    // passed while the Worker's overall attempt can still run.
+                    let expiry = permit
+                        .deadline_for("delivery", BINDING, "generation")
+                        .unwrap();
+                    tokio::time::sleep_until(expiry.into()).await;
+                    assert!(permit.is_expired());
+                    assert!(Instant::now() < attempt_deadline);
+                    Ok(permit)
+                },
+            )
+            .await
+            .unwrap()
+            .unwrap();
+            assert_eq!(
+                disposition,
+                DeliveryDisposition::Deferred {
+                    route: NativeRoute::SessionSocket,
+                    reason: DeferralReason::DeadlineExpired,
+                    delivery_id: "delivery".into(),
+                    admission_event_id: Some("admission".into()),
+                }
+            );
+            assert_eq!(
+                listener.into_std().unwrap().accept().unwrap_err().kind(),
+                std::io::ErrorKind::WouldBlock
+            );
+            assert_eq!(
+                disposition.persist_deferral(&worker).await,
+                Ok(Some("deferred".into()))
+            );
+            let requests = server.await.unwrap();
+            assert_eq!(requests[0], begin_input_request(false));
+            assert_eq!(
+                requests[1],
+                delivery_deferral_request(b"\x20\x03\x2a\x09admission\x32\x04\x08\x02\x10\x01")
+            );
         }
 
         #[cfg(any(target_os = "linux", target_os = "macos"))]

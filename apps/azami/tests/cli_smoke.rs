@@ -6932,14 +6932,15 @@ mod worker_connection {
                     .and_then(|suffix| suffix.get(..8))
                     .expect("generated Message identity");
                 assert_eq!(offer.short_reference, reference);
+                assert!(!rendered.contains(PRIVATE_TEXT));
+                let read_command = format!("azami message read {reference}");
                 assert_eq!(
                     rendered
                         .lines()
-                        .filter(|line| *line == PRIVATE_TEXT)
+                        .filter(|line| *line == read_command)
                         .count(),
                     1
                 );
-                assert!(!rendered.contains("azami message read"));
                 let body = rendered
                     .strip_prefix("<cross-session-message from-mode=\"default\">\n")
                     .and_then(|body| body.strip_suffix("\n</cross-session-message>"))
@@ -6993,7 +6994,8 @@ mod worker_connection {
                     "notice ({language_flag}): {}",
                     rendered
                         .lines()
-                        .filter(|line| *line == "member-cli/leader"
+                        .filter(|line| line.contains("member-cli/leader")
+                            || *line == read_command
                             || line.starts_with("[azami-delivery:"))
                         .collect::<Vec<_>>()
                         .join("\n")
@@ -7188,9 +7190,23 @@ mod worker_connection {
                     let native: serde_json::Value = serde_json::from_slice(&notice).unwrap();
                     let rendered = native["message"]["content"].as_str().unwrap();
                     assert_eq!(native["session_id"], MessageFixtureHost::NATIVE_ID);
-                    assert_eq!(rendered.contains("azami message read"), operator_sender);
+                    let read_command = if offer.short_reference.is_empty() {
+                        format!(
+                            "azami message read '{}' --team='{target}'",
+                            message.message_id
+                        )
+                    } else {
+                        format!("azami message read {}", offer.short_reference)
+                    };
+                    assert_eq!(
+                        rendered
+                            .lines()
+                            .filter(|line| *line == read_command)
+                            .count(),
+                        1
+                    );
                     assert!(!rendered.contains("Reply by Message") && !rendered.contains("返信"));
-                    assert_eq!(rendered.contains(ANNOUNCEMENT), !operator_sender);
+                    assert!(!rendered.contains(ANNOUNCEMENT));
                     assert_eq!(rendered.contains("Operator"), operator_sender);
                     let mail = invoke_seated(
                         "work-a-pane",
