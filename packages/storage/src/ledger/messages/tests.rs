@@ -331,6 +331,14 @@ async fn short_message_references(storage: &Storage) {
         storage.read_message(local.scope(), reference).await,
         Err(MessageError::FullIdRequired)
     ));
+    assert!(matches!(
+        storage.lookup_message(sender.scope(), reference).await.unwrap(),
+        MessageOutcome::Recorded(result) if result.receipt == first
+    ));
+    assert!(matches!(
+        storage.lookup_message(recipient.scope(), reference).await,
+        Err(MessageError::FullIdRequired)
+    ));
     let later = send(storage, &sender, cross_team, "A later Message").await;
     let body = "A colliding Message for a different recipient";
     let prepared = existing_prepare(
@@ -424,6 +432,10 @@ async fn short_message_references(storage: &Storage) {
             .unwrap(),
         None
     );
+    assert!(matches!(
+        storage.lookup_message(sender.scope(), reference).await,
+        Err(MessageError::FullIdRequired)
+    ));
     let original_binding = recipient.binding.clone();
     let moved = SeatBinding {
         session_id: "short-destination-other-session".into(),
@@ -2392,6 +2404,13 @@ async fn coordinator_notice_rebind_preserves_schedule(storage: &Storage) {
             .await
             .unwrap()
     );
+    assert_eq!(
+        storage
+            .admitted_message_notice_body(&admitted_id, node)
+            .await
+            .unwrap(),
+        None
+    );
     let bind = fixture_event(
         &format!("worker-bind:{}:old-generation:1", admitted_id.0),
         &admitted_id,
@@ -2423,6 +2442,83 @@ async fn coordinator_notice_rebind_preserves_schedule(storage: &Storage) {
             .is_some()
     );
 
+    assert_eq!(
+        storage
+            .admitted_message_notice_body(&admitted_id, node)
+            .await
+            .unwrap()
+            .map(|(body, _)| body)
+            .as_deref(),
+        Some("Admitted")
+    );
+    assert_eq!(
+        storage
+            .admitted_message_notice_body(&admitted_id, "different-node")
+            .await
+            .unwrap(),
+        None
+    );
+    for (set_expiry, reset_expiry) in [
+        (
+            "UPDATE azami_message_notices SET deadline_ms = $1 WHERE delivery_id = $2",
+            "SELECT deadline_ms FROM azami_message_notices WHERE delivery_id = $1",
+        ),
+        (
+            "UPDATE azami_messages SET expires_ms = $1 WHERE command_id = (SELECT command_id FROM azami_message_notices WHERE delivery_id = $2)",
+            "SELECT expires_ms FROM azami_messages WHERE command_id = (SELECT command_id FROM azami_message_notices WHERE delivery_id = $1)",
+        ),
+    ] {
+        let mut tx = storage.begin_ledger_write().await.unwrap();
+        let original: i64 = query!(&mut tx, |connection| sqlx::query_scalar::<_, i64>(
+            sqlx::AssertSqlSafe(reset_expiry)
+        )
+        .bind(&admitted_id.0)
+        .fetch_one(connection))
+        .unwrap();
+        let now = crate::ledger::database_time_ms(&mut tx).await.unwrap();
+        execute!(&mut tx, |connection| sqlx::query(sqlx::AssertSqlSafe(
+            set_expiry
+        ))
+        .bind(now + 10_000)
+        .bind(&admitted_id.0)
+        .execute(connection))
+        .unwrap();
+        tx.finish(Ok(())).await.unwrap();
+        let (_, remaining) = storage
+            .admitted_message_notice_body(&admitted_id, node)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            (1..=10_000).contains(&remaining),
+            "unexpected private body lease {remaining}"
+        );
+        let mut tx = storage.begin_ledger_write().await.unwrap();
+        execute!(&mut tx, |connection| sqlx::query(sqlx::AssertSqlSafe(
+            set_expiry
+        ))
+        .bind(1_i64)
+        .bind(&admitted_id.0)
+        .execute(connection))
+        .unwrap();
+        tx.finish(Ok(())).await.unwrap();
+        assert!(
+            storage
+                .admitted_message_notice_body(&admitted_id, node)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        let mut tx = storage.begin_ledger_write().await.unwrap();
+        execute!(&mut tx, |connection| sqlx::query(sqlx::AssertSqlSafe(
+            set_expiry
+        ))
+        .bind(original)
+        .bind(&admitted_id.0)
+        .execute(connection))
+        .unwrap();
+        tx.finish(Ok(())).await.unwrap();
+    }
     let mut tx = storage.begin_ledger_write().await.unwrap();
     for (sql, arg) in [
         (

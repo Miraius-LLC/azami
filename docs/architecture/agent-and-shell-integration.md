@@ -283,6 +283,15 @@ With the manifest linked in a development Herdr session, use
 Escape backs out of editing and review or closes the popup. An optional
 shortcut can bind the `azami.open` plugin action to any unused Herdr key.
 
+The picker is for human operation. Teams can read using the saved
+Operator credential. Opening the picker only reads, and any Operator
+write offered in the picker requires a person to confirm with a key
+inside the screen. An agent can invoke the Herdr action, and Herdr can
+instead open the picker as a regular pane that its pane API can inspect
+and control. Agents must follow Azami's rule against typing into
+windows, including driving either form of the picker with send-keys.
+The picker relies on that rule for the origin of keystrokes.
+
 ### Create a Team from Picker
 
 Open Picker from a vacant agent window on a machine with an active Worker

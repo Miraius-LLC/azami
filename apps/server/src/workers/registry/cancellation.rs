@@ -77,6 +77,7 @@ impl DeliveryRecovery {
             return Ok(Some(Delivery {
                 delivery_id: candidate.delivery.0.clone(),
                 run_id: candidate.run.0,
+                destination_team_name: candidate.team_name.unwrap_or_default(),
                 assignment_id: candidate.task.0,
                 member_id: candidate.member.0,
                 pane_id: candidate.destination.pane_id,
