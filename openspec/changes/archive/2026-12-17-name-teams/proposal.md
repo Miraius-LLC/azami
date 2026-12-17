@@ -41,5 +41,5 @@ Team creation, Team and Member selectors, the directory and status, the
 CLI help and diagnostics, and the application, protocol and ledger paths
 used to persist and resolve names. This design follows both
 [need reviews](../../../../docs/reviews/team-names-need-member-3.md) and the
-[independent review](../../../../docs/reviews/team-names-need-member-10.md),
+[independent review](../../../../docs/reviews/2026-12-15-team-names-need-review.md),
 with required names as the release decision.

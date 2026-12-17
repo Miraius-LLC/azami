@@ -1,9 +1,9 @@
 # Getting started
 
-Run `azami setup` to prepare the agent integrations, Herdr plugin, and
-Worker service. Use an [existing HTTPS server](#register-with-a-live-approval-code)
-or [try a local SQLite server](#try-a-local-sqlite-server). Both paths lead to
-the same walkthrough with two Codex agents in Herdr.
+Use an [existing HTTPS server](#register-with-a-live-approval-code) or
+[try a local SQLite server](#try-a-local-sqlite-server). Both paths use
+`azami setup` to prepare the agent integrations and Herdr plugin before
+seating two Codex agents in Herdr.
 
 ## Before you start
 
@@ -17,18 +17,30 @@ leave it open.
 
 Use an HTTPS server that supports code enrollment. Ask its administrator
 for the verified origin, including any nondefault port, and arrange for
-an Operator to approve your request. For a private CA, the administrator
-[exports a trust bundle](conventions/cli.md#setup-and-remote-access) with
-`azami server trust-export`. Run `azami worker trust-import FILE` with that
-verified bundle on each requesting or approving OS account that needs
-the private CA.
+an Operator to approve your request.
+
+If the server uses a private CA, the administrator exports its
+[configured public CA](conventions/cli.md#setup-and-remote-access) on the
+server host. Replace the example with the verified HTTPS origin:
+
+```sh
+azami server trust-export https://server.example:8443 --config server.toml > azami-trust.json
+```
+
+Transfer `azami-trust.json` through a trusted channel. Import it as each
+requesting or approving OS account that needs the private CA:
+
+```sh
+azami worker trust-import azami-trust.json
+```
 
 1. Run `azami setup` in a terminal. Select the Codex skills and receipt
    hooks, the Herdr plugin, and the Worker service, then review and apply.
    At registration, enter the verified HTTPS origin and choose Worker.
    Choose Operator and Worker if this account also needs Operator access.
-2. On the approving terminal, use the deployment's Operator credential
-   and run `azami approve https://server.example` with the same origin.
+2. On the approving terminal, use the saved Operator credential for that
+   origin or supply the deployment's Operator token via `AZAMI_TOKEN`.
+   Run `azami approve https://server.example:8443` with the same origin.
    Enter the request code, review the origin and effects, and enter the
    verification phrase from the requesting terminal's live screen.
 3. Check the Worker service with `azami worker status`, then
@@ -42,9 +54,9 @@ registration.
 
 | Registration | Request command |
 | --- | --- |
-| Worker | `azami worker join https://server.example --code` |
-| Operator and Worker | `azami login https://server.example --with-worker` |
-| Operator | `azami login https://server.example` |
+| Worker | `azami worker join https://server.example:8443 --code` |
+| Operator and Worker | `azami login https://server.example:8443 --with-worker` |
+| Operator | `azami login https://server.example:8443` |
 
 ## Try a local SQLite server
 
@@ -98,8 +110,10 @@ azami setup
 ```
 
 Select the Codex skills and receipt hooks and the Herdr plugin. Leave the
-Worker service unselected for this trial and skip any registration prompt.
-Start the Worker in this terminal and leave it running.
+Worker service unselected for this trial. At the Server URL prompt, keep
+the input line empty and press Ctrl+D to skip registration. Pressing Enter
+would accept the saved loopback URL. Start the Worker in this terminal and
+leave it running.
 
 ```sh
 herdr_socket=$(herdr status server --json | jq -er 'select(.running) | .socket') &&
@@ -198,19 +212,7 @@ azami task read TASK_ID --team first-review
   then in the local server terminal. The Ledger stays in `azami-preview/`.
 - For a managed Worker, see how to inspect or remove the service in the
   [macOS](worker-service.md) or [Linux](worker-service-linux.md) guide.
-  See [container deployment](operations/server.md#deploy-a-container) for
-  automatic server startup.
-- See [agent and shell integration](architecture/agent-and-shell-integration.md)
-  for agent skills, hook removal, and Claude Code.
-- For a named Herdr session, use `--session NAME` before each Herdr subcommand
-  and use its socket when starting the Worker. See [Herdr endpoint
-  selection](configuration.md#share-the-local-herdr-endpoint).
-- To expand beyond one machine, follow [HTTPS registration](#register-with-a-live-approval-code)
-  or [start with PostgreSQL](operations/server.md#start-with-postgresql).
-  For startup issues, see [server readiness](operations/server.md#check-readiness)
-  and [Worker connection notices](operations/server.md#worker-connection-notices).
-- For enrollment or Delivery errors, follow the command's recovery guidance
-  and see the [CLI conventions](conventions/cli.md#failure-codes-and-recovery).
+- To move beyond the local trial, see [Server deployment](operations/server.md).
 
 ## Install Azami
 
