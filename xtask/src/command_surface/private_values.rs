@@ -5,24 +5,85 @@ use std::{
     net::{IpAddr, Ipv4Addr},
 };
 
+const SEPARATORS: &[char] = &['=', ',', ';', '?', '#', '*', '(', ')'];
+
 pub(super) fn forms(line: &str) -> BTreeSet<&'static str> {
     let mut found = BTreeSet::new();
-    let delimiters = "`\"'<>(){}|=,;?#*、。：「」『』（）";
+    let delimiters = "`\"'<>{}|、。：「」『』（）";
     for token in
         line.split(|character: char| character.is_whitespace() || delimiters.contains(character))
     {
-        if home_path(token) {
-            found.insert("user home path");
+        // Establish the URL span before splitting assignments or prose punctuation.
+        // A URL's query and fragment can contain another host-shaped string.
+        let (plain, url) = split_url(token);
+        for word in plain.split(SEPARATORS) {
+            scan_bare(emphasis_content(word), &mut found);
         }
-        if let Some(host) = endpoint_host(token) {
-            if private_ip(host) {
-                found.insert("private IP address");
-            } else if private_dns_name(host) {
-                found.insert("private hostname");
+        if let Some((scheme, rest)) = url {
+            let location = rest.split(['?', '#']).next().unwrap_or(rest);
+            let authority = location.split('/').next().unwrap_or(location);
+            let endpoint = authority.rsplit('@').next().unwrap_or(authority);
+            let (host, _) = endpoint_parts(endpoint.trim_end_matches([')', ',', ';', '*']));
+            scan_host(host, &mut found);
+            if scheme.eq_ignore_ascii_case("file") && home_path(&location[authority.len()..]) {
+                found.insert("user home path");
             }
         }
     }
     found
+}
+
+fn split_url(token: &str) -> (&str, Option<(&str, &str)>) {
+    let token = emphasis_content(token);
+    if let Some((prefix, rest)) = token.split_once("://") {
+        let start = prefix
+            .rfind(|character| character == '[' || SEPARATORS.contains(&character))
+            .map_or(0, |index| index + 1);
+        let scheme = prefix[start..].trim_start_matches('_');
+        if scheme
+            .as_bytes()
+            .first()
+            .is_some_and(u8::is_ascii_alphabetic)
+            && scheme
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'-' | b'.'))
+        {
+            return (&prefix[..start], Some((scheme, rest)));
+        }
+    }
+    (token, None)
+}
+
+fn emphasis_content(token: &str) -> &str {
+    if token.starts_with('_') && token.ends_with('_') {
+        token.trim_matches('_')
+    } else {
+        token
+    }
+}
+
+fn scan_bare(token: &str, found: &mut BTreeSet<&'static str>) {
+    if home_path(token) {
+        found.insert("user home path");
+    }
+    let endpoint = match token.split_once('@') {
+        Some((user, endpoint)) if !user.contains([':', '/']) => endpoint,
+        _ => token,
+    };
+    let (host, suffix) = endpoint_parts(endpoint);
+    scan_host(host, found);
+    if suffix.is_some_and(home_path) && (dns_labels(host.trim_end_matches('.')) || ip(host).is_ok())
+    {
+        found.insert("user home path");
+    }
+}
+
+fn scan_host(host: &str, found: &mut BTreeSet<&'static str>) {
+    if private_ip(host) {
+        found.insert("private IP address");
+    } else if private_dns_name(host) {
+        found.insert("private hostname");
+    }
 }
 
 fn home_path(token: &str) -> bool {
@@ -46,46 +107,53 @@ fn home_path(token: &str) -> bool {
             .all(|character| character.is_alphanumeric() || matches!(character, '-' | '_' | '.'))
 }
 
-fn endpoint_host(token: &str) -> Option<&str> {
-    let authority = token
-        .split_once("://")
-        .map_or(token, |(_, rest)| rest)
-        .split('/')
-        .next()?;
-    let endpoint = authority.rsplit('@').next()?.trim_end_matches('.');
-    if let Some(bracketed) = endpoint.strip_prefix('[') {
-        return bracketed.split_once(']').map(|(host, _)| host);
+fn endpoint_parts(endpoint: &str) -> (&str, Option<&str>) {
+    if let Some(bracketed) = endpoint.strip_prefix('[')
+        && let Some((host, suffix)) = bracketed.split_once(']')
+    {
+        return (host, suffix.strip_prefix(':'));
     }
-
-    let endpoint = endpoint.trim_end_matches(']');
-    match endpoint.split_once(':') {
-        Some((host, port)) if port.bytes().all(|byte| byte.is_ascii_digit()) => Some(host),
-        _ => Some(endpoint),
+    let authority = endpoint.split('/').next().unwrap_or(endpoint);
+    if let Some((host, suffix)) = endpoint.split_once(':')
+        && !host.contains('/')
+        && !matches!(ip(authority), Ok(IpAddr::V6(_)))
+    {
+        return (host.trim_end_matches('.'), Some(suffix));
     }
+    (authority.trim_end_matches(['.', ']']), None)
 }
 
 fn private_dns_name(host: &str) -> bool {
     if !host.contains('.') {
         return false;
     }
-    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    let host = host.to_ascii_lowercase();
     [".local", ".internal", ".lan", ".home.arpa", ".ts.net"]
         .iter()
         .any(|suffix| host.ends_with(suffix) && host.len() > suffix.len())
-        && host.split('.').all(|label| {
-            !label.is_empty()
-                && label.len() <= 63
-                && !label.starts_with('-')
-                && !label.ends_with('-')
-                && label
-                    .bytes()
-                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
-        })
+        && dns_labels(&host)
+}
+
+fn dns_labels(host: &str) -> bool {
+    host.split('.').all(|label| {
+        !label.is_empty()
+            && label.len() <= 63
+            && !label.starts_with('-')
+            && !label.ends_with('-')
+            && label
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+    })
+}
+
+fn ip(host: &str) -> Result<IpAddr, std::net::AddrParseError> {
+    host.split_once('%')
+        .map_or(host, |(address, _)| address)
+        .parse()
 }
 
 fn private_ip(host: &str) -> bool {
-    let address = host.split('%').next().unwrap_or(host);
-    match address.parse::<IpAddr>() {
+    match ip(host) {
         Ok(IpAddr::V4(ip)) => private_ipv4(ip),
         Ok(IpAddr::V6(ip)) => {
             ip.is_unique_local()
@@ -136,6 +204,60 @@ mod tests {
         ] {
             assert_eq!(forms(text), BTreeSet::from([form]), "{text}");
         }
+    }
+
+    #[test]
+    fn handles_markdown_emphasis_and_scp_without_losing_ipv6_or_account_names() {
+        let hostname = BTreeSet::from(["private hostname"]);
+        let home = BTreeSet::from(["user home path"]);
+        assert_eq!(
+            forms("_sample-host.internal_ and __sample-host.lan__"),
+            hostname
+        );
+        assert_eq!(
+            forms("scp archive.tgz operator@sample-host.internal:incoming/"),
+            hostname
+        );
+        assert_eq!(
+            forms("scp sample-host.internal:/home/sample_account/file ."),
+            BTreeSet::from(["private hostname", "user home path"])
+        );
+        assert_eq!(forms("_/home/_sample_account_/file_"), home);
+        assert_eq!(
+            forms("scp user@server.example:/Users/sample_account/file ."),
+            home
+        );
+        assert_eq!(
+            forms("scp user@[fd00::1]:/home/_sample_account/file ."),
+            BTreeSet::from(["private IP address", "user home path"])
+        );
+        assert!(forms("scp user@[2001:db8::1]:/home/example/file .").is_empty());
+        assert!(forms("cat ./settings.local").is_empty());
+    }
+
+    #[test]
+    fn url_authority_is_checked_without_treating_query_or_fragment_as_endpoints() {
+        for text in [
+            "https://example.com/docs#version-1.2.3.local",
+            "[page](https://example.com/docs?file=settings.local#chapter.internal)",
+            "[https://example.com/?file=settings.local]",
+            "URL=https://example.com?target=https://sample-host.internal&path=/home/sample-account/file",
+            "https://example.com/about?metadata=(1;settings.local,10.1.2.3)",
+        ] {
+            assert!(forms(text).is_empty(), "{text}");
+        }
+        assert_eq!(
+            forms("URL=https://operator@sample-host.internal:8443?file=settings.local"),
+            BTreeSet::from(["private hostname"])
+        );
+        assert_eq!(
+            forms("curl https://[fd00::1]:8443#sample-host.internal"),
+            BTreeSet::from(["private IP address"])
+        );
+        assert_eq!(
+            forms("[log](file://localhost/home/sample_account/log)"),
+            BTreeSet::from(["user home path"])
+        );
     }
 
     #[test]
