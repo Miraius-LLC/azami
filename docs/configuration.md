@@ -129,6 +129,12 @@ again with keyring access to replace that entry and clear the protected
 file for the same origin. If cleanup is unconfirmed, check the local
 credential directory before repeating the save.
 
+On macOS, save failures report the Keychain operation and OSStatus. With
+`--json`, the `keychain` field contains `stage`, `os_status`, and `reason`.
+For an interaction refusal, check whether the default Keychain is locked
+and retry from a terminal in the logged-in macOS session. For an access
+refusal, inspect the item in Keychain Access.
+
 Run `azami operator forget` for the same server origin to remove its saved
 Client token. The command reports the outcome for each store. If keyring
 removal cannot be confirmed, run it again from a session with access to

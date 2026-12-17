@@ -1116,8 +1116,11 @@ cli-error-macos-keychain-save =
         [add] creating the entry
        *[update] updating the entry
     } (OSStatus { $status }). { $cause ->
-        [interaction_denied] macOS did not allow user interaction. Check the Keychain from a GUI terminal.
+        [interaction_denied] macOS did not allow user interaction. Check that the default Keychain is unlocked, then retry from a terminal in your macOS login session.
         [missing_default] Use your usual macOS account with its normal HOME and a default Keychain.
+        [authentication_failed] Keychain authentication failed. Unlock the default Keychain in Keychain Access and check any authorization prompt.
+        [permission_denied] macOS denied access to the Keychain or item. Check its access settings in Keychain Access.
+        [cancelled] The Keychain request was cancelled. Retry from a terminal and respond to the macOS prompt.
        *[other] Check Keychain access in this session.
     } { $registration ->
         [true] Then repeat the registration command to resume.
