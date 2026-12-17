@@ -4,6 +4,15 @@
 
 ## Unreleased
 
+- **Set up a machine interactively**: `azami setup` detects Claude Code, Codex, Herdr, and the Worker service, and shows one checklist with everything checked. It writes nothing until you confirm the review screen. Choose the display language on the first screen and save it to your user configuration. Use `--yes` for unattended setup of the local plan and `--agent` to limit setup to one provider. Each failed part reports what it tried, why it failed, and the command to retry it.
+- **Register with a live approval code**: `azami login SERVER`, `azami worker join SERVER --code`, and `azami approve SERVER` register an Operator or a Worker over verified HTTPS. `azami login SERVER --with-worker` registers both with one approval. Only the requesting terminal shows the matching phrase, and the approver types it. Interrupted registration resumes from the original command. See [getting started](docs/getting-started.md#register-with-a-live-approval-code). Run `azami server migrate` with the server's database settings before starting this version against an existing database.
+- **Continue from setup into registration**: Interactive setup offers registration for the roles that are not yet registered on the chosen Server and shows why a role cannot be registered.
+- **Trust a private CA for one Server**: `azami server trust-export SERVER` writes the public CA certificate and the Server origin. `azami worker trust-import FILE` stores it with the same protection as credentials. Pairing, joining, recovery, registration, and ordinary commands use it for that origin only.
+- **See the Azami logo**: Interactive setup and the Herdr picker show the thistle mark in the brand colors, falling back to one line in narrow terminals and plain text without color support.
+- **Install receipt hooks for one agent**: `azami hooks install --agent claude|codex` installs only the selected agent's hooks.
+- **Retry after a Delivery input lease refusal**: `delivery_input_lease_active` is retry-safe and reports about how many seconds to wait before running the same command again.
+- **Keep Task wait timeouts accurate**: `task wait` reports `task_wait_timeout` only when its own deadline ends, and keeps `client_deadline_exceeded` for earlier preparation or server deadlines.
+
 - **Confirm seat recovery with eight digits**: Rebind previews show a reference valid for five minutes. After a Server replacement, the same reference works once the Worker verifies the same session again.
 
 - **Refresh the Worker PATH on reinstall**: Run `azami worker install` from the intended terminal to save PATH for the next Worker start. Run `azami worker restart` to apply it to a running Worker.
