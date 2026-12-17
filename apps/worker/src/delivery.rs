@@ -4516,6 +4516,8 @@ pub mod hook_receipts {
     enum HookPrompt<'a> {
         Receipt(DeliveryFrame<'a>),
         UnreadableMarker,
+        AutomaticNotification,
+        Unknown,
         Unmarked,
     }
 
@@ -4527,6 +4529,12 @@ pub mod hook_receipts {
         match DeliveryFrame::parse(message) {
             Some(frame) => HookPrompt::Receipt(frame),
             None if DeliveryFrame::contains_marker(prompt) => HookPrompt::UnreadableMarker,
+            None if message.trim_start().starts_with("<task-notification>") => {
+                HookPrompt::AutomaticNotification
+            }
+            None if message.trim().is_empty() || message.trim_start().starts_with('<') => {
+                HookPrompt::Unknown
+            }
             None => HookPrompt::Unmarked,
         }
     }
@@ -5351,6 +5359,31 @@ pub mod hook_receipts {
                 crate::native_input::CLAUDE_MESSAGE_SUFFIX,
             );
             assert_eq!(classify_hook_prompt(&wrapped), HookPrompt::Receipt(frame));
+        }
+
+        #[test]
+        fn distinguishes_claude_completion_envelopes_from_explicit_input() {
+            let completion =
+                "<task-notification>\n<status>completed</status>\n</task-notification>";
+            for prompt in [completion, "<task-notification>\n<truncated"] {
+                assert_eq!(
+                    classify_hook_prompt(prompt),
+                    HookPrompt::AutomaticNotification
+                );
+            }
+            let prefix = crate::native_input::CLAUDE_MESSAGE_PREFIX;
+            let suffix = crate::native_input::CLAUDE_MESSAGE_SUFFIX;
+            assert_eq!(
+                classify_hook_prompt(&format!("{prefix}{completion}{suffix}")),
+                HookPrompt::AutomaticNotification
+            );
+            assert_eq!(
+                classify_hook_prompt(&format!("{prefix}Continue the work.{suffix}")),
+                HookPrompt::Unmarked
+            );
+            for prompt in ["<task-notification id=\"new-format\">", "<unknown>", " "] {
+                assert_eq!(classify_hook_prompt(prompt), HookPrompt::Unknown);
+            }
         }
 
         const TOKEN: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
