@@ -2,7 +2,7 @@
 
 ## Context
 
-The [review at `7a2b86d`](../../../docs/reviews/share-formation-command-entry-review-9.md)
+The [review at `7a2b86d`](../../../docs/reviews/2026-12-15-formation-command-entry-design-review.md)
 identifies gaps in seat identity and recovery after an uncertain commit.
 The count baseline `f7d7ef8` includes batched discovery (`a8d65de`) and
 the wait cursor fix (`0679328`), and predates the counted candidate

@@ -51,9 +51,9 @@ async fn directory_filters_owner_and_coordinator_machine_without_live_workers() 
     storage.migrate(MigrationMode::Explicit).await.unwrap();
     let _reader = storage.register_ledger_reader().await.unwrap();
     let lifecycle = RunLifecycle::new(storage.clone());
-    let lead = seed(&lifecycle, "a", "alice", "mini").await;
-    seed(&lifecycle, "b", "bob", "dev").await;
-    seed(&lifecycle, "c", "alice", "dev").await;
+    let lead = seed(&lifecycle, "a", "alice", "node-a").await;
+    seed(&lifecycle, "b", "bob", "node-b").await;
+    seed(&lifecycle, "c", "alice", "node-b").await;
     let alice = RunPrincipal::Operator {
         operator_id: "alice".into(),
     };
@@ -73,13 +73,13 @@ async fn directory_filters_owner_and_coordinator_machine_without_live_workers() 
             ["a", "c"]
         );
         let rows = lifecycle
-            .read_team_directory(principal, Some("dev"))
+            .read_team_directory(principal, Some("node-b"))
             .await
             .unwrap()
             .entries;
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].team_id, "c");
-        assert_eq!(rows[0].coordinator_node_id.as_deref(), Some("dev"));
+        assert_eq!(rows[0].coordinator_node_id.as_deref(), Some("node-b"));
         assert!(
             lifecycle
                 .read_team_directory(principal, Some("helper-node"))
@@ -151,8 +151,8 @@ async fn directory_context_set_changes_and_ended_teams_are_removed() {
     storage.migrate(MigrationMode::Explicit).await.unwrap();
     let _reader = storage.register_ledger_reader().await.unwrap();
     let lifecycle = RunLifecycle::new(storage);
-    let lead = seed(&lifecycle, "a", "alice", "mini").await;
-    seed(&lifecycle, "c", "alice", "dev").await;
+    let lead = seed(&lifecycle, "a", "alice", "node-a").await;
+    seed(&lifecycle, "c", "alice", "node-b").await;
     let before = lifecycle.read_team_directory(&lead, None).await.unwrap();
     let actor = SeatingActor::Operator {
         operator_id: "alice".into(),
@@ -167,7 +167,7 @@ async fn directory_context_set_changes_and_ended_teams_are_removed() {
         SeatingChange::Add {
             role: RoleId("lead".into()),
             member: MemberId("replacement".into()),
-            binding: binding("mini", "a"),
+            binding: binding("node-a", "a"),
         },
     ];
     let revision = projection.seating_revision(&changes);
@@ -192,7 +192,7 @@ async fn directory_context_set_changes_and_ended_teams_are_removed() {
         after
             .entries
             .iter()
-            .all(|entry| entry.coordinator_node_id.as_deref() == Some("mini"))
+            .all(|entry| entry.coordinator_node_id.as_deref() == Some("node-a"))
     );
     lifecycle
         .end(

@@ -1,6 +1,6 @@
 # Acceptance for creating Roles with initial seats
 
-Record date: 2026-12-15. Reviewer: member-8.
+Record date: 2026-12-15.
 
 ## Automated acceptance
 

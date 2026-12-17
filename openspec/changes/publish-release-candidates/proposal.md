@@ -25,4 +25,4 @@ None.
 
 ## Impact
 
-Release guard/parser tests, dist configuration/generated workflow, release resolver integration, server image workflows, release documentation and records. Depends on identify-prerelease-builds for dev identity and the pre-publication guard. No new Ledger format or migration is introduced here. Compatibility depends on the candidate's included changes, not its suffix. Coordinate release.yml changes with member-6; its worktree is read-only for this proposal.
+Release guard/parser tests, dist configuration/generated workflow, release resolver integration, server image workflows, release documentation and records. Depends on identify-prerelease-builds for dev identity and the pre-publication guard. No new Ledger format or migration is introduced here. Compatibility depends on the candidate's included changes, not its suffix. Apply release workflow changes after the development build identity and publication guard changes land.

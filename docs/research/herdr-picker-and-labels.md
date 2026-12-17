@@ -1,6 +1,6 @@
 # Herdr picker and seated pane labels
 
-**Date:** 2026-12-14. **Researcher:** member-11.
+**Date:** 2026-12-14.
 
 **Follow-up:** Revisit the picker and labels after using Stage 1.
 
