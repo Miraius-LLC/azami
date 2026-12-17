@@ -173,9 +173,19 @@ uses it.
   trace that published path to its source.
 
 If these inputs do not select a socket, check `HERDR_SOCKET_PATH` in the
-same process environment. Herdr then looks for
-`$XDG_CONFIG_HOME/herdr/herdr.sock` if `XDG_CONFIG_HOME` is absolute, or
-`$HOME/.config/herdr/herdr.sock` if `HOME` is absolute.
+same process environment, followed by `HERDR_SESSION`. The session
+`default` selects the unnamed socket. A named session selects
+`herdr/sessions/<name>/herdr.sock` under absolute `XDG_CONFIG_HOME` or,
+otherwise, `$HOME/.config`. If the session has yet to start, the Worker
+keeps the selected path and waits for it. `HERDR_CONFIG_PATH` only changes
+Herdr's configuration file.
+
+With no explicit selection, Azami prefers a listener at `herdr/herdr.sock`.
+If that socket is definitively unavailable and a listener responds at
+`herdr/sessions/main/herdr.sock`, Azami selects `main`. If neither is
+listening, Azami keeps the unnamed path so the Worker can wait for Herdr.
+Setup and worker install verify the selected endpoint with a read-only
+Herdr request.
 
 ## Repository policy
 

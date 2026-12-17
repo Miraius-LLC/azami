@@ -999,30 +999,37 @@ async fn plan(
             settings.non_replayable_unary_deadline_ms().get(),
         )?;
     }
-    let provider_source: String = if socket_env.is_some() {
+    let herdr_env = std::env::var_os("HERDR_SOCKET_PATH").filter(|value| !value.is_empty());
+    let herdr_session = std::env::var_os("HERDR_SESSION");
+    let provider_source: String = if socket_env
+        .as_ref()
+        .is_some_and(|path| !path.as_os_str().is_empty())
+    {
         "AZAMI_WORKER_PROVIDER_SOCKET"
     } else if settings.worker_provider_socket.is_some() {
         "worker.provider_socket"
-    } else if std::env::var_os("HERDR_SOCKET_PATH").is_some_and(|value| !value.is_empty()) {
+    } else if herdr_env.is_some() {
         "HERDR_SOCKET_PATH"
+    } else if herdr_session.is_some() {
+        "HERDR_SESSION"
     } else {
         "default"
     }
     .into();
-    let provider = settings
+    let explicit = settings
         .worker_provider_socket
-        .map(|socket| socket.value)
-        .or_else(|| {
-            std::env::var_os("HERDR_SOCKET_PATH")
-                .filter(|value| !value.is_empty())
-                .map(PathBuf::from)
-        })
-        .unwrap_or_else(|| {
-            xdg.clone()
-                .filter(|path| path.is_absolute())
-                .unwrap_or_else(|| paths.home.join(".config"))
-                .join("herdr/herdr.sock")
-        });
+        .as_ref()
+        .map(|socket| socket.value.as_path())
+        .or_else(|| herdr_env.as_deref().map(Path::new));
+    let provider = azami_plugin_herdr::herdr_socket_path(
+        explicit,
+        herdr_session.as_deref(),
+        xdg.as_deref(),
+        Some(&paths.home),
+    )
+    .map_err(|error| Failure::InvalidConfiguration {
+        diagnostic: error.to_string(),
+    })?;
     let provider_socket = absolute(&provider, &cwd).map_err(Failure::Service)?;
     if !require_enrollment {
         let pane = std::env::var("HERDR_PANE_ID").ok();

@@ -868,6 +868,203 @@ esac
     }
 }
 
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[tokio::test]
+async fn setup_checks_the_named_main_socket_without_a_socket_override() {
+    assert_setup_checks_herdr_socket(None, false).await;
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[tokio::test]
+async fn setup_checks_main_after_the_unnamed_listener_stops() {
+    assert_setup_checks_herdr_socket(None, true).await;
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[tokio::test]
+async fn setup_checks_the_herdr_session_selected_by_the_environment() {
+    assert_setup_checks_herdr_socket(Some("work-1"), false).await;
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+async fn assert_setup_checks_herdr_socket(session: Option<&str>, stale_default: bool) {
+    use tokio::{
+        io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader},
+        net::UnixListener,
+        process::Command as AsyncCommand,
+    };
+
+    let root = tempfile::tempdir_in("/tmp").unwrap();
+    let directory = root.path().join("config/herdr");
+    let socket = directory
+        .join("sessions")
+        .join(session.unwrap_or("main"))
+        .join("herdr.sock");
+    fs::create_dir_all(socket.parent().unwrap()).unwrap();
+    let listener = UnixListener::bind(socket).unwrap();
+    let unnamed = directory.join("herdr.sock");
+    let default_listener = if stale_default || session.is_some() {
+        let listener = UnixListener::bind(unnamed).unwrap();
+        if stale_default {
+            drop(listener);
+            None
+        } else {
+            Some(listener)
+        }
+    } else {
+        None
+    };
+    let mut command = AsyncCommand::from(env(root.path(), &[]));
+    command
+        .args(["setup", "--yes", "--json"])
+        .env("HERDR_PANE_ID", "outside-fixture")
+        .env(
+            "HERDR_CONFIG_PATH",
+            root.path().join("elsewhere/config.toml"),
+        )
+        .kill_on_drop(true);
+    if let Some(session) = session {
+        command.env("HERDR_SESSION", session);
+    }
+    let output = command.output();
+    let serve_snapshot = async {
+        let mut subscription = None;
+        if session.is_none() {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut line = String::new();
+            assert_eq!(
+                BufReader::new(stream).read_line(&mut line).await.unwrap(),
+                0
+            );
+        }
+        let snapshot = if session.is_some() {
+            serde_json::json!({"type": "unexpected_snapshot"})
+        } else {
+            serde_json::json!({"type": "session_snapshot", "snapshot": {"panes": []}})
+        };
+        for (method, result) in [
+            (
+                "events.subscribe",
+                serde_json::json!({"type": "subscription_started"}),
+            ),
+            ("session.snapshot", snapshot),
+        ] {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut stream = BufReader::new(stream);
+            let mut request = String::new();
+            stream.read_line(&mut request).await.unwrap();
+            let request: Value = serde_json::from_str(&request).unwrap();
+            assert_eq!(request["method"], method);
+            let response = serde_json::json!({"id": request["id"], "result": result});
+            stream
+                .get_mut()
+                .write_all(format!("{response}\n").as_bytes())
+                .await
+                .unwrap();
+            if method == "events.subscribe" {
+                subscription = Some(stream);
+            }
+        }
+        subscription
+    };
+    let (output, _subscription) = tokio::time::timeout(std::time::Duration::from_secs(45), async {
+        tokio::join!(output, serve_snapshot)
+    })
+    .await
+    .unwrap();
+    drop(default_listener);
+    let output = output.unwrap();
+    let report = if session.is_some() {
+        // A rejected snapshot keeps the selected-session test off the live manager.
+        result(&output)
+    } else {
+        // The implicit pane check stops before setup consults the live manager.
+        failed_setup(&output)
+    };
+    let worker = &report["steps"][0];
+    assert_eq!(worker["component"], "worker_service", "{report}");
+    assert_eq!(worker["operation"], "detect", "{worker}");
+    if session.is_some() {
+        assert_eq!(worker["outcome"], "not_applicable", "{worker}");
+        assert_eq!(
+            worker["diagnostic"]["code"], "service_provider_unavailable",
+            "{worker}"
+        );
+    } else {
+        assert_eq!(worker["outcome"], "unavailable", "{worker}");
+        assert_eq!(
+            worker["diagnostic"]["code"], "service_provider_pane_unverified",
+            "{worker}"
+        );
+        assert_eq!(
+            worker["next_command"], "azami worker install --help",
+            "{worker}"
+        );
+    }
+    assert_eq!(
+        worker["next_command"],
+        worker["diagnostic"]["next_commands"][0]
+    );
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[tokio::test]
+async fn setup_does_not_probe_main_for_an_unavailable_explicit_session() {
+    use tokio::{net::UnixListener, process::Command as AsyncCommand};
+
+    let root = tempfile::tempdir_in("/tmp").unwrap();
+    let main = root.path().join("config/herdr/sessions/main/herdr.sock");
+    fs::create_dir_all(main.parent().unwrap()).unwrap();
+    let listener = UnixListener::bind(main).unwrap();
+    let mut command = AsyncCommand::from(env(root.path(), &[]));
+    command
+        .args(["setup", "--yes", "--json"])
+        .kill_on_drop(true);
+    for session in ["missing", "default"] {
+        command.env("HERDR_SESSION", session);
+        let output = tokio::select! {
+            biased;
+            _ = listener.accept() => panic!("setup probed main for {session}"),
+            output = command.output() => output.unwrap(),
+        };
+        let report = result(&output);
+        let worker = &report["steps"][0];
+        assert_eq!(worker["outcome"], "not_applicable", "{worker}");
+        assert_eq!(
+            worker["diagnostic"]["code"], "service_provider_unavailable",
+            "{worker}"
+        );
+        assert_eq!(
+            worker["next_command"],
+            worker["diagnostic"]["next_commands"][0]
+        );
+    }
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn setup_explains_how_to_correct_an_invalid_herdr_session() {
+    let root = tempfile::tempdir_in("/tmp").unwrap();
+    let output = env(root.path(), &[])
+        .args(["setup", "--yes", "--json"])
+        .env("HERDR_SESSION", "../main")
+        .output()
+        .unwrap();
+    let report = failed_setup(&output);
+    let worker = &report["steps"][0];
+    assert_eq!(worker["outcome"], "unavailable", "{worker}");
+    assert_eq!(
+        worker["diagnostic"]["code"], "invalid_configuration",
+        "{worker}"
+    );
+    assert_eq!(worker["next_command"], "azami config explain", "{worker}");
+    let message = worker["diagnostic"]["message"].as_str().unwrap();
+    assert!(
+        message.contains("Correct or unset HERDR_SESSION"),
+        "{worker}"
+    );
+}
+
 #[test]
 fn damaged_user_config_reports_unavailable_worker_and_preserves_the_file() {
     let root = tempfile::tempdir().unwrap();

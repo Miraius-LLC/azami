@@ -350,10 +350,11 @@ impl Step {
         self.next_command = Some(match (&error, self.component, operation) {
             (Failure::SetupHerdrFailed { next, .. }, _, _) => next.clone(),
             (_, Component::Skills(_), Operation::Detect) => "azami skills status".into(),
-            (Failure::InvalidConfiguration { .. }, Component::WorkerService, Operation::Detect) => {
-                "azami config explain".into()
-            }
-            (_, Component::WorkerService, Operation::Detect) => "azami worker status".into(),
+            (_, Component::WorkerService, Operation::Detect) => error
+                .report()
+                .next_commands
+                .first()
+                .map_or_else(|| self.component.retry(), |command| (*command).into()),
             _ => self.component.retry(),
         });
         self.diagnostic = Some(error);
