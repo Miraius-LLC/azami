@@ -85,6 +85,7 @@ substitute for explicit consent.
 
 - **WHEN** the person opens the review
 - **THEN** setup lists the checked components and the preference values it will write to `config.toml`
+- **AND** Backspace returns to the checklist with the same choices
 - **AND** setup leaves settings and installations unchanged until the person presses Enter on the review
 - **AND** after submission, setup saves the indicated changes and runs only the checked installers in dependency order, subject to their consent and ownership rules
 

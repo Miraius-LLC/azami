@@ -5,7 +5,7 @@ use crossterm::{
     cursor::MoveTo,
     event::{self, Event, KeyCode, KeyEventKind, KeyModifiers},
     queue,
-    style::Print,
+    style::{Attribute, Print, SetAttribute},
     terminal::{Clear, ClearType},
 };
 
@@ -16,6 +16,7 @@ use super::{
 use crate::terminal_screen::{Screen, clip};
 
 enum Row {
+    Gap,
     Preference(usize),
     Heading(&'static str),
     Component {
@@ -29,7 +30,7 @@ impl Row {
     fn focus(&self, preference_count: usize) -> Option<usize> {
         match *self {
             Self::Preference(index) => Some(index),
-            Self::Heading(_) => None,
+            Self::Gap | Self::Heading(_) => None,
             Self::Component { index, .. } => Some(preference_count + index),
         }
     }
@@ -48,10 +49,12 @@ pub(super) fn select(
         preferences.len()
     };
     let mut top = 0;
-    let mut rows = (0..preferences.len())
-        .map(Row::Preference)
-        .collect::<Vec<_>>();
+    let mut rows = vec![Row::Heading("title"), Row::Gap];
+    rows.extend((0..preferences.len()).map(Row::Preference));
     if !components.is_empty() {
+        if !preferences.is_empty() {
+            rows.push(Row::Gap);
+        }
         rows.push(Row::Heading("choose"));
     }
     let mut previous_group = None;
@@ -62,6 +65,9 @@ pub(super) fn select(
             Component::HerdrPlugin => (Some("plugins"), "herdr-enable"),
             Component::WorkerService => (None, "autostart"),
         };
+        if group != previous_group && index > 0 {
+            rows.push(Row::Gap);
+        }
         if let Some(group) = group.filter(|group| Some(*group) != previous_group) {
             rows.push(Row::Heading(group));
         }
@@ -94,6 +100,7 @@ pub(super) fn select(
         queue!(out, Clear(ClearType::All))?;
         for (line_number, row) in rows.iter().skip(top).take(body).enumerate() {
             let line = match *row {
+                Row::Gap => continue,
                 Row::Preference(index) => {
                     let preference = &preferences[index];
                     let cursor = if focus == index { "> " } else { "" };
@@ -122,11 +129,17 @@ pub(super) fn select(
                     )
                 }
             };
-            queue!(
-                out,
-                MoveTo(0, line_number as u16),
-                Print(clip(&line, width))
-            )?;
+            queue!(out, MoveTo(0, line_number as u16))?;
+            if matches!(row, Row::Heading(_)) {
+                queue!(
+                    out,
+                    SetAttribute(Attribute::Bold),
+                    Print(clip(&line, width)),
+                    SetAttribute(Attribute::Reset)
+                )?;
+            } else {
+                queue!(out, Print(clip(&line, width)))?;
+            }
         }
         if footer != 0 {
             queue!(
@@ -163,14 +176,17 @@ pub(super) fn select(
                     }
                 }
                 (KeyCode::Enter, _) if key.kind == KeyEventKind::Press => {
-                    let confirmed = review(
+                    match review(
                         screen.output(),
                         components,
                         &selected,
                         preferences,
                         language,
-                    )?;
-                    return Ok(confirmed.then_some(selected));
+                    )? {
+                        ReviewAction::Apply => return Ok(Some(selected)),
+                        ReviewAction::Cancel => return Ok(None),
+                        ReviewAction::Edit => {}
+                    }
                 }
                 _ => {}
             }
@@ -183,13 +199,19 @@ fn cancelled(code: KeyCode, modifiers: KeyModifiers) -> bool {
         || (code == KeyCode::Char('c') && modifiers.contains(KeyModifiers::CONTROL))
 }
 
+enum ReviewAction {
+    Apply,
+    Cancel,
+    Edit,
+}
+
 fn review(
     output: &mut impl Write,
     components: &[Component],
     selected: &[bool],
     preferences: &[Preference],
     language: Language,
-) -> io::Result<bool> {
+) -> io::Result<ReviewAction> {
     let text = |key| setup_message(language, key);
     let mut rows = vec![text("review-install")];
     rows.extend(
@@ -202,6 +224,7 @@ fn review(
     if rows.len() == 1 {
         rows.push(format!("  {}", text("review-none")));
     }
+    rows.push(String::new());
     let config_heading = rows.len();
     rows.push(text("review-config"));
     rows.extend(
@@ -227,7 +250,9 @@ fn review(
             queue!(
                 output,
                 MoveTo(0, 0),
-                Print(clip(&text("review-title"), size.ws_col))
+                SetAttribute(Attribute::Bold),
+                Print(clip(&text("review-title"), size.ws_col)),
+                SetAttribute(Attribute::Reset)
             )?;
         }
         for (row, line) in rows.iter().skip(top).take(body).enumerate() {
@@ -249,12 +274,15 @@ fn review(
             && key.kind != KeyEventKind::Release
         {
             if cancelled(key.code, key.modifiers) {
-                return Ok(false);
+                return Ok(ReviewAction::Cancel);
             }
             match key.code {
                 KeyCode::Up => top = top.saturating_sub(1),
                 KeyCode::Down => top = (top + 1).min(bottom),
-                KeyCode::Enter if key.kind == KeyEventKind::Press => return Ok(true),
+                KeyCode::Enter if key.kind == KeyEventKind::Press => {
+                    return Ok(ReviewAction::Apply);
+                }
+                KeyCode::Backspace => return Ok(ReviewAction::Edit),
                 _ => {}
             }
         }

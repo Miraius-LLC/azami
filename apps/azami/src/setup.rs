@@ -224,6 +224,7 @@ pub(super) async fn run(
                 selected
             };
             language = preferences::display_language(&preferences, language);
+            eprintln!("{}", setup_message(language, "applying"));
             for preference in preferences {
                 if let Err(error) = preference.save_if_changed() {
                     eprintln!("{}", error.terminal_report(language));
@@ -242,6 +243,9 @@ pub(super) async fn run(
             next_command: None,
         };
         if selected {
+            if !yes {
+                eprintln!("  … {}", component.label(language));
+            }
             match component
                 .install(yes, herdr.as_deref(), json, language)
                 .await
@@ -274,6 +278,10 @@ pub(super) async fn run(
             .map_err(Failure::OutputFailed);
     }
     let mut output = io::stdout().lock();
+    if !yes {
+        writeln!(output, "\n{}", setup_message(language, "results"))
+            .map_err(Failure::OutputFailed)?;
+    }
     for step in report.steps {
         writeln!(
             output,
@@ -287,13 +295,12 @@ pub(super) async fn run(
                 .map_err(Failure::OutputFailed)?;
         }
     }
-    for command in report.registration_commands {
-        writeln!(
-            output,
-            "{}: {command}",
-            setup_message(language, "registration")
-        )
-        .map_err(Failure::OutputFailed)?;
+    if !report.registration_commands.is_empty() {
+        writeln!(output, "\n{}", setup_message(language, "registration"))
+            .map_err(Failure::OutputFailed)?;
+        for command in report.registration_commands {
+            writeln!(output, "  {command}").map_err(Failure::OutputFailed)?;
+        }
     }
     Ok(())
 }
