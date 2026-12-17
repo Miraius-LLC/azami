@@ -5420,6 +5420,7 @@ async fn prepared_write_and_revocation(storage: Storage) {
                     &WorkerManagement::authorize(crate::worker_access::WorkerPrincipal::Operator)
                         .unwrap(),
                     "fixture-node",
+                    None,
                 )
                 .await
         }

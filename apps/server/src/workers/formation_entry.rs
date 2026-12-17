@@ -483,7 +483,7 @@ impl WorkerTransport {
             scope.route,
             Route::MemberRebind | Route::MemberRebindPreview
         ) && matches!(
-            crate::bearer_principal(self.hashes, ctx.headers()),
+            self.operator_for_context(ctx).await,
             Ok(RunPrincipal::Operator { .. })
         ) {
             return self.prepare_operator_scope(ctx, request, scope).await;
@@ -1005,8 +1005,7 @@ impl WorkerTransport {
         use azami_protocol::azami::v1::prepare_team_message::Destination;
 
         let (origin, _) = request_credential(ctx)?;
-        let Ok(RunPrincipal::Operator { operator_id }) =
-            crate::bearer_principal(self.hashes, ctx.headers())
+        let Ok(RunPrincipal::Operator { operator_id }) = self.operator_for_context(ctx).await
         else {
             return Err(ConnectError::unauthenticated(
                 "Operator credential required",
@@ -1225,30 +1224,32 @@ impl WorkerTransport {
             .and_then(|value| value.to_str().ok())
             .filter(|token| looks_like_formation_proof(token))
             .ok_or_else(|| EntryError::Rejected.rpc_error())?;
-        if let Ok(RunPrincipal::Operator { operator_id }) =
-            crate::bearer_principal(self.hashes, ctx.headers())
-        {
-            let pending = {
-                let preparations = self
-                    .formation_preparations
-                    .lock()
-                    .expect("Formation preparation mutex");
-                preparations
-                    .proofs
-                    .get(&token_digest(token))
-                    .and_then(|stored| {
-                        let Proof::Operator(scope) = &stored.scope else {
-                            return None;
-                        };
-                        (Instant::now() < stored.expires_at
-                            && scope.operator == operator_id
-                            && scope.origin == origin)
-                            .then(|| scope.clone())
-                    })
-            };
-            let Some(pending) = pending else {
+        let operator_scope = {
+            let preparations = self
+                .formation_preparations
+                .lock()
+                .expect("Formation preparation mutex");
+            preparations
+                .proofs
+                .get(&token_digest(token))
+                .and_then(|stored| {
+                    let Proof::Operator(scope) = &stored.scope else {
+                        return None;
+                    };
+                    Some((stored.expires_at, scope.clone()))
+                })
+        };
+        if let Some((expires_at, pending)) = operator_scope {
+            let Ok(RunPrincipal::Operator { operator_id }) = self.operator_for_context(&ctx).await
+            else {
                 return Err(self.formation_proof_rejection());
             };
+            if Instant::now() >= expires_at
+                || pending.operator != operator_id
+                || pending.origin != origin
+            {
+                return Err(self.formation_proof_rejection());
+            }
             let command = command.ok_or_else(|| EntryError::InvalidScope.rpc_error())?;
             let result = if matches!(
                 pending.request.route,
@@ -3187,7 +3188,7 @@ mod tests {
                 .count(),
             1
         );
-        let other = Arc::new(WorkerTransport::new(
+        let other = WorkerTransport::new(
             Arc::new(Storage::connect(url).await.unwrap()),
             Duration::from_secs(60),
             azami_config::ServerCredentialLifetimes::resolve(None, None).unwrap(),
@@ -3195,17 +3196,17 @@ mod tests {
                 client: None,
                 worker: None,
             },
-        ));
-        let revoked = super::super::revoke_worker(
-            axum::extract::State(other),
-            axum::Extension(RunPrincipal::Operator {
-                operator_id: "operator".into(),
-            }),
-            axum::extract::Path(binding.node_id.clone()),
+        );
+        let operator = crate::worker_access::WorkerManagement::authorize(
+            crate::worker_access::WorkerPrincipal::Operator,
         )
-        .await
         .unwrap();
-        assert_eq!(revoked, axum::http::StatusCode::NO_CONTENT);
+        assert!(
+            other
+                .revoke(&operator, &binding.node_id, None)
+                .await
+                .unwrap()
+        );
         assert_eq!(storage.read_run_events(&lead).await.unwrap(), before);
         assert_eq!(
             discovery_revision(&transport.connections, &binding),

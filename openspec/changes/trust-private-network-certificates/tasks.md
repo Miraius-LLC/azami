@@ -47,8 +47,14 @@ the actual SQL.
 - [x] Exercise the short-code CLI over private TLS with an imported CA and
   a contract fixture. Verify the anonymous handshake and the subsequent RPCs
   use the same exact-origin trust, including the port.
-- [ ] Exercise the short-code CLI with the reviewed live registry, imported
-  private CA, and access to the native Operator keyring.
+- [x] Exercise the short-code CLI against the reviewed SQLite registry with
+  an explicitly configured enrollment code key and a private CA. Worker-only
+  registration passed using the standard executable. Operator-only and
+  combined registration passed using the protected-file path with a
+  disposable keyring fixture.
+- [ ] Exercise Operator registration with an accessible native keyring.
+- [x] Verify unit 3 with the SQLite and PostgreSQL registry contracts,
+  migration backfill, protected recovery mode, and Server RPC fixtures.
 - [ ] Verify the remaining work units with their focused checks.
 - [ ] Before shipping N, run strict OpenSpec validation and workspace
   verification with disposable PostgreSQL. Test planned replacement and
