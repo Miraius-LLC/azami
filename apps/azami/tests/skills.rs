@@ -28,7 +28,7 @@ fn isolated_cli_lifecycle_and_offline_display() {
     let (introduction, bodies) = both.split_once('\n').unwrap();
     assert_eq!(
         introduction,
-        "司令塔は coordinator、受け手は member を選んでください。"
+        "コーディネーター（チームの調整役）は coordinator、メンバーは member を選んでください。"
     );
     assert_eq!(
         bodies,

@@ -84,11 +84,10 @@ Without a cursor, existing progress counts as unseen. Results always match;
 remove a Task whose Result you already handled before waiting for others.
 New targets start at zero; removed targets are dropped. Cursors are scoped to
 Team and Member, not credentials, and must not be edited or used across deployments.
-For up to 16 Tasks, a prepared reader can hold one authorized request open
-for up to five seconds. A relevant committed Report wakes it. If that
-notification is missing, the next request checks the Ledger. Larger waits
-use paced short reads. The Server releases held reads when it begins
-shutting down and the CLI resumes within its original deadline.
+For up to 16 Tasks, the server can wait up to five seconds for a new
+Report. If a notification is missed, the CLI checks again. For more than 16
+Tasks it makes short requests with a delay between checks. During a server
+restart, the CLI resumes within the original timeout.
 A failed body read preserves the cursor from before the selected Report.
 
 `observed_progress` contains at most the latest observed progress per requested
@@ -96,13 +95,13 @@ Task, without bodies. It is not a complete report inventory. Timeout (exit 7),
 interruption (exit 130), and read failures include observation metadata and
 `next_cursor` in their JSON diagnostics on stderr. Read/authentication errors
 retain their classification; a missing target is not silently skipped. A
-successful wait does not claim every unconfirmed target was authorized or read. When a
-prepared batch rejects a Task, the failure identifies it and includes the
-cursor from consumed reports. Remove that Task and follow the supplied wait
+successful wait does not claim every unconfirmed target was authorized or
+read. When the server rejects a Task in a multi-Task wait, the failure
+identifies it and includes the cursor from consumed reports. Remove that Task and follow the supplied wait
 command for the remaining Tasks. It carries the cursor and keeps the wait
 mode, including when the original wait only returned on a Result.
-The finite overall deadline includes Member preparation, pagination, retries
-and polling delays. No Operator credential fallback is used.
+The overall timeout includes seat verification, requests for more pages,
+retries, and delays between checks. The CLI uses the Member's authority throughout.
 
 On failure, JSON is written to stderr. Save it separately and extract the
 top-level cursor from the failure object, rather than `.result.next_cursor`:
@@ -120,16 +119,12 @@ Argument failures before observation starts may have no cursor. Inspect the
 error code and next commands before resuming; a cursor does not repair a denied
 seat. `--after` suppresses consumed progress only, never a stored Result.
 
-Eligible held sweeps use up to five seconds from the first request.
-Short reads back off to five seconds across the requested Tasks.
-Continuation pages stay immediate. A negotiated read channel is reused
-while valid. Transient preparation and transport failures retry within the original deadline;
-reconnection renegotiates the channel. An expired cached credential is renewed
-through the pinned binding once; rejected preparation, a changed binding, or a
-rejected fresh credential ends the wait.
-
-Backoff considers every target: an unvisited target or any unread page keeps
-polling immediate, including when another target returns an empty page.
+The CLI requests unread pages and checks unvisited Tasks without delay.
+Once it has checked all targets, the delay between short requests grows to
+five seconds. Temporary connection or setup failures are retried within the
+original timeout. The CLI can renew an expired credential once for the same
+verified seat. If the seat changes or the server refuses the seat or the new
+credential, the wait ends.
 
 See the [controlled-clock backoff record](experiments/cli/task-wait-backoff.md)
 for the regression fixture and limits of the timing claim.

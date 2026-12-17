@@ -200,10 +200,11 @@ configuration sources in effect. Keep personal `lang` in the user file.
 
 ### Verification settings
 
-[ADR 0008](adr/0008-separate-formation-from-integration.md#candidate-acceptance-and-roles)
-defines the boundary between Formation and integration. The repository
-file declares `version = 1` and uses `[shipping.checks]` for verification
-settings. The following example names a full verification entry point:
+Azami displays the repository's check settings. Your repository's tools
+run checks and publish changes. See
+[ADR 0014](adr/0014-keep-checks-and-shipping-outside-core.md).
+The repository file declares `version = 1` and uses `[shipping.checks]`
+to name its full verification entry point.
 
 ```toml
 version = 1

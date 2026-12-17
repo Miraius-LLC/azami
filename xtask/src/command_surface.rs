@@ -141,7 +141,7 @@ fn scan_text(path: &str, text: &str) -> Vec<Finding> {
             continue;
         }
         let line = if path == "docs/operations/upgrade-v0-0-3.md"
-            && section == "## 4. Install the coordinated candidate"
+            && section == "## 4. Install matching v0.0.3 builds"
             && original_line.starts_with('|')
         {
             original_line.splitn(3, '|').nth(2).unwrap_or(original_line)
@@ -448,7 +448,7 @@ mod tests {
             "openspec/changes/a-new-change/design.md",
             "docs/release/v0-0-3.md"
         ));
-        let upgrade = "## 2. Resolve old operations before changing the CLI\nazami run status --run old\n## 4. Install the coordinated candidate\n| run status | azami team show |\n| run start | azami run start |\nazami inbox\n";
+        let upgrade = "## 2. Resolve old operations before changing the CLI\nazami run status --run old\n## 4. Install matching v0.0.3 builds\n| run status | azami team show |\n| run start | azami run start |\nazami inbox\n";
         let found = scan_text("docs/operations/upgrade-v0-0-3.md", upgrade);
         assert_eq!(found.len(), 2);
         assert!(found.iter().any(|f| f.form == "run start"));

@@ -13,8 +13,8 @@ The terms under **Avoid** can have other meanings in their own contexts.
   Tasks involved in that execution.
 
   **Avoid** Run, Formation instance, session, or job as public names for a Team.
-  Frozen storage/protocol contracts retain Run names and existing IDs. Stage 1
-  also creates `run:` IDs; treat them as opaque. Public fields use `team_id`.
+  Existing storage and protocol fields retain Run names. Team IDs may start
+  with `run:`; copy them as returned. Public fields use `team_id`.
 - **Operator** is the person who owns a Team. The Operator acts in a
   capacity separate from any Member seat and uses their own client
   credentials in the CLI or [picker](docs/adr/0002-layout-and-boundaries.md#application-surfaces-and-packages).
@@ -56,8 +56,8 @@ The terms under **Avoid** can have other meanings in their own contexts.
 
   **Avoid** payload, prompt, or delivery as names for a Message.
 - **Node** is a registered Worker identity on a machine. A machine may have
-  multiple registrations. Stage 1 `--machine` selects its immutable Node ID;
-  readable machine names are deferred.
+  multiple registrations. `--machine` selects the immutable Node ID.
+  Selecting a Node by a readable machine name is planned.
 
   **Avoid** host, runner, or worker as names for a registered Node.
 - **Worker** is the process on a Node that observes agent sessions, delivers
@@ -82,8 +82,7 @@ The terms under **Avoid** can have other meanings in their own contexts.
   The server serves a revisioned **observation projection** to clients.
 - **Command ID** identifies a command across retries. Matching retries
   preserve the original actor and intent and can retrieve a committed result.
-  Stage 1 CLI intents are versioned separately: resolve old in-progress retries
-  with the old CLI before changing syntax. See [recovery after replacement](docs/adr/0004-delivery-and-state.md#updates-and-leases).
+  Resolve uncertain writes with the CLI version that first sent the command. See [recovery after replacement](docs/adr/0004-delivery-and-state.md#updates-and-leases).
 
 ## Configuration and language
 
@@ -148,9 +147,9 @@ The terms under **Avoid** can have other meanings in their own contexts.
 
   **Avoid** source of truth, event log, or cache as names for a Projection.
 
-## Integration
+## Historical integration design
 
-These terms describe the superseded integration design. See
+These terms describe the former integration design. See
 [ADR 0014](docs/adr/0014-keep-checks-and-shipping-outside-core.md) for the
 current boundary.
 

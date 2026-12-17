@@ -12,17 +12,17 @@ cli-command-explain = Show effective public settings and their sources.
 cli-command-server = Start the central server.
 cli-command-worker = Start the enrolled Node Worker.
 cli-command-join =
-    Code approval: use --code in a terminal on a compatible HTTPS Server. JSON mode is unavailable. Use --replace to replace an existing enrollment.
+    Code approval: run azami worker join SERVER --code in a terminal if the HTTPS server supports approval codes. Ask an Operator who can approve registrations to approve your request. JSON mode is unavailable. Use --replace to replace an existing enrollment.
 
-    Legacy pairing: supply the one-time input on stdin. Terminal input is hidden. Pipes and files supply the first line. JSON mode suppresses prompts. Confirm an existing enrollment's replacement in the terminal or use --replace.
+    Legacy pairing: supply the single-use registration string (pairing input) on standard input. Terminal input is hidden. Pipes and files supply the first line. JSON mode suppresses prompts. Confirm an existing enrollment's replacement in the terminal or use --replace.
 cli-command-pairing = Issue a one-time Worker pairing input as an Operator. Read the Client token from stdin; display labeled Node ID and pairing input on terminal stdout, with the next join command on stderr.
 cli-command-revoke = Revoke a Worker registration as an Operator.
-cli-command-trust-export = Export the deployment's CA certificate and exact HTTPS origin.
-cli-option-trust-export-origin = HTTPS origin used by the Worker and Operator, including any nondefault port.
-cli-command-trust-import = Import a CA certificate and its HTTPS origin from a trusted export file.
+cli-command-trust-export = Export the server's CA certificate and HTTPS origin (scheme, host, and port).
+cli-option-trust-export-origin = HTTPS origin used by the Worker and Operator. Specify the scheme and host, and include any nondefault port, for example https://server.example.com:7420. Omit the path.
+cli-command-trust-import = Import the CA certificate and server address from a trusted export file. The address includes the HTTPS scheme, host, and port.
 cli-option-trust-import-file = Trust export file received from the Server administrator.
 cli-command-recover = Verify the saved Worker credential and restore its Server origin.
-cli-option-recover-origin = Original Server origin for the saved Worker credential.
+cli-option-recover-origin = Original server address for the saved Worker credential. Include the scheme, host, and any nondefault port, with no path.
 cli-command-migrate = Apply pending ledger migrations using the server's database settings.
 cli-command-install = Install local agent integrations.
 cli-command-uninstall = Remove local agent integrations.
@@ -111,7 +111,7 @@ cli-task-list-history = Use --all to include closed and canceled Tasks.
 cli-inbox-allowed-paths = Allowed paths:
 cli-inbox-acceptance = Acceptance criteria:
 cli-command-status = Inspect the current state of a Team.
-cli-command-abandon-input = Record an unknown Delivery input outcome after its lease and grace period expire.
+cli-command-abandon-input = Record an unknown Delivery input outcome after its input reservation and grace period expire.
 cli-option-delivery = Select the Delivery by its ID or eight-character reference.
 cli-option-reason = Record why the input outcome remains unknown.
 cli-option-abandon-input-command-id = Use a caller-chosen command ID.
@@ -133,10 +133,10 @@ cli-delivery-receipt = Receipt { $event } for Delivery { $delivery }: { cli-rece
 cli-status-late-receipt = Receipt { $event } for Delivery { $delivery } was recorded after Team end: { cli-receipt-stage } ({ cli-receipt-source }).
 cli-delivery-reason = { $reason ->
     [input_outcome_unknown] the input outcome is unknown
-    [invalid_identity] the original Delivery frame is invalid
-    [unsupported_runtime] this runtime has no supported native route
-    [native_route_unavailable] the native endpoint is temporarily unavailable
-    [checking_native_route] checking the native route without sending input
+    [invalid_identity] the information identifying the original delivery is invalid
+    [unsupported_runtime] Azami cannot send input directly to this agent runtime
+    [native_route_unavailable] the agent is temporarily unavailable for direct input
+    [checking_native_route] checking whether the agent can receive input before sending
     [task_or_destination_changed] the Task or destination no longer permits automatic recovery
     [non_submission_unproven] non-submission has not been proven
     [awaiting_handoff] waiting for handoff evidence
@@ -148,11 +148,11 @@ cli-delivery-reason = { $reason ->
     [worker_maintenance] the Worker paused delivery for maintenance
     [worker_incompatible] the connected Worker lacks delivery support
     [native_executable_missing] the Worker could not find the Codex executable on its PATH
-    [native_agent_unsupported] the destination agent has no supported native route
+    [native_agent_unsupported] Azami does not support direct input to the destination agent
     [codex_thread_missing] the Worker could not find the pane thread in its Codex store
-    [native_socket_missing] the destination session has no native socket
-    [binding_changed] the seat binding changed
-    [no_eligible_native_route] no eligible native route was available
+    [native_socket_missing] there is no input socket for the destination conversation
+    [binding_changed] the agent conversation assigned to the seat changed
+    [no_eligible_native_route] the Worker found no safe way to send input to the intended conversation
     [observation_unavailable] the pane observation is unavailable
     [payload_too_large] the rendered message exceeds the Codex queue limit
     [worker_at_capacity] the Worker delivery queue is full
@@ -169,7 +169,7 @@ cli-delivery-route = { $route ->
 cli-delivery-non-submission-reason = { $reason ->
     [deadline_expired] the input deadline expired
     [session_mismatch] the session did not match
-    [rejected_before_input] the route rejected the request before input
+    [rejected_before_input] the attempt failed before input was sent to the agent
     [unavailable] the route was unavailable
    *[other] the reason is unknown
     }
@@ -177,10 +177,10 @@ cli-delivery-pending = Delivery { $delivery } for Task { $assignment } is pendin
 cli-delivery-pending-guidance =
     If the target is a Claude Code pane, approve the original message once while it is held. If the message is gone, the approval dialog may have expired (5 minutes by default).
     Check Receipts for this Delivery. Do not resend based on silence.
-    If the outcome is still unresolved, the Team coordinator can record the reason with azami team abandon-input after the input lease and grace period expire.
+    If the outcome is still unresolved, the Team coordinator can record the reason with azami team abandon-input after the input reservation and grace period expire.
     Before starting work manually, check whether it has already started in the target pane. If work is still needed, the Assignee can read the same Task with azami task list, do the work manually, and submit azami task write.
 cli-delivery-deferred = Delivery { $delivery } for Task { $assignment } was deferred: { cli-delivery-reason }.
-cli-delivery-check-native-route = Use { $command } to check the target pane and its binding. Check the Worker log for the route rejection.
+cli-delivery-check-native-route = Use { $command } to check the target pane and the agent conversation open there. Check the Worker log to learn why input could not be sent.
 cli-delivery-check-observation = Check the Worker observation and the target pane with { $command }. If the observation is missing or stale, check the Worker and Herdr connection.
 cli-delivery-payload-size-guidance = The assignee can read the original Task with azami task list. Shorten the body for future handoffs.
 cli-delivery-payload-size-task-list = See { $command } for Task list usage.
@@ -267,8 +267,8 @@ cli-service-readiness-ready = Server ready.
 cli-service-connection-log-evidence = Check the Worker logs for worker_connection_lost and worker_reconnected. Match events to the same process and incident.
 cli-error-readiness-starting = The server is starting. Wait for Server listening in the server log, then retry with the same settings.
 cli-error-worker-credential-store = The Worker credential store could not be accessed. Check the Worker account's HOME or XDG_DATA_HOME and ensure that the credential file and directory are owner-only.
-cli-error-worker-enrollment-missing = No saved Worker enrollment is available for startup. Check the configured Server and this account's HOME or XDG_DATA_HOME. For HTTPS code enrollment, run azami worker join SERVER --code and ask a deployment Operator to approve it. For legacy enrollment, get a one-time pairing input and run azami worker join SERVER.
-cli-error-worker-saved-credential-rejected = The server rejected this Worker's saved credential. Verify the exact Server origin and the effective configuration in the Worker's launch environment. If the credential has been revoked, ask a deployment Operator to issue a fresh input with azami worker pairing SERVER. Review the replacement guidance in azami worker join --help, then use the input with azami worker join SERVER.
+cli-error-worker-enrollment-missing = No saved Worker enrollment is available for startup. Check the configured Server and this account's HOME or XDG_DATA_HOME. For HTTPS code enrollment, run azami worker join SERVER --code and ask an Operator who can approve registrations to approve it. For legacy enrollment, get a single-use registration string (pairing input) and run azami worker join SERVER.
+cli-error-worker-saved-credential-rejected = The server rejected this Worker's saved credential. Check the server address and the settings used to start the Worker, especially after switching servers. If the credential was revoked, ask an Operator to issue a fresh single-use pairing input with azami worker pairing SERVER. Review azami worker join --help before using it with azami worker join SERVER.
 cli-error-worker-credential-save-failed = The server enrolled Node { $node_id }, but this machine could not save its new Worker credential. The pairing input has been used. Fix the local credential store and have an Operator revoke that Node with their token on standard input before issuing fresh pairing input.
 cli-error-worker-enrollment-origin-save-failed = The server enrolled Node { $node_id } and its Worker credential was saved, but this machine could not save its server origin. Fix the Worker configuration directory and use the recovery command for the same server.
 cli-error-worker-origin-save-failed = The Worker credential is saved, but its server origin could not be saved. Fix the Worker configuration directory and run azami worker recover with the same server.
@@ -337,8 +337,8 @@ cli-error-run-not-found = The Team does not exist. Verify the Team ID and server
 cli-error-run-actor-required = Use a credential authorized for this Team operation.
 cli-error-run-ended = The Team has already ended.
 cli-error-run-has-open-tasks = Resolve the Team's open Tasks before ending it.
-cli-error-delivery-input-unresolved = The outcome of the Delivery is unresolved. Check Team status for a matching Receipt and retry once the input is resolved. If the outcome is still unknown after the input lease and grace period expire, the Team coordinator can record it with azami team abandon-input.
-cli-error-delivery-input-lease-active = Repeat the same command again after the Delivery input lease and grace period expire.
+cli-error-delivery-input-unresolved = The outcome of the Delivery is unresolved. Check Team status for a matching Receipt and retry once the input is resolved. If the outcome is still unknown after the input reservation and grace period expire, the Team coordinator can record it with azami team abandon-input.
+cli-error-delivery-input-lease-active = Repeat the same command again after the Delivery input reservation and grace period expire.
 cli-error-delivery-input-already-admitted = An input permit has already been issued for this Delivery.
 cli-error-delivery-invalid-transition = The current Delivery state does not allow this operation.
 cli-error-ledger-command-conflict = This command ID belongs to different work. Verify the original operation before choosing a new ID.
@@ -360,7 +360,7 @@ cli-error-service-manager-unavailable = The login service manager is unavailable
 cli-error-service-worker-path-empty = The invoking PATH contains no usable absolute directories. To fix this, run azami worker install from the terminal with the PATH you want the Worker to use.
 cli-error-service-configuration-invalid = The service configuration is invalid. Check absolute executable, configuration, and runtime paths.
 
-cli-error-service-definition-conflict = The service files or loaded job do not match the owned definition. Inspect them before making changes. If this service was installed before the worker start command cutover, use the previous binary to run azami worker uninstall, then use this binary to run azami worker install. Do not edit the owned files to bypass this check.
+cli-error-service-definition-conflict = The service files or loaded job do not match the owned definition. Inspect them before making changes. If this service was installed with an older Worker start command, run azami worker uninstall with the old executable, then azami worker install with the new one. Do not edit the owned files to bypass this check.
 
 cli-error-service-start-failed = The service did not start. Inspect its status and retained logs before retrying.
 
@@ -370,7 +370,7 @@ cli-error-service-operation-failed = The service operation failed. Inspect its s
 cli-error-service-activation-busy = The Worker could not reach a safe point. Retry azami worker install when it is ready.
 cli-error-service-activation-target-changed = The installed Worker executable changed during activation. Check worker status before retrying.
 cli-error-service-activation-uncertain = The Worker replacement could not be confirmed. Inspect worker status before taking another action.
-cli-error-service-activation-replacement-waiting = The old delivery child has retired. Delivery stays paused while the replacement waits to confirm server readiness.
+cli-error-service-activation-replacement-waiting = The previous Worker stopped sending messages. Delivery stays paused while the replacement checks that the server is ready.
 cli-error-service-activation-replacement-unsupported = The server does not support safe Worker replacement. Check Worker status with azami worker status.
 
 cli-error-service-foreground-worker = A foreground Worker is running. Stop it yourself with Ctrl+C, then install or restart the login service.
@@ -572,8 +572,8 @@ cli-error-target-selection-changed = The selected window or session changed afte
 cli-error-worker-retirement-unsupported = The server or Worker generation cannot confirm safe retirement. Inspect Worker status before attempting replacement.
 cli-error-worker-retirement-stale = The retirement request no longer matches the current Worker generation or pause. Inspect Worker status before attempting replacement.
 cli-error-worker-retirement-pending = The server still has unresolved Delivery evidence, such as a pending Receipt. Inspect Worker status before attempting replacement.
-cli-worker-retirement-not-paused = The old delivery child was not confirmed paused.
-cli-worker-retirement-released = The pause was released. The old delivery child is still serving.
+cli-worker-retirement-not-paused = Could not confirm that the previous Worker paused delivery.
+cli-worker-retirement-released = The previous Worker resumed delivery.
 
 cli-error-team-has-open-tasks = Resolve the Team's open Tasks before ending it.
 
@@ -638,7 +638,7 @@ cli-command-team-close = Close an explicit Team that satisfies its closure condi
 
 cli-command-team-list = List active same-owner Teams across machines.
 
-cli-command-team-abandon-input = Record an unknown Delivery input outcome after its lease and grace period expire.
+cli-command-team-abandon-input = Record an unknown Delivery input outcome after its input reservation and grace period expire.
 
 cli-command-member-show = Use azami member show without a target to list your verified seats. Use coordinator to inspect the coordinator seat.
 
@@ -763,7 +763,7 @@ cli-details-skills = Targets and authority: show accepts a role and works offlin
 cli-error-hook-ownership-conflict = Azami could not verify the existing receipt hook in { $path }. Review the entries there. Remove a stale entry only after confirming its purpose, then run azami hooks install again.
 cli-error-service-executable-unavailable = The saved Worker executable is unavailable at { $path }. Restore an executable at that exact path, then retry azami worker install. The registration and process were left as found.
 
-cli-service-delivery-child = Delivery child PID
+cli-service-delivery-child = Worker delivery process PID
 cli-service-activation-pending = A committed Worker activation is pending.
 cli-service-receipt-intake-fault = The Worker host could not save a hook receipt.
 
@@ -796,25 +796,25 @@ cli-worker-revoked = No active Worker registration remains for Node { $node } on
 cli-hook-settings-updated = Installed the receipt hook in { $path }.
 cli-hook-settings-current = The receipt hook is already configured in { $path }.
 
-cli-service-admission-awaiting-child = Delivery is closed. The host is waiting for the delivery child.
-cli-service-admission-connecting = Delivery is closed. The child is connecting to the server.
+cli-service-admission-awaiting-child = Delivery is paused while the Worker starts.
+cli-service-admission-connecting = Delivery is paused while the Worker connects to the server.
 cli-service-admission-server-unavailable = Waiting for the server connection. Delivery stays paused while the Worker reconnects.
-cli-service-admission-server-incompatible = Delivery is closed. The child and server could not agree on delivery or observation support. Check their versions and the Worker logs below.
-cli-service-admission-preparing-observations = Delivery is closed. The child is preparing the initial pane observations.
-cli-service-admission-observation-failed = Delivery is closed. Initial pane observation setup failed. Check Herdr availability and the Worker logs below.
-cli-service-admission-child-ready = Delivery is closed. The child reported readiness and the host is checking it.
-cli-service-admission-origin-mismatch = Delivery is closed. The host rejected child readiness because the server origins differed. Check the saved Worker configuration and the Worker logs below.
+cli-service-admission-server-incompatible = Delivery is paused because the Worker and server do not share the required delivery or pane monitoring features. Check their versions and the Worker logs below.
+cli-service-admission-preparing-observations = Delivery is paused while the Worker checks the available panes.
+cli-service-admission-observation-failed = The Worker could not check the available panes, so delivery remains paused. Check that Herdr is running and inspect the Worker logs below.
+cli-service-admission-child-ready = Delivery is still paused while the service verifies Worker readiness.
+cli-service-admission-origin-mismatch = Delivery is paused because the running Worker and the service are configured for different server addresses. Check the saved Worker configuration and the logs below.
 cli-service-admission-retirement-unsupported = Delivery is paused. The server lacks the support needed for safe Worker replacement. Use the commands below to inspect the Worker logs.
-cli-service-admission-retirement-check-waiting = The old delivery child has retired. The replacement is waiting to confirm server readiness.
-cli-service-admission-receipt-failed = Delivery is closed. The host could not attach the child to the Receipt store. Check the Worker logs below.
-cli-service-admission-open-not-sent = Delivery is closed. The host could not send Open to the child. Check the Worker logs below.
-cli-service-admission-awaiting-confirmation = Delivery is closed. The host sent Open and is waiting for the child to confirm it.
-cli-service-admission-confirmation-timeout = Delivery is closed. The host sent Open, but the child did not confirm it before the deadline. Check the Worker logs below.
-cli-service-admission-confirmation-failed = Delivery is closed. The host sent Open but did not receive a valid confirmation. Check the Worker logs below.
-cli-service-admission-open = Delivery is open.
-cli-service-admission-child-disconnected = Delivery is closed. The child disconnected from the host. Check the Worker logs below.
-cli-service-admission-activation-pending = Delivery is closed while the host verifies the committed handover.
-cli-service-admission-stopping = Delivery is closed while the managed Worker is stopping.
+cli-service-admission-retirement-check-waiting = The previous Worker stopped sending messages. The replacement is waiting for the server to confirm readiness.
+cli-service-admission-receipt-failed = The service could not connect the Worker to its receipt store, so delivery remains paused. Check the Worker logs below.
+cli-service-admission-open-not-sent = The service could not ask the Worker to enable delivery. Check the Worker logs below.
+cli-service-admission-awaiting-confirmation = The service is waiting for the Worker to confirm that delivery can begin.
+cli-service-admission-confirmation-timeout = The Worker did not confirm delivery readiness before the deadline. Delivery remains paused. Check the Worker logs below.
+cli-service-admission-confirmation-failed = The Worker returned an invalid confirmation of delivery readiness. Delivery remains paused. Check the Worker logs below.
+cli-service-admission-open = The Worker is ready to deliver messages.
+cli-service-admission-child-disconnected = Delivery is paused because the service lost its connection to the Worker process. Check the Worker logs below.
+cli-service-admission-activation-pending = Delivery is paused while the service verifies the switch to the replacement Worker.
+cli-service-admission-stopping = Delivery is paused while the Worker service stops.
 
 cli-delivery-check-worker = On the destination machine, inspect { $command } and its logs before taking further action.
 cli-delivery-check-compatibility = On the destination machine, inspect { $command } and compare the Worker and server versions for delivery support.
@@ -948,8 +948,8 @@ worker-delivery-input-reason = { $reason ->
     [ledger_command_conflict] an earlier binding may have been recorded
     [delivery_input_already_admitted] a previous attempt already obtained permission
     [session_mismatch] the observed session no longer matches the pinned recipient
-    [rejected_before_input] the native route rejected the attempt before sending
-    [unavailable] the native route became unavailable
+    [rejected_before_input] the attempt failed before input was sent to the agent
+    [unavailable] the agent could no longer receive direct input
    *[other] { $reason }
 }
 
@@ -1011,8 +1011,8 @@ herdr-picker-keyless = Open without a binding: herdr plugin action invoke azami.
 herdr-picker-binding = To add a shortcut, bind azami.open to an unused key in Herdr.
 cli-error-task-close-input-unresolved =
     This Task cannot be closed yet. Azami has not confirmed that it reached the member's window. Check the Receipt with the command below, then run the same command again once it is recorded.
-    If the outcome remains unknown after the input lease and grace period expire, the Team coordinator can follow azami team abandon-input --help.
-cli-error-task-close-input-active = The Result is recorded. Repeat the same task close command after the input lease and grace period expire.
+    If the outcome remains unknown after the input reservation and grace period expire, the Team coordinator can follow azami team abandon-input --help.
+cli-error-task-close-input-active = The Result is recorded. Repeat the same task close command after the input reservation and grace period expire.
 cli-delivery-deferral-history = Past deferral for Task { $assignment }, Delivery { $delivery }: { cli-delivery-reason }.
 cli-service-install-unchanged = The Worker is already running the selected executable.
 cli-service-install-switched = Switched the Worker to the selected executable.
@@ -1218,7 +1218,8 @@ cli-error-code-enrollment-invalid-request = The Server rejected the enrollment r
 cli-error-code-enrollment-lookup-rejected = The Server could not verify this approval or enrollment attempt.
 cli-error-code-enrollment-requester-proof-rejected = The Server could not verify the requester.
 cli-error-code-enrollment-candidate-proof-rejected = The Server could not verify the proposed credentials.
-cli-error-code-enrollment-authority-rejected = Use the deployment Operator credential to approve enrollment.
+cli-error-code-enrollment-authority-rejected = The server refused the registration request. If replacing a Worker, check the saved credential for that server. Use the original registration command again to check its status or obtain a fresh code.
+cli-error-code-enrollment-approval-authority-rejected = For azami approve, set AZAMI_TOKEN to the initial Operator token configured for the server. The token must match client_token_sha256.
 cli-error-code-enrollment-intent-conflict = The stored enrollment request differs from this attempt.
 cli-error-code-enrollment-capacity = The Server has reached its enrollment capacity. Try again later.
 cli-error-code-enrollment-slow-down = Wait before repeating this enrollment operation.

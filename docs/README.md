@@ -20,8 +20,8 @@
 | Run or reproduce Formation acceptance checks | [Single-host procedure](experiments/formation/single-host-acceptance.md) · [Direct TLS trials](experiments/worker/direct-tls-worker-acceptance.md) |
 | Look up an Azami term | [Context glossary](../CONTEXT.md) |
 | Understand a design decision and its trade-offs | [Architecture decision records](adr/README.md) |
-| Look up the contracts for Teams, Delivery, and Integration | [Team lifecycle](../openspec/changes/establish-formation-run-lifecycle/specs/formation-run-lifecycle/spec.md) · [Message Delivery](../openspec/changes/add-message-delivery/specs/message-delivery/spec.md) · [Formation and Integration](adr/0008-separate-formation-from-integration.md) |
-| Wait for Task reports (Task CLI cutover) | [Task wait](task-wait.md) |
+| Look up the contracts for Teams and Message delivery | [Team lifecycle](../openspec/changes/establish-formation-run-lifecycle/specs/formation-run-lifecycle/spec.md) · [Message Delivery](../openspec/changes/add-message-delivery/specs/message-delivery/spec.md) · [Historical integration design](adr/0008-separate-formation-from-integration.md) |
+| Wait for Task reports | [Task wait](task-wait.md) |
 | Set up development tools and run checks | [Development](development.md) |
 | Publish a release as a maintainer | [Releasing](release.md) |
 | Find prior research and its sources | [Research](research/) |
@@ -52,7 +52,7 @@
   - [Seating a fresh Codex pane](research/codex-fresh-seat.md)
   - [Herdr picker and seated pane labels](research/herdr-picker-and-labels.md)
   - [Historical seats and command retry](research/historical-seat-retry.md)
-  - [Phase 1 acceptance evidence inventory](research/phase1-acceptance.md)
+  - [Multi-machine validation results](research/phase1-acceptance.md)
   - [Reserved Member ID research](research/reserved-member-ids.md)
   - [Run overview: research only](research/team-overview.md)
   - [Self-update research (including the Homebrew addendum)](research/self-update.md)
@@ -63,12 +63,12 @@
   - [Rust CI and test speedups in other repositories](research/rust-ci-and-test-speed-in-other-repositories.md)
   - [CLI and client command-path audit](research/cli-pattern-sweep.md)
   - [Whole-system review, 2026-12-15: decisions](research/whole-system-review-2026-12-15.md)
-    - [Boundary audit A](research/boundary-audit-a.md) and [B](research/boundary-audit-b.md)
-    - [Bug survey A](research/bug-survey-a.md) and [B](research/bug-survey-b.md)
-    - [Latency survey A](research/latency-survey-a.md) and [B](research/latency-survey-b.md)
-    - [CI and test speed A](research/ci-and-test-speed-a.md) and [B](research/ci-and-test-speed-b.md)
+    - [Workspace boundaries](research/boundary-audit-a.md) and [runtime boundaries](research/boundary-audit-b.md)
+    - [CLI and application bugs](research/bug-survey-a.md) and [runtime and storage bugs](research/bug-survey-b.md)
+    - [CLI latency](research/latency-survey-a.md) and [runtime latency](research/latency-survey-b.md)
+    - [CI and test speed overview](research/ci-and-test-speed-a.md) and [additional test workloads](research/ci-and-test-speed-b.md)
 - [reviews/](reviews/) records implementation and fixture verification.
-  - [Stage B acceptance for seated Team commands](reviews/stage-b-seated-team-acceptance.md)
+  - [Seated Team commands: validation](reviews/stage-b-seated-team-acceptance.md)
   - [Seats after restarting the host — research only](reviews/seat-restoration-fixture.md)
   - [Clearing an agent conversation while keeping its Azami seat](reviews/seat-continuity-after-clear.md)
 - [experiments/](experiments/README.md) holds experiment plans, measurement conditions, and results.

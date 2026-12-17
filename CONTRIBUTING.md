@@ -27,9 +27,8 @@ to install the tools, enable the Git hooks, and run the initial workspace check.
 
 Write code comments, documentation, and commit messages in English.
 Follow the [naming conventions](docs/conventions/naming.md) and run the
-workspace check with `mise run check` before pushing. See the
-[checkout verification procedure](docs/development.md#set-up-and-check-a-checkout)
-for the full check and shared queue options.
+workspace check with `mise run check` in your checkout before pushing. The
+[standalone check](docs/development.md#set-up-and-check-a-checkout) needs no shared service.
 For changes that affect the Ledger, test with SQLite and
 [PostgreSQL 19](docs/development.md#continuous-integration) and report the
 number of passing tests separately for each backend.
