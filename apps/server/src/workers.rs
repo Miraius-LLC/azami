@@ -1542,7 +1542,12 @@ impl WorkerService for WorkerTransport {
                     },
                 )
                 .await
-                .map_err(|error| delivery_receipt_error(error.into()))?
+                .map_err(|error| match error {
+                    LedgerError::DeliveryTransition(
+                        azami_formation::TransitionError::InvalidDeliveryDestination,
+                    ) => ConnectError::failed_precondition("delivery_destination_changed"),
+                    error => delivery_receipt_error(error.into()),
+                })?
                 .ok_or_else(|| delivery_receipt_error(DeliveryReceiptError::UnknownDelivery))?;
             return Response::ok(ReportDeliveryDeferralResponse {
                 event_id,
