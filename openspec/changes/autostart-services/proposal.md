@@ -31,8 +31,7 @@ CLI/clap, platform service adapters, safe rendering and ownership metadata, loca
 
 Worker install on macOS and Linux preserves the installer's absolute PATH
 entries so native delivery can locate Codex and its runtime dependencies.
-Repeat install retains the saved PATH, including older minimal-PATH records,
-and explains uninstall/install to update it. Install/status report Codex
+Repeat install refreshes the saved PATH, including older minimal-PATH records. Install/status report Codex
 availability using the saved service environment, in human and JSON output.
 A missing native executable warns without blocking registration. Deferred
 Delivery retry behavior is outside this correction.

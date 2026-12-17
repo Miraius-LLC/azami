@@ -265,8 +265,8 @@ user-run command and report effective startup scope or unknown.
 
 Worker install SHALL save the invoking PATH's absolute entries in order and
 discard relative/empty entries, without expanding the environment allowlist.
-Repeat install SHALL preserve the saved PATH and explain uninstall/install
-for changes. Existing minimal-PATH manifests SHALL remain readable.
+Repeat install SHALL refresh only PATH from the invoking terminal and keep
+existing minimal-PATH manifests readable.
 
 #### Scenario: Codex depends on another PATH runtime
 
@@ -277,8 +277,9 @@ for changes. Existing minimal-PATH manifests SHALL remain readable.
 #### Scenario: Repeat install from a different terminal
 
 - **WHEN** only the invoking terminal PATH differs
-- **THEN** install keeps the saved PATH without conflict or replacement
-- **AND** it explains how to reinstall with a new PATH
+- **THEN** install replaces the saved PATH in the owned registration and preserves all other settings
+- **AND** it gracefully restarts a running Worker with the new PATH and leaves a stopped Worker stopped
+- **AND** a later install with the same filtered PATH does not restart the service
 
 #### Scenario: Codex cannot run in the saved environment
 
