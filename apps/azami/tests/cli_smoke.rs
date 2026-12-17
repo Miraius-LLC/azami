@@ -7496,12 +7496,11 @@ mod worker_connection {
                 diagnostic["next_commands"],
                 serde_json::json!(["azami task list --all"])
             );
-            assert!(
-                diagnostic["message"]
-                    .as_str()
-                    .unwrap()
-                    .contains("creates no Task")
-            );
+            let message = diagnostic["message"].as_str().unwrap();
+            assert!(message.contains("creates no Task"));
+            assert!(message.contains("azami --json task list --all"));
+            assert!(message.contains("command_id"));
+            assert!(message.contains("next_after"));
             assert_eq!(history().await, before);
 
             let mut explicit = args("with-delivery").to_vec();

@@ -48,6 +48,30 @@ fn task_wait_help_explains_resume_in_either_mode() {
 }
 
 #[test]
+fn task_create_command_id_help_explains_reconciliation_only() {
+    for (language, explanation) in [
+        (
+            "en",
+            "Without --team, this only looks up the command and creates no Task.",
+        ),
+        ("ja", "--team を省くと照合だけを行い、Task は作成しません。"),
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_azami"))
+            .env_clear()
+            .args(["--lang", language, "task", "create", "--help"])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let help = String::from_utf8(output.stdout).unwrap();
+        let (_, option) = help.split_once("-c, --command-id <COMMAND_ID>").unwrap();
+        assert!(
+            option.lines().nth(1).unwrap().contains(explanation),
+            "{help}"
+        );
+    }
+}
+
+#[test]
 fn rendered_help_has_no_removed_command_forms() {
     let isolated = tempfile::tempdir().unwrap();
     let mut root = command_definition();

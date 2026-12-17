@@ -256,6 +256,9 @@ fn localize(mut command: Command, catalog: &Catalog, parent: Option<&str>) -> Co
             Some("ROLE=MEMBER") => "move-entry",
             _ if id == "page_size" && parent == Some("team") => "team-page-size",
             _ if id == "page_size" && parent == Some("message") => "message-page-size",
+            _ if id == "command_id" && parent == Some("task") && name == "create" => {
+                "task-create-command-id"
+            }
             _ if id == "command_id" && parent == Some("message") && name == "write" => {
                 "message-command-id"
             }
