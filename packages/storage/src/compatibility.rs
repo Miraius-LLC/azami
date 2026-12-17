@@ -153,12 +153,6 @@ fn policy(backend: Backend, version: i64) -> Option<Policy> {
             additive_upgrade_bound: Some(Duration::from_millis(100)),
             minimum: BASELINE_GENERATION,
         }),
-        // Short rebind references add an empty table and index.
-        (Backend::Sqlite, 15) | (Backend::Postgres, 11) => Some(Policy {
-            fresh_bound: Duration::from_millis(100),
-            additive_upgrade_bound: Some(Duration::from_millis(100)),
-            minimum: BASELINE_GENERATION,
-        }),
         // Continuation ordering, scope and results start in empty tables.
         // The Worker-attributed rebind envelope has its own reader gate.
         (Backend::Sqlite, 17) | (Backend::Postgres, 13) => Some(Policy {
