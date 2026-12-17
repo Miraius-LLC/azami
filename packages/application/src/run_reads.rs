@@ -14,6 +14,42 @@ use crate::{LoadRunError, RunIntent, RunLifecycle, RunPrincipal};
 
 const INBOX_PAGE_SIZE: usize = 50;
 
+/// One authorized open-Task wait snapshot and the proof for its returned position.
+pub struct OpenTaskWaitSnapshot {
+    pub has_open_tasks: bool,
+    pub matched: Option<(TaskId, TaskReportEntry, i64)>,
+    pub history_proof: Option<[u8; 32]>,
+}
+
+fn open_wait_history(
+    events: &[LedgerEvent],
+    sequence: i64,
+    placement: &str,
+    progress: bool,
+) -> Option<[u8; 32]> {
+    let mut hash = Sha256::new();
+    hash.update(b"azami-open-task-wait-history-v2");
+    hash.update([u8::from(progress)]);
+    hash.update((placement.len() as u64).to_be_bytes());
+    hash.update(placement.as_bytes());
+    for row in events.iter().take_while(|row| row.sequence <= sequence) {
+        hash.update(row.sequence.to_be_bytes());
+        hash.update(row.schema_version.to_be_bytes());
+        hash.update(row.entry.occurred_at.to_be_bytes());
+        hash.update((row.entry.event_id.len() as u64).to_be_bytes());
+        hash.update(row.entry.event_id.as_bytes());
+        if row.sequence == sequence
+            && matches!(
+                row.entry.event.transition,
+                RunTransition::RecordReport { .. }
+            )
+        {
+            return Some(hash.finalize().into());
+        }
+    }
+    None
+}
+
 /// The current state of an authorized Run.
 #[derive(Debug, PartialEq, Eq)]
 pub struct RunStatus {
@@ -696,23 +732,41 @@ impl RunLifecycle {
         id: &RunId,
         after: i64,
         progress: bool,
+        checkpoint: Option<(i64, &[u8])>,
         scope: MemberReadScope<'_>,
-    ) -> Result<(bool, Option<(TaskId, TaskReportEntry, i64)>), ReadRunError> {
+    ) -> Result<OpenTaskWaitSnapshot, ReadRunError> {
         loop {
             let (run, events) = self
                 .read_projection(principal, id, RunIntent::CloseTask, Some(scope))
                 .await?;
             if !run.has_open_tasks() {
-                return Ok((false, None));
+                return Ok(OpenTaskWaitSnapshot {
+                    has_open_tasks: false,
+                    matched: None,
+                    history_proof: None,
+                });
             }
+            let after = checkpoint.map_or(after, |(sequence, proof)| {
+                open_wait_history(&events, sequence, &scope.placement.event_id, progress)
+                    .filter(|expected| expected.as_slice() == proof)
+                    .map_or(0, |_| sequence)
+            });
             let Some(index) = events.iter().position(|row| {
                 row.sequence > after
                     && matches!(&row.entry.event.transition, RunTransition::RecordReport { task, report }
                         if (progress || report.kind == azami_formation::ReportKind::Result)
                             && run.task(task).is_some_and(|state| !state.is_closed()))
             }) else {
-                return Ok((true, None));
+                return Ok(OpenTaskWaitSnapshot { has_open_tasks: true, matched: None, history_proof: None });
             };
+            let history_proof = checkpoint.and_then(|_| {
+                open_wait_history(
+                    &events[..=index],
+                    events[index].sequence,
+                    &scope.placement.event_id,
+                    progress,
+                )
+            });
             let mut prefix = events.into_iter().take(index + 1).rev();
             let (task, mut entry) =
                 report_entry(prefix.next().expect("selected Report")).expect("selected Report");
@@ -745,7 +799,11 @@ impl RunLifecycle {
             match bodies {
                 Ok(mut bodies) => {
                     entry.body = bodies.remove(&entry.sequence);
-                    return Ok((true, Some((task, entry, predecessor))));
+                    return Ok(OpenTaskWaitSnapshot {
+                        has_open_tasks: true,
+                        matched: Some((task, entry, predecessor)),
+                        history_proof,
+                    });
                 }
                 Err(LedgerError::TaskClosure(azami_formation::TransitionError::TaskClosed)) => {}
                 Err(LedgerError::RunActorRequired) => {
