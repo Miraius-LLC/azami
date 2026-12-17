@@ -149,29 +149,23 @@ non-submission samples are codec examples, not complete lifecycle histories.
   numbers and default JSON/type names. Internal adapters do not rename them.
 - Raw Formation TOML crosses Run start unchanged and participates in the
   intent digest. Mixed-version Run start is outside the future public cutover
-  support; A adds no TOML translation or visible behavior change.
+  support. These compatibility tests preserve the saved TOML and its
+existing behavior.
 
 ## Verification record
 
-Release capture: storage library and ledger integration tests passed with
-PostgreSQL cases ignored. Initial capture-only errors (interleaved output and
-an isolated seating row submitted to whole-history validation) were corrected;
-no release codec change was made. Current focused SQLite and protocol checks
-are recorded in the task report. The first import attempt needed INSERTs in
-foreign-key dependency order; the first wire assertion needed an explicit enum
-comparison. Both test-harness issues were fixed.
+The release's storage library and Ledger tests passed with PostgreSQL cases
+ignored. The current code passed two focused SQLite tests, two protocol
+fixture tests, the generated-binding check, focused Clippy, and one full
+`mise run check` (exit 0). The capture and import required fixes to the test
+harness; the release codec stayed unchanged.
 
-Mutation check: temporarily changed the persisted `issue_assignment` variant
-name to `issue_task` in the current v1 codec. The frozen codec test failed
-(exit 101); the source was restored. Frozen fixtures were not changed to make
-that failure pass. PostgreSQL was not run because no disposable service was
-configured. This is correctness verification, not a performance experiment.
-
-Final verification: focused SQLite tests (2), protocol fixture tests (2),
-and generated-binding regeneration (1) passed, as did focused Clippy.
-`mise run check` ran once and exited 0, including the existing executable
-workflow tests and documentation tests. No PostgreSQL or live mixed-version
-process verification is claimed. Stage B and the public cutover remain pending.
+Changing the saved variant name from `issue_assignment` to `issue_task`
+made the frozen codec test fail (exit 101). The source was restored and
+the fixtures were preserved. This verifies stored-format compatibility.
+PostgreSQL and interoperability between live processes running different
+versions were not tested in this verification. Adding Roles and upgrading a
+live deployment require separate checks.
 
 Optional-field follow-up: the two filtered release capture tests passed.
 An initial capture failed because its synthetic receipt timestamp disagreed

@@ -75,7 +75,7 @@ restore it there and repeat install. Conflicting explicit inputs require
 uninstall then install. An interrupted install retains its ownership record
 for repair. Azami refuses unknown, edited, or symlinked service files.
 
-## Replace a daily development build
+## Replace a development build
 
 Use matching server, Worker, and CLI builds. To restart the service on the
 same build, verify the selected executable before restarting:
@@ -88,18 +88,16 @@ azami worker status
 
 To switch development builds, follow the
 [coordinated replacement procedure](operations/upgrade-v0-0-3.md#replace-a-development-build).
-Check the candidate's Ledger reuse decision and bring the matching server
-up before restarting Workers or resuming CLI sessions.
+Verify that the replacement can reuse the existing Ledger. Start the
+matching server before restarting Workers or resuming CLI sessions.
 
-During a supported local delivery child replacement, the managed host
-stays up and keeps the hook receipt socket open while it
-pauses new delivery and drains the old delivery child. The server must
-confirm that unresolved reservations can safely be offered again before the
-host commits the switch. A receipt saved during the gap is forwarded by the
-next ready child. The installer can disconnect after sending its request and
-the host can still finish. A child exit without a verified transition does
-not authorize another launch. Status reports the managed host and delivery
-child separately when the control connection is available.
+When the service supports switching the Worker without a full restart, it
+keeps the receipt socket open, pauses new deliveries, and lets the old
+Worker finish. The server must confirm that any pending sends can safely
+be offered again. The replacement forwards Receipts saved during the
+switch, which can finish even if the installer disconnects. An unexpected
+Worker exit does not start another copy. When available, status shows
+separate PIDs for the service supervisor and the Worker handling delivery.
 
 An older single-process registration needs an explicit `azami worker restart`
 once the matching components are staged. This restart stops the receipt listener.
@@ -114,7 +112,7 @@ The managed host keeps its receipt listener open until its delivery child
 exits, including when a service stop request times out.
 Status separates the selected executable's `--version` from the current
 host's small `running-build.json` startup record. Log retention does not
-remove this record. The host keeps its startup build during a child switch.
+remove this record. The service supervisor keeps its build when the Worker process changes.
 Missing or invalid startup evidence is
 `unknown`; it is never replaced with the selected executable's version.
 
@@ -262,16 +260,18 @@ tail -n 100 '/absolute/home/Library/Application Support/azami/org.azami.worker/s
 Next: azami worker install
 ```
 
-## Manual login/reboot acceptance
+<a id="manual-loginreboot-acceptance"></a>
 
-This procedure is for the person using the daily Mac, after the integrated
-0.0.3-dev build is available. The automated tests do not reboot the Mac.
+## Verify Worker startup after login or reboot
+
+Use these steps with a build that supports the login service. Reboot
+verification requires a real macOS login session.
 
 1. Record the foreground Worker's socket before Ctrl+C. Finish current work,
    keep Herdr running, and stop the foreground Worker yourself. Run
    `azami --version`, then install with the recorded
    `AZAMI_WORKER_PROVIDER_SOCKET` as shown above. Check the
-   displayed executable and socket are the intended daily installation.
+   displayed executable and socket match your installation.
 2. Run `azami worker status`. Record the selected and running versions,
    PID, saved socket and log command. Run install again and confirm the PID
    is unchanged. Check the normal Formation workflow still works.
@@ -281,9 +281,9 @@ This procedure is for the person using the daily Mac, after the integrated
 4. If Herdr is not running yet, confirm provider availability is unavailable,
    then start Herdr at the saved socket. Confirm availability returns and
    the normal Formation workflow works without exports or re-enrollment.
-5. For the next daily build, follow the coordinated replacement procedure.
-   Confirm the running server and Worker and the selected CLI match the
-   candidate. Test uninstall and reinstall on that build and verify that
+5. For a new build, follow the coordinated replacement procedure. Confirm
+   the running server and Worker and the selected CLI use matching builds.
+   Test uninstall and reinstall on the new build and verify that
    the enrollment remains usable.
 
 Record outcomes, failures and skipped steps in the release acceptance
@@ -310,19 +310,15 @@ JSON exposes `codex_executable`, `codex_delivery`, `minimal_service_path` and
 `codex_repair_commands`; null executable/unavailable means Codex-window
 delivery cannot work, although registration may proceed. A ready executable
 is not proof of a live session or successful delivery. Confirm actual delivery
-from the registered Worker before accepting a daily service installation.
+from the registered Worker before relying on the service.
 
-### Recorded daily reboot acceptance: 2026-12-14
+### Reboot verification
 
-The operator rebooted macOS 27.2 with eight Codex windows and one Claude Code
-window. Herdr 0.9.5 reopened the windows and conversations. Without manually
-starting Azami, the Worker started automatically, Member seats recovered, and
-Tasks and result reports completed a round trip. This is operator-observed
-reboot acceptance, not an automated reboot test.
+A [manual macOS reboot test](../openspec/changes/autostart-services/tasks.md#current-macos-acceptance-boundary)
+confirmed that the Worker started at login, existing seats recovered after
+Herdr reopened the agent panes, and Tasks and Results completed a round trip.
 
-The same login exposed a status parsing defect: launchctl's nested LWCR
-requirements use `=> {`, causing PID and running-build evidence to be lost.
-The sanitized login-output regression fixture covers that nesting. Missing PID
-with an unknown/running state must not authorize restart or uninstall as if
-stopped. The parser repair has automated fixture coverage; its post-fix status
-on the daily LaunchAgent has not been exercised by this change.
+The same login exposed a service status parsing problem that hid the PID
+and running version. Unknown status must never be treated as stopped for
+restart or uninstall. The parser repair has automated fixture coverage. Its status output after
+a real login has yet to be verified.

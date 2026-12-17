@@ -59,9 +59,9 @@ For changes that affect the Ledger, test with SQLite and
 for each backend.
 
 The standalone check needs no shared infrastructure. If your development
-machine provides a shared check queue, you can opt in with
-`mise run check:shared`. This task uses `run-heavy-check` when available and
-falls back to `cargo xtask check` when the helper is absent. If the helper
+machine already provides a shared test runner, choose it with
+`mise run check:shared`. This runs tests through `run-heavy-check` if that
+helper is installed. Otherwise it runs `cargo xtask check` locally. If the helper
 returns an error, the task reports a check failure. The pre-push hook also
 uses this task when it runs the full workspace check.
 
@@ -111,14 +111,13 @@ Do not use these variables to hide local changes.
 The CLI integration test `build_identity` exercises unchanged builds,
 commit-only changes, source and brand asset edits and reversions,
 untracked input addition/deletion, documentation-only edits, index-only
-removal/restoration, linked `.git` removal, Git-free builds, and A/B/A
-checkouts sharing a target. The fixture
-uses a library build script consumed by a binary, matching the application.
-A preliminary missing-sentinel fixture was rejected: its second and third
-builds recompiled the executable despite unchanged generated content. The
-concrete-path fixture kept unchanged and documentation-only builds fresh
-and detected deletion through directory watching. These are correctness
-observations, not build-speed measurements.
+removal/restoration, linked `.git` removal, builds without Git metadata, and
+switching between checkouts that share a build output directory. The
+[build provenance tests](../apps/cli/tests/build_identity.rs) verify that
+unchanged inputs and documentation edits outside the watched paths keep
+builds fresh, and that removing a watched input refreshes the identity.
+Watching concrete paths avoids the unnecessary rebuilds seen when the
+build watched a missing file.
 
 ## Regenerate figures
 
@@ -175,9 +174,10 @@ Register other ignored tests, such as opt-in benchmarks, by their exact
 Nextest binary ID and test name in `NON_POSTGRES_IGNORED` in
 [`xtask/src/main.rs`](../xtask/src/main.rs).
 
-CI prepares separate, empty databases for PostgreSQL report, Stage B,
-cross-Team Message, seated list, Task completion, Team mutation, open Task wait,
-and coordinator announcement smoke tests.
+CI prepares separate, empty databases for PostgreSQL smoke tests covering
+reports, coordinator Role additions, cross-Team Messages, lists from
+Member seats, Task completion, Team changes, waits for open Tasks, and
+coordinator announcements.
 Use `AZAMI_TEST_POSTGRES_CODE_ENROLLMENT_URL` for the registry reset
 fixture and `AZAMI_TEST_POSTGRES_WORKER_RECOVERY_URL` for saved Worker
 origin recovery. Keep these targets separate from report fixtures that
@@ -188,9 +188,9 @@ and `AZAMI_TEST_POSTGRES_REPORT_E2E_URL` for report server cases.
 `AZAMI_TEST_POSTGRES_MEMBER_REPORT_E2E_URL` supplies the Member report smoke
 test in `cli_smoke`. Give that test its own empty database because it compares
 the entire Team directory before and after creating a Team.
-Use `AZAMI_TEST_POSTGRES_STAGE_B_URL` for the Stage B Role addition
-and retry smoke test. Use `AZAMI_TEST_POSTGRES_MESSAGE_E2E_URL` for Message reads
-and lookup. Use
+Use `AZAMI_TEST_POSTGRES_STAGE_B_URL` for the smoke test that adds Roles
+from a coordinator seat and retries the same command. Use
+`AZAMI_TEST_POSTGRES_MESSAGE_E2E_URL` for Message reads and lookup. Use
 `AZAMI_TEST_POSTGRES_SEATED_LIST_URL` for the shared-entry seated lists.
 `AZAMI_TEST_POSTGRES_TASK_COMPLETION_URL` supplies the shared-entry Task
 close and cancel process fixture. Use `AZAMI_TEST_POSTGRES_TEAM_MUTATION_URL`
@@ -253,7 +253,7 @@ the base before the changes that modify it. See the
 1. Search the [improvements index](experiments/improvements/README.md)
    and [historical decision records](experiments/decisions/README.md) for related work.
    Consult the [measurement index](experiments/README.md#index-of-speed-and-cost-measurements)
-   for measurements still being migrated to the generated tables.
+   for timing and cost measurements grouped by area.
 2. Preregister each performance trial in an [area record](experiments/README.md#experiment-record).
    Use the same inputs and entry point for before-and-after comparisons.
 3. Record the [outcome and evidence](experiments/README.md#record-improvement-decisions)
@@ -339,12 +339,11 @@ exit 130/143/130, received signal counts, empty remaining-process lists, and
 removal of the session state and socket. This real-service test is ignored by
 the normal workspace check to avoid repeated builds and provider dependencies.
 
-### Stage 1 command surface guard
+### Check documented commands for removed CLI syntax
 
-`cargo xtask check-command-surface` checks published source guidance against the
-Stage 1 CLI cutover. The workspace check calls the same guard before expensive
-checks, so `mise run check` also rejects obsolete examples. Diagnostics identify
-file, line and removed form; the summary counts distinct file/line/form findings.
+`cargo xtask check-command-surface` checks public guides and help for
+removed commands and flags. `mise run check` also rejects obsolete examples.
+Diagnostics identify the file, line, and removed form, with a total count.
 The source scope and historical exclusions live in
 [`xtask/src/command_surface.rs`](../xtask/src/command_surface.rs). Update current
 instructions or archive historical records instead of adding per-line exceptions.

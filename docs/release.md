@@ -8,9 +8,9 @@ and platform hashes from [the release configuration](../.config/develop-tools.js
 A fresh cache requires jq, curl 7.71 or later, tar, and either sha256sum or shasum.
 Publishing also requires GitHub CLI with access to the repository.
 
-Before shipping a candidate containing a performance or latency trial,
+Before publishing a build that includes a performance or latency trial,
 check that the [record and index row](experiments/improvements/README.md)
-are present and that the recorded decision matches the candidate. Apply
+are present and that the recorded decision matches the build. Apply
 the same check to documentation-only releases of trial conclusions.
 Regenerate both index levels with `cargo xtask decisions --write`.
 
@@ -57,8 +57,8 @@ without concurrent source edits.
 The overlay inserts the stable-or-numbered-RC version guard before dist
 installation and the mandatory full-workflow check after installation, before any host or
 Release creation, and adds RC plan validation and resumable publication.
-All overlay changes are preserved by regeneration; template drift
-fails closed. The normal CI workflow also installs pinned dist and runs the
+Regeneration preserves these steps. If the generated workflow differs
+from the checked-in file, the comparison fails before publishing. The normal CI workflow also installs pinned dist and runs the
 same full comparison on the checked-out source.
 Use this check instead of bare `dist generate --mode ci --check`, which
 cannot account for the mandatory overlay. Do not publish regenerated YAML
@@ -72,13 +72,15 @@ The [v0.0.1 release record](release/v0-0-1.md) documents the baseline.
 Use the [later release procedure](#prepare-and-publish-later-releases)
 for subsequent versions.
 
-## Rehearse without publishing
+<a id="rehearse-without-publishing"></a>
+
+## Preview a release without publishing
 
 Use the `dist` version pinned in `Cargo.toml`. The
 [cargo-dist release downloads](https://github.com/axodotdev/cargo-dist/releases)
 provide the matching executable and checksum. From the checkout root,
 generate the same plan as the pull request release job and inspect it.
-Keep the resulting file with the rehearsal evidence.
+Save the generated plan with the release checks.
 
 ```sh
 plan=$(mktemp)
@@ -95,7 +97,7 @@ tag as a selector, for example
 create a Git tag. The plan describes the expected artifacts and runners.
 It leaves the archives and checksums to the build jobs.
 
-Check the proposed tag against a local candidate commit. Set
+Check the proposed tag against the local commit you plan to publish. Set
 `release_commit` to the full SHA of the commit with the prepared version.
 The command takes a tag name and commit independently and runs the same
 version check as the pre-push hook.
@@ -179,30 +181,28 @@ its SHA-256 for the selected platform.
 
 ## Switch Homebrew tap authentication to a GitHub App
 
-The tap workflow mints a job-scoped installation token for `homebrew-tap`
-with Contents write access. It logs which credential path it takes.
+The tap workflow uses a short-lived GitHub App installation token with
+Contents write access to `homebrew-tap`. It logs which credential it uses.
 
-1. In the organization settings, create a private GitHub App with repository
-   Contents set to **Read and write**. Install it on **Only select
-   repositories**, selecting just `homebrew-tap`.
-2. Generate a private key for the App. In the Azami repository under
-   **Settings → Secrets and variables → Actions → Secrets**, create both
-   entries under **Repository secrets**. Set `TAP_APP_ID` to the numeric
-   App ID and `TAP_APP_PRIVATE_KEY` to the full PEM. Keep the old
-   `HOMEBREW_TAP_TOKEN` available until verification.
-3. On the next stable release, check the bump job for the GitHub App log
-   and confirm that the formula on tap `main` points to the new release.
-   Follow the installation and upgrade checks below.
-4. After verification, revoke the old token and remove its Actions secret.
+1. Create a private GitHub App with repository Contents set to **Read and
+   write**. Install it only on `homebrew-tap`.
+2. Generate a private key for the App. In the Azami repository's GitHub
+   Actions secrets, set `TAP_APP_ID` to the numeric App ID and
+   `TAP_APP_PRIVATE_KEY` to the full PEM.
+3. On the next stable release, confirm the workflow log reports GitHub App
+   authentication and the tap's formula points to the new release. Follow
+   the installation and upgrade checks below.
+4. Once verified, revoke any legacy publisher token, remove its Actions
+   secret, and delete any unused deploy key. See the
+   [credential migration record](research/tap-credential.md) for timing.
 
-Before revoking the old token, an administrator can remove either App
-secret and rerun the failed tap job. GitHub reads repository secrets
-[when a workflow run is queued](https://docs.github.com/en/actions/reference/security/secrets#when-github-actions-reads-secrets),
-so check the rerun log for the legacy authentication message before
-relying on the fallback. If the message is absent, verify the formula's
-versioned URLs and SHA-256 hashes against the already published release
-assets and submit the correction through the tap's normal review process.
-Keep the original stable tag.
+During the transition only, while `HOMEBREW_TAP_TOKEN` is still valid and
+configured, an administrator can remove either App secret and rerun the
+failed tap job. GitHub reads repository secrets when a run is queued.
+Confirm the log shows legacy authentication before relying
+on it. If neither credential works, verify the published asset URLs and
+SHA-256 hashes and submit the formula correction through the tap's normal
+review process. Keep the original stable tag.
 
 ## Verify Homebrew installation and upgrade
 

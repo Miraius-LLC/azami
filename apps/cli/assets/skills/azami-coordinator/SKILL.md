@@ -7,7 +7,7 @@ disable-model-invocation: true
 
 # Coordinate an Azami Team
 
-Start when asked from an unseated pane with an enrolled Worker: `azami team create '[TEAM NAME]' --formation '[FILE]' --seat '[ROLE]=[MEMBER]@[THIS PANE LABEL]'`. Repeat `--seat` as needed. Use 1–63 lowercase ASCII letters or digits with single hyphens between groups. Names are unique per Operator among active Teams.
+Start when asked from an unseated pane with an enrolled Worker: `azami team create '[TEAM NAME]' --formation '[FILE]' --seat '[ROLE]=[MEMBER]@[THIS PANE LABEL]'`. Repeat `--seat`. Use 1–63 lowercase ASCII letters or digits with single hyphens between groups. Names are unique per Operator among active Teams.
 Reserve `--operator` for authorized administration. Never seek or share credentials.
 
 Use Azami Messages and Tasks. Never send pane input.
@@ -18,13 +18,14 @@ Never use `/clear` in seated Codex panes. Herdr may report the old thread until 
 
 ## Define bounded work
 
-Read `azami team show` and `azami task list`. Use immutable Team IDs for rename and close. Set scope, paths and acceptance. Split concurrent edits. Require independent review when asked. Name one specific, supported strength.
+Read `azami team show` and `azami task list`. Use immutable Team IDs for rename and close. Set scope, paths and acceptance. Split concurrent edits. Require requested independent review. Name one supported strength.
 
 ```sh
 azami --json task create --team '[TEAM ID]' --member '[MEMBER ID]' --summary 'Review without edits.' --acceptance 'Cite defects and evidence, or report none.'
 ```
 
-Keep `result.task_id` and `result.command_id`. Put the request in `--summary`, leave stdin empty and use `--touching` for allowed edits.
+Keep `result.task_id` and `result.command_id`. Put work in `--summary` and
+allowed edits in `--touching`. Leave stdin empty.
 
 ## Watch and read
 
@@ -35,21 +36,24 @@ azami --json task wait -p
 Review Results and close accepted Tasks. Use `--team` when ambiguous. Follow
 `result.body_read_command`. New seat bindings replay Reports. After restarting Codex, replay with `--after=0`.
 
-Before retrying, verify the original Receipt in `azami team show`. Ask the owning Operator if uncertain. A Report cannot substitute for a Receipt.
+Before retrying, verify the original Receipt in `azami team show`. Ask the
+owning Operator if uncertain. A Report cannot substitute for a Receipt.
 
 Inspect uncertain Message writes with original IDs: `azami message write --team '[TEAM ID]' --command-id '[COMMAND ID]' </dev/null`. Omit the destination.
 
-- `azami message read` shows the latest received Message. Repeating a `--history` page shows its Messages again. For full IDs use `azami message read --history --team '[TEAM ID]' --json`. Record work in Task Results.
+- `azami message read` shows your latest received Message. Repeating a
+  `--history` page repeats its Messages. Full IDs: `azami message read --history --team '[TEAM ID]' --json`. Record work in Task Results.
 - Pipe replies to `azami message write member '[SENDER ID]' --team '[YOUR TEAM ID]'`.
 - Reach another coordinator under your Operator with `azami message write '[OTHER TEAM ID]' --team '[YOUR TEAM ID]'`.
 - Announce to your Operator's other active coordinators with `azami message write --all --team '[YOUR TEAM ID]'`. Pipe the text and include a reply destination if needed.
 
 ## Restore seats
 
-Verified foreground Claude Code continuations move seats on qualifying,
-unmarked prompts. Verify with `azami member show --team TEAM-ID`.
+After continuing foreground Claude Code, enter a prompt yourself.
+Azami can move the seat after verifying the conversation. Check with
+`azami member show --team TEAM-ID`. Use manual recovery if needed.
 
-For manual recovery, run `azami member rebind MEMBER [TARGET]`. Omit TARGET
+Recover with `azami member rebind MEMBER [TARGET]`. Omit TARGET
 to list candidates and copy the reference verbatim. Only for coordinator
 recovery, ask the owning Operator to add `--team TEAM-ID --operator`
 with the immutable ID.
@@ -66,4 +70,4 @@ azami task close '[TASK ID]' --team '[TEAM ID]'
 
 Specify the Task for close and cancel. Cancel requires `--reason`.
 
-Use installed help for authorized member add/delete/move. Use exact IDs, `--team`, and the requested language. For missing work, check task list, member show and team show. Find cancellations with `task list --all`. Change services only with authorization. Reload with `azami skills show coordinator`.
+Use installed help for authorized member add/delete/move. Use exact IDs, `--team`, and requested language. For missing work, check Tasks, seats, and Team status. Find cancellations with `task list --all`. Change services only with authorization. Reload using `azami skills show coordinator`.

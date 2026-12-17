@@ -49,16 +49,18 @@ fn task_wait_help_explains_resume_in_either_mode() {
 
 #[test]
 fn setup_help_shows_code_enrollment_and_trust_in_both_languages() {
-    for (language, export, import) in [
+    for (language, export, import, legacy_pairing) in [
         (
             "en",
-            "HTTPS origin used by the Worker",
+            "Omit the path.",
             "Trust export file received",
+            "single-use registration string (pairing input)",
         ),
         (
             "ja",
-            "Worker と Operator が使う HTTPS origin",
+            "ホスト名と既定以外のポートまで指定し、パスは付けないでください。",
             "信頼情報のファイル",
+            "一度だけ使える登録用の文字列（ペアリング入力）",
         ),
     ] {
         let output = Command::new(env!("CARGO_BIN_EXE_azami"))
@@ -73,9 +75,12 @@ fn setup_help_shows_code_enrollment_and_trust_in_both_languages() {
             "azami approve",
             "azami server trust-export",
             "azami worker trust-import",
+            "azami worker join SERVER --code",
+            "https://server.example.com:7420",
             "--with-worker",
             export,
             import,
+            legacy_pairing,
         ] {
             assert!(help.contains(expected), "{language}: missing {expected}");
         }

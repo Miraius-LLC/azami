@@ -961,7 +961,11 @@ fn retirement_refusal_reports_the_confirmed_release_and_checks_worker_status() {
     assert_eq!(report.code, "worker_retirement_pending");
     assert!(!report.retry_safe);
     assert_eq!(report.next_commands, ["azami worker status"]);
-    assert!(report.message.contains("The pause was released"));
+    assert!(
+        report
+            .message
+            .contains("The previous Worker resumed delivery.")
+    );
     assert!(report.message.contains("pending Receipt"));
 }
 
@@ -1067,7 +1071,7 @@ fn task_close_with_a_result_explains_the_active_input_lease_in_both_languages() 
     for (language, waiting, closed) in [
         (
             Language::English,
-            "The Result is recorded. Repeat the same task close command after the input lease and grace period expire.",
+            "The Result is recorded. Repeat the same task close command after the input reservation and grace period expire.",
             "Closed Task",
         ),
         (
