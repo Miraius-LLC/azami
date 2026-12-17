@@ -321,6 +321,7 @@ fn wire_waiting_detail(
         Reason::NativeExecutableMissing => Detail::NativeExecutableMissing,
         Reason::NativeAgentUnsupported => Detail::NativeAgentUnsupported,
         Reason::NativeSocketMissing => Detail::NativeSocketMissing,
+        Reason::CodexThreadMissing => Detail::CodexThreadMissing,
         _ => Detail::Unspecified,
     }
 }
@@ -339,7 +340,8 @@ pub(crate) fn wire_deferral_reason(
         Reason::NoEligibleNativeRoute
         | Reason::NativeExecutableMissing
         | Reason::NativeAgentUnsupported
-        | Reason::NativeSocketMissing => DeliveryDeferralReason::NoEligibleNativeRoute,
+        | Reason::NativeSocketMissing
+        | Reason::CodexThreadMissing => DeliveryDeferralReason::NoEligibleNativeRoute,
         Reason::WorkerAtCapacity | Reason::WorkerQueueFull => {
             DeliveryDeferralReason::WorkerAtCapacity
         }

@@ -49,6 +49,7 @@ const FENCED_OFFER_VERSION: i64 = 2;
 const NATIVE_BIND_VERSION: i64 = 2;
 const PAYLOAD_SIZE_DEFERRAL_VERSION: i64 = 2;
 const DETAILED_DEFERRAL_VERSION: i64 = 3;
+const CODEX_THREAD_DEFERRAL_VERSION: i64 = 4;
 
 /// A current occupant of an active Run, without credential or session material.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -2388,6 +2389,10 @@ fn transition_schema_version(transition: &RunTransition) -> i64 {
             reason: DeliveryDeferralReason::PayloadTooLarge,
             ..
         } => PAYLOAD_SIZE_DEFERRAL_VERSION,
+        RunTransition::DeferDelivery {
+            reason: DeliveryDeferralReason::CodexThreadMissing,
+            ..
+        } => CODEX_THREAD_DEFERRAL_VERSION,
         RunTransition::DeferDelivery { reason, .. } if reason.has_detail() => {
             DETAILED_DEFERRAL_VERSION
         }
@@ -2425,7 +2430,11 @@ async fn compatible_deferral_reason(
     let (kind, version, fallback) = if reason.has_detail() {
         (
             GatedEventKind::DeliveryDeferred,
-            DETAILED_DEFERRAL_VERSION,
+            if reason == DeliveryDeferralReason::CodexThreadMissing {
+                CODEX_THREAD_DEFERRAL_VERSION
+            } else {
+                DETAILED_DEFERRAL_VERSION
+            },
             reason.without_detail(),
         )
     } else {
@@ -4211,7 +4220,7 @@ impl EventRow {
                     None,
                 )
             }
-            DETAILED_DEFERRAL_VERSION
+            DETAILED_DEFERRAL_VERSION | CODEX_THREAD_DEFERRAL_VERSION
                 if self.event_type == GatedEventKind::DeliveryDeferred.name() =>
             {
                 let DetailedDeferralEvent {
@@ -4220,7 +4229,10 @@ impl EventRow {
                     reason,
                 } = serde_json::from_str(&self.transition)
                     .map_err(|_| LedgerError::InvalidEvent)?;
-                if !reason.has_detail() {
+                if !reason.has_detail()
+                    || (self.schema_version == CODEX_THREAD_DEFERRAL_VERSION)
+                        != (reason == DeliveryDeferralReason::CodexThreadMissing)
+                {
                     return Err(LedgerError::InvalidEvent);
                 }
                 (
@@ -5934,6 +5946,42 @@ async fn worker_delivery_fence_contract(storage: Storage) {
             ..
         }
     ));
+    let codex = task("worker-fence-codex-store", "codex-store");
+    storage
+        .append_task_fenced_delivery(&codex, &binding, |_, _| Ok(("generation".into(), true)))
+        .await
+        .unwrap();
+    let codex_delivery = DeliveryId("delivery:worker-fence-codex-store".into());
+    storage
+        .append_worker_deferral_with_credential(
+            &codex_delivery,
+            (&binding.node_id, "generation"),
+            DeliveryDeferralReason::CodexThreadMissing,
+            3,
+            (None, credential),
+            || Ok(()),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    let events = storage.read_run_events(&run).await.unwrap();
+    assert_eq!(
+        events.last().unwrap().schema_version,
+        CODEX_THREAD_DEFERRAL_VERSION
+    );
+    let restored = Run::replay(
+        &events
+            .into_iter()
+            .map(|event| event.entry.event)
+            .collect::<Vec<_>>(),
+    )
+    .unwrap();
+    assert_eq!(
+        restored.delivery_deferral_reason(&codex_delivery),
+        Some(DeliveryDeferralReason::CodexThreadMissing)
+    );
+    assert_eq!(restored.codex_store_deferrals().count(), 1);
+
     let before_deferral = storage.read_run_events(&run).await.unwrap();
     let saved = defer_oversized().await.unwrap().unwrap();
     assert_eq!(defer_oversized().await, Ok(Some(saved.clone())));

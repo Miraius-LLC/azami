@@ -503,9 +503,34 @@ async fn postgres_oversized_codex_payload_is_deferred_before_input() {
 }
 
 #[cfg(unix)]
+fn write_codex_fixture(directory: &Path, submit: &str) {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let codex = directory.join("codex");
+    let script = r#"#!/bin/sh
+case "$1 $2" in
+    "queue --help") printf '%s\n' '--thread --message' ;;
+    "app-server --listen")
+        [ "$3" = stdio:// ] || exit 2
+        IFS= read -r request || exit 2
+        printf '%s\n' '{"id":1,"result":{}}'
+        IFS= read -r request && IFS= read -r request || exit 2
+        case "$request" in
+            *'"threadId":"00000000-0000-4000-8000-000000000001"'*)
+                printf '%s\n' '{"id":2,"result":{"thread":{"id":"00000000-0000-4000-8000-000000000001"}}}' ;;
+            *) exit 2 ;;
+        esac ;;
+    "queue --thread") SUBMIT ;;
+    *) exit 2 ;;
+esac
+"#;
+    std::fs::write(&codex, script.replace("SUBMIT", submit)).unwrap();
+    std::fs::set_permissions(&codex, std::fs::Permissions::from_mode(0o700)).unwrap();
+}
+
+#[cfg(unix)]
 async fn verify_oversized_codex_payload(database_url: Option<&str>) {
     use azami_client::{CreateAssignmentRequest, MemberCredentialBinding, ReadInboxRequest};
-    use std::os::unix::fs::PermissionsExt as _;
 
     // Give only this test process a Codex executable on PATH.
     const QUEUE_MARKER: &str = "AZAMI_TEST_PAYLOAD_QUEUE_MARKER";
@@ -516,13 +541,7 @@ async fn verify_oversized_codex_payload(database_url: Option<&str>) {
         } else {
             "oversized_codex_payload_is_deferred_before_input"
         };
-        let codex = root.path().join("codex");
-        std::fs::write(
-            &codex,
-            "#!/bin/sh\nif [ \"$2\" = --help ]; then echo '--thread --message'; else : > \"$AZAMI_TEST_PAYLOAD_QUEUE_MARKER\"; fi\n",
-        )
-        .unwrap();
-        std::fs::set_permissions(&codex, std::fs::Permissions::from_mode(0o700)).unwrap();
+        write_codex_fixture(root.path(), r#": > "$AZAMI_TEST_PAYLOAD_QUEUE_MARKER""#);
         let output = tokio::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact", case, "--include-ignored", "--nocapture"])
             .env("PATH", root.path())
@@ -742,19 +761,15 @@ async fn verify_begin_input_recovery(database_url: Option<&str>, retirement: boo
     };
     use azami_formation::DeliveryDeferralReason;
     use sha2::{Digest as _, Sha256};
-    use std::os::unix::fs::PermissionsExt as _;
 
     const MARKER: &str = "AZAMI_TEST_RECOVERED_QUEUE_INPUT";
     const SUMMARY: &str = "Check recovery after input refusal";
     let root = tempfile::tempdir().unwrap();
     let Some(marker) = std::env::var_os(MARKER) else {
-        let codex = root.path().join("codex");
-        std::fs::write(
-            &codex,
-            "#!/bin/sh\nif [ \"$2\" = --help ]; then echo '--thread --message'; else printf '%s\\n' \"$4\" >> \"$AZAMI_TEST_RECOVERED_QUEUE_INPUT\"; fi\n",
-        )
-        .unwrap();
-        std::fs::set_permissions(&codex, std::fs::Permissions::from_mode(0o700)).unwrap();
+        write_codex_fixture(
+            root.path(),
+            r#"printf '%s\n' "$4" >> "$AZAMI_TEST_RECOVERED_QUEUE_INPUT""#,
+        );
         let case = match (database_url.is_some(), retirement) {
             (true, _) => "postgres_retirement_pause_at_begin_input_recovers_on_the_same_worker",
             (false, true) => "retirement_pause_at_begin_input_recovers_on_the_same_worker",

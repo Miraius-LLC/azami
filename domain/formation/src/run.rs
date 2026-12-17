@@ -110,6 +110,7 @@ pub enum DeliveryDeferralReason {
     NativeExecutableMissing,
     NativeAgentUnsupported,
     NativeSocketMissing,
+    CodexThreadMissing,
 }
 
 impl DeliveryDeferralReason {
@@ -122,7 +123,8 @@ impl DeliveryDeferralReason {
             | Self::WorkerQueueFull => Self::WorkerUnavailable,
             Self::NativeExecutableMissing
             | Self::NativeAgentUnsupported
-            | Self::NativeSocketMissing => Self::NoEligibleNativeRoute,
+            | Self::NativeSocketMissing
+            | Self::CodexThreadMissing => Self::NoEligibleNativeRoute,
             other => other,
         }
     }
@@ -1057,6 +1059,24 @@ impl Run {
         delivery: &DeliveryId,
     ) -> Option<DeliveryDeferralReason> {
         self.deliveries.get(delivery)?.deferred
+    }
+
+    /// Members with an active Codex store deferral for an open Task at their current seat.
+    pub fn codex_store_deferrals(&self) -> impl Iterator<Item = &MemberId> {
+        self.deliveries.values().filter_map(|delivery| {
+            let task = self.task(delivery.task.as_ref()?)?;
+            let member = &task.task.member;
+            (!self.is_ended()
+                && !task.is_closed()
+                && task.cancellation_reason().is_none()
+                && task.generation == delivery.task_generation
+                && self.seat_binding(member) == Some(&delivery.destination)
+                && !delivery.retired
+                && delivery.successor.is_none()
+                && delivery.receipts.is_empty()
+                && delivery.deferred == Some(DeliveryDeferralReason::CodexThreadMissing))
+            .then_some(member)
+        })
     }
 
     /// Whether a reserved Delivery still has no outcome.

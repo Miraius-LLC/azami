@@ -165,6 +165,10 @@ fn gated_event_versions() -> impl Iterator<Item = (&'static str, i64)> {
                 GatedEventKind::DeliveryDeferred.name(),
                 super::DETAILED_DEFERRAL_VERSION,
             ),
+            (
+                GatedEventKind::DeliveryDeferred.name(),
+                super::CODEX_THREAD_DEFERRAL_VERSION,
+            ),
             (super::messages::EVENT_KIND, SCHEMA_VERSION),
         ])
 }
@@ -184,6 +188,11 @@ pub(super) async fn register_reader_without_payload_size_version(
                     != (
                         GatedEventKind::DeliveryDeferred.name(),
                         super::DETAILED_DEFERRAL_VERSION,
+                    )
+                && *pair
+                    != (
+                        GatedEventKind::DeliveryDeferred.name(),
+                        super::CODEX_THREAD_DEFERRAL_VERSION,
                     )
         })
         .collect();
@@ -1171,6 +1180,7 @@ mod tests {
     #[tokio::test]
     async fn detailed_deferral_activation_blocks_rollback_before_the_first_event() {
         assert_deferral_codec_activation(super::super::DETAILED_DEFERRAL_VERSION).await;
+        assert_deferral_codec_activation(super::super::CODEX_THREAD_DEFERRAL_VERSION).await;
     }
 
     async fn assert_deferral_codec_activation(version: i64) {

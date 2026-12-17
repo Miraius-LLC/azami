@@ -564,6 +564,8 @@ pub mod native_input {
 
     use super::*;
 
+    mod codex;
+
     /// Route definitions and presentation messages for native Delivery.
     pub struct RuntimeCatalog {
         agents: AgentCatalog,
@@ -820,6 +822,7 @@ pub mod native_input {
             }
             NativeRouteRejection::AgentUnsupported => DeliveryWaitingDetail::NativeAgentUnsupported,
             NativeRouteRejection::SocketMissing => DeliveryWaitingDetail::NativeSocketMissing,
+            NativeRouteRejection::CodexThreadMissing => DeliveryWaitingDetail::CodexThreadMissing,
             _ => return defer_unroutable_offer(worker, offer).await,
         };
         let attempt = offer.notice_attempt;
@@ -1620,7 +1623,9 @@ pub mod native_input {
         if !uuid_shape(session) {
             return Err(NativeRouteRejection::NoEligibleRoute);
         }
-        resolve_codex_executable(None, None, deadline).await
+        let executable = resolve_codex_executable(None, None, deadline).await?;
+        codex::check_thread(&executable, session, deadline).await?;
+        Ok(executable)
     }
 
     /// Check the native Codex route with exactly the managed service environment.
@@ -1722,7 +1727,13 @@ pub mod native_input {
                 }
                 match (&self.endpoint, route) {
                     (Endpoint::Codex(executable), NativeRoute::SessionQueue) => {
-                        submit_codex(executable, &self.identity.id, request).await
+                        submit_codex(
+                            executable,
+                            &self.identity.id,
+                            &self.offer.delivery_id,
+                            request,
+                        )
+                        .await
                     }
                     #[cfg(target_os = "linux")]
                     (Endpoint::Claude(socket), NativeRoute::SessionSocket) => {
@@ -1741,6 +1752,7 @@ pub mod native_input {
     async fn submit_codex(
         executable: &std::path::Path,
         session: &str,
+        delivery_id: &str,
         request: Submission<'_>,
     ) -> SubmissionOutcome {
         if Instant::now() >= request.deadline {
@@ -1753,7 +1765,7 @@ pub mod native_input {
             .arg(format!("{CODEX_MESSAGE_PREFIX}{}", request.text))
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
+            .stderr(Stdio::piped())
             .kill_on_drop(true)
             .spawn();
         let Ok(mut child) = child else {
@@ -1761,7 +1773,7 @@ pub mod native_input {
                 NonSubmissionReason::RejectedBeforeInput,
             );
         };
-        let _ = until(request.deadline, child.wait()).await;
+        codex::record_queue_exit(&mut child, delivery_id, request.deadline).await;
         SubmissionOutcome::Uncertain
     }
 
@@ -2654,7 +2666,8 @@ pub mod native_input {
                 &program,
                 r#"#!/bin/sh
 printf '%s\n' "$@" >> "$(dirname "$0")/transcript"
-exit 1
+printf '%s\n' "$4" 'Error: no rollout found' >&2
+exit 17
 "#,
             )
             .unwrap();
@@ -3158,6 +3171,62 @@ exit 1
         }
 
         #[tokio::test]
+        async fn codex_store_missing_defers_before_binding_or_input() {
+            let dir = tempfile::tempdir().unwrap();
+            let program = dir.path().join("codex");
+            std::fs::write(&program, r#"#!/bin/sh
+[ "$1 $2 $3" = 'app-server --listen stdio://' ] || exit 9
+IFS= read -r init
+printf '%s\n' '{"id":1,"result":{}}'
+IFS= read -r ready
+IFS= read -r request
+case "$request" in
+    *'"includeTurns":false'*'"threadId":"e7393f7a-5df7-4984-a32e-5e805aa92377"'*) ;;
+    *) exit 8 ;;
+esac
+if [ -f "$(dirname "$0")/stored-thread" ]; then
+    printf '%s\n' '{"id":2,"result":{"thread":{"id":"e7393f7a-5df7-4984-a32e-5e805aa92377"}}}'
+else
+    printf '%s\n' '{"id":2,"error":{"code":-32600,"message":"thread not loaded: e7393f7a-5df7-4984-a32e-5e805aa92377"}}'
+fi
+"#).unwrap();
+            std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
+            let (worker, server) = connect_fixture_worker(vec![deferral_ack()]).await;
+            let offer = offer();
+            let gate = DeliveryInputGate::for_offer(&offer, "generation");
+            let host = Host {
+                agent: "codex",
+                socket: None,
+                changes: AtomicUsize::new(0),
+                replace_after_selection: false,
+                failed_lookups: 0,
+                lookup_delay: Duration::ZERO,
+            };
+            handle_offer_with(
+                &host,
+                &runtime_catalog(Language::English).unwrap(),
+                &worker,
+                &gate,
+                offer,
+                Duration::from_secs(3),
+                async |session, deadline| {
+                    codex::check_thread(&program, session, deadline).await?;
+                    Ok(program.clone())
+                },
+            )
+            .await
+            .unwrap();
+            let bodies = server.await.unwrap();
+            assert_eq!(bodies, [delivery_deferral_request(b"\x20\x03\x38\x07")]);
+            std::fs::write(dir.path().join("stored-thread"), SESSION).unwrap();
+            assert_eq!(
+                codex::check_thread(&program, SESSION, Instant::now() + Duration::from_secs(3))
+                    .await,
+                Ok(())
+            );
+        }
+
+        #[tokio::test]
         async fn codex_input_uses_one_approved_thread_and_does_not_retry_on_failure() {
             let dir = tempfile::tempdir().unwrap();
             let program = queue_fixture(dir.path());
@@ -3174,19 +3243,30 @@ exit 1
                 lookup_delay: Duration::ZERO,
             };
             let catalog = runtime_catalog(Language::English).unwrap();
-            for _ in 0..2 {
-                handle_offer_with(
-                    &host,
-                    &catalog,
-                    &worker,
-                    &gate,
-                    offer.clone(),
-                    Duration::from_secs(3),
-                    async |_, _| Ok(program.clone()),
-                )
-                .await
-                .unwrap();
-            }
+            let (send, mut logs) = tokio::sync::mpsc::unbounded_channel();
+            crate::diagnostics::with_sink(move |_, log| send.send(log).unwrap(), async {
+                for _ in 0..2 {
+                    handle_offer_with(
+                        &host,
+                        &catalog,
+                        &worker,
+                        &gate,
+                        offer.clone(),
+                        Duration::from_secs(3),
+                        async |_, _| Ok(program.clone()),
+                    )
+                    .await
+                    .unwrap();
+                }
+            })
+            .await;
+            let log = logs.try_recv().unwrap();
+            assert!(!log.contains("assignment body"));
+            let diagnostic: serde_json::Value = serde_json::from_str(&log).unwrap();
+            assert_eq!(diagnostic["event"], "codex_queue_failed");
+            assert_eq!(diagnostic["exit_code"], 17);
+            assert_eq!(diagnostic["reason"], "thread_missing");
+            assert!(logs.try_recv().is_err());
             let written = std::fs::read_to_string(transcript).unwrap();
             let text = written
                 .strip_prefix(&format!("queue\n--thread\n{SESSION}\n--message="))
