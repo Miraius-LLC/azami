@@ -61,7 +61,7 @@ The [release roadmap](docs/roadmap/v0-0-3.md) gives the scope and order.
 - [ ] Revisit [release candidates](openspec/changes/publish-release-candidates/proposal.md).
   Numbered RCs must remain opt-in and leave stable channels unchanged.
 - [ ] Review the need for doctor and remaining CLI completion. Revisit the
-  [planned first-run tools](docs/architecture/agent-and-shell-integration.md#planned-first-run-flow)
+  [first-run setup](docs/architecture/agent-and-shell-integration.md#first-run-setup)
   after the basic flow has settled.
 - [ ] Revisit [additional metrics](docs/architecture/metrics.md) and
   [monitoring views](docs/architecture/web-ui-and-monitoring.md) when daily
