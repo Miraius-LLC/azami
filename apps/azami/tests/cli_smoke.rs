@@ -7514,6 +7514,24 @@ mod worker_connection {
             assert_eq!(error["code"], "client_outcome_unknown", "{error}");
             assert_eq!(history().await, before);
 
+            let mut missing_args = args("unrecorded-task");
+            missing_args[8] = "-c";
+            let missing = invoke("lead-pane", &missing_args, None).await.unwrap();
+            assert_eq!(missing.status.code(), Some(9), "{missing:?}");
+            let diagnostic: serde_json::Value = serde_json::from_slice(&missing.stderr).unwrap();
+            assert_eq!(diagnostic["code"], "client_outcome_unknown", "{diagnostic}");
+            assert_eq!(diagnostic["retry_safe"], false);
+            assert_eq!(
+                diagnostic["next_commands"],
+                serde_json::json!(["azami task list --all"])
+            );
+            let message = diagnostic["message"].as_str().unwrap();
+            assert!(message.contains("creates no Task"));
+            assert!(message.contains("azami --json task list --all"));
+            assert!(message.contains("command_id"));
+            assert!(message.contains("next_after"));
+            assert_eq!(history().await, before);
+
             let mut explicit = args("with-delivery").to_vec();
             explicit.extend(["--team", run]);
             let created = invoke("lead-pane", &explicit, None).await.unwrap();

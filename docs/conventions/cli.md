@@ -683,6 +683,9 @@ current evidence. The same Command ID and inputs identify the same Task and
 can reoffer eligible Delivery. JSON retains `task_id` and `command_id`
 and adds `delivery` and `next_commands` to the result.
 
+For `azami task create`, supplying `-c` (`--command-id`) without `--team`
+only looks up the original command. It creates no Task.
+
 ### Team Messages
 
 An authorized read reports `message_body_missing` with exit 1 when the ledger

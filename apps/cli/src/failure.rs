@@ -1365,6 +1365,12 @@ impl Failure {
                 client_classification(*error, None, |_| command)
             }
             Self::RunWrite {
+                error: error @ ClientError::OutcomeUnknown,
+                subcommand: "assign",
+                inspect_command: None,
+                ..
+            } => client_classification(*error, None, |_| "azami task list --all"),
+            Self::RunWrite {
                 error, subcommand, ..
             } => client_classification(*error, None, |action| {
                 run_guidance(*error, action, formation_write_help(subcommand))
@@ -1752,9 +1758,13 @@ impl Failure {
                 error: ClientError::OutcomeUnknown,
                 subcommand: "assign",
                 command_id: Some(id),
-                ..
+                inspect_command,
             } => Some((
-                "cli-error-task-create-reconcile",
+                if inspect_command.is_some() {
+                    "cli-error-task-create-reconcile"
+                } else {
+                    "cli-error-task-create-reconcile-unscoped"
+                },
                 vec![("command", MessageValue::Text(id))],
             )),
             Self::ExplicitTeamSeatUnavailable { inspect } => Some((

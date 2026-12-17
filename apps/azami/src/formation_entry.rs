@@ -1023,6 +1023,9 @@ pub(super) async fn dispatch_single_task(
             )
             .await
             .map_err(|failure| match failure {
+                Failure::MemberConnection(error) if error.code() == "assignment_not_found" => {
+                    azami_cli::TaskReportsArgs::read_failure(&request, error)
+                }
                 Failure::MemberConnection(
                     error
                     @ ClientError::MemberBinding(MemberBindingFailure::ObservationUnavailable),
