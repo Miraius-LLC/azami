@@ -180,7 +180,12 @@ pub(crate) async fn register(
         };
         let slot = store.lock_pending_enrollment(origin)?;
         let mut pending = match load_pending(&slot)? {
-            Some(pending) if pending.scopes == scopes && pending.replace == replace => pending,
+            Some(pending) if pending.scopes == scopes && pending.replace == replace => {
+                if !pending.may_have_completed() {
+                    local.check_origin()?;
+                }
+                pending
+            }
             Some(_) => return Err(LocalError::PendingScope.into()),
             None => {
                 local.check_origin()?;
@@ -322,6 +327,10 @@ impl Pending {
             complete_started: false,
             active: false,
         })
+    }
+
+    fn may_have_completed(&self) -> bool {
+        self.active || self.complete_started
     }
 
     fn save(&self, slot: &PendingEnrollmentSlot) -> Result<()> {
@@ -486,7 +495,7 @@ pub(super) fn pending_setup(origin: &str) -> std::result::Result<Option<SetupRes
         // Once Complete may have committed, activation reconciles each
         // saved candidate independently. Keep the original attempt scopes
         // in the resume command, even when one candidate is blocked locally.
-        let checks = if pending.active || pending.complete_started {
+        let checks = if pending.may_have_completed() {
             [
                 pending.operator.as_ref().map(|_| Scopes::Operator),
                 pending.worker.as_ref().map(|_| Scopes::Worker),
@@ -655,7 +664,7 @@ async fn activate(
     terminal: &impl EnrollmentTerminal,
 ) -> Result<CodeEnrollmentAttempt> {
     let mut reconcile_unknown = false;
-    let attempt = if pending.active || pending.complete_started {
+    let attempt = if pending.may_have_completed() {
         if pending.active {
             pending.confirmed(local.origin)?
         } else {

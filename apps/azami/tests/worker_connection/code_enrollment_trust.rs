@@ -483,3 +483,105 @@ async fn setup_resumes_the_worker_from_active_combined_enrollment_with_an_operat
     assert!(operator_value.secret.expose_secret() == operator_bearer);
     assert!(store.pending_enrollment(origin).unwrap().is_some());
 }
+
+#[tokio::test]
+async fn pending_worker_join_refuses_before_redisplaying_the_code_after_changing_server() {
+    use azami_config::{OsKeyring, load_worker_origin, save_worker_origin};
+
+    let scratch = tempfile::tempdir_in("/tmp").unwrap();
+    let home = scratch.path().join("requester");
+    let bin = home.join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    fs::write(bin.join("claude"), "#!/bin/sh\nexit 1\n").unwrap();
+    fs::set_permissions(bin.join("claude"), fs::Permissions::from_mode(0o755)).unwrap();
+    let ca = FixtureCa::new();
+    let first = Server::start(&scratch.path().join("first"), &ca, false).await;
+    let second = Server::start(&scratch.path().join("second"), &ca, false).await;
+    let trust = |origin: &str| serde_json::json!({"result":{"origin":origin, "ca_pem":ca.pem}});
+    for server in [&first, &second] {
+        import(&home, &trust(&server.origin), &server.origin).await;
+    }
+
+    let spawn_join = |home: &std::path::Path, origin: &str, terminal: &Terminal| {
+        super::azami_command(home)
+            .args(["--lang", "en", "worker", "join", origin, "--code"])
+            .stdin(terminal.slave.try_clone().unwrap())
+            .stderr(terminal.slave.try_clone().unwrap())
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap()
+    };
+    let first_home = home.clone();
+    let first_origin = first.origin.clone();
+    tokio::task::spawn_blocking(move || {
+        let mut terminal = Terminal::new();
+        let mut child = spawn_join(&first_home, &first_origin, &terminal);
+        let prompt = terminal.wait_output(&mut child, "Waiting for approval.");
+        assert!(prompt.contains("Approval code "));
+        child.kill().unwrap();
+        child.wait().unwrap();
+    })
+    .await
+    .unwrap();
+
+    let store = CredentialStore::new(Some(home.join("data/azami/credentials")), OsKeyring);
+    let pending = store.pending_enrollment(&first.origin).unwrap().unwrap();
+    let client = CodeEnrollmentClient::new(&second.origin, 4_000)
+        .unwrap()
+        .with_private_ca(CaCertificates::from_pem(ca.pem.as_bytes()).unwrap())
+        .unwrap();
+    let bearer = "fixture-worker-at-second-server-bearer";
+    activate_enrollment(
+        &client,
+        "worker-at-second-server",
+        &[(EnrollmentScope::Worker, bearer)],
+    )
+    .await;
+    let worker = CredentialTarget::new(&second.origin, CredentialScope::Worker).unwrap();
+    store.save_enrollment(&worker, Ok(bearer.into())).unwrap();
+    let saved_origin = home.join("config/azami/worker-origin");
+    save_worker_origin(&saved_origin, &second.origin).unwrap();
+
+    let setup = success(
+        azami(&home)
+            .env("PATH", bin)
+            .env("AZAMI_SERVER_URL", &first.origin)
+            .args(["setup", "--yes", "--agent", "claude"])
+            .output()
+            .await
+            .unwrap(),
+    );
+    assert_eq!(
+        setup["result"]["registration_commands"],
+        serde_json::json!([])
+    );
+    assert_eq!(
+        setup["result"]["registration_diagnostics"][0]["code"],
+        "enrollment_worker_origin_changed"
+    );
+
+    let retry_home = home.clone();
+    let retry_origin = first.origin.clone();
+    let (status, diagnostic) = tokio::task::spawn_blocking(move || {
+        let mut terminal = Terminal::new();
+        let child = spawn_join(&retry_home, &retry_origin, &terminal);
+        (finish(child).status, terminal.output())
+    })
+    .await
+    .unwrap();
+    assert_eq!(status.code(), Some(5), "{diagnostic}");
+    assert!(
+        diagnostic.contains("enrollment_worker_origin_changed"),
+        "{diagnostic}"
+    );
+    assert!(!diagnostic.contains("Approval code"), "{diagnostic}");
+    assert!(
+        store
+            .pending_enrollment(&first.origin)
+            .unwrap()
+            .unwrap()
+            .expose_secret()
+            == pending.expose_secret()
+    );
+    assert_eq!(load_worker_origin(&saved_origin).unwrap(), second.origin);
+}
