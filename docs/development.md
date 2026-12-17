@@ -176,6 +176,11 @@ Nextest binary ID and test name in `NON_POSTGRES_IGNORED` in
 CI prepares separate, empty databases for PostgreSQL report, Stage B,
 cross-Team Message, seated list, Task completion, Team mutation, open Task wait,
 and coordinator announcement smoke tests.
+Use `AZAMI_TEST_POSTGRES_CODE_ENROLLMENT_URL` for the registry reset
+fixture and `AZAMI_TEST_POSTGRES_WORKER_RECOVERY_URL` for saved Worker
+origin recovery. Keep these targets separate from report fixtures that
+use a different deployment Operator credential.
+
 Use `AZAMI_TEST_POSTGRES_REPORT_LEDGER_URL` for new report ledger cases
 and `AZAMI_TEST_POSTGRES_REPORT_E2E_URL` for report server cases.
 `AZAMI_TEST_POSTGRES_MEMBER_REPORT_E2E_URL` supplies the Member report smoke
