@@ -125,7 +125,9 @@ impl Component {
                 #[cfg(any(target_os = "macos", target_os = "linux"))]
                 {
                     use azami_cli::WorkerCommand;
-                    if worker_needs_enrollment().map_err(install_error)? {
+                    if worker_needs_enrollment()
+                        .map_err(|error| (Operation::Detect, Box::new(error)))?
+                    {
                         return Ok((Outcome::Deferred, None));
                     }
                     super::worker_service::run_with_output(
@@ -237,6 +239,9 @@ impl Step {
         self.next_command = Some(match (&error, self.component, operation) {
             (Failure::SetupHerdrFailed { next, .. }, _, _) => next.clone(),
             (_, Component::Skills(_), Operation::Detect) => "azami skills status".into(),
+            (Failure::InvalidConfiguration { .. }, Component::WorkerService, Operation::Detect) => {
+                "azami config explain".into()
+            }
             (_, Component::WorkerService, Operation::Detect) => "azami worker status".into(),
             _ => self.component.retry(),
         });
@@ -329,6 +334,8 @@ pub(super) async fn run(
             step.fail(Operation::Detect, error, herdr.as_deref());
         }
     }
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    let mut preference_failure = None;
     let selected = if yes {
         if !json {
             show_detection(&report, language);
@@ -353,7 +360,7 @@ pub(super) async fn run(
             eprintln!("{}", setup_message(language, "applying"));
             for preference in preferences {
                 if let Err(error) = preference.save_if_changed() {
-                    eprintln!("{}", error.terminal_report(language));
+                    preference_failure = Some(error);
                 }
             }
             selected
@@ -454,6 +461,15 @@ pub(super) async fn run(
         for command in report.registration_commands {
             writeln!(output, "  {command}").map_err(Failure::OutputFailed)?;
         }
+    }
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    if let Some(error) = preference_failure {
+        // Keep the localized preference failure with the installer results if
+        // a component failure also needs to be returned.
+        let diagnostic = error.terminal_report(language);
+        writeln!(output, "{diagnostic}").map_err(Failure::OutputFailed)?;
+        writeln!(output, "exit_code: {}", diagnostic.exit_code).map_err(Failure::OutputFailed)?;
+        return Err(failure.unwrap_or(error));
     }
     failure.map_or(Ok(()), Err)
 }

@@ -344,7 +344,11 @@ pub enum Failure {
     },
     OutputFailed(#[source] std::io::Error),
     #[error("Could not save the setup display language.")]
-    SetupLanguageSave(#[source] std::io::Error),
+    SetupLanguageSave {
+        path: Option<std::path::PathBuf>,
+        #[source]
+        source: std::io::Error,
+    },
     #[error("Setup requires a terminal or explicit --yes.")]
     SetupTerminalRequired,
     #[error("The selected agent was not detected.")]
@@ -1103,7 +1107,7 @@ impl Failure {
             Self::WorkerInputFailed => {
                 ("worker_input_failed", true, "azami worker join --help", 74)
             }
-            Self::SetupLanguageSave(_) => {
+            Self::SetupLanguageSave { .. } => {
                 ("setup_language_save", false, "azami config explain", 78)
             }
             Self::SetupTerminalRequired => {
@@ -1814,6 +1818,10 @@ impl Failure {
             .or_else(|| product_message(Language::English, &key))
             .unwrap_or_else(|| format!("Command failed ({code})."));
         match self {
+            Self::SetupLanguageSave { path, source } => match path {
+                Some(path) => format!("{message} {path:?}: {source}"),
+                None => format!("{message} {source}"),
+            },
             Self::SetupHerdrFailed { reason, .. } => {
                 format!("{message} {}", reason.message(language))
             }
