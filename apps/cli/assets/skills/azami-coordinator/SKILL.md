@@ -36,7 +36,7 @@ Wait covers open Tasks. Review the Report body and close accepted work, then rep
 
 Before resending, inspect Team state, Reports and Delivery evidence. Recover with the original identity and input. Avoid duplicate writes. Reports do not prove receipt.
 
-- Read a notified Message with `azami message read '[MESSAGE ID]' --team '[YOUR TEAM ID]'`. Expecting a Message? Check with `azami message read --team '[YOUR TEAM ID]'`.
+- Use the notified Message command. If its short ID fails, page `azami message read --team '[YOUR TEAM ID]' --json` for the full ID.
 - After reading, continue your Task unless directed otherwise. Reply by Message when needed. Use Task Results for work outcomes.
 - Reply to a sender on your Team by piping the reply to `azami message write member '[SENDER ID]'`.
 - Send or reply to another Team under the same Operator by piping text to `azami message write '[OTHER TEAM ID]' --team '[YOUR TEAM ID]'`. This reaches that Team's coordinator.

@@ -68,6 +68,20 @@ type WorkerCredential<'a> = (&'a str, &'a [u8; 32]);
 type DeliveryWorker<'a> = (&'a str, Option<WorkerCredential<'a>>);
 
 impl RunLifecycle {
+    /// Use full commands if a Task Delivery's shorthand cannot be verified.
+    pub async fn task_delivery_reference(
+        &self,
+        team: &RunId,
+        task: &TaskId,
+        member: &MemberId,
+        destination: &SeatBinding,
+    ) -> Option<azami_formation::ShortReference> {
+        self.storage
+            .task_delivery_reference(team, task, member, destination)
+            .await
+            .unwrap_or_default()
+    }
+
     /// Persists hook correlation for an existing Delivery before handoff.
     ///
     /// # Errors

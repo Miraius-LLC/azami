@@ -99,12 +99,13 @@ unless it preserves the non-redirection rule.
 
 Use an indexed prefix range or a derived indexed column over the current
 canonical keys. Check uniqueness and authorization in the current read
-transaction. Check eligibility in the existing recovery scan snapshot with
-a set-based lookup for the scanned batch. In addition, emit a short Message
+transaction. Check eligibility in a read-only snapshot for the selected offer before handoff.
+Reuse discovery of active seats outside the reservation writer. Emit a short Message
 notice only when the recipient's window and session select the intended
-Team uniquely and the CLI that receives the notice is known to accept the
-short syntax. Worker or Server version alone cannot establish this for a
-CLI on the recipient's PATH. If either fact is unknown, use the full Message
+Team uniquely. The Worker and the CLI in its windows use the same installed
+azami executable. Replacing it is followed by restarting the Worker, so
+the Worker needs no separate check of the receiving CLI version. If the
+reference or recipient Team is ambiguous or unavailable, use the full Message
 ID and explicit immutable Team in the notice. The offer and handoff trailer
 retain their full IDs and tokens.
 
@@ -135,7 +136,7 @@ and state before writing. A retry or result recovery command uses the
 original full Task and Command IDs, Team, kind, and input as applicable.
 Task close and cancel keep their explicit full targets. A Task Delivery can
 shorten its routine Result and scope commands only with a unique Task
-reference, an unambiguous recipient Team, and a verified compatible CLI.
+reference, and an unambiguous recipient Team.
 Otherwise, use full scoped commands.
 
 ### Shorten commands without changing their meaning

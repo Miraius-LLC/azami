@@ -1231,6 +1231,37 @@ const MESSAGE_VIEW: &str =
     FROM azami_messages m LEFT JOIN azami_message_bodies b
       ON b.sequence = m.sequence AND m.expires_ms > $1";
 
+// The reference lookup and optional notice use the same identity predicate.
+fn short_message_matches(tx: &mut LedgerTransaction, low: &str, high: &str) -> String {
+    let suffix_filter = match tx.connection() {
+        LedgerConnection::Sqlite(_) => "substr(command_id, 15) NOT GLOB '*[^0-9a-f]*'",
+        LedgerConnection::Postgres(_) => "substring(command_id from 15) !~ '[^0-9a-f]'",
+    };
+    format!(
+        "SELECT command_id FROM azami_messages WHERE command_id >= {low} AND command_id < {high}
+         AND length(command_id) = 78 AND {suffix_filter} ORDER BY command_id LIMIT 2"
+    )
+}
+
+pub(super) async fn message_reference_matches(
+    tx: &mut LedgerTransaction,
+    reference: azami_formation::ShortReference,
+    message: &str,
+) -> Result<bool, LedgerError> {
+    let low = format!("message-write-{reference}");
+    let high = format!("{low}g");
+    let matches = short_message_matches(tx, "$1", "$2");
+    let sql = format!("SELECT MIN(command_id) FROM ({matches}) AS matches HAVING COUNT(*) = 1");
+    let command: Option<String> = query!(tx, |conn| {
+        sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
+            .bind(low)
+            .bind(high)
+            .fetch_optional(conn)
+    })
+    .map_err(|_| LedgerError::Read)?;
+    Ok(command.is_some_and(|command| message.strip_prefix("message:") == Some(command.as_str())))
+}
+
 // The existing unique command ID index constrains the range before selecting
 // at most two candidates. Apply the endpoint filter after checking uniqueness.
 async fn read_short_message(
@@ -1241,14 +1272,9 @@ async fn read_short_message(
 ) -> Result<MessageRead, MessageError> {
     let low = format!("message-write-{reference}");
     let high = format!("{low}g");
-    let suffix_filter = match tx.connection() {
-        LedgerConnection::Sqlite(_) => "substr(command_id, 15) NOT GLOB '*[^0-9a-f]*'",
-        LedgerConnection::Postgres(_) => "substring(command_id from 15) !~ '[^0-9a-f]'",
-    };
+    let matches = short_message_matches(tx, "$2", "$3");
     let sql = format!(
-         "WITH matches AS (SELECT command_id FROM azami_messages
-            WHERE command_id >= $2 AND command_id < $3 AND length(command_id) = 78
-              AND {suffix_filter} ORDER BY command_id LIMIT 2)
+         "WITH matches AS ({matches})
           {MESSAGE_VIEW} WHERE m.command_id = (SELECT MIN(command_id) FROM matches HAVING COUNT(*) = 1)
             AND ((m.recipient_team = $4 AND m.recipient_member = $5)
               OR (m.source_team = $4 AND m.source_member = $5))"

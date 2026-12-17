@@ -6679,29 +6679,44 @@ mod worker_connection {
                 let native: serde_json::Value = serde_json::from_slice(&notice).unwrap();
                 assert_eq!(native["session_id"], MessageFixtureHost::NATIVE_ID);
                 let rendered = native["message"]["content"].as_str().unwrap();
+                let reference = message
+                    .message_id
+                    .strip_prefix("message:message-write-")
+                    .and_then(|suffix| suffix.get(..8))
+                    .expect("generated Message identity");
+                assert_eq!(offer.short_reference, reference);
                 assert!(
-                    rendered.contains(&format!(
-                        "azami message read '{}' --team='{target}'",
-                        message.message_id
-                    )),
-                    "native text must include a scoped read command"
+                    rendered
+                        .lines()
+                        .any(|line| line == format!("azami message read {reference}")),
+                    "native text must include the short read command: {rendered}"
                 );
                 assert!(!rendered.contains(PRIVATE_TEXT));
-                let read_command = ["message", "read", &message.message_id, "--team", target];
-                let denied = invoke_seated("work-b-pane", &read_command).await.unwrap();
+                let denied = invoke_seated(
+                    "work-b-pane",
+                    &["message", "read", &message.message_id, "--team", target],
+                )
+                .await
+                .unwrap();
                 assert_eq!(denied.status.code(), Some(5), "{denied:?}");
                 assert!(!String::from_utf8_lossy(&denied.stderr).contains(PRIVATE_TEXT));
                 start_count("message read");
                 let read = invoke_with_format(
                     "work-a-pane",
                     &["--lang", language_flag],
-                    &read_command,
+                    &["message", "read", &message.message_id, "--team", target],
                     None,
                 )
                 .await
                 .unwrap();
                 assert!(read.status.success(), "{read:?}");
                 print_count();
+                let short = invoke_seated("work-a-pane", &["message", "read", reference])
+                    .await
+                    .unwrap();
+                assert!(short.status.success(), "{short:?}");
+                let short: serde_json::Value = serde_json::from_slice(&short.stdout).unwrap();
+                assert_eq!(short["result"]["messages"][0]["body"], PRIVATE_TEXT);
                 let text = String::from_utf8(read.stdout).unwrap();
                 assert!(text.contains(PRIVATE_TEXT), "{text}");
                 assert!(text.contains(run), "{text}");

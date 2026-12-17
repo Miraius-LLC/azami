@@ -5,6 +5,30 @@
 pub struct ShortReference(u32);
 
 impl ShortReference {
+    /// Extract the abbreviated reference from a generated Message ID.
+    #[must_use]
+    pub fn from_message_id(id: &str) -> Option<Self> {
+        Self::from_generated_id(id, "message:message-write-", 64)
+    }
+
+    /// Extract the abbreviated reference from a generated Task ID.
+    #[must_use]
+    pub fn from_task_id(id: &str) -> Option<Self> {
+        Self::from_generated_id(id, "task:assign-", 32)
+    }
+
+    fn from_generated_id(id: &str, prefix: &str, digits: usize) -> Option<Self> {
+        let suffix = id.strip_prefix(prefix)?;
+        if suffix.len() != digits
+            || !suffix
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+        {
+            return None;
+        }
+        Self::parse(suffix.get(..8)?)
+    }
+
     /// Parse exactly eight ASCII hexadecimal digits.
     #[must_use]
     pub fn parse(value: &str) -> Option<Self> {

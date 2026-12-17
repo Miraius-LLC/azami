@@ -4390,6 +4390,20 @@ const READ_DISCOVERY_HISTORIES: &str =
             WHERE ended.run_id = candidate.run_id AND ended.event_type = 'run_ended'))
      ORDER BY run_id, sequence";
 
+async fn recipient_has_unique_team(
+    tx: &mut LedgerTransaction,
+    destination: &SeatBinding,
+    team: &RunId,
+    member: &MemberId,
+) -> Result<bool, LedgerError> {
+    let mut seats = Vec::new();
+    visit_discovery_histories(tx.connection(), None, None, true, |history| {
+        collect_discovery_seats(history, destination, &mut seats)
+    })
+    .await?;
+    Ok(matches!(seats.as_slice(), [seat] if &seat.run == team && &seat.member == member))
+}
+
 async fn read_discovery_seats(
     connection: LedgerConnection<'_>,
     binding: &SeatBinding,

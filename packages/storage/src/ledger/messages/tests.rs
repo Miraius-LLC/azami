@@ -95,6 +95,17 @@ async fn seed_team_with_roles<const N: usize>(
         },
         digest: [worker_id + 64; 32],
     });
+    seed_team_with_placements(storage, team, owner, name, seats).await
+}
+
+async fn seed_team_with_placements<const N: usize>(
+    storage: &Storage,
+    team: RunId,
+    owner: &str,
+    name: Option<TeamName>,
+    seats: [Seat; N],
+) -> [Seat; N] {
+    let id = &team.0;
     let RunTransition::Start(mut start) = v1::decode(
         include_str!("../../../tests/fixtures/ledger-v1.jsonl")
             .lines()
@@ -256,6 +267,33 @@ async fn short_message_references(storage: &Storage) {
         .unwrap()
         .get(..8)
         .unwrap();
+    let mut offers = storage
+        .message_notice_candidates(&recipient.binding.node_id, "generation")
+        .await
+        .unwrap();
+    let mut offer = offers.pop().expect("original native Message notice");
+    assert_eq!(offer.message_id, first.id);
+    assert_eq!(
+        storage
+            .message_notice_reference(&offer)
+            .await
+            .unwrap()
+            .unwrap()
+            .to_string(),
+        reference
+    );
+    let original_destination = offer.destination.clone();
+    offer.destination.pane_id = "unseated-pane".into();
+    assert_eq!(
+        storage.message_notice_reference(&offer).await.unwrap(),
+        None
+    );
+    offer.destination = sender.binding.clone();
+    assert_eq!(
+        storage.message_notice_reference(&offer).await.unwrap(),
+        None
+    );
+    offer.destination = original_destination;
     for seat in [&sender, &recipient] {
         let short = storage
             .read_message(seat.scope(), &reference.to_ascii_uppercase())
@@ -267,7 +305,7 @@ async fn short_message_references(storage: &Storage) {
         storage.read_message(local.scope(), reference).await,
         Err(MessageError::FullIdRequired)
     ));
-    send(storage, &sender, cross_team, "A later Message").await;
+    let later = send(storage, &sender, cross_team, "A later Message").await;
     let body = "A colliding Message for a different recipient";
     let prepared = existing_prepare(
         storage,
@@ -318,6 +356,47 @@ async fn short_message_references(storage: &Storage) {
         storage.read_message(recipient.scope(), reference).await,
         Err(MessageError::FullIdRequired)
     ));
+    assert_eq!(
+        storage.message_notice_reference(&offer).await.unwrap(),
+        None
+    );
+    let also_pending = storage
+        .message_notice_candidates(&recipient.binding.node_id, "generation")
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|offer| offer.message_id == later.id)
+        .expect("later native Message notice");
+    assert!(
+        storage
+            .message_notice_reference(&also_pending)
+            .await
+            .unwrap()
+            .is_some()
+    );
+    let other_team = RunId("run:short-second-seat".into());
+    let mut placement = recipient.placement.clone();
+    placement.seat.run = other_team.clone();
+    placement.event_id = "short-second-seat-lead".into();
+    seed_team_with_placements(
+        storage,
+        other_team,
+        "owner",
+        None,
+        [Seat {
+            placement,
+            binding: recipient.binding.clone(),
+            digest: recipient.digest,
+        }],
+    )
+    .await;
+    assert_eq!(
+        storage
+            .message_notice_reference(&also_pending)
+            .await
+            .unwrap(),
+        None
+    );
     let page = storage
         .message_inbox(recipient.scope(), None, Some(1))
         .await
@@ -937,11 +1016,11 @@ async fn contract(storage: Storage) {
             .body
             .is_none()
     );
+    short_message_references(&storage).await;
     notice_scan_restores_each_team_once(&storage).await;
     announcement_contract(&storage).await;
     coordinator_notice_rebind_preserves_schedule(&storage).await;
     rebind_writer_order(&storage).await;
-    short_message_references(&storage).await;
 }
 
 async fn announcement_contract(storage: &Storage) {

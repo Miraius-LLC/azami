@@ -601,6 +601,9 @@ message Delivery {
   DeliveryPurpose purpose = 10;
   // Monotonic within one optional Team Message notice. Zero for other offers.
   uint32 notice_attempt = 11;
+
+  // The Server confirmed the reference and the recipient seat for shorthand.
+  string short_reference = 12;
 }
 
 // Historical offers default to work. Unknown purposes never authorize input.
