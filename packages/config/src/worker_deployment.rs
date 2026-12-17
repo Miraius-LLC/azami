@@ -117,7 +117,7 @@ pub fn save_worker_origin(path: &std::path::Path, origin: &str) -> std::io::Resu
 
     let origin = canonical_worker_origin(origin)
         .ok_or_else(|| Error::new(ErrorKind::InvalidInput, "Invalid Worker origin"))?;
-    super::write_config_atomically(path, format!("{origin}\n").as_bytes(), None)
+    super::write_config_atomically(path, format!("{origin}\n").as_bytes(), None, None)
 }
 
 #[cfg(test)]

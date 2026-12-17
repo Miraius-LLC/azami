@@ -448,8 +448,20 @@ impl Pending {
     }
 }
 
+pub(super) fn pending_setup(origin: &str) -> std::result::Result<Option<(Scopes, bool)>, Failure> {
+    let find = || -> Result<_> {
+        let record = CredentialStore::from_environment().pending_enrollment(origin)?;
+        Ok(parse_pending(record)?.map(|pending| (pending.scopes, pending.replace)))
+    };
+    find().map_err(|error| error.failure("azami login --help".into()))
+}
+
 fn load_pending(slot: &PendingEnrollmentSlot) -> Result<Option<Pending>> {
-    slot.load()?
+    parse_pending(slot.load()?)
+}
+
+fn parse_pending(record: Option<SecretString>) -> Result<Option<Pending>> {
+    record
         .map(|value| {
             serde_json::from_str(value.expose_secret()).map_err(|_| LocalError::Store.into())
         })

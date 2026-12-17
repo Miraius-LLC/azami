@@ -43,13 +43,16 @@ selected scopes with one approval, including an explicit combined request.
 
 ### Requirement: Offer registration after local setup
 
-Interactive setup SHALL offer the existing short-code workflow for
-requested roles that still need registration at the intended Server.
-The offer SHALL remain optional and available after an installer
-failure when registration prerequisites are met. Setup SHALL wait for the
-person to select the roles and confirm the Server origin before starting
-short-code enrollment or creating its local state. Non-interactive setup
-SHALL provide standalone registration guidance when registration remains.
+Interactive setup SHALL offer short-code registration for missing roles at
+the confirmed Server. It SHALL start enrollment only after the user confirms
+the Server and selects a role. It SHALL offer the original scopes of a
+pending attempt for that Server. Non-interactive setup SHALL provide
+standalone guidance for outstanding registration.
+
+#### Scenario: Installers partially fail before registration
+
+- **WHEN** one installer fails and registration prerequisites are met
+- **THEN** setup still offers optional registration after reporting the results
 
 #### Scenario: Continue with one missing role
 
@@ -90,6 +93,13 @@ substitute for explicit consent.
 - **AND** Backspace returns to the checklist with the same choices
 - **AND** setup leaves settings and installations unchanged until the person presses Enter on the review
 - **AND** after submission, setup saves the indicated changes and runs only the checked installers in dependency order, subject to their consent and ownership rules
+- **AND** if the current terminal cannot display review contents and confirmation controls together, Enter SHALL leave the plan unapplied
+
+#### Scenario: Resume a partially saved combined registration
+
+- **WHEN** setup inspects the confirmed Server and finds a protected combined attempt whose Client credential is already promoted
+- **THEN** it offers the original combined registration for resume
+- **AND** cancelling an already started attempt preserves its recovery state and shows the exact standalone resume command
 
 #### Scenario: Review the plan in a narrow terminal
 

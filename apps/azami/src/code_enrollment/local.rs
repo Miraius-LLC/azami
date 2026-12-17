@@ -297,8 +297,20 @@ impl OriginSave {
 
     fn publish(self) -> Result<()> {
         self.check_current()?;
-        if let Some((path, _, stage)) = self.operator {
-            stage.persist(path).map_err(|_| LocalError::Store)?;
+        if let Some((path, old, stage)) = self.operator {
+            azami_config::publish_user_config_if_current(&path, old.as_deref(), || {
+                stage
+                    .persist(&path)
+                    .map(|_| ())
+                    .map_err(|error| error.error)
+            })
+            .map_err(|error| {
+                if error.kind() == io::ErrorKind::WouldBlock {
+                    LocalError::Origin
+                } else {
+                    LocalError::Store
+                }
+            })?;
         }
         if let Some((path, origin)) = self.worker {
             save_worker_origin(&path, &origin).map_err(|_| LocalError::Store)?;

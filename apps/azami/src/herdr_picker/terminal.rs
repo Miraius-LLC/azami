@@ -110,7 +110,16 @@ pub(super) fn draw(
     const MIN_BODY_ROWS_WITH_MARK: usize = 8;
     let mark_rows = PICKER_LOGO.height();
     let extra = (mark_rows - 1) as u16;
+    let settings_lines = (popup.tab == Tab::Settings).then(|| {
+        settings(popup, &t, language)
+            .into_iter()
+            .flat_map(|line| wrap(&line, available))
+            .collect::<Vec<_>>()
+    });
     let title_rows = if body_height(height, extra) >= MIN_BODY_ROWS_WITH_MARK
+        && settings_lines
+            .as_ref()
+            .is_none_or(|lines| lines.len() <= usize::from(height.saturating_sub(7 + extra)))
         && review_fits(popup, width, height, extra)
     {
         mark_rows
@@ -175,10 +184,7 @@ pub(super) fn draw(
         Tab::Picker => picker(popup, &t, body_height),
         Tab::Teams => teams(popup, &t, body_height),
         Tab::Settings => (
-            settings(popup, &t, language)
-                .into_iter()
-                .flat_map(|line| wrap(&line, available))
-                .collect(),
+            settings_lines.unwrap_or_default(),
             t("herdr-picker-tabs-help"),
         ),
     };

@@ -221,7 +221,7 @@ fn run_hook_receipt(hook: azami_cli::HookReceiptInvocation) {
 }
 
 async fn run_invocation(
-    invocation: azami_cli::ParsedInvocation,
+    mut invocation: azami_cli::ParsedInvocation,
     worker_output: &mut worker_output::WorkerOutput,
 ) -> u8 {
     let writes_result = matches!(
@@ -265,6 +265,16 @@ async fn run_invocation(
     );
     let result = match invocation.command {
         Ok(None) => return 0,
+        Ok(Some(Command::Setup { yes, agent })) => {
+            setup::run(
+                yes,
+                agent,
+                invocation.json,
+                &mut invocation.language,
+                invocation.language_option.is_some(),
+            )
+            .await
+        }
         Ok(Some(command)) => {
             use std::io::IsTerminal as _;
             let interactive = !invocation.json
@@ -1079,8 +1089,8 @@ async fn run_command(
             .await
         }
         Command::Member(_) => Err(Failure::InvalidArguments),
-        Command::Setup { yes, agent } => {
-            setup::run(yes, agent, json, language, language_option.is_some()).await
+        Command::Setup { .. } => {
+            unreachable!("setup shares its selected language with the final diagnostic")
         }
         Command::Skills { action } => azami_cli::skills::execute(action, json, language),
         Command::Server {

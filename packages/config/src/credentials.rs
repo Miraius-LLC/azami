@@ -468,6 +468,19 @@ impl<K: CredentialKeyring> CredentialStore<K> {
         resolved(value.as_str().into(), CredentialSource::ProtectedFile).map(Some)
     }
 
+    /// Read an existing protected pending record without creating a directory or lock.
+    pub fn pending_enrollment(
+        &self,
+        origin: &str,
+    ) -> Result<Option<SecretString>, CredentialError> {
+        let target = CredentialTarget::new(origin, CredentialScope::Client)?;
+        let name = format!("enrollment-{}", target.filename());
+        let Some(root) = self.open_directory(false)? else {
+            return Ok(None);
+        };
+        read_pending(&root, &name)
+    }
+
     /// Lock the protected pending record for an origin. The ordinary resolver never reads it.
     pub fn lock_pending_enrollment(
         &self,
@@ -665,14 +678,7 @@ pub struct PendingEnrollmentSlot {
 
 impl PendingEnrollmentSlot {
     pub fn load(&self) -> Result<Option<SecretString>, CredentialError> {
-        let Some(file) = protected_file::open_file(&self.root, &self.name)? else {
-            return Ok(None);
-        };
-        let mut value = Zeroizing::new(String::new());
-        File::from(file)
-            .read_to_string(&mut value)
-            .map_err(|_| CredentialError::FileOperation)?;
-        Ok(Some(value.as_str().into()))
+        read_pending(&self.root, &self.name)
     }
 
     pub fn save(&self, record: &SecretString) -> Result<(), CredentialError> {
@@ -683,6 +689,17 @@ impl PendingEnrollmentSlot {
         unix::unlinkat(&self.root, self.name.as_str(), AtFlags::empty())
             .map_err(|_| CredentialError::FileOperation)
     }
+}
+
+fn read_pending(root: &OwnedFd, name: &str) -> Result<Option<SecretString>, CredentialError> {
+    let Some(file) = protected_file::open_file(root, name)? else {
+        return Ok(None);
+    };
+    let mut value = Zeroizing::new(String::new());
+    File::from(file)
+        .read_to_string(&mut value)
+        .map_err(|_| CredentialError::FileOperation)?;
+    Ok(Some(value.as_str().into()))
 }
 
 fn resolved(
