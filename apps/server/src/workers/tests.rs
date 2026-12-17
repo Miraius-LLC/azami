@@ -896,7 +896,7 @@ async fn verified_worker_binding_exchanges_a_member_credential_for_handlers() {
         .migrate(azami_storage::MigrationMode::Explicit)
         .await
         .unwrap();
-    let _reader = storage.register_ledger_reader().await.unwrap();
+    let reader = Arc::new(storage.register_ledger_reader().await.unwrap());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let origin = format!("http://{}", listener.local_addr().unwrap());
     let worker = "worker-credential-fixture";
@@ -1002,13 +1002,6 @@ async fn verified_worker_binding_exchanges_a_member_credential_for_handlers() {
         role: role.clone(),
         binding: binding.clone(),
     };
-    let reads = crate::authenticated_api(
-        crate::formation_reads::router_with_connections(
-            Arc::clone(&transport.lifecycle),
-            Arc::clone(&transport.connections),
-        ),
-        hashes,
-    );
     let probe = crate::authenticated_api(
         Router::new().route(
             "/principal",
@@ -1023,17 +1016,20 @@ async fn verified_worker_binding_exchanges_a_member_credential_for_handlers() {
             ),
         ),
         hashes,
-    );
-    let router = Arc::clone(&transport)
-        .router(false)
-        .merge(probe)
-        .merge(crate::run_commands::router(
-            Arc::clone(&transport.lifecycle),
-            Arc::clone(&transport.connections),
-            hashes,
-        ))
-        .merge(reads)
-        .layer(axum::Extension(Arc::clone(&transport)));
+    )
+    .layer(axum::Extension(Arc::clone(&transport)));
+    let (_phase, phase) = tokio::sync::watch::channel(crate::ServerPhase::Ready);
+    let router = crate::api_router(
+        Arc::clone(&transport),
+        hashes,
+        false,
+        crate::ApiAdmission {
+            reader,
+            phase,
+            active: Arc::new(tokio::sync::RwLock::new(())),
+        },
+    )
+    .merge(probe);
     let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
     let http = reqwest::Client::builder()
         .no_proxy()
@@ -2039,7 +2035,9 @@ async fn verified_worker_binding_exchanges_a_member_credential_for_handlers() {
         .send()
         .await
         .unwrap();
-    assert_eq!(retired.status(), StatusCode::NOT_FOUND);
+    assert_eq!(retired.status(), StatusCode::NOT_IMPLEMENTED);
+    let error: serde_json::Value = serde_json::from_slice(&retired.bytes().await.unwrap()).unwrap();
+    assert_eq!(error["code"], "unimplemented");
 
     let replay = execute_entry(
         &prepared_inventory,

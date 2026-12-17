@@ -4,7 +4,7 @@ The current and preceding deployed CLI revisions use the shared Formation entry 
 
 ## What Changes
 
-- Remove the standalone `ListMemberPanes` and `CloseAssignment` RPCs.
+- Retire the standalone `ListMemberPanes` and `CloseAssignment` RPCs and return Connect `unimplemented` to authenticated callers when the Server is ready.
 - Require Operator authority on standalone `CancelAssignment`, `RenameTeam`, and `EndRun`.
 - Preserve shared entry and its existing wire numbers for all five Member operations.
 
