@@ -91,6 +91,25 @@ pub enum CredentialSource {
     ProtectedFile,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RemovalStatus {
+    Cleared,
+    Unconfirmed,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+pub struct CredentialRemoval {
+    pub keyring: RemovalStatus,
+    pub protected_file: RemovalStatus,
+}
+
+impl CredentialRemoval {
+    pub fn confirmed(self) -> bool {
+        self.keyring == RemovalStatus::Cleared && self.protected_file == RemovalStatus::Cleared
+    }
+}
+
 impl CredentialSource {
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -238,10 +257,6 @@ pub enum CredentialError {
     InvalidToken,
     #[error("The credential source could not be read. Check standard input.")]
     InputRead,
-    #[error(
-        "The operating system keyring removal could not be confirmed. Run azami operator forget from a session with keyring access."
-    )]
-    ForgetKeyring,
     #[error("The protected credential directory is unavailable. Check the user data directory.")]
     MissingDirectory,
     #[error(
@@ -368,8 +383,24 @@ impl<K: CredentialKeyring> CredentialStore<K> {
     }
 
     /// Forget both stored forms of the Client credential without reading its value.
-    pub fn forget_client(&self, origin: &str) -> Result<(), CredentialError> {
+    pub fn forget_client(&self, origin: &str) -> Result<CredentialRemoval, CredentialError> {
         let target = CredentialTarget::new(origin, CredentialScope::Client)?;
+        let keyring = self.keyring.forget(&target);
+        let protected_file = self.forget_file(&target);
+        let status = |cleared| {
+            if cleared {
+                RemovalStatus::Cleared
+            } else {
+                RemovalStatus::Unconfirmed
+            }
+        };
+        Ok(CredentialRemoval {
+            keyring: status(keyring.is_ok()),
+            protected_file: status(protected_file.is_ok()),
+        })
+    }
+
+    fn forget_file(&self, target: &CredentialTarget) -> Result<(), CredentialError> {
         if let Some(root) = self.open_directory(false)? {
             let name = target.filename();
             open_credential(&root, &name)?;
@@ -378,9 +409,7 @@ impl<K: CredentialKeyring> CredentialStore<K> {
                 Err(_) => return Err(CredentialError::FileOperation),
             }
         }
-        self.keyring
-            .forget(&target)
-            .map_err(|_| CredentialError::ForgetKeyring)
+        Ok(())
     }
 
     fn save(

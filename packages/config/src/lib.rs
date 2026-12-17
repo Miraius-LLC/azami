@@ -15,9 +15,9 @@ use std::{
 };
 
 pub use credentials::{
-    CLIENT_TOKEN_ENV, CredentialError, CredentialKeyring, CredentialScope, CredentialSource,
-    CredentialStore, CredentialTarget, EnrollmentRejected, ExposeSecret, KeyringError, OsKeyring,
-    ResolvedCredential, SecretString, credential_directory,
+    CLIENT_TOKEN_ENV, CredentialError, CredentialKeyring, CredentialRemoval, CredentialScope,
+    CredentialSource, CredentialStore, CredentialTarget, EnrollmentRejected, ExposeSecret,
+    KeyringError, OsKeyring, RemovalStatus, ResolvedCredential, SecretString, credential_directory,
 };
 pub use explain::{
     ConfigExplanation, ExplainedLock, ExplainedSetting, ExplainedSource, PublicValue, SourceKind,

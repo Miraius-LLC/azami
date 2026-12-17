@@ -9,8 +9,8 @@ it from local storage later.
 - Add `azami operator save` and `azami operator forget` to setup help.
 - Read the token from stdin with hidden terminal input. Use the existing
   origin-scoped Client credential store.
-- Use the stored credential for configured Operator commands without
-  requiring terminal stdin. Preserve explicit token precedence and the
+- Use the stored credential for configured Operator commands with terminal
+  stdin. Preserve explicit token precedence and the
   separate Member and Worker credential paths.
 
 ## Capabilities

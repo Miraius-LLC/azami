@@ -8,7 +8,7 @@ use std::{
 use azami_config::{
     ConfigExplanation, CredentialError, CredentialKeyring, CredentialScope, CredentialSource,
     CredentialStore, CredentialTarget, EnrollmentRejected, ExposeSecret, KeyringError,
-    SecretString, credential_directory,
+    RemovalStatus, SecretString, credential_directory,
 };
 
 const ORIGIN: &str = "https://example.test";
@@ -98,7 +98,7 @@ fn forget_client_clears_both_backends_without_touching_other_credentials() {
         CredentialSource::Keyring
     );
     for _ in 0..2 {
-        store.forget_client(ORIGIN).unwrap();
+        assert!(store.forget_client(ORIGIN).unwrap().confirmed());
         assert!(store.resolve(&client, None, None, true).unwrap().is_none());
         assert!(store.resolve(&other, None, None, true).unwrap().is_some());
         assert!(store.resolve(&worker, None, None, false).unwrap().is_some());
@@ -116,16 +116,59 @@ fn unavailable_keyring_is_reported_even_when_forget_removes_the_protected_file()
         store.save_client(ORIGIN, ORIGINAL.into()).unwrap(),
         CredentialSource::ProtectedFile
     );
-    assert!(matches!(
-        store.forget_client(ORIGIN),
-        Err(CredentialError::ForgetKeyring)
-    ));
+    let result = store.forget_client(ORIGIN).unwrap();
+    assert_eq!(result.keyring, RemovalStatus::Unconfirmed);
+    assert_eq!(result.protected_file, RemovalStatus::Cleared);
     assert!(
         store
             .resolve(&target(CredentialScope::Client), None, None, true)
             .unwrap()
             .is_none()
     );
+}
+
+#[test]
+fn keyring_recovery_can_shadow_a_new_saved_file() {
+    let root = tempfile::tempdir().unwrap();
+    let directory = Some(root.path().join("credentials"));
+    let available = CredentialStore::new(directory.clone(), FakeKeyring::default());
+    let unavailable = CredentialStore::new(directory, FakeKeyring::headless());
+    let client = target(CredentialScope::Client);
+    assert_eq!(
+        available.save_client(ORIGIN, ORIGINAL.into()).unwrap(),
+        CredentialSource::Keyring
+    );
+    let replacement = "fixture-replacement";
+    assert_eq!(
+        unavailable.save_client(ORIGIN, replacement.into()).unwrap(),
+        CredentialSource::ProtectedFile
+    );
+    let resolve = |store: &CredentialStore<FakeKeyring>| {
+        store
+            .resolve(&client, None, None, true)
+            .unwrap()
+            .unwrap()
+            .secret
+    };
+    assert_eq!(resolve(&unavailable).expose_secret(), replacement);
+    assert_eq!(resolve(&available).expose_secret(), ORIGINAL);
+    available.save_client(ORIGIN, replacement.into()).unwrap();
+    assert_eq!(resolve(&available).expose_secret(), replacement);
+}
+
+#[test]
+fn forget_client_attempts_keyring_even_when_protected_file_is_unsafe() {
+    let root = tempfile::tempdir().unwrap();
+    let directory = root.path().join("credentials");
+    let store = CredentialStore::new(Some(directory.clone()), FakeKeyring::default());
+    let client = target(CredentialScope::Client);
+    store.save_client(ORIGIN, ORIGINAL.into()).unwrap();
+    symlink(root.path(), &directory).unwrap();
+    let result = store.forget_client(ORIGIN).unwrap();
+    assert_eq!(result.keyring, RemovalStatus::Cleared);
+    assert_eq!(result.protected_file, RemovalStatus::Unconfirmed);
+    fs::remove_file(directory).unwrap();
+    assert!(store.resolve(&client, None, None, true).unwrap().is_none());
 }
 
 #[test]
