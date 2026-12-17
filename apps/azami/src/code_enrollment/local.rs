@@ -49,6 +49,46 @@ impl Paths {
         self.resolve_origin(&self.environment)
     }
 
+    pub(super) fn check_registration_origin(
+        &self,
+        origin: Option<&str>,
+        scopes: Scopes,
+    ) -> Result<Option<String>> {
+        if let Some(origin) = origin {
+            self.check_worker_origin(origin, scopes)?;
+        }
+        self.check_scope_origin(origin, scopes)
+    }
+
+    fn check_scope_origin(&self, origin: Option<&str>, scopes: Scopes) -> Result<Option<String>> {
+        if scopes.operator() && self.token.is_some() {
+            return Err(LocalError::Override.into());
+        }
+        let configured = self.configured()?;
+        let saved = self.resolve_origin(&Environment::default())?;
+        if let Some(origin) = origin
+            && [configured.as_deref(), saved.as_deref()]
+                .into_iter()
+                .flatten()
+                .any(|bound| bound != origin)
+        {
+            return Err(LocalError::Origin.into());
+        }
+        Ok(saved)
+    }
+
+    fn check_worker_origin(&self, origin: &str, scopes: Scopes) -> Result<()> {
+        if !scopes.worker() {
+            return Ok(());
+        }
+        match load_worker_origin(&self.worker) {
+            Ok(saved) if saved != origin => Err(LocalError::WorkerOrigin.into()),
+            Ok(_) => Ok(()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(_) => Err(LocalError::Store.into()),
+        }
+    }
+
     fn resolve_origin(&self, environment: &Environment) -> Result<Option<String>> {
         let xdg = self
             .config
@@ -74,23 +114,8 @@ pub(super) struct LocalStores<'a, K> {
 
 impl<K: CredentialKeyring> LocalStores<'_, K> {
     pub(super) fn check_origin(&self) -> Result<Option<String>> {
-        self.check_scope_origin(self.scopes)
-    }
-
-    fn check_scope_origin(&self, scopes: Scopes) -> Result<Option<String>> {
-        if scopes.operator() && self.paths.token.is_some() {
-            return Err(LocalError::Override.into());
-        }
-        let configured = self.paths.configured()?;
-        let saved = self.paths.resolve_origin(&Environment::default())?;
-        if [configured.as_deref(), saved.as_deref()]
-            .into_iter()
-            .flatten()
-            .any(|origin| origin != self.origin)
-        {
-            return Err(LocalError::Origin.into());
-        }
-        Ok(saved)
+        self.paths
+            .check_registration_origin(Some(self.origin), self.scopes)
     }
 
     pub(super) fn active(
@@ -103,16 +128,8 @@ impl<K: CredentialKeyring> LocalStores<'_, K> {
             .resolve(&target, None, self.paths.token.clone(), true)?)
     }
 
-    pub(super) fn check_worker_origin(&self) -> Result<()> {
-        if !self.scopes.worker() {
-            return Ok(());
-        }
-        match load_worker_origin(&self.paths.worker) {
-            Ok(origin) if origin != self.origin => Err(LocalError::WorkerOrigin.into()),
-            Ok(_) => Ok(()),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-            Err(_) => Err(LocalError::Store.into()),
-        }
+    fn check_worker_origin(&self) -> Result<()> {
+        self.paths.check_worker_origin(self.origin, self.scopes)
     }
 
     pub(super) async fn replacement(&self, replace: bool) -> Result<Option<String>> {
@@ -138,7 +155,6 @@ impl<K: CredentialKeyring> LocalStores<'_, K> {
     }
 
     pub(super) fn prepare(&self, pending: &Pending) -> Result<()> {
-        self.check_worker_origin()?;
         let configured = self.check_origin()?;
         let origins =
             OriginSave::stage(self.paths, self.origin, self.scopes, configured.is_none())?;
@@ -174,7 +190,7 @@ impl<K: CredentialKeyring> LocalStores<'_, K> {
         if scopes.worker() {
             self.check_worker_origin()?;
         }
-        let configured = self.check_scope_origin(scopes)?;
+        let configured = self.paths.check_scope_origin(Some(self.origin), scopes)?;
         let origins = OriginSave::stage(self.paths, self.origin, scopes, configured.is_none())?;
         origins.check_current()?;
         if !self.selects(scope, &secret)? {
@@ -196,7 +212,7 @@ impl<K: CredentialKeyring> LocalStores<'_, K> {
             self.check_worker_origin()?;
         }
         origins.publish()?;
-        let configured = self.check_scope_origin(scopes)?;
+        let configured = self.paths.check_scope_origin(Some(self.origin), scopes)?;
         let effective = match scope {
             CredentialScope::Client => configured,
             CredentialScope::Worker => match configured {

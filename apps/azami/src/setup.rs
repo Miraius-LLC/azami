@@ -563,10 +563,7 @@ pub(super) async fn run(
                         registration::Registration::inspect(origin, registration::Inspection::Local)
                             .await
                     }
-                    None => registration::Registration::missing(
-                        std::env::var_os(azami_config::CLIENT_TOKEN_ENV).is_none(),
-                        true,
-                    ),
+                    None => registration::Registration::without_origin(),
                 };
                 report.registration_commands = plan.commands(origin.as_deref());
                 report.registration_diagnostics = plan.diagnostics;
@@ -593,14 +590,19 @@ pub(super) async fn run(
             next_commands.push(command.clone());
         }
     }
-    for error in &report.registration_diagnostics {
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    for error in report
+        .registration_diagnostics
+        .iter()
+        .filter(|error| !registration::blocks_registration(error))
+    {
         for command in error.report().next_commands {
             if !next_commands.iter().any(|next| next == command) {
                 next_commands.push(command.into());
             }
         }
     }
-    let failure = if next_commands.is_empty() && report.registration_diagnostics.is_empty() {
+    let failure = if next_commands.is_empty() {
         None
     } else {
         Some(Failure::SetupIncomplete {
