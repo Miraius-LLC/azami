@@ -27,7 +27,7 @@ use axum::{
     http::{StatusCode, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
-    routing::get,
+    routing::{get, post},
 };
 use axum_server::{Handle, tls_rustls::RustlsConfig};
 use azami_application::RunPrincipal;
@@ -194,8 +194,24 @@ fn bearer_token(headers: &axum::http::HeaderMap) -> Option<&str> {
 
 fn api(hashes: TokenHashes) -> Router {
     authenticated_api(
-        Router::new().fallback(|| async { StatusCode::SERVICE_UNAVAILABLE }),
+        Router::new()
+            .route(
+                "/azami.v1.FormationService/ListMemberPanes",
+                post(retired_formation_rpc),
+            )
+            .route(
+                "/azami.v1.FormationService/CloseAssignment",
+                post(retired_formation_rpc),
+            )
+            .fallback(|| async { StatusCode::SERVICE_UNAVAILABLE }),
         hashes,
+    )
+}
+
+async fn retired_formation_rpc() -> Response {
+    connect_unary_error(
+        StatusCode::NOT_IMPLEMENTED,
+        connectrpc::ConnectError::unimplemented("This standalone Formation RPC has been retired"),
     )
 }
 
@@ -208,6 +224,36 @@ struct ApiAdmission {
     reader: Arc<LedgerReaderLease>,
     phase: watch::Receiver<ServerPhase>,
     active: Arc<RwLock<()>>,
+}
+
+fn api_router(
+    workers: Arc<workers::WorkerTransport>,
+    hashes: TokenHashes,
+    tls: bool,
+    admission: ApiAdmission,
+) -> Router {
+    let lifecycle = Arc::clone(&workers.lifecycle);
+    let reads = authenticated_api(
+        formation_reads::router_with_connections(
+            Arc::clone(&lifecycle),
+            Arc::clone(&workers.connections),
+        ),
+        hashes,
+    );
+    api(hashes)
+        .merge(reads)
+        .merge(Arc::clone(&workers).router(tls))
+        .merge(workers::with_request_origin(
+            run_commands::router(
+                Arc::clone(&lifecycle),
+                Arc::clone(&workers.connections),
+                hashes,
+            ),
+            tls,
+        ))
+        .layer(middleware::from_fn_with_state(admission, admit_api))
+        .layer(axum::Extension(lifecycle))
+        .layer(axum::Extension(workers))
 }
 
 fn api_unavailable() -> Response {
@@ -706,37 +752,18 @@ async fn serve_inner(
         .with_formation_entry_capacity(config.formation_entry_capacity)
         .with_server_phase(phase.subscribe()),
     );
-    let lifecycle = Arc::clone(&workers.lifecycle);
-    let reads = authenticated_api(
-        formation_reads::router_with_connections(
-            Arc::clone(&lifecycle),
-            Arc::clone(&workers.connections),
-        ),
-        config.token_hashes,
-    );
     let active_api = Arc::new(RwLock::new(()));
-    let api_service = api(config.token_hashes)
-        .merge(reads)
-        .merge(Arc::clone(&workers).router(tls.is_some()))
-        .merge(workers::with_request_origin(
-            run_commands::router(
-                Arc::clone(&lifecycle),
-                Arc::clone(&workers.connections),
-                config.token_hashes,
-            ),
-            tls.is_some(),
-        ))
-        .layer(middleware::from_fn_with_state(
-            ApiAdmission {
-                reader: Arc::clone(&reader),
-                phase: phase.subscribe(),
-                active: Arc::clone(&active_api),
-            },
-            admit_api,
-        ))
-        .layer(axum::Extension(lifecycle))
-        .layer(axum::Extension(workers))
-        .into_make_service();
+    let api_service = api_router(
+        workers,
+        config.token_hashes,
+        tls.is_some(),
+        ApiAdmission {
+            reader: Arc::clone(&reader),
+            phase: phase.subscribe(),
+            active: Arc::clone(&active_api),
+        },
+    )
+    .into_make_service();
     let api_server = async move {
         match tls {
             Some(tls) => {
@@ -1314,6 +1341,87 @@ mod tests {
             .await
             .unwrap();
         assert!(metrics.contains("azami_server_ledger_checks_total{outcome=\"unavailable\"} 1\n"));
+        task.abort();
+    }
+
+    #[tokio::test]
+    async fn production_api_distinguishes_retired_rpcs_from_unavailable_admission() {
+        let token = "test-only-client-token";
+        let hashes = TokenHashes {
+            client: Some(Sha256::digest(token.as_bytes()).into()),
+            worker: None,
+        };
+        let storage = Arc::new(
+            migrate_at_startup(SecretString::from("sqlite://:memory:"))
+                .await
+                .unwrap(),
+        );
+        let reader = Arc::new(storage.register_ledger_reader().await.unwrap());
+        let (phase, view) = watch::channel(ServerPhase::Starting);
+        let workers = Arc::new(
+            workers::WorkerTransport::new(
+                storage,
+                Duration::from_secs(30),
+                azami_config::ServerCredentialLifetimes::resolve(None, None).unwrap(),
+                hashes,
+            )
+            .with_server_phase(view.clone()),
+        );
+        let (base, task) = start_router(api_router(
+            workers,
+            hashes,
+            false,
+            ApiAdmission {
+                reader,
+                phase: view,
+                active: Arc::new(RwLock::new(())),
+            },
+        ))
+        .await;
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(2))
+            .build()
+            .unwrap();
+        for (server_phase, status, code) in [
+            (
+                ServerPhase::Starting,
+                StatusCode::SERVICE_UNAVAILABLE,
+                "unavailable",
+            ),
+            (
+                ServerPhase::Ready,
+                StatusCode::NOT_IMPLEMENTED,
+                "unimplemented",
+            ),
+            (
+                ServerPhase::Quiescing,
+                StatusCode::SERVICE_UNAVAILABLE,
+                "unavailable",
+            ),
+            (
+                ServerPhase::Draining,
+                StatusCode::SERVICE_UNAVAILABLE,
+                "unavailable",
+            ),
+        ] {
+            phase.send_replace(server_phase);
+            for rpc in ["ListMemberPanes", "CloseAssignment"] {
+                let response = client
+                    .post(format!("{base}/azami.v1.FormationService/{rpc}"))
+                    .bearer_auth(token)
+                    .header(header::CONTENT_TYPE, "application/proto")
+                    .header("connect-protocol-version", "1")
+                    .send()
+                    .await
+                    .unwrap();
+                assert_eq!(response.status(), status, "{rpc}");
+                assert_eq!(response.headers()[header::CONTENT_TYPE], "application/json");
+                let error: serde_json::Value =
+                    serde_json::from_slice(&response.bytes().await.unwrap()).unwrap();
+                assert_eq!(error["code"], code, "{rpc}");
+            }
+        }
         task.abort();
     }
 

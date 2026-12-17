@@ -22457,14 +22457,12 @@ impl ::buffa::ExtensionSet for DiscoverMemberSeatsResponse {
 /// Deliberately separate from the coordinator's full picker projection.
 #[derive(Clone, PartialEq, Default)]
 pub struct ListMemberPanesRequest {
-    /// Field 1: `run_id`
-    pub run_id: ::buffa::alloc::string::String,
     #[doc(hidden)]
     pub __buffa_unknown_fields: ::buffa::UnknownFields,
 }
 impl ::core::fmt::Debug for ListMemberPanesRequest {
     fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
-        f.debug_struct("ListMemberPanesRequest").field("run_id", &self.run_id).finish()
+        f.debug_struct("ListMemberPanesRequest").finish()
     }
 }
 impl ListMemberPanesRequest {
@@ -22494,9 +22492,6 @@ impl ::buffa::Message for ListMemberPanesRequest {
         #[allow(unused_imports)]
         use ::buffa::Enumeration as _;
         let mut size = 0u64;
-        if !self.run_id.is_empty() {
-            size += 1u64 + ::buffa::types::string_encoded_len(&self.run_id) as u64;
-        }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
         ::buffa::saturate_size(size)
     }
@@ -22507,9 +22502,6 @@ impl ::buffa::Message for ListMemberPanesRequest {
     ) {
         #[allow(unused_imports)]
         use ::buffa::Enumeration as _;
-        if !self.run_id.is_empty() {
-            ::buffa::types::put_string_field(1u32, &self.run_id, buf);
-        }
         self.__buffa_unknown_fields.write_to(buf);
     }
     fn merge_field(
@@ -22523,13 +22515,6 @@ impl ::buffa::Message for ListMemberPanesRequest {
         #[allow(unused_imports)]
         use ::buffa::Enumeration as _;
         match tag.field_number() {
-            1u32 => {
-                ::buffa::encoding::check_wire_type(
-                    tag,
-                    ::buffa::encoding::WireType::LengthDelimited,
-                )?;
-                ::buffa::types::merge_string(&mut self.run_id, buf)?;
-            }
             _ => {
                 self.__buffa_unknown_fields
                     .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
@@ -22538,7 +22523,6 @@ impl ::buffa::Message for ListMemberPanesRequest {
         ::core::result::Result::Ok(())
     }
     fn clear(&mut self) {
-        self.run_id.clear();
         self.__buffa_unknown_fields.clear();
     }
 }
@@ -68701,8 +68685,6 @@ pub mod __buffa {
         /// Deliberately separate from the coordinator's full picker projection.
         #[derive(Clone, Debug, Default)]
         pub struct ListMemberPanesRequestView<'a> {
-            /// Field 1: `run_id`
-            pub run_id: &'a str,
             pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
         }
         impl<'a> ::buffa::MessageView<'a> for ListMemberPanesRequestView<'a> {
@@ -68741,13 +68723,6 @@ pub mod __buffa {
                 let view = self;
                 let mut cur = cur;
                 match tag.field_number() {
-                    1u32 => {
-                        ::buffa::encoding::check_wire_type(
-                            tag,
-                            ::buffa::encoding::WireType::LengthDelimited,
-                        )?;
-                        view.run_id = ::buffa::types::borrow_str(&mut cur)?;
-                    }
                     _ => {
                         ::buffa::encoding::skip_field_depth(tag, &mut cur, ctx.depth())?;
                         let span_len = before_tag.len() - cur.len();
@@ -68777,7 +68752,6 @@ pub mod __buffa {
                 use ::buffa::alloc::string::ToString as _;
                 let _ = __buffa_src;
                 ::core::result::Result::Ok(super::super::ListMemberPanesRequest {
-                    run_id: self.run_id.to_string(),
                     __buffa_unknown_fields: self
                         .__buffa_unknown_fields
                         .to_owned()?
@@ -68792,11 +68766,6 @@ pub mod __buffa {
                 #[allow(unused_imports)]
                 use ::buffa::Enumeration as _;
                 let mut size = 0u64;
-                if !self.run_id.is_empty() {
-                    size
-                        += 1u64
-                            + ::buffa::types::string_encoded_len(&self.run_id) as u64;
-                }
                 size += self.__buffa_unknown_fields.encoded_len() as u64;
                 ::buffa::saturate_size(size)
             }
@@ -68808,9 +68777,6 @@ pub mod __buffa {
             ) {
                 #[allow(unused_imports)]
                 use ::buffa::Enumeration as _;
-                if !self.run_id.is_empty() {
-                    ::buffa::types::put_string_field(1u32, &self.run_id, buf);
-                }
                 self.__buffa_unknown_fields.write_to(buf);
             }
         }
@@ -68905,11 +68871,6 @@ pub mod __buffa {
             #[must_use]
             pub fn into_bytes(self) -> ::buffa::bytes::Bytes {
                 self.0.into_bytes()
-            }
-            /// Field 1: `run_id`
-            #[must_use]
-            pub fn run_id(&self) -> &'_ str {
-                self.0.reborrow().run_id
             }
         }
         impl ::core::convert::From<
@@ -82545,14 +82506,6 @@ pub type OwnedSubmitReportRequestView = ::buffa::view::OwnedView<
 pub type OwnedSubmitReportResponseView = ::buffa::view::OwnedView<
     __buffa::view::SubmitReportResponseView<'static>,
 >;
-///Shorthand for `OwnedView<CloseAssignmentRequestView<'static>>`.
-pub type OwnedCloseAssignmentRequestView = ::buffa::view::OwnedView<
-    __buffa::view::CloseAssignmentRequestView<'static>,
->;
-///Shorthand for `OwnedView<CloseAssignmentResponseView<'static>>`.
-pub type OwnedCloseAssignmentResponseView = ::buffa::view::OwnedView<
-    __buffa::view::CloseAssignmentResponseView<'static>,
->;
 ///Shorthand for `OwnedView<CancelAssignmentRequestView<'static>>`.
 pub type OwnedCancelAssignmentRequestView = ::buffa::view::OwnedView<
     __buffa::view::CancelAssignmentRequestView<'static>,
@@ -82608,14 +82561,6 @@ pub type OwnedListAssignmentReportsRequestView = ::buffa::view::OwnedView<
 ///Shorthand for `OwnedView<ListAssignmentReportsResponseView<'static>>`.
 pub type OwnedListAssignmentReportsResponseView = ::buffa::view::OwnedView<
     __buffa::view::ListAssignmentReportsResponseView<'static>,
->;
-///Shorthand for `OwnedView<ListMemberPanesRequestView<'static>>`.
-pub type OwnedListMemberPanesRequestView = ::buffa::view::OwnedView<
-    __buffa::view::ListMemberPanesRequestView<'static>,
->;
-///Shorthand for `OwnedView<ListMemberPanesResponseView<'static>>`.
-pub type OwnedListMemberPanesResponseView = ::buffa::view::OwnedView<
-    __buffa::view::ListMemberPanesResponseView<'static>,
 >;
 ///Shorthand for `OwnedView<ReadPickerViewRequestView<'static>>`.
 pub type OwnedReadPickerViewRequestView = ::buffa::view::OwnedView<
@@ -83345,38 +83290,6 @@ for ::buffa::view::OwnedView<__buffa::view::SubmitReportResponseView<'static>> {
         )
     }
 }
-impl ::connectrpc::Encodable<CloseAssignmentResponse>
-for __buffa::view::CloseAssignmentResponseView<'_> {
-    fn encode(
-        &self,
-        codec: ::connectrpc::CodecFormat,
-    ) -> ::std::result::Result<::buffa::bytes::Bytes, ::connectrpc::ConnectError> {
-        ::connectrpc::__codegen::encode_view_body(self, codec)
-    }
-}
-impl ::connectrpc::Encodable<CloseAssignmentResponse>
-for ::buffa::view::OwnedView<__buffa::view::CloseAssignmentResponseView<'static>> {
-    fn encode(
-        &self,
-        codec: ::connectrpc::CodecFormat,
-    ) -> ::std::result::Result<::buffa::bytes::Bytes, ::connectrpc::ConnectError> {
-        ::connectrpc::__codegen::encode_view_body(self.reborrow(), codec)
-    }
-    /// An `OwnedView` still holds the buffer it was decoded from, so
-    /// its large fields can be handed to the response body by
-    /// reference count instead of copied. The bare view impl above
-    /// cannot do this: it has borrows but no buffer to name.
-    fn encode_segments(
-        &self,
-        codec: ::connectrpc::CodecFormat,
-    ) -> ::std::result::Result<::connectrpc::EncodedBody, ::connectrpc::ConnectError> {
-        ::connectrpc::__codegen::encode_view_body_segments(
-            self.reborrow(),
-            self.bytes(),
-            codec,
-        )
-    }
-}
 impl ::connectrpc::Encodable<CancelAssignmentResponse>
 for __buffa::view::CancelAssignmentResponseView<'_> {
     fn encode(
@@ -83579,38 +83492,6 @@ for __buffa::view::ListAssignmentReportsResponseView<'_> {
 }
 impl ::connectrpc::Encodable<ListAssignmentReportsResponse>
 for ::buffa::view::OwnedView<__buffa::view::ListAssignmentReportsResponseView<'static>> {
-    fn encode(
-        &self,
-        codec: ::connectrpc::CodecFormat,
-    ) -> ::std::result::Result<::buffa::bytes::Bytes, ::connectrpc::ConnectError> {
-        ::connectrpc::__codegen::encode_view_body(self.reborrow(), codec)
-    }
-    /// An `OwnedView` still holds the buffer it was decoded from, so
-    /// its large fields can be handed to the response body by
-    /// reference count instead of copied. The bare view impl above
-    /// cannot do this: it has borrows but no buffer to name.
-    fn encode_segments(
-        &self,
-        codec: ::connectrpc::CodecFormat,
-    ) -> ::std::result::Result<::connectrpc::EncodedBody, ::connectrpc::ConnectError> {
-        ::connectrpc::__codegen::encode_view_body_segments(
-            self.reborrow(),
-            self.bytes(),
-            codec,
-        )
-    }
-}
-impl ::connectrpc::Encodable<ListMemberPanesResponse>
-for __buffa::view::ListMemberPanesResponseView<'_> {
-    fn encode(
-        &self,
-        codec: ::connectrpc::CodecFormat,
-    ) -> ::std::result::Result<::buffa::bytes::Bytes, ::connectrpc::ConnectError> {
-        ::connectrpc::__codegen::encode_view_body(self, codec)
-    }
-}
-impl ::connectrpc::Encodable<ListMemberPanesResponse>
-for ::buffa::view::OwnedView<__buffa::view::ListMemberPanesResponseView<'static>> {
     fn encode(
         &self,
         codec: ::connectrpc::CodecFormat,
@@ -86804,12 +86685,6 @@ pub const FORMATION_SERVICE_SUBMIT_REPORT_SPEC: ::connectrpc::Spec = ::connectrp
         ::connectrpc::StreamType::Unary,
     )
     .with_idempotency_level(::connectrpc::IdempotencyLevel::Unknown);
-/// Static [`Spec`](::connectrpc::Spec) for the `CloseAssignment` RPC, as seen by the server; the generated client passes it with [`origin`](::connectrpc::Spec::origin) `Client` (compare across sides with [`Spec::same_method`](::connectrpc::Spec::same_method)).
-pub const FORMATION_SERVICE_CLOSE_ASSIGNMENT_SPEC: ::connectrpc::Spec = ::connectrpc::Spec::server(
-        "/azami.v1.FormationService/CloseAssignment",
-        ::connectrpc::StreamType::Unary,
-    )
-    .with_idempotency_level(::connectrpc::IdempotencyLevel::Unknown);
 /// Static [`Spec`](::connectrpc::Spec) for the `CancelAssignment` RPC, as seen by the server; the generated client passes it with [`origin`](::connectrpc::Spec::origin) `Client` (compare across sides with [`Spec::same_method`](::connectrpc::Spec::same_method)).
 pub const FORMATION_SERVICE_CANCEL_ASSIGNMENT_SPEC: ::connectrpc::Spec = ::connectrpc::Spec::server(
         "/azami.v1.FormationService/CancelAssignment",
@@ -86849,12 +86724,6 @@ pub const FORMATION_SERVICE_READ_INBOX_SPEC: ::connectrpc::Spec = ::connectrpc::
 /// Static [`Spec`](::connectrpc::Spec) for the `ListAssignmentReports` RPC, as seen by the server; the generated client passes it with [`origin`](::connectrpc::Spec::origin) `Client` (compare across sides with [`Spec::same_method`](::connectrpc::Spec::same_method)).
 pub const FORMATION_SERVICE_LIST_ASSIGNMENT_REPORTS_SPEC: ::connectrpc::Spec = ::connectrpc::Spec::server(
         "/azami.v1.FormationService/ListAssignmentReports",
-        ::connectrpc::StreamType::Unary,
-    )
-    .with_idempotency_level(::connectrpc::IdempotencyLevel::Unknown);
-/// Static [`Spec`](::connectrpc::Spec) for the `ListMemberPanes` RPC, as seen by the server; the generated client passes it with [`origin`](::connectrpc::Spec::origin) `Client` (compare across sides with [`Spec::same_method`](::connectrpc::Spec::same_method)).
-pub const FORMATION_SERVICE_LIST_MEMBER_PANES_SPEC: ::connectrpc::Spec = ::connectrpc::Spec::server(
-        "/azami.v1.FormationService/ListMemberPanes",
         ::connectrpc::StreamType::Unary,
     )
     .with_idempotency_level(::connectrpc::IdempotencyLevel::Unknown);
@@ -86941,8 +86810,7 @@ pub trait FormationService: ::std::marker::Send + ::std::marker::Sync + 'static 
             > + ::std::marker::Send + use<'a, Self>,
         >,
     > + ::std::marker::Send;
-    /// Keep legacy Member credential acceptance through the migration release.
-    /// Retire that authority in release N+1 per ADR 0003. Operator calls remain.
+    /// Requires Operator authority. Seated Members use shared Formation entry.
     ///
     /// `'a` lets the response body borrow from `&self` (e.g. server-resident state).
     ///
@@ -87002,30 +86870,7 @@ pub trait FormationService: ::std::marker::Send + ::std::marker::Sync + 'static 
             > + ::std::marker::Send + use<'a, Self>,
         >,
     > + ::std::marker::Send;
-    /// Accept a result and close a non-code Assignment as the current coordinator.
-    /// Keep the Member credential route through release N. Remove this RPC in N+1
-    /// once all clients use ExecuteFormationEntry, per ADR 0003.
-    ///
-    /// `'a` lets the response body borrow from `&self` (e.g. server-resident state).
-    ///
-    /// `request` is borrowed from the request body and is valid for the
-    /// duration of the call; message fields are read directly on it
-    /// (zero-copy). The response cannot borrow from `request` — use
-    /// `.to_owned_message()` (or copy the specific fields) for anything
-    /// returned, stored, or moved into `tokio::spawn`.
-    fn close_assignment<'a>(
-        &'a self,
-        ctx: ::connectrpc::RequestContext,
-        request: ::connectrpc::ServiceRequest<'_, CloseAssignmentRequest>,
-    ) -> impl ::std::future::Future<
-        Output = ::connectrpc::ServiceResult<
-            impl ::connectrpc::Encodable<
-                CloseAssignmentResponse,
-            > + ::std::marker::Send + use<'a, Self>,
-        >,
-    > + ::std::marker::Send;
-    /// Keep legacy Member credential acceptance through release N. Remove that
-    /// authority in N+1 per ADR 0003. Explicit Operator cancellation remains.
+    /// Requires Operator authority. Seated Members use shared Formation entry.
     ///
     /// `'a` lets the response body borrow from `&self` (e.g. server-resident state).
     ///
@@ -87066,8 +86911,7 @@ pub trait FormationService: ::std::marker::Send + ::std::marker::Sync + 'static 
         >,
     > + ::std::marker::Send;
     /// End a Run once the lifecycle permits closure.
-    /// Keep legacy Member credential acceptance through the migration release.
-    /// Retire that authority in release N+1 per ADR 0003. Operator calls remain.
+    /// Requires Operator authority. Seated Members use shared Formation entry.
     ///
     /// `'a` lets the response body borrow from `&self` (e.g. server-resident state).
     ///
@@ -87164,28 +87008,6 @@ pub trait FormationService: ::std::marker::Send + ::std::marker::Sync + 'static 
         Output = ::connectrpc::ServiceResult<
             impl ::connectrpc::Encodable<
                 ListAssignmentReportsResponse,
-            > + ::std::marker::Send + use<'a, Self>,
-        >,
-    > + ::std::marker::Send;
-    /// Minimal deployment inventory for a verified active Member.
-    /// Requires formation.member-pane-list.
-    /// Remove in the next release after the shared-entry CLI is deployed.
-    ///
-    /// `'a` lets the response body borrow from `&self` (e.g. server-resident state).
-    ///
-    /// `request` is borrowed from the request body and is valid for the
-    /// duration of the call; message fields are read directly on it
-    /// (zero-copy). The response cannot borrow from `request` — use
-    /// `.to_owned_message()` (or copy the specific fields) for anything
-    /// returned, stored, or moved into `tokio::spawn`.
-    fn list_member_panes<'a>(
-        &'a self,
-        ctx: ::connectrpc::RequestContext,
-        request: ::connectrpc::ServiceRequest<'_, ListMemberPanesRequest>,
-    ) -> impl ::std::future::Future<
-        Output = ::connectrpc::ServiceResult<
-            impl ::connectrpc::Encodable<
-                ListMemberPanesResponse,
             > + ::std::marker::Send + use<'a, Self>,
         >,
     > + ::std::marker::Send;
@@ -87364,31 +87186,6 @@ impl<S: FormationService> FormationServiceExt for S {
             .with_spec(FORMATION_SERVICE_SUBMIT_REPORT_SPEC)
             .route_view(
                 FORMATION_SERVICE_SERVICE_NAME,
-                "CloseAssignment",
-                {
-                    let svc = ::std::sync::Arc::clone(&self);
-                    ::connectrpc::view_handler_fn(move |
-                        ctx,
-                        req: ::buffa::view::OwnedView<
-                            __buffa::view::CloseAssignmentRequestView<'static>,
-                        >,
-                        format|
-                    {
-                        let svc = ::std::sync::Arc::clone(&svc);
-                        async move {
-                            let sreq = ::connectrpc::ServiceRequest::<
-                                CloseAssignmentRequest,
-                            >::from_parts(req.reborrow(), req.bytes());
-                            svc.close_assignment(ctx, sreq)
-                                .await?
-                                .encode::<CloseAssignmentResponse>(format)
-                        }
-                    })
-                },
-            )
-            .with_spec(FORMATION_SERVICE_CLOSE_ASSIGNMENT_SPEC)
-            .route_view(
-                FORMATION_SERVICE_SERVICE_NAME,
                 "CancelAssignment",
                 {
                     let svc = ::std::sync::Arc::clone(&self);
@@ -87564,31 +87361,6 @@ impl<S: FormationService> FormationServiceExt for S {
             .with_spec(FORMATION_SERVICE_LIST_ASSIGNMENT_REPORTS_SPEC)
             .route_view(
                 FORMATION_SERVICE_SERVICE_NAME,
-                "ListMemberPanes",
-                {
-                    let svc = ::std::sync::Arc::clone(&self);
-                    ::connectrpc::view_handler_fn(move |
-                        ctx,
-                        req: ::buffa::view::OwnedView<
-                            __buffa::view::ListMemberPanesRequestView<'static>,
-                        >,
-                        format|
-                    {
-                        let svc = ::std::sync::Arc::clone(&svc);
-                        async move {
-                            let sreq = ::connectrpc::ServiceRequest::<
-                                ListMemberPanesRequest,
-                            >::from_parts(req.reborrow(), req.bytes());
-                            svc.list_member_panes(ctx, sreq)
-                                .await?
-                                .encode::<ListMemberPanesResponse>(format)
-                        }
-                    })
-                },
-            )
-            .with_spec(FORMATION_SERVICE_LIST_MEMBER_PANES_SPEC)
-            .route_view(
-                FORMATION_SERVICE_SERVICE_NAME,
                 "ReadPickerView",
                 {
                     let svc = ::std::sync::Arc::clone(&self);
@@ -87715,12 +87487,6 @@ impl<T: FormationService> ::connectrpc::Dispatcher for FormationServiceServer<T>
                         .with_spec(FORMATION_SERVICE_SUBMIT_REPORT_SPEC),
                 )
             }
-            "CloseAssignment" => {
-                ::std::option::Option::Some(
-                    ::connectrpc::dispatcher::codegen::MethodDescriptor::unary(false)
-                        .with_spec(FORMATION_SERVICE_CLOSE_ASSIGNMENT_SPEC),
-                )
-            }
             "CancelAssignment" => {
                 ::std::option::Option::Some(
                     ::connectrpc::dispatcher::codegen::MethodDescriptor::unary(false)
@@ -87761,12 +87527,6 @@ impl<T: FormationService> ::connectrpc::Dispatcher for FormationServiceServer<T>
                 ::std::option::Option::Some(
                     ::connectrpc::dispatcher::codegen::MethodDescriptor::unary(false)
                         .with_spec(FORMATION_SERVICE_LIST_ASSIGNMENT_REPORTS_SPEC),
-                )
-            }
-            "ListMemberPanes" => {
-                ::std::option::Option::Some(
-                    ::connectrpc::dispatcher::codegen::MethodDescriptor::unary(false)
-                        .with_spec(FORMATION_SERVICE_LIST_MEMBER_PANES_SPEC),
                 )
             }
             "ReadPickerView" => {
@@ -87863,24 +87623,6 @@ impl<T: FormationService> ::connectrpc::Dispatcher for FormationServiceServer<T>
                     svc.submit_report(ctx, req)
                         .await?
                         .encode::<SubmitReportResponse>(format)
-                })
-            }
-            "CloseAssignment" => {
-                let svc = ::std::sync::Arc::clone(&self.inner);
-                ::std::boxed::Box::pin(async move {
-                    let body = ::connectrpc::dispatcher::codegen::request_proto_bytes::<
-                        CloseAssignmentRequest,
-                    >(request.encoded()?, format)?;
-                    let req: __buffa::view::CloseAssignmentRequestView<'_> = ::connectrpc::dispatcher::codegen::decode_borrowed_request_view(
-                        &body,
-                        ctx.decode_options(),
-                    )?;
-                    let req = ::connectrpc::ServiceRequest::<
-                        CloseAssignmentRequest,
-                    >::from_parts(&req, &body);
-                    svc.close_assignment(ctx, req)
-                        .await?
-                        .encode::<CloseAssignmentResponse>(format)
                 })
             }
             "CancelAssignment" => {
@@ -88003,24 +87745,6 @@ impl<T: FormationService> ::connectrpc::Dispatcher for FormationServiceServer<T>
                     svc.list_assignment_reports(ctx, req)
                         .await?
                         .encode::<ListAssignmentReportsResponse>(format)
-                })
-            }
-            "ListMemberPanes" => {
-                let svc = ::std::sync::Arc::clone(&self.inner);
-                ::std::boxed::Box::pin(async move {
-                    let body = ::connectrpc::dispatcher::codegen::request_proto_bytes::<
-                        ListMemberPanesRequest,
-                    >(request.encoded()?, format)?;
-                    let req: __buffa::view::ListMemberPanesRequestView<'_> = ::connectrpc::dispatcher::codegen::decode_borrowed_request_view(
-                        &body,
-                        ctx.decode_options(),
-                    )?;
-                    let req = ::connectrpc::ServiceRequest::<
-                        ListMemberPanesRequest,
-                    >::from_parts(&req, &body);
-                    svc.list_member_panes(ctx, req)
-                        .await?
-                        .encode::<ListMemberPanesResponse>(format)
                 })
             }
             "ReadPickerView" => {
@@ -88350,43 +88074,6 @@ where
             )
             .await
     }
-    /// Call the CloseAssignment RPC. Sends a request to /azami.v1.FormationService/CloseAssignment.
-    pub async fn close_assignment(
-        &self,
-        request: CloseAssignmentRequest,
-    ) -> ::std::result::Result<
-        ::connectrpc::client::UnaryResponse<
-            ::buffa::view::OwnedView<__buffa::view::CloseAssignmentResponseView<'static>>,
-        >,
-        ::connectrpc::ConnectError,
-    > {
-        self.close_assignment_with_options(
-                request,
-                ::connectrpc::client::CallOptions::default(),
-            )
-            .await
-    }
-    /// Call the CloseAssignment RPC with explicit per-call options. Options override [`ClientConfig`](::connectrpc::client::ClientConfig) defaults.
-    pub async fn close_assignment_with_options(
-        &self,
-        request: CloseAssignmentRequest,
-        options: ::connectrpc::client::CallOptions,
-    ) -> ::std::result::Result<
-        ::connectrpc::client::UnaryResponse<
-            ::buffa::view::OwnedView<__buffa::view::CloseAssignmentResponseView<'static>>,
-        >,
-        ::connectrpc::ConnectError,
-    > {
-        ::connectrpc::client::call_unary(
-                &self.transport,
-                &self.config,
-                FORMATION_SERVICE_CLOSE_ASSIGNMENT_SPEC
-                    .with_origin(::connectrpc::SpecOrigin::Client),
-                request,
-                options,
-            )
-            .await
-    }
     /// Call the CancelAssignment RPC. Sends a request to /azami.v1.FormationService/CancelAssignment.
     pub async fn cancel_assignment(
         &self,
@@ -88653,43 +88340,6 @@ where
                 &self.transport,
                 &self.config,
                 FORMATION_SERVICE_LIST_ASSIGNMENT_REPORTS_SPEC
-                    .with_origin(::connectrpc::SpecOrigin::Client),
-                request,
-                options,
-            )
-            .await
-    }
-    /// Call the ListMemberPanes RPC. Sends a request to /azami.v1.FormationService/ListMemberPanes.
-    pub async fn list_member_panes(
-        &self,
-        request: ListMemberPanesRequest,
-    ) -> ::std::result::Result<
-        ::connectrpc::client::UnaryResponse<
-            ::buffa::view::OwnedView<__buffa::view::ListMemberPanesResponseView<'static>>,
-        >,
-        ::connectrpc::ConnectError,
-    > {
-        self.list_member_panes_with_options(
-                request,
-                ::connectrpc::client::CallOptions::default(),
-            )
-            .await
-    }
-    /// Call the ListMemberPanes RPC with explicit per-call options. Options override [`ClientConfig`](::connectrpc::client::ClientConfig) defaults.
-    pub async fn list_member_panes_with_options(
-        &self,
-        request: ListMemberPanesRequest,
-        options: ::connectrpc::client::CallOptions,
-    ) -> ::std::result::Result<
-        ::connectrpc::client::UnaryResponse<
-            ::buffa::view::OwnedView<__buffa::view::ListMemberPanesResponseView<'static>>,
-        >,
-        ::connectrpc::ConnectError,
-    > {
-        ::connectrpc::client::call_unary(
-                &self.transport,
-                &self.config,
-                FORMATION_SERVICE_LIST_MEMBER_PANES_SPEC
                     .with_origin(::connectrpc::SpecOrigin::Client),
                 request,
                 options,
