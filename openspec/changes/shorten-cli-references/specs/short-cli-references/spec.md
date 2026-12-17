@@ -35,6 +35,7 @@ Lookup SHALL apply existing authority within that scope.
 - **THEN** a short selector SHALL require a full ID and SHALL NOT choose either Task, even after the caller's seat moves to the other Team
 - **AND** no Reader or Report is started for the ambiguous reference
 - **AND** the same nondisclosure rules apply as for Messages
+- **AND** Prepare SHALL verify Report or ReadReports authority on each expanded Task before returning any canonical target IDs
 
 #### Scenario: Preserve the original Target for reporting and continuations
 
@@ -70,8 +71,9 @@ SHALL keep canonical IDs.
 
 #### Scenario: Recover a Message after a later collision
 
-- **WHEN** a previously emitted short Message reference becomes ambiguous
-- **THEN** guidance directs the recipient to the original Team's authorized JSON inbox and its page token to find the full Message ID for an exact read
+- **WHEN** a previously emitted short Message reference becomes ambiguous or unavailable after a seat change
+- **THEN** guidance directs the recipient to select the Team named in the notice and page through its authorized JSON inbox to find the full Message ID
+- **AND** recovery commands retain an explicitly selected Team and do not substitute an inferred Team for the original one
 - **AND** guidance directs the sender to the original immutable Team and full Command ID for a read-only receipt lookup with `</dev/null`
 
 #### Scenario: Shorten routine Task Delivery instructions

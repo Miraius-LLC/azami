@@ -655,9 +655,7 @@ async fn run_with_context(
                     .iter()
                     .any(|task| azami_formation::ShortReference::parse(task).is_some())
             {
-                return Err(Failure::TaskSelection(
-                    azami_cli::task_selection::SelectionError::FullIdRequired,
-                ));
+                return Err(Failure::task_full_id_required(&args.actor.run));
             }
             match preparation {
                 Some((actor, ReportWaitStart::Match(report))) => {

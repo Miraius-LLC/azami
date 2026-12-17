@@ -5072,8 +5072,17 @@ async fn check_coordinator_recovery(database: Option<&str>) {
         "--command-id",
         sent["result"]["command_id"].as_str().unwrap(),
     ];
+    let short = message
+        .strip_prefix("message:message-write-")
+        .and_then(|suffix| suffix.get(..8))
+        .expect("generated Message identity");
+    let short_read = ["message", "read", short];
     let read = ["message", "read", message, "--team", TEAM];
-    for (pane, command) in [(PANE, read.as_slice()), (REVIEW_PANE, preview.as_slice())] {
+    for (pane, command) in [
+        (PANE, short_read.as_slice()),
+        (PANE, read.as_slice()),
+        (REVIEW_PANE, preview.as_slice()),
+    ] {
         assert!(
             !fixture
                 .invoke_from(binary, pane, command, None, false)
@@ -5298,12 +5307,30 @@ async fn check_coordinator_recovery(database: Option<&str>) {
             .count(),
         2
     );
-    assert!(
-        successful_member(&fixture, binary, PANE, &read, None)
-            .await
-            .to_string()
-            .contains(MESSAGE_BODY)
-    );
+    let inbox = successful_member(
+        &fixture,
+        binary,
+        PANE,
+        &["message", "read", "--team", TEAM],
+        None,
+    )
+    .await;
+    let recovered_id = inbox["result"]["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|record| record["message_id"] == message)
+        .and_then(|record| record["message_id"].as_str())
+        .expect("original Team's JSON inbox exposes the full Message ID");
+    let restored = successful_member(
+        &fixture,
+        binary,
+        PANE,
+        &["message", "read", recovered_id, "--team", TEAM],
+        None,
+    )
+    .await;
+    assert_eq!(restored["result"]["messages"][0]["body"], MESSAGE_BODY);
     successful_member(
         &fixture,
         binary,
@@ -6528,6 +6555,95 @@ async fn managed_claude_lost_reservation_reply_preserves_the_read_only_lookup() 
 }
 
 #[tokio::test]
+async fn prepare_short_task_hides_another_assignees_full_id() {
+    let binary = Path::new(CURRENT);
+    let (mut fixture, mut worker, herdr) = credential_fixture().await;
+    let mut create = CREATE.to_vec();
+    let command = format!("assign-1234abcd{}", "a".repeat(24));
+    create[5] = "leader";
+    *create.last_mut().unwrap() = &command;
+    successful_member(&fixture, binary, PANE, &create, None).await;
+
+    let target =
+        azami_config::CredentialTarget::new(&fixture.origin, azami_config::CredentialScope::Worker)
+            .unwrap();
+    let credential = azami_config::CredentialStore::new(
+        Some(fixture.directory.path().join("data/azami/credentials")),
+        azami_config::OsKeyring,
+    )
+    .resolve(&target, None, None, false)
+    .unwrap()
+    .unwrap();
+    let client = Client::new(
+        &fixture.origin,
+        4_000,
+        Credential::Worker(credential.secret),
+    )
+    .unwrap();
+    let operator =
+        Client::new(&fixture.origin, 4_000, Credential::Client(OPERATOR.into())).unwrap();
+    let session = operator
+        .read_picker_view(Default::default())
+        .await
+        .unwrap()
+        .panes
+        .into_iter()
+        .find(|entry| entry.pane.pane_id == REVIEW_PANE)
+        .expect("verified reviewer pane")
+        .pane
+        .session
+        .session_id
+        .clone();
+    for reference in ["1234abcd", "ffffffff"] {
+        let tasks = [reference.to_owned()];
+        for intent in [
+            Intent::TaskRead {
+                task: Some(reference),
+                after: 0,
+                page_size: 0,
+            },
+            Intent::TaskWrite {
+                task: Some(reference),
+                kind: azami_client::ReportKind::Result,
+                body: REPORT.as_bytes(),
+            },
+            Intent::TaskWait { tasks: &tasks },
+        ] {
+            let response = client
+                .clone()
+                .prepare_formation_entry(PrepareFormationEntryRequest {
+                    version: 1,
+                    route: i32::from(intent.route() as u8).into(),
+                    team_id: TEAM.into(),
+                    pane_id: REVIEW_PANE.into(),
+                    session_id: session.clone(),
+                    payload_digest: intent.payload_digest().to_vec(),
+                    target_ids: tasks.to_vec(),
+                    command_id: if matches!(intent, Intent::TaskWrite { .. }) {
+                        "fixture-short-report".into()
+                    } else {
+                        String::new()
+                    },
+                    ..Default::default()
+                })
+                .await;
+            let Err(error) = response else {
+                panic!("Prepare returned a proof or a target for an unavailable short reference");
+            };
+            assert_eq!(
+                error.code(),
+                "task_full_id_required",
+                "{reference} {:?}: {error}",
+                intent.route()
+            );
+        }
+    }
+    stop(&mut worker).await;
+    stop(&mut fixture.server).await;
+    herdr.abort();
+}
+
+#[tokio::test]
 async fn a_short_task_reference_cannot_follow_a_seat_to_another_team() {
     let binary = Path::new(CURRENT);
     let (mut fixture, mut worker, herdr) = credential_fixture().await;
@@ -6639,6 +6755,23 @@ async fn a_short_task_reference_cannot_follow_a_seat_to_another_team() {
         assert_eq!(failure["code"], "task_full_id_required", "{failure}");
         assert!(!failure.to_string().contains(&first));
     }
+    let (_, known_team) = fixture
+        .invoke_from(
+            binary,
+            PANE,
+            &["task", "read", "1234abcd", "--team", other],
+            None,
+            false,
+        )
+        .await;
+    assert_eq!(
+        known_team["next_commands"][0],
+        format!("azami task list --team='{other}' --all --json")
+    );
+    let (_, unknown_team) = fixture
+        .invoke_from(binary, PANE, &["task", "read", "1234abcd"], None, false)
+        .await;
+    assert_eq!(unknown_team["next_commands"][0], "azami member show");
     let full = format!("task:{second}");
     let read = successful_member(&fixture, binary, PANE, &["task", "read", &full], None).await;
     assert!(

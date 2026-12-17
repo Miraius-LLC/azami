@@ -598,7 +598,7 @@ cli-cancellation-worker-unsupported = This Worker does not support cancellation 
 
 cli-error-task-selection-no-match = No open Task is assigned to this Member. Use azami task list and specify --task.
 cli-error-task-selection-ambiguous = Several open Tasks are assigned to this Member. Use azami task list and specify --task.
-cli-error-task-full-id-required = Use the full Task ID from Task history. The short reference is unavailable.
+cli-error-task-full-id-required = The short Task reference is unavailable. Select the original Team shown in the notice, open its history with azami task list --team TEAM --all --json, and use the full Task ID.
 
 cli-self-default = Omit selectors to use your own seat. For multiple seats, use --team; team list and pane list are exceptions.
 
@@ -850,7 +850,7 @@ cli-message-conflict = The Command ID conflicts with the recorded intent. Look u
 cli-message-unknown = The server did not confirm whether the Message was recorded. Look up the outcome before deciding to send again.
 cli-message-unavailable-outcome = The original outcome could not be verified. A commit is still possible. Confirm with the intended recipient through an authorized channel before deciding whether to send again.
 cli-message-not-found = The requested Message is unavailable to this Member. Read the mailbox for the verified seat.
-cli-message-full-id-required = Read the received Messages as JSON. Follow its page token if needed and use the full Message ID.
+cli-message-full-id-required = The short Message reference is unavailable. Select the original Team shown in the notice and open azami message read --team TEAM --json. Follow the page token if needed and use the full Message ID.
 cli-message-page-invalid = This page token cannot be used for the current mailbox. Start again from the first page.
 cli-message-rate-after = The write rate limit was reached before recording. Wait at least { $seconds } seconds before deciding whether to send again.
 cli-message-rate = The write rate limit was reached before recording. Wait before deciding whether to send again.

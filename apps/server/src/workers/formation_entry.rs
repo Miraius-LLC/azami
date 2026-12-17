@@ -700,7 +700,9 @@ impl WorkerTransport {
                         (origin, &digest),
                         placement_access(scope.route),
                         distinguish_unseated,
-                        |run, placement| operation_authorized(&scope, run, placement, &binding),
+                        |run, placement, short_targets| {
+                            operation_authorized(&scope, run, placement, &binding, short_targets)
+                        },
                         |placements, unseated, authorized, targets| {
                             let mut scope = scope.clone();
                             if let Some(targets) = targets {
@@ -838,6 +840,7 @@ fn operation_authorized(
     run: &azami_formation::Run,
     placement: &MemberPlacement,
     binding: &SeatBinding,
+    short_targets: Option<&[String]>,
 ) -> bool {
     use azami_application::RunIntent;
     use azami_formation::{MemberId, TaskId};
@@ -850,12 +853,13 @@ fn operation_authorized(
         binding: binding.clone(),
     };
     let permits = |intent| principal.authorize(run, intent).is_ok();
+    let targets = short_targets.unwrap_or(&scope.targets);
     match scope.route {
         Route::TaskCreate => permits(RunIntent::CreateTask {
             assignee: &MemberId(scope.targets[0].clone()),
         }),
         Route::TaskRead | Route::TaskWrite => {
-            let target = match (scope.targets.as_slice(), &placement.inferred_task) {
+            let target = match (targets, &placement.inferred_task) {
                 ([task], _) => TaskId(task.clone()),
                 ([], Some(MemberTaskSelection::One(task))) => task.clone(),
                 _ => return false,
@@ -866,7 +870,7 @@ fn operation_authorized(
                 permits(RunIntent::ReadReports { task: &target })
             }
         }
-        Route::TaskWait => scope.targets.iter().all(|target| {
+        Route::TaskWait => targets.iter().all(|target| {
             principal
                 .authorize(
                     run,
