@@ -709,6 +709,9 @@ impl Failure {
             Self::Service(ServiceFailure::ActivationBusy) => {
                 ("service_activation_busy", true, "azami worker install", 5)
             }
+            Self::Service(error @ ServiceFailure::WorkerPathEmpty) => {
+                (error.code(), false, "azami worker install", 5)
+            }
             Self::Service(error @ ServiceFailure::ProviderPaneUnverified) => {
                 (error.code(), false, "azami worker install --help", 5)
             }
@@ -1927,6 +1930,8 @@ pub enum ServiceFailure {
     ManagerUnavailable,
     #[error("service configuration invalid")]
     ConfigurationInvalid,
+    #[error("Worker PATH has no usable absolute entries")]
+    WorkerPathEmpty,
     #[error("saved service executable is unavailable at {path}")]
     ExecutableUnavailable { path: String },
     #[error("service definition conflict")]
@@ -1966,6 +1971,7 @@ impl ServiceFailure {
             Self::RecoveryRequired { .. } => "service_recovery_required",
             Self::ManagerUnavailable => "service_manager_unavailable",
             Self::ConfigurationInvalid => "service_configuration_invalid",
+            Self::WorkerPathEmpty => "service_worker_path_empty",
             Self::DefinitionConflict => "service_definition_conflict",
             Self::ExecutableUnavailable { .. } => "service_executable_unavailable",
             Self::StartFailed => "service_start_failed",

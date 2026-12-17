@@ -342,6 +342,7 @@ cli-error-coordinator-role-required = Keep the Coordinator Role occupied in the 
 
 cli-error-service-manager-unavailable = The login service manager is unavailable. Execute this command in your logged-in user session with its service manager available.
 
+cli-error-service-worker-path-empty = The invoking PATH contains no usable absolute directories. To fix this, run azami worker install from the terminal with the PATH you want the Worker to use.
 cli-error-service-configuration-invalid = The service configuration is invalid. Check absolute executable, configuration, and runtime paths.
 
 cli-error-service-definition-conflict = The service files or loaded job do not match the owned definition. Inspect them before making changes. If this service was installed before the worker start command cutover, use the previous binary to run azami worker uninstall, then use this binary to run azami worker install. Do not edit the owned files to bypass this check.
@@ -362,7 +363,7 @@ cli-error-service-foreground-worker = A foreground Worker is running. Stop it yo
 cli-error-service-provider-unavailable = The selected Herdr socket is unavailable or did not answer as Herdr. Start Herdr at that path before installing.
 cli-error-service-provider-pane-unverified = Worker installation stopped before registration because the default Herdr socket could not verify the current pane. Find the socket of the Herdr session containing this pane, then run azami worker install with AZAMI_WORKER_PROVIDER_SOCKET set to that path.
 
-cli-command-worker-install = Start the enrolled Worker at login in this user session.
+cli-command-worker-install = Start the enrolled Worker at login or refresh its saved PATH.
 
 cli-command-worker-status = Inspect the owned login service, process, and logs.
 
@@ -535,9 +536,11 @@ cli-error-member-add-missing-target = Provide ROLE@LABEL as a positional argumen
 cli-option-add = Add only to vacant Roles, with automatic Member IDs; repeat ROLE@LABEL entries.
 
 cli-service-codex = Codex executable (saved service environment)
-cli-service-saved-path = Uses the saved PATH. To change it, run azami worker uninstall, then azami worker install from the intended terminal.
-cli-service-codex-unavailable = No usable Codex queue command was found in the saved PATH. Installation can continue, but delivery to Codex windows will not work. Make codex and its dependencies available on PATH, then run azami worker uninstall and azami worker install.
-cli-service-minimal-path = The saved PATH contains only system directories. To include tools installed elsewhere, run azami worker uninstall, then azami worker install from the intended terminal.
+cli-service-path-restart = Saved the new PATH. To apply it to the running Worker, run azami worker restart.
+cli-service-path-next-start = Saved the new PATH. It will apply the next time the Worker starts.
+cli-service-saved-path = Uses the saved PATH. To change it, run azami worker install from the intended terminal.
+cli-service-codex-unavailable = No usable Codex queue command was found in the saved PATH. Installation can continue, but delivery to Codex windows will not work. Make codex and its dependencies available on PATH, then run azami worker install.
+cli-service-minimal-path = The saved PATH contains only system directories. To include tools installed elsewhere, run azami worker install from the intended terminal.
 
 cli-error-team-not-found = The Team does not exist. Verify the Team ID and server origin.
 
