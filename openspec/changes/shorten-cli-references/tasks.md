@@ -17,3 +17,4 @@
 
 - [x] 3.1 Update notices, the Task Delivery template, help, Agent skills, and recovery examples in English and Japanese. Exercise short and full forms and preserve canonical JSON identities. Count only the command lines that actually shrink, keeping existing report, paging, and wait payloads.
 - [x] 3.2 Verify generated protocol artifacts if needed, strict OpenSpec, and the normal workspace and PostgreSQL gates. Exercise older stored identities and verify that an offer without short-reference eligibility uses full commands.
+- [x] 3.3 Shorten routine native notice text and its marker. Pin scoped and unscoped notices, exact Delivery ID reconstruction, the receipt digest, and malformed marker handling. Record character counts with rendered examples.

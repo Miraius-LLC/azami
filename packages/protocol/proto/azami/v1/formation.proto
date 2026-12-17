@@ -604,6 +604,9 @@ message Delivery {
 
   // The Server confirmed the reference and the recipient seat for shorthand.
   string short_reference = 12;
+
+  // Current display name of the destination Team, when available.
+  string destination_team_name = 13;
 }
 
 // Historical offers default to work. Unknown purposes never authorize input.
@@ -634,6 +637,7 @@ message Message {
   string source_member_id = 4;
   bool operator_sender = 21;
   bool announcement = 22;
+  string source_team_name = 23;
 }
 
 // The evidenced stages of one Delivery. These are separate from Assignment

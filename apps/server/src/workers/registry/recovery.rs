@@ -326,5 +326,6 @@ fn recovery_offer(candidate: &DeliveryRecoveryCandidate) -> Delivery {
         candidate.task.summary.clone(),
     );
     offer.delivery_id.clone_from(&candidate.delivery.0);
+    offer.destination_team_name = candidate.team_name.clone().unwrap_or_default();
     offer
 }

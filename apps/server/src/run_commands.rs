@@ -849,6 +849,10 @@ pub(super) async fn create_task_with_authority(
             &destination,
             summary,
         );
+        offer.destination_team_name = result
+            .projection
+            .name()
+            .map_or_else(String::new, |name| name.as_str().to_owned());
         offer.short_reference = lifecycle
             .task_delivery_reference(
                 &run,

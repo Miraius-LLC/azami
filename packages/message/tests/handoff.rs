@@ -148,3 +148,34 @@ fn delivery_frame_rejects_invalid_or_nonfinal_metadata() {
     assert!(DeliveryFrame::new("", DELIVERY_TOKEN).is_none());
     assert!(DeliveryFrame::new("delivery:bad\nnode", DELIVERY_TOKEN).is_none());
 }
+
+#[test]
+fn compact_marker_round_trips_full_ids_and_rejects_malformed_frames() {
+    use azami_message::DeliveryFrame;
+
+    const TAG: &str = "AAECAwQFBgcICQoLDA0ODw";
+    for id in [
+        format!("delivery:message:message-write-{}", "9a".repeat(32)),
+        format!("delivery:assign-{}", "2b".repeat(16)),
+        "delivery:custom command".to_owned(),
+    ] {
+        let frame = DeliveryFrame::new(&id, TAG).unwrap();
+        let text = frame.append_to("body");
+        assert!(DeliveryFrame::contains_marker(&text));
+        assert!(text.contains("[azami-delivery:v2 "));
+        let parsed = DeliveryFrame::parse(&text).unwrap();
+        assert_eq!(parsed.delivery_id(), id);
+        assert_eq!(parsed.correlation_token(), TAG);
+        assert!(!format!("{parsed:?}").contains(TAG));
+        for invalid in [
+            text.replace(TAG, "AAECAwQFBgcICQoLDA0ODx"),
+            text.replace(TAG, DELIVERY_TOKEN),
+            text.replace(":v2", ":v1"),
+            text.replace(":v2", ":v3"),
+            format!("{text}\nmore body"),
+        ] {
+            assert!(DeliveryFrame::contains_marker(&invalid));
+            assert!(DeliveryFrame::parse(&invalid).is_none());
+        }
+    }
+}

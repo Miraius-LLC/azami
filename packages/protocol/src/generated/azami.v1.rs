@@ -9751,6 +9751,10 @@ pub struct Delivery {
     ///
     /// Field 12: `short_reference`
     pub short_reference: ::buffa::alloc::string::String,
+    /// Current display name of the destination Team, when available.
+    ///
+    /// Field 13: `destination_team_name`
+    pub destination_team_name: ::buffa::alloc::string::String,
     #[doc(hidden)]
     pub __buffa_unknown_fields: ::buffa::UnknownFields,
 }
@@ -9769,6 +9773,7 @@ impl ::core::fmt::Debug for Delivery {
             .field("purpose", &self.purpose)
             .field("notice_attempt", &self.notice_attempt)
             .field("short_reference", &self.short_reference)
+            .field("destination_team_name", &self.destination_team_name)
             .finish()
     }
 }
@@ -9855,6 +9860,12 @@ impl ::buffa::Message for Delivery {
                 += 1u64
                     + ::buffa::types::string_encoded_len(&self.short_reference) as u64;
         }
+        if !self.destination_team_name.is_empty() {
+            size
+                += 1u64
+                    + ::buffa::types::string_encoded_len(&self.destination_team_name)
+                        as u64;
+        }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
         ::buffa::saturate_size(size)
     }
@@ -9911,6 +9922,9 @@ impl ::buffa::Message for Delivery {
         }
         if !self.short_reference.is_empty() {
             ::buffa::types::put_string_field(12u32, &self.short_reference, buf);
+        }
+        if !self.destination_team_name.is_empty() {
+            ::buffa::types::put_string_field(13u32, &self.destination_team_name, buf);
         }
         self.__buffa_unknown_fields.write_to(buf);
     }
@@ -10017,6 +10031,13 @@ impl ::buffa::Message for Delivery {
                 )?;
                 ::buffa::types::merge_string(&mut self.short_reference, buf)?;
             }
+            13u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(&mut self.destination_team_name, buf)?;
+            }
             _ => {
                 self.__buffa_unknown_fields
                     .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
@@ -10037,6 +10058,7 @@ impl ::buffa::Message for Delivery {
         self.purpose = ::buffa::EnumValue::from(0);
         self.notice_attempt = 0u32;
         self.short_reference.clear();
+        self.destination_team_name.clear();
         self.__buffa_unknown_fields.clear();
     }
 }
@@ -10236,6 +10258,8 @@ pub struct Message {
     pub operator_sender: bool,
     /// Field 22: `announcement`
     pub announcement: bool,
+    /// Field 23: `source_team_name`
+    pub source_team_name: ::buffa::alloc::string::String,
     #[doc(hidden)]
     pub __buffa_unknown_fields: ::buffa::UnknownFields,
 }
@@ -10248,6 +10272,7 @@ impl ::core::fmt::Debug for Message {
             .field("source_member_id", &self.source_member_id)
             .field("operator_sender", &self.operator_sender)
             .field("announcement", &self.announcement)
+            .field("source_team_name", &self.source_team_name)
             .finish()
     }
 }
@@ -10300,6 +10325,11 @@ impl ::buffa::Message for Message {
         if self.announcement {
             size += 2u64 + ::buffa::types::BOOL_ENCODED_LEN as u64;
         }
+        if !self.source_team_name.is_empty() {
+            size
+                += 2u64
+                    + ::buffa::types::string_encoded_len(&self.source_team_name) as u64;
+        }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
         ::buffa::saturate_size(size)
     }
@@ -10327,6 +10357,9 @@ impl ::buffa::Message for Message {
         }
         if self.announcement {
             ::buffa::types::put_bool_field(22u32, self.announcement, buf);
+        }
+        if !self.source_team_name.is_empty() {
+            ::buffa::types::put_string_field(23u32, &self.source_team_name, buf);
         }
         self.__buffa_unknown_fields.write_to(buf);
     }
@@ -10383,6 +10416,13 @@ impl ::buffa::Message for Message {
                 )?;
                 self.announcement = ::buffa::types::decode_bool(buf)?;
             }
+            23u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(&mut self.source_team_name, buf)?;
+            }
             _ => {
                 self.__buffa_unknown_fields
                     .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
@@ -10397,6 +10437,7 @@ impl ::buffa::Message for Message {
         self.source_member_id.clear();
         self.operator_sender = false;
         self.announcement = false;
+        self.source_team_name.clear();
         self.__buffa_unknown_fields.clear();
     }
 }
@@ -43480,6 +43521,10 @@ pub mod __buffa {
             ///
             /// Field 12: `short_reference`
             pub short_reference: &'a str,
+            /// Current display name of the destination Team, when available.
+            ///
+            /// Field 13: `destination_team_name`
+            pub destination_team_name: &'a str,
             pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
         }
         impl<'a> ::buffa::MessageView<'a> for DeliveryView<'a> {
@@ -43624,6 +43669,15 @@ pub mod __buffa {
                         )?;
                         view.short_reference = ::buffa::types::borrow_str(&mut cur)?;
                     }
+                    13u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        view.destination_team_name = ::buffa::types::borrow_str(
+                            &mut cur,
+                        )?;
+                    }
                     _ => {
                         ::buffa::encoding::skip_field_depth(tag, &mut cur, ctx.depth())?;
                         let span_len = before_tag.len() - cur.len();
@@ -43667,6 +43721,7 @@ pub mod __buffa {
                     purpose: self.purpose,
                     notice_attempt: self.notice_attempt,
                     short_reference: self.short_reference.to_string(),
+                    destination_team_name: self.destination_team_name.to_string(),
                     __buffa_unknown_fields: self
                         .__buffa_unknown_fields
                         .to_owned()?
@@ -43753,6 +43808,13 @@ pub mod __buffa {
                             + ::buffa::types::string_encoded_len(&self.short_reference)
                                 as u64;
                 }
+                if !self.destination_team_name.is_empty() {
+                    size
+                        += 1u64
+                            + ::buffa::types::string_encoded_len(
+                                &self.destination_team_name,
+                            ) as u64;
+                }
                 size += self.__buffa_unknown_fields.encoded_len() as u64;
                 ::buffa::saturate_size(size)
             }
@@ -43814,6 +43876,13 @@ pub mod __buffa {
                 }
                 if !self.short_reference.is_empty() {
                     ::buffa::types::put_string_field(12u32, &self.short_reference, buf);
+                }
+                if !self.destination_team_name.is_empty() {
+                    ::buffa::types::put_string_field(
+                        13u32,
+                        &self.destination_team_name,
+                        buf,
+                    );
                 }
                 self.__buffa_unknown_fields.write_to(buf);
             }
@@ -43991,6 +44060,13 @@ pub mod __buffa {
             #[must_use]
             pub fn short_reference(&self) -> &'_ str {
                 self.0.reborrow().short_reference
+            }
+            /// Current display name of the destination Team, when available.
+            ///
+            /// Field 13: `destination_team_name`
+            #[must_use]
+            pub fn destination_team_name(&self) -> &'_ str {
+                self.0.reborrow().destination_team_name
             }
         }
         impl ::core::convert::From<::buffa::OwnedView<DeliveryView<'static>>>
@@ -44364,6 +44440,8 @@ pub mod __buffa {
             pub operator_sender: bool,
             /// Field 22: `announcement`
             pub announcement: bool,
+            /// Field 23: `source_team_name`
+            pub source_team_name: &'a str,
             pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
         }
         impl<'a> ::buffa::MessageView<'a> for MessageView<'a> {
@@ -44444,6 +44522,13 @@ pub mod __buffa {
                         )?;
                         view.announcement = ::buffa::types::decode_bool(&mut cur)?;
                     }
+                    23u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        view.source_team_name = ::buffa::types::borrow_str(&mut cur)?;
+                    }
                     _ => {
                         ::buffa::encoding::skip_field_depth(tag, &mut cur, ctx.depth())?;
                         let span_len = before_tag.len() - cur.len();
@@ -44473,6 +44558,7 @@ pub mod __buffa {
                     source_member_id: self.source_member_id.to_string(),
                     operator_sender: self.operator_sender,
                     announcement: self.announcement,
+                    source_team_name: self.source_team_name.to_string(),
                     __buffa_unknown_fields: self
                         .__buffa_unknown_fields
                         .to_owned()?
@@ -44514,6 +44600,12 @@ pub mod __buffa {
                 if self.announcement {
                     size += 2u64 + ::buffa::types::BOOL_ENCODED_LEN as u64;
                 }
+                if !self.source_team_name.is_empty() {
+                    size
+                        += 2u64
+                            + ::buffa::types::string_encoded_len(&self.source_team_name)
+                                as u64;
+                }
                 size += self.__buffa_unknown_fields.encoded_len() as u64;
                 ::buffa::saturate_size(size)
             }
@@ -44542,6 +44634,9 @@ pub mod __buffa {
                 }
                 if self.announcement {
                     ::buffa::types::put_bool_field(22u32, self.announcement, buf);
+                }
+                if !self.source_team_name.is_empty() {
+                    ::buffa::types::put_string_field(23u32, &self.source_team_name, buf);
                 }
                 self.__buffa_unknown_fields.write_to(buf);
             }
@@ -44671,6 +44766,11 @@ pub mod __buffa {
             #[must_use]
             pub fn announcement(&self) -> bool {
                 self.0.reborrow().announcement
+            }
+            /// Field 23: `source_team_name`
+            #[must_use]
+            pub fn source_team_name(&self) -> &'_ str {
+                self.0.reborrow().source_team_name
             }
         }
         impl ::core::convert::From<::buffa::OwnedView<MessageView<'static>>>

@@ -474,6 +474,8 @@ pub struct MessageNoticeOffer {
     pub member: MemberId,
     pub message_id: String,
     pub source_team_id: String,
+    pub source_team_name: Option<String>,
+    pub destination_team_name: Option<String>,
     pub source_member_id: String,
     pub operator_sender: bool,
     pub announcement: bool,
@@ -503,10 +505,11 @@ impl Storage {
         let result = async {
             let rows = db!(
                 &mut tx,
-                |c| sqlx::query_as::<_, (String, String, String, String, String, String, bool, i32)>(
+                |c| sqlx::query_as::<_, (String, String, String, String, String, String, bool, i32, Option<String>)>(
                     "SELECT n.command_id, n.delivery_id, n.team_id, n.member_id, m.source_team, m.source_member,
-                     m.source_operator IS NOT NULL, m.announcement
+                     m.source_operator IS NOT NULL, m.announcement, source.name
                  FROM azami_message_notices n JOIN azami_messages m USING (command_id)
+                 LEFT JOIN azami_active_team_names source ON m.source_team = source.run_id
                  WHERE n.node_id = $1 AND n.state = 'pending' ORDER BY n.deadline_ms, n.delivery_id"
                 )
                 .bind(node)
@@ -515,7 +518,7 @@ impl Storage {
             )?;
             let mut candidates = Vec::new();
             let mut teams = HashMap::new();
-            for (command, delivery, team, member, source_team_id, source_member_id, operator_sender, announcement) in rows {
+            for (command, delivery, team, member, source_team_id, source_member_id, operator_sender, announcement, source_team_name) in rows {
                 let team = RunId(team);
                 let delivery = DeliveryId(delivery);
                 let Some(run) =
@@ -530,6 +533,8 @@ impl Storage {
                     candidates.push(MessageNoticeOffer {
                         message_id: messages::message_id(&command),
                         source_team_id,
+                        source_team_name,
+                        destination_team_name: run.name().map(|name| name.as_str().to_owned()),
                         source_member_id,
                         operator_sender,
                         announcement: announcement != 0,
