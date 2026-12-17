@@ -1047,6 +1047,12 @@ impl Failure {
                 member_binding_guidance(*stage).2,
                 error.exit_code(),
             ),
+            Self::MemberConnection(error) if error.code() == "run_actor_required" => (
+                task_code(error.code()),
+                false,
+                "azami member show",
+                error.exit_code(),
+            ),
             Self::MemberConnection(error) => {
                 client_classification(*error, None, |action| match action {
                     RecoveryAction::RestoreEnrollment => "azami worker join --help",
@@ -1403,6 +1409,14 @@ impl Failure {
                 ..
             }
             | Self::RunWrite {
+                error: ClientError::MemberBinding(stage),
+                ..
+            }
+            | Self::TaskReportsRead {
+                error: ClientError::MemberBinding(stage),
+                ..
+            }
+            | Self::TaskWaitReportsRead {
                 error: ClientError::MemberBinding(stage),
                 ..
             } => Some(*stage),

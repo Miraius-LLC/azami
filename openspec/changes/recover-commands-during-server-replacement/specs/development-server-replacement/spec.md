@@ -37,6 +37,13 @@ create or write SHALL reconcile through the existing recorded-command path.
 - **AND** the client prepares a new reader for the same placement and resumes at its first unconfirmed position within the original wait timeout
 - **AND** a confirmed seat or binding change remains an immediate refusal
 
+#### Scenario: Resume a Task Report read or start of a wait during an observation gap
+
+- **WHEN** the Ledger confirms the original placement and Report authority, but a pane has no observed session or the Worker connection changes between preparation and execution
+- **THEN** the Server reports transient observation unavailability without returning any Report or reusing a spent proof
+- **AND** the client prepares again for the same placement and targets within the original deadline
+- **AND** a different observed session or denied authority remains a refusal, with guidance to inspect the Member seat
+
 #### Scenario: Renew a pending Task wait across reader lifetimes
 
 - **WHEN** a prepared report reader reaches its announced lifetime while a Task wait is pending
