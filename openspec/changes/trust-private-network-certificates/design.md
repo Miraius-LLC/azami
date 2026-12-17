@@ -229,7 +229,7 @@ Worker-only is the default for dedicated Worker machines.
 | Start, duplicate Start or lost Start response | Store one **pending** attempt and reserve its unique code. Same Start key, proof and commitments return the same pending attempt. A changed intent conflicts. | Retry with preserved local secrets. Code is visible only while pending and unexpired. |
 | Pending approval, refusal, cancellation or expiry | First eligible commit wins under the registry writer fence. Check database time before every transition; at or beyond expiry commit **expired** rather than granting. Confirm consumes the code and becomes **approved**; denial or cancellation consumes it and is terminal. | Review only the exact attempt. A lost confirm response is a status lookup via the same authenticated approval handle, or via `R` on the initiating terminal. Consumed code alone cannot resume the attempt. |
 | Approved, Complete races with cancel, expiry or revocation | Under the writer fence verify all required proofs and current authority, then move directly to **active**. Cancellation, expiry or revocation first closes the attempt. | Partial saves or invalid proofs leave no partial approval state. An identical completion retry returns current status; cancellation after activation requires explicit revocation. |
-| Active, response lost or local promotion interrupted | Keep only the original commitments and public IDs. Resolve the same outcome without issuing a new bearer or Node. | Resume with `R` within the window, or verify each preserved candidate afterward. Keep any unresolved candidate even if the other scope is already promoted. A revoked entry reports revoked; no replay reopens it. |
+| Active, response lost or local promotion interrupted | Keep only the original commitments and public IDs. Resolve the same outcome without issuing a new bearer or Node. | Resume with `R` within the window, or verify each preserved candidate afterward. Keep any unresolved candidate even if the other scope is already promoted. A revoked credential fails its own authentication check. Replaying the attempt cannot reactivate it. |
 | Any recoverable state, ordinary Server restart | Reload durable attempt state, budgets, expiry, decisions and revocations. Re-evaluate deadlines and current authority before work. | Server restart does not reopen a code, reset budgets, or extend expiry. A stale restore uses the recovery gate below. |
 | Rotation or Node replacement with concurrent operations | At most one successor intent per active credential or binding. Confirm under the same fence, keep the predecessor until activation, and fence the prior generation on success. Revocation serializes before or after activation and applies to the stable installation or Node. | Identical retry recovers the same successor status. A distinct conflicting intent is rejected. Prove existing Node control on verified TLS or obtain explicit approval of the exact replacement Node. |
 
@@ -257,8 +257,22 @@ with any nondefault port, without a trailing slash. The shared client
 pins the origin and returns the confirmed effects. Scope and authority are
 still verified at the Server before every operation. Refusals carry a
 typed code and an optional delay in milliseconds, with no user-supplied
-values. An absent or unknown response cannot authorize activation or
-legacy enrollment.
+values. If Start, Decide, or Complete returns without a usable outcome or
+known attempt state, report an unknown write outcome. Recover Start with
+the original `start_id` and requester proof, Decide with the original
+approval handle, and Complete with Resume using the original attempt
+selector and requester proof. Keep the existing staged bearers and stay on
+the short-code flow.
+
+An attempt's `Active` state records historical atomic completion across
+all requested scopes. Independent revocation leaves that state intact.
+Before promoting each staged candidate, confirm its scope and public IDs
+against the completed effects and authenticate with that exact candidate
+at the recorded origin. For Client, require a successful standard
+authenticated Client handshake. For Worker, inspect the enrollment using
+the candidate Worker bearer and require its Node ID to match the effect.
+Promote each verified candidate independently and retain unresolved staged
+candidates for reconciliation.
 
 ### Upgrade an existing deployment
 

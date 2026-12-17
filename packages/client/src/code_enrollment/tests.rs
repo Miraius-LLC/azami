@@ -319,3 +319,69 @@ fn unrecognized_refusals_do_not_become_legacy_capability_absence() {
         CodeEnrollmentError::Connection(ClientError::ProtocolIncompatible)
     );
 }
+
+#[tokio::test]
+async fn missing_or_unknown_write_outcomes_require_reconciliation() {
+    for attempt in [
+        None,
+        Some(CodeEnrollmentAttempt {
+            attempt_id: "attempt".into(),
+            origin: ORIGIN.into(),
+            state: 123.into(),
+            ..Default::default()
+        }),
+    ] {
+        let start_reply = StartCodeEnrollmentResponse {
+            outcome: attempt.clone().map(|attempt| {
+                StartedCodeEnrollment {
+                    attempt: attempt.into(),
+                    ..Default::default()
+                }
+                .into()
+            }),
+            ..Default::default()
+        };
+        let reply = CodeEnrollmentResponse {
+            outcome: attempt.map(Into::into),
+            ..Default::default()
+        };
+        let decide_reply = reply.clone();
+        let router = handshake(CODE_ENROLLMENT_CAPABILITY)
+            .route(
+                CODE_ENROLLMENT_SERVICE_START_SPEC.procedure,
+                post(move || async move { protobuf(&start_reply) }),
+            )
+            .route(
+                CODE_ENROLLMENT_SERVICE_DECIDE_SPEC.procedure,
+                post(move || async move { protobuf(&decide_reply) }),
+            )
+            .route(
+                CODE_ENROLLMENT_SERVICE_COMPLETE_SPEC.procedure,
+                post(move || async move { protobuf(&reply) }),
+            );
+        let server = TestServer::start(router).await;
+        let client = client(&server);
+        let operator = SecretString::from("operator-fixture");
+        let errors = [
+            client
+                .start(StartCodeEnrollmentRequest::default(), None)
+                .await
+                .unwrap_err(),
+            client
+                .decide(&operator, DecideCodeEnrollmentRequest::default())
+                .await
+                .unwrap_err(),
+            client
+                .complete(CompleteCodeEnrollmentRequest::default())
+                .await
+                .unwrap_err(),
+        ];
+        for error in errors {
+            assert_eq!(
+                error,
+                CodeEnrollmentError::Connection(ClientError::OutcomeUnknown)
+            );
+            assert_eq!(error.next_action(), RecoveryAction::InspectOutcome);
+        }
+    }
+}

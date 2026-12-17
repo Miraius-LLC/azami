@@ -173,7 +173,9 @@ impl CodeEnrollmentClient {
             .into_owned();
         match reply.outcome {
             Some(start_code_enrollment_response::Outcome::Started(started)) => {
-                let attempt = self.attempt(started.attempt.into_option())?;
+                let attempt = self
+                    .attempt(started.attempt.into_option())
+                    .map_err(|_| ClientError::OutcomeUnknown)?;
                 Ok(StartedEnrollment {
                     attempt,
                     code: started.code.map(SecretString::from),
@@ -183,7 +185,7 @@ impl CodeEnrollmentClient {
             Some(start_code_enrollment_response::Outcome::Rejection(rejection)) => {
                 Err(refusal(&rejection))
             }
-            None => Err(ClientError::ProtocolIncompatible.into()),
+            None => Err(ClientError::OutcomeUnknown.into()),
         }
     }
 
@@ -197,7 +199,7 @@ impl CodeEnrollmentClient {
                 client.poll_with_options(proof, options).await
             })
             .await?;
-        self.outcome(reply.into_owned())
+        self.outcome(reply.into_owned(), ClientError::ProtocolIncompatible)
     }
 
     /// Read an approved attempt through its separate recovery budget.
@@ -210,7 +212,7 @@ impl CodeEnrollmentClient {
                 client.resume_with_options(proof, options).await
             })
             .await?;
-        self.outcome(reply.into_owned())
+        self.outcome(reply.into_owned(), ClientError::ProtocolIncompatible)
     }
 
     /// Get the exact approval handle and effects without disclosing the expected phrase.
@@ -253,7 +255,7 @@ impl CodeEnrollmentClient {
                 client.decide_with_options(request, options).await
             })
             .await?;
-        self.outcome(reply.into_owned())
+        self.outcome(reply.into_owned(), ClientError::OutcomeUnknown)
     }
 
     /// Resolve a lost approval response using the original approval handle.
@@ -268,7 +270,7 @@ impl CodeEnrollmentClient {
                 client.approval_status_with_options(request, options).await
             })
             .await?;
-        self.outcome(reply.into_owned())
+        self.outcome(reply.into_owned(), ClientError::ProtocolIncompatible)
     }
 
     /// Submit all requested scope proofs in one call after verifying local staging.
@@ -281,7 +283,7 @@ impl CodeEnrollmentClient {
                 client.complete_with_options(request, options).await
             })
             .await?;
-        self.outcome(reply.into_owned())
+        self.outcome(reply.into_owned(), ClientError::OutcomeUnknown)
     }
 
     /// Cancel the identified attempt using the requester proof.
@@ -294,7 +296,7 @@ impl CodeEnrollmentClient {
                 client.cancel_with_options(proof, options).await
             })
             .await?;
-        self.outcome(reply.into_owned())
+        self.outcome(reply.into_owned(), ClientError::ProtocolIncompatible)
     }
 
     /// Cancel the identified attempt under deployment Operator authority.
@@ -311,7 +313,7 @@ impl CodeEnrollmentClient {
                     .await
             })
             .await?;
-        self.outcome(reply.into_owned())
+        self.outcome(reply.into_owned(), ClientError::ProtocolIncompatible)
     }
 
     async fn call<T>(
@@ -398,15 +400,16 @@ impl CodeEnrollmentClient {
     fn outcome(
         &self,
         reply: CodeEnrollmentResponse,
+        invalid_outcome: ClientError,
     ) -> Result<CodeEnrollmentAttempt, CodeEnrollmentError> {
         match reply.outcome {
-            Some(code_enrollment_response::Outcome::Attempt(attempt)) => {
-                self.attempt(Some(*attempt))
-            }
+            Some(code_enrollment_response::Outcome::Attempt(attempt)) => self
+                .attempt(Some(*attempt))
+                .map_err(|_| invalid_outcome.into()),
             Some(code_enrollment_response::Outcome::Rejection(rejection)) => {
                 Err(refusal(&rejection))
             }
-            None => Err(ClientError::ProtocolIncompatible.into()),
+            None => Err(invalid_outcome.into()),
         }
     }
 }

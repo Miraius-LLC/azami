@@ -1802,7 +1802,7 @@ message StartCodeEnrollmentRequest {
   // Stable caller-generated idempotency key. Reuse it only with the original input.
   string start_id = 1;
   // Secret 32 random bytes, generated and preserved by the requester.
-  bytes requester_proof = 2;
+  bytes requester_proof = 2 [debug_redact = true];
   // One entry per requested scope. Reject duplicate or unknown scopes.
   repeated CodeEnrollmentCandidate candidates = 3;
   // Unverified display text supplied by the requester.
@@ -1822,8 +1822,8 @@ message StartCodeEnrollmentResponse {
 message StartedCodeEnrollment {
   CodeEnrollmentAttempt attempt = 1;
   // Sensitive values for the proven requester, returned only while pending.
-  optional string code = 2;
-  optional string verification_phrase = 3;
+  optional string code = 2 [debug_redact = true];
+  optional string verification_phrase = 3 [debug_redact = true];
 }
 
 message CodeEnrollmentProofRequest {
@@ -1832,12 +1832,12 @@ message CodeEnrollmentProofRequest {
     string start_id = 2;
   }
   // Original secret, not its digest.
-  bytes requester_proof = 3;
+  bytes requester_proof = 3 [debug_redact = true];
 }
 
 message PreviewCodeEnrollmentRequest {
   // Sensitive short code supplied by the authenticated approver.
-  string code = 1;
+  string code = 1 [debug_redact = true];
 }
 
 message PreviewCodeEnrollmentResponse {
@@ -1863,7 +1863,7 @@ message DecideCodeEnrollmentRequest {
   string approval_handle = 1;
   Decision decision = 2;
   // Required for approval. Only the phrase entered by the approver is sent.
-  optional string verification_phrase = 3;
+  optional string verification_phrase = 3 [debug_redact = true];
 }
 
 message CodeEnrollmentApprovalStatusRequest {
@@ -1879,7 +1879,7 @@ message CompleteCodeEnrollmentRequest {
 message CodeEnrollmentBearerProof {
   EnrollmentScope scope = 1;
   // Secret exact bytes of the candidate bearer, never returned by the server.
-  bytes bearer = 2;
+  bytes bearer = 2 [debug_redact = true];
 }
 
 message CancelCodeEnrollmentByOperatorRequest {
@@ -1898,10 +1898,13 @@ message CodeEnrollmentAttempt {
     STATE_UNSPECIFIED = 0;
     STATE_PENDING = 1;
     STATE_APPROVED = 2;
+    // Every requested scope was activated atomically. Check each credential
+    // separately for its current validity.
     STATE_ACTIVE = 3;
     STATE_DENIED = 4;
     STATE_CANCELLED = 5;
     STATE_EXPIRED = 6;
+    // Retained for wire compatibility. Later revocation leaves Active intact.
     STATE_REVOKED = 7;
   }
   string attempt_id = 1;

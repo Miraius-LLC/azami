@@ -29965,7 +29965,7 @@ impl ::core::fmt::Debug for StartCodeEnrollmentRequest {
     fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
         f.debug_struct("StartCodeEnrollmentRequest")
             .field("start_id", &self.start_id)
-            .field("requester_proof", &self.requester_proof)
+            .field("requester_proof", &::core::format_args!("[REDACTED]"))
             .field("candidates", &self.candidates)
             .field("device_label", &self.device_label)
             .field("replace_node_id", &self.replace_node_id)
@@ -30363,8 +30363,8 @@ impl ::core::fmt::Debug for StartedCodeEnrollment {
     fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
         f.debug_struct("StartedCodeEnrollment")
             .field("attempt", &self.attempt)
-            .field("code", &self.code)
-            .field("verification_phrase", &self.verification_phrase)
+            .field("code", &::core::format_args!("[REDACTED]"))
+            .field("verification_phrase", &::core::format_args!("[REDACTED]"))
             .finish()
     }
 }
@@ -30539,7 +30539,7 @@ pub struct CodeEnrollmentProofRequest {
 impl ::core::fmt::Debug for CodeEnrollmentProofRequest {
     fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
         f.debug_struct("CodeEnrollmentProofRequest")
-            .field("requester_proof", &self.requester_proof)
+            .field("requester_proof", &::core::format_args!("[REDACTED]"))
             .field("attempt", &self.attempt)
             .finish()
     }
@@ -30692,7 +30692,9 @@ pub struct PreviewCodeEnrollmentRequest {
 }
 impl ::core::fmt::Debug for PreviewCodeEnrollmentRequest {
     fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
-        f.debug_struct("PreviewCodeEnrollmentRequest").field("code", &self.code).finish()
+        f.debug_struct("PreviewCodeEnrollmentRequest")
+            .field("code", &::core::format_args!("[REDACTED]"))
+            .finish()
     }
 }
 impl PreviewCodeEnrollmentRequest {
@@ -31153,7 +31155,7 @@ impl ::core::fmt::Debug for DecideCodeEnrollmentRequest {
         f.debug_struct("DecideCodeEnrollmentRequest")
             .field("approval_handle", &self.approval_handle)
             .field("decision", &self.decision)
-            .field("verification_phrase", &self.verification_phrase)
+            .field("verification_phrase", &::core::format_args!("[REDACTED]"))
             .finish()
     }
 }
@@ -31623,7 +31625,7 @@ impl ::core::fmt::Debug for CodeEnrollmentBearerProof {
     fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
         f.debug_struct("CodeEnrollmentBearerProof")
             .field("scope", &self.scope)
-            .field("bearer", &self.bearer)
+            .field("bearer", &::core::format_args!("[REDACTED]"))
             .finish()
     }
 }
@@ -32240,10 +32242,13 @@ pub mod code_enrollment_attempt {
         STATE_UNSPECIFIED = 0i32,
         STATE_PENDING = 1i32,
         STATE_APPROVED = 2i32,
+        /// Every requested scope was activated atomically. Check each credential
+        /// separately for its current validity.
         STATE_ACTIVE = 3i32,
         STATE_DENIED = 4i32,
         STATE_CANCELLED = 5i32,
         STATE_EXPIRED = 6i32,
+        /// Retained for wire compatibility. Later revocation leaves Active intact.
         STATE_REVOKED = 7i32,
     }
     impl State {
@@ -87116,7 +87121,7 @@ pub mod __buffa {
             type View<'a> = CodeEnrollmentCandidateView<'a>;
             type ViewHandle = CodeEnrollmentCandidateOwnedView;
         }
-        #[derive(Clone, Debug, Default)]
+        #[derive(Clone, Default)]
         pub struct StartCodeEnrollmentRequestView<'a> {
             /// Stable caller-generated idempotency key. Reuse it only with the original input.
             ///
@@ -87143,6 +87148,17 @@ pub mod __buffa {
             /// Field 5: `replace_node_id`
             pub replace_node_id: ::core::option::Option<&'a str>,
             pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
+        }
+        impl<'a> ::core::fmt::Debug for StartCodeEnrollmentRequestView<'a> {
+            fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+                f.debug_struct("StartCodeEnrollmentRequestView")
+                    .field("start_id", &self.start_id)
+                    .field("requester_proof", &::core::format_args!("[REDACTED]"))
+                    .field("candidates", &self.candidates)
+                    .field("device_label", &self.device_label)
+                    .field("replace_node_id", &self.replace_node_id)
+                    .finish()
+            }
         }
         impl<'a> ::buffa::MessageView<'a> for StartCodeEnrollmentRequestView<'a> {
             type Owned = super::super::StartCodeEnrollmentRequest;
@@ -87886,7 +87902,7 @@ pub mod __buffa {
             type View<'a> = StartCodeEnrollmentResponseView<'a>;
             type ViewHandle = StartCodeEnrollmentResponseOwnedView;
         }
-        #[derive(Clone, Debug, Default)]
+        #[derive(Clone, Default)]
         pub struct StartedCodeEnrollmentView<'a> {
             /// Field 1: `attempt`
             pub attempt: ::buffa::MessageFieldView<
@@ -87899,6 +87915,15 @@ pub mod __buffa {
             /// Field 3: `verification_phrase`
             pub verification_phrase: ::core::option::Option<&'a str>,
             pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
+        }
+        impl<'a> ::core::fmt::Debug for StartedCodeEnrollmentView<'a> {
+            fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+                f.debug_struct("StartedCodeEnrollmentView")
+                    .field("attempt", &self.attempt)
+                    .field("code", &::core::format_args!("[REDACTED]"))
+                    .field("verification_phrase", &::core::format_args!("[REDACTED]"))
+                    .finish()
+            }
         }
         impl<'a> ::buffa::MessageView<'a> for StartedCodeEnrollmentView<'a> {
             type Owned = super::super::StartedCodeEnrollment;
@@ -88213,7 +88238,7 @@ pub mod __buffa {
             type View<'a> = StartedCodeEnrollmentView<'a>;
             type ViewHandle = StartedCodeEnrollmentOwnedView;
         }
-        #[derive(Clone, Debug, Default)]
+        #[derive(Clone, Default)]
         pub struct CodeEnrollmentProofRequestView<'a> {
             /// Original secret, not its digest.
             ///
@@ -88225,6 +88250,14 @@ pub mod __buffa {
                 >,
             >,
             pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
+        }
+        impl<'a> ::core::fmt::Debug for CodeEnrollmentProofRequestView<'a> {
+            fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+                f.debug_struct("CodeEnrollmentProofRequestView")
+                    .field("requester_proof", &::core::format_args!("[REDACTED]"))
+                    .field("attempt", &self.attempt)
+                    .finish()
+            }
         }
         impl<'a> ::buffa::MessageView<'a> for CodeEnrollmentProofRequestView<'a> {
             type Owned = super::super::CodeEnrollmentProofRequest;
@@ -88552,13 +88585,20 @@ pub mod __buffa {
             type View<'a> = CodeEnrollmentProofRequestView<'a>;
             type ViewHandle = CodeEnrollmentProofRequestOwnedView;
         }
-        #[derive(Clone, Debug, Default)]
+        #[derive(Clone, Default)]
         pub struct PreviewCodeEnrollmentRequestView<'a> {
             /// Sensitive short code supplied by the authenticated approver.
             ///
             /// Field 1: `code`
             pub code: &'a str,
             pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
+        }
+        impl<'a> ::core::fmt::Debug for PreviewCodeEnrollmentRequestView<'a> {
+            fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+                f.debug_struct("PreviewCodeEnrollmentRequestView")
+                    .field("code", &::core::format_args!("[REDACTED]"))
+                    .finish()
+            }
         }
         impl<'a> ::buffa::MessageView<'a> for PreviewCodeEnrollmentRequestView<'a> {
             type Owned = super::super::PreviewCodeEnrollmentRequest;
@@ -89506,7 +89546,7 @@ pub mod __buffa {
             type View<'a> = CodeEnrollmentPreviewView<'a>;
             type ViewHandle = CodeEnrollmentPreviewOwnedView;
         }
-        #[derive(Clone, Debug, Default)]
+        #[derive(Clone, Default)]
         pub struct DecideCodeEnrollmentRequestView<'a> {
             /// Field 1: `approval_handle`
             pub approval_handle: &'a str,
@@ -89519,6 +89559,15 @@ pub mod __buffa {
             /// Field 3: `verification_phrase`
             pub verification_phrase: ::core::option::Option<&'a str>,
             pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
+        }
+        impl<'a> ::core::fmt::Debug for DecideCodeEnrollmentRequestView<'a> {
+            fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+                f.debug_struct("DecideCodeEnrollmentRequestView")
+                    .field("approval_handle", &self.approval_handle)
+                    .field("decision", &self.decision)
+                    .field("verification_phrase", &::core::format_args!("[REDACTED]"))
+                    .finish()
+            }
         }
         impl<'a> ::buffa::MessageView<'a> for DecideCodeEnrollmentRequestView<'a> {
             type Owned = super::super::DecideCodeEnrollmentRequest;
@@ -90414,7 +90463,7 @@ pub mod __buffa {
             type View<'a> = CompleteCodeEnrollmentRequestView<'a>;
             type ViewHandle = CompleteCodeEnrollmentRequestOwnedView;
         }
-        #[derive(Clone, Debug, Default)]
+        #[derive(Clone, Default)]
         pub struct CodeEnrollmentBearerProofView<'a> {
             /// Field 1: `scope`
             pub scope: ::buffa::EnumValue<super::super::EnrollmentScope>,
@@ -90423,6 +90472,14 @@ pub mod __buffa {
             /// Field 2: `bearer`
             pub bearer: &'a [u8],
             pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
+        }
+        impl<'a> ::core::fmt::Debug for CodeEnrollmentBearerProofView<'a> {
+            fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+                f.debug_struct("CodeEnrollmentBearerProofView")
+                    .field("scope", &self.scope)
+                    .field("bearer", &::core::format_args!("[REDACTED]"))
+                    .finish()
+            }
         }
         impl<'a> ::buffa::MessageView<'a> for CodeEnrollmentBearerProofView<'a> {
             type Owned = super::super::CodeEnrollmentBearerProof;
