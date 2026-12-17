@@ -9,8 +9,6 @@ mod open_wait_checkpoint;
 #[cfg(unix)]
 mod private_state;
 mod team_messages;
-#[cfg(unix)]
-mod unread_messages;
 mod worker_notices;
 mod worker_output;
 mod worker_pairing;

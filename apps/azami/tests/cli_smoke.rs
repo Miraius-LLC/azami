@@ -654,12 +654,12 @@ fn executable_localizes_root_and_nested_help_using_display_precedence() {
         (
             &["--lang", "en", "message", "read", "--help"][..],
             "ja",
-            &["newest unread", "--history"][..],
+            &["latest received Message", "--history"][..],
         ),
         (
             &["--lang", "ja", "message", "read", "--help"][..],
             "en",
-            &["未読", "--history"][..],
+            &["最新の1件", "--history"][..],
         ),
         (
             &["--lang", "ja", "--help"][..],

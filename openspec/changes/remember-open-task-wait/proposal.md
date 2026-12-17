@@ -9,7 +9,7 @@ still require copying a continuation cursor or maintaining a local wrapper.
 - Remember the last successfully printed Report for the all-open wait on
   this machine, subject to verification of the Ledger history and seat.
 - Keep explicit Task lists and explicit cursors independent of saved state.
-- Default Task reads to the latest Report and Message reads to the newest unread
+- Default Task reads to the latest Report and Message reads to the latest
   received Message. Preserve explicit history, paging and exact Message reads.
 
 ## Capabilities

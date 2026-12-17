@@ -54,16 +54,19 @@ authorized candidates.
 - **WHEN** the caller selects history or specifies a paging option
 - **THEN** the read SHALL use the existing ascending history and continuation contract
 
-### Requirement: Default to the newest unread received Message
-Message read without an ID or explicit history option SHALL read the newest
-unread received Message for one verified recipient. Multiple applicable
-seats SHALL stop with bounded authorized Team candidates.
+### Requirement: Default to the latest received Message
+Message read without an ID or explicit history option SHALL return at most one
+Message in descending Ledger sequence for one verified recipient. Multiple
+applicable seats SHALL stop with bounded authorized Team candidates.
 
-#### Scenario: Read Messages independently
-- **WHEN** an exact, historical or default read successfully publishes received Messages
-- **THEN** only the displayed Messages SHALL be marked read for that local recipient after successful output
-- **AND** the CLI SHALL continue to expose exact IDs, paged history and expired body state
+#### Scenario: Repeat a default read
+- **WHEN** a recipient repeats a successful default read
+- **THEN** the CLI SHALL return the latest received Message at each read and keep no local read state
 
-#### Scenario: Display of a Message fails
-- **WHEN** rendering, writing or flushing output fails
-- **THEN** the affected Message SHALL remain unread
+#### Scenario: Browse the same history page
+- **WHEN** the caller repeats a history page with the same token
+- **THEN** the CLI SHALL display the Messages in that page again, with expired body metadata preserved
+
+#### Scenario: Read an exact Message or use paging options
+- **WHEN** the caller supplies a Message ID or requests a history page
+- **THEN** the CLI SHALL preserve exact reads and the existing history continuation contract
