@@ -7,7 +7,7 @@ This design uses existing verified HTTPS and deployment Operator authority
 to register a Client, a Worker, or both with one approval. Setup and
 registration are separate commands. This gives multi-machine deployments
 a common onboarding path while leaving workload movement and cluster
-management to later work. [Research and current setup inventory](../../../docs/research/operator-code-authentication.md)
+management to later work.
 
 ## Provisioned trust for existing Worker pairing
 
