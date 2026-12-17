@@ -153,6 +153,12 @@ pub enum Command {
         #[command(subcommand)]
         action: ConfigCommand,
     },
+    /// Manage the local Operator token for the configured server.
+    #[command(display_order = 103)]
+    Operator {
+        #[command(subcommand)]
+        action: OperatorCommand,
+    },
     /// Run the enrolled Node Worker.
     #[command(display_order = 101)]
     Worker {
@@ -186,6 +192,14 @@ pub enum AgentCommand {
 #[derive(Clone, Copy, clap::ValueEnum)]
 pub enum ManagedAgentRuntime {
     Claude,
+}
+
+#[derive(Subcommand)]
+pub enum OperatorCommand {
+    /// Save the token from standard input, with hidden terminal input.
+    Save,
+    /// Remove the saved token for the configured server.
+    Forget,
 }
 
 #[derive(Subcommand)]

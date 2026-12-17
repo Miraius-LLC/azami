@@ -132,6 +132,10 @@ pub trait CredentialKeyring {
     fn read(&self, target: &CredentialTarget) -> Result<Option<SecretString>, KeyringError>;
 
     fn write(&self, target: &CredentialTarget, secret: &SecretString) -> Result<(), KeyringError>;
+
+    fn forget(&self, _target: &CredentialTarget) -> Result<(), KeyringError> {
+        Err(KeyringError::Unavailable)
+    }
 }
 
 #[derive(Default)]
@@ -164,6 +168,13 @@ impl CredentialKeyring for OsKeyring {
         Self::entry(target)?
             .set_password(secret.expose_secret())
             .map_err(keyring_write_error)
+    }
+
+    fn forget(&self, target: &CredentialTarget) -> Result<(), KeyringError> {
+        match Self::entry(target)?.delete_credential() {
+            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+            Err(error) => Err(keyring_access_error(error)),
+        }
     }
 }
 
@@ -227,6 +238,10 @@ pub enum CredentialError {
     InvalidToken,
     #[error("The credential source could not be read. Check standard input.")]
     InputRead,
+    #[error(
+        "The operating system keyring removal could not be confirmed. Run azami operator forget from a session with keyring access."
+    )]
+    ForgetKeyring,
     #[error("The protected credential directory is unavailable. Check the user data directory.")]
     MissingDirectory,
     #[error(
@@ -337,7 +352,42 @@ impl<K: CredentialKeyring> CredentialStore<K> {
         target: &CredentialTarget,
         enrollment: Result<SecretString, EnrollmentRejected>,
     ) -> Result<CredentialSource, CredentialError> {
-        let secret = enrollment?;
+        self.save(target, enrollment?)
+    }
+
+    /// Save an explicitly supplied Client credential for the canonical origin.
+    pub fn save_client(
+        &self,
+        origin: &str,
+        secret: SecretString,
+    ) -> Result<CredentialSource, CredentialError> {
+        self.save(
+            &CredentialTarget::new(origin, CredentialScope::Client)?,
+            secret,
+        )
+    }
+
+    /// Forget both stored forms of the Client credential without reading its value.
+    pub fn forget_client(&self, origin: &str) -> Result<(), CredentialError> {
+        let target = CredentialTarget::new(origin, CredentialScope::Client)?;
+        if let Some(root) = self.open_directory(false)? {
+            let name = target.filename();
+            open_credential(&root, &name)?;
+            match unix::unlinkat(&root, name.as_str(), AtFlags::empty()) {
+                Ok(()) | Err(Errno::NOENT) => {}
+                Err(_) => return Err(CredentialError::FileOperation),
+            }
+        }
+        self.keyring
+            .forget(&target)
+            .map_err(|_| CredentialError::ForgetKeyring)
+    }
+
+    fn save(
+        &self,
+        target: &CredentialTarget,
+        secret: SecretString,
+    ) -> Result<CredentialSource, CredentialError> {
         validate(&secret)?;
         if target.scope == CredentialScope::Client {
             match self.keyring.write(target, &secret) {

@@ -1065,3 +1065,14 @@ cli-error-managed-restart-work-unresolved = この席に未完了の仕事か結
 cli-details-agent = 対象と権限: agent run は今の端末で Claude Code を起動します。Team の席は不要です。
 cli-command-member-restart = 利用者が Claude Code を終了した後、新しい会話を開きます。
 cli-option-restart-command-id = 選んだ Team の元の依頼を照会します。新しい会話は起動しません。
+
+cli-command-operator = 設定したサーバーの Operator トークンを手元で管理します。
+cli-command-operator-save = 標準入力からトークンを読み、設定したサーバー用に保存します。端末での入力は表示しません。
+cli-command-operator-forget = 設定したサーバー用に保存したトークンを削除します。
+cli-operator-saved = { $origin } の Operator トークンを保存しました。
+cli-operator-forgotten = { $origin } の保存済み Operator トークンを削除しました。
+cli-error-operator-token-invalid = 空白や制御文字を含まないトークンを入力してください。
+cli-error-operator-credential-save-unconfirmed = キーリングへの保存を確認できませんでした。再試行する前にキーリングを確認してください。
+cli-error-operator-credential-save-failed = Operator トークンを保存できませんでした。キーリングへのアクセスと、手元の資格情報の保存先の権限を確認してください。
+cli-error-operator-keyring-removal-unconfirmed = キーリングからの削除を確認できませんでした。キーリングにアクセスできるセッションで azami operator forget を再実行してください。
+cli-error-operator-credential-forget-failed = 保存済みの Operator トークンを削除できませんでした。手元の資格情報の保存先を確認してから再実行してください。

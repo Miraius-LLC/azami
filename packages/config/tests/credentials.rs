@@ -55,6 +55,77 @@ impl CredentialKeyring for FakeKeyring {
         *self.entry.borrow_mut() = Some((target.origin().to_string(), secret.clone()));
         Ok(())
     }
+
+    fn forget(&self, target: &CredentialTarget) -> Result<(), KeyringError> {
+        if self.unavailable {
+            return Err(KeyringError::Unavailable);
+        }
+        let mut entry = self.entry.borrow_mut();
+        if entry
+            .as_ref()
+            .is_some_and(|(origin, _)| origin == target.origin().as_str())
+        {
+            *entry = None;
+        }
+        Ok(())
+    }
+}
+
+#[test]
+fn forget_client_clears_both_backends_without_touching_other_credentials() {
+    let root = tempfile::tempdir().unwrap();
+    let directory = Some(root.path().join("credentials"));
+    let headless = CredentialStore::new(directory.clone(), FakeKeyring::headless());
+    let store = CredentialStore::new(directory, FakeKeyring::default());
+    let client = target(CredentialScope::Client);
+    let worker = target(CredentialScope::Worker);
+    let other =
+        CredentialTarget::new("https://other.example.test", CredentialScope::Client).unwrap();
+    headless.save_client(ORIGIN, ORIGINAL.into()).unwrap();
+    headless
+        .save_client(other.origin().as_str(), ORIGINAL.into())
+        .unwrap();
+    store.save_enrollment(&worker, Ok(ORIGINAL.into())).unwrap();
+    store
+        .save_client("https://example.test:443", ORIGINAL.into())
+        .unwrap();
+    assert_eq!(
+        store
+            .resolve(&client, None, None, true)
+            .unwrap()
+            .unwrap()
+            .source,
+        CredentialSource::Keyring
+    );
+    for _ in 0..2 {
+        store.forget_client(ORIGIN).unwrap();
+        assert!(store.resolve(&client, None, None, true).unwrap().is_none());
+        assert!(store.resolve(&other, None, None, true).unwrap().is_some());
+        assert!(store.resolve(&worker, None, None, false).unwrap().is_some());
+    }
+}
+
+#[test]
+fn unavailable_keyring_is_reported_even_when_forget_removes_the_protected_file() {
+    let root = tempfile::tempdir().unwrap();
+    let store = CredentialStore::new(
+        Some(root.path().join("credentials")),
+        FakeKeyring::headless(),
+    );
+    assert_eq!(
+        store.save_client(ORIGIN, ORIGINAL.into()).unwrap(),
+        CredentialSource::ProtectedFile
+    );
+    assert!(matches!(
+        store.forget_client(ORIGIN),
+        Err(CredentialError::ForgetKeyring)
+    ));
+    assert!(
+        store
+            .resolve(&target(CredentialScope::Client), None, None, true)
+            .unwrap()
+            .is_none()
+    );
 }
 
 #[test]
