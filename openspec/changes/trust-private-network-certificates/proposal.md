@@ -23,7 +23,8 @@ already trusts a public CA, tailnet endpoint, or provisioned private CA.
 ### New Capabilities
 
 - `local-machine-setup`: Prepare or reconcile selected local integrations
-  through one setup command while preserving component install entry points.
+  through one setup command with an optional interactive registration
+  handoff. Preserve component install and registration entry points.
 
 ### Modified Capabilities
 

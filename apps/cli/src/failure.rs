@@ -41,6 +41,35 @@ impl OperatorRead {
     }
 }
 
+#[derive(Debug, Error)]
+pub enum SetupHerdrError {
+    #[error("Herdr did not respond within {0} seconds.")]
+    Timeout(u64),
+    #[error("Herdr returned {0}.")]
+    Exit(std::process::ExitStatus),
+    #[error("Herdr could not connect to its service ({0}).")]
+    Connection(std::process::ExitStatus),
+    #[error("Herdr returned invalid plugin status JSON (line {line}, column {column}).")]
+    InvalidStatus { line: usize, column: usize },
+    #[error("The Herdr operation could not access its target: {0}.")]
+    Io(#[from] std::io::Error),
+}
+
+impl SetupHerdrError {
+    fn message(&self, language: Language) -> String {
+        let (key, detail) = match self {
+            Self::Timeout(seconds) => ("cli-error-setup-herdr-timeout", seconds.to_string()),
+            Self::Exit(status) => ("cli-error-setup-herdr-exit", status.to_string()),
+            Self::Connection(status) => ("cli-error-setup-herdr-connection", status.to_string()),
+            Self::InvalidStatus { line, column } => {
+                ("cli-error-setup-herdr-status", format!("{line}:{column}"))
+            }
+            Self::Io(error) => ("cli-error-setup-herdr-io", error.to_string()),
+        };
+        crate::diagnostics::render(language, key, &[("detail", MessageValue::Text(&detail))])
+    }
+}
+
 /// Failures while exporting or resolving provisioned TLS trust.
 #[derive(Clone, Copy, Debug, Error)]
 pub enum TrustFailure {
@@ -97,6 +126,14 @@ impl TrustFailure {
 #[derive(Debug, Error)]
 #[error("{}", self.report().message)]
 pub enum Failure {
+    CodeEnrollment {
+        error: azami_client::code_enrollment::CodeEnrollmentError,
+        next: String,
+    },
+    Enrollment {
+        error: EnrollmentFailure,
+        next: String,
+    },
     Message(crate::team_messages::MessageFailure),
     MessageLookupWithWriteInput,
     AgentLaunch {
@@ -209,7 +246,11 @@ pub enum Failure {
     ParseArguments(Box<crate::ParseDiagnostic>),
     MissingOperatorCredential,
     #[error("Could not save the Operator credential.")]
-    OperatorCredentialSave(#[source] azami_config::CredentialError),
+    OperatorCredentialSave {
+        #[source]
+        error: azami_config::CredentialError,
+        resume: Option<String>,
+    },
     #[error("Could not confirm removal of the Operator credential.")]
     OperatorCredentialForget(azami_config::CredentialRemoval),
     InvalidTaskCommandId,
@@ -367,6 +408,30 @@ pub enum Failure {
         partial: bool,
     },
     OutputFailed(#[source] std::io::Error),
+    #[error("Could not save the setup display language.")]
+    SetupLanguageSave {
+        path: Option<std::path::PathBuf>,
+        #[source]
+        source: std::io::Error,
+    },
+    #[error("Setup requires a terminal or explicit --yes.")]
+    SetupTerminalRequired,
+    #[error("The selected agent was not detected.")]
+    SetupAgentUnavailable,
+    #[error("Herdr could not configure the Azami plugin.")]
+    SetupHerdrFailed {
+        path: std::path::PathBuf,
+        next: String,
+        #[source]
+        reason: SetupHerdrError,
+    },
+    #[error("Some setup components could not be checked or installed.")]
+    SetupIncomplete {
+        setup: Box<serde_json::Value>,
+        next_commands: Vec<String>,
+    },
+    #[error("This installation does not contain the Azami Herdr manifest.")]
+    SetupHerdrManifestMissing,
     #[error("The recorded Message could not be displayed.")]
     MessageRecordedOutput {
         next: String,
@@ -451,6 +516,8 @@ pub struct FailureReport<'a> {
     pub next_commands: Vec<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub diagnostic: Option<crate::Diagnostic>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub setup: Option<&'a serde_json::Value>,
     pub exit_code: u8,
     /// Typed manual recovery that cannot be expressed as a CLI command.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -624,6 +691,11 @@ impl Failure {
             } else {
                 message
             };
+            if let crate::hook_settings::SettingsFailure::Read(error)
+            | crate::hook_settings::SettingsFailure::WriteIo(error) = cause
+            {
+                report.message.push_str(&format!(" {error}."));
+            }
             return report;
         }
         if let Self::SelectedMember { run, member, error } = self {
@@ -828,6 +900,16 @@ impl Failure {
             }
             Self::MemberAddMixedModes => ("invalid_arguments", false, "azami member add --help", 2),
             Self::MemberAddMissingTarget => ("missing_target", false, "azami member add --help", 2),
+            Self::CodeEnrollment { error, next } => (
+                error.code(),
+                error.retry_safe(),
+                next.as_str(),
+                error.exit_code(),
+            ),
+            Self::Enrollment { error, next } => {
+                let (code, retry, exit) = error.classify();
+                (code, retry, next.as_str(), exit)
+            }
             Self::InvalidArguments | Self::ParseArguments(_) => {
                 ("invalid_arguments", false, "azami --help", 2)
             }
@@ -1102,6 +1184,24 @@ impl Failure {
             Self::WorkerInputFailed => {
                 ("worker_input_failed", true, "azami worker join --help", 74)
             }
+            Self::SetupLanguageSave { .. } => {
+                ("setup_language_save", false, "azami config explain", 78)
+            }
+            Self::SetupTerminalRequired => {
+                ("setup_terminal_required", false, "azami setup --yes", 2)
+            }
+            Self::SetupAgentUnavailable => {
+                ("setup_agent_unavailable", false, "azami setup --help", 2)
+            }
+            Self::SetupHerdrFailed { next, .. } => ("setup_herdr_failed", false, next.as_str(), 5),
+            Self::SetupIncomplete { .. } => ("setup_incomplete", false, "azami setup --help", 5),
+            Self::SetupHerdrManifestMissing => (
+                "setup_herdr_manifest_missing",
+                false,
+                "herdr plugin link --help",
+                5,
+            ),
+
             Self::Trust(error) => error.classification(),
             Self::OutputFailed(_) => ("output_failed", false, "azami --help", 74),
             Self::MessageRecordedOutput { next, .. } => ("output_failed", false, next.as_str(), 74),
@@ -1128,34 +1228,30 @@ impl Failure {
                 "azami config explain",
                 12,
             ),
-            Self::OperatorCredentialSave(azami_config::CredentialError::InvalidToken) => (
-                "operator_token_invalid",
-                false,
-                "azami operator save --help",
-                2,
-            ),
-            Self::OperatorCredentialSave(azami_config::CredentialError::Keyring(
-                azami_config::KeyringError::MacWrite { .. },
-            )) => (
-                "operator_credential_save_unconfirmed",
-                false,
-                "azami config explain",
-                78,
-            ),
-            Self::OperatorCredentialSave(azami_config::CredentialError::Keyring(
-                azami_config::KeyringError::WriteUnconfirmed,
-            )) => (
-                "operator_credential_save_unconfirmed",
-                false,
-                "azami operator --help",
-                78,
-            ),
-            Self::OperatorCredentialSave(_) => (
-                "operator_credential_save_failed",
-                false,
-                "azami operator save --help",
-                78,
-            ),
+            Self::OperatorCredentialSave { error, resume } => {
+                use azami_config::{CredentialError, KeyringError};
+                let (code, next, exit) = match error {
+                    CredentialError::InvalidToken => {
+                        ("operator_token_invalid", "azami operator save --help", 2)
+                    }
+                    CredentialError::Keyring(KeyringError::MacWrite { .. }) => (
+                        "operator_credential_save_unconfirmed",
+                        "azami config explain",
+                        78,
+                    ),
+                    CredentialError::Keyring(KeyringError::WriteUnconfirmed) => (
+                        "operator_credential_save_unconfirmed",
+                        "azami operator --help",
+                        78,
+                    ),
+                    _ => (
+                        "operator_credential_save_failed",
+                        "azami operator save --help",
+                        78,
+                    ),
+                };
+                (code, false, resume.as_deref().unwrap_or(next), exit)
+            }
             Self::OperatorCredentialForget(status) => {
                 use azami_config::RemovalStatus::Unconfirmed;
                 let code = match (status.keyring, status.protected_file) {
@@ -1335,6 +1431,9 @@ impl Failure {
             },
             retry_safe,
             next_commands: match self {
+                Self::SetupIncomplete { next_commands, .. } => {
+                    next_commands.iter().map(String::as_str).collect()
+                }
                 Self::TaskWaitTimeout {
                     open: Some((_, list)),
                     ..
@@ -1385,6 +1484,10 @@ impl Failure {
                             .then_some(crate::DiagnosticReason::MemberBindingRejected)
                     })
                     .map(crate::Diagnostic::credential),
+            },
+            setup: match self {
+                Self::SetupIncomplete { setup, .. } => Some(setup),
+                _ => None,
             },
             exit_code,
             abandon_after_unix_ms,
@@ -1704,20 +1807,28 @@ impl Failure {
     }
 
     fn message(&self, code: &str, language: Language) -> String {
-        if let Self::OperatorCredentialSave(azami_config::CredentialError::Keyring(
-            azami_config::KeyringError::MacWrite { stage, status },
-        )) = self
+        if let Self::OperatorCredentialSave {
+            error:
+                azami_config::CredentialError::Keyring(azami_config::KeyringError::MacWrite {
+                    stage,
+                    status,
+                }),
+            resume,
+        } = self
         {
+            let cause = match *status {
+                -25308 => "interaction_denied",
+                -25307 => "missing_default",
+                _ => "other",
+            };
             return crate::team_messages::render(
                 language,
                 "cli-error-macos-keychain-save",
                 &[
                     ("stage", MessageValue::Text(stage.as_str())),
                     ("status", MessageValue::Text(&status.to_string())),
-                    (
-                        "interaction_denied",
-                        MessageValue::Boolean(*status == -25308),
-                    ),
+                    ("cause", MessageValue::Text(cause)),
+                    ("registration", MessageValue::Boolean(resume.is_some())),
                 ],
             );
         }
@@ -1794,6 +1905,13 @@ impl Failure {
             .or_else(|| product_message(Language::English, &key))
             .unwrap_or_else(|| format!("Command failed ({code})."));
         match self {
+            Self::SetupLanguageSave { path, source } => match path {
+                Some(path) => format!("{message} {path:?}: {source}"),
+                None => format!("{message} {source}"),
+            },
+            Self::SetupHerdrFailed { reason, .. } => {
+                format!("{message} {}", reason.message(language))
+            }
             Self::InvalidConfiguration { diagnostic } | Self::AgentLaunch { diagnostic } => {
                 format!("{message} {diagnostic}")
             }
@@ -2227,6 +2345,53 @@ impl From<azami_client::WorkerRetirementRefusal> for WorkerRetirementReason {
             WorkerRetirementRefusal::Unsupported => Self::Unsupported,
             WorkerRetirementRefusal::Stale => Self::Stale,
             WorkerRetirementRefusal::PendingEvidence => Self::PendingEvidence,
+        }
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum EnrollmentFailure {
+    #[error("Registration requires a terminal.")]
+    Terminal,
+    #[error("The effective server origin is different.")]
+    Origin,
+    #[error("An explicit Operator credential overrides registration.")]
+    Override,
+    #[error("The registration could not be saved or selected.")]
+    Store,
+    #[error("The local credential slot is busy.")]
+    Busy,
+    #[error("The pending registration requests different scopes.")]
+    PendingScope,
+    #[error("An existing Worker registration requires explicit replacement.")]
+    Replacement,
+    #[error("The selected Worker registration belongs to another Server.")]
+    WorkerOrigin,
+    #[error("The current Worker registration could not be verified.")]
+    WorkerIdentity,
+    #[error("Registration did not activate.")]
+    Inactive,
+    #[error("The approval code expired. Run the registration command again.")]
+    CodeExpired,
+    #[error("The approval was not confirmed.")]
+    ApprovalPending,
+}
+
+impl EnrollmentFailure {
+    fn classify(&self) -> (&'static str, bool, u8) {
+        match self {
+            Self::Terminal => ("enrollment_terminal_required", false, 2),
+            Self::Origin => ("enrollment_origin_mismatch", false, 2),
+            Self::Override => ("enrollment_credential_override", false, 2),
+            Self::Store => ("enrollment_store_unconfirmed", true, 5),
+            Self::Busy => ("enrollment_slot_busy", true, 5),
+            Self::PendingScope => ("enrollment_pending_scope", false, 5),
+            Self::Replacement => ("enrollment_worker_replacement_required", false, 5),
+            Self::WorkerOrigin => ("enrollment_worker_origin_changed", false, 5),
+            Self::WorkerIdentity => ("enrollment_worker_identity_unconfirmed", false, 5),
+            Self::Inactive => ("enrollment_inactive", false, 5),
+            Self::CodeExpired => ("enrollment_code_expired", false, 5),
+            Self::ApprovalPending => ("enrollment_approval_pending", true, 5),
         }
     }
 }

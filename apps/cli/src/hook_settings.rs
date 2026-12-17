@@ -255,7 +255,9 @@ pub enum SettingsFailure {
     #[error("permission denied")]
     Permission,
     #[error("settings could not be read")]
-    Read,
+    Read(#[source] io::Error),
+    #[error("settings could not be written: {0}")]
+    WriteIo(#[source] io::Error),
     #[error("settings could not be written")]
     Write,
     #[error("settings lock is held")]
@@ -270,8 +272,8 @@ impl SettingsFailure {
             Self::Json { .. } => "cli-error-hook-json",
             Self::Structure => "cli-error-hook-structure",
             Self::Permission => "cli-error-hook-permission",
-            Self::Read => "cli-error-hook-read",
-            Self::Write => "cli-error-hook-write",
+            Self::Read(_) => "cli-error-hook-read",
+            Self::Write | Self::WriteIo(_) => "cli-error-hook-write",
             Self::Locked => "cli-error-hook-locked",
             Self::Changed => "cli-error-hook-changed",
         }
@@ -616,19 +618,15 @@ fn legacy_hook_warning(language: Language, path: &Path) -> String {
         .unwrap_or_else(|| format!("Unverified legacy receipt hook kept in {path}."))
 }
 
-fn prepare(
+fn load_settings(
     path: &Path,
-    provider: &'static str,
-    action: Action<'_>,
-    executable: Option<&Path>,
-    result: &mut HookSettingsResult,
-) -> Result<Option<Change>, Failure> {
-    let failure = |cause| action.settings_failure(provider, cause, false);
+    failure: impl Fn(SettingsFailure) -> Failure,
+) -> Result<(Option<Vec<u8>>, Value), Failure> {
     let original = read_settings(path).map_err(|error| {
         failure(if error.kind() == io::ErrorKind::PermissionDenied {
             SettingsFailure::Permission
         } else {
-            SettingsFailure::Read
+            SettingsFailure::Read(error)
         })
     })?;
     let settings = match &original {
@@ -638,9 +636,37 @@ fn prepare(
                 column: error.column(),
             })
         })?,
-        None if matches!(action, Action::Uninstall(_)) => return Ok(None),
         None => json!({}),
     };
+    Ok((original, settings))
+}
+
+pub(super) fn inspect_agent_settings(agent: crate::skills::Agent) -> Result<(), Failure> {
+    let path = provider_path(agent).ok_or(Failure::HookInstallFailed)?;
+    let provider = match agent {
+        crate::skills::Agent::Claude => CLAUDE,
+        crate::skills::Agent::Codex => "Codex hooks.json",
+    };
+    let failure = |cause| Action::Install("").settings_failure(provider, cause, false);
+    let (_, settings) = load_settings(&path, failure)?;
+    if !settings.is_object() {
+        return Err(failure(SettingsFailure::Structure));
+    }
+    Ok(())
+}
+
+fn prepare(
+    path: &Path,
+    provider: &'static str,
+    action: Action<'_>,
+    executable: Option<&Path>,
+    result: &mut HookSettingsResult,
+) -> Result<Option<Change>, Failure> {
+    let failure = |cause| action.settings_failure(provider, cause, false);
+    let (original, settings) = load_settings(path, failure)?;
+    if original.is_none() && matches!(action, Action::Uninstall(_)) {
+        return Ok(None);
+    }
     let edit = edit(
         provider == CLAUDE,
         settings,
@@ -687,7 +713,7 @@ impl From<PublishError> for SettingsFailure {
             PublishError::Io(error) if error.kind() == io::ErrorKind::PermissionDenied => {
                 Self::Permission
             }
-            PublishError::Io(_) => Self::Write,
+            PublishError::Io(error) => Self::WriteIo(error),
         }
     }
 }
@@ -707,11 +733,14 @@ fn lock_settings(path: &Path) -> Result<File, PublishError> {
         use std::os::unix::fs::OpenOptionsExt as _;
         options.mode(0o600);
     }
-    let lock = options.open(path.with_file_name(name))?;
+    let lock_path = path.with_file_name(name);
+    let lock_error =
+        |error: io::Error| io::Error::new(error.kind(), format!("{lock_path:?}: {error}"));
+    let lock = options.open(&lock_path).map_err(lock_error)?;
     match lock.try_lock() {
         Ok(()) => Ok(lock),
         Err(TryLockError::WouldBlock) => Err(PublishError::Locked),
-        Err(TryLockError::Error(error)) => Err(error.into()),
+        Err(TryLockError::Error(error)) => Err(lock_error(error).into()),
     }
 }
 
@@ -791,23 +820,24 @@ fn apply_to_files(
     Ok(result)
 }
 
-fn provider_paths() -> Option<(std::path::PathBuf, std::path::PathBuf)> {
-    let config_home = |variable: &str, fallback: &str| {
-        std::env::var_os(variable)
-            .filter(|path| !path.is_empty())
-            .map(std::path::PathBuf::from)
-            .or_else(|| std::env::home_dir().map(|home| home.join(fallback)))
-            .filter(|path| path.is_absolute())
+pub(super) fn provider_path(agent: crate::skills::Agent) -> Option<PathBuf> {
+    use crate::skills::Agent;
+    let (variable, directory, file) = match agent {
+        Agent::Claude => ("CLAUDE_CONFIG_DIR", ".claude", "settings.json"),
+        Agent::Codex => ("CODEX_HOME", ".codex", "hooks.json"),
     };
-    Some((
-        config_home("CLAUDE_CONFIG_DIR", ".claude")?.join("settings.json"),
-        config_home("CODEX_HOME", ".codex")?.join("hooks.json"),
-    ))
+    std::env::var_os(variable)
+        .filter(|path| !path.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| std::env::home_dir().map(|home| home.join(directory)))
+        .filter(|path| path.is_absolute())
+        .map(|path| path.join(file))
 }
 
 pub(super) fn apply_agent_hooks(
     codex_socket: Option<&Path>,
     install: bool,
+    agent: Option<crate::skills::Agent>,
 ) -> Result<HookSettingsResult, Failure> {
     let failure = || {
         if install {
@@ -816,7 +846,7 @@ pub(super) fn apply_agent_hooks(
             Failure::HookUninstallFailed
         }
     };
-    let (claude, codex) = provider_paths().ok_or_else(failure)?;
+    use crate::skills::Agent;
     let executable = std::env::current_exe().map_err(|_| failure())?;
     let legacy_executable = executable.canonicalize().ok();
     let executable = stable_homebrew_executable(&executable)
@@ -826,17 +856,40 @@ pub(super) fn apply_agent_hooks(
         })
         .unwrap_or(executable);
     let command = receipt_hook_command(&executable).map_err(|_| failure())?;
-    let codex_command = if let Some(socket) = codex_socket {
-        let home = codex.parent().ok_or_else(failure)?;
-        codex_hook_command(&executable, socket, home).map_err(|_| failure())?
-    } else {
-        command.clone()
+    let codex_command = |path: &Path| match codex_socket {
+        Some(socket) => codex_hook_command(&executable, socket, path.parent().ok_or_else(failure)?),
+        None => Ok(command.clone()),
     };
     let action = if install {
         Action::Install
     } else {
         Action::Uninstall
     };
+    if let Some(agent) = agent {
+        let path = provider_path(agent).ok_or_else(failure)?;
+        let (label, hook) = match agent {
+            Agent::Claude => (CLAUDE, command),
+            Agent::Codex => ("Codex hooks.json", codex_command(&path)?),
+        };
+        let action = action(&hook);
+        let mut result = HookSettingsResult::default();
+        let change = prepare(
+            &path,
+            label,
+            action,
+            legacy_executable.as_deref(),
+            &mut result,
+        )?;
+        if let Some(change) = &change {
+            persist(&path, change)
+                .map_err(|error| action.settings_failure(label, error.into(), false))?;
+        }
+        result.installed.push((path, change.is_some()));
+        return Ok(result);
+    }
+    let claude = provider_path(Agent::Claude).ok_or_else(failure)?;
+    let codex = provider_path(Agent::Codex).ok_or_else(failure)?;
+    let codex_command = codex_command(&codex)?;
     apply_to_files(
         &claude,
         &codex,

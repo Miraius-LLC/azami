@@ -540,34 +540,56 @@ writing the origin. The current Worker connection generation stays valid.
 If a pairing input expired or there is no saved credential, have the
 Operator issue a new pairing input.
 
-Interactive and non-interactive `azami setup`, automated Tailscale
-address selection, and Client pairing are planned. See the
+Short-code registration and automated Tailscale address selection are
+planned. See the
 [private-network pairing proposal](../../openspec/changes/trust-private-network-certificates/proposal.md).
 
 ## Installation and updates
 
 Install Azami using the [Getting started guide](../getting-started.md#install-azami).
-Use the [Delivery receipt hook guide](../architecture/agent-and-shell-integration.md#delivery-receipt-hooks)
-for `azami hooks install`, `azami hooks uninstall`, and their effects on
-provider settings. If no Azami receipt handlers are present, uninstall
-succeeds and leaves the provider settings unchanged.
+Run `azami setup` in a terminal to review the checked list of detected
+integrations. Use Up and Down to move, Space to toggle a component, and
+Enter to review the checked items and changed preferences. Press Enter
+again on the review to install and save. Backspace returns to the checklist.
+Esc or Ctrl-C cancels before applying any changes.
+Tab or either horizontal arrow switches the display language. Submitting
+the review saves a changed language preference in the user configuration. An explicit
+`--lang` or `--yes` skips language selection.
+For automation, use `azami setup --yes` (`-y`). With no terminal, setup
+requires that explicit choice before writing. `--agent codex` or
+`--agent claude` selects just that agent's skills and receipt hooks.
+Setup reports the outcome for each component and offers optional short-code
+registration for missing credentials. Choosing a role and confirming the
+Server URL starts the same flow as `azami login` or `azami worker join
+--code`. When both roles are missing, the combined option uses one
+approval. Skipping or interrupting registration preserves installed
+components. With `--yes`, setup only shows the standalone commands. A component whose status
+cannot be checked stays visible and cannot be selected. A check or
+installation failure yields `setup_incomplete` with exit status 5
+and `retry_safe: false`. With `--json`, its standard error report includes
+`setup.steps` with component outcomes
+and the original diagnostics of failed steps. Use the reported next
+commands to handle those steps individually. If saving the confirmed
+language preference fails, setup reports the file and cause after running
+the selected installers. A preference-only failure yields
+`setup_language_save` with exit status 78.
+Enabling the Herdr
+plugin takes an explicit interactive choice or the enablement command shown
+in the result. A local link can be enabled offline. A Herdr-managed plugin
+uses Herdr's enable operation in a running session.
 
-For planned plugin, skill, and MCP installation, configuration, and updates,
-see the [plugin lifecycle ADR](../adr/0006-plugins.md#installation-and-updates).
+Update the binary through its original package channel. Run
+`azami setup` again to reconcile installed integrations, or update an
+individual component with its installer. See the
+[Delivery receipt hook guide](../architecture/agent-and-shell-integration.md#delivery-receipt-hooks)
+for hook installation and removal. For planned plugin, skill, and MCP
+installation behavior, see the
+[plugin lifecycle ADR](../adr/0006-plugins.md#installation-and-updates).
 
 For v0.0.3 use matching server, Worker, and CLI builds. On a protocol
 incompatibility, check `azami --version` and the running server and
-Worker build identities. Replace the mismatched component through its
-original installation channel. See
-[Install Azami](../getting-started.md#install-azami) and
+Worker build identities. See
 [identify a running build](../operations/server.md#identify-a-running-server-or-worker).
-
-The planned `azami update` command detects the installation channel.
-It directs Homebrew and mise users to their package managers. For a
-direct installation, it verifies checksums before atomically switching
-the `current` symlink. The planned version check caches results for
-20 hours, supports opt-out, and stays silent during non-interactive use
-and CI.
 
 ## Shell integration
 

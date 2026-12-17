@@ -295,12 +295,13 @@ non-interactive setup. See the
 [planned shell integration conventions](../conventions/cli.md#shell-integration)
 for command names and consent behavior.
 
-## Planned first-run flow
+## First-run setup
 
-The proposed setup installs local skills for the chosen provider, registers
-MCP when available, and offers a shell startup change. A planned
-`azami doctor` would diagnose PATH and completion. The
-[backlog](../../TODO.md#later-releases) tracks this after v0.0.3.
+Run `azami setup` to select local skills, receipt hooks, the Herdr plugin,
+and the Worker service. The
+[CLI conventions](../conventions/cli.md#installation-and-updates) describe
+non-interactive setup and provider selection. The
+[backlog](../../TODO.md#later-releases) tracks MCP and shell setup separately.
 
 ## Herdr Formation picker
 
@@ -308,7 +309,9 @@ The [Herdr Formation picker design](../../openspec/changes/add-herdr-formation-p
 uses one centered popup. Picker prepares initial seating from the server's
 Worker observations. Teams and Settings show authorized Team data and
 effective public configuration. The checkout manifest is under
-`plugins/herdr/popup`. The published plugin installation procedure is pending.
+`plugins/herdr/popup`. A release includes this manifest for setup.
+Select the Herdr plugin in `azami setup`, or use Herdr's
+`plugin link PATH` and `plugin enable azami` commands.
 
 With the manifest linked in a development Herdr session, use
 `herdr plugin action invoke azami.open`. Tab and Shift+Tab switch views.
@@ -405,8 +408,9 @@ effective rule's file and line, and continues with the other selected skills.
 It excludes legacy Codex copies of skipped roles from duplicate checks.
 An explicit Codex install still refuses if a role is disabled.
 Custom CLAUDE_CONFIG_DIR, linked roots/files, legacy same-name entries
-and current-workspace shadowing are rejected before installation. Checks cover
-standard personal roots and the current directory's ancestors through the repository
+and current-workspace shadowing are rejected for the selected providers before
+installation. Checks cover their standard personal roots and the current
+directory's ancestors through the repository
 root, not every future workspace or cloud distribution. Use separate standard
 folders or `skills show`; check the menu once in the intended fresh provider session.
 Mutations lock each selected root and recheck hashes. Finish manual editing before

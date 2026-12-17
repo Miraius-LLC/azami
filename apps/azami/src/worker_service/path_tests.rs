@@ -105,8 +105,7 @@ async fn repeat_install_preserves_saved_registration_and_process_state() {
         &manager,
         None,
         &command,
-        true,
-        Language::English,
+        Some((true, Language::English)),
         Some(OsStr::new("/saved/cli path")),
     )
     .await
@@ -125,8 +124,7 @@ async fn repeat_install_preserves_saved_registration_and_process_state() {
             &manager,
             Some(Path::new("/different/config.toml")),
             &command,
-            true,
-            Language::English,
+            Some((true, Language::English)),
             Some(OsStr::new("/different/bin")),
         )
         .await,
@@ -173,8 +171,7 @@ async fn repeat_install_reports_a_missing_saved_executable_without_changing_regi
         &NoManager,
         None,
         &action,
-        true,
-        Language::English,
+        Some((true, Language::English)),
         Some(OsStr::new(MINIMAL_PATH)),
     )
     .await
@@ -277,8 +274,7 @@ async fn repeat_install_saves_path_atomically_for_the_next_start() {
                     &manager,
                     None,
                     &command,
-                    true,
-                    Language::English,
+                    Some((true, Language::English)),
                     path,
                 )
             };

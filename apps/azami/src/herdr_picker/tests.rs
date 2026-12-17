@@ -1,6 +1,7 @@
 use azami_client::{ObservedPane, ObservedSession, PickerPaneObservation, SeatingIssue};
 
 use super::*;
+use crate::brand_logo::Style;
 
 const FORMATION: &str = r#"
 version = 1
@@ -96,7 +97,16 @@ async fn three_tabs_preserve_the_draft_without_submitting() {
 fn frame(popup: &Popup) -> String {
     let catalog = product_catalog(Language::English).unwrap();
     let mut output = Vec::new();
-    terminal::draw(&mut output, popup, &catalog, Language::English, 76, 26).unwrap();
+    terminal::draw(
+        &mut output,
+        popup,
+        &catalog,
+        Language::English,
+        76,
+        26,
+        Style::PLAIN,
+    )
+    .unwrap();
     String::from_utf8(output).unwrap()
 }
 
@@ -221,6 +231,47 @@ fn stale_unavailable_and_pending_panes_cannot_hold_roles() {
     assert_eq!(popup.draft.review().unwrap_err(), DraftError::Coordinator);
 }
 
+#[tokio::test]
+async fn the_popup_uses_the_braille_mark_only_when_there_is_room() {
+    let mut popup = popup();
+    let catalog = product_catalog(Language::English).unwrap();
+    let draw = |popup: &Popup, width, height| {
+        let mut bytes = Vec::new();
+        terminal::draw(
+            &mut bytes,
+            popup,
+            &catalog,
+            Language::English,
+            width,
+            height,
+            Style::PLAIN,
+        )
+        .unwrap();
+        String::from_utf8(bytes).unwrap()
+    };
+    let long = draw(&popup, 48, 24);
+    let flower = "⠒⠶⣿⣿⠶⠒  Azami";
+    assert!(long.contains(flower));
+    assert!(
+        long.find(flower).unwrap()
+            < long
+                .find(&label(&catalog, "herdr-picker-tab-picker"))
+                .unwrap()
+    );
+    for compact in [draw(&popup, 16, 24), draw(&popup, 48, 19)] {
+        assert!(compact.contains("Azami"));
+        assert!(!compact.contains('⣿'));
+    }
+
+    popup.key(KeyCode::Right).await;
+    popup.key(KeyCode::Enter).await;
+    assert!(popup.review.is_some());
+    let review = draw(&popup, 48, 15);
+    assert!(review.contains("Azami"));
+    assert!(review.contains("Lead") && review.contains("Verify"));
+    assert!(!review.contains('⣿'));
+}
+
 #[test]
 fn localized_narrow_frames_show_safe_text_and_read_only_settings() {
     let mut popup = popup();
@@ -228,7 +279,16 @@ fn localized_narrow_frames_show_safe_text_and_read_only_settings() {
     for language in [Language::English, Language::Japanese] {
         let catalog = product_catalog(language).unwrap();
         let mut output = Vec::new();
-        terminal::draw(&mut output, &popup, &catalog, language, 48, 20).unwrap();
+        terminal::draw(
+            &mut output,
+            &popup,
+            &catalog,
+            language,
+            48,
+            20,
+            Style::PLAIN,
+        )
+        .unwrap();
         let rendered = String::from_utf8(output).unwrap();
         assert!(rendered.contains(&label(&catalog, "herdr-picker-tab-picker")));
         assert!(rendered.contains("Planning"));
@@ -238,7 +298,16 @@ fn localized_narrow_frames_show_safe_text_and_read_only_settings() {
     popup.tab = Tab::Settings;
     let catalog = product_catalog(Language::English).unwrap();
     let mut output = Vec::new();
-    terminal::draw(&mut output, &popup, &catalog, Language::English, 48, 20).unwrap();
+    terminal::draw(
+        &mut output,
+        &popup,
+        &catalog,
+        Language::English,
+        48,
+        20,
+        Style::PLAIN,
+    )
+    .unwrap();
     assert!(
         String::from_utf8(output)
             .unwrap()
@@ -278,7 +347,16 @@ command = "azami.open"
     ] {
         let mut output = Vec::new();
         let catalog = product_catalog(language).unwrap();
-        terminal::draw(&mut output, &popup, &catalog, language, 100, 30).unwrap();
+        terminal::draw(
+            &mut output,
+            &popup,
+            &catalog,
+            language,
+            100,
+            30,
+            Style::PLAIN,
+        )
+        .unwrap();
         let rendered = String::from_utf8(output).unwrap();
         assert!(rendered.contains(name));
         assert!(rendered.contains("azami operator save"));
@@ -355,7 +433,16 @@ async fn operator_setup_guidance_precedes_details_in_a_short_popup() {
         popup.message = None;
         popup.tab = Tab::Settings;
         let mut output = Vec::new();
-        terminal::draw(&mut output, &popup, &catalog, Language::English, 34, 11).unwrap();
+        terminal::draw(
+            &mut output,
+            &popup,
+            &catalog,
+            Language::English,
+            34,
+            11,
+            Style::PLAIN,
+        )
+        .unwrap();
         let rendered = String::from_utf8(output).unwrap();
         assert!(rendered.contains(expected), "{rendered}");
         assert!(!rendered.contains("private fixture"));
@@ -386,4 +473,43 @@ async fn specific_pane_failures_replace_the_generic_empty_message() {
             "{shown}"
         );
     }
+}
+
+#[test]
+fn settings_prefers_one_line_mark_when_the_full_mark_would_hide_help() {
+    let mut popup = popup();
+    popup.tab = Tab::Settings;
+    popup.open_shortcuts = Some(Vec::new());
+    let settings = popup.settings.as_mut().unwrap();
+    settings.endpoint = Some(format!("https://{}.example.invalid", "long.".repeat(43)));
+    settings.endpoint_source = Some("the selected profile ".repeat(6));
+    let catalog = product_catalog(Language::English).unwrap();
+    let mut narrow = Vec::new();
+    terminal::draw(
+        &mut narrow,
+        &popup,
+        &catalog,
+        Language::English,
+        68,
+        20,
+        Style::PLAIN,
+    )
+    .unwrap();
+    let narrow = String::from_utf8(narrow).unwrap();
+    let mut wide = Vec::new();
+    terminal::draw(
+        &mut wide,
+        &popup,
+        &catalog,
+        Language::English,
+        68,
+        30,
+        Style::PLAIN,
+    )
+    .unwrap();
+    let wide = String::from_utf8(wide).unwrap();
+    assert!(wide.contains('⢹'), "{wide}");
+    assert!(!narrow.contains('⢹'), "{narrow}");
+    assert!(narrow.contains("Open without a binding"), "{narrow}");
+    assert!(narrow.contains("To add a shortcut"), "{narrow}");
 }

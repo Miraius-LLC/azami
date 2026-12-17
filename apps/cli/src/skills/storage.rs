@@ -105,8 +105,19 @@ pub(super) struct Context {
     pub detected: Vec<Agent>,
     pub claude_config_override: bool,
 }
+pub(super) fn detect_agents(configs: [Option<&Path>; 2]) -> Vec<Agent> {
+    [Agent::Codex, Agent::Claude]
+        .into_iter()
+        .zip(configs)
+        .filter_map(|(agent, config)| {
+            (config.is_some_and(Path::is_dir) || super::executable_on_path(agent.name()).is_some())
+                .then_some(agent)
+        })
+        .collect()
+}
+
 impl Context {
-    pub fn environment() -> Result<Self, SkillsError> {
+    pub fn environment(selected: Option<Agent>) -> Result<Self, SkillsError> {
         let home = env::var_os("HOME")
             .map(PathBuf::from)
             .filter(|p| p.is_absolute() && p.is_dir())
@@ -115,9 +126,10 @@ impl Context {
         let cwd = env::current_dir()
             .and_then(fs::canonicalize)
             .map_err(|e| io_error(&home, e))?;
-        let codex_home = if let Some(value) = env::var("CODEX_HOME")
-            .ok()
-            .filter(|value| !value.is_empty())
+        let codex_home = if selected != Some(Agent::Claude)
+            && let Some(value) = env::var("CODEX_HOME")
+                .ok()
+                .filter(|value| !value.is_empty())
         {
             fs::canonicalize(value)
                 .ok()
@@ -126,29 +138,7 @@ impl Context {
         } else {
             home.join(".codex")
         };
-        let mut detected = Vec::new();
-        let claude_home = home.join(".claude");
-        for (agent, config) in [(Agent::Codex, &codex_home), (Agent::Claude, &claude_home)] {
-            let executable = env::var_os("PATH").is_some_and(|paths| {
-                env::split_paths(&paths).any(|p| {
-                    let p = p.join(agent.name());
-                    fs::metadata(p).is_ok_and(|m| {
-                        #[cfg(unix)]
-                        {
-                            use std::os::unix::fs::PermissionsExt;
-                            m.is_file() && m.permissions().mode() & 0o111 != 0
-                        }
-                        #[cfg(not(unix))]
-                        {
-                            m.is_file()
-                        }
-                    })
-                })
-            });
-            if config.is_dir() || executable {
-                detected.push(agent);
-            }
-        }
+        let detected = detect_agents([Some(&codex_home), Some(&home.join(".claude"))]);
         Ok(Self {
             home,
             codex_home,
@@ -255,26 +245,31 @@ impl Context {
         });
         Ok(preferences)
     }
-    fn preflight(&self) -> Result<CodexPreferences, SkillsError> {
-        if self.claude_config_override {
-            return Err(SkillsError::Layout("CLAUDE_CONFIG_DIR".into()));
-        }
-        for agent in [Agent::Codex, Agent::Claude] {
+    fn preflight(&self, selected: &[Agent]) -> Result<CodexPreferences, SkillsError> {
+        for &agent in selected {
             self.validate_path(&self.root(agent))?;
         }
-        if self.codex_home == self.home.join(".codex") {
-            self.validate_path(&self.codex_home)?;
-        }
-        let preferences = self.codex_preferences()?;
-        let path = self.home.join(".claude/settings.json");
-        if let Some(bytes) = read_regular_optional(&path)? {
-            let parsed: serde_json::Value =
-                serde_json::from_slice(&bytes).map_err(|_| SkillsError::Layout(path.clone()))?;
-            if parsed.get("skills").is_some() {
-                return Err(SkillsError::Layout(path));
+        if selected.contains(&Agent::Claude) {
+            if self.claude_config_override {
+                return Err(SkillsError::Layout("CLAUDE_CONFIG_DIR".into()));
+            }
+            let path = self.home.join(".claude/settings.json");
+            if let Some(bytes) = read_regular_optional(&path)? {
+                let parsed: serde_json::Value = serde_json::from_slice(&bytes)
+                    .map_err(|_| SkillsError::Layout(path.clone()))?;
+                if parsed.get("skills").is_some() {
+                    return Err(SkillsError::Layout(path));
+                }
             }
         }
-        Ok(preferences)
+        if selected.contains(&Agent::Codex) {
+            if self.codex_home == self.home.join(".codex") {
+                self.validate_path(&self.codex_home)?;
+            }
+            self.codex_preferences()
+        } else {
+            Ok(CodexPreferences::default())
+        }
     }
     fn check_discovery(
         &self,
@@ -299,7 +294,9 @@ impl Context {
                 }
                 Ok(())
             };
-            check_root(&legacy_root, true)?;
+            if selected.contains(&Agent::Codex) {
+                check_root(&legacy_root, true)?;
+            }
             if disabled.is_some() && !selected.contains(&Agent::Claude) {
                 continue;
             }
@@ -307,9 +304,13 @@ impl Context {
             // Do not inspect unrelated repositories or follow linked skill entries.
             for dir in self.cwd.ancestors() {
                 if dir != self.home {
-                    check_root(&dir.join(".agents/skills"), false)?;
-                    check_root(&dir.join(".claude/skills"), false)?;
-                    check_root(&dir.join(".codex/skills"), true)?;
+                    if selected.contains(&Agent::Codex) {
+                        check_root(&dir.join(".agents/skills"), false)?;
+                        check_root(&dir.join(".codex/skills"), true)?;
+                    }
+                    if selected.contains(&Agent::Claude) {
+                        check_root(&dir.join(".claude/skills"), false)?;
+                    }
                 }
                 if exists(&dir.join(".git"))? {
                     break;
@@ -346,19 +347,18 @@ impl Context {
         }
         Ok(skipped)
     }
+    pub(super) fn inspect(&self, agent: Agent) -> Result<(), SkillsError> {
+        let selected = [agent];
+        let preferences = self.preflight(&selected)?;
+        self.check_targets(&selected, false, false, preferences.disabled)
+            .map(|_| ())
+    }
+
     pub fn run(
         &self,
         command: SkillsCommand,
         mut preview: impl FnMut(Agent, &Path, Notice),
     ) -> Result<Vec<Entry>, SkillsError> {
-        let preferences = self.preflight()?;
-        if preferences.ignored {
-            preview(
-                Agent::Codex,
-                &self.codex_home.join("config.toml"),
-                Notice::IgnoredCodexConfig,
-            );
-        }
         let status = matches!(command, SkillsCommand::Status);
         let uninstall = matches!(command, SkillsCommand::Uninstall { .. });
         let automatic = matches!(command, SkillsCommand::Install { agent: None });
@@ -377,6 +377,14 @@ impl Context {
                 .collect(),
             _ => vec![Agent::Codex, Agent::Claude],
         };
+        let preferences = self.preflight(&selected)?;
+        if preferences.ignored {
+            preview(
+                Agent::Codex,
+                &self.codex_home.join("config.toml"),
+                Notice::IgnoredCodexConfig,
+            );
+        }
         if status {
             self.check_discovery(&selected, [None; BUNDLES.len()])?;
             return self.entries(&selected, preferences.disabled, [None; BUNDLES.len()]);
@@ -414,7 +422,7 @@ impl Context {
             file.try_lock().map_err(|_| SkillsError::Busy(lock))?;
             locks.push(InstallationLock(file));
         }
-        let rechecked = self.preflight()?;
+        let rechecked = self.preflight(&selected)?;
         if rechecked.ignored && !preferences.ignored {
             preview(
                 Agent::Codex,
