@@ -10,31 +10,50 @@ const SEPARATORS: &[char] = &['=', ',', ';', '?', '#', '*', '(', ')'];
 pub(super) fn forms(line: &str) -> BTreeSet<&'static str> {
     let mut found = BTreeSet::new();
     let delimiters = "`\"'<>{}|、。：「」『』（）";
-    for token in
+    for mut token in
         line.split(|character: char| character.is_whitespace() || delimiters.contains(character))
     {
-        // Establish the URL span before splitting assignments or prose punctuation.
-        // A URL's query and fragment can contain another host-shaped string.
-        let (plain, url) = split_url(token);
-        for word in plain.split(SEPARATORS) {
-            scan_bare(emphasis_content(word), &mut found);
-        }
-        if let Some((scheme, rest)) = url {
-            let location = rest.split(['?', '#']).next().unwrap_or(rest);
-            let authority = location.split('/').next().unwrap_or(location);
-            let endpoint = authority.rsplit('@').next().unwrap_or(authority);
-            let (host, _) = endpoint_parts(endpoint.trim_end_matches([')', ',', ';', '*']));
-            scan_host(host, &mut found);
-            if scheme.eq_ignore_ascii_case("file") && home_path(&location[authority.len()..]) {
-                found.insert("user home path");
+        while !token.is_empty() {
+            // Keep query and fragment contents together until the URL ends.
+            let (plain, url) = split_url(token);
+            for word in plain.split(SEPARATORS) {
+                scan_bare(normalize(word), &mut found);
             }
+            let Some((scheme, rest)) = url else {
+                break;
+            };
+            let (location, tail) = url_span(rest);
+            scan_url(scheme, location, &mut found);
+            token = tail;
         }
     }
     found
 }
 
+fn url_span(rest: &str) -> (&str, &str) {
+    // A closing parenthesis with no opening parenthesis in the URL ends a Markdown link.
+    let mut depth = 0;
+    rest.match_indices(['(', ')'])
+        .find(|(_, delimiter)| {
+            depth += if *delimiter == "(" { 1 } else { -1 };
+            depth < 0
+        })
+        .map_or((rest, ""), |(end, _)| (&rest[..end], &rest[end + 1..]))
+}
+
+fn scan_url(scheme: &str, location: &str, found: &mut BTreeSet<&'static str>) {
+    let location = location.split(['?', '#']).next().unwrap_or(location);
+    let authority = location.split('/').next().unwrap_or(location);
+    let endpoint = authority.rsplit('@').next().unwrap_or(authority);
+    let (host, _) = endpoint_parts(normalize(endpoint));
+    scan_host(host, found);
+    if scheme.eq_ignore_ascii_case("file") && home_path(&location[authority.len()..]) {
+        found.insert("user home path");
+    }
+}
+
 fn split_url(token: &str) -> (&str, Option<(&str, &str)>) {
-    let token = emphasis_content(token);
+    let token = normalize(token);
     if let Some((prefix, rest)) = token.split_once("://") {
         let start = prefix
             .rfind(|character| character == '[' || SEPARATORS.contains(&character))
@@ -54,7 +73,8 @@ fn split_url(token: &str) -> (&str, Option<(&str, &str)>) {
     (token, None)
 }
 
-fn emphasis_content(token: &str) -> &str {
+fn normalize(token: &str) -> &str {
+    let token = token.trim_end_matches(['.', ',', ';', '*']);
     if token.starts_with('_') && token.ends_with('_') {
         token.trim_matches('_')
     } else {
@@ -257,6 +277,39 @@ mod tests {
         assert_eq!(
             forms("[log](file://localhost/home/sample_account/log)"),
             BTreeSet::from(["user home path"])
+        );
+    }
+
+    #[test]
+    fn recognizes_private_values_before_sentence_punctuation() {
+        for text in ["Connect to fd00::1.", "Connect to fe80::1%example."] {
+            assert_eq!(
+                forms(text),
+                BTreeSet::from(["private IP address"]),
+                "{text}"
+            );
+        }
+        assert_eq!(
+            forms("Connect to _sample-host.internal_."),
+            BTreeSet::from(["private hostname"])
+        );
+    }
+
+    #[test]
+    fn scans_after_a_markdown_link_closes() {
+        assert_eq!(
+            forms("[public](https://example.com),[private](https://sample-host.internal)"),
+            BTreeSet::from(["private hostname"])
+        );
+        assert_eq!(
+            forms(
+                "[public](https://example.com?metadata=(settings.local))[private](https://[fd00::1])"
+            ),
+            BTreeSet::from(["private IP address"])
+        );
+        assert!(
+            forms("[public](https://example.com?file=settings.local)[docs](https://example.org#version.local)")
+                .is_empty()
         );
     }
 
