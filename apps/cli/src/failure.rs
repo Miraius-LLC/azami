@@ -1064,6 +1064,14 @@ impl Failure {
                 2,
             ),
             Self::OperatorCredentialSave(azami_config::CredentialError::Keyring(
+                azami_config::KeyringError::MacWrite { .. },
+            )) => (
+                "operator_credential_save_unconfirmed",
+                false,
+                "azami config explain",
+                78,
+            ),
+            Self::OperatorCredentialSave(azami_config::CredentialError::Keyring(
                 azami_config::KeyringError::WriteUnconfirmed,
             )) => (
                 "operator_credential_save_unconfirmed",
@@ -1604,6 +1612,23 @@ impl Failure {
     }
 
     fn message(&self, code: &str, language: Language) -> String {
+        if let Self::OperatorCredentialSave(azami_config::CredentialError::Keyring(
+            azami_config::KeyringError::MacWrite { stage, status },
+        )) = self
+        {
+            return crate::team_messages::render(
+                language,
+                "cli-error-macos-keychain-save",
+                &[
+                    ("stage", MessageValue::Text(stage.as_str())),
+                    ("status", MessageValue::Text(&status.to_string())),
+                    (
+                        "interaction_denied",
+                        MessageValue::Boolean(*status == -25308),
+                    ),
+                ],
+            );
+        }
         if matches!(self, Self::MessageRecordedOutput { .. }) {
             return crate::team_messages::render(language, "cli-message-recorded-output", &[]);
         }
