@@ -38,7 +38,7 @@ Before resending, inspect Team state, Reports and Delivery evidence. Recover wit
 
 - Read a notified Message with `azami message read '[MESSAGE ID]' --team '[YOUR TEAM ID]'`. Expecting a Message? Check with `azami message read --team '[YOUR TEAM ID]'`.
 - After reading, continue your Task unless directed otherwise. Reply by Message when needed. Use Task Results for work outcomes.
-- Reply to a sender on your Team by piping the reply to `azami message write member --member '[SENDER ID]' --team '[YOUR TEAM ID]'`.
+- Reply to a sender on your Team by piping the reply to `azami message write member '[SENDER ID]'`.
 - Send or reply to another Team under the same Operator by piping text to `azami message write '[OTHER TEAM ID]' --team '[YOUR TEAM ID]'`. This reaches that Team's coordinator.
 
 ## Accept evidence

@@ -129,6 +129,18 @@ fn policy(backend: Backend, version: i64) -> Option<Policy> {
             additive_upgrade_bound: Some(Duration::from_millis(250)),
             minimum: BASELINE_GENERATION,
         }),
+        // Create an empty Task reference index and record the indexed event
+        // high-water mark without walking history at startup.
+        (Backend::Sqlite, 13) => Some(Policy {
+            fresh_bound: Duration::from_millis(100),
+            additive_upgrade_bound: Some(Duration::from_millis(100)),
+            minimum: BASELINE_GENERATION,
+        }),
+        (Backend::Postgres, 9) => Some(Policy {
+            fresh_bound: Duration::from_millis(500),
+            additive_upgrade_bound: Some(Duration::from_millis(500)),
+            minimum: BASELINE_GENERATION,
+        }),
         // Team names add an empty projection and triggers, with no backfill.
         (Backend::Sqlite, 8) | (Backend::Postgres, 4) => Some(Policy {
             fresh_bound: Duration::from_secs(1),

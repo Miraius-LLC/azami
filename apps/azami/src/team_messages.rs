@@ -90,8 +90,10 @@ pub(super) async fn run(
                 let (actor, result) = shared_read(action, args.team.as_deref()).await?;
                 let read_command =
                     format!("azami message read --team={}", quote_shell_word(&actor.run));
+                let json_inbox = format!("{read_command} --json");
                 let result = result.map_err(|error| {
                     let next = match error {
+                        MessageCallError::FullIdRequired => &json_inbox,
                         MessageCallError::Source => "azami member show",
                         MessageCallError::NotFound | MessageCallError::Page => &read_command,
                         MessageCallError::BodyMissing => "",
@@ -148,7 +150,7 @@ async fn send(
                 "azami member show".to_owned(),
             ),
             Some("member") => (
-                Destination::OwnMemberId(args.member.expect("checked recipient")),
+                Destination::OwnMemberId(args.recipient().expect("checked recipient").to_owned()),
                 format!("azami member list{scope}"),
             ),
             Some(target) => {
@@ -243,7 +245,7 @@ async fn operator_message(
     };
     let recovery = |id: &str| {
         format!(
-            "azami message write --operator --command-id={} </dev/null",
+            "azami message write --operator -c {} </dev/null",
             quote_shell_word(id)
         )
     };
@@ -311,7 +313,7 @@ fn message_seat_failure(error: Failure) -> Failure {
 
 fn lookup_command(team: &str, command: &str) -> String {
     format!(
-        "azami message write --team={} --command-id={} </dev/null",
+        "azami message write --team={} -c {} </dev/null",
         quote_shell_word(team),
         quote_shell_word(command)
     )
@@ -798,9 +800,7 @@ mod tests {
         assert!(!after.retry_safe);
         assert_eq!(
             after.next_commands,
-            [
-                "azami message write --team='run:fixture' --command-id='message-write-original' </dev/null"
-            ]
+            ["azami message write --team='run:fixture' -c 'message-write-original' </dev/null"]
         );
     }
 }

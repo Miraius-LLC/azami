@@ -8,6 +8,8 @@ pub enum SelectionError {
     NoMatch,
     #[error("Several open Tasks are assigned to this Member; specify --task.")]
     Ambiguous,
+    #[error("Use the full Task ID from Task history.")]
+    FullIdRequired,
 }
 
 impl SelectionError {
@@ -15,6 +17,7 @@ impl SelectionError {
         match self {
             Self::NoMatch => "task_selection_no_match",
             Self::Ambiguous => "task_selection_ambiguous",
+            Self::FullIdRequired => "task_full_id_required",
         }
     }
 }

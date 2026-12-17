@@ -77,6 +77,8 @@ pub enum MessageError {
     OutcomeUnavailable,
     #[error("the Message could not be found")]
     NotFound,
+    #[error("the abbreviated Message must be selected by full ID")]
+    FullIdRequired,
     #[error("the Message body is missing before its retention deadline")]
     BodyMissing,
     #[error("the Message page cursor is invalid for this mailbox")]
@@ -1229,6 +1231,41 @@ const MESSAGE_VIEW: &str =
     FROM azami_messages m LEFT JOIN azami_message_bodies b
       ON b.sequence = m.sequence AND m.expires_ms > $1";
 
+// The existing unique command ID index constrains the range before selecting
+// at most two candidates. Apply the endpoint filter after checking uniqueness.
+async fn read_short_message(
+    tx: &mut LedgerTransaction,
+    reference: azami_formation::ShortReference,
+    actor: &MessageEndpoint,
+    now: i64,
+) -> Result<MessageRead, MessageError> {
+    let low = format!("message-write-{reference}");
+    let high = format!("{low}g");
+    let suffix_filter = match tx.connection() {
+        LedgerConnection::Sqlite(_) => "substr(command_id, 15) NOT GLOB '*[^0-9a-f]*'",
+        LedgerConnection::Postgres(_) => "substring(command_id from 15) !~ '[^0-9a-f]'",
+    };
+    let sql = format!(
+         "WITH matches AS (SELECT command_id FROM azami_messages
+            WHERE command_id >= $2 AND command_id < $3 AND length(command_id) = 78
+              AND {suffix_filter} ORDER BY command_id LIMIT 2)
+          {MESSAGE_VIEW} WHERE m.command_id = (SELECT MIN(command_id) FROM matches HAVING COUNT(*) = 1)
+            AND ((m.recipient_team = $4 AND m.recipient_member = $5)
+              OR (m.source_team = $4 AND m.source_member = $5))"
+    );
+    query!(tx, |conn| sqlx::query_as::<_, ReadRow>(
+        sqlx::AssertSqlSafe(sql.as_str())
+    )
+    .bind(now)
+    .bind(low)
+    .bind(high)
+    .bind(&actor.team.0)
+    .bind(&actor.member.0)
+    .fetch_optional(conn))?
+    .ok_or(MessageError::FullIdRequired)?
+    .into_message(now)
+}
+
 // Choose the batch from the partial index before touching bodies. Keep the
 // predicate unchanged until refunds and deletion finish under the writer fence.
 const MESSAGE_SWEEP_BATCH: &str = "SELECT sequence FROM azami_messages
@@ -1263,8 +1300,11 @@ impl Storage {
         let mut tx = self.begin_ledger_read().await?.0;
         let result = async {
             let (_, _, actor) = source(&mut tx, scope).await?;
-            let command = id.strip_prefix("message:").ok_or(MessageError::NotFound)?;
             let now = transaction_time_ms(&mut tx).await?;
+            if let Some(reference) = azami_formation::ShortReference::parse(id) {
+                return Ok((read_short_message(&mut tx, reference, &actor.endpoint, now).await?, actor));
+            }
+            let command = id.strip_prefix("message:").ok_or(MessageError::NotFound)?;
             let sql = format!(
                 "{MESSAGE_VIEW} WHERE m.command_id = $2 AND
                  ((m.recipient_team = $3 AND m.recipient_member = $4) OR (m.source_team = $3 AND m.source_member = $4))"

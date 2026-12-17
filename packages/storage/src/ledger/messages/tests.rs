@@ -230,6 +230,117 @@ async fn postgres_message_storage_contract() {
         .unwrap();
 }
 
+async fn short_message_references(storage: &Storage) {
+    worker(storage, "node-short-a", 41).await;
+    worker(storage, "node-short-b", 42).await;
+    let [sender, local] = seed_team(storage, "run:short-source", "owner", "node-short-a", 41).await;
+    let [recipient, _] = seed_team(
+        storage,
+        "run:short-destination",
+        "owner",
+        "node-short-b",
+        42,
+    )
+    .await;
+    let cross_team = MessageRoute::TeamCoordinator(recipient.team());
+    let first = send(
+        storage,
+        &sender,
+        cross_team.clone(),
+        "Original short Message",
+    )
+    .await;
+    let original = first.id.strip_prefix("message:").unwrap();
+    let reference = original
+        .strip_prefix("message-write-")
+        .unwrap()
+        .get(..8)
+        .unwrap();
+    for seat in [&sender, &recipient] {
+        let short = storage
+            .read_message(seat.scope(), &reference.to_ascii_uppercase())
+            .await
+            .unwrap();
+        assert_eq!(short.receipt, first);
+    }
+    assert!(matches!(
+        storage.read_message(local.scope(), reference).await,
+        Err(MessageError::FullIdRequired)
+    ));
+    send(storage, &sender, cross_team, "A later Message").await;
+    let body = "A colliding Message for a different recipient";
+    let prepared = existing_prepare(
+        storage,
+        &sender,
+        MessageRoute::OwnMember(local.placement.seat.member.clone()),
+        body,
+    )
+    .await;
+    let fill = if original.ends_with(&"f".repeat(56)) {
+        "0"
+    } else {
+        "f"
+    };
+    let collision = format!("message-write-{reference}{}", fill.repeat(56));
+    let mut writer = storage.begin_ledger_write().await.unwrap();
+    let mut intent = decode_intent(
+        &preparation(&mut writer.0, &prepared.command_id)
+            .await
+            .unwrap()
+            .unwrap()
+            .intent,
+    )
+    .unwrap();
+    intent.digest = intent_digest(&collision, Sha256::digest(body.as_bytes()).into());
+    let sealed = encode(&intent).unwrap();
+    execute!(&mut writer.0, |conn| sqlx::query(
+        "UPDATE azami_message_preparations SET command_id = $1, intent = $2 WHERE command_id = $3"
+    )
+    .bind(&collision)
+    .bind(&sealed)
+    .bind(&prepared.command_id)
+    .execute(conn))
+    .unwrap();
+    writer.finish(Ok(())).await.unwrap();
+    storage
+        .submit_message(sender.scope(), &collision, body)
+        .await
+        .unwrap();
+    let mut writer = storage.begin_ledger_write().await.unwrap();
+    execute!(&mut writer.0, |conn| sqlx::query(
+        "UPDATE azami_messages SET expires_ms = accepted_ms WHERE command_id = $1"
+    )
+    .bind(&collision)
+    .execute(conn))
+    .unwrap();
+    writer.finish(Ok(())).await.unwrap();
+    assert!(matches!(
+        storage.read_message(recipient.scope(), reference).await,
+        Err(MessageError::FullIdRequired)
+    ));
+    let page = storage
+        .message_inbox(recipient.scope(), None, Some(1))
+        .await
+        .unwrap();
+    let next = storage
+        .message_inbox(recipient.scope(), page.next.as_deref(), Some(1))
+        .await
+        .unwrap();
+    assert_eq!(next.messages[0].receipt.id, first.id);
+    assert_eq!(
+        storage
+            .read_message(recipient.scope(), &first.id)
+            .await
+            .unwrap()
+            .receipt,
+        first
+    );
+    assert!(
+        matches!(storage.lookup_message(sender.scope(), original).await.unwrap(),
+        MessageOutcome::Recorded(receipt) if receipt.receipt == first)
+    );
+}
+
 async fn contract(storage: Storage) {
     storage.migrate(MigrationMode::Explicit).await.unwrap();
     let _reader = storage.register_ledger_reader().await.unwrap();
@@ -830,6 +941,7 @@ async fn contract(storage: Storage) {
     announcement_contract(&storage).await;
     coordinator_notice_rebind_preserves_schedule(&storage).await;
     rebind_writer_order(&storage).await;
+    short_message_references(&storage).await;
 }
 
 async fn announcement_contract(storage: &Storage) {

@@ -62,6 +62,7 @@ cli-option-summary = 依頼を受け取る Member が行う作業を説明しま
 cli-option-touching = 編集を許可するリポジトリ相対パスです。複数回指定できます。
 cli-option-acceptance = 結果を受け入れるための条件を示します。条件ごとに --acceptance を指定します。
 cli-option-task = Task を ID で指定します。
+cli-option-task-reference = 完全な Task ID または16進8桁で Task を指定します。
 cli-option-kind = 進捗または結果を選びます。本文は標準入力から読み取ります。
 cli-option-task-wait-after = 通常の待機と --progress のどちらでも next_cursor から続けます。Task を省いた待機では、受け取り済みの Result も飛ばします。
 cli-option-after = 前のページが返したシーケンスの次から読み取ります。
@@ -597,6 +598,7 @@ cli-cancellation-worker-unsupported = この Worker は取り消し通知に対�
 
 cli-error-task-selection-no-match = 自分が持つ未完了の Task がありません。azami task list で確認し、--task を指定してください。
 cli-error-task-selection-ambiguous = 自分が持つ未完了の Task が複数あります。azami task list で確認し、--task を指定してください。
+cli-error-task-full-id-required = 短い参照を使えません。Task の履歴から完全な ID を指定してください。
 
 cli-self-default = 省いたら自分。席が2つ以上なら --team（team list と pane list は例外）。
 
@@ -810,22 +812,23 @@ cli-command-message-read = 受信一覧か送受信した 1 件を読みます�
 cli-example-message-write =
     司令塔は、別 Team の司令塔への宛先を azami team list の team_name または team_id 列から選べます。
     位置引数に宛先 Team の名前か ID を指定します。--team は自分の送信元 Team を選びます。
-    送信: cat message.txt | azami message write target --team source
-    保存した宛先や、名前が coordinator または member の Team には Team ID を使います。cat message.txt | azami message write run:target --team run:source
+    送信: azami message write target < message.txt
+    保存した宛先や、名前が coordinator または member の Team には Team ID を使います。azami message write run:target < message.txt
     自分以外の全司令塔へ: azami message write --all < notice.txt（Operator は --operator を足すと全員に送れます）。
-    着席中の Member は、同じ稼働中の Team の別の着席 Member に送れます。cat reply.txt | azami message write member --team run:source --member MEMBER_ID
-    宛先の ID は azami member list --team run:source で確認できます。返信には azami message read に表示される送信元 ID を使えます。
-    送信結果の照合: azami message write --team run:source --command-id COMMAND </dev/null
+    着席中の Member は、同じ稼働中の Team の別の着席 Member に送れます。azami message write member MEMBER_ID < reply.txt
+    宛先の ID は azami member list で確認できます。返信には azami message read に表示される送信元 ID を使えます。
+    送信結果の照合: azami message write --team run:source -c COMMAND </dev/null
 cli-example-message-read =
+    席から読む: azami message read 1a2b3c4d
     別 Team への返信は、左側に表示された送信元 Team ID を宛先に指定します。
-    cat reply.txt | azami message write run:original-source --team run:your-team
-    返信先はその Team の司令塔です。同じ Team の Member への返信は、表示された送信元 Member ID を message write member --member MEMBER_ID に指定します。
+    azami message write run:original-source < reply.txt
+    返信先はその Team の司令塔です。同じ Team の Member への返信は、表示された送信元 Member ID を message write member MEMBER_ID に指定します。
 cli-example-team-list-message =
     team_name と team_id 列の値を azami message write の宛先に指定できます。
     coordinator_node_id が空欄の Team には、メッセージを受け取る司令塔の席がありません。
 cli-option-message-page-size = 1 ページに 1〜50 件を返します。既定は 20 件です。
-cli-option-message-destination = 宛先の Team 名か ID、coordinator、または member と --member を指定します。
-cli-option-message-id = 変更されない Message ID を指定して 1 件を読みます。省略すると受信一覧を表示します。
+cli-option-message-destination = 宛先の Team 名か ID、coordinator、または member に続けて Member ID を指定します。
+cli-option-message-id = 完全な Message ID か16進8桁を指定して1件を読みます。省略すると受信一覧を表示します。
 cli-option-message-command-id = 元の送信元 Team と Command ID を指定して、以前の書き込みを照合します。宛先を省き、標準入力は </dev/null にします。新規送信では --command-id を外してください。
 cli-message-lookup-with-write-input =
     メッセージは送信されていません。--command-id は以前の書き込みの照合専用で、宛先や本文の入力と一緒には使えません。
@@ -847,6 +850,7 @@ cli-message-conflict = Command ID が記録済みの送信内容と一致しま�
 cli-message-unknown = サーバーが記録したか確認できませんでした。再送するか判断する前に照合してください。
 cli-message-unavailable-outcome = 元の結果を確認できませんでした。すでに記録された可能性があります。再送するか決める前に、権限のある連絡手段で宛先に確認してください。
 cli-message-not-found = この Member は指定のメッセージを利用できません。確認済みの席で受信箱を読んでください。
+cli-message-full-id-required = JSON で受信一覧を開き、必要なら次のページに進んで、完全な Message ID を指定してください。
 cli-message-page-invalid = このページトークンは現在の受信箱で使えません。最初のページから読み直してください。
 cli-message-rate-after = 送信回数の上限に達し、記録されませんでした。新たに送るか判断する前に、少なくとも { $seconds } 秒待ってください。
 cli-message-rate = 送信回数の上限に達し、記録されませんでした。新たに送るか判断する前に待ってください。

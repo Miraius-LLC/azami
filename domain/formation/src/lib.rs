@@ -8,7 +8,10 @@
 mod definition;
 pub mod message;
 mod run;
+mod short_reference;
 mod team_name;
+
+pub use short_reference::ShortReference;
 
 use serde::{Deserialize, Serialize};
 
