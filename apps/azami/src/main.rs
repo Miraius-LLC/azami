@@ -4092,7 +4092,17 @@ async fn task_wait_step<T>(
     tokio::select! {
         biased;
         _ = interrupt => Err(Failure::TaskWaitInterrupted),
-        result = work => result,
+        result = work => match result {
+            // Preparation can reach the same deadline and finish before the
+            // outer timer is polled. Keep the wait's overall timeout diagnostic.
+            Err(Failure::MemberPreparationTimedOut
+                | Failure::MemberConnection(ClientError::DeadlineExceeded))
+                if tokio::time::Instant::now() >= deadline =>
+            {
+                Err(Failure::task_wait_timeout(command))
+            }
+            result => result,
+        },
         () = tokio::time::sleep_until(deadline) => Err(Failure::task_wait_timeout(command)),
     }
 }
@@ -4684,6 +4694,42 @@ mod task_wait_deadline_tests {
         assert!(matches!(result, Err(Failure::TaskWaitTimeout { .. })));
         assert_eq!(started.elapsed(), Duration::from_secs(10));
         assert_eq!(calls.get(), 6);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn overall_wait_deadline_classifies_a_simultaneous_preparation_timeout() {
+        for preparation_timeout in [Duration::from_secs(1), Duration::from_secs(2)] {
+            for failure in [
+                Failure::MemberPreparationTimedOut,
+                Failure::MemberConnection(ClientError::DeadlineExceeded),
+            ] {
+                let started = tokio::time::Instant::now();
+                let deadline = started + Duration::from_secs(2);
+                let result = task_wait_step(
+                    deadline,
+                    async {
+                        tokio::time::timeout_at(
+                            started + preparation_timeout,
+                            std::future::pending::<()>(),
+                        )
+                        .await
+                        .map_err(|_| failure)
+                    },
+                    std::future::pending(),
+                    "retry wait".into(),
+                )
+                .await
+                .unwrap_err();
+                let report = result.report();
+                if preparation_timeout == Duration::from_secs(2) {
+                    assert_eq!(report.code, "task_wait_timeout");
+                    assert!(report.retry_safe);
+                } else {
+                    assert_eq!(report.code, "client_deadline_exceeded");
+                }
+                assert_eq!(started.elapsed(), preparation_timeout);
+            }
+        }
     }
 
     #[tokio::test]
