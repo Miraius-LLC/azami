@@ -830,6 +830,19 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn legacy_announcement_lookup_keeps_full_command_id_and_recovery() {
+        let receipt = CoordinatorAnnouncementReceipt::default();
+        let requested = "message-write-fixture";
+        let canonical = announcement_lookup_id(&receipt, requested).unwrap();
+        assert_eq!(canonical, requested);
+        assert_eq!(
+            lookup_command("run:fixture", canonical),
+            "azami message write --team='run:fixture' -c 'message-write-fixture' </dev/null"
+        );
+    }
+
     #[test]
     fn invalid_text_is_rejected_without_echoing_it() {
         let private = [b"private fixture".as_slice(), &[0xff]].concat();
