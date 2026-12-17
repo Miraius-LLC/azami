@@ -1,28 +1,21 @@
 # CLI defaults and shorter invocations
 
-Research by member-8 on 2026-12-17. Baseline: `05595980`. This record
+Date: 2026-12-17. Baseline: `05595980`. This record
 proposes changes. It does not change the CLI or select a rollout.
 
 ## Findings and evidence
 
-- **The coordinator already has an all-open wait.** The installed workflow's
-  private `wait.sh` reads a Team and Task IDs from its `open` file, supplies
-  JSON, Progress, a two-hour deadline and an optional cursor, and prints the
-  result with an exit code and return timestamp. Its temporary
-  `team_actor_required` loop retries and saves a cursor when one is supplied
-  on that failure. The script itself does not save the success cursor.
-  The inspected open file had five rows and the separate cursor file had one.
-  The coordinator reports using this workflow routinely. These are observations
-  from one workflow, without a usage frequency or latency measurement.
+- **One deployment managed waits locally.** Its workflow kept track of
+  selected Tasks and a wait cursor. This observation describes one
+  deployment. Usage frequency and latency were unmeasured.
 - **The same objective already has a shorter invocation.** At this commit,
   `azami --json task wait -p` in an unambiguous coordinator seat waits on all
   readable open Tasks for one Team, including Tasks added while waiting and
   Tasks inherited from a predecessor. It can wait on an empty Team. The selection
   uses ledger order and the current coordinator's authority. It is broader than
-  “Tasks I created” and broader than a manually curated list of five. Explicit
+  “Tasks I created” and broader than a manually selected subset. Explicit
   Task IDs remain the way to watch a subset. The command defaults to 300 seconds
-  and returns one match. Keeping the two-hour deadline requires
-  `--timeout 7200`. Without `--after`, an open Task's Reports can appear again.
+  and returns one match. Use `--timeout` to choose a longer wait. Without `--after`, an open Task's Reports can appear again.
   [Help and cursor](../../apps/cli/src/task_wait.rs#L10),
   [coordinator scope and selection](../../packages/application/src/run_reads.rs#L690),
   [public workflow](../task-wait.md).
@@ -59,12 +52,10 @@ proposes changes. It does not change the CLI or select a rollout.
    coordinator skill `azami --json task wait -p`. Explain that `--team`
    is needed for ambiguous seating or to pin a recording, and explicit Task
    IDs watch a subset. Continue from `result.next_cursor` on success or the
-   top-level `next_cursor` on an applicable failure. This replaces the open
-   file and manual enumeration for the all-open workflow. Keep the
-   `team_actor_required` workaround separate. A genuinely unauthorized
-   seat must still stop, and this audit did not reproduce the transient
-   rejection in the script. A wrapper's return timestamp is separate from
-   the Report's time. Keep instrumentation outside the default workflow.
+   top-level `next_cursor` on an applicable failure. This removes manual
+   Task enumeration for an all-open wait. The audit did not reproduce the
+   reported transient `team_actor_required` rejection. A genuinely
+   unauthorized seat must still stop.
 2. **Remember the all-open position across invocations.** Reuse the
    existing v2 cursor and prepared read channel. Load a small local
    checkpoint only after resolving the authoritative origin, immutable Team,

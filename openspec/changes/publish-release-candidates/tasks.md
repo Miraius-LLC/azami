@@ -2,7 +2,7 @@
 
 ## 1. Version preparation and guard
 
-- [x] 1.1 Coordinate with member-6 and integrate identify-prerelease-builds first; extend the publication validator to numbered RCs, retaining dev rejection and manifest/lock equality. Test stable/rc.1 positives, rc/rc.0/rc.01/dev/other suffix/build metadata negatives, missing lock entries and mismatches before every publishing side effect. Keep stable comparators/plugin baselines unchanged and verify their RC exclusion.
+- [x] 1.1 Integrate identify-prerelease-builds first, then extend the publication validator to numbered RCs, retaining dev rejection and manifest/lock equality. Test stable/rc.1 positives, rc/rc.0/rc.01/dev/other suffix/build metadata negatives, missing lock entries and mismatches before every publishing side effect. Keep stable comparators/plugin baselines unchanged and verify their RC exclusion.
 - [x] 1.2 Rehearse the pinned release resolver's RC preparation in a disposable repository; document a tested explicit preparation path if unsupported. Verify exact version/lock/tag contents, increasing candidate numbers, stable promotion diff and post-stable next-dev instructions without invoking real publication.
 
 - [x] 1.3 Adapt platform/compatibility workflow revision selection to the committed candidate before any release tag. Test head-SHA mismatch, moved branch and called-job checkout mismatch rejection; require successful run evidence matching the release commit before tag creation, including stable preparation. Document branch dispatch and exact-SHA verification instead of origin/develop-only checks.

@@ -1,7 +1,7 @@
 # Shared Formation command entry design re-review
 
 **Proceed with the design.** The changes in `050dcb0` and `b9bfab0`
-resolve both P1 findings from the [first review](share-formation-command-entry-review-9.md).
+resolve both P1 findings from the [first review](2026-12-15-formation-command-entry-design-review.md).
 The planned race cases cover the authority decisions in the revised
 two-lock path. This review inspected the design and current code.
 It did not run application tests or database measurements.

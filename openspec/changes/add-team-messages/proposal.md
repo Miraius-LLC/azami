@@ -43,5 +43,5 @@ Stage 2 Team naming design. This targets the fresh v0.0.3 ledger with matching
 CLI, Server, and Worker builds.
 
 [Research](../../../docs/research/cross-team-message.md) ·
-[Need review A](../../../docs/reviews/cross-team-message-need-member-5.md) ·
-[Need review B](../../../docs/reviews/cross-team-message-need-9.md)
+[Need review A](../../../docs/reviews/2026-12-15-cross-team-message-workflow-review.md) ·
+[Need review B](../../../docs/reviews/2026-12-15-cross-team-message-delivery-review.md)

@@ -24,8 +24,8 @@ anchor = "rust-job-timeout-follow-up"
 
 # CI and workspace check stage baseline
 
-**Date:** 2026-12-15. **Researcher:** member-8. This records Do 8 of the
-whole-system review and follows the independent CI audits by members 4 and 8.
+**Date:** 2026-12-15. This records the CI stage baseline from the
+whole-system review, following the independent CI audits.
 
 ## Preregistration
 
@@ -224,7 +224,7 @@ For local follow-up, use the approved shared queue and the same
 
 ### Follow-up preregistration
 
-**Date:** 2026-12-15. **Researcher:** member-8. Compare the reported
+**Date:** 2026-12-15. Compare the reported
 cancellation (49377608522) with the three newest successful develop pushes
 returned by the run listing at selection (49425473535, 49423204086, and
 49376196939). This is a retrospective diagnosis with one selected failure

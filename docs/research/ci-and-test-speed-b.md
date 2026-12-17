@@ -1,6 +1,6 @@
 # CI and workspace check latency audit
 
-**Date:** 2026-12-15. **Researcher:** member-8. **Source revision:**
+**Date:** 2026-12-15. **Source revision:**
 `16710fc`, matching the local `origin/develop` and the most recent completed
 develop push visible at collection time. This is a read-only audit of existing
 runs and records. Individual slow tests and their improvement experiments are
