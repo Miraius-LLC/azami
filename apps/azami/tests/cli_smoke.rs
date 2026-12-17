@@ -6111,7 +6111,7 @@ mod worker_connection {
         });
 
         let invoke_with_format =
-            |pane: &str, prefix: &[&str], args: &[&str], body: Option<&'static str>| {
+            |pane: &str, prefix: &[&str], args: &[&str], body: Option<&str>| {
                 let mut command = fixture.directory.azami();
                 if addition == Addition::Messages && ["work-a-pane", "work-b-pane"].contains(&pane)
                 {
@@ -6125,6 +6125,7 @@ mod worker_connection {
                     .args(args)
                     .stdout(Stdio::piped())
                     .stderr(Stdio::piped());
+                let body = body.map(str::to_owned);
                 tokio::task::spawn_blocking(move || {
                     if let Some(body) = body {
                         let mut child = command.stdin(Stdio::piped()).spawn().unwrap();
@@ -6140,7 +6141,7 @@ mod worker_connection {
                     }
                 })
             };
-        let invoke = |pane: &str, args: &[&str], body: Option<&'static str>| {
+        let invoke = |pane: &str, args: &[&str], body: Option<&str>| {
             invoke_with_format(pane, &["--json"], args, body)
         };
         let invoke_seated = |pane: &str, args: &[&str]| {
@@ -6250,21 +6251,15 @@ mod worker_connection {
             let next_line = format!("next: {next}");
             assert_eq!(text.lines().filter(|line| *line == next_line).count(), 1);
             assert!(!text.contains("missing-peer"), "{text}");
-            let (language, language_flag, recorded_label, notice_label) =
+            let (language, language_flag, recorded_label) =
                 if fixture.database_url.starts_with("postgres") {
                     (
                         azami_cli::Language::Japanese,
                         "ja",
                         "メッセージを記録しました",
-                        "非公開メッセージ",
                     )
                 } else {
-                    (
-                        azami_cli::Language::English,
-                        "en",
-                        "Recorded Message",
-                        "Private Message",
-                    )
+                    (azami_cli::Language::English, "en", "Recorded Message")
                 };
             let grant = operator.grant_worker_pairing().await.unwrap();
             let recipient = Client::enroll_worker(&fixture.origin, 4_000, grant.pairing_input)
@@ -6685,13 +6680,27 @@ mod worker_connection {
                     .and_then(|suffix| suffix.get(..8))
                     .expect("generated Message identity");
                 assert_eq!(offer.short_reference, reference);
-                assert!(
+                assert_eq!(
                     rendered
                         .lines()
-                        .any(|line| line == format!("azami message read {reference}")),
-                    "native text must include the short read command: {rendered}"
+                        .filter(|line| *line == PRIVATE_TEXT)
+                        .count(),
+                    1
                 );
-                assert!(!rendered.contains(PRIVATE_TEXT));
+                assert!(!rendered.contains("azami message read"));
+                let body = rendered
+                    .strip_prefix("<cross-session-message from-mode=\"default\">\n")
+                    .and_then(|body| body.strip_suffix("\n</cross-session-message>"))
+                    .unwrap();
+                assert!(
+                    body.lines()
+                        .last()
+                        .unwrap()
+                        .starts_with("[azami-delivery:v3 ")
+                );
+                let frame = azami_message::DeliveryFrame::parse(body).unwrap();
+                assert_eq!(frame.delivery_id().len(), 8);
+                assert_eq!(frame.delivery_id(), frame.correlation_token());
                 let denied = invoke_seated(
                     "work-b-pane",
                     &["message", "read", &message.message_id, "--team", target],
@@ -6724,7 +6733,6 @@ mod worker_connection {
                     message.message_id
                 );
                 assert_eq!(short["result"]["messages"][0]["recipient_team_id"], target);
-                assert!(rendered.contains(notice_label));
                 assert!(
                     rendered.contains("member-cli/leader"),
                     "notice must identify the original sender"
@@ -6733,8 +6741,8 @@ mod worker_connection {
                     "notice ({language_flag}): {}",
                     rendered
                         .lines()
-                        .filter(|line| line.contains(notice_label)
-                            || line.contains("azami message read"))
+                        .filter(|line| *line == "member-cli/leader"
+                            || line.starts_with("[azami-delivery:"))
                         .collect::<Vec<_>>()
                         .join("\n")
                 );
@@ -6766,6 +6774,19 @@ mod worker_connection {
                 assert_eq!(result["result"]["notice_state"], "input_unknown");
                 assert_eq!(result["result"]["notice_status"], "unknown");
                 assert_eq!(result["result"]["command_id"], command);
+                let mut short_lookup = fixture.directory.azami();
+                short_lookup
+                    .env("HERDR_PANE_ID", "lead-pane")
+                    .env(azami_config::WORKER_PROVIDER_SOCKET_ENV, &socket)
+                    .args(["--json", "message", "write", "--team", run, "-c", reference])
+                    .stdin(std::fs::File::open("/dev/null").unwrap());
+                let output = tokio::task::spawn_blocking(move || short_lookup.output().unwrap())
+                    .await
+                    .unwrap();
+                assert!(output.status.success(), "{output:?}");
+                let short_result: serde_json::Value =
+                    serde_json::from_slice(&output.stdout).unwrap();
+                assert_eq!(short_result, result);
                 let storage = azami_storage::Storage::connect(&fixture.database_url)
                     .await
                     .unwrap();
@@ -6852,9 +6873,20 @@ mod worker_connection {
                 assert_eq!(mailbox["result"]["messages"][0]["body"], REPLY);
                 println!("reply ({language_flag}): {}", reply.trim());
                 const ANNOUNCEMENT: &str = "Scheduled maintenance fixture";
-                for (args, operator_sender, count) in [
-                    (&["message", "write", "--all", "--team", run][..], false, 1),
-                    (&["message", "write", "--all", "--operator"][..], true, 2),
+                let long_announcement = ANNOUNCEMENT.repeat(100);
+                for (args, operator_sender, count, body) in [
+                    (
+                        &["message", "write", "--all", "--team", run][..],
+                        false,
+                        1,
+                        ANNOUNCEMENT,
+                    ),
+                    (
+                        &["message", "write", "--all", "--operator"][..],
+                        true,
+                        2,
+                        long_announcement.as_str(),
+                    ),
                 ] {
                     if operator_sender {
                         let mut source_panes = panes();
@@ -6878,7 +6910,7 @@ mod worker_connection {
                             .await
                             .unwrap();
                     }
-                    let output = invoke("lead-pane", args, Some(ANNOUNCEMENT)).await.unwrap();
+                    let output = invoke("lead-pane", args, Some(body)).await.unwrap();
                     assert!(output.status.success(), "{output:?}");
                     assert!(!String::from_utf8_lossy(&output.stdout).contains(ANNOUNCEMENT));
                     let result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
@@ -6904,9 +6936,9 @@ mod worker_connection {
                     let native: serde_json::Value = serde_json::from_slice(&notice).unwrap();
                     let rendered = native["message"]["content"].as_str().unwrap();
                     assert_eq!(native["session_id"], MessageFixtureHost::NATIVE_ID);
-                    assert!(rendered.contains("azami message read"));
+                    assert_eq!(rendered.contains("azami message read"), operator_sender);
                     assert!(!rendered.contains("Reply by Message") && !rendered.contains("返信"));
-                    assert!(!rendered.contains(ANNOUNCEMENT));
+                    assert_eq!(rendered.contains(ANNOUNCEMENT), !operator_sender);
                     assert_eq!(rendered.contains("Operator"), operator_sender);
                     let mail = invoke_seated(
                         "work-a-pane",
@@ -6916,7 +6948,7 @@ mod worker_connection {
                     .unwrap();
                     assert!(mail.status.success(), "{mail:?}");
                     let mail: serde_json::Value = serde_json::from_slice(&mail.stdout).unwrap();
-                    assert_eq!(mail["result"]["messages"][0]["body"], ANNOUNCEMENT);
+                    assert_eq!(mail["result"]["messages"][0]["body"], body);
                     assert_eq!(
                         mail["result"]["messages"][0]["source_mode"] == "operator",
                         operator_sender
