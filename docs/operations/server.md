@@ -562,6 +562,31 @@ fresh deployment for work known to be needed. Avoid replaying unresolved
 Commands or Deliveries.
 After restoring a backup, wait until five minutes have elapsed since its cutoff before resuming Workers so previously displayed private Message notices cannot be sent again.
 
+### Enrollment after Server replacement or restore
+
+This procedure applies when short-code enrollment is available.
+
+- For a planned replacement, stop the old writer and transfer its final
+  Ledger or a verified copy made after it stopped. Record the source,
+  target and verification in the replacement record. Keep the old writer
+  stopped. A normal restart on the same Ledger uses the existing startup
+  path.
+- When restoring a backup outside that handoff, the administrator records
+  recovery-required mode in the protected Server deployment configuration,
+  outside the restored Ledger, before starting the replacement. Ordinary
+  restart preserves this setting. Keep credential use, subscriptions and
+  enrollment completion closed during recovery.
+- Authenticate recovery with a fresh configured Operator credential from
+  outside the backup. Reset restored Client and Worker credentials,
+  Member bindings to old Worker generations, and pending grants in the
+  existing Ledger. Retain revocation evidence and Team history. Disable
+  legacy Worker credentials and replace any configured static Worker
+  credential before enabling that route again. Verify a restored credential
+  is refused and record the restore, reset and rejection result. Reopen
+  with the new Operator authority only after the registry reset commits
+  and the administrator clears recovery mode. Re-enroll the required
+  devices and reconcile Node bindings through explicit recovery.
+
 ### Build and run from source
 
 Before a release image is published, build from a clean checkout on a
