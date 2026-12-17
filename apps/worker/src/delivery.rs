@@ -3621,7 +3621,8 @@ printf '%s\n' '{"id":2,"result":{}}'
 
         #[tokio::test]
         async fn codex_does_not_send_through_a_socket_bound_at_the_public_alias() {
-            let home = tempfile::tempdir().unwrap();
+            // Keep the full alias within macOS's Unix socket path limit.
+            let home = tempfile::tempdir_in("/tmp").unwrap();
             assert!(codex_daemon_socket_at(home.path()).await.unwrap().is_none());
             let directory = home.path().join("app-server-control");
             std::fs::create_dir(&directory).unwrap();
