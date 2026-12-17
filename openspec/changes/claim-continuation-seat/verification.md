@@ -45,6 +45,11 @@ checked for session and socket identity. Azami still needs to compare
 that claim with the live foreground runtime before accepting the local
 classification.
 
+The Rust relay fixture sends a use report over the private Unix socket
+and checks the peer PID and the serialized fields. Its only data is a
+session ID and a prompt ID inside the use variant. It exercises the
+local transport independently of the Server and does not move seats.
+
 ## Submission origin comparison
 
 Use the disposable macOS setup from the
