@@ -498,6 +498,7 @@ const PATHS: &[&str] = &[
     PREPARE_ENTRY,
     EXECUTE_ENTRY,
     "WorkerService/DiscoverMemberSeats",
+    REPORT_DEFERRAL,
     PREPARE_CREDENTIAL,
     EXCHANGE_CREDENTIAL,
     BASELINE_TEAM_MESSAGE,
@@ -513,6 +514,7 @@ const PATHS: &[&str] = &[
     "FormationService/SubmitReport",
     "FormationService/ListAssignmentReports",
 ];
+const REPORT_DEFERRAL: &str = "WorkerService/ReportDeliveryDeferral";
 const HANDSHAKE: &str = "HandshakeService/Handshake";
 const PREPARE_CREDENTIAL: &str = "WorkerService/PrepareMemberCredential";
 const EXCHANGE_CREDENTIAL: &str = "WorkerService/ExchangeMemberCredential";
@@ -561,6 +563,7 @@ struct RpcTrace {
     paths: Arc<Mutex<Vec<&'static str>>>,
     requests: Arc<Mutex<Vec<(usize, &'static str)>>>,
     execute_pause: Arc<Mutex<Option<ExecutePause>>>,
+    deferral_pause: Arc<Mutex<Option<DeferralPause>>>,
     refused_command: Arc<Mutex<Option<String>>>,
     response_sizes: Arc<Mutex<Vec<usize>>>,
     measure_responses: Arc<std::sync::atomic::AtomicBool>,
@@ -573,6 +576,12 @@ type ExecutePause = (
     tokio::sync::oneshot::Receiver<()>,
 );
 
+struct DeferralPause {
+    arrived: tokio::sync::oneshot::Sender<()>,
+    resume: tokio::sync::oneshot::Receiver<()>,
+    response: tokio::sync::oneshot::Sender<String>,
+}
+
 impl RpcTrace {
     async fn start(backend: SocketAddr) -> Self {
         let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -583,6 +592,8 @@ impl RpcTrace {
         let accepted = Arc::clone(&requests);
         let execute_pause = Arc::new(Mutex::new(None::<ExecutePause>));
         let pause = Arc::clone(&execute_pause);
+        let deferral_pause = Arc::new(Mutex::new(None::<DeferralPause>));
+        let deferred = Arc::clone(&deferral_pause);
         let refused_command = Arc::new(Mutex::new(None));
         let command = Arc::clone(&refused_command);
         let refusal = Arc::new(Mutex::new(VecDeque::<RefusalInjection>::new()));
@@ -598,6 +609,7 @@ impl RpcTrace {
                 let observations = Arc::clone(&observations);
                 let accepted = Arc::clone(&accepted);
                 let pause = Arc::clone(&pause);
+                let deferred = Arc::clone(&deferred);
                 let command = Arc::clone(&command);
                 let refused = Arc::clone(&refused);
                 let sizes = measure
@@ -610,6 +622,8 @@ impl RpcTrace {
                     let (mut front_read, mut front_write) = front.into_split();
                     let (mut server_read, mut server_write) = upstream.into_split();
                     let (inject, response) = tokio::sync::oneshot::channel();
+                    let (capture, capture_response) = tokio::sync::oneshot::channel();
+                    let mut capture = Some(capture);
                     let send = async {
                         let patterns: Vec<_> = PATHS
                             .iter()
@@ -634,6 +648,15 @@ impl RpcTrace {
                                             && bytes == pattern.as_bytes()
                                     })
                                 {
+                                    if *path == REPORT_DEFERRAL {
+                                        let paused = deferred.lock().unwrap().take();
+                                        if let Some(paused) = paused {
+                                            let _ = paused.arrived.send(());
+                                            let _ = paused.resume.await;
+                                            let _ = capture.take().unwrap().send(paused.response);
+                                        }
+                                        continue;
+                                    }
                                     accepted.lock().unwrap().push((connection, *path));
                                     observations.lock().unwrap().push(*path);
                                     if *path == EXECUTE_ENTRY {
@@ -708,8 +731,22 @@ impl RpcTrace {
                             }
                         };
                         let refusal = tokio::select! {
-                            Ok(fault) = response => Some(fault),
-                            result = forward => { result?; None }
+                            biased;
+                            Ok(capture) = capture_response => {
+                                let mut stream = BufReader::new(&mut server_read);
+                                let mut reply = Vec::new();
+                                stream.read_until(b'}', &mut reply).await?;
+                                let _ = capture.send(String::from_utf8_lossy(&reply).into_owned());
+                                front_write.write_all(&reply).await?;
+                                tokio::io::copy(&mut stream, &mut front_write).await?;
+                                None
+                            }
+                            refusal = async {
+                                tokio::select! {
+                                    Ok(fault) = response => Ok(Some(fault)),
+                                    result = forward => result.map(|()| None),
+                                }
+                            } => refusal?,
                         };
                         match refusal {
                             Some(
@@ -764,12 +801,31 @@ impl RpcTrace {
             paths,
             requests,
             execute_pause,
+            deferral_pause,
             refused_command,
             response_sizes,
             measure_responses,
             refusal,
             listener,
         }
+    }
+
+    fn pause_deferral(
+        &self,
+    ) -> (
+        tokio::sync::oneshot::Receiver<()>,
+        tokio::sync::oneshot::Sender<()>,
+        tokio::sync::oneshot::Receiver<String>,
+    ) {
+        let (arrived, before) = tokio::sync::oneshot::channel();
+        let (resume, proceed) = tokio::sync::oneshot::channel();
+        let (response, after) = tokio::sync::oneshot::channel();
+        *self.deferral_pause.lock().unwrap() = Some(DeferralPause {
+            arrived,
+            resume: proceed,
+            response,
+        });
+        (before, resume, after)
     }
 
     fn take(&self) -> Vec<&'static str> {
@@ -2337,6 +2393,32 @@ async fn task_writes_keep_their_dispatch_and_reconciliation_boundaries() {
             assert_eq!(count, usize::from(expected == 0), "{kind}/{label}");
         }
     }
+    stop(&mut worker).await;
+    stop(&mut fixture.server).await;
+    herdr.abort();
+}
+
+#[tokio::test]
+async fn in_flight_message_notice_deferral_reports_a_removed_destination() {
+    let binary = Path::new(CURRENT);
+    let (mut fixture, mut worker, herdr) = seated_fixture(binary, None, None).await;
+    let (reserved, resume, response) = fixture.trace.as_ref().unwrap().pause_deferral();
+    seed_message(&fixture, binary).await;
+    timeout(Duration::from_secs(5), reserved)
+        .await
+        .expect("the Worker reserved the notice and reported that its fixture has no Codex")
+        .unwrap();
+    successful_member(&fixture, binary, PANE, LEGACY_MEMBER_DELETE, None).await;
+    resume.send(()).unwrap();
+    let response = timeout(Duration::from_secs(5), response)
+        .await
+        .expect("the Server classified the in-flight notice deferral")
+        .unwrap();
+    assert!(
+        response.contains("delivery_destination_changed"),
+        "{response}"
+    );
+
     stop(&mut worker).await;
     stop(&mut fixture.server).await;
     herdr.abort();
