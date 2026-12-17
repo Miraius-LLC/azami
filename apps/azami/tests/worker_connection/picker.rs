@@ -18,8 +18,14 @@ use rustix::{
 use super::{ServerFixture, enrolled_team_create_fixture};
 
 pub(super) enum Scenario {
-    Create(&'static str),
+    Create(&'static str, Guide),
     ShortReview,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Guide {
+    Supported,
+    Unavailable,
 }
 
 fn resize(terminal: &File, width: u16, height: u16) {
@@ -134,7 +140,7 @@ impl Drop for Popup {
 async fn enrolled_popup_creates_with_the_reviewed_seats_in_english() {
     enrolled_team_create_fixture(
         ServerFixture::new("popup-create-en"),
-        Some(Scenario::Create("en")),
+        Some(Scenario::Create("en", Guide::Supported)),
     )
     .await;
 }
@@ -143,7 +149,16 @@ async fn enrolled_popup_creates_with_the_reviewed_seats_in_english() {
 async fn enrolled_popup_explains_a_stale_seat_and_preserves_the_draft_in_japanese() {
     enrolled_team_create_fixture(
         ServerFixture::new("popup-create-ja"),
-        Some(Scenario::Create("ja")),
+        Some(Scenario::Create("ja", Guide::Supported)),
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn enrolled_popup_keeps_ordinary_message_delivery_on_a_pre_guide_worker() {
+    enrolled_team_create_fixture(
+        ServerFixture::new("popup-pre-guide-worker"),
+        Some(Scenario::Create("en", Guide::Unavailable)),
     )
     .await;
 }
@@ -152,7 +167,7 @@ pub(super) async fn exercise(
     fixture: &ServerFixture,
     socket: &Path,
     operator: &Client,
-    language: &str,
+    (language, guide): (&str, Guide),
     deliveries: &mut azami_client::DeliverySubscription,
     proxy: Option<&super::response_loss::Proxy>,
     change_window: impl AsyncFnOnce(),
@@ -266,23 +281,50 @@ pub(super) async fn exercise(
         popup.press(key);
         tokio::task::block_in_place(|| popup.frame(created));
     }
-    let offer = tokio::time::timeout(Duration::from_secs(4), deliveries.receive())
-        .await
-        .unwrap()
-        .unwrap()
-        .unwrap();
-    let pane = offer.pane_id.as_str();
-    assert_eq!(pane, "lead-pane");
-    assert_eq!(offer.run_id, listed[0].team_id);
-    assert_eq!(offer.member_id, "member-1");
-    assert_eq!(
-        offer.expected_session_id,
-        r#"["fixture","codex","lead-session"]"#
-    );
-    assert_eq!(
-        offer.message.coordinator_guide_team_name.as_deref(),
-        Some("demo")
-    );
+    let pane = "lead-pane";
+    if guide == Guide::Supported {
+        let offer = tokio::time::timeout(Duration::from_secs(4), deliveries.receive())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(offer.pane_id, pane);
+        assert_eq!(offer.run_id, listed[0].team_id);
+        assert_eq!(offer.member_id, "member-1");
+        assert_eq!(
+            offer.expected_session_id,
+            r#"["fixture","codex","lead-session"]"#
+        );
+        assert_eq!(
+            offer.message.coordinator_guide_team_name.as_deref(),
+            Some("")
+        );
+    } else {
+        let mut command = fixture.directory.azami();
+        command
+            .env("AZAMI_SERVER_URL", &fixture.origin)
+            .env(azami_config::CLIENT_TOKEN_ENV, super::OPERATOR)
+            .args(["message", "write", "--all", "--operator"]);
+        let output = tokio::process::Command::from(command)
+            .stdin(File::open(fixture.directory.0.join("formation.toml")).unwrap())
+            .output()
+            .await
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let offer = tokio::time::timeout(Duration::from_secs(4), deliveries.receive())
+            .await
+            .expect("ordinary Message reaches the pre-guide Worker")
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            offer.purpose.as_known(),
+            Some(azami_client::DeliveryPurpose::TeamMessage)
+        );
+        assert_eq!(offer.run_id, listed[0].team_id);
+        assert_eq!(offer.pane_id, pane);
+        assert!(offer.message.message_id.starts_with("message:"));
+        assert!(offer.message.coordinator_guide_team_name.is_none());
+    }
     assert!(
         tokio::time::timeout(Duration::from_millis(1200), deliveries.receive())
             .await

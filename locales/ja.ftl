@@ -1016,7 +1016,7 @@ herdr-picker-create-refused = 作成が拒否されました。Formation と選�
 herdr-picker-created = チームを作成しました
 herdr-picker-prompt-unconfirmed = 案内が届かなければ、azami skills show coordinator を読むよう頼んでください。
 worker-picker-coordinator-guide =
-    登録済み Worker が { $team }（{ $run }）を作成しました。あなたは司令塔です。
+    登録済み Worker がチーム { $run } を作成しました。あなたは司令塔です。
     まず `azami skills show coordinator` を読んでください。
 herdr-picker-unknown = チームの作成結果を確認できません
 herdr-picker-unknown-next = 別のチームを作る前に、このチーム ID を確認してください。

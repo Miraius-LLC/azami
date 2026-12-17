@@ -54,7 +54,6 @@ pub use azami_protocol::azami::v1::{
     MemberStatusObservation, MemberStatusSeat, OpenTaskStatus, RunMemberOverview, RunMemberStatus,
     StatusCancellation, StatusReport,
 };
-pub use azami_protocol::start_run_id;
 use azami_protocol::{
     ENROLLMENT_CAPABILITY, ENROLLMENT_CREDENTIAL_HEADER, MEMBER_CREDENTIAL_CAPABILITY,
     MEMBER_CREDENTIAL_HEADER, MEMBER_IDENTITY_CAPABILITY, MEMBER_PREPARATION_HEADER,
@@ -63,6 +62,7 @@ use azami_protocol::{
     WORKER_DELIVERY_RECEIPTS_CAPABILITY, WORKER_DELIVERY_REOFFER_CAPABILITY,
     WORKER_OBSERVATIONS_CAPABILITY, WORKER_RETIREMENT_CAPABILITY,
 };
+pub use azami_protocol::{start_run_id, valid_coordinator_guide_team_id};
 use base64::{
     Engine as _,
     engine::general_purpose::{STANDARD, STANDARD_NO_PAD},
@@ -612,6 +612,7 @@ pub struct Client {
     replayable_unary_budget: Duration,
     credential: Credential,
     delivery_offers: bool,
+    coordinator_guides: bool,
 }
 
 /// A negotiated, read-only report channel for one verified Member binding.
@@ -1480,6 +1481,7 @@ impl Client {
             replayable_unary_budget: Duration::from_millis(unary_deadline_ms),
             credential,
             delivery_offers: false,
+            coordinator_guides: false,
         })
     }
 
@@ -1788,6 +1790,13 @@ impl Client {
         self
     }
 
+    /// Advertise coordinator guide support when connecting an input Worker.
+    #[must_use]
+    pub fn with_coordinator_guides(mut self) -> Self {
+        self.coordinator_guides = true;
+        self
+    }
+
     /// Negotiate a generation and report this Worker's resources.
     pub async fn connect_worker(
         &self,
@@ -1826,6 +1835,9 @@ impl Client {
         }
         if self.delivery_offers && suspend_aware_now().is_some() {
             optional.push(WORKER_DELIVERY_INPUT_CAPABILITY);
+            if self.coordinator_guides {
+                optional.push(azami_protocol::WORKER_COORDINATOR_GUIDE_CAPABILITY);
+            }
             optional.push(WORKER_DELIVERY_REOFFER_CAPABILITY);
             optional.push(WORKER_RETIREMENT_CAPABILITY);
             optional.push(azami_protocol::WORKER_DELIVERY_RECOVERY_CAPABILITY);

@@ -554,7 +554,7 @@ pub struct MessageNoticeOffer {
     pub team: RunId,
     pub member: MemberId,
     pub message_id: String,
-    pub guide_team_name: Option<String>,
+    pub coordinator_guide: bool,
     pub source_team_id: String,
     pub source_team_name: Option<String>,
     pub destination_team_name: Option<String>,
@@ -572,7 +572,7 @@ impl Storage {
         node: &str,
         generation: &str,
     ) -> Result<Vec<MessageNoticeOffer>, LedgerError> {
-        self.scan_message_notice_candidates(node, generation, &mut HashSet::new())
+        self.scan_message_notice_candidates(node, generation, true, &mut HashSet::new())
             .await
     }
 
@@ -581,28 +581,58 @@ impl Storage {
         &self,
         node: &str,
         generation: &str,
+        guides_supported: bool,
         skipped: &mut HashSet<RunId>,
     ) -> Result<Vec<MessageNoticeOffer>, LedgerError> {
         let mut tx = self.begin_ledger_read().await?;
         let result = async {
             let rows = db!(
                 &mut tx,
-                |c| sqlx::query_as::<_, (String, String, String, String, String, String, bool, i32, Option<String>, Option<String>)>(
+                |c| sqlx::query_as::<
+                    _,
+                    (
+                        String,
+                        String,
+                        String,
+                        String,
+                        String,
+                        String,
+                        bool,
+                        i32,
+                        Option<String>,
+                        bool
+                    ),
+                >(
                     "SELECT n.command_id, n.delivery_id, n.team_id, n.member_id,
                      COALESCE(m.source_team, ''), COALESCE(m.source_member, ''),
                      m.source_operator IS NOT NULL, COALESCE(m.announcement, 0),
-                     source.name, n.guide_team_name
+                     source.name, n.guide_team_name IS NOT NULL
                  FROM azami_message_notices n LEFT JOIN azami_messages m USING (command_id)
                  LEFT JOIN azami_active_team_names source ON m.source_team = source.run_id
-                 WHERE n.node_id = $1 AND n.state = 'pending' ORDER BY n.deadline_ms, n.delivery_id"
+                 WHERE n.node_id = $1 AND n.state = 'pending'
+                   AND ($2 OR n.guide_team_name IS NULL)
+                 ORDER BY n.deadline_ms, n.delivery_id"
                 )
                 .bind(node)
+                .bind(guides_supported)
                 .fetch_all(c),
                 LedgerError::Read
             )?;
             let mut candidates = Vec::new();
             let mut teams = HashMap::new();
-            for (command, delivery, team, member, source_team_id, source_member_id, operator_sender, announcement, source_team_name, guide_team_name) in rows {
+            for (
+                command,
+                delivery,
+                team,
+                member,
+                source_team_id,
+                source_member_id,
+                operator_sender,
+                announcement,
+                source_team_name,
+                coordinator_guide,
+            ) in rows
+            {
                 let team = RunId(team);
                 let delivery = DeliveryId(delivery);
                 let Some(run) =
@@ -615,12 +645,12 @@ impl Storage {
                     && let Some((attempt, _)) = run.message_notice_attempt(&delivery)
                 {
                     candidates.push(MessageNoticeOffer {
-                        message_id: if guide_team_name.is_none() {
-                            messages::message_id(&command)
-                        } else {
+                        message_id: if coordinator_guide {
                             String::new()
+                        } else {
+                            messages::message_id(&command)
                         },
-                        guide_team_name,
+                        coordinator_guide,
                         source_team_id,
                         source_team_name,
                         destination_team_name: run.name().map(|name| name.as_str().to_owned()),

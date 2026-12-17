@@ -106,7 +106,7 @@ prevented creation and what the user can do next in English and Japanese.
 
 - **WHEN** an enrolled picker Worker commits a Team with its original opening session seated as coordinator
 - **THEN** the create command registers one native guide Delivery addressed to that exact seat binding
-- **AND** the localized guide names the creating Worker and Team and points to `azami skills show coordinator`
+- **AND** the localized guide identifies the Team by its validated ID, attributes creation to an enrolled Worker, and points to `azami skills show coordinator`
 - **AND** repeating the create command or reading its committed result does not register another guide
 
 #### Scenario: The coordinator session changes before input
@@ -119,3 +119,15 @@ prevented creation and what the user can do next in English and Japanese.
 
 - **WHEN** Team creation commits and the guide could not be registered or handed off
 - **THEN** the popup still shows the committed Team and directs the user to ask the coordinator to read the skill if the guide does not appear
+
+#### Scenario: Server and Worker builds differ during replacement
+
+- **WHEN** the Worker generation has not advertised support for coordinator guides
+- **THEN** the Server skips the guide and continues ordinary Delivery on that connection
+- **AND** the popup shows the skill command as a manual fallback
+
+#### Scenario: An earlier Server handles a Picker create
+
+- **WHEN** a new Picker submits a create to a Server that supports enrolled Team creation and predates coordinator guides
+- **THEN** the Server commits the Team through the existing create route
+- **AND** the popup shows the committed Team and the manual skill command
