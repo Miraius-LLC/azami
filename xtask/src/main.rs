@@ -9,6 +9,7 @@ mod git_environment;
 mod git_test_support;
 mod release_version;
 mod release_workflow;
+mod skill_revisions;
 mod trial;
 
 use serde::Deserialize;
@@ -79,6 +80,13 @@ fn main() -> ExitCode {
         args.next(),
     ) {
         (Some("trial"), None, None, None) => trial::run(),
+        (Some("skill-revisions"), write @ (None | Some("--write")), None, None) => {
+            if check_skill_revisions(write.is_some()) {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::FAILURE
+            }
+        }
         (Some("check-command-surface"), None, None, None) => {
             if command_surface::check(workspace_root())
                 && run(&[
@@ -99,6 +107,7 @@ fn main() -> ExitCode {
         (Some("check"), postgres @ (None | Some("--postgres")), None, None) => {
             let ok = (postgres.is_none() || check_postgres_test_targets())
                 && check_workspace()
+                && check_skill_revisions(false)
                 && command_surface::check(workspace_root())
                 && check_figures(false)
                 && validate_openspec()
@@ -781,6 +790,12 @@ fn check_workspace() -> bool {
         eprintln!("{violation}");
     }
     violations.is_empty()
+}
+
+fn check_skill_revisions(write: bool) -> bool {
+    skill_revisions::run(workspace_root(), write)
+        .inspect_err(|error| eprintln!("Could not verify bundled skill history ({error})."))
+        .is_ok()
 }
 
 #[cfg(test)]

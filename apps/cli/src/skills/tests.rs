@@ -444,6 +444,154 @@ fn install_repeat_status_uninstall_preserves_other_skills() {
 }
 
 #[test]
+fn update_drops_the_previous_stock_revision_after_publication() {
+    let (_temp, c) = fixture();
+    install(&c).unwrap();
+    let replacement = Bundle {
+        name: BUNDLES[0].name,
+        markdown: "A new bundled revision",
+        policy: BUNDLES[0].policy,
+    };
+    c.change(Agent::Codex, &replacement, true, &mut |_, _, notice| {
+        assert!(notice != Notice::Retained);
+    })
+    .unwrap();
+    let installed = c.home.join(".agents/skills/azami-coordinator/SKILL.md");
+    assert_eq!(fs::read_to_string(installed).unwrap(), replacement.markdown);
+    assert_eq!(
+        fs::read_dir(c.home.join(".azami-skill-backups"))
+            .unwrap()
+            .count(),
+        0
+    );
+}
+
+#[test]
+fn install_cleans_only_completed_backups_with_stock_contents() {
+    let (_temp, c) = fixture();
+    install(&c).unwrap();
+    c.run(SkillsCommand::Uninstall { agent: None }, |_, _, _| {})
+        .unwrap();
+    let root = c.home.join(".azami-skill-backups");
+    let backup = |prefix: &str| {
+        fs::read_dir(&root)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .find(|path| {
+                path.file_name()
+                    .unwrap()
+                    .to_str()
+                    .unwrap()
+                    .starts_with(prefix)
+            })
+            .unwrap()
+    };
+    let stock = backup("codex-azami-coordinator-");
+    let edited = backup("claude-azami-coordinator-");
+    let interrupted = backup("codex-azami-member-");
+    let unknown = backup("claude-azami-member-");
+
+    fs::write(edited.join("previous/SKILL.md"), "Edited by hand").unwrap();
+    let manifest_file = edited.join("previous/.azami-owned.json");
+    let mut manifest: serde_json::Value =
+        serde_json::from_slice(&fs::read(&manifest_file).unwrap()).unwrap();
+    manifest["files"]["SKILL.md"] = hash(b"Edited by hand").into();
+    fs::write(&manifest_file, serde_json::to_vec(&manifest).unwrap()).unwrap();
+
+    let manifest_file = unknown.join("previous/.azami-owned.json");
+    let mut manifest: serde_json::Value =
+        serde_json::from_slice(&fs::read(&manifest_file).unwrap()).unwrap();
+    manifest["revision"] = "unrecognized-revision".into();
+    fs::write(&manifest_file, serde_json::to_vec(&manifest).unwrap()).unwrap();
+
+    fs::create_dir(interrupted.join("new")).unwrap();
+    fs::write(interrupted.join("new/SKILL.md"), "Publication interrupted").unwrap();
+    for _ in 0..2 {
+        let entries = install(&c).unwrap();
+        assert!(!stock.exists());
+        assert_eq!(
+            fs::read_to_string(edited.join("previous/SKILL.md")).unwrap(),
+            "Edited by hand"
+        );
+        assert_eq!(
+            fs::read_to_string(interrupted.join("previous/SKILL.md")).unwrap(),
+            BUNDLES[1].markdown
+        );
+        assert_eq!(
+            fs::read_to_string(interrupted.join("new/SKILL.md")).unwrap(),
+            "Publication interrupted"
+        );
+        assert_eq!(
+            fs::read_to_string(unknown.join("previous/SKILL.md")).unwrap(),
+            BUNDLES[1].markdown
+        );
+        assert_eq!(
+            entries
+                .iter()
+                .flat_map(|entry| &entry.retained_paths)
+                .count(),
+            3
+        );
+    }
+}
+
+#[test]
+fn backup_changed_after_first_verification_is_restored() {
+    for atomic_replace in [false, true] {
+        let (_temp, c) = fixture();
+        install_codex(&c).unwrap();
+        c.run(
+            SkillsCommand::Uninstall {
+                agent: Some(Agent::Codex),
+            },
+            |_, _, _| {},
+        )
+        .unwrap();
+        let root = c.home.join(".azami-skill-backups");
+        let original = fs::read_dir(&root)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .find(|path| {
+                path.file_name()
+                    .unwrap()
+                    .to_str()
+                    .unwrap()
+                    .starts_with("codex-azami-member-")
+            })
+            .unwrap();
+        let expected = original.clone();
+        storage::CHECKPOINT.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(move |phase, path| {
+                if phase == "stock-backup-verified" && path == expected {
+                    let skill = path.join("previous/SKILL.md");
+                    if atomic_replace {
+                        let replacement = skill.with_file_name("replacement.md");
+                        fs::write(&replacement, "edited after verification").unwrap();
+                        fs::rename(replacement, skill).unwrap();
+                    } else {
+                        fs::write(skill, "edited after verification").unwrap();
+                    }
+                }
+                Ok(())
+            }));
+        });
+        let result = install_codex(&c);
+        storage::CHECKPOINT.with(|hook| *hook.borrow_mut() = None);
+        let entries = result.unwrap();
+        assert_eq!(
+            fs::read_to_string(original.join("previous/SKILL.md")).unwrap(),
+            "edited after verification"
+        );
+        let retained = entries
+            .iter()
+            .flat_map(|entry| &entry.retained_paths)
+            .collect::<Vec<_>>();
+        assert_eq!(retained, [&original]);
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 1);
+    }
+}
+
+#[test]
 fn older_empty_skill_backups_are_ignored_without_deleting_them() {
     let (_temp, c) = fixture();
     let backups = c.home.join(".azami-skill-backups");
