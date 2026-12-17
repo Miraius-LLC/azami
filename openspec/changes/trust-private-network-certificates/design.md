@@ -355,8 +355,10 @@ authority is not made safe by rotating the approver's token alone.
 
 #### Planned replacement and backup recovery
 
-Use the [deployment recovery procedure](../../../docs/operations/server.md#enrollment-after-server-replacement-or-restore)
-for continuity and recovery. Its gate applies only to backup recovery.
+A planned replacement may reuse the verified final registry. Recovery from
+an earlier backup requires the
+[enrollment recovery gate](specs/central-server-deployment/spec.md#requirement-close-enrollment-authority-during-backup-recovery).
+The registry work will document how to reset restored authority before deployment.
 
 ### First-release trust
 
