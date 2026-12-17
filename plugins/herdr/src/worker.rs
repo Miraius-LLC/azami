@@ -6,7 +6,7 @@ use std::{
 };
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-use azami_plugin::worker::{NativeRouteRejection, NativeSocket};
+use azami_plugin::worker::{ForegroundClaudePrompt, NativeRouteRejection, NativeSocket};
 use azami_plugin::worker::{NativeSessionIdentity, ReceiptSessionMatch};
 use azami_plugin::{
     HostFuture, HostUnavailable, NonSubmissionReason, ObservationSubscription, ProviderSettings,
@@ -162,6 +162,46 @@ impl WorkerHost for HerdrWorkerHost {
         Box::pin(crate::observation::native_sessions_at(&self.socket, target))
     }
 
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn verify_foreground_claude_prompt<'a>(
+        &'a self,
+        session: &'a str,
+        peer_pid: u32,
+    ) -> HostFuture<'a, Result<Option<ForegroundClaudePrompt>, HostUnavailable>> {
+        Box::pin(async move {
+            let caller = verified_hook_caller(peer_pid, session).await?;
+            let Some(caller) = caller else {
+                return Ok(None);
+            };
+            let sessions = self.native_sessions().await?;
+            let mut matches = sessions
+                .iter()
+                .filter(|identity| identity.agent_label == "claude" && identity.id == session);
+            let Some(identity) = matches.next() else {
+                return Ok(None);
+            };
+            if matches.next().is_some() {
+                return Ok(None);
+            }
+            let Ok(observed) = resolve_claude(&self.socket, &identity.target).await else {
+                return Ok(None);
+            };
+            if observed.continuity_only
+                || observed.identity.id != session
+                || observed.foreground.pid != caller
+                || observed.version.as_deref() != Some("2.1.348")
+                || verified_hook_caller(peer_pid, session).await? != Some(caller)
+            {
+                return Ok(None);
+            }
+            Ok(Some(ForegroundClaudePrompt {
+                identity: observed.identity,
+                process_id: observed.foreground.pid,
+                process_generation: observed.foreground.generation,
+            }))
+        })
+    }
+
     fn receipt_session_match<'a>(
         &'a self,
         session_id: &'a str,
@@ -280,8 +320,16 @@ fn claude_socket(process_id: u32) -> Option<PathBuf> {
     candidates.into_iter().next()
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn claude_process_config(pid: u32) -> Option<PathBuf> {
+    claude_process_environment(pid, |entries| claude_config_from_environment(entries))?
+}
+
+#[cfg(target_os = "linux")]
+fn claude_process_environment<T>(
+    pid: u32,
+    read: impl FnOnce(&mut dyn Iterator<Item = &[u8]>) -> T,
+) -> Option<T> {
     use std::io::Read as _;
 
     const MAX_ENV_BYTES: u64 = 1024 * 1024;
@@ -294,11 +342,14 @@ fn claude_process_config(pid: u32) -> Option<PathBuf> {
     if bytes.len() as u64 > MAX_ENV_BYTES || bytes.last() != Some(&0) {
         return None;
     }
-    claude_config_from_environment(bytes[..bytes.len() - 1].split(|byte| *byte == 0))
+    Some(read(&mut bytes[..bytes.len() - 1].split(|byte| *byte == 0)))
 }
 
 #[cfg(target_os = "macos")]
-fn claude_process_config(pid: u32) -> Option<PathBuf> {
+fn claude_process_environment<T>(
+    pid: u32,
+    read: impl FnOnce(&mut dyn Iterator<Item = &[u8]>) -> T,
+) -> Option<T> {
     use std::os::unix::ffi::OsStrExt as _;
 
     use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
@@ -311,7 +362,40 @@ fn claude_process_config(pid: u32) -> Option<PathBuf> {
         ProcessRefreshKind::nothing().with_environ(UpdateKind::Always),
     );
     let process = system.process(pid)?;
-    claude_config_from_environment(process.environ().iter().map(|entry| entry.as_bytes()))
+    Some(read(
+        &mut process.environ().iter().map(|entry| entry.as_bytes()),
+    ))
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn claude_hook_session_marker<'a>(
+    entries: impl IntoIterator<Item = &'a [u8]>,
+    session: &str,
+) -> bool {
+    let mut markers = entries
+        .into_iter()
+        .filter_map(|entry| entry.strip_prefix(b"CLAUDE_CODE_SESSION_ID="));
+    markers.next() == Some(session.as_bytes()) && markers.next().is_none()
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+async fn verified_hook_caller(
+    peer_pid: u32,
+    session: &str,
+) -> Result<Option<u32>, HostUnavailable> {
+    let session = session.to_owned();
+    tokio::task::spawn_blocking(move || {
+        if claude_process_environment(peer_pid, |entries| {
+            claude_hook_session_marker(entries, &session)
+        }) != Some(true)
+        {
+            return None;
+        }
+        let caller = claude_hook_registration(peer_pid)?;
+        (caller.session_id == session).then_some(caller.pid)
+    })
+    .await
+    .map_err(|_| HostUnavailable)
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -349,6 +433,7 @@ struct ClaudeRegistration {
     pid: u32,
     session_id: String,
     messaging_socket_path: Option<PathBuf>,
+    version: Option<String>,
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -468,6 +553,7 @@ pub(crate) struct ClaudeObservation {
     pub(crate) identity: NativeSessionIdentity,
     foreground: ClaudeForeground,
     pub(crate) continuity_only: bool,
+    version: Option<String>,
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -586,6 +672,7 @@ async fn resolve_claude_at(
         identity: crate::observation::claude_identity(target, confirmed.session_id),
         foreground: observed,
         continuity_only: peer.is_none(),
+        version: confirmed.version,
     })
 }
 
@@ -632,7 +719,12 @@ fn parent_process(pid: u32) -> Option<u32> {
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
-fn claude_hook_matches(mut peer: u32, id: &str) -> Option<bool> {
+fn claude_hook_matches(peer: u32, id: &str) -> Option<bool> {
+    claude_hook_registration(peer).map(|registration| registration.session_id == id)
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn claude_hook_registration(mut peer: u32) -> Option<ClaudeRegistration> {
     #[cfg(target_os = "macos")]
     let uid = macos_worker_effective_uid()?;
     #[cfg(target_os = "linux")]
@@ -647,7 +739,7 @@ fn claude_hook_matches(mut peer: u32, id: &str) -> Option<bool> {
         if let Some(config) = claude_process_config(peer)
             && let Ok((registration, _)) = read_claude_registration(&config, peer, uid)
         {
-            return Some(registration.session_id == id);
+            return Some(registration);
         }
         peer = parent_process(peer)?;
     }
@@ -844,6 +936,7 @@ mod tests {
             .env_clear()
             .env("HOME", dir.path())
             .env("CLAUDE_CONFIG_DIR", &config)
+            .env("CLAUDE_CODE_SESSION_ID", "old-session")
             .spawn()
             .unwrap();
         let mut ready = String::new();
@@ -852,6 +945,13 @@ mod tests {
             .unwrap();
         assert_eq!(ready, "ready\n");
         let result = claude_process_config(child.id());
+        let marker_matches = |session| {
+            claude_process_environment(child.id(), |entries| {
+                claude_hook_session_marker(entries, session)
+            })
+        };
+        assert_eq!(marker_matches("old-session"), Some(true));
+        assert_eq!(marker_matches("new-session"), Some(false));
         drop(child.stdin.take());
         child.wait().unwrap();
         assert_eq!(result, Some(config));
