@@ -1098,3 +1098,6 @@ cli-error-macos-keychain-save =
         [true] macOS が認証のための対話を許可しませんでした。GUI の端末からキーリングを確認してください。
        *[false] このセッションからキーリングを利用できるか確認してください。
     } 再試行する前に azami config explain で選ばれる資格情報を確認してください。
+
+worker-continuation-moved = Azami は { $address } の席を使用中の Claude の会話ブランチに移しました。
+worker-continuation-conflict = 使用中の Claude の会話ブランチには別のメンバーがいるため、Azami は { $address } の席を維持しました。

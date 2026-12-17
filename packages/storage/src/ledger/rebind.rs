@@ -278,7 +278,7 @@ impl Storage {
     }
 }
 
-async fn append_rebind(
+pub(super) async fn append_rebind(
     tx: &mut LedgerWriteTx,
     request: &MemberRebind<'_>,
     entry: NewLedgerEvent,
@@ -303,7 +303,12 @@ async fn append_rebind(
     };
     run.apply(&entry.event)
         .map_err(|_| LedgerError::TargetSessionIneligible)?;
-    require_active(tx, GatedEventKind::MemberRebound.name(), SCHEMA_VERSION).await?;
+    let version = if matches!(actor, SeatingActor::EnrolledWorker { .. }) {
+        CONTINUATION_REBIND_VERSION
+    } else {
+        SCHEMA_VERSION
+    };
+    require_active(tx, GatedEventKind::MemberRebound.name(), version).await?;
     let mut sequences = vec![append(tx.connection(), &entry, Some(actor), None, None).await?];
     if !heads.is_empty() {
         require_active(
@@ -346,11 +351,16 @@ async fn append_rebind(
         sequences.push(append(tx.connection(), &successor, None, None, None).await?);
         continued.push((task, DeliveryId(id)));
     }
+    let cross_pane = old.pane_id != request.destination.pane_id;
     if !notices.is_empty() {
         require_active(
             tx,
             GatedEventKind::MessageNoticeRebound.name(),
-            SCHEMA_VERSION,
+            if cross_pane {
+                CROSS_PANE_NOTICE_VERSION
+            } else {
+                SCHEMA_VERSION
+            },
         )
         .await?;
     }
@@ -372,6 +382,7 @@ async fn append_rebind(
                 transition: RunTransition::RebindMessageNotice {
                     delivery: delivery.clone(),
                     predecessor: predecessor.clone(),
+                    source_pane: cross_pane.then(|| old.pane_id.clone()),
                     destination: request.destination.clone(),
                 },
             },
@@ -407,7 +418,7 @@ fn recorded_rebind(
     rebind_outcome(rows, index, range.last_sequence)
 }
 
-fn finish_observed<G: Send + 'static>(
+pub(super) fn finish_observed<G: Send + 'static>(
     guard: G,
     complete: impl Future<Output = Result<(), LedgerError>> + Send + 'static,
 ) -> tokio::task::JoinHandle<Result<(), LedgerError>> {

@@ -10,6 +10,7 @@ pub struct SessionObservation {
     pub agent_runtime_id: Option<String>,
     pub activity: Option<String>,
     pub continuity_only: bool,
+    pub foreground_launch: Option<String>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -32,8 +33,18 @@ impl PaneObservation {
             .map(|session| session.session_id.as_str())
     }
 
+    pub(crate) fn foreground_launch(&self) -> Option<&str> {
+        self.session
+            .as_ref()
+            .and_then(|session| session.foreground_launch.as_deref())
+    }
+
     fn is_valid(&self) -> bool {
-        !self.pane_id.is_empty() && self.session_id().is_none_or(|id| !id.is_empty())
+        !self.pane_id.is_empty()
+            && self.session_id().is_none_or(|id| !id.is_empty())
+            && self.foreground_launch().is_none_or(|launch| {
+                launch.len() == 64 && launch.bytes().all(|byte| byte.is_ascii_hexdigit())
+            })
     }
 }
 
@@ -329,7 +340,9 @@ impl ObservationProjection {
         received_tick: Instant,
     ) -> ProjectedPane {
         let matching_binding = self.panes.get(&pane.pane_id).filter(|previous| {
-            self.current && previous.observation.session_id() == pane.session_id()
+            self.current
+                && previous.observation.session_id() == pane.session_id()
+                && previous.observation.foreground_launch() == pane.foreground_launch()
         });
         let revision = matching_binding.map_or_else(
             || BindingRevision {
@@ -362,6 +375,7 @@ mod tests {
             label: None,
             session: Some(SessionObservation {
                 continuity_only: false,
+                foreground_launch: None,
                 session_id: session_id.into(),
                 agent_runtime_id: None,
                 activity: None,

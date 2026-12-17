@@ -24,7 +24,8 @@ async fn status_reports_open_confirmation_while_the_child_has_not_acknowledged()
         &fixture.status,
         &fixture.intake_fault,
     );
-    let supervise = serve_host(&mut requests, &mut child, &activation);
+    let (_use_sender, mut uses) = mpsc::channel(1);
+    let supervise = serve_host(&mut requests, &mut uses, &mut child, &activation);
     let inspect = async {
         send(
             &mut peer,
@@ -386,9 +387,13 @@ async fn installer_disconnect_before_commit_leaves_the_old_child() {
 #[test]
 fn new_child_defaults_to_v1_for_old_hosts() {
     assert_eq!(child_version(None).unwrap(), LEGACY_CHILD_VERSION);
-    assert_eq!(child_version(Some("2".as_ref())).unwrap(), CHILD_VERSION);
+    assert_eq!(
+        child_version(Some("2".as_ref())).unwrap(),
+        LATE_RECEIPT_CHILD_VERSION
+    );
+    assert_eq!(child_version(Some("3".as_ref())).unwrap(), CHILD_VERSION);
     assert!(matches!(
-        child_version(Some("3".as_ref())),
+        child_version(Some("4".as_ref())),
         Err(Error::ChildProtocolMismatch)
     ));
 }

@@ -32,7 +32,7 @@ async fn stalled_postgres_connection_keeps_the_supplied_deadline_cause() {
 // SQLite connection and migration
 
 const STARTUP: MigrationMode = MigrationMode::Startup {
-    budget: Duration::from_secs(10),
+    budget: azami_storage::MIGRATION_STARTUP_BUDGET,
 };
 
 #[tokio::test]

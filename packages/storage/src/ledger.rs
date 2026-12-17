@@ -24,6 +24,7 @@ use member_entry::{MemberWriteAdmission, MemberWriteOutcome, admit_member_write_
 // storage names. See tests/fixtures/v0.0.2/README.md before renaming fields.
 mod cancellation;
 pub use cancellation::CancellationOffer;
+pub mod continuation;
 mod enrolled_seats;
 pub(super) mod rebind;
 use enrolled_seats::occupied_panes;
@@ -46,6 +47,8 @@ use seating::{
 const SCHEMA_VERSION: i64 = 1;
 const ENROLLED_CREATE_VERSION: i64 = 2;
 const FENCED_OFFER_VERSION: i64 = 2;
+const CONTINUATION_REBIND_VERSION: i64 = 2;
+const CROSS_PANE_NOTICE_VERSION: i64 = 2;
 const NATIVE_BIND_VERSION: i64 = 2;
 const PAYLOAD_SIZE_DEFERRAL_VERSION: i64 = 2;
 const DETAILED_DEFERRAL_VERSION: i64 = 3;
@@ -2519,6 +2522,15 @@ fn matching_delivery_retry(recorded: &NewLedgerEvent, retry: &NewLedgerEvent) ->
     }
 }
 
+fn event_envelope_version(transition: &RunTransition, actor_kind: Option<&str>) -> i64 {
+    match (transition, actor_kind) {
+        (RunTransition::MemberRebound { .. }, Some("enrolled_worker_continuation")) => {
+            CONTINUATION_REBIND_VERSION
+        }
+        _ => transition_schema_version(transition),
+    }
+}
+
 fn transition_schema_version(transition: &RunTransition) -> i64 {
     if matches!(transition, RunTransition::StartWithSeating { start, name: Some(_), .. }
         if start.enrolled_create.is_some())
@@ -2530,6 +2542,10 @@ fn transition_schema_version(transition: &RunTransition) -> i64 {
     }
 
     match transition {
+        RunTransition::RebindMessageNotice {
+            source_pane: Some(_),
+            ..
+        } => CROSS_PANE_NOTICE_VERSION,
         RunTransition::BindDeliverySession {
             native_session_id: Some(_),
             ..
@@ -2619,6 +2635,12 @@ async fn append(
     let (kind, task) = transition_fields(transition);
     let (actor_kind, operator_id, member, role, session_id) = match actor {
         Some(SeatingActor::EnrolledWorker { node_id })
+            if entry.node_id.as_ref() == Some(node_id)
+                && matches!(transition, RunTransition::MemberRebound { .. }) =>
+        {
+            (Some("enrolled_worker_continuation"), None, None, None, None)
+        }
+        Some(SeatingActor::EnrolledWorker { node_id })
             if entry.node_id.as_ref() == Some(node_id) =>
         {
             (Some("enrolled_worker_create"), None, None, None, None)
@@ -2691,7 +2713,7 @@ async fn append(
             seating::INTENT_VERSION,
             seating::encode_intent(&facts, digest)?,
         ),
-        (None, None) => (transition_schema_version(transition), facts),
+        (None, None) => (event_envelope_version(transition, actor_kind), facts),
         (Some(_), Some(_)) => return Err(LedgerError::InvalidEvent),
     };
     write_secrets::validate(entry, [operator_id, member, role, session_id], &data)?;
@@ -4350,7 +4372,7 @@ impl EventRow {
             )
         }
         .map_err(|_| LedgerError::InvalidEvent)?;
-        if transition_schema_version(&transition) != self.schema_version {
+        if event_envelope_version(&transition, self.actor_kind.as_deref()) != self.schema_version {
             return Err(LedgerError::InvalidEvent);
         }
         Ok(transition)
@@ -4361,6 +4383,16 @@ impl EventRow {
             SCHEMA_VERSION => (self.decode_event_facts()?, None, None),
             ENROLLED_CREATE_VERSION
                 if self.event_type == GatedEventKind::RunStartedWithName.name() =>
+            {
+                (self.decode_event_facts()?, None, None)
+            }
+            CROSS_PANE_NOTICE_VERSION
+                if self.event_type == GatedEventKind::MessageNoticeRebound.name() =>
+            {
+                (self.decode_event_facts()?, None, None)
+            }
+            CONTINUATION_REBIND_VERSION
+                if self.event_type == GatedEventKind::MemberRebound.name() =>
             {
                 (self.decode_event_facts()?, None, None)
             }
@@ -4464,6 +4496,13 @@ impl EventRow {
         ) {
             (Some("enrolled_worker_create"), None, None, None, None)
                 if is_seating_event(&transition) =>
+            {
+                Some(SeatingActor::EnrolledWorker {
+                    node_id: self.node_id.clone().ok_or(LedgerError::InvalidEvent)?,
+                })
+            }
+            (Some("enrolled_worker_continuation"), None, None, None, None)
+                if matches!(transition, RunTransition::MemberRebound { .. }) =>
             {
                 Some(SeatingActor::EnrolledWorker {
                     node_id: self.node_id.clone().ok_or(LedgerError::InvalidEvent)?,

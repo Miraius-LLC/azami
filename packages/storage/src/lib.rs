@@ -17,7 +17,6 @@ pub mod test_fixtures;
 mod workers;
 
 pub use ledger::event_registry::{LedgerReaderLease, ReaderRenewalFailure};
-pub use ledger::managed_restart;
 pub use ledger::member_entry::{
     MemberEntryAccess, MemberEntryAuthorization, MemberEntryQuery, MemberPlacement,
     MemberReadScope, MemberTaskSelection, MemberWriteAdmission, MemberWriteOutcome,
@@ -32,6 +31,7 @@ pub use ledger::{
     LedgerCommandResult, LedgerError, LedgerEvent, MessageNoticeOffer, NewLedgerEvent,
     SeatingCommand, seating_entries,
 };
+pub use ledger::{continuation, managed_restart};
 #[doc(hidden)]
 pub use postgres::{PostgresTestTargetError, test_postgres_url};
 pub use workers::{WorkerPairingOutcome, WorkerRegistryError};
@@ -189,6 +189,9 @@ impl Storage {
         .map_err(|failure| StorageError::Migrate(self.backend(), failure))
     }
 }
+
+/// Startup budget for connecting and applying the shipped fresh Ledger migrations.
+pub const MIGRATION_STARTUP_BUDGET: Duration = Duration::from_secs(11);
 
 /// Which migration path authorized the database update.
 #[derive(Debug, Clone, Copy)]

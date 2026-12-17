@@ -2,6 +2,8 @@
 
 mod catalog;
 mod connection;
+#[cfg(unix)]
+pub mod continuation;
 mod delivery;
 pub mod diagnostics;
 mod host;
