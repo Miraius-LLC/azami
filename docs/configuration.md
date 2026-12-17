@@ -170,11 +170,17 @@ uses it.
   trace that published path to its source.
 
 If these inputs do not select a socket, check `HERDR_SOCKET_PATH` in the
-same process environment. Azami then looks for `herdr/herdr.sock` under
-absolute `XDG_CONFIG_HOME` or, otherwise, `$HOME/.config`. If that path
-is absent and `herdr/sessions/main/herdr.sock` exists as a Unix socket
-under the same directory, Azami selects the `main` session. Setup, new
-Worker service registrations, and Worker startup share this default.
+same process environment, followed by `HERDR_SESSION`. The session
+`default` selects the unnamed socket. A named session selects
+`herdr/sessions/<name>/herdr.sock` under absolute `XDG_CONFIG_HOME` or,
+otherwise, `$HOME/.config`. If that session is unavailable, Azami reports
+a failure. `HERDR_CONFIG_PATH` only changes Herdr's configuration file.
+
+With no explicit selection Azami uses `herdr/herdr.sock` under the same
+directory. If the unnamed path is missing, is not a Unix socket, or has
+no listener, Azami can select `herdr/sessions/main/herdr.sock` when it
+exists as a Unix socket. Setup and worker install verify the selected
+endpoint before using it to register a service.
 
 ## Repository policy
 
