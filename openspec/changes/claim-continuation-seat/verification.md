@@ -32,6 +32,12 @@ case for a Claude-generated completion notification in the foreground.
 It did not establish a general discriminator for provider-generated
 notifications.
 
+A second run compared the completion event with an explicit native
+prompt on B. Both had the same hook fields listed in the submission
+origin comparison, a prompt ID, and a shell session marker matching
+the hook session. The completion type was visible in the prompt text.
+The hook supplied no separate origin field.
+
 ## Submission origin comparison
 
 Use the disposable macOS setup from the
