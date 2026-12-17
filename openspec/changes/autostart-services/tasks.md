@@ -18,6 +18,8 @@
 
 - [x] 1.11 Parse nested login-time LWCR blocks, verify sanitized running/PID/arguments/path evidence, and reject restart/uninstall when missing PID does not prove a stopped process. Record operator-observed daily reboot and Formation round-trip acceptance.
 
+- [x] 1.12 Refresh the owned Worker PATH on repeat install. Verify both managers, unchanged PATH, and preserved running or stopped state.
+
 ## 2. Linux Worker
 
 - [x] 2.1 Add session-scoped systemd Worker lifecycle using shared ownership, provider and build evidence; mock command construction, conflicts, partial state, graceful restart, failures and retained uninstall on macOS. Preserve macOS behavior and document journal/linger guidance.

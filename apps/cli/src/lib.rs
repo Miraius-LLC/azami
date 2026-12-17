@@ -259,7 +259,7 @@ pub enum ServerCommand {
 pub enum WorkerCommand {
     /// Run the enrolled Node Worker.
     Start,
-    /// Start the enrolled Worker at login in this user session.
+    /// Start the enrolled Worker at login or refresh its saved PATH.
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     Install {
         /// Preserve this executable entry for future restarts.

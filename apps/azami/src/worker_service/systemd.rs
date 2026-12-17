@@ -248,15 +248,33 @@ pub(super) async fn start(paths: &Paths, manager: &impl Manager) -> Result<(), E
     if receipt_running(&manifest.plan)? {
         return Err(Error::ForegroundWorker);
     }
-    enable(paths)?;
+    refresh_registration(paths, manager, true, true).await
+}
+
+pub(super) async fn refresh_registration(
+    paths: &Paths,
+    manager: &impl Manager,
+    enabled: bool,
+    start_worker: bool,
+) -> Result<(), Error> {
+    if enabled {
+        enable(paths)?;
+    }
     manager.action(&["daemon-reload".into()])?;
-    owned(paths, manager)?;
+    let (manifest, _) = owned(paths, manager)?;
+    if !start_worker {
+        return Ok(());
+    }
+    let manifest = manifest.ok_or(Error::ConfigurationInvalid)?;
+    if receipt_running(&manifest.plan)? {
+        return Err(Error::ForegroundWorker);
+    }
     manager
         .action(&["start".into(), paths.label.clone()])
         .map_err(|_| Error::StartFailed)?;
     wait_started(paths, manager).await
 }
-async fn stop(paths: &Paths, manager: &impl Manager) -> Result<(), Error> {
+pub(super) async fn stop(paths: &Paths, manager: &impl Manager) -> Result<(), Error> {
     owned(paths, manager)?;
     // --no-block avoids waiting for the stop job inside systemctl. The poll
     // window is checked between observations; each manager call has its own

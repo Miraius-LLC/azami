@@ -1,4 +1,5 @@
 use super::*;
+use std::cell::{Cell, RefCell};
 
 #[test]
 fn path_keeps_absolute_entries_in_order_without_cwd_fallback() {
@@ -100,9 +101,17 @@ async fn repeat_install_preserves_saved_registration_and_process_state() {
         working_directory: None,
     };
     let manager = NoManager;
-    let result = apply_action(&paths, &manager, None, &command, true, Language::English)
-        .await
-        .unwrap();
+    let result = apply_action(
+        &paths,
+        &manager,
+        None,
+        &command,
+        true,
+        Language::English,
+        Some(OsStr::new("/saved/cli path")),
+    )
+    .await
+    .unwrap();
     assert_eq!(result.plan, Some(plan.clone()));
     assert_eq!(result.pid, None);
     assert!(
@@ -118,7 +127,8 @@ async fn repeat_install_preserves_saved_registration_and_process_state() {
             Some(Path::new("/different/config.toml")),
             &command,
             true,
-            Language::English
+            Language::English,
+            Some(OsStr::new("/different/bin")),
         )
         .await,
         Err(Failure::Service(Error::DefinitionConflict))
@@ -159,8 +169,16 @@ async fn repeat_install_reports_a_missing_saved_executable_without_changing_regi
         executable: None,
         working_directory: None,
     };
-    let Err(failure) =
-        apply_action(&paths, &NoManager, None, &action, true, Language::English).await
+    let Err(failure) = apply_action(
+        &paths,
+        &NoManager,
+        None,
+        &action,
+        true,
+        Language::English,
+        None,
+    )
+    .await
     else {
         panic!("repeat install must fail while the saved executable is unavailable");
     };
@@ -204,11 +222,142 @@ async fn missing_codex_is_json_diagnostic_not_registration_failure() {
     assert_eq!(json["installed"], true);
     assert_eq!(json["codex_executable"], serde_json::Value::Null);
     assert_eq!(json["codex_delivery"], "unavailable");
-    assert_eq!(json["codex_repair_commands"][0], "azami worker uninstall");
-    assert_eq!(json["codex_repair_commands"][1], "azami worker install");
+    assert_eq!(
+        json["codex_repair_commands"],
+        serde_json::json!(["azami worker install"])
+    );
     for language in [Language::English, Language::Japanese] {
         let message = azami_cli::service_message(language, "codex-unavailable");
-        assert!(message.contains("azami worker uninstall"));
         assert!(message.contains("azami worker install"));
+        assert!(message.contains("azami worker install"));
+    }
+}
+
+struct RefreshManager<'a> {
+    paths: &'a Paths,
+    loaded: Cell<bool>,
+    running: Cell<bool>,
+    actions: RefCell<Vec<String>>,
+}
+
+impl Manager for RefreshManager<'_> {
+    fn inspect(&self, paths: &Paths) -> Result<Option<Job>, Error> {
+        if !self.loaded.get() {
+            return Ok(None);
+        }
+        let bytes = fs::read(paths.manifest()).unwrap();
+        let manifest: Manifest = serde_json::from_slice(&bytes).unwrap();
+        Ok(Some(Job {
+            path: paths.plist.clone(),
+            arguments: arguments(paths, &manifest.plan)?,
+            pid: self.running.get().then_some(123),
+            state: if self.running.get() {
+                "running"
+            } else {
+                "stopped"
+            }
+            .into(),
+        }))
+    }
+
+    fn action(&self, args: &[String]) -> Result<(), Error> {
+        self.actions.borrow_mut().push(args[0].clone());
+        match args[0].as_str() {
+            "kill" | "stop" => self.running.set(false),
+            "bootout" => self.loaded.set(false),
+            "daemon-reload" => self.loaded.set(self.paths.plist.exists()),
+            "bootstrap" | "start" => {
+                self.loaded.set(true);
+                self.running.set(true);
+            }
+            action => panic!("unexpected manager action: {action}"),
+        }
+        Ok(())
+    }
+
+    fn enabled(&self, _: &Paths) -> Result<Option<bool>, Error> {
+        if self.paths.platform == Platform::Linux {
+            let link = self
+                .paths
+                .plist
+                .parent()
+                .unwrap()
+                .join("default.target.wants")
+                .join(&self.paths.label);
+            return Ok(Some(link.is_symlink()));
+        }
+        Ok(Some(true))
+    }
+}
+
+#[tokio::test]
+async fn repeat_install_refreshes_only_path_and_preserves_running_or_stopped_state() {
+    let command = WorkerCommand::Install {
+        executable: None,
+        working_directory: None,
+    };
+    for platform in [Platform::Mac, Platform::Linux] {
+        for running in [false, true] {
+            let (_temp, mut paths, mut plan) = fixture();
+            paths.platform = platform;
+            plan.config = Some(paths.home.join("saved.toml"));
+            plan.environment.insert(
+                "XDG_RUNTIME_DIR".into(),
+                string(&paths.home.join("runtime")).unwrap(),
+            );
+            {
+                let _lock = lock(&paths).unwrap();
+                prepare_files(&paths, &plan).unwrap();
+            }
+            if platform == Platform::Linux {
+                let wants = paths.plist.parent().unwrap().join("default.target.wants");
+                fs::create_dir(&wants).unwrap();
+                std::os::unix::fs::symlink(&paths.plist, wants.join(&paths.label)).unwrap();
+            }
+            let original = fs::read(&paths.plist).unwrap();
+            let manager = RefreshManager {
+                paths: &paths,
+                loaded: Cell::new(true),
+                running: Cell::new(running),
+                actions: RefCell::new(Vec::new()),
+            };
+            let result = apply_action(
+                &paths,
+                &manager,
+                None,
+                &command,
+                true,
+                Language::English,
+                Some(OsStr::new("relative:/new/tool bin::/usr/bin")),
+            )
+            .await
+            .unwrap();
+
+            plan.environment
+                .insert("PATH".into(), "/new/tool bin:/usr/bin".into());
+            assert_eq!(result.plan, Some(plan.clone()));
+            assert_eq!(
+                fs::read(&paths.plist).unwrap(),
+                plist(&paths, &plan).unwrap()
+            );
+            assert!(
+                result
+                    .retained_files
+                    .iter()
+                    .any(|path| fs::read(path).ok().as_ref() == Some(&original))
+            );
+            assert_eq!(result.pid.is_some(), running);
+            assert_eq!(result.enabled, Some(true));
+            let actions = manager.actions.borrow();
+            assert_eq!(
+                actions.iter().any(|action| action
+                    == if platform == Platform::Mac {
+                        "bootstrap"
+                    } else {
+                        "start"
+                    }),
+                running
+            );
+        }
     }
 }

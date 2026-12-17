@@ -3,6 +3,7 @@
 //! No manager output is forwarded: it can contain inherited environment values.
 use std::{
     collections::BTreeMap,
+    ffi::OsStr,
     fs::{self, File, OpenOptions},
     io::{Read, Write},
     os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt},
@@ -589,19 +590,66 @@ fn prepare_files(paths: &Paths, plan: &Plan) -> Result<(), Error> {
     )?;
     prepare_logs(paths)?;
     let content = plist(paths, plan)?;
-    let manifest = Manifest {
-        schema: 1,
-        label: paths.label.clone(),
-        plist_sha256: digest(&content),
-        plan: plan.clone(),
-    };
-    let record = serde_json::to_vec_pretty(&manifest).map_err(|_| Error::OperationFailed)?;
+    let record = manifest_record(paths, plan, &content)?;
     match read_private(&paths.manifest(), paths.uid)? {
         Some(existing) if existing == record => {}
         Some(_) => return Err(Error::DefinitionConflict),
         None => create_new_file(&paths.manifest(), &record)?,
     }
     create_new_file(&paths.plist, &content)
+}
+
+fn manifest_record(paths: &Paths, plan: &Plan, content: &[u8]) -> Result<Vec<u8>, Error> {
+    let manifest = Manifest {
+        schema: 1,
+        label: paths.label.clone(),
+        plist_sha256: digest(content),
+        plan: plan.clone(),
+    };
+    serde_json::to_vec_pretty(&manifest).map_err(|_| Error::OperationFailed)
+}
+
+async fn refresh_path(
+    paths: &Paths,
+    manager: &impl Manager,
+    plan: &Plan,
+    job: Option<&Job>,
+    resume: bool,
+) -> Result<Option<PathBuf>, Error> {
+    let running = job.is_some_and(|job| job.pid.is_some());
+    if !running && job.is_some_and(|job| job.state != "stopped") {
+        return Err(Error::ManagerUnavailable);
+    }
+    if !running && receipt_running(plan)? {
+        return Err(Error::ForegroundWorker);
+    }
+    let definition = plist(paths, plan)?;
+    let record = manifest_record(paths, plan, &definition)?;
+    let enabled = manager.enabled(paths)?;
+
+    if paths.platform == Platform::Linux {
+        if job.is_some() {
+            systemd::stop(paths, manager).await?;
+        }
+    } else {
+        stop(paths, manager, STOP_BUDGET).await?;
+    }
+    owned(paths, manager)?;
+    let retained = retain_file(paths, &paths.plist)?;
+    // Keep an owned manifest throughout. A retry can repair a missing
+    // definition using the saved settings, even after interruption.
+    atomic_write(&paths.manifest(), &record)?;
+    create_new_file(&paths.plist, &definition)?;
+    if paths.platform == Platform::Linux {
+        systemd::refresh_registration(paths, manager, false, resume).await?;
+    } else if resume {
+        let result = start(paths, manager).await;
+        if enabled == Some(false) {
+            manager.action(&["disable".into(), paths.target()])?;
+        }
+        result?;
+    }
+    Ok(retained)
 }
 
 async fn stop_process(
@@ -828,7 +876,7 @@ async fn verify_install_provider(
 
 const MINIMAL_PATH: &str = "/usr/bin:/bin:/usr/sbin:/sbin";
 
-fn service_path(value: Option<&std::ffi::OsStr>) -> Result<String, Error> {
+fn service_path(value: Option<&OsStr>) -> Result<String, Error> {
     let entries = value
         .map(std::env::split_paths)
         .into_iter()
@@ -901,6 +949,7 @@ async fn plan(
     config: Option<&Path>,
     executable: Option<&Path>,
     working_directory: Option<&Path>,
+    path: String,
 ) -> Result<Plan, Failure> {
     let cwd = std::env::current_dir().map_err(|_| Failure::Service(Error::ConfigurationInvalid))?;
     let xdg = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from);
@@ -974,10 +1023,7 @@ async fn plan(
             "HOME".into(),
             string(&paths.home).map_err(Failure::Service)?,
         ),
-        (
-            "PATH".into(),
-            service_path(std::env::var_os("PATH").as_deref()).map_err(Failure::Service)?,
-        ),
+        ("PATH".into(), path),
         (
             WORKER_PROVIDER_SOCKET_ENV.into(),
             string(&provider_socket).map_err(Failure::Service)?,
@@ -1130,10 +1176,7 @@ async fn describe_registration(
         plan: manifest.as_ref().map(|manifest| manifest.plan.clone()),
         codex_delivery,
         codex_repair_commands: if manifest.is_some() && codex_executable.is_none() {
-            vec![
-                "azami worker uninstall".into(),
-                "azami worker install".into(),
-            ]
+            vec!["azami worker install".into()]
         } else {
             Vec::new()
         },
@@ -1324,7 +1367,17 @@ pub(super) async fn run(
     }
     let paths = Paths::new(home, uid, LABEL.into());
     let manager = systemd::NativeManager(paths.platform);
-    let result = apply_action(&paths, &manager, config, action, json, language).await?;
+    let path = std::env::var_os("PATH");
+    let result = apply_action(
+        &paths,
+        &manager,
+        config,
+        action,
+        json,
+        language,
+        path.as_deref(),
+    )
+    .await?;
     render_status(std::io::stdout().lock(), &result, json, language).map_err(Failure::OutputFailed)
 }
 
@@ -1335,6 +1388,7 @@ async fn apply_action(
     action: &WorkerCommand,
     json: bool,
     language: Language,
+    path: Option<&OsStr>,
 ) -> Result<Status, Failure> {
     if matches!(action, WorkerCommand::Status) {
         return status(paths, manager).await.map_err(Failure::Service);
@@ -1348,6 +1402,8 @@ async fn apply_action(
             working_directory,
         } => {
             let (saved, job) = owned(paths, manager).map_err(Failure::Service)?;
+            let path = service_path(path).map_err(Failure::Service)?;
+            let mut path_changed = false;
             let plan = if let Some(saved) = &saved {
                 check_install_overrides(
                     &saved.plan,
@@ -1361,13 +1417,17 @@ async fn apply_action(
                         path: format!("{:?}", saved.plan.executable),
                     }));
                 }
-                saved.plan.clone()
+                let mut plan = saved.plan.clone();
+                path_changed = plan.environment.get("PATH") != Some(&path);
+                plan.environment.insert("PATH".into(), path);
+                plan
             } else {
                 plan(
                     paths,
                     config,
                     executable.as_deref(),
                     working_directory.as_deref(),
+                    path,
                 )
                 .await?
             };
@@ -1375,18 +1435,9 @@ async fn apply_action(
             let message = |key| azami_cli::service_message(language, key);
             if json {
                 let mut output = std::io::stderr().lock();
-                if saved.is_some() {
-                    write_json(&mut output, &serde_json::json!({
-                        "service_path_source": "saved",
-                        "path_change_commands": ["azami worker uninstall", "azami worker install"]
-                    })).map_err(Failure::OutputFailed)?;
-                }
                 write_json(&mut output, &serde_json::json!({"service_plan": plan}))
                     .map_err(Failure::OutputFailed)?;
             } else {
-                if saved.is_some() {
-                    eprintln!("{}", message("saved-path"));
-                }
                 eprintln!("{}", message("plan"));
                 eprintln!(
                     "  executable: {}
@@ -1426,6 +1477,22 @@ async fn apply_action(
                 } else {
                     eprintln!("{} ({})", message("verified"), plan.provider_source);
                 }
+            }
+            if path_changed {
+                let resume = !has_definition || job.as_ref().is_some_and(|job| job.pid.is_some());
+                let retained = refresh_path(paths, manager, &plan, job.as_ref(), resume)
+                    .await
+                    .map_err(Failure::Service)?;
+                let mut result = describe_registration(paths, manager, false)
+                    .await
+                    .map_err(Failure::Service)?;
+                result.retained_files.extend(retained);
+                if !resume {
+                    result.install_outcome = Some(InstallOutcome::LeftStopped);
+                }
+                return Ok(result);
+            }
+            if saved.is_none() || !has_definition {
                 prepare_files(paths, &plan).map_err(Failure::Service)?;
                 start(paths, manager).await.map_err(Failure::Service)?;
             } else {
