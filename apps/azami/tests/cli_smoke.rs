@@ -632,6 +632,16 @@ fn executable_localizes_root_and_nested_help_using_display_precedence() {
             &["Read Worker deployment settings", "--config"][..],
         ),
         (
+            &["--lang", "en", "task", "wait", "--help"][..],
+            "ja",
+            &["azami task wait -p", "--after=0", "A new conversation"][..],
+        ),
+        (
+            &["--lang", "ja", "task", "wait", "--help"][..],
+            "en",
+            &["azami task wait -p", "--after=0", "新しい会話"][..],
+        ),
+        (
             &["--lang", "ja", "--help"][..],
             "en",
             &[
@@ -6672,8 +6682,11 @@ mod worker_connection {
             let listener = UnixListener::bind(&native_path).unwrap();
             let host = MessageFixtureHost {
                 path: native_path,
-                fail_first_socket: Arc::new(AtomicBool::new(true)),
+                fail_first_socket: Arc::new(AtomicBool::new(
+                    !fixture.database_url.starts_with("postgres"),
+                )),
             };
+            let codex_retry = fixture.database_url.starts_with("postgres");
             let observation_host = Box::new(host.clone());
             let timing = azami_config::WorkerDeployment::default().resolve().unwrap();
             let catalog = azami_worker::native_input::runtime_catalog(language).unwrap();
@@ -6692,6 +6705,7 @@ mod worker_connection {
             .unwrap()
             .with_delivery_offers();
             let worker_task = Box::pin(async move {
+                let first_store_mismatch = AtomicBool::new(codex_retry);
                 Box::pin(azami_worker::run_connection_with_worker_and_receipts(
                     &receiving_client,
                     timing,
@@ -6701,6 +6715,18 @@ mod worker_connection {
                     },
                     async |worker, gate, offer| {
                         wired.send((worker.clone(), offer.clone())).await.unwrap();
+                        if first_store_mismatch.swap(false, std::sync::atomic::Ordering::SeqCst) {
+                            assert_eq!(offer.notice_attempt, 1);
+                            worker.report_delivery_deferral(azami_client::ReportDeliveryDeferralRequest {
+                                command_id: format!("codex-store-fixture:{}", offer.delivery_id),
+                                delivery_id: offer.delivery_id,
+                                reason: azami_client::DeliveryDeferralReason::NoEligibleNativeRoute.into(),
+                                waiting_detail: azami_client::DeliveryWaitingDetail::CodexThreadMissing.into(),
+                                notice_retry_attempt: 1,
+                                ..Default::default()
+                            }).await?;
+                            return Ok(());
+                        }
                         if offer.notice_attempt == 2 {
                             allow_retry.acquire().await.unwrap().forget();
                         }
@@ -6731,7 +6757,13 @@ mod worker_connection {
                 assert_eq!(first.delivery_id, offer.delivery_id);
                 assert_eq!(first.notice_attempt, 1);
                 assert_eq!(offer.notice_attempt, 2);
-                assert_eq!(notice_lookup().await["notice_state"], "pending");
+                let waiting = notice_lookup().await;
+                if codex_retry {
+                    assert_eq!(waiting["notice_state"], "retrying");
+                    assert_eq!(waiting["notice_reason"], "codex_thread_missing");
+                } else {
+                    assert_eq!(waiting["notice_state"], "pending");
+                }
                 let hold_admission =
                     || proxy.hold_next("POST /azami.v1.WorkerService/BeginDeliveryInput ".into());
                 let paused = hold_admission();
@@ -8266,6 +8298,17 @@ mod worker_connection {
             .await
             .unwrap();
         let coordinator = Client::new(&fixture.origin, 4_000, credential).unwrap();
+        let wrong_team = coordinator
+            .abandon_delivery_input(azami_client::AbandonDeliveryInputRequest {
+                run_id: "run:another-team".into(),
+                delivery_id: "a1b2c3d4".into(),
+                reason: "Unconfirmed input".into(),
+                command_id: "abandon-outside-team".into(),
+                ..Default::default()
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(wrong_team.code(), "run_actor_required");
         for command_id in ["invalid\ncommand-id", "invalid\tcommand-id", "  "] {
             let error = coordinator
                 .create_task(azami_client::CreateAssignmentRequest {
@@ -9787,7 +9830,6 @@ mod worker_connection {
         let abandon = [
             "team",
             "abandon-input",
-            "--operator",
             "--team",
             run,
             "--delivery",
@@ -9797,8 +9839,9 @@ mod worker_connection {
             "--command-id",
             "abandon-fixture",
         ];
+        let operator_abandon: Vec<_> = abandon.iter().copied().chain(["--operator"]).collect();
         let (early, early_ja) = tokio::join!(
-            invoke("lead-pane", &abandon, None),
+            invoke("lead-pane", &operator_abandon, None),
             invoke_with_format("lead-pane", &["--lang", "ja"], &abandon, None),
         );
         let early = early.unwrap();
@@ -9848,21 +9891,44 @@ mod worker_connection {
         );
         tokio::time::sleep(remaining).await;
 
-        let abandoned = invoke("lead-pane", &abandon, None).await.unwrap();
+        let before = source_history().await;
+        let mut wrong_team = abandon;
+        wrong_team[3] = "run:another-team";
+        let (wrong_member, wrong_team) = tokio::join!(
+            invoke_seated("review-pane", &abandon),
+            invoke_seated("lead-pane", &wrong_team),
+        );
+        let wrong_member = wrong_member.unwrap();
+        let wrong_team = wrong_team.unwrap();
+        assert_eq!(wrong_member.status.code(), Some(6), "{wrong_member:?}");
+        assert!(!wrong_team.status.success(), "{wrong_team:?}");
+        assert_eq!(source_history().await, before);
+
+        let abandoned = invoke_seated("lead-pane", &abandon).await.unwrap();
         assert!(abandoned.status.success(), "{abandoned:?}");
         let outcome = String::from_utf8_lossy(&abandoned.stdout);
         assert!(
             outcome.contains(r#""delivery_id":"delivery:assign-input-fixture""#),
             "{outcome}"
         );
-        let replay = invoke("lead-pane", &abandon, None).await.unwrap();
+        let replay = invoke_seated("lead-pane", &abandon).await.unwrap();
         assert!(replay.status.success(), "{replay:?}");
         assert_eq!(replay.stdout, abandoned.stdout);
+        let mut another_command = abandon;
+        another_command[9] = "abandon-already-resolved";
+        let resolved = invoke_seated("lead-pane", &another_command).await.unwrap();
+        assert_eq!(resolved.status.code(), Some(5), "{resolved:?}");
+        let after = source_history().await;
+        let [event] = &after[before.len()..] else {
+            panic!("expected exactly one event after abandoning and replaying");
+        };
+        assert_eq!(event.entry.command_id.as_deref(), Some("abandon-fixture"));
+        assert_eq!(event.entry.actor.member.as_ref().unwrap().0, "leader");
         let status = operator_status().await;
         for field in [
             r#""abandoned_deliveries":1"#,
             r#""latest_pending_delivery":null"#,
-            r#""reason_code":"operator_reported_unknown_outcome""#,
+            r#""reason_code":"coordinator_reported_unknown_outcome""#,
             r#""detail":"The Worker could not confirm the input""#,
         ] {
             assert!(status.contains(field), "{status}");
@@ -9873,7 +9939,7 @@ mod worker_connection {
         assert!(inbox.contains(r#""delivery_abandonment":{"#), "{inbox}");
         assert!(!inbox.contains(r#""guidance""#), "{inbox}");
         assert!(
-            inbox.contains(r#""reason_code":"operator_reported_unknown_outcome""#),
+            inbox.contains(r#""reason_code":"coordinator_reported_unknown_outcome""#),
             "{inbox}"
         );
         let inbox_ja = invoke_with_format("lead-pane", &["--lang", "ja"], &coordinator_inbox, None)

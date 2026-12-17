@@ -1310,6 +1310,7 @@ pub(super) async fn wait_reader(
     binding: &mut Option<MemberConnectionBinding>,
     expected_placement: Option<&str>,
     wait_deadline: Instant,
+    checkpoint: &mut Option<super::open_wait_checkpoint::Checkpoint>,
 ) -> Result<Option<(MemberArgs, azami_client::formation_entry::ReportWaitStart)>, Failure> {
     let open = args.tasks.is_empty();
     let first = open && expected_placement.is_none();
@@ -1370,11 +1371,27 @@ pub(super) async fn wait_reader(
                 pinned = Some(prepared.scope.actors.clone());
             }
             let request = if first {
-                Some(azami_client::formation_entry::ReadOpenTaskWait {
+                let mut request = azami_client::formation_entry::ReadOpenTaskWait {
                     after: args.open_wait_after(&selected)?,
                     progress: args.progress,
                     ..Default::default()
-                })
+                };
+                if args.after.is_none()
+                    && checkpoint.is_none()
+                    && let [actor] = prepared.scope.actors.as_slice()
+                    && let Some(binding) = binding.as_ref()
+                {
+                    *checkpoint = super::open_wait_checkpoint::Checkpoint::load(
+                        &binding.origin,
+                        &selected,
+                        &actor.placement_event_id,
+                        args.progress,
+                    );
+                }
+                if let Some(checkpoint) = checkpoint {
+                    checkpoint.apply(&mut request);
+                }
+                Some(request)
             } else {
                 None
             };
@@ -1486,8 +1503,12 @@ pub(super) async fn rebind_member(
         as_member: String::new(),
     };
     let command_id = args.command_id();
+    let target = args.target.as_ref().map(|target| {
+        azami_formation::ShortReference::parse(target)
+            .map_or_else(|| target.clone(), |reference| reference.to_string())
+    });
     let lookup = args.operator && args.target.is_none() && command_id.is_some();
-    let intent = match (args.target.as_deref(), lookup) {
+    let intent = match (target.as_deref(), lookup) {
         (Some(target), _) => Intent::MemberRebind {
             member: &args.member,
             target,
@@ -1571,7 +1592,7 @@ pub(super) async fn rebind_member(
         let selected = actor(&proof)?;
         (proof, selected)
     };
-    let request = match (args.target.as_ref(), command_id.as_ref()) {
+    let request = match (target.as_ref(), command_id.as_ref()) {
         (target, Some(id)) => WireCommand::from(RebindMember {
             team_id: selected.run.clone(),
             member_id: args.member.clone(),
@@ -1596,10 +1617,13 @@ pub(super) async fn rebind_member(
     };
     let preview = format!("azami member rebind {member} --team {team}");
     let response = prepared.execute(request).await.map_err(|error| {
-        let inspect = if matches!(
+        let target_changed = matches!(
             error.code(),
             "target_session_ineligible" | "seat_binding_changed"
-        ) {
+        );
+        // A stale target can also be the result of an earlier successful
+        // request. Check an explicitly supplied Command ID before picking again.
+        let inspect = if target_changed && (args.command_id.is_none() || lookup || args.reconcile) {
             preview
         } else if args.operator
             && !lookup
@@ -1611,7 +1635,7 @@ pub(super) async fn rebind_member(
                 azami_cli::quote_shell_word(id)
             )
         } else if !args.operator
-            && let (Some(target), Some(id)) = (&args.target, &command_id)
+            && let (Some(target), Some(id)) = (&target, &command_id)
         {
             format!(
                 "{} --command-id {} --reconcile",

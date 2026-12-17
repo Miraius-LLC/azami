@@ -399,6 +399,7 @@ pub enum NativeRouteRejection {
     PeerPidMismatch,
     DeadlineExpired,
     NoBytesWritten,
+    CodexThreadMissing,
 }
 
 impl NativeRouteRejection {
@@ -411,6 +412,7 @@ impl NativeRouteRejection {
             Self::AgentSessionMismatch => "agent_session_mismatch",
             Self::AgentUnsupported => "agent_unsupported",
             Self::ExecutableMissing => "executable_missing",
+            Self::CodexThreadMissing => "codex_thread_missing",
             Self::PaneMissing => "pane_missing",
             Self::PaneMismatch => "pane_mismatch",
             Self::DestinationPaneChanged => "destination_pane_changed",

@@ -506,6 +506,10 @@ fn delivery_guidance(reason: &str) -> Option<DeliveryGuidance> {
             ("cli-delivery-check-agent", Some("azami worker status"))
         }
         "native_socket_missing" => ("cli-delivery-check-socket", Some("azami worker status")),
+        "codex_thread_missing" => (
+            "cli-delivery-check-codex-store",
+            Some("azami worker status"),
+        ),
         "no_eligible_native_route" | "native_route_unavailable" => (
             "cli-delivery-check-native-route",
             Some("azami pane list --json"),
@@ -533,6 +537,9 @@ fn waiting_detail_code(base: &str, detail: Option<DeliveryWaitingDetail>) -> Opt
         }
         ("checking_native_route" | "no_eligible_native_route", Detail::NativeSocketMissing) => {
             Some("native_socket_missing")
+        }
+        ("checking_native_route" | "no_eligible_native_route", Detail::CodexThreadMissing) => {
+            Some("codex_thread_missing")
         }
         _ => None,
     }
@@ -628,6 +635,9 @@ impl<'a> From<&'a DeliveryAbandonmentNotice> for DeliveryNoticeOutput<'a> {
             reason_code: match notice.reason.as_known() {
                 Some(DeliveryAbandonmentReason::OperatorReportedUnknownOutcome) => {
                     "operator_reported_unknown_outcome"
+                }
+                Some(DeliveryAbandonmentReason::CoordinatorReportedUnknownOutcome) => {
+                    "coordinator_reported_unknown_outcome"
                 }
                 Some(DeliveryAbandonmentReason::Unspecified) => "unspecified",
                 None => "unknown",
@@ -2916,10 +2926,12 @@ pub enum RunSubcommand {
         /// Supply the immutable Team ID as a positional argument.
         #[arg(value_name = "TEAM-ID")]
         team_positional: Option<String>,
-        /// Use Operator authority for this recovery action.
-        #[arg(long, required = true)]
+        #[arg(skip)]
+        as_member: Option<String>,
+        /// Use Operator authority explicitly instead of the verified local seat.
+        #[arg(long)]
         operator: bool,
-        /// Select the Delivery by its ID.
+        /// Select the Delivery by its ID or eight-character reference.
         #[arg(long)]
         delivery: String,
         /// Record why the input outcome remains unknown.
@@ -3120,10 +3132,15 @@ impl RunSubcommand {
                 operator,
                 as_member,
                 ..
+            }
+            | Self::AbandonInput {
+                operator,
+                as_member,
+                ..
             } => {
                 *as_member = (!*operator).then(String::new);
             }
-            Self::AbandonInput { .. } | Self::List(_) => {}
+            Self::List(_) => {}
         }
         Ok(())
     }
@@ -3139,7 +3156,13 @@ impl RunSubcommand {
                 run: run.clone().unwrap_or_default(),
                 as_member: member.clone(),
             }),
-            Self::AbandonInput { .. } | Self::List(_) => None,
+            Self::AbandonInput { run, as_member, .. } => {
+                as_member.as_ref().map(|member| MemberArgs {
+                    run: run.clone(),
+                    as_member: member.clone(),
+                })
+            }
+            Self::List(_) => None,
         }
     }
     /// Store verified omitted selectors, keeping the selected mode unchanged.
@@ -3153,7 +3176,10 @@ impl RunSubcommand {
                 *run = Some(actor.run.clone());
                 *as_member = Some(actor.as_member.clone());
             }
-            Self::AbandonInput { .. } | Self::List(_) => {}
+            Self::AbandonInput { as_member, .. } => {
+                *as_member = Some(actor.as_member.clone());
+            }
+            Self::List(_) => {}
         }
     }
     /// Validate a proposed Team name before opening a connection.
@@ -3432,7 +3458,7 @@ impl RunSubcommand {
                 command_id,
                 ..
             } => {
-                let id = command_id.unwrap_or_else(|| new_command_id("abandon-input"));
+                let id = command_id.ok_or(Failure::InvalidArguments)?;
                 let inspect = status_command(&run);
                 let result = client
                     .abandon_delivery_input(AbandonDeliveryInputRequest {
@@ -5136,6 +5162,10 @@ mod legacy_status_compatibility {
             {
                 let guidance = guidance
                     .replace("azami run abandon-input", "azami team abandon-input")
+                    .replace(
+                        "the Operator can record the reason",
+                        "the Team coordinator can record the reason",
+                    )
                     .replace("azami inbox", "azami task list")
                     .replace("azami report", "azami task write");
                 expected["result"]["latest_pending_delivery"]["guidance"] = guidance.into();

@@ -2071,7 +2071,7 @@ impl Client {
         .await
     }
 
-    /// Record an unknown input outcome using the Run Operator's credential.
+    /// Record an unknown input outcome using the authenticated caller's credential.
     pub async fn abandon_delivery_input(
         &self,
         request: AbandonDeliveryInputRequest,

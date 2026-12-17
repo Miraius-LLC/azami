@@ -298,10 +298,16 @@ fn wire_abandonment(
     DeliveryAbandonmentNotice {
         delivery_id: notice.delivery.0,
         assignment_id: notice.task.0,
-        reason: if notice.operator_reported {
-            DeliveryAbandonmentReason::OperatorReportedUnknownOutcome
-        } else {
-            DeliveryAbandonmentReason::Unspecified
+        reason: match notice.source {
+            azami_application::DeliveryAbandonmentSource::Unspecified => {
+                DeliveryAbandonmentReason::Unspecified
+            }
+            azami_application::DeliveryAbandonmentSource::Operator => {
+                DeliveryAbandonmentReason::OperatorReportedUnknownOutcome
+            }
+            azami_application::DeliveryAbandonmentSource::Coordinator => {
+                DeliveryAbandonmentReason::CoordinatorReportedUnknownOutcome
+            }
         }
         .into(),
         detail: notice.detail,
@@ -321,6 +327,7 @@ fn wire_waiting_detail(
         Reason::NativeExecutableMissing => Detail::NativeExecutableMissing,
         Reason::NativeAgentUnsupported => Detail::NativeAgentUnsupported,
         Reason::NativeSocketMissing => Detail::NativeSocketMissing,
+        Reason::CodexThreadMissing => Detail::CodexThreadMissing,
         _ => Detail::Unspecified,
     }
 }
@@ -339,7 +346,8 @@ pub(crate) fn wire_deferral_reason(
         Reason::NoEligibleNativeRoute
         | Reason::NativeExecutableMissing
         | Reason::NativeAgentUnsupported
-        | Reason::NativeSocketMissing => DeliveryDeferralReason::NoEligibleNativeRoute,
+        | Reason::NativeSocketMissing
+        | Reason::CodexThreadMissing => DeliveryDeferralReason::NoEligibleNativeRoute,
         Reason::WorkerAtCapacity | Reason::WorkerQueueFull => {
             DeliveryDeferralReason::WorkerAtCapacity
         }

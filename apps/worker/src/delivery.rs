@@ -583,6 +583,8 @@ pub mod native_input {
 
     use super::*;
 
+    mod codex;
+
     /// Route definitions and presentation messages for native Delivery.
     pub struct RuntimeCatalog {
         agents: AgentCatalog,
@@ -617,7 +619,7 @@ pub mod native_input {
     }
 
     enum Endpoint {
-        Codex(PathBuf),
+        Codex(CodexQueue),
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         Claude(NativeSocket),
     }
@@ -837,13 +839,16 @@ pub mod native_input {
             }
             NativeRouteRejection::AgentUnsupported => DeliveryWaitingDetail::NativeAgentUnsupported,
             NativeRouteRejection::SocketMissing => DeliveryWaitingDetail::NativeSocketMissing,
+            NativeRouteRejection::CodexThreadMissing => DeliveryWaitingDetail::CodexThreadMissing,
             _ => return defer_unroutable_offer(worker, offer).await,
         };
         let attempt = offer.notice_attempt;
         let mut request = deferral_request(offer, OfferDeferralReason::NoEligibleRoute)?;
         if matches!(
             rejection,
-            NativeRouteRejection::SocketMissing | NativeRouteRejection::ExecutableMissing
+            NativeRouteRejection::SocketMissing
+                | NativeRouteRejection::ExecutableMissing
+                | NativeRouteRejection::CodexThreadMissing
         ) {
             request.notice_retry_attempt = attempt;
         }
@@ -943,7 +948,7 @@ pub mod native_input {
         gate: &DeliveryInputGate,
         offer: Delivery,
         budget: Duration,
-        find_codex: impl AsyncFn(&str, Instant) -> Result<PathBuf, NativeRouteRejection>,
+        find_codex: impl AsyncFn(&str, Instant) -> Result<CodexQueue, NativeRouteRejection>,
     ) -> Result<(), ClientError> {
         let recovery_check = offer.action.as_known() == Some(DeliveryAction::CheckRecovery);
         match offer.action.as_known() {
@@ -1719,16 +1724,28 @@ pub mod native_input {
         }
     }
 
+    struct CodexQueue {
+        executable: PathBuf,
+        socket: Option<PathBuf>,
+    }
+
     async fn codex_executable(
         session: &str,
         deadline: Instant,
-    ) -> Result<PathBuf, NativeRouteRejection> {
+    ) -> Result<CodexQueue, NativeRouteRejection> {
         // The queue also accepts names. Use only native thread UUIDs so an
         // alias cannot redirect input to another session.
         if !uuid_shape(session) {
             return Err(NativeRouteRejection::NoEligibleRoute);
         }
-        resolve_codex_executable(None, None, deadline).await
+        let executable = resolve_codex_executable(None, None, deadline).await?;
+        let socket = codex_daemon_socket()
+            .await
+            .map_err(|_| NativeRouteRejection::NoEligibleRoute)?;
+        if let Some(socket) = &socket {
+            codex::check_thread(socket, session, deadline).await?;
+        }
+        Ok(CodexQueue { executable, socket })
     }
 
     /// Check the native Codex route with exactly the managed service environment.
@@ -1832,7 +1849,14 @@ pub mod native_input {
                 }
                 match (&self.endpoint, route) {
                     (Endpoint::Codex(executable), NativeRoute::SessionQueue) => {
-                        submit_codex(executable, &self.identity.id, request, expired).await
+                        submit_codex(
+                            executable,
+                            &self.identity.id,
+                            &self.offer.delivery_id,
+                            request,
+                            expired,
+                        )
+                        .await
                     }
                     #[cfg(target_os = "linux")]
                     (Endpoint::Claude(socket), NativeRoute::SessionSocket) => {
@@ -1919,12 +1943,12 @@ pub mod native_input {
     impl CodexConnection {
         const MAX_REPLY_BYTES: usize = 1024 * 1024;
 
-        async fn open(executable: &std::path::Path) -> Option<Self> {
-            if let Some(path) = codex_daemon_socket().await.ok()? {
-                return Self::open_socket(&path).await;
+        async fn open(endpoint: &CodexQueue) -> Option<Self> {
+            if let Some(path) = &endpoint.socket {
+                return Self::open_socket(path).await;
             }
 
-            let mut child = Command::new(executable)
+            let mut child = Command::new(&endpoint.executable)
                 .args(["app-server", "--stdio"])
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
@@ -1977,7 +2001,7 @@ pub mod native_input {
             }
         }
 
-        async fn reply(&mut self, id: u64) -> Option<bool> {
+        async fn reply(&mut self, id: u64) -> Option<serde_json::Value> {
             use futures_util::StreamExt as _;
             use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _};
             use tokio_tungstenite::tungstenite::Message;
@@ -2001,7 +2025,7 @@ pub mod native_input {
                     },
                 };
                 if value.get("id").and_then(serde_json::Value::as_u64) == Some(id) {
-                    return Some(value.get("result").is_some() && value.get("error").is_none());
+                    return Some(value);
                 }
             }
             None
@@ -2009,7 +2033,8 @@ pub mod native_input {
 
         async fn initialize(&mut self) -> Option<()> {
             self.send(r#"{"id":1,"method":"initialize","params":{"clientInfo":{"name":"azami","version":"1"},"capabilities":{"experimentalApi":true}}}"#).await?;
-            if !self.reply(1).await? {
+            let reply = self.reply(1).await?;
+            if reply.get("result").is_none() || reply.get("error").is_some() {
                 return None;
             }
             self.send(r#"{"method":"initialized"}"#).await
@@ -2017,8 +2042,9 @@ pub mod native_input {
     }
 
     async fn submit_codex(
-        executable: &std::path::Path,
+        endpoint: &CodexQueue,
         session: &str,
+        delivery_id: &str,
         request: Submission<'_>,
         permit_expired: impl Fn() -> bool,
     ) -> SubmissionOutcome {
@@ -2032,7 +2058,7 @@ pub mod native_input {
             )
         };
         let ready = until(request.deadline, async {
-            let mut connection = CodexConnection::open(executable).await?;
+            let mut connection = CodexConnection::open(endpoint).await?;
             connection.initialize().await?;
             Some(connection)
         })
@@ -2055,11 +2081,12 @@ pub mod native_input {
         if Instant::now() >= request.deadline || permit_expired() {
             return before_input();
         }
-        let _ = until(request.deadline, async {
+        let reply = until(request.deadline, async {
             connection.send(&queue.to_string()).await?;
             connection.reply(2).await
         })
         .await;
+        codex::record_queue_reply(reply.flatten(), delivery_id);
         // A queue reply confirms enqueue, not consumption by the target turn.
         SubmissionOutcome::Uncertain
     }
@@ -2937,6 +2964,13 @@ pub mod native_input {
             }
         }
 
+        fn unpinned_queue(executable: PathBuf) -> CodexQueue {
+            CodexQueue {
+                executable,
+                socket: None,
+            }
+        }
+
         fn queue_fixture(directory: &std::path::Path) -> PathBuf {
             let program = directory.join("codex-fixture");
             std::fs::write(
@@ -3030,7 +3064,7 @@ printf '%s\n' '{"id":2,"result":{}}'
                         &gate,
                         offer,
                         Duration::from_secs(3),
-                        async |_, _| Ok(program.clone()),
+                        async |_, _| Ok(unpinned_queue(program.clone())),
                     ),
                 )
                 .await
@@ -3112,7 +3146,7 @@ printf '%s\n' '{"id":2,"result":{}}'
                     Duration::from_secs(3),
                     async |_, _| {
                         available
-                            .then(|| program.clone())
+                            .then(|| unpinned_queue(program.clone()))
                             .ok_or(NativeRouteRejection::NoEligibleRoute)
                     },
                 )
@@ -3189,7 +3223,9 @@ printf '%s\n' '{"id":2,"result":{}}'
                     offer,
                     Duration::from_millis(100),
                     async |_, deadline| {
-                        resolve_codex_executable(Some(&environment), None, deadline).await
+                        resolve_codex_executable(Some(&environment), None, deadline)
+                            .await
+                            .map(unpinned_queue)
                     },
                 )
                 .await
@@ -3236,9 +3272,11 @@ printf '%s\n' '{"id":2,"result":{}}'
                     async |_, deadline| {
                         tokio::time::sleep_until(deadline.into()).await;
                         if available {
-                            Ok(program.clone())
+                            Ok(unpinned_queue(program.clone()))
                         } else {
-                            resolve_codex_executable(Some(&environment), None, deadline).await
+                            resolve_codex_executable(Some(&environment), None, deadline)
+                                .await
+                                .map(unpinned_queue)
                         }
                     },
                 )
@@ -3455,9 +3493,106 @@ printf '%s\n' '{"id":2,"result":{}}'
         }
 
         #[tokio::test]
+        async fn codex_store_missing_defers_before_binding_or_input() {
+            use futures_util::{SinkExt as _, StreamExt as _};
+            use tokio_tungstenite::{accept_async, tungstenite::Message};
+
+            let dir = tempfile::tempdir().unwrap();
+            let program = queue_fixture(dir.path());
+            let socket = dir.path().join("fixture.sock");
+            let listener = tokio::net::UnixListener::bind(&socket).unwrap();
+            let fixture = tokio::spawn(async move {
+                for found in [false, true] {
+                    let (stream, _) = listener.accept().await.unwrap();
+                    let mut socket = accept_async(stream).await.unwrap();
+                    let init = socket.next().await.unwrap().unwrap();
+                    let init: serde_json::Value =
+                        serde_json::from_str(init.to_text().unwrap()).unwrap();
+                    assert_eq!(init["method"], "initialize");
+                    socket
+                        .send(Message::Text(r#"{"id":1,"result":{}}"#.into()))
+                        .await
+                        .unwrap();
+                    assert!(
+                        socket
+                            .next()
+                            .await
+                            .unwrap()
+                            .unwrap()
+                            .to_text()
+                            .unwrap()
+                            .contains("initialized")
+                    );
+                    let request = socket.next().await.unwrap().unwrap();
+                    let request: serde_json::Value =
+                        serde_json::from_str(request.to_text().unwrap()).unwrap();
+                    assert_eq!(request["method"], "thread/read");
+                    assert_eq!(request["params"]["threadId"], SESSION);
+                    assert_eq!(request["params"]["includeTurns"], false);
+                    let reply = if found {
+                        serde_json::json!({"id":2,"result":{"thread":{"id":SESSION}}})
+                    } else {
+                        serde_json::json!({"id":2,"error":{"code":-32600,"message":format!("thread not loaded: {SESSION}")}})
+                    };
+                    socket
+                        .send(Message::Text(reply.to_string().into()))
+                        .await
+                        .unwrap();
+                }
+            });
+            let (worker, server) = connect_fixture_worker(vec![deferral_ack()]).await;
+            let offer = offer();
+            let gate = DeliveryInputGate::for_offer(&offer, "generation");
+            let host = Host {
+                agent: "codex",
+                socket: None,
+                changes: AtomicUsize::new(0),
+                replace_after_selection: false,
+                failed_lookups: 0,
+                lookup_delay: Duration::ZERO,
+            };
+            handle_offer_with(
+                &host,
+                &runtime_catalog(Language::English).unwrap(),
+                &worker,
+                &gate,
+                offer,
+                Duration::from_secs(3),
+                async |session, deadline| {
+                    codex::check_thread(&socket, session, deadline).await?;
+                    Ok(unpinned_queue(program.clone()))
+                },
+            )
+            .await
+            .unwrap();
+            let bodies = server.await.unwrap();
+            assert_eq!(bodies, [delivery_deferral_request(b"\x20\x03\x38\x07")]);
+            assert_eq!(
+                codex::check_thread(&socket, SESSION, Instant::now() + Duration::from_secs(3))
+                    .await,
+                Ok(true)
+            );
+            fixture.await.unwrap();
+            assert!(!dir.path().join("transcript").exists());
+            assert_eq!(
+                codex::check_thread(&socket, SESSION, Instant::now() + Duration::from_secs(3))
+                    .await,
+                Ok(false)
+            );
+        }
+
+        #[tokio::test]
         async fn codex_input_uses_one_approved_thread_and_does_not_retry_on_failure() {
             let dir = tempfile::tempdir().unwrap();
             let program = queue_fixture(dir.path());
+            let script = std::fs::read_to_string(&program).unwrap();
+            std::fs::write(
+                &program,
+                script.replace(
+                    r#"{"id":2,"result":{}}"#,
+                    r#"{"id":2,"error":{"code":-32600,"message":"no rollout found for assignment body"}}"#,
+                ),
+            ).unwrap();
             let transcript = dir.path().join("transcript");
             let (worker, server) = connect_fixture_worker(vec![bind_ack(), admit()]).await;
             let offer = offer();
@@ -3471,19 +3606,29 @@ printf '%s\n' '{"id":2,"result":{}}'
                 lookup_delay: Duration::ZERO,
             };
             let catalog = runtime_catalog(Language::English).unwrap();
-            for _ in 0..2 {
-                handle_offer_with(
-                    &host,
-                    &catalog,
-                    &worker,
-                    &gate,
-                    offer.clone(),
-                    Duration::from_secs(3),
-                    async |_, _| Ok(program.clone()),
-                )
-                .await
-                .unwrap();
-            }
+            let (send, mut logs) = tokio::sync::mpsc::unbounded_channel();
+            crate::diagnostics::with_sink(move |_, log| send.send(log).unwrap(), async {
+                for _ in 0..2 {
+                    handle_offer_with(
+                        &host,
+                        &catalog,
+                        &worker,
+                        &gate,
+                        offer.clone(),
+                        Duration::from_secs(3),
+                        async |_, _| Ok(unpinned_queue(program.clone())),
+                    )
+                    .await
+                    .unwrap();
+                }
+            })
+            .await;
+            let log = logs.try_recv().unwrap();
+            assert!(!log.contains("assignment body"));
+            let diagnostic: serde_json::Value = serde_json::from_str(&log).unwrap();
+            assert_eq!(diagnostic["event"], "codex_queue_failed");
+            assert_eq!(diagnostic["reason"], "thread_missing");
+            assert!(logs.try_recv().is_err());
             let written = std::fs::read_to_string(transcript).unwrap();
             let request: serde_json::Value = serde_json::from_str(&written).unwrap();
             assert_eq!(request["method"], "thread/queue/add");
@@ -3631,7 +3776,10 @@ printf '%s\n' '{"id":2,"result":{}}'
                     .send(r#"{"id":2,"method":"thread/queue/add"}"#)
                     .await
                     .unwrap();
-                assert_eq!(socket.reply(2).await, Some(true));
+                assert_eq!(
+                    socket.reply(2).await,
+                    Some(serde_json::json!({"id":2,"result":{}}))
+                );
             };
             tokio::time::timeout(Duration::from_secs(3), async {
                 tokio::join!(server, client);
@@ -3642,7 +3790,8 @@ printf '%s\n' '{"id":2,"result":{}}'
 
         #[tokio::test]
         async fn codex_does_not_send_through_a_socket_bound_at_the_public_alias() {
-            let home = tempfile::tempdir().unwrap();
+            // Keep the full alias within macOS's Unix socket path limit.
+            let home = tempfile::tempdir_in("/tmp").unwrap();
             assert!(codex_daemon_socket_at(home.path()).await.unwrap().is_none());
             let directory = home.path().join("app-server-control");
             std::fs::create_dir(&directory).unwrap();
@@ -3675,7 +3824,14 @@ printf '%s\n' '{"id":1,"result":{}}'"#,
             };
             let finished = directory.path().join("initialization-finished");
             assert_eq!(
-                submit_codex(&program, SESSION, request, || finished.is_file()).await,
+                submit_codex(
+                    &unpinned_queue(program),
+                    SESSION,
+                    "delivery",
+                    request,
+                    || finished.is_file()
+                )
+                .await,
                 SubmissionOutcome::DefinitiveNonSubmission(NonSubmissionReason::DeadlineExpired)
             );
             assert!(finished.is_file());
@@ -3757,7 +3913,7 @@ printf '%s\n' '{"id":1,"result":{}}'"#,
                         &gate,
                         offer.clone(),
                         Duration::from_secs(3),
-                        async |_, _| Ok(program.clone()),
+                        async |_, _| Ok(unpinned_queue(program.clone())),
                     )
                     .await
                     .unwrap();
@@ -3832,7 +3988,7 @@ printf '%s\n' '{"id":1,"result":{}}'"#,
                     &gate,
                     offer,
                     Duration::from_secs(3),
-                    async |_, _| Ok(program.clone()),
+                    async |_, _| Ok(unpinned_queue(program.clone())),
                 )
                 .await
                 .unwrap();

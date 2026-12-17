@@ -110,6 +110,7 @@ pub enum DeliveryDeferralReason {
     NativeExecutableMissing,
     NativeAgentUnsupported,
     NativeSocketMissing,
+    CodexThreadMissing,
 }
 
 impl DeliveryDeferralReason {
@@ -122,7 +123,8 @@ impl DeliveryDeferralReason {
             | Self::WorkerQueueFull => Self::WorkerUnavailable,
             Self::NativeExecutableMissing
             | Self::NativeAgentUnsupported
-            | Self::NativeSocketMissing => Self::NoEligibleNativeRoute,
+            | Self::NativeSocketMissing
+            | Self::CodexThreadMissing => Self::NoEligibleNativeRoute,
             other => other,
         }
     }
@@ -202,7 +204,7 @@ struct DeliveryState {
     hook: Option<BoundDeliveryHook>,
     input: Option<DeliveryInputAdmission>,
     input_abandoned: bool,
-    notice_retry: Option<(u32, i64)>,
+    notice_retry: Option<(u32, i64, bool)>,
     receipts: Vec<DeliveryReceiptRecord>,
 }
 
@@ -309,6 +311,7 @@ pub enum RunTransition {
         generation: String,
         attempt: u32,
         retry_at_ms: i64,
+        codex_thread_missing: bool,
     },
     RegisterMessageNotice {
         delivery: DeliveryId,
@@ -902,7 +905,14 @@ impl Run {
                 generation,
                 attempt,
                 retry_at_ms,
-            } => self.retry_message_notice(delivery, generation, *attempt, *retry_at_ms),
+                codex_thread_missing,
+            } => self.retry_message_notice(
+                delivery,
+                generation,
+                *attempt,
+                *retry_at_ms,
+                *codex_thread_missing,
+            ),
             RunTransition::RegisterMessageNotice {
                 delivery,
                 member,
@@ -1064,6 +1074,24 @@ impl Run {
         delivery: &DeliveryId,
     ) -> Option<DeliveryDeferralReason> {
         self.deliveries.get(delivery)?.deferred
+    }
+
+    /// Members with an active Codex store deferral for an open Task at their current seat.
+    pub fn codex_store_deferrals(&self) -> impl Iterator<Item = &MemberId> {
+        self.deliveries.values().filter_map(|delivery| {
+            let task = self.task(delivery.task.as_ref()?)?;
+            let member = &task.task.member;
+            (!self.is_ended()
+                && !task.is_closed()
+                && task.cancellation_reason().is_none()
+                && task.generation == delivery.task_generation
+                && self.seat_binding(member) == Some(&delivery.destination)
+                && !delivery.retired
+                && delivery.successor.is_none()
+                && delivery.receipts.is_empty()
+                && delivery.deferred == Some(DeliveryDeferralReason::CodexThreadMissing))
+            .then_some(member)
+        })
     }
 
     /// Whether a reserved Delivery still has no outcome.
@@ -1659,12 +1687,20 @@ impl Run {
         if !self.is_message_notice(delivery) {
             return None;
         }
-        let (prior, retry_at) = self
+        let (prior, retry_at, _) = self
             .deliveries
             .get(delivery)?
             .notice_retry
-            .unwrap_or((0, 0));
+            .unwrap_or((0, 0, false));
         Some((prior.checked_add(1)?, retry_at))
+    }
+
+    /// Whether the latest unadmitted retry was caused by an absent Codex thread.
+    pub fn message_notice_codex_thread_missing(&self, delivery: &DeliveryId) -> bool {
+        self.deliveries
+            .get(delivery)
+            .and_then(|state| state.notice_retry)
+            .is_some_and(|(_, _, missing)| missing)
     }
 
     fn retry_message_notice(
@@ -1673,6 +1709,7 @@ impl Run {
         generation: &str,
         attempt: u32,
         retry_at_ms: i64,
+        codex_thread_missing: bool,
     ) -> Result<(), TransitionError> {
         self.eligible_delivery(delivery)?;
         if !self
@@ -1696,7 +1733,7 @@ impl Run {
         }
         state.offered_generation = None;
         state.fenced_generations.remove(generation);
-        state.notice_retry = Some((attempt, retry_at_ms));
+        state.notice_retry = Some((attempt, retry_at_ms, codex_thread_missing));
         Ok(())
     }
 

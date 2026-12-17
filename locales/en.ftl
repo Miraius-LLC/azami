@@ -103,7 +103,7 @@ cli-inbox-allowed-paths = Allowed paths:
 cli-inbox-acceptance = Acceptance criteria:
 cli-command-status = Inspect the current state of a Team.
 cli-command-abandon-input = Record an unknown Delivery input outcome after its lease and grace period expire.
-cli-option-delivery = Select the Delivery by its ID.
+cli-option-delivery = Select the Delivery by its ID or eight-character reference.
 cli-option-reason = Record why the input outcome remains unknown.
 cli-option-abandon-input-command-id = Use a caller-chosen command ID.
 cli-delivery-input-abandoned = Recorded an unknown input outcome for Delivery { $id } (command { $command }).
@@ -140,6 +140,7 @@ cli-delivery-reason = { $reason ->
     [worker_incompatible] the connected Worker lacks delivery support
     [native_executable_missing] the Worker could not find the Codex executable on its PATH
     [native_agent_unsupported] the destination agent has no supported native route
+    [codex_thread_missing] the Worker could not find the pane thread in its Codex store
     [native_socket_missing] the destination session has no native socket
     [binding_changed] the seat binding changed
     [no_eligible_native_route] no eligible native route was available
@@ -147,6 +148,7 @@ cli-delivery-reason = { $reason ->
     [payload_too_large] the rendered message exceeds the Codex queue limit
     [worker_at_capacity] the Worker delivery queue is full
     [operator_reported_unknown_outcome] the Operator recorded an unknown input outcome
+    [coordinator_reported_unknown_outcome] the coordinator recorded an unknown input outcome
     [unspecified] the input outcome was recorded as unknown
    *[other] the reason is unknown
     }
@@ -166,7 +168,7 @@ cli-delivery-pending = Delivery { $delivery } for Task { $assignment } is pendin
 cli-delivery-pending-guidance =
     If the target is a Claude Code pane, approve the original message once while it is held. If the message is gone, the approval dialog may have expired (5 minutes by default).
     Check Receipts for this Delivery. Do not resend based on silence.
-    If the outcome is still unresolved, the Operator can record the reason with azami team abandon-input after the input lease and grace period expire.
+    If the outcome is still unresolved, the Team coordinator can record the reason with azami team abandon-input after the input lease and grace period expire.
     If work is still needed, the Assignee can read the same Task with azami task list, do the work manually, and submit azami task write.
 cli-delivery-deferred = Delivery { $delivery } for Task { $assignment } was deferred: { cli-delivery-reason }.
 cli-delivery-check-native-route = Use { $command } to check the target pane and its binding. Check the Worker log for the route rejection.
@@ -320,8 +322,8 @@ cli-error-run-not-found = The Team does not exist. Verify the Team ID and server
 cli-error-run-actor-required = Use a credential authorized for this Team operation.
 cli-error-run-ended = The Team has already ended.
 cli-error-run-has-open-tasks = Resolve the Team's open Tasks before ending it.
-cli-error-delivery-input-unresolved = The outcome of the Delivery is unresolved. Check Team status for a matching Receipt and retry once the input is resolved. If the outcome is still unknown after the input lease and grace period expire, ask the owning Operator to record it with azami team abandon-input --operator.
-cli-error-delivery-input-lease-active = Wait until the Delivery input lease expires before abandoning it.
+cli-error-delivery-input-unresolved = The outcome of the Delivery is unresolved. Check Team status for a matching Receipt and retry once the input is resolved. If the outcome is still unknown after the input lease and grace period expire, the Team coordinator can record it with azami team abandon-input.
+cli-error-delivery-input-lease-active = Wait until the Delivery input lease and grace period expire before abandoning it.
 cli-error-delivery-input-already-admitted = An input permit has already been issued for this Delivery.
 cli-error-delivery-invalid-transition = The current Delivery state does not allow this operation.
 cli-error-ledger-command-conflict = This command ID belongs to different work. Verify the original operation before choosing a new ID.
@@ -570,6 +572,7 @@ cli-run-members-canceled = canceled
 cli-run-members-report = Last authored report
 cli-run-members-cancellation = Last canceled
 cli-run-members-observation = Observation
+cli-run-members-codex-thread-missing = Delivery deferred. Check that the pane and Worker use the same Codex store.
 cli-run-members-current = continuous
 cli-run-members-stale = stale
 cli-run-members-unknown = unknown
@@ -620,7 +623,7 @@ cli-command-team-list = List active same-owner Teams across machines.
 
 cli-command-team-abandon-input = Record an unknown Delivery input outcome after its lease and grace period expire.
 
-cli-command-member-show = Inspect a Member; omit the target to list your verified seats. coordinator selects the coordinator, never the actor.
+cli-command-member-show = Use azami member show without a target to list your verified seats. Use coordinator to inspect the coordinator seat.
 
 cli-command-member-list = List Members. From a seated pane, use --team to list Message recipient IDs in that active Team.
 cli-member-message-recipients = Message recipient IDs
@@ -633,9 +636,9 @@ cli-command-member-move = Move Members and their sessions atomically using ROLE=
 
 cli-command-task-create = Give a Member a bounded Task. State the recipient explicitly. Put request details in --summary and leave standard input empty.
 
-cli-command-task-write = Write --kind progress|result from standard input. Omit --task only for one currently held open Task.
+cli-command-task-write = Write --kind progress|result from standard input. With one open Task assigned to you, use task write -k result without a Task ID.
 
-cli-command-task-read = Read report bodies. Omit --task only for one currently held open Task.
+cli-command-task-read = Read report bodies. With one open Task assigned to you, use task read without a Task ID.
 
 cli-command-task-list =
     List open Tasks. Use --json for allowed paths and acceptance criteria.
@@ -647,8 +650,8 @@ cli-command-task-close = Accept the result and close an explicit Task.
 cli-command-task-cancel = Cancel an explicit Task and record the reason.
 
 cli-command-task-wait =
-    Wait for Results from open Tasks in this Team, including Tasks added while you wait. After checking a Result and closing the Task, run the same command to wait for the next one. To read on while leaving a Task open, use the continuation command shown in the output. If you lose that command, run the same wait again. You may see a Report from an open Task again.
-    Omit Task IDs to use this mode as the current coordinator. Supply Task IDs to watch explicit work. Use --progress to also return on Progress.
+    From a coordinator seat, azami task wait -p waits for Reports from all open Tasks, including Tasks added while you wait. Add --team if you have multiple eligible seats.
+    Repeat the command to continue. Azami remembers the last Report it printed for this seat and filter when it can verify the Ledger. A new conversation with a new seat binding starts from the beginning. After restarting Codex, use --after=0 to replay even if the same seat binding is restored. Name Task IDs to watch a subset. Without -p, wait returns Results only.
 
 cli-example-member-add = Use azami pane list for window labels (no --operator from a seat). For identity_pending, ask the person in that pane to complete one turn, then inspect again.
 cli-examples-member-add =
@@ -802,6 +805,7 @@ cli-delivery-wait-maintenance = Wait for Worker maintenance to finish, then chec
 cli-delivery-wait-capacity = Leave the original delivery pending. Azami retries when capacity returns and automatic recovery is available.
 cli-delivery-check-executable = On the destination machine, use { $command } to check whether the Worker can find Codex on its saved PATH.
 cli-delivery-check-agent = Check the agent directly in the destination pane. On that machine, use { $command } to find the Worker logs.
+cli-delivery-check-codex-store = On the destination machine, use { $command } to check which Codex executable the Worker uses. Start the pane with the same Codex store and confirm its seat.
 cli-delivery-check-socket = On the destination machine, use { $command } to inspect the Worker logs and check that the destination session has opened its native socket.
 cli-hook-settings-removed = { $provider }: Removed the managed receipt hook.
 cli-hook-settings-absent = { $provider }: No managed receipt hook found.
@@ -990,7 +994,7 @@ herdr-picker-keyless = Open without a binding: herdr plugin action invoke azami.
 herdr-picker-binding = To add a shortcut, bind azami.open to an unused key in Herdr.
 cli-error-task-close-input-unresolved =
     This Task cannot be closed yet. Azami has not confirmed that it reached the member's window. Check the Receipt with the command below, then run the same command again once it is recorded.
-    If it is never recorded, ask the Operator to follow azami team abandon-input --help.
+    If the outcome remains unknown after the input lease and grace period expire, the Team coordinator can follow azami team abandon-input --help.
 cli-error-task-close-input-active = The Result is recorded. Repeat the same task close command after the input lease and grace period expire.
 cli-delivery-deferral-history = Past deferral for Task { $assignment }, Delivery { $delivery }: { cli-delivery-reason }.
 cli-service-install-unchanged = The Worker is already running the selected executable.
@@ -1043,7 +1047,7 @@ cli-member-rebind-no-candidates = No verified replacement is available. Start th
 cli-member-rebind-restored = Restored seat
 cli-member-rebind-unsent = Tasks whose input was kept without resending
 cli-member-rebind-continue = From the restored Member's seat, read its Tasks with
-cli-error-member-rebind-ineligible = The replacement could not be verified. The previous session may still be active, or the selected placement or observation changed. Preview the current candidates again.
+cli-error-member-rebind-ineligible = The replacement could not be verified. The reference may have expired, the previous session may still be active, or the selected placement or observation changed.
 cli-error-member-rebind-unknown = The outcome of Command ID { $command } is unconfirmed. Use the read-only reconciliation command before submitting another recovery.
 cli-member-rebind-registered = Replacement Deliveries were registered. Input was unconfirmed at registration. Check the current Delivery status with
 cli-option-reconcile = Inspect the original Command ID and confirmed TARGET without writing. Use the immutable Team ID.
@@ -1051,7 +1055,7 @@ cli-member-rebind-owner-preview = The replacement session will receive this coor
 cli-member-rebind-messages = From the restored coordinator's seat, read retained private Messages with
 cli-member-rebind-owner-no-candidates = No verified replacement is available on the same target. Wait for the Worker to verify the current local session, then run this preview again.
 cli-error-coordinator-recovery-needs-owner = If the coordinator lost its seat, ask the Operator who owns the Team to recover it with member rebind --operator.
-cli-option-rebind-target = Use the exact reference from the preview. Omit TARGET to preview.
+cli-option-rebind-target = Use the preview's eight-digit confirmation reference within five minutes. Omit TARGET to preview.
 cli-option-rebind-team = Select a Team by name or immutable ID. Use the immutable ID with --operator.
 cli-option-rebind-operator = Recover the coordinator as the Operator who owns the Team.
 cli-option-rebind-command-id = Set the Command ID. With --operator and no TARGET, inspect that ID without writing.
@@ -1101,3 +1105,9 @@ cli-error-macos-keychain-save =
 
 worker-continuation-moved = Azami moved the seat for { $address } to the Claude conversation branch in use.
 worker-continuation-conflict = Azami kept the seat for { $address } in place because another Member occupies the Claude conversation branch in use.
+cli-message-notice-retrying-codex-thread-missing = Held for retry. The Worker could not find the thread in its Codex store.
+cli-message-notice-expired-codex-thread-missing = The retry expired. The Worker could not find the thread in its Codex store.
+cli-message-notice-deferred-codex-thread-missing = The Worker could not find the thread in its Codex store.
+cli-message-notice-short-retrying-codex-thread-missing = Held: Codex thread missing
+cli-message-notice-short-expired-codex-thread-missing = Expired: Codex thread missing
+cli-message-notice-short-deferred-codex-thread-missing = Codex thread missing

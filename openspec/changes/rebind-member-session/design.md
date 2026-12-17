@@ -22,7 +22,7 @@ defines a narrow owning-Operator intent for a stale coordinator.
 ## Confirm a specific old and new placement
 
 Use `azami member rebind MEMBER TARGET [--team TEAM]`. The coordinator's
-read-only `azami member rebind MEMBER [--team TEAM]` preview uses the
+preview `azami member rebind MEMBER [--team TEAM]` uses the
 existing picker observations. It displays the Team, Member, Role, old placement,
 and the candidate Node, target, optional label and short session
 identifier. It supplies an opaque `TARGET` reference for the confirmed
@@ -30,7 +30,23 @@ tuple: immutable Team ID, Member ID, old placement Event, and exact
 replacement Node, TargetId, session and binding revision. Display which
 Member identity the new session will receive, including access to that
 Member's unexpired private Messages. The read displays no Message body.
-The coordinator passes the reference explicitly as the confirmation.
+The preview reserves a Ledger-wide unique eight-digit hexadecimal
+reference for each candidate. The reservation lasts five minutes on the
+database clock and binds the caller's authority and exact target. Expired
+payloads are discarded in bounded batches during preview. The Ledger keeps
+the used identifiers so a stale reference never selects another target.
+A successful write records its Command ID against the reference for
+reconciliation after expiry. Integrate the Delivery reference migrations
+(SQLite 0014 and PostgreSQL 0010) before deploying the rebind reference
+migrations (SQLite 0015 and PostgreSQL 0011) so recorded migration history
+remains an exact prefix.
+
+On the same Server instance, the saved observation revision must still
+match. After Server replacement, the new Server must freshly verify the
+same enrolled Node, pane, and exact session and acquire its current
+revision. The original placement Event and the authority must still
+match under the writer lock. Final verification holds the current
+observation revision through COMMIT.
 After a lost reply, `--reconcile` uses the immutable Team ID, original
 confirmed TARGET and original Command ID. It checks the current coordinator
 and returns the original result without appending any Events.

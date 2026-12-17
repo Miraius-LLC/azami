@@ -2,7 +2,102 @@
 
 use super::*;
 use crate::MemberPlacement;
+use azami_formation::ShortReference;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+
+const REBIND_REFERENCE_MS: i64 = 5 * 60 * 1000;
+
+#[derive(Serialize, Deserialize)]
+pub struct RebindReferenceTarget {
+    pub previous: String,
+    pub node: String,
+    pub pane: String,
+    pub session: String,
+    pub revision: String,
+    pub server_epoch: String,
+}
+
+impl RebindReferenceTarget {
+    pub fn binding(&self) -> SeatBinding {
+        SeatBinding {
+            node_id: self.node.clone(),
+            pane_id: self.pane.clone(),
+            session_id: self.session.clone(),
+        }
+    }
+}
+
+macro_rules! reference_query {
+    (execute $tx:expr, |$conn:ident| $query:expr) => {
+        match $tx.connection() {
+            LedgerConnection::Sqlite($conn) => $query.await.map(|result| result.rows_affected()),
+            LedgerConnection::Postgres($conn) => $query.await.map(|result| result.rows_affected()),
+        }
+        .map_err(|_| LedgerError::Write)
+    };
+    ($tx:expr, |$conn:ident| $query:expr, $error:expr) => {
+        match $tx.connection() {
+            LedgerConnection::Sqlite($conn) => $query.await,
+            LedgerConnection::Postgres($conn) => $query.await,
+        }
+        .map_err(|_| $error)
+    };
+}
+
+pub(super) async fn committed_reference(
+    tx: &mut LedgerTransaction,
+    command: &str,
+) -> Result<Option<String>, LedgerError> {
+    reference_query!(
+        tx,
+        |conn| sqlx::query_scalar(
+            "SELECT reference FROM azami_rebind_references WHERE command_id = $1"
+        )
+        .bind(command)
+        .fetch_optional(conn),
+        LedgerError::Read
+    )
+}
+
+async fn live_rebind_reference(
+    tx: &mut LedgerTransaction,
+    team: &RunId,
+    member: &MemberId,
+    authority: &RebindAuthority<'_>,
+    reference: ShortReference,
+) -> Result<RebindReferenceTarget, LedgerError> {
+    let now = transaction_time_ms(tx).await?;
+    let payload = reference_query!(
+        tx,
+        |conn| sqlx::query_scalar::<_, String>(
+            "SELECT target FROM azami_rebind_references
+         WHERE reference = $1 AND run_id = $2 AND member_id = $3
+           AND authority = $4 AND expires_ms > $5 AND target IS NOT NULL"
+        )
+        .bind(reference.to_string())
+        .bind(&team.0)
+        .bind(&member.0)
+        .bind(authority.reference_authority())
+        .bind(now)
+        .fetch_optional(conn),
+        LedgerError::Read
+    )?
+    .ok_or(LedgerError::TargetSessionIneligible)?;
+    serde_json::from_str(&payload).map_err(|_| LedgerError::Read)
+}
+
+pub(crate) async fn sweep_rebind_references(
+    tx: &mut LedgerWriteTx,
+    now: i64,
+) -> Result<(), LedgerError> {
+    reference_query!(execute tx, |conn| sqlx::query(
+        "UPDATE azami_rebind_references SET target = NULL WHERE reference IN (
+            SELECT reference FROM azami_rebind_references WHERE expires_ms <= $1
+            AND target IS NOT NULL ORDER BY expires_ms, reference LIMIT 128)"
+    ).bind(now).execute(conn))?;
+    Ok(())
+}
 
 pub struct MemberRebind<'a> {
     pub run: &'a RunId,
@@ -39,6 +134,13 @@ impl RebindAuthority<'_> {
         }
     }
 
+    fn reference_authority(&self) -> String {
+        match self {
+            Self::Owner(owner) => format!("owner:{owner}"),
+            Self::Coordinator { placement, .. } => format!("coordinator:{}", placement.event_id),
+        }
+    }
+
     fn confirm_live(&self) -> Result<(), LedgerError> {
         match self {
             Self::Coordinator {
@@ -59,6 +161,77 @@ pub struct RebindOutcome {
 }
 
 impl Storage {
+    /// Reserve Ledger-wide unique references for one verified preview.
+    /// # Errors
+    /// Returns a Ledger write error when reservation fails.
+    pub async fn save_rebind_references(
+        &self,
+        team: &RunId,
+        member: &MemberId,
+        authority: &RebindAuthority<'_>,
+        targets: &[RebindReferenceTarget],
+    ) -> Result<Vec<ShortReference>, LedgerError> {
+        if targets.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut tx = self.begin_ledger_write().await?;
+        let result = async {
+            let now = database_time_ms(&mut tx).await?;
+            let expires = now
+                .checked_add(REBIND_REFERENCE_MS)
+                .ok_or(LedgerError::Write)?;
+            sweep_rebind_references(&mut tx, now).await?;
+            let actor = authority.reference_authority();
+            let mut references = Vec::with_capacity(targets.len());
+            for target in targets {
+                let payload = serde_json::to_string(target).map_err(|_| LedgerError::Write)?;
+                let mut reserved = None;
+                for _ in 0..8 {
+                    let mut bytes = [0_u8; 4];
+                    getrandom::fill(&mut bytes).map_err(|_| LedgerError::Write)?;
+                    let reference = ShortReference::from_bytes(bytes);
+                    let inserted = reference_query!(execute &mut tx,
+                        |conn| sqlx::query(
+                            "INSERT INTO azami_rebind_references
+                            (reference, run_id, member_id, authority, target, expires_ms)
+                         VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT (reference) DO NOTHING"
+                        )
+                        .bind(reference.to_string())
+                        .bind(&team.0)
+                        .bind(&member.0)
+                        .bind(&actor)
+                        .bind(&payload)
+                        .bind(expires)
+                        .execute(conn)
+                    )?;
+                    if inserted == 1 {
+                        reserved = Some(reference);
+                        break;
+                    }
+                }
+                references.push(reserved.ok_or(LedgerError::Write)?);
+            }
+            Ok(references)
+        }
+        .await;
+        tx.finish(result).await
+    }
+
+    /// Read a live reference for its original authority and target.
+    /// # Errors
+    /// Returns a typed ineligibility or Ledger read error.
+    pub async fn read_rebind_reference(
+        &self,
+        team: &RunId,
+        member: &MemberId,
+        authority: &RebindAuthority<'_>,
+        reference: ShortReference,
+    ) -> Result<RebindReferenceTarget, LedgerError> {
+        let mut tx = self.begin_ledger_read().await?;
+        let result = live_rebind_reference(&mut tx.0, team, member, authority, reference).await;
+        tx.finish(result).await
+    }
+
     /// Read the target's exact placement for the active coordinator.
     /// # Errors
     /// Returns an authorization, scope or ledger failure.
@@ -139,6 +312,20 @@ impl Storage {
         authority: RebindAuthority<'_>,
         confirm: impl AsyncFnOnce(SeatBinding) -> Result<(G, Result<(), LedgerError>), LedgerError>,
     ) -> Result<RebindOutcome, LedgerError> {
+        self.rebind_member_with_reference(request, authority, None, confirm)
+            .await
+    }
+
+    /// Apply the confirmed reference and record its Command ID with the rebind.
+    /// # Errors
+    /// Rejects expired references and any ineligible rebind.
+    pub async fn rebind_member_with_reference<G: Send + 'static>(
+        &self,
+        request: MemberRebind<'_>,
+        authority: RebindAuthority<'_>,
+        reference: Option<ShortReference>,
+        confirm: impl AsyncFnOnce(SeatBinding) -> Result<(G, Result<(), LedgerError>), LedgerError>,
+    ) -> Result<RebindOutcome, LedgerError> {
         if request.command_id.trim().is_empty() {
             return Err(LedgerError::InvalidCommand);
         }
@@ -195,10 +382,33 @@ impl Storage {
                 }
                 let outcome =
                     recorded_rebind(&rows, &range, &actor, request.member, Some(&transition))?;
+                if let Some(reference) = reference
+                    && committed_reference(&mut tx.0, request.command_id)
+                        .await?
+                        .as_deref()
+                        != Some(reference.to_string().as_str())
+                {
+                    return Err(LedgerError::CommandConflict);
+                }
                 authority.confirm_live()?;
                 return Ok((Ok((outcome, true)), None));
             }
 
+            if let Some(reference) = reference {
+                let saved = live_rebind_reference(
+                    &mut tx.0,
+                    request.run,
+                    request.member,
+                    &authority,
+                    reference,
+                )
+                .await?;
+                if saved.previous != request.previous_placement
+                    || &saved.binding() != request.destination
+                {
+                    return Err(LedgerError::TargetSessionIneligible);
+                }
+            }
             if member_entry::placement_event_id(&rows, request.member)
                 != Some(request.previous_placement)
             {
@@ -240,7 +450,33 @@ impl Storage {
             )
             .await?;
             let (guard, checked) = confirm(old).await?;
-            if let Err(error) = checked.and_then(|()| authority.confirm_live()) {
+            let finalize = async {
+                checked?;
+                authority.confirm_live()?;
+                if let Some(reference) = reference {
+                    let now = database_time_ms(&mut tx).await?;
+                    let recorded = reference_query!(execute &mut tx,
+                        |conn| sqlx::query(
+                            "UPDATE azami_rebind_references SET command_id = $1
+                         WHERE reference = $2 AND authority = $3 AND run_id = $4 AND member_id = $5
+                           AND expires_ms > $6 AND target IS NOT NULL AND command_id IS NULL"
+                        )
+                        .bind(request.command_id)
+                        .bind(reference.to_string())
+                        .bind(authority.reference_authority())
+                        .bind(&request.run.0)
+                        .bind(&request.member.0)
+                        .bind(now)
+                        .execute(conn)
+                    )?;
+                    if recorded != 1 {
+                        return Err(LedgerError::TargetSessionIneligible);
+                    }
+                }
+                Ok(())
+            }
+            .await;
+            if let Err(error) = finalize {
                 return Ok((Err(error), Some(guard)));
             }
             Ok((
