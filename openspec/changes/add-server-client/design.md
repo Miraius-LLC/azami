@@ -144,7 +144,7 @@ Use caller-owned command templates for guidance. A handshake
 Keep enrollment as a small client module. The current server exchange
 accepts a protected Worker pairing input and verifies the endpoint.
 Operators use a configured Client token. The
-[private-network pairing follow-up](../trust-private-network-certificates/tasks.md#1-follow-up-pairing-interaction-and-trust-design)
+[private-network pairing follow-up](../trust-private-network-certificates/design.md#12-share-the-approval-flow-and-preserve-credential-scope)
 owns Client-scoped enrollment. The server owns
 issuance, expiry, revocation, and scope validation. The caller chooses
 the input surface and persists the server-confirmed credential through

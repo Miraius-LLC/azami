@@ -14,7 +14,7 @@
   credential. The calling surface persists and retrieves the credential
   through the existing `azami-config` credential store. The Operator uses
   a configured Client token. The Client-scoped portion moved to
-  [private-network pairing task 1.2](../trust-private-network-certificates/tasks.md#1-follow-up-pairing-interaction-and-trust-design).
+  [private-network enrollment design](../trust-private-network-certificates/design.md#12-share-the-approval-flow-and-preserve-credential-scope).
 - [x] 1.5 Use the resolved endpoint and unary budget registered by
   `add-shared-config` for the v0.0.2 Operator, Worker, and Member entry
   points. A loopback test verifies the configured timeout on the shared
