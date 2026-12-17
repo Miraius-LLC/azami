@@ -7,7 +7,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-use azami_client::{Client, ListActiveTeamsRequest, ReadRunStatusRequest};
+use azami_client::{
+    Client, ConnectedWorker, DeliverySubscription, ListActiveTeamsRequest, ObservationSnapshot,
+    ObservedPane, ObservedSession, ReadRunStatusRequest, WorkerObservationReport,
+};
 use rustix::{
     event::{PollFd, PollFlags, Timespec, poll},
     io::{FdFlags, fcntl_setfd},
@@ -26,6 +29,7 @@ pub(super) enum Scenario {
 pub(super) enum Guide {
     Supported,
     Unavailable,
+    Downgrade,
 }
 
 fn resize(terminal: &File, width: u16, height: u16) {
@@ -163,12 +167,87 @@ async fn enrolled_popup_preserves_the_last_message_slot_on_a_pre_guide_worker() 
     .await;
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn enrolled_popup_preserves_the_last_message_slot_after_worker_downgrade() {
+    enrolled_team_create_fixture(
+        ServerFixture::new("popup-guide-downgrade"),
+        Some(Scenario::Create("en", Guide::Downgrade)),
+    )
+    .await;
+}
+
+async fn capacity_stream(
+    fixture: &ServerFixture,
+    worker: &ConnectedWorker,
+    guide: Guide,
+    team: &str,
+) -> DeliverySubscription {
+    use azami_formation::{MemberId, RunId};
+    use azami_storage::test_fixtures::{
+        fill_fixture_notice_capacity, fixture_pending_notice_counts,
+    };
+
+    let storage = azami_storage::Storage::connect(&fixture.database_url)
+        .await
+        .unwrap();
+    let pending_guides = i64::from(guide == Guide::Downgrade);
+    assert_eq!(
+        fixture_pending_notice_counts(&storage).await.unwrap(),
+        (0, pending_guides)
+    );
+
+    let replacement = if guide == Guide::Downgrade {
+        let replacement = fixture
+            .worker_client()
+            .with_delivery_offers()
+            .connect_input_worker(super::report(), true)
+            .await
+            .unwrap();
+        assert_eq!(replacement.node_id(), worker.node_id());
+        assert_ne!(replacement.generation(), worker.generation());
+        Some(replacement)
+    } else {
+        None
+    };
+    let receiving_worker = replacement.as_ref().unwrap_or(worker);
+    let sequence = if replacement.is_some() { 1 } else { 3 };
+    // Keep the verify seat bound in the Ledger while its pane is absent from
+    // the current observation. Fixture notices stay pending without being offered.
+    receiving_worker
+        .report_observations(
+            sequence,
+            WorkerObservationReport::Snapshot(Box::new(ObservationSnapshot {
+                panes: vec![ObservedPane {
+                    pane_id: "lead-pane".into(),
+                    session: ObservedSession {
+                        session_id: r#"["fixture","codex","lead-session"]"#.into(),
+                        ..Default::default()
+                    }
+                    .into(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            })),
+        )
+        .await
+        .unwrap();
+    fill_fixture_notice_capacity(&storage, &RunId(team.into()), &MemberId("member-2".into()))
+        .await
+        .unwrap();
+    storage.sweep_messages().await.unwrap();
+    assert_eq!(
+        fixture_pending_notice_counts(&storage).await.unwrap(),
+        (255, pending_guides)
+    );
+    receiving_worker.subscribe_deliveries().await.unwrap()
+}
+
 pub(super) async fn exercise(
     fixture: &ServerFixture,
     socket: &Path,
     operator: &Client,
     (language, guide): (&str, Guide),
-    deliveries: &mut azami_client::DeliverySubscription,
+    worker: &ConnectedWorker,
     proxy: Option<&super::response_loss::Proxy>,
     change_window: impl AsyncFnOnce(),
 ) {
@@ -282,6 +361,11 @@ pub(super) async fn exercise(
         tokio::task::block_in_place(|| popup.frame(created));
     }
     let pane = "lead-pane";
+    let mut deliveries = if guide == Guide::Supported {
+        worker.subscribe_deliveries().await.unwrap()
+    } else {
+        capacity_stream(fixture, worker, guide, &listed[0].team_id).await
+    };
     if guide == Guide::Supported {
         let offer = tokio::time::timeout(Duration::from_secs(4), deliveries.receive())
             .await
@@ -300,12 +384,6 @@ pub(super) async fn exercise(
             Some("")
         );
     } else {
-        let storage = azami_storage::Storage::connect(&fixture.database_url)
-            .await
-            .unwrap();
-        azami_storage::test_fixtures::fill_fixture_notice_capacity(&storage)
-            .await
-            .unwrap();
         let mut command = fixture.directory.azami();
         command
             .env("AZAMI_SERVER_URL", &fixture.origin)
