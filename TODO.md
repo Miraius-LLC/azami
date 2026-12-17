@@ -56,9 +56,10 @@ The [release roadmap](docs/roadmap/v0-0-3.md) gives the scope and order.
   a provider can prove their terminal attachment.
 - [ ] Restart an exited Codex pane from outside. Close when Codex matches
   `member restart --fresh` for Claude Code without pane input.
-- [ ] Explain macOS Keychain refusals in `operator save`. Close when the
-  failing stage and status are reported and the save works from a normal
-  terminal session.
+- [ ] Verify `operator save` from a normal macOS login terminal. An isolated
+  Keychain covers creation and replacement, and refusal diagnostics identify
+  the stage, OSStatus, and reason. Close after saving and selecting the
+  credential from the Operator's normal terminal.
 - [ ] Report the Herdr popup border gap with wide characters upstream.
   Close when Herdr fixes it or the report is answered.
 - [ ] Seat a fresh Codex pane without pane input. Close when the first turn

@@ -540,6 +540,8 @@ pub struct FailureReport<'a> {
     pub previous_enrollments: Option<&'a [crate::worker_pairing::EnrollmentImpact]>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub credential_removal: Option<azami_config::CredentialRemoval>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub keychain: Option<azami_config::MacKeychainDiagnostic>,
     #[serde(skip)]
     next_note: Option<String>,
     #[serde(skip)]
@@ -1518,6 +1520,7 @@ impl Failure {
                 Self::OperatorCredentialForget(status) => Some(*status),
                 _ => None,
             },
+            keychain: self.macos_keychain_save(),
             next_note,
             recovery_action: match self {
                 Self::ServerMigrationRequired { .. } => Some("run_migration"),
@@ -1829,28 +1832,30 @@ impl Failure {
         }
     }
 
+    fn macos_keychain_save(&self) -> Option<azami_config::MacKeychainDiagnostic> {
+        match self {
+            Self::OperatorCredentialSave {
+                error: azami_config::CredentialError::Keyring(error),
+                ..
+            } => error.macos_diagnostic(),
+            _ => None,
+        }
+    }
+
     fn message(&self, code: &str, language: Language) -> String {
-        if let Self::OperatorCredentialSave {
-            error:
-                azami_config::CredentialError::Keyring(azami_config::KeyringError::MacWrite {
-                    stage,
-                    status,
-                }),
-            resume,
-        } = self
+        if let Self::OperatorCredentialSave { resume, .. } = self
+            && let Some(keychain) = self.macos_keychain_save()
         {
-            let cause = match *status {
-                -25308 => "interaction_denied",
-                -25307 => "missing_default",
-                _ => "other",
-            };
             return crate::team_messages::render(
                 language,
                 "cli-error-macos-keychain-save",
                 &[
-                    ("stage", MessageValue::Text(stage.as_str())),
-                    ("status", MessageValue::Text(&status.to_string())),
-                    ("cause", MessageValue::Text(cause)),
+                    ("stage", MessageValue::Text(keychain.stage.as_str())),
+                    (
+                        "status",
+                        MessageValue::Text(&keychain.os_status.to_string()),
+                    ),
+                    ("cause", MessageValue::Text(keychain.reason.as_str())),
                     ("registration", MessageValue::Boolean(resume.is_some())),
                 ],
             );

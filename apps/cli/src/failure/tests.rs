@@ -1261,6 +1261,14 @@ fn macos_keychain_save_identifies_the_failed_stage_and_status() {
         resume: None,
     };
 
+    assert_eq!(
+        serde_json::to_value(failure.report()).unwrap()["keychain"],
+        serde_json::json!({
+            "stage": "find",
+            "os_status": -25308,
+            "reason": "interaction_denied",
+        })
+    );
     for (language, stage, reason) in [
         (
             Language::English,
@@ -1281,6 +1289,53 @@ fn macos_keychain_save_identifies_the_failed_stage_and_status() {
         assert!(report.message.contains(stage));
         assert!(report.message.contains(reason));
         assert!(report.message.contains("-25308"));
+    }
+}
+
+#[test]
+fn macos_keychain_save_distinguishes_authentication_from_permissions() {
+    use azami_config::{CredentialError, KeyringError, MacKeychainStage};
+
+    for (status, reason, phrase) in [
+        (
+            -25293,
+            "authentication_failed",
+            "Check the default Keychain's lock state",
+        ),
+        (
+            -61,
+            "permission_denied",
+            "Check that the Keychain is writable",
+        ),
+        (
+            -25244,
+            "permission_denied",
+            "Check that the Keychain is writable",
+        ),
+        (
+            -25292,
+            "permission_denied",
+            "Check that the Keychain is writable",
+        ),
+        (
+            -34018,
+            "permission_denied",
+            "Check that the Keychain is writable",
+        ),
+    ] {
+        let failure = Failure::OperatorCredentialSave {
+            error: CredentialError::Keyring(KeyringError::MacWrite {
+                stage: MacKeychainStage::Update,
+                status,
+            }),
+            resume: None,
+        };
+        let report = failure.report();
+        assert!(report.message.contains(phrase), "{}", report.message);
+        assert_eq!(
+            serde_json::to_value(report).unwrap()["keychain"],
+            serde_json::json!({"stage": "update", "os_status": status, "reason": reason})
+        );
     }
 }
 

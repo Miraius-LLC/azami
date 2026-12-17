@@ -19,3 +19,20 @@ On macOS, Azami SHALL attempt to create an Operator credential in the user Keych
 
 - **WHEN** creation or update fails outside the explicit fallback case
 - **THEN** Azami reports the stage and numeric OSStatus and leaves any existing protected file intact
+
+#### Scenario: Replace an existing Operator item
+
+- **WHEN** the Operator saves a credential for an existing item
+- **THEN** Azami looks up the item reference without requesting its saved secret and uses normal Keychain write authorization to update it
+
+#### Scenario: Keychain denies interaction or access
+
+- **WHEN** a Keychain save failure is returned to the Operator
+- **THEN** the JSON failure identifies the stage, numeric OSStatus, and classified reason
+- **AND** the terminal explains the relevant recovery, including checking the Keychain lock or login session when interaction is refused
+
+#### Scenario: Keychain write succeeds but the replacement cannot be selected
+
+- **WHEN** an Operator save writes to Keychain and a protected file already exists for that origin
+- **THEN** Azami removes the protected file only if normal interactive selection returns the new credential from Keychain
+- **AND** when selection cannot confirm the new value, Azami retains the protected file and reports cleanup as unconfirmed
