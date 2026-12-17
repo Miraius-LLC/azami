@@ -395,6 +395,14 @@ impl PreparedFormationEntry {
         })
         .await?;
         let response = reply.map_err(|error| {
+            // An explicit observation refusal from Execute proves admission
+            // stopped. A missing response still needs reconciliation.
+            if write
+                && error.code == ErrorCode::Unavailable
+                && error.message.as_deref() == Some(azami_protocol::MEMBER_OBSERVATION_UNAVAILABLE)
+            {
+                return ClientError::MemberBinding(MemberBindingFailure::ObservationUnavailable);
+            }
             if let Some(failure) = rejected_proof(&error, self.issuer.as_ref()) {
                 return failure;
             }

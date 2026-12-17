@@ -315,6 +315,11 @@ impl MessageSender<'_> {
             ..Default::default()
         }));
         match submit_message(proof, submit.clone()).await {
+            Err(
+                error @ Error::Connection(ClientError::MemberBinding(
+                    MemberBindingFailure::ObservationUnavailable,
+                )),
+            ) => return Err(error),
             Err(error) if message_needs_lookup(error) => {}
             result => return result,
         }
@@ -557,6 +562,12 @@ async fn complete_task(
         .execute_task_completion(request(&selected))
         .await
         .map_err(|error| {
+            if let azami_client::TaskCompletionError::Client(
+                error @ ClientError::MemberBinding(MemberBindingFailure::ObservationUnavailable),
+            ) = error
+            {
+                return Failure::MemberConnection(error).for_member(&selected);
+            }
             azami_cli::task_completion_failure(
                 error,
                 subcommand,
@@ -802,6 +813,12 @@ pub(super) async fn dispatch_single_task(
             .map_err(|error| {
                 if error == ClientError::OutcomeUnknown {
                     return create_outcome_unknown(&id, Some(&selected.run)).for_member(&selected);
+                }
+                if matches!(
+                    error,
+                    ClientError::MemberBinding(MemberBindingFailure::ObservationUnavailable)
+                ) {
+                    return Failure::MemberConnection(error).for_member(&selected);
                 }
                 Failure::RunWrite {
                     error,

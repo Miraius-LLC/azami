@@ -75,11 +75,16 @@ impl WorkerTransport {
         let [placement] = proof.placements.as_slice() else {
             return Err(source_required());
         };
+        let submitting = matches!(command, Command::SubmitMessage(_));
         let confirm = |current: &MessagePlacement| {
             if current.epoch != placement.event_id {
                 return Err(LedgerError::SeatBindingChanged);
             }
-            self.confirm_entry_live(proof)
+            if submitting {
+                self.confirm_recoverable_observation(proof)
+            } else {
+                self.confirm_entry_live(proof)
+            }
         };
         let scope = MessageScope {
             team: &placement.seat.run,
@@ -379,6 +384,9 @@ pub(super) fn message_error(error: MessageError) -> ConnectError {
         MessageError::Encoding => ConnectError::invalid_argument("message_body_encoding"),
         MessageError::Secret => ConnectError::invalid_argument("ledger_contains_secret"),
         MessageError::Source => source_required(),
+        MessageError::ObservationUnavailable => {
+            ConnectError::unavailable(azami_protocol::MEMBER_OBSERVATION_UNAVAILABLE)
+        }
         MessageError::DestinationUnavailable => {
             ConnectError::failed_precondition("message_destination_unavailable")
         }

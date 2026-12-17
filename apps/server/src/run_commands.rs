@@ -1485,6 +1485,9 @@ pub(crate) fn ledger_error(error: LedgerError) -> ConnectError {
         }
         LedgerError::InvalidSeatingPlan(_) => ConnectError::failed_precondition(error.code()),
         LedgerError::RunActorRequired => ConnectError::permission_denied(error.code()),
+        LedgerError::MemberObservationUnavailable => {
+            ConnectError::unavailable(azami_protocol::MEMBER_OBSERVATION_UNAVAILABLE)
+        }
         LedgerError::WorkerCredentialRejected => ConnectError::unauthenticated(error.code()),
         LedgerError::CommitUnknown => ConnectError::failed_precondition(error.code()),
         LedgerError::SeatingPlanStale {

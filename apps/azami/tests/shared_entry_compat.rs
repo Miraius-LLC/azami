@@ -6698,3 +6698,120 @@ async fn report_read_waits_for_a_missing_session_without_retrying_a_different_se
     local_herdr.abort();
     herdr.abort();
 }
+
+#[tokio::test]
+async fn prepared_writes_refused_during_worker_disconnect_are_safe_to_retry() {
+    let binary = Path::new(CURRENT);
+    let (mut fixture, mut worker, herdr) = credential_fixture().await;
+    let operator = Client::new(
+        &fixture.origin,
+        4_000,
+        Credential::Client(SecretString::from(OPERATOR)),
+    )
+    .unwrap();
+    let storage = azami_storage::Storage::connect(&fixture.database_url)
+        .await
+        .unwrap();
+    successful_member(&fixture, binary, PANE, CREATE, None).await;
+    successful_member(&fixture, binary, REVIEW_PANE, WRITE, Some(REPORT)).await;
+    let mut create = CREATE.to_vec();
+    *create.last_mut().unwrap() = "gap-create";
+    for (args, body) in [
+        (&create[..], None),
+        (
+            &[
+                "task",
+                "close",
+                "task:matrix-task",
+                "--team",
+                TEAM,
+                "--command-id",
+                "gap-close",
+            ][..],
+            None,
+        ),
+        (
+            &[
+                "task",
+                "cancel",
+                "task:matrix-task",
+                "--team",
+                TEAM,
+                "--reason",
+                "fixture",
+                "--command-id",
+                "gap-cancel",
+            ][..],
+            None,
+        ),
+        (
+            &[
+                "message", "write", "member", "--team", TEAM, "--member", "reviewer",
+            ][..],
+            Some(MESSAGE_BODY),
+        ),
+    ] {
+        let trace = fixture.trace.as_ref().unwrap();
+        trace.take();
+        let (arrived, release) = trace.pause_execute();
+        let operation = fixture.invoke_from(binary, PANE, args, body, false);
+        let mut operation = std::pin::pin!(operation);
+        tokio::select! {
+            early = &mut operation => panic!("write returned before Execute: {early:?}"),
+            result = arrived => result.unwrap(),
+        }
+        stop(&mut worker).await;
+        timeout(Duration::from_secs(5), async {
+            loop {
+                let picker = operator.read_picker_view(Default::default()).await.unwrap();
+                if !picker
+                    .panes
+                    .iter()
+                    .any(|entry| entry.pane.pane_id == PANE && entry.binding_revision.is_some())
+                {
+                    break;
+                }
+                sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .unwrap();
+        release.send(()).unwrap();
+        let (status, refusal) = operation.await;
+        assert_eq!(status.code(), Some(8), "{args:?}: {refusal}");
+        assert_eq!(refusal["retry_safe"], true, "{refusal}");
+        assert_eq!(
+            refusal["diagnostic"]["reason"],
+            "member_observation_unavailable"
+        );
+        assert_eq!(
+            trace
+                .take()
+                .into_iter()
+                .filter(|path| *path == EXECUTE_ENTRY)
+                .count(),
+            1
+        );
+        (worker, _) = start_worker(&fixture, binary, &operator).await;
+    }
+    assert!(!history(&storage).await.iter().any(|entry| {
+        entry
+            .entry
+            .command_id
+            .as_deref()
+            .is_some_and(|id| id.starts_with("gap-"))
+    }));
+    let inbox = successful_member(
+        &fixture,
+        binary,
+        REVIEW_PANE,
+        &["message", "read", "--team", TEAM],
+        None,
+    )
+    .await;
+    assert_eq!(inbox["result"]["messages"], serde_json::json!([]));
+
+    stop(&mut worker).await;
+    stop(&mut fixture.server).await;
+    herdr.abort();
+}
