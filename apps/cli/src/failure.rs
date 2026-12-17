@@ -217,7 +217,11 @@ pub enum Failure {
     ParseArguments(Box<crate::ParseDiagnostic>),
     MissingOperatorCredential,
     #[error("Could not save the Operator credential.")]
-    OperatorCredentialSave(#[source] azami_config::CredentialError),
+    OperatorCredentialSave {
+        #[source]
+        error: azami_config::CredentialError,
+        resume: Option<String>,
+    },
     #[error("Could not confirm removal of the Operator credential.")]
     OperatorCredentialForget(azami_config::CredentialRemoval),
     InvalidTaskCommandId,
@@ -1144,34 +1148,30 @@ impl Failure {
                 "azami config explain",
                 12,
             ),
-            Self::OperatorCredentialSave(azami_config::CredentialError::InvalidToken) => (
-                "operator_token_invalid",
-                false,
-                "azami operator save --help",
-                2,
-            ),
-            Self::OperatorCredentialSave(azami_config::CredentialError::Keyring(
-                azami_config::KeyringError::MacWrite { .. },
-            )) => (
-                "operator_credential_save_unconfirmed",
-                false,
-                "azami config explain",
-                78,
-            ),
-            Self::OperatorCredentialSave(azami_config::CredentialError::Keyring(
-                azami_config::KeyringError::WriteUnconfirmed,
-            )) => (
-                "operator_credential_save_unconfirmed",
-                false,
-                "azami operator --help",
-                78,
-            ),
-            Self::OperatorCredentialSave(_) => (
-                "operator_credential_save_failed",
-                false,
-                "azami operator save --help",
-                78,
-            ),
+            Self::OperatorCredentialSave { error, resume } => {
+                use azami_config::{CredentialError, KeyringError};
+                let (code, next, exit) = match error {
+                    CredentialError::InvalidToken => {
+                        ("operator_token_invalid", "azami operator save --help", 2)
+                    }
+                    CredentialError::Keyring(KeyringError::MacWrite { .. }) => (
+                        "operator_credential_save_unconfirmed",
+                        "azami config explain",
+                        78,
+                    ),
+                    CredentialError::Keyring(KeyringError::WriteUnconfirmed) => (
+                        "operator_credential_save_unconfirmed",
+                        "azami operator --help",
+                        78,
+                    ),
+                    _ => (
+                        "operator_credential_save_failed",
+                        "azami operator save --help",
+                        78,
+                    ),
+                };
+                (code, false, resume.as_deref().unwrap_or(next), exit)
+            }
             Self::OperatorCredentialForget(status) => {
                 use azami_config::RemovalStatus::Unconfirmed;
                 let code = match (status.keyring, status.protected_file) {
@@ -1716,20 +1716,28 @@ impl Failure {
     }
 
     fn message(&self, code: &str, language: Language) -> String {
-        if let Self::OperatorCredentialSave(azami_config::CredentialError::Keyring(
-            azami_config::KeyringError::MacWrite { stage, status },
-        )) = self
+        if let Self::OperatorCredentialSave {
+            error:
+                azami_config::CredentialError::Keyring(azami_config::KeyringError::MacWrite {
+                    stage,
+                    status,
+                }),
+            resume,
+        } = self
         {
+            let cause = match *status {
+                -25308 => "interaction_denied",
+                -25307 => "missing_default",
+                _ => "other",
+            };
             return crate::team_messages::render(
                 language,
                 "cli-error-macos-keychain-save",
                 &[
                     ("stage", MessageValue::Text(stage.as_str())),
                     ("status", MessageValue::Text(&status.to_string())),
-                    (
-                        "interaction_denied",
-                        MessageValue::Boolean(*status == -25308),
-                    ),
+                    ("cause", MessageValue::Text(cause)),
+                    ("registration", MessageValue::Boolean(resume.is_some())),
                 ],
             );
         }
