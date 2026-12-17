@@ -551,12 +551,15 @@ fn create_outcome_unknown(command_id: &str, team: Option<&str>) -> Failure {
         error: ClientError::OutcomeUnknown,
         subcommand: "assign",
         command_id: Some(command_id.to_owned()),
-        inspect_command: team.map(|team| {
-            format!(
-                "azami team show --team={}",
-                azami_cli::quote_shell_word(team)
-            )
-        }),
+        inspect_command: Some(team.map_or_else(
+            || "azami task list --all".to_owned(),
+            |team| {
+                format!(
+                    "azami team show --team={}",
+                    azami_cli::quote_shell_word(team)
+                )
+            },
+        )),
     }
 }
 
@@ -1023,6 +1026,9 @@ pub(super) async fn dispatch_single_task(
             )
             .await
             .map_err(|failure| match failure {
+                Failure::MemberConnection(error) if error.code() == "assignment_not_found" => {
+                    azami_cli::TaskReportsArgs::read_failure(&request, error)
+                }
                 Failure::MemberConnection(
                     error
                     @ ClientError::MemberBinding(MemberBindingFailure::ObservationUnavailable),
