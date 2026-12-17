@@ -1,9 +1,10 @@
 # First coordinator notice
 
 After Team creation is confirmed, the open Herdr picker offers one localized
-prompt to its captured opening pane. The prompt names the Team and ID,
-points to `azami skills show coordinator`, and asks the coordinator to wait
-for the user's work before checking the roster and creating the first Task.
+prompt to its captured opening pane. The prompt names the Worker that
+created the Team, identifies the Team by name and ID, and points to
+`azami member show` and `azami skills show coordinator`. If the user has
+given no work yet, it asks the coordinator to ask what to do.
 
 Keep the provider host used to verify the opening pane and session. Check
 the captured session on one connection, then submit on a fresh connection

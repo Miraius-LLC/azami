@@ -154,6 +154,7 @@ pub(super) async fn exercise(
     operator: &Client,
     language: &str,
     prompts: &std::sync::Mutex<Vec<serde_json::Value>>,
+    proxy: Option<&super::response_loss::Proxy>,
     change_window: impl AsyncFnOnce(),
 ) {
     let ja = language == "ja";
@@ -226,7 +227,27 @@ pub(super) async fn exercise(
     assert!(refreshed.contains("demo") && refreshed.contains("lead"));
     popup.press(b"\x1b[D\r");
     tokio::task::block_in_place(|| popup.frame(review));
+    let lost =
+        proxy.map(|proxy| proxy.hold_next("POST /azami.v1.FormationService/StartRun ".into()));
     popup.press(b"c");
+    if let Some(lost) = lost {
+        tokio::time::timeout(Duration::from_secs(5), lost.arrived)
+            .await
+            .unwrap()
+            .unwrap();
+        lost.forward.send(()).unwrap();
+        let response = tokio::time::timeout(Duration::from_secs(5), lost.responded)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(response.contains(" 200 "), "{response}");
+        tokio::task::block_in_place(|| popup.frame("チームの作成結果を確認できません"));
+        // Keep the committed response inaccessible until the client's retry budget ends.
+        drop(lost.return_response);
+        assert_eq!(teams().await.len(), 1);
+        assert!(prompts.lock().unwrap().is_empty());
+        popup.press(b"\r");
+    }
     let success = tokio::task::block_in_place(|| popup.frame(created));
     if ja {
         assert!(success.contains("案内未確認。窓に案内がなければ、"));
@@ -258,11 +279,15 @@ pub(super) async fn exercise(
         popup.press(key);
         tokio::task::block_in_place(|| popup.frame(created));
     }
-    let prompts = prompts.lock().unwrap();
-    assert_eq!(prompts.len(), 1);
-    assert_eq!(prompts[0]["params"]["target"], "lead-pane");
-    let text = prompts[0]["params"]["text"].as_str().unwrap();
-    assert_eq!(text.lines().count(), 4, "{text}");
+    let prompt = {
+        let prompts = prompts.lock().unwrap();
+        assert_eq!(prompts.len(), 1);
+        prompts[0].clone()
+    };
+    let pane = prompt["params"]["target"].as_str().unwrap();
+    assert_eq!(pane, "lead-pane");
+    let text = prompt["params"]["text"].as_str().unwrap();
+    assert_eq!(text.lines().count(), 3, "{text}");
     assert!(
         text.lines().next().is_some_and(|line| {
             line.contains(if ja {
@@ -274,17 +299,42 @@ pub(super) async fn exercise(
         }),
         "{text}"
     );
-    assert!(text.contains(&listed[0].team_id), "{text}");
+    assert!(text.contains("`azami member show`"), "{text}");
     assert!(text.contains("`azami skills show coordinator`"), "{text}");
-    assert!(
-        text.contains(if ja {
-            "この Team で何をしますか？"
-        } else {
-            "What would you like this Team to do?"
-        }),
-        "{text}"
-    );
     println!("prompt {language}: {text}");
+
+    let from_coordinator = |args: &[&str]| {
+        let mut command = fixture.directory.azami();
+        command
+            .env_remove("AZAMI_SERVER_URL")
+            .env_remove(azami_config::CLIENT_TOKEN_ENV)
+            .env_remove("CLAUDE_CODE_SESSION_ID")
+            .env("HERDR_PANE_ID", pane)
+            .env(azami_config::WORKER_PROVIDER_SOCKET_ENV, socket)
+            .args(args);
+        tokio::process::Command::from(command).output()
+    };
+    let own = from_coordinator(&["member", "show", "--json"])
+        .await
+        .unwrap();
+    assert!(own.status.success(), "{own:?}");
+    let result: serde_json::Value = serde_json::from_slice(&own.stdout).unwrap();
+    let contexts = result["result"]["contexts"].as_array().unwrap();
+    assert_eq!(contexts.len(), 1);
+    assert_eq!(contexts[0]["result"]["team_id"], listed[0].team_id);
+    assert_eq!(contexts[0]["actor"]["member_id"], "member-1");
+    let seat = &contexts[0]["result"]["member_overview"]["members"][0];
+    assert_eq!(seat["role_id"], "lead");
+    assert_eq!(seat["seat"]["pane_id"], pane);
+    let guide = from_coordinator(&["skills", "show", "coordinator"])
+        .await
+        .unwrap();
+    assert!(guide.status.success(), "{guide:?}");
+    assert!(
+        String::from_utf8(guide.stdout)
+            .unwrap()
+            .contains("Coordinate an Azami Team")
+    );
     assert!(
         !fixture
             .directory
