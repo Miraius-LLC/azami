@@ -1020,7 +1020,7 @@ herdr-picker-created = Team created
 herdr-picker-prompt-accepted = Coordinator guide sent to this pane (accepted by Herdr).
 herdr-picker-prompt-unconfirmed = Prompt unconfirmed. If the guide is absent, ask this agent to read azami skills show coordinator.
 herdr-picker-coordinator-prompt =
-    You are seated as the coordinator of { $team } ({ $run }).
+    The Worker that created { $team } ({ $run }) seated you as its coordinator.
     First, run `azami skills show coordinator` and read the guide.
     If the user has not given this Team a job, ask “What would you like this Team to do?” and wait for the answer.
     Once the user gives you the work, use `azami team show --team='{ $run }'` to find the assignee’s Member ID, then create the first Task in this Team.
