@@ -286,12 +286,10 @@ impl MessageSender<'_> {
             ..Default::default()
         };
         let result = match self {
-            Self::Member(actor, binding) => {
-                read_message_from(actor, &request, binding, deadline, &mut None)
-                    .await
-                    .and_then(|(_, outcome)| outcome)
-                    .map_err(|_| MessageCallError::Unknown)?
-            }
+            Self::Member(actor, binding) => read_message_from(actor, &request, binding, deadline)
+                .await
+                .and_then(|(_, outcome)| outcome)
+                .map_err(|_| MessageCallError::Unknown)?,
             Self::Operator(client) => {
                 let proof = Self::prepare_operator(
                     client,
@@ -1176,64 +1174,16 @@ fn shared_task_writes_keep_inspection_context_when_stdout_fails() {
     }
 }
 
-#[derive(PartialEq, Eq)]
-pub(super) struct MessageReadContext {
-    pub(super) origin: String,
-    pub(super) team: String,
-    pub(super) member: String,
-    placement: String,
-}
-
-pub(super) struct MessageReader {
-    team: Option<String>,
-    binding: Option<MemberConnectionBinding>,
-    deadline: Instant,
-    context: Option<MessageReadContext>,
-}
-
-impl MessageReader {
-    pub(super) fn new(team: Option<String>) -> Result<Self, Failure> {
-        Ok(Self {
-            team,
-            binding: None,
-            deadline: deadline()?,
-            context: None,
-        })
-    }
-
-    pub(super) fn context(&self) -> &MessageReadContext {
-        self.context
-            .as_ref()
-            .expect("a Message read verified its context")
-    }
-
-    pub(super) async fn read(
-        &mut self,
-        request: &TeamMessageRequest,
-    ) -> Result<(MemberArgs, Result<WireResult, Failure>), Failure> {
-        let selector = MemberArgs {
-            run: self
-                .context
-                .as_ref()
-                .map(|context| &context.team)
-                .or(self.team.as_ref())
-                .cloned()
-                .unwrap_or_default(),
-            as_member: self
-                .context
-                .as_ref()
-                .map(|context| context.member.clone())
-                .unwrap_or_default(),
-        };
-        read_message_from(
-            &selector,
-            request,
-            &mut self.binding,
-            self.deadline,
-            &mut self.context,
-        )
-        .await
-    }
+pub(super) async fn read_message(
+    team: Option<&str>,
+    request: &azami_client::team_messages::TeamMessageRequest,
+) -> Result<(MemberArgs, Result<WireResult, Failure>), Failure> {
+    let selector = MemberArgs {
+        run: team.unwrap_or_default().into(),
+        as_member: String::new(),
+    };
+    let deadline = deadline()?;
+    read_message_from(&selector, request, &mut None, deadline).await
 }
 
 async fn read_message_from(
@@ -1241,31 +1191,12 @@ async fn read_message_from(
     request: &TeamMessageRequest,
     binding: &mut Option<MemberConnectionBinding>,
     deadline: Instant,
-    context: &mut Option<MessageReadContext>,
 ) -> Result<(MemberArgs, Result<WireResult, Failure>), Failure> {
     let intent = Intent::MessageRead(request);
     let Some(proof) = prepare(selector, intent, None, false, binding, deadline).await? else {
         return Err(incompatible());
     };
     let actor = actor(&proof)?;
-    let [placement] = proof.scope.actors.as_slice() else {
-        return Err(incompatible());
-    };
-    let verified = MessageReadContext {
-        origin: binding.as_ref().ok_or_else(incompatible)?.origin.clone(),
-        team: actor.run.clone(),
-        member: actor.as_member.clone(),
-        placement: placement.placement_event_id.clone(),
-    };
-    if context
-        .as_ref()
-        .is_some_and(|previous| previous != &verified)
-    {
-        return Err(Failure::MemberConnection(ClientError::MemberBinding(
-            MemberBindingFailure::BindingChanged,
-        )));
-    }
-    *context = Some(verified);
     let command = WireCommand::ReadMessage(Box::new(request.clone()));
     let result = execute_read(proof, &actor, command, intent, binding, deadline).await;
     Ok((actor, result))

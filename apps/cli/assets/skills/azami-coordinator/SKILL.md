@@ -40,7 +40,7 @@ Before retrying, check the original Receipt in `azami team show`. If still uncer
 
 Inspect uncertain Message writes using original IDs: `azami message write --team '[TEAM ID]' --command-id '[COMMAND ID]' </dev/null`. Omit the destination.
 
-- `azami message read` reads the newest unread Message. If a notice ID fails, use `azami message read --history --team '[TEAM ID]' --json` for full IDs. Record work in Task Results.
+- `azami message read` shows the latest received Message. Repeating a `--history` page shows its Messages again. For full IDs use `azami message read --history --team '[TEAM ID]' --json`. Record work in Task Results.
 - Pipe replies to `azami message write member '[SENDER ID]' --team '[YOUR TEAM ID]'`.
 - Reach another coordinator under your Operator with `azami message write '[OTHER TEAM ID]' --team '[YOUR TEAM ID]'`.
 - Announce to your Operator's other active coordinators with `azami message write --all --team '[YOUR TEAM ID]'`. Pipe the text and include a reply destination if needed.

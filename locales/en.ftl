@@ -813,7 +813,7 @@ cli-hook-settings-absent = { $provider }: No managed receipt hook found.
 
 cli-command-message = Exchange private text between verified Member seats.
 cli-command-message-write = Send up to 16 KiB of UTF-8 text from standard input, or look up an earlier write.
-cli-command-message-read = Read the newest unread received Message. Use --history to browse received Messages or give a Message ID for an exact read. Read state is local to this machine. Output may remain in transcripts and saved files after the server deletes the body.
+cli-command-message-read = Read the latest received Message. Use --history to browse received Messages or give a Message ID for an exact read. Output may remain in transcripts and saved files after the server deletes the body.
 cli-example-message-write =
     Coordinators can find other Team coordinators using the team_name or team_id column of azami team list.
     Pass the recipient Team name or ID as the positional argument. --team selects your own source Team.
@@ -831,9 +831,9 @@ cli-example-message-read =
 cli-example-team-list-message =
     The team_name and team_id columns supply destinations for azami message write.
     An empty coordinator_node_id means the Team has no seated coordinator to receive a Message.
-cli-option-message-page-size = Return 1 to 50 Messages per page. The default is 20.
+cli-option-message-page-size = Return 1 to 50 Messages per history page. The default history page size is 20.
 cli-option-message-destination = Choose a recipient Team name or ID, coordinator, or member followed by a Member ID.
-cli-option-message-id = Read one full Message ID or eight hex digits. Omit it to list received Messages.
+cli-option-message-id = Read one full Message ID or eight hex digits. Omit it to read the latest received Message.
 cli-option-message-command-id = Look up an earlier write using its original Command ID and source Team. Use </dev/null and omit the destination. To send a new Message, omit --command-id.
 cli-message-lookup-with-write-input =
     The Message was not sent. --command-id is only for looking up an earlier write and cannot be combined with a destination or body input.
@@ -868,7 +868,6 @@ cli-message-recorded = Recorded Message
 cli-message-notice = Pane notice
 cli-message-recipient-can-read = The recipient can use azami message read from their verified seat until the body’s retention period ends. To check the notice, use the command below.
 cli-message-none = No received Messages.
-cli-message-unread-none = No unread received Messages.
 cli-message-expired = The server-managed Message body has expired.
 cli-message-continue = Continue with
 worker-team-message-sender = From { $team } / { $member }

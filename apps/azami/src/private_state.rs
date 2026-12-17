@@ -36,7 +36,7 @@ pub(super) const FILE_FLAGS: OFlags = OFlags::NOFOLLOW
     .union(OFlags::NONBLOCK)
     .union(OFlags::CLOEXEC);
 
-pub(super) fn open_directory(state_home: &Path, subdirectory: &str) -> io::Result<OwnedFd> {
+pub(super) fn open_wait_directory(state_home: &Path) -> io::Result<OwnedFd> {
     let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
     let mut components = state_home.components();
     if components.next() != Some(Component::RootDir) {
@@ -46,7 +46,7 @@ pub(super) fn open_directory(state_home: &Path, subdirectory: &str) -> io::Resul
     check_directory(&directory, false)?;
     // Resolve each child relative to a checked descriptor without following symlinks.
     for component in components.chain(
-        ["azami", subdirectory]
+        ["azami", "open-task-wait"]
             .iter()
             .map(|name| Component::Normal(std::ffi::OsStr::new(name))),
     ) {

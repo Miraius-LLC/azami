@@ -11,7 +11,7 @@ pub use azami_formation::message::{MESSAGE_BODY_LIMIT, MessageBodyError};
 pub enum MessageCommand {
     /// Send private text from standard input, or look up one previous write.
     Write(MessageWriteArgs),
-    /// Read the newest unread Message, browse history, or read one Message by ID.
+    /// Read the latest received Message, browse history, or read one Message by ID.
     Read(MessageReadArgs),
 }
 

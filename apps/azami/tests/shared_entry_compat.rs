@@ -3331,6 +3331,9 @@ async fn check_message_reads(database: Option<&str>) {
     let storage = azami_storage::Storage::connect(&fixture.database_url)
         .await
         .unwrap();
+    let empty = successful_member(&fixture, binary, REVIEW_PANE, &["message", "read"], None).await;
+    assert_eq!(empty["result"]["messages"], serde_json::json!([]));
+    assert!(empty["result"]["next_page_token"].is_null());
     let (message, command) = seed_message(&fixture, binary).await;
     let inbox = ["message", "read", "--team", TEAM, "--history"];
     let exact = ["message", "read", &message, "--team", TEAM];
@@ -3417,7 +3420,7 @@ async fn check_message_reads(database: Option<&str>) {
         command_history(before)
     );
 
-    check_unread_messages(&fixture, binary).await;
+    check_latest_message(&fixture, binary).await;
 
     let trace = fixture.trace.as_ref().unwrap();
     let (arrived, resume) = trace.pause_execute();
@@ -3442,15 +3445,16 @@ async fn check_message_reads(database: Option<&str>) {
     herdr.abort();
 }
 
-async fn check_unread_messages(fixture: &Fixture, binary: &Path) {
+async fn check_latest_message(fixture: &Fixture, binary: &Path) {
     let (oldest, _) = seed_message(fixture, binary).await;
     let (middle, _) = seed_message(fixture, binary).await;
-    let (newest, _) = seed_message(fixture, binary).await;
-    let unread = ["message", "read"];
-    let exact = |id| ["message", "read", id, "--team", TEAM];
-    successful_member(fixture, binary, PANE, &exact(&newest), None).await;
+    let (latest, _) = seed_message(fixture, binary).await;
+    let read = ["message", "read"];
+    let exact = ["message", "read", &oldest, "--team", TEAM];
+    let result = successful_member(fixture, binary, REVIEW_PANE, &exact, None).await;
+    assert_eq!(result["result"]["messages"][0]["message_id"], oldest);
 
-    let failed = seated_json_command(fixture, REVIEW_PANE, &unread)
+    let failed = seated_json_command(fixture, REVIEW_PANE, &read)
         .stdout(Stdio::from(std::fs::File::open("/dev/null").unwrap()))
         .spawn()
         .unwrap()
@@ -3461,39 +3465,41 @@ async fn check_unread_messages(fixture: &Fixture, binary: &Path) {
     let error: serde_json::Value = serde_json::from_slice(&failed.stderr).unwrap();
     assert_eq!(error["code"], "output_failed");
 
-    let value = successful_member(fixture, binary, REVIEW_PANE, &unread, None).await;
-    let messages = value["result"]["messages"].as_array().unwrap();
-    assert_eq!(messages.len(), 1);
-    assert_eq!(messages[0]["message_id"], newest);
-    assert_eq!(messages[0]["body"], MESSAGE_BODY);
-    successful_member(fixture, binary, REVIEW_PANE, &exact(&oldest), None).await;
+    let trace = fixture.trace.as_ref().unwrap();
+    for _ in 0..2 {
+        trace.take();
+        let value = successful_member(fixture, binary, REVIEW_PANE, &read, None).await;
+        let messages = value["result"]["messages"].as_array().unwrap();
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0]["message_id"], latest);
+        assert_eq!(messages[0]["body"], MESSAGE_BODY);
+        assert!(value["result"]["next_page_token"].is_null());
+        assert_eq!(trace.take(), [PREPARE_ENTRY, EXECUTE_ENTRY]);
+    }
+    assert!(
+        !fixture
+            .directory
+            .path()
+            .join("home/.local/state/azami/message-read")
+            .exists()
+    );
 
-    let value = successful_member(fixture, binary, REVIEW_PANE, &unread, None).await;
-    let messages = value["result"]["messages"].as_array().unwrap();
-    assert_eq!(messages.len(), 1);
-    assert_eq!(messages[0]["message_id"], middle);
-    let empty = successful_member(fixture, binary, REVIEW_PANE, &unread, None).await;
-    assert_eq!(empty["result"]["messages"], serde_json::json!([]));
+    let history = ["message", "read", "--history", "--page-size", "2"];
+    let first = successful_member(fixture, binary, REVIEW_PANE, &history, None).await;
+    let messages = first["result"]["messages"].as_array().unwrap();
+    assert_eq!(messages.len(), 2);
+    assert_eq!(messages[0]["message_id"], latest);
+    assert_eq!(messages[1]["message_id"], middle);
+    let token = first["result"]["next_page_token"].as_str().unwrap();
+    let next = ["message", "read", "--page-size", "2", "--page-token", token];
+    let older = successful_member(fixture, binary, REVIEW_PANE, &next, None).await;
+    assert_eq!(older["result"]["messages"][0]["message_id"], oldest);
+    let repeated = successful_member(fixture, binary, REVIEW_PANE, &next, None).await;
+    assert_eq!(older, repeated);
 
-    let historical = successful_member(
-        fixture,
-        binary,
-        REVIEW_PANE,
-        &["message", "read", "--history", "--page-size", "1"],
-        None,
-    )
-    .await;
-    assert_eq!(historical["result"]["messages"][0]["message_id"], newest);
-    let token = historical["result"]["next_page_token"].as_str().unwrap();
-    let older = successful_member(
-        fixture,
-        binary,
-        REVIEW_PANE,
-        &["message", "read", "--page-token", token],
-        None,
-    )
-    .await;
-    assert_eq!(older["result"]["messages"][0]["message_id"], middle);
+    let (newer, _) = seed_message(fixture, binary).await;
+    let value = successful_member(fixture, binary, REVIEW_PANE, &read, None).await;
+    assert_eq!(value["result"]["messages"][0]["message_id"], newer);
 }
 
 async fn wait_for_paused_message(

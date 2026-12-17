@@ -23,7 +23,7 @@ Use `azami member show` without a target to see your own seats. Match the delive
 
 When blocked, promptly write Progress with what you tried and what is needed, then wait. If Azami reporting is unavailable, explain the blocker in this conversation.
 
-Before writing a Result, repeat `azami message read --team '[TEAM ID]'` for unread Messages. Incorporate relevant instructions.
+Before writing a Result, check the latest received Message with `azami message read --team '[TEAM ID]'`. Repeating a `--history` page shows its Messages again. Incorporate relevant instructions.
 
 Report bodies come from stdin. Replace placeholders and choose a delimiter absent from the body:
 

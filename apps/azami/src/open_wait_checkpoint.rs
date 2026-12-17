@@ -6,7 +6,8 @@ use std::{fs::File, io::Read as _, os::fd::OwnedFd, path::Path};
 
 #[cfg(unix)]
 use crate::private_state::{
-    FILE_FLAGS, check_directory, check_file, check_private_file, open_directory, writable_stdout,
+    FILE_FLAGS, check_directory, check_file, check_private_file, open_wait_directory,
+    writable_stdout,
 };
 #[cfg(unix)]
 use azami_cli::MemberArgs;
@@ -55,7 +56,7 @@ impl Checkpoint {
 
     #[cfg(unix)]
     fn open(state_home: &Path, key: String) -> io::Result<Self> {
-        let directory = open_directory(state_home, "open-task-wait")?;
+        let directory = open_wait_directory(state_home)?;
         let previous = read_position(&directory, &format!("{key}.json"))?;
         check_file(&directory, &format!("{key}.lock"))?;
         Ok(Self {

@@ -656,12 +656,12 @@ Use `azami message write coordinator` for the current Team's coordinator,
 `azami message write member --member MEMBER_ID` for a Member on the same Team,
 or `azami message write TEAM_ID` as coordinator to contact another Team's
 coordinator. Write the private body on standard input. Use `--team` to select
-your own verified seat when needed. Use `azami message read` for the newest
-unread received Message, `azami message read --history` for the paged inbox,
-or `azami message read MESSAGE_ID` for an exact read. A read marks each
-displayed received Message on this machine after successful output.
-An unavailable local store can cause repeats. Expired Messages show their
-metadata. Reading can place the body in your terminal or agent transcript.
+your own verified seat when needed. Use `azami message read` for the latest
+received Message, `azami message read --history` for the paged inbox,
+or `azami message read MESSAGE_ID` for an exact read. Repeating a history
+page can show the same Messages again. Use the returned page token to reach
+older Messages. Expired Messages show their metadata. Reading can place the
+body in your terminal or agent transcript.
 
 Use `azami message write --all` to notify the other active coordinators
 under the same Operator. The audience excludes all coordinator seats

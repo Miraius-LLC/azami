@@ -3499,8 +3499,6 @@ pub struct ReadTeamMessage {
     pub page_token: ::buffa::alloc::string::String,
     /// Field 3: `page_size`
     pub page_size: u32,
-    /// Field 4: `metadata_only`
-    pub metadata_only: bool,
     #[doc(hidden)]
     pub __buffa_unknown_fields: ::buffa::UnknownFields,
 }
@@ -3510,7 +3508,6 @@ impl ::core::fmt::Debug for ReadTeamMessage {
             .field("message_id", &self.message_id)
             .field("page_token", &self.page_token)
             .field("page_size", &self.page_size)
-            .field("metadata_only", &self.metadata_only)
             .finish()
     }
 }
@@ -3550,9 +3547,6 @@ impl ::buffa::Message for ReadTeamMessage {
         if self.page_size != 0u32 {
             size += 1u64 + ::buffa::types::uint32_encoded_len(self.page_size) as u64;
         }
-        if self.metadata_only {
-            size += 1u64 + ::buffa::types::BOOL_ENCODED_LEN as u64;
-        }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
         ::buffa::saturate_size(size)
     }
@@ -3571,9 +3565,6 @@ impl ::buffa::Message for ReadTeamMessage {
         }
         if self.page_size != 0u32 {
             ::buffa::types::put_uint32_field(3u32, self.page_size, buf);
-        }
-        if self.metadata_only {
-            ::buffa::types::put_bool_field(4u32, self.metadata_only, buf);
         }
         self.__buffa_unknown_fields.write_to(buf);
     }
@@ -3609,13 +3600,6 @@ impl ::buffa::Message for ReadTeamMessage {
                 )?;
                 self.page_size = ::buffa::types::decode_uint32(buf)?;
             }
-            4u32 => {
-                ::buffa::encoding::check_wire_type(
-                    tag,
-                    ::buffa::encoding::WireType::Varint,
-                )?;
-                self.metadata_only = ::buffa::types::decode_bool(buf)?;
-            }
             _ => {
                 self.__buffa_unknown_fields
                     .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
@@ -3627,7 +3611,6 @@ impl ::buffa::Message for ReadTeamMessage {
         self.message_id.clear();
         self.page_token.clear();
         self.page_size = 0u32;
-        self.metadata_only = false;
         self.__buffa_unknown_fields.clear();
     }
 }
@@ -30890,8 +30873,6 @@ pub mod __buffa {
             pub page_token: &'a str,
             /// Field 3: `page_size`
             pub page_size: u32,
-            /// Field 4: `metadata_only`
-            pub metadata_only: bool,
             pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
         }
         impl<'a> ::buffa::MessageView<'a> for ReadTeamMessageView<'a> {
@@ -30951,13 +30932,6 @@ pub mod __buffa {
                         )?;
                         view.page_size = ::buffa::types::decode_uint32(&mut cur)?;
                     }
-                    4u32 => {
-                        ::buffa::encoding::check_wire_type(
-                            tag,
-                            ::buffa::encoding::WireType::Varint,
-                        )?;
-                        view.metadata_only = ::buffa::types::decode_bool(&mut cur)?;
-                    }
                     _ => {
                         ::buffa::encoding::skip_field_depth(tag, &mut cur, ctx.depth())?;
                         let span_len = before_tag.len() - cur.len();
@@ -30990,7 +30964,6 @@ pub mod __buffa {
                     message_id: self.message_id.to_string(),
                     page_token: self.page_token.to_string(),
                     page_size: self.page_size,
-                    metadata_only: self.metadata_only,
                     __buffa_unknown_fields: self
                         .__buffa_unknown_fields
                         .to_owned()?
@@ -31022,9 +30995,6 @@ pub mod __buffa {
                         += 1u64
                             + ::buffa::types::uint32_encoded_len(self.page_size) as u64;
                 }
-                if self.metadata_only {
-                    size += 1u64 + ::buffa::types::BOOL_ENCODED_LEN as u64;
-                }
                 size += self.__buffa_unknown_fields.encoded_len() as u64;
                 ::buffa::saturate_size(size)
             }
@@ -31044,9 +31014,6 @@ pub mod __buffa {
                 }
                 if self.page_size != 0u32 {
                     ::buffa::types::put_uint32_field(3u32, self.page_size, buf);
-                }
-                if self.metadata_only {
-                    ::buffa::types::put_bool_field(4u32, self.metadata_only, buf);
                 }
                 self.__buffa_unknown_fields.write_to(buf);
             }
@@ -31157,11 +31124,6 @@ pub mod __buffa {
             #[must_use]
             pub fn page_size(&self) -> u32 {
                 self.0.reborrow().page_size
-            }
-            /// Field 4: `metadata_only`
-            #[must_use]
-            pub fn metadata_only(&self) -> bool {
-                self.0.reborrow().metadata_only
             }
         }
         impl ::core::convert::From<::buffa::OwnedView<ReadTeamMessageView<'static>>>

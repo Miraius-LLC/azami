@@ -46,17 +46,12 @@ choosing a Report or a Message.
   set of authorized candidates on ambiguity. Use Ledger sequence to select the
   latest Progress or Result within the resolved Task. Explicit history via
   `--history`, `--page-size`, or `--page-token` preserves ascending paging.
-- For a single verified recipient, page newest-first through received Message
-  metadata and read the first unread item by its exact Message ID. Pin the
-  origin, Team, Member and current placement through selection and body read.
-  Exact IDs and explicit inbox history remain available.
-- Record each successfully displayed received Message, including expired
-  metadata, independently in private local storage. Scope the marker by the
-  verified origin and recipient and the immutable receipt fields. Reading one
-  Message leaves the read status of other Messages untouched. Commit markers
-  after stdout flush. An unavailable store can cause repeats. Read markers
-  apply on this machine and survive rebinds of the same Member. Delivery
-  Receipts and the Ledger remain independent of local read state.
+- For a single verified recipient, request the first page of received Messages
+  with page size one. The Server orders the page newest-first by Ledger
+  sequence. The default command shows the latest item each time and omits the
+  continuation token. Explicit history uses the existing page tokens and
+  can show the same Messages again when a page is repeated. Exact Message IDs
+  remain available, and expired bodies retain their metadata.
 
 ## Risks / Trade-offs
 

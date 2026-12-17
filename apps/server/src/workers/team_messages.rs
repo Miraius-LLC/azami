@@ -228,18 +228,16 @@ impl WorkerTransport {
         let (messages, next_page_token) = if request.message_id.is_empty() {
             let page = self
                 .storage
-                .read_message_inbox(
+                .message_inbox(
                     scope,
                     (!request.page_token.is_empty()).then_some(request.page_token.as_str()),
                     (request.page_size != 0).then_some(request.page_size),
-                    request.metadata_only,
                 )
                 .await
                 .map_err(message_error)?;
             (page.messages, page.next.unwrap_or_default())
         } else {
-            if request.metadata_only
-                || !request.page_token.is_empty()
+            if !request.page_token.is_empty()
                 || request.page_size != 0
                 || !identifier(&request.message_id)
             {

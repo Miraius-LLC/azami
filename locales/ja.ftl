@@ -813,7 +813,7 @@ cli-hook-settings-absent = { $provider }: 管理対象の受領フックは見�
 
 cli-command-message = 確認済みの Member の席の間で、非公開のメッセージをやり取りします。
 cli-command-message-write = 最大 16 KiB の UTF-8 本文を標準入力から送るか、以前の書き込みを照合します。
-cli-command-message-read = 未読の受信メッセージのうち最新の1件を読みます。受信履歴には --history、特定のメッセージには ID を指定します。既読はこのマシンに保存されます。サーバーが本文を削除した後も、出力は会話履歴や保存ファイルに残ることがあります。
+cli-command-message-read = 受信メッセージのうち最新の1件を読みます。受信履歴には --history、特定のメッセージには ID を指定します。サーバーが本文を削除した後も、出力は会話履歴や保存ファイルに残ることがあります。
 cli-example-message-write =
     司令塔は、別 Team の司令塔への宛先を azami team list の team_name または team_id 列から選べます。
     位置引数に宛先 Team の名前か ID を指定します。--team は自分の送信元 Team を選びます。
@@ -831,9 +831,9 @@ cli-example-message-read =
 cli-example-team-list-message =
     team_name と team_id 列の値を azami message write の宛先に指定できます。
     coordinator_node_id が空欄の Team には、メッセージを受け取る司令塔の席がありません。
-cli-option-message-page-size = 1 ページに 1〜50 件を返します。既定は 20 件です。
+cli-option-message-page-size = 履歴の1ページに 1〜50 件を返します。履歴の既定は 20 件です。
 cli-option-message-destination = 宛先の Team 名か ID、coordinator、または member に続けて Member ID を指定します。
-cli-option-message-id = 完全な Message ID か16進8桁を指定して1件を読みます。省略すると受信一覧を表示します。
+cli-option-message-id = 完全な Message ID か16進8桁を指定して1件を読みます。省略すると受信した最新の1件を読みます。
 cli-option-message-command-id = 元の送信元 Team と Command ID を指定して、以前の書き込みを照合します。宛先を省き、標準入力は </dev/null にします。新規送信では --command-id を外してください。
 cli-message-lookup-with-write-input =
     メッセージは送信されていません。--command-id は以前の書き込みの照合専用で、宛先や本文の入力と一緒には使えません。
@@ -868,7 +868,6 @@ cli-message-recorded = メッセージを記録しました
 cli-message-notice = 窓への通知
 cli-message-recipient-can-read = 本文の保存期限内であれば、受信者は確認済みの席で azami message read を実行して読めます。通知の状態は次のコマンドで確認できます。
 cli-message-none = 受信したメッセージはありません。
-cli-message-unread-none = 未読の受信メッセージはありません。
 cli-message-expired = サーバーに保存された本文は期限切れです。
 cli-message-continue = 続きを読むには
 worker-team-message-sender = 送信元 { $team } / { $member }
