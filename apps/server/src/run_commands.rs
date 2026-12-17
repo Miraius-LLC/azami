@@ -387,7 +387,7 @@ async fn rename_team(
     context: RequestContext,
     request: RenameTeamRequest,
 ) -> ServiceResult<RenameTeamResponse> {
-    let principal = require_run_operator(hashes, &context)?;
+    let principal = require_run_operator(hashes, &context).await?;
     rename_team_with_authority(lifecycle, &principal, request, || Ok(()), None).await
 }
 
@@ -926,7 +926,7 @@ async fn cancel_task(
     context: RequestContext,
     request: CancelAssignmentRequest,
 ) -> ServiceResult<CancelAssignmentResponse> {
-    let principal = require_run_operator(hashes, &context)?;
+    let principal = require_run_operator(hashes, &context).await?;
     cancel_task_with_authority(lifecycle, principal, request, None).await
 }
 
@@ -1278,7 +1278,7 @@ async fn end_run(
     context: RequestContext,
     request: EndRunRequest,
 ) -> ServiceResult<EndRunResponse> {
-    let principal = require_run_operator(hashes, &context)?;
+    let principal = require_run_operator(hashes, &context).await?;
     end_run_with_authority(lifecycle, &principal, request, None).await
 }
 
@@ -1345,14 +1345,18 @@ async fn abandon_delivery_input(
     }))
 }
 
-fn require_run_operator(
+async fn require_run_operator(
     hashes: TokenHashes,
     context: &RequestContext,
 ) -> Result<RunPrincipal, ConnectError> {
     match crate::bearer_principal(hashes, context.headers()) {
         Ok(principal @ RunPrincipal::Operator { .. }) => Ok(principal),
         Ok(_) => Err(ledger_error(LedgerError::RunActorRequired)),
-        Err(_) => Err(ConnectError::unauthenticated("Caller credential rejected")),
+        Err(_) => crate::workers_for_member(context.extensions())
+            .map_err(crate::workers::MemberAuthFailure::rpc_error)?
+            .enrolled_operator(context.headers(), context.extensions())
+            .await
+            .map_err(crate::workers::MemberAuthFailure::rpc_error),
     }
 }
 

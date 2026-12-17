@@ -37,6 +37,8 @@ the actual SQL.
 
 - [x] Verify unit 1 with regenerated bindings, legacy wire fixtures,
   capability negotiation, and the workspace check.
+- [x] Verify unit 3 with the SQLite and PostgreSQL registry contracts,
+  migration backfill, protected recovery mode, and Server RPC fixtures.
 - [ ] Verify the remaining work units with their focused checks.
 - [ ] Before shipping N, run strict OpenSpec validation and workspace
   verification with disposable PostgreSQL. Test planned replacement and

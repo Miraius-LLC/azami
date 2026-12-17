@@ -287,6 +287,8 @@ pub struct ServerFileConfig {
     pub tls_key: Option<PathBuf>,
     pub client_token_sha256: Option<String>,
     pub worker_token_sha256: Option<String>,
+    pub enrollment_code_key: Option<String>,
+    pub enrollment_recovery_required: Option<bool>,
     pub member_credential_ttl_ms: Option<u64>,
     pub formation_entry_capacity: Option<NonZeroUsize>,
     pub worker_pairing_link_ttl_ms: Option<u64>,
@@ -305,7 +307,9 @@ impl std::fmt::Debug for ServerFileConfig {
 
 impl ServerFileConfig {
     pub(crate) fn has_deployment_settings(&self) -> bool {
-        self.member_credential_ttl_ms.is_some()
+        self.enrollment_code_key.is_some()
+            || self.enrollment_recovery_required.is_some()
+            || self.member_credential_ttl_ms.is_some()
             || self.formation_entry_capacity.is_some()
             || self.worker_pairing_link_ttl_ms.is_some()
             || self.worker_lease_timeout_ms.is_some()

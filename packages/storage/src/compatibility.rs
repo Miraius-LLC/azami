@@ -167,6 +167,13 @@ fn policy(backend: Backend, version: i64) -> Option<Policy> {
             additive_upgrade_bound: Some(Duration::from_millis(250)),
             minimum: BASELINE_GENERATION,
         }),
+        // Code enrollment reserves the existing Worker digests in a new registry.
+        // Require an explicit upgrade for the backfill. Event codecs are unchanged.
+        (Backend::Sqlite, 18) | (Backend::Postgres, 14) => Some(Policy {
+            fresh_bound: Duration::from_millis(500),
+            additive_upgrade_bound: None,
+            minimum: BASELINE_GENERATION,
+        }),
         // Team names add an empty projection and triggers on a fresh ledger.
         (Backend::Sqlite, 8) | (Backend::Postgres, 4) => Some(Policy {
             fresh_bound: Duration::from_millis(match backend {
