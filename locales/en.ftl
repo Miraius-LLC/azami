@@ -169,7 +169,7 @@ cli-delivery-pending-guidance =
     If the target is a Claude Code pane, approve the original message once while it is held. If the message is gone, the approval dialog may have expired (5 minutes by default).
     Check Receipts for this Delivery. Do not resend based on silence.
     If the outcome is still unresolved, the Team coordinator can record the reason with azami team abandon-input after the input lease and grace period expire.
-    If work is still needed, the Assignee can read the same Task with azami task list, do the work manually, and submit azami task write.
+    Before starting work manually, check whether it has already started in the target pane. If work is still needed, the Assignee can read the same Task with azami task list, do the work manually, and submit azami task write.
 cli-delivery-deferred = Delivery { $delivery } for Task { $assignment } was deferred: { cli-delivery-reason }.
 cli-delivery-check-native-route = Use { $command } to check the target pane and its binding. Check the Worker log for the route rejection.
 cli-delivery-check-observation = Check the Worker observation and the target pane with { $command }. If the observation is missing or stale, check the Worker and Herdr connection.

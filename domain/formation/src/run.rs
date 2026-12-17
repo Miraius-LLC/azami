@@ -687,7 +687,7 @@ impl Run {
         self.tasks.get(task)
     }
 
-    /// Receipts for a Delivery in ledger order, without hook correlation data.
+    /// Whether admitted Delivery input still blocks closure.
     pub fn has_unresolved_delivery_input(&self, delivery: &DeliveryId) -> bool {
         self.deliveries
             .get(delivery)
