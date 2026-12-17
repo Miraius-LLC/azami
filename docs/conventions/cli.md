@@ -540,8 +540,7 @@ writing the origin. The current Worker connection generation stays valid.
 If a pairing input expired or there is no saved credential, have the
 Operator issue a new pairing input.
 
-Short-code registration and automated Tailscale address selection are
-planned. See the
+Automated Tailscale address selection is planned. See the
 [private-network pairing proposal](../../openspec/changes/trust-private-network-certificates/proposal.md).
 
 ## Installation and updates
