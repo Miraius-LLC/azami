@@ -1,5 +1,4 @@
 use super::*;
-use std::cell::{Cell, RefCell};
 
 #[test]
 fn path_keeps_absolute_entries_in_order_without_cwd_fallback() {
@@ -176,7 +175,7 @@ async fn repeat_install_reports_a_missing_saved_executable_without_changing_regi
         &action,
         true,
         Language::English,
-        None,
+        Some(OsStr::new(MINIMAL_PATH)),
     )
     .await
     else {
@@ -233,65 +232,20 @@ async fn missing_codex_is_json_diagnostic_not_registration_failure() {
     }
 }
 
-struct RefreshManager<'a> {
-    paths: &'a Paths,
-    loaded: Cell<bool>,
-    running: Cell<bool>,
-    actions: RefCell<Vec<String>>,
-}
+struct ExistingJob(Job);
 
-impl Manager for RefreshManager<'_> {
-    fn inspect(&self, paths: &Paths) -> Result<Option<Job>, Error> {
-        if !self.loaded.get() {
-            return Ok(None);
-        }
-        let bytes = fs::read(paths.manifest()).unwrap();
-        let manifest: Manifest = serde_json::from_slice(&bytes).unwrap();
-        Ok(Some(Job {
-            path: paths.plist.clone(),
-            arguments: arguments(paths, &manifest.plan)?,
-            pid: self.running.get().then_some(123),
-            state: if self.running.get() {
-                "running"
-            } else {
-                "stopped"
-            }
-            .into(),
-        }))
+impl Manager for ExistingJob {
+    fn inspect(&self, _: &Paths) -> Result<Option<Job>, Error> {
+        Ok(Some(self.0.clone()))
     }
 
-    fn action(&self, args: &[String]) -> Result<(), Error> {
-        self.actions.borrow_mut().push(args[0].clone());
-        match args[0].as_str() {
-            "kill" | "stop" => self.running.set(false),
-            "bootout" => self.loaded.set(false),
-            "daemon-reload" => self.loaded.set(self.paths.plist.exists()),
-            "bootstrap" | "start" => {
-                self.loaded.set(true);
-                self.running.set(true);
-            }
-            action => panic!("unexpected manager action: {action}"),
-        }
-        Ok(())
-    }
-
-    fn enabled(&self, _: &Paths) -> Result<Option<bool>, Error> {
-        if self.paths.platform == Platform::Linux {
-            let link = self
-                .paths
-                .plist
-                .parent()
-                .unwrap()
-                .join("default.target.wants")
-                .join(&self.paths.label);
-            return Ok(Some(link.is_symlink()));
-        }
-        Ok(Some(true))
+    fn action(&self, _: &[String]) -> Result<(), Error> {
+        panic!("saving PATH must not use the service manager to change the job")
     }
 }
 
 #[tokio::test]
-async fn repeat_install_refreshes_only_path_and_preserves_running_or_stopped_state() {
+async fn repeat_install_saves_path_atomically_for_the_next_start() {
     let command = WorkerCommand::Install {
         executable: None,
         working_directory: None,
@@ -309,55 +263,68 @@ async fn repeat_install_refreshes_only_path_and_preserves_running_or_stopped_sta
                 let _lock = lock(&paths).unwrap();
                 prepare_files(&paths, &plan).unwrap();
             }
-            if platform == Platform::Linux {
-                let wants = paths.plist.parent().unwrap().join("default.target.wants");
-                fs::create_dir(&wants).unwrap();
-                std::os::unix::fs::symlink(&paths.plist, wants.join(&paths.label)).unwrap();
-            }
-            let original = fs::read(&paths.plist).unwrap();
-            let manager = RefreshManager {
-                paths: &paths,
-                loaded: Cell::new(true),
-                running: Cell::new(running),
-                actions: RefCell::new(Vec::new()),
+            let definition = fs::read(&paths.plist).unwrap();
+            let original = fs::read(paths.manifest()).unwrap();
+            let manager = ExistingJob(Job {
+                path: paths.plist.clone(),
+                arguments: arguments(&paths, &plan).unwrap(),
+                pid: running.then_some(123),
+                state: if running { "running" } else { "stopped" }.into(),
+            });
+            let attempt = |path| {
+                apply_action(
+                    &paths,
+                    &manager,
+                    None,
+                    &command,
+                    true,
+                    Language::English,
+                    path,
+                )
             };
-            let result = apply_action(
-                &paths,
-                &manager,
-                None,
-                &command,
-                true,
-                Language::English,
-                Some(OsStr::new("relative:/new/tool bin::/usr/bin")),
-            )
-            .await
-            .unwrap();
 
+            for path in [None, Some(OsStr::new("relative::./bin:/bad\npath"))] {
+                let Err(error) = attempt(path).await else {
+                    panic!("install must refuse PATH without usable absolute entries");
+                };
+                assert!(matches!(error, Failure::Service(Error::WorkerPathEmpty)));
+                let report = error.terminal_report(Language::English);
+                assert_eq!(report.code, "service_worker_path_empty");
+                assert_eq!(report.exit_code, 5);
+                assert!(!report.retry_safe);
+                assert_eq!(report.next_commands, ["azami worker install"]);
+                assert_eq!(fs::read(paths.manifest()).unwrap(), original);
+                assert_eq!(fs::read(&paths.plist).unwrap(), definition);
+            }
+
+            // A process dying before rename leaves a sibling temporary file.
+            let mut interrupted = tempfile::NamedTempFile::new_in(&paths.state).unwrap();
+            interrupted.write_all(b"{").unwrap();
+            assert_eq!(
+                load_host_plan(&paths).unwrap().environment,
+                plan.environment
+            );
+
+            let new_path = Some(OsStr::new("relative:/new/tool bin::/usr/bin"));
+            let result = attempt(new_path).await.unwrap();
+            assert!(result.path_updated);
+            assert_eq!(result.pid, manager.0.pid);
             plan.environment
                 .insert("PATH".into(), "/new/tool bin:/usr/bin".into());
             assert_eq!(result.plan, Some(plan.clone()));
             assert_eq!(
-                fs::read(&paths.plist).unwrap(),
-                plist(&paths, &plan).unwrap()
+                load_host_plan(&paths).unwrap().environment,
+                plan.environment
             );
-            assert!(
-                result
-                    .retained_files
-                    .iter()
-                    .any(|path| fs::read(path).ok().as_ref() == Some(&original))
-            );
-            assert_eq!(result.pid.is_some(), running);
-            assert_eq!(result.enabled, Some(true));
-            let actions = manager.actions.borrow();
-            assert_eq!(
-                actions.iter().any(|action| action
-                    == if platform == Platform::Mac {
-                        "bootstrap"
-                    } else {
-                        "start"
-                    }),
-                running
-            );
+
+            // If the save finished but the caller lost the answer, the same
+            // operation sees the published value without rewriting the unit.
+            let published = fs::read(paths.manifest()).unwrap();
+            let retry = attempt(new_path).await.unwrap();
+            assert!(!retry.path_updated);
+            assert_eq!(retry.pid, manager.0.pid);
+            assert_eq!(fs::read(paths.manifest()).unwrap(), published);
+            assert_eq!(fs::read(&paths.plist).unwrap(), definition);
         }
     }
 }

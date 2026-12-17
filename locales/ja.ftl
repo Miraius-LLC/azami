@@ -342,6 +342,7 @@ cli-error-coordinator-role-required = 配席案では Coordinator Role に担当
 
 cli-error-service-manager-unavailable = ログイン用のサービス管理機能を利用できません。サービス管理機能が利用できる、ログインした本人のセッションで実行してください。
 
+cli-error-service-worker-path-empty = この端末の PATH には利用できる絶対パスがありません。Worker に使わせたい PATH の端末で azami worker install を実行してください。
 cli-error-service-configuration-invalid = サービスの設定が正しくありません。実行ファイル、設定、実行時ファイルの絶対パスを確認してください。
 
 cli-error-service-definition-conflict = サービスのファイルまたは登録内容が所有記録と一致しません。変更する前に確認してください。 worker start への切り替え前に登録した場合は、以前の binary で azami worker uninstall を実行し、今の binary で azami worker install を実行してください。この確認を避けるために登録ファイルを編集しないでください。
@@ -535,6 +536,8 @@ cli-error-member-add-missing-target = 空き Role を埋めるには ROLE@LABEL 
 cli-option-add = 空いた Role だけに、自動生成した Member ID で追加します。ROLE@LABEL を複数指定できます。
 
 cli-service-codex = Codex の場所（保存済みの service 環境）
+cli-service-path-restart = 新しい PATH を保存しました。稼働中の Worker に反映するには azami worker restart を実行してください。
+cli-service-path-next-start = 新しい PATH を保存しました。次に Worker を起動したときに反映します。
 cli-service-saved-path = 保存済みの PATH を使います。変更するには、使いたい端末で azami worker install を実行してください。
 cli-service-codex-unavailable = 保存済み PATH に利用できる Codex queue コマンドがありません。登録は続けられますが、Codex の窓へは届きません。codex と必要な実行ファイルを PATH で使えるようにして、azami worker install を実行してください。
 cli-service-minimal-path = 保存済み PATH はシステムのディレクトリだけです。それ以外の場所のツールを使うには、使いたい端末で azami worker install を実行してください。
