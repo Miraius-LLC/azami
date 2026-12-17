@@ -13,6 +13,8 @@ CREATE TABLE azami_continuation_branches (
     node_id TEXT NOT NULL,
     pane_id TEXT NOT NULL,
     session_id TEXT NOT NULL,
+    launch TEXT NOT NULL,
+    transcript TEXT NOT NULL,
     lineage_id TEXT NOT NULL,
     PRIMARY KEY (node_id, pane_id, session_id)
 );

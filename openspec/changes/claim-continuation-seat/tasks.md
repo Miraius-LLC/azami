@@ -19,3 +19,10 @@
 - [x] 3.3 Fence Member credentials and legacy writes with the placement Event, and verify retired credentials and input permits after a round trip.
 - [x] 3.4 Enforce the prompt freshness deadline under the Ledger writer.
 - [x] 3.5 Document the input classifier's residual risk and verify the final batch 37 merge.
+
+## 4. Resolve follow-up review
+
+- [x] 4.1 Specify the Worker authority granted at enrollment and the accepted residual risk of classifying input.
+- [x] 4.2 Pin each stored branch to its process launch and transcript file identity. Reject recreated or replaced branches.
+- [x] 4.3 Check transcript identity and read fork ancestry through the same open files.
+- [x] 4.4 Verify the batch 36 to Picker to Continuation migration history on both backends.

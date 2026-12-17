@@ -16,7 +16,7 @@ use azami_client::{
 };
 use azami_plugin::{
     SessionId, TargetId, WorkerHost,
-    worker::{ForegroundClaudePrompt, NativeSessionIdentity},
+    worker::{ClaudeTranscriptId, ForegroundClaudePrompt, NativeSessionIdentity},
 };
 use serde::{Deserialize, Serialize};
 use tokio::{
@@ -120,6 +120,11 @@ impl ContinuationIngress {
             else {
                 return;
             };
+            let Some((source_transcript, target_transcript)) =
+                proof.anchor_transcript.zip(proof.transcript)
+            else {
+                return;
+            };
             submit(VerifiedContinuationUse {
                 generation,
                 order: previous + 1,
@@ -127,6 +132,8 @@ impl ContinuationIngress {
                 expires,
                 prompt_expires_at_ms,
                 source_process: proof.anchor_process,
+                source_transcript,
+                target_transcript,
                 source_pane: proof.anchor_target.0,
                 source_binding: proof.anchor_binding.0,
                 target_pane: proof.identity.target.0,
@@ -150,6 +157,8 @@ pub struct VerifiedContinuationUse {
     expires: Duration,
     prompt_expires_at_ms: i64,
     source_process: (u32, NonZeroU64),
+    source_transcript: ClaudeTranscriptId,
+    target_transcript: ClaudeTranscriptId,
     source_pane: String,
     source_binding: String,
     target_pane: String,
@@ -181,6 +190,8 @@ impl VerifiedContinuationUse {
             anchor_target: TargetId(self.source_pane),
             anchor_binding: SessionId(self.source_binding),
             anchor_process: self.source_process,
+            anchor_transcript: Some(self.source_transcript),
+            transcript: Some(self.target_transcript),
             process_id: self.target_pid,
             process_generation: self.target_process,
         };
@@ -197,11 +208,13 @@ impl VerifiedContinuationUse {
                 prompt_id: self.prompt,
                 use_order: self.order,
                 prompt_expires_at_ms: self.prompt_expires_at_ms,
-                anchor_launch: crate::host::foreground_launch(proof.anchor_process),
+                anchor_launch: crate::host::foreground_launch(proof.anchor_process)?,
+                anchor_transcript: transcript_token(self.source_transcript),
+                destination_transcript: transcript_token(self.target_transcript),
                 foreground_launch: crate::host::foreground_launch((
                     proof.process_id,
                     proof.process_generation,
-                )),
+                ))?,
                 anchor: ContinuationBinding {
                     pane_id: proof.anchor_target.0.clone(),
                     session_id: proof.anchor_binding.0.clone(),
@@ -247,6 +260,16 @@ impl VerifiedContinuationUse {
             let _ = worker.claim_continuation_seat(request).await;
         }
     }
+}
+
+fn transcript_token(identity: ClaudeTranscriptId) -> String {
+    use sha2::{Digest as _, Sha256};
+
+    let mut digest = Sha256::new();
+    for part in identity {
+        digest.update(part.to_be_bytes());
+    }
+    hex::encode(digest.finalize())
 }
 
 #[cfg(test)]
@@ -306,6 +329,8 @@ mod tests {
                     anchor_target: TargetId("source".into()),
                     anchor_binding: SessionId("seated".into()),
                     anchor_process: (std::process::id(), NonZeroU64::MIN),
+                    anchor_transcript: Some([1, 2, 3, 4]),
+                    transcript: Some([5, 6, 7, 8]),
                     process_id: std::process::id(),
                     process_generation: NonZeroU64::MIN,
                 }))
