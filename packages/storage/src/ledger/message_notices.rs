@@ -137,7 +137,7 @@ pub(super) fn decode_retry(text: &str, version: i64) -> serde_json::Result<RunTr
 pub(super) async fn register(
     tx: &mut LedgerWriteTx,
     command: &str,
-    message: &str,
+    kind: NoticeKind<'_>,
     endpoint: &MessageEndpoint,
     destination: SeatBinding,
     now: i64,
@@ -157,7 +157,7 @@ pub(super) async fn register(
     register_with_capacity(
         tx,
         command,
-        message,
+        kind,
         endpoint,
         destination,
         now,
@@ -207,16 +207,96 @@ impl NoticeSlots {
     }
 }
 
+pub(super) enum NoticeKind<'a> {
+    Message(&'a str),
+    CoordinatorGuide { id: &'a str, team_name: &'a str },
+}
+
+async fn register_coordinator_guide(
+    tx: &mut LedgerWriteTx,
+    command: &str,
+    run: &Run,
+) -> Result<(), LedgerError> {
+    let (Some(name), Some(member)) = (
+        run.name(),
+        run.occupant(&run.start_facts().definition.coordinator),
+    ) else {
+        return Err(LedgerError::InvalidCommand);
+    };
+    let binding = run
+        .seat_binding(member)
+        .ok_or(LedgerError::InvalidCommand)?;
+    if !run
+        .start_facts()
+        .enrolled_create
+        .as_ref()
+        .is_some_and(|source| {
+            source.node_id == binding.node_id && source.pane_id == binding.pane_id
+        })
+    {
+        return Err(LedgerError::InvalidCommand);
+    }
+    let id = format!("coordinator-guide:{}", run.id().0);
+    let endpoint = MessageEndpoint {
+        team: run.id().clone(),
+        member: member.clone(),
+    };
+    let now = database_time_ms(tx).await?;
+    register(
+        tx,
+        command,
+        NoticeKind::CoordinatorGuide {
+            id: &id,
+            team_name: name.as_str(),
+        },
+        &endpoint,
+        binding.clone(),
+        now,
+    )
+    .await?;
+    Ok(())
+}
+
+pub(super) async fn try_register_coordinator_guide(
+    tx: &mut LedgerWriteTx,
+    command: &str,
+    run: &Run,
+) -> Result<(), LedgerError> {
+    write!(
+        tx,
+        |c| sqlx::query("SAVEPOINT coordinator_guide").execute(c),
+        LedgerError::Write
+    )?;
+    if let Err(error) = register_coordinator_guide(tx, command, run).await {
+        tracing::debug!(%error, "Coordinator guide registration failed");
+        write!(
+            tx,
+            |c| sqlx::query("ROLLBACK TO SAVEPOINT coordinator_guide").execute(c),
+            LedgerError::Write
+        )?;
+    }
+    write!(
+        tx,
+        |c| sqlx::query("RELEASE SAVEPOINT coordinator_guide").execute(c),
+        LedgerError::Write
+    )?;
+    Ok(())
+}
+
 pub(super) async fn register_with_capacity(
     tx: &mut LedgerWriteTx,
     command: &str,
-    message: &str,
+    kind: NoticeKind<'_>,
     endpoint: &MessageEndpoint,
     destination: SeatBinding,
     now: i64,
     has_capacity: bool,
 ) -> Result<MessageNotice, LedgerError> {
-    let delivery = DeliveryId(format!("delivery:{message}"));
+    let (notice, guide_team_name) = match kind {
+        NoticeKind::Message(message) => (message, None),
+        NoticeKind::CoordinatorGuide { id, team_name } => (id, Some(team_name)),
+    };
+    let delivery = DeliveryId(format!("delivery:{notice}"));
     let disposition = if has_capacity {
         "pending"
     } else {
@@ -238,7 +318,7 @@ pub(super) async fn register_with_capacity(
                 actor: LedgerActor::default(),
                 node_id: Some(destination.node_id.clone()),
                 command_id: None,
-                causation_id: Some(message.into()),
+                causation_id: Some(notice.into()),
                 event: RunEvent {
                     run: endpoint.team.clone(),
                     transition: RunTransition::RegisterMessageNotice {
@@ -255,8 +335,8 @@ pub(super) async fn register_with_capacity(
         tx,
         |c| sqlx::query(
             "INSERT INTO azami_message_notices
-         (command_id, delivery_id, team_id, member_id, node_id, deadline_ms, state)
-         VALUES ($1, $2, $3, $4, $5, $6, $7)"
+         (command_id, delivery_id, team_id, member_id, node_id, deadline_ms, state, guide_team_name)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)"
         )
         .bind(command)
         .bind(&delivery.0)
@@ -265,6 +345,7 @@ pub(super) async fn register_with_capacity(
         .bind(&destination.node_id)
         .bind(now.saturating_add(DEADLINE_MS))
         .bind(disposition)
+        .bind(guide_team_name)
         .execute(c),
         LedgerError::Write
     )?;
@@ -513,6 +594,7 @@ pub struct MessageNoticeOffer {
     pub team: RunId,
     pub member: MemberId,
     pub message_id: String,
+    pub coordinator_guide: bool,
     pub source_team_id: String,
     pub source_team_name: Option<String>,
     pub destination_team_name: Option<String>,
@@ -530,7 +612,7 @@ impl Storage {
         node: &str,
         generation: &str,
     ) -> Result<Vec<MessageNoticeOffer>, LedgerError> {
-        self.scan_message_notice_candidates(node, generation, &mut HashSet::new())
+        self.scan_message_notice_candidates(node, generation, true, &mut HashSet::new())
             .await
     }
 
@@ -539,26 +621,58 @@ impl Storage {
         &self,
         node: &str,
         generation: &str,
+        guides_supported: bool,
         skipped: &mut HashSet<RunId>,
     ) -> Result<Vec<MessageNoticeOffer>, LedgerError> {
         let mut tx = self.begin_ledger_read().await?;
         let result = async {
             let rows = db!(
                 &mut tx,
-                |c| sqlx::query_as::<_, (String, String, String, String, String, String, bool, i32, Option<String>)>(
-                    "SELECT n.command_id, n.delivery_id, n.team_id, n.member_id, m.source_team, m.source_member,
-                     m.source_operator IS NOT NULL, m.announcement, source.name
-                 FROM azami_message_notices n JOIN azami_messages m USING (command_id)
+                |c| sqlx::query_as::<
+                    _,
+                    (
+                        String,
+                        String,
+                        String,
+                        String,
+                        String,
+                        String,
+                        bool,
+                        i32,
+                        Option<String>,
+                        bool
+                    ),
+                >(
+                    "SELECT n.command_id, n.delivery_id, n.team_id, n.member_id,
+                     COALESCE(m.source_team, ''), COALESCE(m.source_member, ''),
+                     m.source_operator IS NOT NULL, COALESCE(m.announcement, 0),
+                     source.name, n.guide_team_name IS NOT NULL
+                 FROM azami_message_notices n LEFT JOIN azami_messages m USING (command_id)
                  LEFT JOIN azami_active_team_names source ON m.source_team = source.run_id
-                 WHERE n.node_id = $1 AND n.state = 'pending' ORDER BY n.deadline_ms, n.delivery_id"
+                 WHERE n.node_id = $1 AND n.state = 'pending'
+                   AND ($2 OR n.guide_team_name IS NULL)
+                 ORDER BY n.deadline_ms, n.delivery_id"
                 )
                 .bind(node)
+                .bind(guides_supported)
                 .fetch_all(c),
                 LedgerError::Read
             )?;
             let mut candidates = Vec::new();
             let mut teams = HashMap::new();
-            for (command, delivery, team, member, source_team_id, source_member_id, operator_sender, announcement, source_team_name) in rows {
+            for (
+                command,
+                delivery,
+                team,
+                member,
+                source_team_id,
+                source_member_id,
+                operator_sender,
+                announcement,
+                source_team_name,
+                coordinator_guide,
+            ) in rows
+            {
                 let team = RunId(team);
                 let delivery = DeliveryId(delivery);
                 let Some(run) =
@@ -571,7 +685,12 @@ impl Storage {
                     && let Some((attempt, _)) = run.message_notice_attempt(&delivery)
                 {
                     candidates.push(MessageNoticeOffer {
-                        message_id: messages::message_id(&command),
+                        message_id: if coordinator_guide {
+                            String::new()
+                        } else {
+                            messages::message_id(&command)
+                        },
+                        coordinator_guide,
                         source_team_id,
                         source_team_name,
                         destination_team_name: run.name().map(|name| name.as_str().to_owned()),

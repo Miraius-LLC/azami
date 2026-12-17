@@ -153,9 +153,20 @@ fn policy(backend: Backend, version: i64) -> Option<Policy> {
             additive_upgrade_bound: Some(Duration::from_millis(100)),
             minimum: BASELINE_GENERATION,
         }),
-        // Team names add an empty projection and triggers, with no backfill.
+        // Validate (PostgreSQL) or rebuild (SQLite) the notice foreign key
+        // without rewriting Events. Require an explicit migration.
+        (Backend::Sqlite, 16) | (Backend::Postgres, 12) => Some(Policy {
+            fresh_bound: Duration::from_millis(50),
+            additive_upgrade_bound: None,
+            minimum: BASELINE_GENERATION,
+        }),
+        // Team names add an empty projection and triggers on a fresh ledger,
+        // with no backfill. Keep the existing upgrade allowance.
         (Backend::Sqlite, 8) | (Backend::Postgres, 4) => Some(Policy {
-            fresh_bound: Duration::from_secs(1),
+            fresh_bound: Duration::from_millis(match backend {
+                Backend::Sqlite => 750,
+                Backend::Postgres => 1000,
+            }),
             additive_upgrade_bound: Some(Duration::from_secs(1)),
             minimum: BASELINE_GENERATION,
         }),

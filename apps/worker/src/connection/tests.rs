@@ -1077,3 +1077,63 @@ async fn overflow_reports_only_notices_that_have_not_started_input() {
     ));
     assert_eq!(queued.take().unwrap().delivery_id, "second");
 }
+
+#[tokio::test]
+async fn incompatible_offers_leave_the_same_stream_open_for_ordinary_delivery() {
+    use crate::delivery::tests::{append_fixture_field, connect_fixture_worker};
+
+    let offer = |id: &str, team: &str, purpose, action, message: &[u8]| {
+        let mut payload = Vec::new();
+        append_fixture_field(&mut payload, 0x0a, id.as_bytes());
+        append_fixture_field(&mut payload, 0x12, team.as_bytes());
+        append_fixture_field(&mut payload, 0x22, b"member");
+        append_fixture_field(&mut payload, 0x2a, b"pane");
+        append_fixture_field(&mut payload, 0x32, message);
+        append_fixture_field(&mut payload, 0x42, b"session");
+        payload.extend([0x38, action, 0x50, purpose]);
+        payload
+    };
+    // A receiver without the guide field sees a notice with an empty Message ID.
+    let stripped_guide = offer("delivery:legacy", "run:fixture", 2, 1, &[]);
+    // Even a Worker that advertised guide support validates its payload.
+    let guide = offer("delivery:bad-guide", "bad-team", 2, 1, &[0xc2, 1, 0]);
+    let future_purpose = offer("delivery:future", "run:fixture", 42, 1, &[]);
+    let future_action = offer("delivery:action", "run:fixture", 2, 42, &[]);
+    let mut message = Vec::new();
+    append_fixture_field(&mut message, 0x0a, b"message:ordinary");
+    let ordinary = offer("delivery:ordinary", "run:fixture", 2, 1, &message);
+
+    let mut stream = Vec::new();
+    for payload in [
+        stripped_guide,
+        guide,
+        future_purpose,
+        future_action,
+        ordinary,
+    ] {
+        stream.push(0);
+        stream.extend(u32::try_from(payload.len()).unwrap().to_be_bytes());
+        stream.extend(payload);
+    }
+    stream.extend(b"\x02\x00\x00\x00\x02{}");
+    let (worker, server) = connect_fixture_worker(vec![(
+        "/azami.v1.WorkerService/SubscribeDeliveries",
+        "200 OK",
+        "application/connect+proto",
+        stream,
+    )])
+    .await;
+    let mut subscription = worker.subscribe_deliveries().await.unwrap();
+    let ordinary = receive_compatible_offer(&mut subscription)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(ordinary.delivery_id, "delivery:ordinary");
+    assert!(
+        receive_compatible_offer(&mut subscription)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    server.await.unwrap();
+}

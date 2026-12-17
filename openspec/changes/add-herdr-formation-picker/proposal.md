@@ -15,12 +15,14 @@ confirm the mapping, and see the result without leaving the popup.
   Use its existing authority, vacancy, binding, and atomic write checks.
 - Show the created name and Team ID or explain what failed and how to
   proceed. Use the shared result lookup while the popup remains open.
+- Request a fixed coordinator guide through the existing Message notice
+  delivery path when the Worker generation supports it.
 
 ## Dependencies
 
 Build on the read-only popup at `0a120f3e`, named Teams, and Server and CLI
 creation through an enrolled Worker. The first coordinator notice depends
-on Team Message delivery and is a separate change. Existing-Team writes,
+on Team Message delivery. Existing-Team writes,
 a Team purpose field, durable popup recovery, and Settings edits are deferred.
 
 ## Capabilities
