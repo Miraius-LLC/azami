@@ -1097,14 +1097,25 @@ impl Failure {
             Self::MemberPreparationTimedOut => {
                 ("client_deadline_exceeded", false, "azami member show", 7)
             }
-            Self::MemberConnection(error @ ClientError::MemberBinding(stage))
-            | Self::RunWrite {
+            Self::MemberConnection(error @ ClientError::MemberBinding(stage)) => (
+                error.code(),
+                *stage == MemberBindingFailure::ObservationUnavailable,
+                member_binding_guidance(*stage).2,
+                error.exit_code(),
+            ),
+            Self::RunWrite {
                 error: error @ ClientError::MemberBinding(stage),
                 ..
             } => (
                 error.code(),
                 false,
                 member_binding_guidance(*stage).2,
+                error.exit_code(),
+            ),
+            Self::MemberConnection(error) if error.code() == "run_actor_required" => (
+                task_code(error.code()),
+                false,
+                "azami member show",
                 error.exit_code(),
             ),
             Self::MemberConnection(error) => {
@@ -1250,6 +1261,9 @@ impl Failure {
                 Self::ParseArguments(detail) if detail.help != next_command => {
                     vec![detail.help.as_str(), next_command]
                 }
+                Self::MemberConnection(ClientError::MemberBinding(
+                    MemberBindingFailure::ObservationUnavailable,
+                )) => vec![next_command],
                 Self::MemberConnection(ClientError::MemberBinding(_))
                 | Self::MemberPreparationTimedOut => vec![next_command, "azami worker --help"],
                 _ => vec![next_command],
@@ -1467,6 +1481,14 @@ impl Failure {
                 ..
             }
             | Self::RunWrite {
+                error: ClientError::MemberBinding(stage),
+                ..
+            }
+            | Self::TaskReportsRead {
+                error: ClientError::MemberBinding(stage),
+                ..
+            }
+            | Self::TaskWaitReportsRead {
                 error: ClientError::MemberBinding(stage),
                 ..
             } => Some(*stage),
