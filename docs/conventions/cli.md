@@ -490,10 +490,12 @@ JSON and redirected input or diagnostics require the flag. Join stops
 before consuming the pairing input without approval, including when
 inspection leaves the impact unknown.
 
-After a replacement, stop using the previous Worker and have the Operator
-revoke its registration with `azami worker revoke SERVER NODE` against the
-old server. The Operator supplies their token on standard input. Join does
-not revoke the old Node or move its seats.
+After a replacement, stop using the previous Worker. During a
+[coordinated cutover](../operations/upgrade-v0-0-3.md#5-start-the-server-then-clients),
+defer revoking the old Node until the rollback window closes. For other
+replacements, have the Operator revoke the old Node after the replacement.
+Run `azami worker revoke SERVER NODE` against the old Server with the
+Operator token on standard input. Seat moves require a separate operation.
 
 During hidden input, Ctrl+C, SIGTERM, SIGHUP and SIGQUIT cancel before the
 request is sent. Terminal settings and file flags are restored while the
