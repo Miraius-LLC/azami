@@ -108,15 +108,81 @@ Team uniquely. The Worker and the CLI in its windows use the same installed
 azami executable. Replacing it is followed by restarting the Worker, so
 the Worker needs no separate check of the receiving CLI version. If the
 reference or recipient Team is ambiguous or unavailable, use the full Message
-ID and explicit immutable Team in the notice. The offer and handoff trailer
-retain their full IDs and tokens.
+ID and explicit immutable Team in the notice. The offer retains its full ID. The hook reconstructs the full Delivery ID
+from the trailer.
 
-After a seat change or later collision, the recipient can select the original
-Team shown in the notice and open its authorized inbox with `azami message read --team='run:…' --json`, follow
-the returned page token with `--page-token`, and copy the full
+After a seat change or later collision, select the original Team and open its
+authorized inbox. If the notice omitted the destination Team and it is unclear,
+ask the sender which Team to use. Open the inbox with
+`azami message read --team='run:…' --json`, follow the returned page token
+with `--page-token`, and copy the full
 `message_id` for an exact read. The sender can look up the recorded outcome
 with the original immutable Team, full Command ID, and `</dev/null`.
 This is a receipt lookup and does not send another Message.
+
+### Keep native notices compact
+
+Use one localized address line with current Team names where available and
+immutable Team IDs as display fallback. Omit the recipient address when
+the scoped short command can be used. For Tasks, keep the Task selector,
+the Result and scope commands, and the supplied body. Keep repeated work
+and reply instructions in the Agent skills. Explicit commands keep
+immutable Team IDs. A text read of one exact Message prints its body or
+expiry notice without a repeated identity heading. Inbox listings still
+show the full Message ID and sender for selection and replies.
+
+Emit a final `[azami-delivery:v3 1234abcd]` trailer. Draw four bytes of OS
+randomness for each native bind and encode them as eight hexadecimal digits.
+The Server registers its SHA-256 digest and canonical Delivery ID atomically
+with the bind. A digest previously assigned to another bind is never reused.
+On collision, use the canonical Delivery ID encoded in the version 2 frame
+with its independent 128-bit challenge. The hook can read version 1 and 2
+frames already in flight.
+
+The continuation classifier recognizes the shared `[azami-delivery:` prefix,
+including malformed versions. Receipt acceptance also requires the
+authenticated Worker, its original verified native session, a durable input
+admission, the bound challenge, and the existing receipt fence. The writer
+checks admission for the exact registered bind regardless of whether the
+receipt uses the short or complete Delivery ID. Continuation classification
+excludes every marked prompt even when receipt forwarding fails.
+
+Admission
+precedes submission. A matching marker in the same session can establish a
+receipt before the genuine input is consumed if it was copied or guessed.
+With one eligible bind and `q` blind guesses, the success probability is
+at most `q / 2^32`. It scales with the number of eligible binds if there
+are several. The eight-digit reference is an explicit trade-off for shorter
+routine notices. A visible marker can be copied in the same session, and
+hashing the reference does not make its 32 bits stronger.
+
+Include a live private Message of up to 2 KiB after admission when the
+verified native route can send it privately. It can persist in that agent's
+conversation history. Larger or unavailable bodies keep the scoped read
+command. The private input permit ends at the earliest of the input lease,
+notice deadline, and body expiry. Before sending bytes, the Worker checks
+that deadline again and reports definitive non-submission if it elapsed. The Codex adapter sends JSON-RPC directly to the protected local
+App Server WebSocket on Unix and verifies the socket peer's user. If the
+default control socket is absent, an App Server on stdio queues the input
+for a standalone session using the same thread ID and persisted queue.
+Neither route puts bodies in argv. An invalid socket never triggers a
+second route. [Codex queue implementation](https://github.com/openai/codex/blob/rust-v0.178.0/codex-rs/tui/src/session_queue_commands.rs). Claude Code uses
+its verified session socket. An enqueue acknowledgement does not record
+a receipt. The native TurnStarted hook still establishes the receipt.
+
+With the rendered Japanese fixtures, a Message pointer falls from 144 to
+85 Unicode characters, or 56 when the nine-character sample body is
+included. A Task notice with the same body falls from 174 to 136. The
+counts include line breaks and the trailer.
+
+A seated sender can also look up an ordinary recorded send with `message
+write -c SHORT </dev/null`. The lookup shares the Message prefix query
+and the existing sender check. It cannot submit a Message, and its success
+output uses the complete Command ID. Recovery instructions for uncertain
+operations keep the immutable Team and complete Command ID. Task commands
+that can write still require the complete original Command ID. Owner rebind
+uses a signed target carrying the original placement, native session, and
+generation and keeps that signed value.
 
 ### Resolve Tasks across the Ledger and pin the selected Team
 

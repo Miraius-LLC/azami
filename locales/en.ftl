@@ -1,12 +1,9 @@
 cli-about = Coordinate coding agents in formations.
 worker-member-guidance = Follow the instructions for your { $role } role.
 worker-task-delivery =
-    Team: { $run } | Member: { $member } | Azami Task: { $task }
+    Task { $task }{ $scope }
     Report (stdin): { $command }
     Scope and acceptance: { $task_list } --json
-    Check the scope before working. No manual receipt operation is needed.
-    Send your actual result on stdin. For progress or blockers, use --kind progress and say what help you need.
-    Follow the next command shown in the error. Check recorded state before retrying an uncertain report. If reporting is unavailable, tell the coordinator here.
 
 cli-command-config = Inspect shared configuration.
 cli-command-explain = Show effective public settings and their sources.
@@ -591,7 +588,7 @@ cli-delivery-recovery = Task { $task }: Delivery { $delivery }, attempt { $attem
     }. Reason: { cli-delivery-reason } ({ $reason }). Next check (Unix ms; — means unscheduled): { $next }.
 cli-recovery-more-in-task-list = See { $command } and follow its pagination cursor for more recovery details.
 
-worker-task-cancellation = Team: { $run } | Member: { $member } | Canceled Azami Task: { $task }
+worker-task-cancellation = Canceled Task { $task }{ $scope }
     This Task is canceled. No further work or Report is requested for it. Authorized replacement work is unaffected. Read cancellation history: { $task_list } --all
     This notice does not stop running tools or roll back their effects. Reason:
 
@@ -601,7 +598,7 @@ cli-cancellation-worker-unsupported = This Worker does not support cancellation 
 
 cli-error-task-selection-no-match = No open Task is assigned to this Member. Use azami task list and specify --task.
 cli-error-task-selection-ambiguous = Several open Tasks are assigned to this Member. Use azami task list and specify --task.
-cli-error-task-full-id-required = The short Task reference is unavailable. Select the original Team shown in the notice, open its history with azami task list --team TEAM --all --json, and use the full Task ID.
+cli-error-task-full-id-required = The short Task reference is unavailable. Select the original Team or ask the sender which Team to use. Open its history with azami task list --team TEAM --all --json, and use the full Task ID.
 
 cli-self-default = Omit selectors to use your own seat. For multiple seats, use --team; team list and pane list are exceptions.
 
@@ -832,7 +829,7 @@ cli-example-team-list-message =
 cli-option-message-page-size = Return 1 to 50 Messages per page. The default is 20.
 cli-option-message-destination = Choose a recipient Team name or ID, coordinator, or member followed by a Member ID.
 cli-option-message-id = Read one full Message ID or eight hex digits. Omit it to list received Messages.
-cli-option-message-command-id = Look up an earlier write using its original Command ID and source Team. Use </dev/null and omit the destination. To send a new Message, omit --command-id.
+cli-option-message-command-id = Look up an earlier write using its original Command ID and source Team. A seated sender can also use eight hex digits for one recorded Message. Use </dev/null and omit the destination. To send a new Message, omit --command-id.
 cli-message-lookup-with-write-input =
     The Message was not sent. --command-id is only for looking up an earlier write and cannot be combined with a destination or body input.
     To send the body, omit --command-id.
@@ -853,7 +850,8 @@ cli-message-conflict = The Command ID conflicts with the recorded intent. Look u
 cli-message-unknown = The server did not confirm whether the Message was recorded. Look up the outcome before deciding to send again.
 cli-message-unavailable-outcome = The original outcome could not be verified. A commit is still possible. Confirm with the intended recipient through an authorized channel before deciding whether to send again.
 cli-message-not-found = The requested Message is unavailable to this Member. Read the mailbox for the verified seat.
-cli-message-full-id-required = The short Message reference is unavailable. Select the original Team shown in the notice and open azami message read --team TEAM --json. Follow the page token if needed and use the full Message ID.
+cli-message-lookup-full-id-required = The short reference cannot identify a recorded send. Use the full Command ID and original Team from the send result.
+cli-message-full-id-required = The short Message reference is unavailable. Select the original Team or ask the sender which Team to use. Open azami message read --team TEAM --json. Follow the page token if needed and use the full Message ID.
 cli-message-page-invalid = This page token cannot be used for the current mailbox. Start again from the first page.
 cli-message-rate-after = The write rate limit was reached before recording. Wait at least { $seconds } seconds before deciding whether to send again.
 cli-message-rate = The write rate limit was reached before recording. Wait before deciding whether to send again.
@@ -868,10 +866,8 @@ cli-message-recipient-can-read = The recipient can use azami message read from t
 cli-message-none = No received Messages.
 cli-message-expired = The server-managed Message body has expired.
 cli-message-continue = Continue with
-worker-team-message-sender = From { $team } / { $member }
-worker-team-message = A private Team message is available for { $member } on { $run }.
+worker-team-message = Private Message · { $address }
     { $command }
-    After reading, continue your current task unless the Message changes it. Reply by Message only when needed. Use Task Results for work outcomes.
 cli-message-notice-pending = Waiting to notify the recipient.
 cli-message-notice-capacity = Skipped because the notice queue is full.
 cli-message-notice-expired = The notice expired.
@@ -962,7 +958,6 @@ herdr-picker-no-panes = No pane observations to display. Check the Worker connec
 herdr-picker-pending-help = Interact with the agent in this pane once, then press R.
 herdr-picker-stale-help = Check the Worker connection for this pane, then press R.
 herdr-picker-unavailable-help = Check the Worker and agent in this pane, then press R.
-herdr-picker-connect = Cannot open the Team list. Check the server and Operator credentials in Settings.
 herdr-picker-incompatible = The server does not support this read. Use matching Azami builds, then press R.
 herdr-picker-denied = This Operator cannot read the selected data. Check the configured account before retrying.
 herdr-picker-read-error = The server did not return this view. Check the connection, then press R.
@@ -977,9 +972,9 @@ herdr-picker-secret = Remove the credential from the Team name or Formation, the
 herdr-picker-empty-teams = No active Teams in this directory.
 herdr-picker-teams-unavailable = Team directory unavailable.
 herdr-picker-settings-readonly = Effective settings · read only
-herdr-picker-settings-error = Cannot read settings. Check the local Azami config, then reopen.
+herdr-picker-settings-error = Cannot read Azami settings. Check azami config explain, then reopen.
 herdr-picker-endpoint = Server
-herdr-picker-endpoint-help = Set server_url in Azami's user configuration or set AZAMI_SERVER_URL, then reopen.
+herdr-picker-endpoint-help = No server is configured. Set server_url and reopen.
 herdr-picker-source = Server source
 herdr-picker-language = Language
 herdr-picker-language-en = English
@@ -988,7 +983,9 @@ herdr-picker-shortcut = Open shortcut (Herdr config)
 herdr-picker-shortcut-unknown = Cannot read the Herdr shortcut settings.
 herdr-picker-authority = Connection credential
 herdr-picker-operator = Operator
-herdr-picker-operator-missing = Check the server, run azami operator save in a terminal, then reopen.
+herdr-picker-operator-missing = Use azami operator save in a terminal, then reopen.
+herdr-picker-operator-unreadable = Cannot read Operator credentials. Check the keyring or credential file.
+herdr-picker-operator-endpoint = Check the server URL in Azami settings, then reopen.
 herdr-picker-keyless = Open without a binding: herdr plugin action invoke azami.open
 herdr-picker-binding = To add a shortcut, bind azami.open to an unused key in Herdr.
 cli-error-task-close-input-unresolved =
@@ -1030,8 +1027,8 @@ cli-message-announcement-recorded = Messages recorded: { $count }
 cli-message-operator = Operator
 cli-message-announcement-relay = Ask a coordinator to relay it.
 cli-message-announcement-individual = Send to individual Teams after checking the list.
-worker-team-message-operator = From Operator
-worker-team-announcement = Announcement for { $member } on { $run }.
+worker-team-message-operator = Operator
+worker-team-announcement = Announcement · { $address }
     { $command }
 cli-message-audience-empty = No Messages recorded. No eligible coordinator is available.
 cli-message-announcement-expired = No Messages recorded. The preparation expired and was closed. Check the audience before writing again.
@@ -1087,3 +1084,14 @@ cli-error-operator-credential-save-failed = The Operator token could not be save
 cli-error-operator-keyring-removal-unconfirmed = Protected file cleared. Keyring removal is unconfirmed. From a session with keyring access, repeat azami operator forget.
 cli-error-operator-file-removal-unconfirmed = Keyring cleared. Protected file removal is unconfirmed. Check HOME or an absolute XDG_DATA_HOME and the credential directory, then repeat azami operator forget.
 cli-error-operator-credential-forget-unconfirmed = Removal is unconfirmed in both stores. Check HOME or an absolute XDG_DATA_HOME and the credential directory, then repeat azami operator forget with keyring access.
+
+cli-error-macos-keychain-save =
+    Could not save the Operator token. Keychain failed while { $stage ->
+        [open] opening the default keychain
+        [find] looking up the entry
+        [add] creating the entry
+       *[update] updating the entry
+    } (OSStatus { $status }). { $interaction_denied ->
+        [true] macOS did not allow user interaction. Check the Keychain from a GUI terminal.
+       *[false] Check Keychain access in this session.
+    } Check the selected credential with azami config explain before retrying.

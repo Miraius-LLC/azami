@@ -63,7 +63,15 @@ pub(super) async fn run(
                 let result = result.map_err(|error| lookup_failure(error, &recovery))?;
                 return match result {
                     WireResult::Recorded(receipt) => {
-                        write_receipt(&receipt, json, language, &command_id, recovery)
+                        let canonical =
+                            receipt.message_id.strip_prefix("message:").ok_or_else(|| {
+                                message_failure(
+                                    ClientError::ProtocolIncompatible.into(),
+                                    WRITE_HELP,
+                                )
+                            })?;
+                        let recovery = lookup_command(&actor.run, canonical);
+                        write_receipt(&receipt, json, language, canonical, recovery)
                     }
                     WireResult::Announcement(receipt) => {
                         write_announcement(&receipt, json, language, &command_id, recovery)
@@ -81,6 +89,7 @@ pub(super) async fn run(
                 };
             }
             MessageCommand::Read(args) => {
+                let exact = args.message.is_some();
                 let action = Action::Read(Box::new(ReadTeamMessage {
                     message_id: args.message.unwrap_or_default(),
                     page_token: args.page_token.unwrap_or_default(),
@@ -115,6 +124,7 @@ pub(super) async fn run(
                     &page,
                     &read_command,
                     args.page_size,
+                    exact,
                     json,
                     language,
                 );
@@ -648,6 +658,7 @@ fn write_page(
     page: &TeamMessagePage,
     command: &str,
     page_size: Option<u32>,
+    exact: bool,
     json: bool,
     language: Language,
 ) -> Result<(), Failure> {
@@ -678,24 +689,19 @@ fn write_page(
             .receipt
             .as_option()
             .ok_or_else(|| message_failure(ClientError::ProtocolIncompatible.into(), READ_HELP))?;
-        let sender = if receipt.operator_sender {
-            render(language, "cli-message-operator", &[])
-        } else {
-            format!(
-                "{} / {}",
-                receipt.source_team_id.escape_debug(),
-                receipt.source_member_id.escape_debug()
-            )
-        };
-        writeln!(
-            output,
-            "{}  {} → {} / {}",
-            receipt.message_id.escape_debug(),
-            sender,
-            receipt.recipient_team_id.escape_debug(),
-            receipt.recipient_member_id.escape_debug(),
-        )
-        .map_err(Failure::OutputFailed)?;
+        if !exact {
+            let sender = if receipt.operator_sender {
+                render(language, "cli-message-operator", &[])
+            } else {
+                format!(
+                    "{} / {}",
+                    receipt.source_team_id.escape_debug(),
+                    receipt.source_member_id.escape_debug()
+                )
+            };
+            writeln!(output, "{}  {sender}", receipt.message_id.escape_debug())
+                .map_err(Failure::OutputFailed)?;
+        }
         let body = item
             .body
             .as_deref()
@@ -768,6 +774,7 @@ mod tests {
             &page,
             "azami message read --team='run:fixture'",
             Some(1),
+            false,
             false,
             Language::English,
         )

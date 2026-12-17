@@ -1171,3 +1171,35 @@ fn readiness_guidance_points_to_the_target_server_environment() {
         }
     }
 }
+
+#[test]
+fn macos_keychain_save_identifies_the_failed_stage_and_status() {
+    let failure = Failure::OperatorCredentialSave(azami_config::CredentialError::Keyring(
+        azami_config::KeyringError::MacWrite {
+            stage: azami_config::MacKeychainStage::Find,
+            status: -25308,
+        },
+    ));
+
+    for (language, stage, reason) in [
+        (
+            Language::English,
+            "looking up the entry",
+            "did not allow user interaction",
+        ),
+        (
+            Language::Japanese,
+            "項目を検索する",
+            "対話を許可しませんでした",
+        ),
+    ] {
+        let report = failure.terminal_report(language);
+        assert_eq!(report.code, "operator_credential_save_unconfirmed");
+        assert_eq!(report.exit_code, 78);
+        assert!(!report.retry_safe);
+        assert_eq!(report.next_commands, ["azami config explain"]);
+        assert!(report.message.contains(stage));
+        assert!(report.message.contains(reason));
+        assert!(report.message.contains("-25308"));
+    }
+}

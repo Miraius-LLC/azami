@@ -3,7 +3,9 @@
 mod authorization;
 mod member_status;
 mod team_directory;
-pub use team_directory::{TeamDirectory, TeamDirectoryEntry, authorize_team_directory};
+pub use team_directory::{
+    TeamDirectory, TeamDirectoryEntry, authorize_team_directory, member_team_directory_owner,
+};
 mod run_commands;
 mod run_reads;
 pub use member_status::{

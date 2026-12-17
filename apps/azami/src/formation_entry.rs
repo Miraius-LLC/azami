@@ -475,6 +475,15 @@ async fn execute_write(
     }
 }
 
+pub(super) fn report_observation_interrupted(error: &Failure) -> bool {
+    matches!(
+        error,
+        Failure::MemberConnection(ClientError::MemberBinding(
+            MemberBindingFailure::ObservationMissing | MemberBindingFailure::ObservationUnavailable
+        ))
+    )
+}
+
 async fn execute_read(
     mut prepared: PreparedFormationEntry,
     selector: &MemberArgs,
@@ -487,23 +496,34 @@ async fn execute_read(
     let targets = prepared.scope.target_ids.clone();
     let mut delay = std::time::Duration::from_millis(100);
     loop {
+        let mut expiry = ClientError::DeadlineExceeded;
         match prepared.execute(command.clone()).await {
             Err(
-                ClientError::Unavailable
-                | ClientError::FormationIssuerChanged
-                | ClientError::MemberBinding(MemberBindingFailure::ObservationUnavailable),
-            ) => {}
+                error @ ClientError::MemberBinding(MemberBindingFailure::ObservationUnavailable),
+            ) => expiry = error,
+            Err(ClientError::Unavailable | ClientError::FormationIssuerChanged) => {}
             result => return result.map_err(Failure::MemberConnection),
         }
-        tokio::time::sleep_until((Instant::now() + delay).min(deadline)).await;
-        delay = (delay * 2).min(std::time::Duration::from_secs(1));
-        let next = tokio::time::timeout_at(
-            deadline,
-            prepare(selector, intent, None, false, binding, deadline),
-        )
-        .await
-        .map_err(|_| Failure::MemberConnection(ClientError::DeadlineExceeded))??;
-        prepared = next.ok_or_else(incompatible)?;
+        prepared = loop {
+            tokio::time::sleep_until((Instant::now() + delay).min(deadline)).await;
+            delay = (delay * 2).min(std::time::Duration::from_secs(1));
+            if Instant::now() >= deadline {
+                return Err(Failure::MemberConnection(expiry));
+            }
+            match tokio::time::timeout_at(
+                deadline,
+                prepare(selector, intent, None, false, binding, deadline),
+            )
+            .await
+            {
+                Ok(Err(error)) if report_observation_interrupted(&error) => {
+                    expiry =
+                        ClientError::MemberBinding(MemberBindingFailure::ObservationUnavailable);
+                }
+                Ok(result) => break result?.ok_or_else(incompatible)?,
+                Err(_) => return Err(Failure::MemberConnection(expiry)),
+            }
+        };
         if !same_seats(&prepared.scope.actors, &actors) || prepared.scope.target_ids != targets {
             return Err(Failure::MemberConnection(ClientError::MemberBinding(
                 MemberBindingFailure::BindingChanged,
@@ -1293,30 +1313,39 @@ pub(super) async fn wait_reader(
 ) -> Result<Option<(MemberArgs, azami_client::formation_entry::ReportWaitStart)>, Failure> {
     let open = args.tasks.is_empty();
     let first = open && expected_placement.is_none();
-    let intent = if open {
-        Intent::TaskWaitOpen
-    } else {
-        Intent::TaskWait { tasks: &args.tasks }
-    };
     let mut selected = args.actor.clone();
-    let mut pinned = None::<(Vec<_>, Vec<String>)>;
+    let mut targets = args.tasks.clone();
+    let mut pinned = None::<Vec<_>>;
     let mut retry = super::TaskWaitPolling::new(1);
     while Instant::now() < wait_deadline {
         let deadline = super::wait_preparation_deadline(wait_deadline)?;
         let attempt = async {
+            let intent = if open {
+                Intent::TaskWaitOpen
+            } else {
+                Intent::TaskWait { tasks: &targets }
+            };
             let Some(prepared) = prepare(&selected, intent, None, false, binding, deadline).await?
             else {
-                return if pinned.is_some() {
+                return if pinned.is_some() || expected_placement.is_some() {
                     Err(incompatible())
                 } else {
                     Ok(None)
                 };
             };
             let current = actor(&prepared)?;
-            if let Some((actors, targets)) = &pinned {
-                if !same_seats(&prepared.scope.actors, actors)
-                    || &prepared.scope.target_ids != targets
-                {
+            // The first Prepare resolves short selectors. Every reprepare
+            // sends and checks the already pinned canonical targets.
+            let resolving_targets = pinned.is_none()
+                && expected_placement.is_none()
+                && targets
+                    .iter()
+                    .any(|target| azami_formation::ShortReference::parse(target).is_some());
+            if !resolving_targets && prepared.scope.target_ids != targets {
+                return Err(incompatible());
+            }
+            if let Some(actors) = &pinned {
+                if !same_seats(&prepared.scope.actors, actors) {
                     return Err(Failure::MemberConnection(ClientError::MemberBinding(
                         MemberBindingFailure::BindingChanged,
                     )));
@@ -1337,10 +1366,8 @@ pub(super) async fn wait_reader(
                     return Err(incompatible());
                 }
                 selected = current;
-                pinned = Some((
-                    prepared.scope.actors.clone(),
-                    prepared.scope.target_ids.clone(),
-                ));
+                targets.clone_from(&prepared.scope.target_ids);
+                pinned = Some(prepared.scope.actors.clone());
             }
             let request = if first {
                 Some(azami_client::formation_entry::ReadOpenTaskWait {
@@ -1368,21 +1395,17 @@ pub(super) async fn wait_reader(
             {
                 return Err(Failure::OpenTaskWaitCoordinator);
             }
+            Err(error) if report_observation_interrupted(&error) => {}
             Err(Failure::MemberConnection(
-                ClientError::FormationIssuerChanged
-                | ClientError::Unavailable
-                | ClientError::MemberBinding(MemberBindingFailure::ObservationUnavailable),
-            )) if pinned.is_some() => {}
+                ClientError::FormationIssuerChanged | ClientError::Unavailable,
+            )) if pinned.is_some() || expected_placement.is_some() || first => {}
             Err(
                 Failure::MemberPreparationTimedOut
-                | Failure::MemberConnection(ClientError::DeadlineExceeded | ClientError::Unavailable),
+                | Failure::MemberConnection(ClientError::DeadlineExceeded),
             ) if first => {}
             Err(error) => return Err(error),
         }
-        if first {
-            tokio::time::sleep_until((Instant::now() + retry.delay(false)).min(wait_deadline))
-                .await;
-        }
+        tokio::time::sleep_until((Instant::now() + retry.delay(false)).min(wait_deadline)).await;
     }
     Err(Failure::task_wait_timeout(
         args.open_wait_command(args.after.as_deref(), false),
