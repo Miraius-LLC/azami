@@ -80,6 +80,8 @@ preserves installed components and reports the applicable standalone
 registration command or its resume guidance. Non-interactive setup
 prints the applicable standalone command for any outstanding registration.
 `--yes` applies only to the local installation plan.
+Both modes check for HTTPS before inspecting enrollment. For loopback HTTP,
+setup directs the user to the [local trial pairing procedure](../../../docs/getting-started.md#try-a-local-sqlite-server).
 
 **Presentation.** Use the shared
 [CLI presentation language resolver](../../../docs/conventions/cli.md#cli-presentation-language)

@@ -71,6 +71,12 @@ the confirmed origin.
 - **WHEN** a script runs `azami setup --yes` and a role still needs registration
 - **THEN** setup identifies the next standalone command from local state without contacting the Server for registration
 
+#### Scenario: Use a loopback HTTP Server
+
+- **WHEN** the person confirms a loopback HTTP URL or non-interactive setup resolves one
+- **THEN** setup omits all code registration choices and commands
+- **AND** setup explains that short codes require HTTPS and points to the local SQLite trial's legacy pairing instructions
+
 #### Scenario: Select a different Server
 
 - **WHEN** an Operator environment token belongs to the configured Server and the person enters a different Server

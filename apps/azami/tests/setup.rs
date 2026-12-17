@@ -1367,6 +1367,93 @@ fn setup_keeps_its_selected_language_for_the_final_error() {
 }
 
 #[test]
+fn interactive_setup_guides_loopback_http_to_legacy_pairing() {
+    use std::{io::ErrorKind, net::TcpListener};
+
+    for (language, cancel, prompt, guidance) in [
+        (
+            "en",
+            "Esc Cancel",
+            "Server HTTPS URL",
+            "follow the legacy pairing steps",
+        ),
+        (
+            "ja",
+            "Esc 中止",
+            "Server の HTTPS URL",
+            "従来のペアリング手順に従ってください",
+        ),
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let mut command = env(root.path(), &["claude"]);
+        let (mut terminal, mut child) =
+            spawn_setup(command.args(["--lang", language, "setup", "--agent", "claude"]));
+        terminal.wait_output(&mut child, cancel);
+        review(&mut terminal, &mut child, language);
+        terminal.send(b"\r");
+        terminal.wait_output(&mut child, prompt);
+        terminal.send(format!("{origin}\r").as_bytes());
+        let diagnostic = terminal.wait_output(&mut child, "retry_safe: false");
+        for expected in [
+            "enrollment_https_required",
+            guidance,
+            "docs/getting-started.md",
+        ] {
+            assert!(diagnostic.contains(expected), "{diagnostic}");
+        }
+        for unavailable in ["  1. ", "azami login", "azami worker join"] {
+            assert!(!diagnostic.contains(unavailable), "{diagnostic}");
+        }
+        let output = pairing_terminal::finish(child);
+        assert_eq!(output.status.code(), Some(2), "{output:?}");
+        assert!(!String::from_utf8_lossy(&output.stdout).contains(&origin));
+        assert!(root.path().join("home/.claude/settings.json").is_file());
+        assert!(!root.path().join("data/azami/credentials").exists());
+        assert_eq!(listener.accept().unwrap_err().kind(), ErrorKind::WouldBlock);
+    }
+}
+
+#[test]
+fn non_interactive_setup_omits_code_commands_for_loopback_http() {
+    use std::{io::ErrorKind, net::TcpListener};
+
+    let root = tempfile::tempdir().unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let output = env(root.path(), &["claude"])
+        .env("AZAMI_SERVER_URL", &origin)
+        .args([
+            "--lang", "ja", "setup", "--yes", "--json", "--agent", "claude",
+        ])
+        .output()
+        .unwrap();
+    let report = result(&output);
+    assert_eq!(report["registration_commands"], serde_json::json!([]));
+    let diagnostics = report["registration_diagnostics"].as_array().unwrap();
+    assert_eq!(diagnostics.len(), 1, "{report}");
+    let diagnostic = &diagnostics[0];
+    assert_eq!(diagnostic["code"], "enrollment_https_required");
+    assert_eq!(diagnostic["retry_safe"], false);
+    assert_eq!(
+        diagnostic["next_commands"],
+        serde_json::json!(["azami setup"])
+    );
+    let message = diagnostic["message"].as_str().unwrap();
+    assert!(
+        message.contains("follow the legacy pairing steps"),
+        "{message}"
+    );
+    assert!(message.contains("docs/getting-started.md"), "{message}");
+    assert!(root.path().join("home/.claude/settings.json").is_file());
+    assert!(!root.path().join("data/azami/credentials").exists());
+    assert_eq!(listener.accept().unwrap_err().kind(), ErrorKind::WouldBlock);
+}
+
+#[test]
 fn registration_explains_why_a_different_origin_is_blocked_without_contacting_it() {
     use std::{io::ErrorKind, net::TcpListener};
 
