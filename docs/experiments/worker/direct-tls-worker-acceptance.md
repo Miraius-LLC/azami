@@ -42,16 +42,16 @@ delivery outcomes and their evidence for reconciliation.
    sanitized phase outcomes. Keep the regular agent and Herdr settings
    outside the fixture.
 
-## Isolated TLS rehearsal
+## Isolated TLS connectivity checks
 
-The two rehearsal runs used disposable settings, a disposable Ledger,
+The two TLS checks used disposable settings, a disposable Ledger,
 and a self-signed leaf for a synthetic DNS name. Only the probe process
 received the leaf as an explicit trust input.
 
 | Check | Result |
 | --- | --- |
 | Non-loopback bind in a private network namespace | Missing TLS, bearer authentication, a complete PEM pair, or an explicit Ledger configuration each caused startup to fail. |
-| PEM load, readiness, and authenticated RPC | Both rehearsal hosts reached readiness and answered over HTTP/2. The RPC returned 401 without the bearer and 200 with it. |
+| PEM load, readiness, and authenticated RPC | Both hosts reached readiness and answered over HTTP/2. The RPC returned 401 without the bearer and 200 with it. |
 | Name verification | The probe rejected a DNS name absent from the certificate. |
 | Worker trust | Both Worker clients rejected the untrusted leaf with `client_tls_failed` and exit 11. |
 | Cleanup | Both servers stopped with exit 0 and both temporary TLS fixtures were removed. |

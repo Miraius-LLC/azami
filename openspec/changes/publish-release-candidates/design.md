@@ -2,10 +2,11 @@
 
 ## Context
 
-See proposal.md. Read-only survey at repository commit
-48ccc5b7163c6fc1133d7cb26eb4a964d37b7ea1, plus the uncommitted
-build-identity worktree on 2026-12-14. Workflow execution, publishing and
-runtime compatibility trials were not performed. Source inspection predicts
+See the [candidate publication proposal](proposal.md). The read-only survey on
+2026-12-14 used repository revision `48ccc5b7163c6fc1133d7cb26eb4a964d37b7ea1`
+and the then-uncommitted
+[build-identity publication guard](../identify-prerelease-builds/proposal.md),
+which was later integrated at `1004a86`. Workflow execution, publishing and runtime compatibility trials were not performed. Source inspection predicts
 behavior; it does not certify a deployed release or current registry contents.
 
 ## Goals / Non-Goals

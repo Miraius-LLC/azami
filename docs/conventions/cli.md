@@ -2,7 +2,7 @@
 
 Run `azami --help` and the relevant subcommand's help for the commands
 and options available in the installed executable. Planned operations
-are marked below. MCP tools are planned after v0.0.2.
+are marked below. Model Context Protocol (MCP) tools are planned after v0.0.2.
 
 ## Agent-first interface
 
@@ -450,38 +450,28 @@ for deployment files and listener overrides.
 
 ## Setup and remote access
 
-Configure the server through its [configuration files](../operations/server.md#configuration-files)
-and supplied options. Remote listeners require TLS and authentication.
-For a Worker, run `azami worker pairing SERVER` as an Operator to issue a
-one-time pairing input. Use the default output mode with standard output
-attached to a terminal. The result labels the Node ID and pairing input;
-the input appears alone immediately below `Pairing input:`. Supply only
-that value to `azami worker join SERVER`. Secret-free instructions and
-the join command for the canonical server origin appear on standard error. The `pairing` and `revoke` commands read
-the Operator's Client credential from standard input.
+Follow the [Server enrollment procedure](../operations/server.md#connect-a-worker-on-another-machine)
+for TLS configuration, private CA import, and code approval. For
+interactive enrollment on a compatible HTTPS Server, use `azami login SERVER`
+for an Operator Client or `azami worker join SERVER --code` for a Worker.
+Code enrollment and private CA trust use the exact HTTPS origin, including
+any nondefault port. Import an updated trusted CA export and restart the
+Worker to apply a CA change with the existing credential and Node ID.
 
-For a Server using a private CA, set `tls_ca` in its configuration to the
-public CA PEM file. Export trust on the Server host and transfer the
-result to the Worker account through a trusted channel.
+### Legacy Worker pairing
 
-```sh
-azami server trust-export https://server.example:8443 --config server.toml > azami-trust.json
-```
+Use legacy pairing for HTTP loopback, older compatible deployments,
+automation that sends a one-time pairing input on standard input, or a
+Worker moving to a different origin.
+A failed code enrollment or TLS check does not switch to this path.
 
-On the Worker host, import the file as the account that runs the Worker.
-Have the Operator issue a pairing input with `azami worker pairing SERVER`
-for the same origin. The Operator can import the same export if their
-account needs the private CA. Use the reported HTTPS origin when joining.
-
-```sh
-azami worker trust-import azami-trust.json
-azami worker join https://server.example:8443
-```
-
-The imported CA applies to that HTTPS origin, including its port. Azami
-uses the same owner-only file checks as the Worker credential store. To
-update the CA, import a new trusted export and restart the Worker so it reads the
-new trust. The Worker can continue to use its saved credential and Node ID.
+Run `azami worker pairing SERVER` as a deployment Operator. Keep standard
+output attached to a terminal and use the default output mode. The
+one-time input appears alone below `Pairing input:` on stdout with the
+Node ID shown separately. The join command for the canonical origin
+appears on stderr. Supply only the one-time input to
+`azami worker join SERVER` (without `--code`). Pairing and revocation read
+the deployment Operator token from standard input.
 
 On terminal stdin, pairing, join and revoke hide the input and prompt on
 standard error. Wait for the prompt, then enter the Operator token for
@@ -501,10 +491,12 @@ JSON and redirected input or diagnostics require the flag. Join stops
 before consuming the pairing input without approval, including when
 inspection leaves the impact unknown.
 
-After a replacement, stop using the previous Worker and have the Operator
-revoke its registration with `azami worker revoke SERVER NODE` against the
-old server. The Operator supplies their token on standard input. Join does
-not revoke the old Node or move its seats.
+After a replacement, stop using the previous Worker. During a
+[coordinated cutover](../operations/upgrade-v0-0-3.md#5-start-the-server-then-clients),
+defer revoking the old Node until the rollback window closes. For other
+replacements, have the Operator revoke the old Node after the replacement.
+Run `azami worker revoke SERVER NODE` against the old Server with the
+Operator token on standard input. Seat moves require a separate operation.
 
 During hidden input, Ctrl+C, SIGTERM, SIGHUP and SIGQUIT cancel before the
 request is sent. Terminal settings and file flags are restored while the
@@ -618,7 +610,7 @@ and diagnostics. The `completion` command, `doctor`, and the setup flag
 - Test target-specific and untargeted updates with channel fixtures and check direct-install checksum rejection and atomic activation.
 - Exercise bundled reconciliation, incompatible external versions, permission increases, and version-check caching, opt-out, and silence.
 - Run setup with isolated shell files to check the default No, the explicit non-interactive opt-in, repeat setup, and block removal.
-- Simulate a detected tailnet address and verify listen-address ordering, TLS requirements, and revoked pairing links.
+- Simulate a detected Tailscale network (tailnet) address and verify listen-address ordering, TLS requirements, and revoked pairing links.
 - Once dynamic completion is available, exercise the cache and confirm silent empty results when the server is unreachable.
 
 ## Stage 1 command surface

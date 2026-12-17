@@ -2,9 +2,9 @@
 date = "2026-12-12"
 topic = "distribution"
 trial_kind = "wall"
-title = "Homebrew release archive rehearsal timing baseline"
+title = "Homebrew release archive installation and upgrade timing baseline"
 status = "On hold"
-reason = "The functional rehearsal observed one install or upgrade per scenario from different prefix states."
+reason = "The isolated archive check recorded one install or upgrade per scenario from different prefix states."
 anchor = "decision"
 revisit_when = "Repeat the same archive versions and Homebrew commands with matched prefix and cache state, recording paired elapsed wall time."
 +++

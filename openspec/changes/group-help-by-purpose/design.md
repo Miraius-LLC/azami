@@ -78,7 +78,7 @@ skills  案内     show
 版: -v, --version
 
 エージェントの方へ
-  司令塔: azami skills show coordinator
+  コーディネーター: azami skills show coordinator
   メンバー: azami skills show member
   席が分からないとき: azami member show
   対応するskillを読み込み済みなら、読み直す必要はありません。
@@ -155,7 +155,7 @@ skills  案内     show
   task readで報告の本文、task listで自分に届いた仕事と取り消しを読む。
 仕事が見当たらないとき
   task list → member show → team showで未読、席、取り消しを確認。
-  確認できなければ司令塔に相談し、Operatorの資格情報は探さない。
+  確認できなければコーディネーターに相談し、Operatorの資格情報は探さない。
   配送がまだ不明なら、人にworker status（未対応ならhelp setup）の確認を頼む。
 
 オプション
@@ -180,7 +180,7 @@ skills  案内     show
       有効な公開設定と出所はazami config explainで確認。tokenは表示しない。
 
 エージェントの方へ
-  司令塔: azami skills show coordinator
+  コーディネーター: azami skills show coordinator
   メンバー: azami skills show member
   席が分からないとき: azami member show
   対応するskillを読み込み済みなら、読み直す必要はありません。

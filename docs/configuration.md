@@ -138,9 +138,12 @@ precedence and must be unset separately. Forgetting a token does not revoke
 it on the server.
 
 Config explanation and explicit token use leave saved files unchanged.
-Workers on the same host save their own credential through
-`azami worker join SERVER` and use the same
-account and data directory on restart.
+An Operator can enroll their own Client credential with `azami login SERVER`
+on a compatible HTTPS Server. A Worker saves a separate credential through
+`azami worker join SERVER --code` and uses the same account and data
+directory on restart. See the [Server enrollment procedure](operations/server.md#connect-a-worker-on-another-machine)
+and [legacy pairing](conventions/cli.md#legacy-worker-pairing) for the one-time
+stdin input used by `azami worker join SERVER` without `--code`.
 
 On Linux, Secret Service can match a same-named entry in another collection, and saving can report an unconfirmed result if there is no default collection.
 Use an explicit Client token via `AZAMI_TOKEN` if either limitation blocks access.

@@ -42,12 +42,13 @@
 
 The implementation and disposable LaunchAgent fixture are present. See
 [the verification record](../../../docs/reviews/worker-autostart-macos.md).
-Task 1.4 passed with the actual Worker after the explicitly approved
-build-identity merge. The d383211 merge includes the repository-fixture
-isolation repair. The review revision passed the full workspace check
+Task 1.4 passed with the actual Worker at `be6374f`, which includes the
+[build-identity change](../identify-prerelease-builds/proposal.md). Revision
+`d383211` includes the repository-fixture isolation repair. The review revision passed the full workspace check
 (640 passed, 35 skipped), strict validation, targeted checks and the
-explicit isolated Worker log-retention test. On 2026-12-14 the operator confirmed daily reboot on macOS 27.2: Herdr 0.9.5
-reopened eight Codex windows and one Claude Code window; automatic Worker startup,
-seats, Tasks and result reports recovered without manually starting Azami.
-The resulting LWCR status defect is covered by task 1.11; post-fix daily status
-verification remains unexecuted. Deferred stages remain unchecked.
+explicit isolated Worker log-retention test. An operator reported a reboot and login on macOS 27.2 on 2026-12-14.
+Herdr 0.9.5 reopened eight Codex windows and one Claude Code window.
+Automatic Worker startup, seats, Tasks and result reports recovered without
+manually starting Azami. Task 1.11 covers the LWCR status defect observed
+during this check. Worker status after a real reboot on the fixed build
+remains unverified. Deferred stages remain unchecked.

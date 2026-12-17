@@ -1,15 +1,19 @@
 # Start a Worker with the Linux user manager
 
-The Stage 1 Team CLI leaves these setup commands unchanged. Find human
-operations with `azami help setup`. For a coordinated CLI/Worker/server update
-from an earlier development build, use the [upgrade procedure](operations/upgrade-v0-0-3.md);
-finish unresolved writes with the original CLI before replacing it.
+For first-time setup with an existing HTTPS Server, run `herdr` in its own
+terminal and leave it open. Follow [approval-code registration](getting-started.md#register-with-a-live-approval-code)
+and select the Worker service in `azami setup`. If the Worker is already running
+in the foreground, [move it to the service](#move-a-foreground-worker-to-the-service).
 
-The unreleased Linux commands use one systemd user service,
-`azami-worker.service`. They share the macOS service's enrollment, provider
-selection, ownership, graceful-stop and running-build contracts. Linux
-runtime acceptance is still pending; this implementation was verified with
-mock managers on macOS. Server service commands are not part of this stage.
+This guide covers manual installation and maintenance of
+`azami-worker.service` in the systemd user manager. It shares the macOS
+service's enrollment, provider selection,
+ownership, graceful-stop, and running-build contracts. Tests with mock
+managers on macOS passed. Acceptance on a live Linux session is pending.
+
+For a coordinated CLI, Worker, and Server update from an earlier
+development build, follow the [upgrade procedure](operations/upgrade-v0-0-3.md).
+Finish unresolved writes with the original CLI before replacing it.
 
 ## Move a foreground Worker to the service
 
