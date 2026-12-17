@@ -24,7 +24,7 @@ pub use ledger::member_entry::{
     RecordedMemberCommand,
 };
 pub use ledger::messages;
-pub use ledger::rebind::{MemberRebind, RebindAuthority, RebindOutcome};
+pub use ledger::rebind::{MemberRebind, RebindAuthority, RebindOutcome, RebindReferenceTarget};
 pub use ledger::team_names::TeamRename;
 pub use ledger::write_secrets::contains_ledger_secret;
 pub use ledger::{
