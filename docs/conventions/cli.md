@@ -650,7 +650,9 @@ or `azami message read MESSAGE_ID` for one Message. Reading can place the body
 in your terminal or agent transcript.
 
 Use `azami message write --all` to notify the other active coordinators
-under the same Operator. `--all` is short for `--all-coordinators`.
+under the same Operator. The audience excludes all coordinator seats
+bound to your current session in the same pane. `--all` is short for
+`--all-coordinators`.
 With `--operator`, the audience includes all eligible coordinators
 owned by that Operator. The receipt reports the recorded count and each
 recipient's notice state. Include a reply address in the body if needed.
