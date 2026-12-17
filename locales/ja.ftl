@@ -1093,3 +1093,10 @@ cli-error-operator-credential-save-failed = Operator トークンを保存でき
 cli-error-operator-keyring-removal-unconfirmed = 保護ファイルは削除済みです。キーリングからの削除は未確認です。キーリングにアクセスできるセッションで azami operator forget を再実行してください。
 cli-error-operator-file-removal-unconfirmed = キーリングは削除済みです。保護ファイルの削除は未確認です。HOME または絶対パスの XDG_DATA_HOME と保存先を確認し、azami operator forget を再実行してください。
 cli-error-operator-credential-forget-unconfirmed = キーリングと保護ファイルの両方で削除は未確認です。HOME または絶対パスの XDG_DATA_HOME と保存先を確認し、キーリングにアクセスできる状態で azami operator forget を再実行してください。
+
+cli-message-notice-retrying-codex-thread-missing = 再試行待ちです。Worker の Codex の保存先に窓のセッションが見つかりません。
+cli-message-notice-expired-codex-thread-missing = 再試行の期限が切れました。Worker の Codex の保存先に窓のセッションが見つかりませんでした。
+cli-message-notice-deferred-codex-thread-missing = Worker の Codex の保存先に窓のセッションが見つかりませんでした。
+cli-message-notice-short-retrying-codex-thread-missing = 再試行待ち（Codex セッションなし）
+cli-message-notice-short-expired-codex-thread-missing = 期限切れ（Codex セッションなし）
+cli-message-notice-short-deferred-codex-thread-missing = Codex セッションなし

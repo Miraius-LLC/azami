@@ -2393,6 +2393,10 @@ fn transition_schema_version(transition: &RunTransition) -> i64 {
             reason: DeliveryDeferralReason::CodexThreadMissing,
             ..
         } => CODEX_THREAD_DEFERRAL_VERSION,
+        RunTransition::RetryMessageNotice {
+            codex_thread_missing: true,
+            ..
+        } => message_notices::CODEX_RETRY_VERSION,
         RunTransition::DeferDelivery { reason, .. } if reason.has_detail() => {
             DETAILED_DEFERRAL_VERSION
         }
@@ -4157,7 +4161,7 @@ impl EventRow {
         } else if self.event_type == GatedEventKind::MessageNoticeRegistered.name() {
             message_notices::decode(&self.transition)
         } else if self.event_type == GatedEventKind::MessageNoticeRetryScheduled.name() {
-            message_notices::decode_retry(&self.transition)
+            message_notices::decode_retry(&self.transition, self.schema_version)
         } else if self.event_type == "cancellation_notice_registered" {
             cancellation::decode(&self.transition)
         } else if matches!(
@@ -4193,6 +4197,11 @@ impl EventRow {
             }
             FENCED_OFFER_VERSION
                 if self.event_type == GatedEventKind::DeliveryFencedOfferReserved.name() =>
+            {
+                (self.decode_event_facts()?, None, None)
+            }
+            message_notices::CODEX_RETRY_VERSION
+                if self.event_type == GatedEventKind::MessageNoticeRetryScheduled.name() =>
             {
                 (self.decode_event_facts()?, None, None)
             }

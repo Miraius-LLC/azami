@@ -22,6 +22,8 @@ thiserror = "2"
 tokio = { workspace = true, features = ["io-util", "process", "sync"] }
 
 [target.'cfg(unix)'.dependencies]
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
+tokio-tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
 nix = { version = "0.32", features = ["user"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]

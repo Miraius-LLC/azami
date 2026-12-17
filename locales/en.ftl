@@ -1093,3 +1093,10 @@ cli-error-operator-credential-save-failed = The Operator token could not be save
 cli-error-operator-keyring-removal-unconfirmed = Protected file cleared. Keyring removal is unconfirmed. From a session with keyring access, repeat azami operator forget.
 cli-error-operator-file-removal-unconfirmed = Keyring cleared. Protected file removal is unconfirmed. Check HOME or an absolute XDG_DATA_HOME and the credential directory, then repeat azami operator forget.
 cli-error-operator-credential-forget-unconfirmed = Removal is unconfirmed in both stores. Check HOME or an absolute XDG_DATA_HOME and the credential directory, then repeat azami operator forget with keyring access.
+
+cli-message-notice-retrying-codex-thread-missing = Held for retry. The Worker could not find the thread in its Codex store.
+cli-message-notice-expired-codex-thread-missing = The retry expired. The Worker could not find the thread in its Codex store.
+cli-message-notice-deferred-codex-thread-missing = The Worker could not find the thread in its Codex store.
+cli-message-notice-short-retrying-codex-thread-missing = Held: Codex thread missing
+cli-message-notice-short-expired-codex-thread-missing = Expired: Codex thread missing
+cli-message-notice-short-deferred-codex-thread-missing = Codex thread missing

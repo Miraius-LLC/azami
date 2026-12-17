@@ -463,7 +463,7 @@ fn message_metadata_json(receipt: &TeamMessageReceipt) -> Value {
     result
 }
 
-fn notice_label(state: &str, short: bool) -> String {
+fn notice_label(state: &str, reason: Option<&str>, short: bool) -> String {
     let state = match state {
         "pending" => "pending",
         "binding_changed" => "binding-changed",
@@ -477,6 +477,12 @@ fn notice_label(state: &str, short: bool) -> String {
         "turn_started" => "turn-started",
         "input_unknown" => "unknown",
         _ => "unavailable",
+    };
+    let state = match (state, reason) {
+        ("retrying", Some("codex_thread_missing")) => "retrying-codex-thread-missing",
+        ("expired", Some("codex_thread_missing")) => "expired-codex-thread-missing",
+        ("deferred", Some("codex_thread_missing")) => "deferred-codex-thread-missing",
+        _ => state,
     };
     if short {
         format!("cli-message-notice-short-{state}")
@@ -501,8 +507,11 @@ fn notice_needs_follow_up(state: &str) -> bool {
     matches!(notice_status(state), "held" | "not_delivered" | "unknown")
 }
 
-fn add_notice_json(result: &mut Value, state: &str) {
+fn add_notice_json(result: &mut Value, state: &str, reason: Option<&str>) {
     result["notice_state"] = json!(state);
+    if let Some(reason) = reason {
+        result["notice_reason"] = json!(reason);
+    }
     result["notice_status"] = json!(notice_status(state));
 }
 
@@ -542,7 +551,11 @@ fn render_announcement(
             .map(|recipient| {
                 let mut result =
                     json!({"team_id": recipient.team_id, "member_id": recipient.member_id});
-                add_notice_json(&mut result, &recipient.notice_state);
+                add_notice_json(
+                    &mut result,
+                    &recipient.notice_state,
+                    recipient.notice_reason.as_deref(),
+                );
                 result
             })
             .collect();
@@ -571,7 +584,15 @@ fn render_announcement(
                 "{} / {}: {}",
                 recipient.team_id.escape_debug(),
                 recipient.member_id.escape_debug(),
-                render(language, &notice_label(&recipient.notice_state, true), &[])
+                render(
+                    language,
+                    &notice_label(
+                        &recipient.notice_state,
+                        recipient.notice_reason.as_deref(),
+                        true
+                    ),
+                    &[]
+                )
             )?;
         }
         if let Some(next) = next {
@@ -605,7 +626,11 @@ fn write_receipt(
     });
     let result = if json {
         let mut result = message_metadata_json(receipt);
-        add_notice_json(&mut result, &receipt.notice_state);
+        add_notice_json(
+            &mut result,
+            &receipt.notice_state,
+            receipt.notice_reason.as_deref(),
+        );
         if let Some(next) = next {
             result["notice_next"] = json!(next);
         }
@@ -622,7 +647,15 @@ fn write_receipt(
                 receipt.recipient_team_id.escape_debug(),
                 receipt.recipient_member_id.escape_debug(),
                 render(language, "cli-message-notice", &[]),
-                render(language, &notice_label(&receipt.notice_state, false), &[]),
+                render(
+                    language,
+                    &notice_label(
+                        &receipt.notice_state,
+                        receipt.notice_reason.as_deref(),
+                        false
+                    ),
+                    &[]
+                ),
             )?;
             if let Some(next) = next {
                 writeln!(output, "{next}")?;
