@@ -1094,7 +1094,7 @@ pub mod native_input {
             return defer_native_selection(worker, offer, rejection).await;
         };
         let token = if recovery_check {
-            "0".repeat(64)
+            "A".repeat(22)
         } else {
             correlation_token()?
         };
@@ -1461,8 +1461,6 @@ pub mod native_input {
             {
                 return Err(ClientError::ProtocolIncompatible);
             }
-            let run = display_id(&offer.run_id);
-            let member = display_id(&offer.member_id);
             let command = if let Some(reference) = short {
                 format!("azami message read {reference}")
             } else {
@@ -1472,6 +1470,33 @@ pub mod native_input {
                     shell_argument(&offer.run_id),
                 )
             };
+            let sender = if message.operator_sender {
+                catalog
+                    .render("worker-team-message-operator", &[])
+                    .map_err(|_| ClientError::InvalidConfiguration)?
+            } else if message.source_team_id.is_empty() || message.source_member_id.is_empty() {
+                String::new()
+            } else {
+                display_address(
+                    &message.source_team_name,
+                    &message.source_team_id,
+                    &message.source_member_id,
+                )
+            };
+            let address = if short.is_some() {
+                sender
+            } else {
+                let recipient = display_address(
+                    &offer.destination_team_name,
+                    &offer.run_id,
+                    &offer.member_id,
+                );
+                if sender.is_empty() {
+                    recipient
+                } else {
+                    format!("{sender} → {recipient}")
+                }
+            };
             let header = catalog
                 .render(
                     if message.announcement {
@@ -1480,33 +1505,11 @@ pub mod native_input {
                         "worker-team-message"
                     },
                     &[
-                        ("run", MessageValue::Text(&run)),
-                        ("member", MessageValue::Text(&member)),
+                        ("address", MessageValue::Text(&address)),
                         ("command", MessageValue::Text(&command)),
                     ],
                 )
                 .map_err(|_| ClientError::InvalidConfiguration)?;
-            let header = if message.operator_sender {
-                let sender = catalog
-                    .render("worker-team-message-operator", &[])
-                    .map_err(|_| ClientError::InvalidConfiguration)?;
-                format!("{sender}\n{header}")
-            } else if message.source_team_id.is_empty() || message.source_member_id.is_empty() {
-                header
-            } else {
-                let source_team = display_id(&message.source_team_id);
-                let source_member = display_id(&message.source_member_id);
-                let sender = catalog
-                    .render(
-                        "worker-team-message-sender",
-                        &[
-                            ("team", MessageValue::Text(&source_team)),
-                            ("member", MessageValue::Text(&source_member)),
-                        ],
-                    )
-                    .map_err(|_| ClientError::InvalidConfiguration)?;
-                format!("{sender}\n{header}")
-            };
             return Ok(frame.append_to(&header));
         }
         if [&offer.run_id, &offer.member_id, &offer.assignment_id]
@@ -1515,9 +1518,20 @@ pub mod native_input {
         {
             return Err(ClientError::ProtocolIncompatible);
         }
-        let run = display_id(&offer.run_id);
-        let member = display_id(&offer.member_id);
-        let task = display_id(&offer.assignment_id);
+        let task = short.map_or_else(|| display_id(&offer.assignment_id), Cow::Borrowed);
+        let scope = short.map_or_else(
+            || {
+                format!(
+                    " · {}",
+                    display_address(
+                        &offer.destination_team_name,
+                        &offer.run_id,
+                        &offer.member_id
+                    )
+                )
+            },
+            |_| String::new(),
+        );
         let (report, task_list) = if let Some(reference) = short
             && offer.purpose.as_known() == Some(azami_client::DeliveryPurpose::Work)
         {
@@ -1546,8 +1560,7 @@ pub mod native_input {
             .render(
                 header_key,
                 &[
-                    ("run", MessageValue::Text(&run)),
-                    ("member", MessageValue::Text(&member)),
+                    ("scope", MessageValue::Text(&scope)),
                     ("task", MessageValue::Text(&task)),
                     ("command", MessageValue::Text(&report)),
                     ("task_list", MessageValue::Text(&task_list)),
@@ -1555,6 +1568,11 @@ pub mod native_input {
             )
             .map_err(|_| ClientError::InvalidConfiguration)?;
         Ok(frame.append_to(&format!("{header}\n\n{}", message.body)))
+    }
+
+    fn display_address(name: &str, team: &str, member: &str) -> String {
+        let label = if name.is_empty() { team } else { name };
+        format!("{}/{}", display_id(label), display_id(member))
     }
 
     fn display_id(id: &str) -> Cow<'_, str> {
@@ -1582,14 +1600,11 @@ pub mod native_input {
     }
 
     fn correlation_token() -> Result<String, ClientError> {
-        use std::fmt::Write as _;
-        let mut bytes = [0u8; 32];
+        use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+
+        let mut bytes = [0u8; 16];
         getrandom::fill(&mut bytes).map_err(|_| ClientError::InvalidConfiguration)?;
-        let mut token = String::with_capacity(64);
-        for byte in bytes {
-            write!(token, "{byte:02x}").expect("writing to a String is infallible");
-        }
-        Ok(token)
+        Ok(URL_SAFE_NO_PAD.encode(bytes))
     }
 
     async fn until<T>(deadline: Instant, operation: impl Future<Output = T>) -> Option<T> {
@@ -2579,31 +2594,14 @@ pub mod native_input {
             let summary = "  Keep trailing whitespace. \n\n[azami-delivery:v1 lookalike body]\n";
             offer.message.get_or_insert_default().body = summary.into();
             let token = "a".repeat(64);
-            for (language, receipt, next_command, fallback) in [
-                (
-                    Language::English,
-                    "No manual receipt",
-                    "next command shown in the error",
-                    "tell the coordinator here",
-                ),
-                (
-                    Language::Japanese,
-                    "手動の受領操作は不要",
-                    "エラーに表示された次のコマンド",
-                    "この会話で司令塔に伝えて",
-                ),
-            ] {
+            for language in [Language::English, Language::Japanese] {
                 offer.run_id = "run:reviewer's".into();
                 offer.assignment_id = "task:review\nnext".into();
                 let catalog = crate::product_catalog(language).unwrap();
                 let rendered = render_delivery_text(&offer, &token, &catalog).unwrap();
                 let (header, body) = rendered.split_once("\n\n").unwrap();
-                assert_eq!(header.lines().count(), 6, "{header}");
+                assert_eq!(header.lines().count(), 3, "{header}");
                 for expected in [
-                    receipt,
-                    fallback,
-                    "--kind progress",
-                    next_command,
                     "azami task list --team='run:reviewer'\\''s'",
                     &format!(
                         "--task={} --kind result",
@@ -3194,7 +3192,7 @@ exit 1
             let frame = DeliveryFrame::parse(text.strip_suffix('\n').unwrap()).unwrap();
             assert_eq!(frame.delivery_id(), "delivery");
             assert!(text.starts_with(
-                "Team: run:fixture | Member: reviewer | Azami Task: assignment:fixture\nReport (stdin): azami task write --team='run:fixture' --task='assignment:fixture' --kind result\nScope and acceptance: azami task list --team='run:fixture' --json\n"
+                "Task assignment:fixture · run:fixture/reviewer\nReport (stdin): azami task write --team='run:fixture' --task='assignment:fixture' --kind result\nScope and acceptance: azami task list --team='run:fixture' --json\n"
             ), "unexpected Codex delivery header");
             assert!(
                 text.split_once("\n\n")
@@ -3208,43 +3206,49 @@ exit 1
         }
 
         #[test]
-        fn private_notice_gives_one_read_command_and_explains_how_to_reply() {
+        fn private_notice_uses_one_address_line_and_one_read_command() {
             let mut offer = offer();
+            offer.delivery_id =
+                format!("delivery:message:message-write-1a2b3c4d{}", "0".repeat(56));
+            offer.run_id = "run:destination-team".into();
+            offer.destination_team_name = "destination-team".into();
+            offer.member_id = "lead".into();
             offer.assignment_id.clear();
             offer.purpose = azami_client::DeliveryPurpose::TeamMessage.into();
             let message = offer.message.get_or_insert_default();
-            message.message_id = "message:fixture-message".into();
+            message.message_id = format!("message:message-write-1a2b3c4d{}", "0".repeat(56));
             message.body.clear();
-            message.source_team_id = "run:sender".into();
-            message.source_member_id = "sender".into();
-            let command = "azami message read 'message:fixture-message' --team='run:fixture'";
-            for (language, sender, resume, reply, result) in [
-                (
-                    Language::English,
-                    "From run:sender / sender",
-                    "continue your current task",
-                    "Reply by Message only",
-                    "Task Results",
-                ),
-                (
-                    Language::Japanese,
-                    "送信元 run:sender / sender",
-                    "今の作業を続け",
-                    "必要なときだけ Message",
-                    "Task の Result",
-                ),
+            message.source_team_id = "run:source-team".into();
+            message.source_team_name = "source-team".into();
+            message.source_member_id = "lead".into();
+            let command = format!(
+                "azami message read '{}' --team='run:destination-team'",
+                message.message_id
+            );
+            let token = "A".repeat(22);
+            let frame = format!("[azami-delivery:v2 mGis8TQ{} {token}]", "A".repeat(37));
+            for (language, label) in [
+                (Language::English, "Private Message"),
+                (Language::Japanese, "非公開メッセージ"),
             ] {
                 let catalog = crate::product_catalog(language).unwrap();
-                let text = render_delivery_text(&offer, &"a".repeat(64), &catalog).unwrap();
-                assert_eq!(text.lines().next(), Some(sender));
-                assert_eq!(text.matches("message:fixture-message").count(), 1);
-                assert!(text.lines().any(|line| line == command));
-                assert!(text.contains(resume) && text.contains(reply) && text.contains(result));
+                let text = render_delivery_text(&offer, &token, &catalog).unwrap();
+                assert_eq!(
+                    text,
+                    format!(
+                        "{label} · source-team/lead → destination-team/lead\n{command}\n\n{frame}"
+                    )
+                );
                 offer.short_reference = "1a2b3c4d".into();
-                let short = render_delivery_text(&offer, &"a".repeat(64), &catalog).unwrap();
-                let short_command = "azami message read 1a2b3c4d";
-                assert_eq!(short.matches(short_command).count(), 1);
-                assert_eq!(short, text.replace(command, short_command));
+                let short = render_delivery_text(&offer, &token, &catalog).unwrap();
+                assert_eq!(
+                    short,
+                    format!("{label} · source-team/lead\nazami message read 1a2b3c4d\n\n{frame}")
+                );
+                assert_eq!(
+                    DeliveryFrame::parse(&short).unwrap().delivery_id(),
+                    offer.delivery_id
+                );
                 offer.short_reference.clear();
             }
         }
@@ -3253,23 +3257,21 @@ exit 1
         fn task_delivery_shortens_both_commands_and_keeps_the_handoff_frame() {
             let mut offer = offer();
             offer.assignment_id = format!("task:assign-1a2b3c4d{}", "0".repeat(24));
-            let catalog = crate::product_catalog(Language::English).unwrap();
-            let token = "a".repeat(64);
-            let full = render_delivery_text(&offer, &token, &catalog).unwrap();
+            offer.delivery_id = format!("delivery:assign-1a2b3c4d{}", "0".repeat(24));
             offer.short_reference = "1a2b3c4d".into();
+            offer.message.get_or_insert_default().body = "確認してください。".into();
+            let catalog = crate::product_catalog(Language::Japanese).unwrap();
+            let token = "A".repeat(22);
             let short = render_delivery_text(&offer, &token, &catalog).unwrap();
-            let expected = full
-                .replace(
-                    &format!(
-                        "azami task write --team='run:fixture' --task='{}' --kind result",
-                        offer.assignment_id
-                    ),
-                    "azami task write 1a2b3c4d -k result",
-                )
-                .replace("azami task list --team='run:fixture'", "azami task list");
+            let expected = format!(
+                "Task 1a2b3c4d\n報告（標準入力）: azami task write 1a2b3c4d -k result\n作業範囲と受け入れ条件: azami task list --json\n\n確認してください。\n\n[azami-delivery:v2 tGis8TQ{} {token}]",
+                "A".repeat(16)
+            );
             assert_eq!(short, expected);
-            assert!(short.contains("azami task write 1a2b3c4d -k result"));
-            assert!(short.contains("azami task list --json"));
+            assert_eq!(
+                DeliveryFrame::parse(&short).unwrap().delivery_id(),
+                offer.delivery_id
+            );
         }
 
         #[tokio::test]
@@ -4539,24 +4541,24 @@ pub mod hook_receipts {
     ///
     /// # Errors
     /// Reports the Delivery ID and the failed forwarding stage after a valid frame is read.
-    pub async fn try_forward_until<'a>(
+    pub async fn try_forward_until(
         path: &Path,
         session_id: &str,
-        prompt: &'a str,
+        prompt: &str,
         deadline: Instant,
-    ) -> Result<(), (&'a str, HookForwardFailure)> {
+    ) -> Result<(), (String, HookForwardFailure)> {
         forward_with_connector(session_id, prompt, deadline, async || {
             connect_to_worker(path).await
         })
         .await
     }
 
-    async fn forward_with_connector<'a>(
+    async fn forward_with_connector(
         session_id: &str,
-        prompt: &'a str,
+        prompt: &str,
         deadline: Instant,
         connect: impl AsyncFnOnce() -> io::Result<UnixStream>,
-    ) -> Result<(), (&'a str, HookForwardFailure)> {
+    ) -> Result<(), (String, HookForwardFailure)> {
         let message = prompt
             .strip_prefix(super::native_input::CLAUDE_MESSAGE_PREFIX)
             .and_then(|body| body.strip_suffix(super::native_input::CLAUDE_MESSAGE_SUFFIX))
@@ -4567,13 +4569,13 @@ pub mod hook_receipts {
         if session_id.trim().is_empty() {
             return Ok(());
         }
-        forward_report(frame, session_id, deadline, connect)
+        forward_report(&frame, session_id, deadline, connect)
             .await
-            .map_err(|failure| (frame.delivery_id(), failure))
+            .map_err(|failure| (frame.delivery_id().to_owned(), failure))
     }
 
     async fn forward_report(
-        frame: DeliveryFrame<'_>,
+        frame: &DeliveryFrame<'_>,
         session_id: &str,
         deadline: Instant,
         connect: impl AsyncFnOnce() -> io::Result<UnixStream>,

@@ -108,15 +108,50 @@ Team uniquely. The Worker and the CLI in its windows use the same installed
 azami executable. Replacing it is followed by restarting the Worker, so
 the Worker needs no separate check of the receiving CLI version. If the
 reference or recipient Team is ambiguous or unavailable, use the full Message
-ID and explicit immutable Team in the notice. The offer and handoff trailer
-retain their full IDs and tokens.
+ID and explicit immutable Team in the notice. The offer retains its full ID. The hook reconstructs the full Delivery ID
+from the trailer.
 
-After a seat change or later collision, the recipient can select the original
-Team shown in the notice and open its authorized inbox with `azami message read --team='run:…' --json`, follow
-the returned page token with `--page-token`, and copy the full
+After a seat change or later collision, select the original Team and open its
+authorized inbox. If the notice omitted the destination Team and it is unclear,
+ask the sender which Team to use. Open the inbox with
+`azami message read --team='run:…' --json`, follow the returned page token
+with `--page-token`, and copy the full
 `message_id` for an exact read. The sender can look up the recorded outcome
 with the original immutable Team, full Command ID, and `</dev/null`.
 This is a receipt lookup and does not send another Message.
+
+### Keep native notices compact
+
+Use one localized address line with current Team names where available and
+immutable Team IDs as display fallback. Omit the recipient address when
+the scoped short command can be used. For Tasks, keep the Task selector,
+the Result and scope commands, and the supplied body. Keep repeated work
+and reply instructions in the Agent skills. Explicit commands keep
+immutable Team IDs.
+
+Emit a final `[azami-delivery:v2 …]` trailer. A type indicator and unpadded
+base64url encode the binary suffix of a generated Delivery ID. The hook
+reconstructs the complete canonical ID. Custom IDs use a separate indicator
+and carry the full original value. The marker works after a Worker restart
+without an alias lookup. Keep detecting the shared `[azami-delivery:` prefix
+for continuation classification, including unreadable versions. The hook
+can also read version 1 receipts already in flight.
+
+Generate 16 bytes of fresh OS randomness per native handoff and encode them
+as 22 base64url characters. The tag is a random bearer challenge bound by its
+existing SHA-256 digest, rather than a truncated MAC or a hash of the
+Delivery ID. The Server still checks the authenticated Worker, full Delivery
+ID, native session, admission, and existing receipt. The chance of guessing
+a particular live tag in `q` attempts is at most `q / 2^128`. A billion
+attempts gives less than `2^-98`. Copying a visible tag cannot authorize a
+different Delivery or session. Trailer syntax alone proves neither origin
+nor receipt. [Canonical base64url encoding](https://www.rfc-editor.org/rfc/rfc4648.html#section-5).
+
+For the same eligible short references, the Worker rendered Japanese
+fixtures at 366 → 144 Unicode characters for a Message and 495 → 174
+for a Task, including line breaks and the correlation trailer. The Task
+fixture includes its unchanged nine-character body. The before renderer
+was commit f38c62e9.
 
 ### Resolve Tasks across the Ledger and pin the selected Team
 

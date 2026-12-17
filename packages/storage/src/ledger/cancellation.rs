@@ -82,6 +82,7 @@ pub(super) fn registration(
 #[derive(Debug, Clone)]
 pub struct CancellationOffer {
     pub run: RunId,
+    pub team_name: Option<String>,
     pub delivery: DeliveryId,
     pub destination: SeatBinding,
     pub task: TaskId,
@@ -116,7 +117,7 @@ impl Storage {
                 if projection.cancellation_offer_target(&delivery, generation).is_some() {
                     let (task,destination) = projection.delivery_binding(&delivery).ok_or(LedgerError::InvalidEvent)?;
                     let work = projection.task(task).ok_or(LedgerError::InvalidEvent)?;
-                    candidates.push(CancellationOffer { run, delivery, destination: destination.clone(), task: task.clone(), member: work.task().member.clone(),
+                    candidates.push(CancellationOffer { team_name: projection.name().map(|name| name.as_str().to_owned()), run, delivery, destination: destination.clone(), task: task.clone(), member: work.task().member.clone(),
                         reason: work.cancellation_reason().ok_or(LedgerError::InvalidEvent)?.into() });
                 }
             }

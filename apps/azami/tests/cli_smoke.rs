@@ -6256,14 +6256,14 @@ mod worker_connection {
                         azami_cli::Language::Japanese,
                         "ja",
                         "メッセージを記録しました",
-                        "宛てに非公開メッセージが届いています",
+                        "非公開メッセージ",
                     )
                 } else {
                     (
                         azami_cli::Language::English,
                         "en",
                         "Recorded Message",
-                        "A private Team message is available",
+                        "Private Message",
                     )
                 };
             let grant = operator.grant_worker_pairing().await.unwrap();
@@ -6722,7 +6722,7 @@ mod worker_connection {
                 assert!(text.contains(run), "{text}");
                 assert!(rendered.contains(notice_label));
                 assert!(
-                    rendered.contains(&format!("{run} / leader")),
+                    rendered.contains("member-cli/leader"),
                     "notice must identify the original sender"
                 );
                 println!(
@@ -8206,10 +8206,11 @@ mod worker_connection {
         let delivered =
             azami_worker::native_input::render_delivery_text(&offer, &token, &catalog).unwrap();
         let expected_header = format!(
-            "Team: {run} | Member: reviewer | Azami Task: task:assign-fixture\nReport (stdin): azami task write --team='{run}' --task='task:assign-fixture' --kind result\nScope and acceptance: azami task list --team='{run}' --json"
+            "Task task:assign-fixture · {}/reviewer\nReport (stdin): azami task write --team='{run}' --task='task:assign-fixture' --kind result\nScope and acceptance: azami task list --team='{run}' --json",
+            run.trim_start_matches("run:")
         );
         let expected_delivery = format!(
-            "{expected_header}\nCheck the scope before working. No manual receipt operation is needed.\nSend your actual result on stdin. For progress or blockers, use --kind progress and say what help you need.\nFollow the next command shown in the error. Check recorded state before retrying an uncertain report. If reporting is unavailable, tell the coordinator here.\n\nReview the change\n\n[azami-delivery:v1 delivery:assign-fixture {token}]"
+            "{expected_header}\n\nReview the change\n\n[azami-delivery:v1 delivery:assign-fixture {token}]"
         );
 
         let add_args = [

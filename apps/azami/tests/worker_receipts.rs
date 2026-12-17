@@ -1560,7 +1560,15 @@ async fn native_hook_receipt_matches_the_canonical_id_and_preserves_the_ledger_b
         SubmissionOutcome, TargetId, WorkerHost, worker::NativeSessionIdentity,
     };
 
+    use sha2::{Digest as _, Sha256};
+
     const NATIVE_SESSION: &str = "native-runtime-session";
+    const TOKEN: &str = "AAECAwQFBgcICQoLDA0ODw";
+    const WRONG_TOKEN: &str = "AAECAwQFBgcICQoLDA0ODA";
+    let prompt = azami_message::DeliveryFrame::new(DELIVERY, TOKEN)
+        .unwrap()
+        .append_to("notice");
+    let frame = azami_message::DeliveryFrame::parse(&prompt).unwrap();
     struct Provider;
 
     impl WorkerHost for Provider {
@@ -1618,13 +1626,13 @@ async fn native_hook_receipt_matches_the_canonical_id_and_preserves_the_ledger_b
             delivery_id: DELIVERY.into(),
             session_id: SESSION.into(),
             native_session_id: Some(NATIVE_SESSION.into()),
-            token_digest: vec![3; 32],
+            token_digest: Sha256::digest(frame.correlation_token().as_bytes()).to_vec(),
             ..Default::default()
         })
         .await
         .unwrap();
 
-    let receipt = |id: &str, byte: u8| RecordDeliveryReceiptRequest {
+    let receipt = |id: &str, token: &str| RecordDeliveryReceiptRequest {
         command_id: "hook-command".into(),
         receipt: DeliveryReceipt {
             delivery_id: DELIVERY.into(),
@@ -1635,24 +1643,28 @@ async fn native_hook_receipt_matches_the_canonical_id_and_preserves_the_ledger_b
         .into(),
         hook_evidence: DeliveryHookEvidence {
             session_id: id.into(),
-            token_digest: vec![byte; 32],
+            token_digest: Sha256::digest(token.as_bytes()).to_vec(),
             ..Default::default()
         }
         .into(),
         ..Default::default()
     };
     let normalize = |request| azami_worker::native_input::validate_hook_receipt(&Provider, request);
-    assert!(normalize(receipt(SESSION, 3)).await.is_none());
+    assert!(normalize(receipt(SESSION, TOKEN)).await.is_none());
     assert!(
         worker
-            .record_delivery_receipt(receipt(SESSION, 3))
+            .record_delivery_receipt(receipt(SESSION, TOKEN))
             .await
             .is_err()
     );
-    assert!(normalize(receipt("replacement", 3)).await.is_none());
-    let wrong_token = normalize(receipt(NATIVE_SESSION, 4)).await.unwrap();
+    assert!(normalize(receipt("replacement", TOKEN)).await.is_none());
+    let wrong_token = normalize(receipt(NATIVE_SESSION, WRONG_TOKEN))
+        .await
+        .unwrap();
     assert!(worker.record_delivery_receipt(wrong_token).await.is_err());
-    let request = normalize(receipt(NATIVE_SESSION, 3)).await.unwrap();
+    let request = normalize(receipt(NATIVE_SESSION, frame.correlation_token()))
+        .await
+        .unwrap();
     let event = worker
         .record_delivery_receipt(request.clone())
         .await

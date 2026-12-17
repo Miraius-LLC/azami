@@ -505,6 +505,10 @@ version = "0.0.3-dev"
 [[package]]
 name = "azami-message"
 version = "0.0.3-dev"
+dependencies = [
+ "base64 0.23.1",
+ "hex",
+]
 
 [[package]]
 name = "azami-origin"
@@ -613,6 +617,7 @@ dependencies = [
  "azami-i18n",
  "azami-message",
  "azami-plugin",
+ "base64 0.23.1",
  "getrandom 0.4.4",
  "nix",
  "serde",
