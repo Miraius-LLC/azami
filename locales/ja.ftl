@@ -11,7 +11,7 @@ cli-command-explain = 有効な公開設定とその出どころを表示しま�
     ユーザーまたはシステムの設定で client.unary_deadline_ms を指定すると、unary 呼び出しの期限を変更できます。既定は再送可能な呼び出しが 30 秒、それ以外が 10 秒です。
 cli-command-server = 中央サーバーを起動します。
 cli-command-worker = 登録済みの Worker を起動します。
-cli-command-join = 標準入力のペアリング入力で Worker を登録します。端末では入力を表示しません。貼り付けて Enter を押してください。pipe やファイルでは従来どおり最初の行を読みます。JSON モードでは入力案内を表示しません。既存の登録の置き換えには確認または --replace が必要です。
+cli-command-join = 標準入力のペアリング入力で Worker を登録します。端末で承認を受けるには --code を使います。従来の端末入力は表示されません。貼り付けて Enter を押してください。pipe やファイルでは従来どおり最初の行を読みます。JSON モードでは入力案内を表示しません。既存の登録の置き換えには確認または --replace が必要です。
 cli-command-pairing = Operator として Worker のペアリング入力を発行します。標準入力から Client トークンを読み、端末の標準出力に Node ID とペアリング入力を見出し付きで表示し、標準エラー出力に次の join コマンドを示します。
 cli-command-revoke = Operator として Worker の登録を失効させます。
 cli-command-migrate = サーバーのデータベース設定を使い、未適用の台帳マイグレーションを実行します。
@@ -296,6 +296,12 @@ cli-error-client-outcome-unknown = サーバーが操作を適用した可能性
 cli-error-report-retry-stdin = 再試行するときは、元と同じ Report 本文を標準入力で渡してください。
 cli-error-client-endpoint-rejected = サーバーの接続先が拒否されました。
 cli-error-client-tls-failed = サーバーとの TLS 接続を検証できませんでした。
+cli-error-trust-origin-invalid = HTTPS の正確な接続先を指定してください。既定以外のポートも含めてください。
+cli-error-trust-export-failed = 公開 CA の PEM ファイルを tls_ca に設定し、信頼情報を再度書き出してください。
+cli-error-trust-import-invalid = サーバー管理者から受け取った信頼情報のファイルを確認してください。
+cli-error-trust-save-failed = ローカルの Worker 設定へのアクセスを確認し、信頼情報を再度取り込んでください。
+cli-error-trust-load-failed = 保存した CA を読み込めません。対象の接続先について、確認済みの信頼情報を取り込んでください。
+cli-service-worker-trust-imported = Worker の CA を取り込みました。
 cli-error-client-authentication-failed = Client または Worker の資格情報を利用できませんでした。
 cli-error-client-worker-pairing-invalid = 新しい Worker のペアリング入力を使ってください。
 cli-error-client-worker-pairing-expired = Worker のペアリング入力の期限が切れました。Operator に再発行を依頼してください。
@@ -1110,3 +1116,47 @@ cli-message-notice-deferred-codex-thread-missing = Worker の Codex の保存先
 cli-message-notice-short-retrying-codex-thread-missing = 再試行待ち（Codex セッションなし）
 cli-message-notice-short-expired-codex-thread-missing = 期限切れ（Codex セッションなし）
 cli-message-notice-short-deferred-codex-thread-missing = Codex セッションなし
+
+cli-command-login = 照合コードを使って Operator 資格情報を登録します。
+cli-command-approve = 確認した端末からの登録内容を確認し、承認します。
+cli-enrollment-origin = サーバー { $origin }
+cli-enrollment-request =
+    サーバー { $origin }
+    承認コード { $code }
+    照合句 { $phrase }
+    Operator に azami approve を実行し、この画面と照合してもらってください。承認を待っています。
+cli-enrollment-enter-code = 承認コード:
+cli-enrollment-enter-phrase = 確認済みの要求端末の画面から照合句を読み、入力してください:
+cli-enrollment-confirm = この変更を承認しますか？ [y/N]
+cli-enrollment-preview =
+    サーバー { $origin }
+    端末のラベル（未確認） { $label }
+    有効期限は Unix 時刻 { $deadline } ミリ秒
+cli-enrollment-operator-effect = Operator に Team 管理権限を付与します。登録を承認する権限は含まれません。
+cli-enrollment-worker-effect = Worker Node { $node } を登録します。
+cli-enrollment-replace-effect = Node { $node } の Worker 資格情報を置き換えます。
+cli-enrollment-credential-id = 資格情報 { $id }
+cli-enrollment-approved = 承認しました。要求端末で登録を完了できます。
+cli-enrollment-registered = { $origin } への登録が完了しました。
+cli-error-enrollment-terminal-required = この登録コマンドは対話端末で実行してください。
+cli-error-enrollment-origin-mismatch = 有効なサーバーの origin を登録先と一致させてから再実行してください。
+cli-error-enrollment-credential-override = AZAMI_TOKEN を解除してから Operator 資格情報を登録してください。
+cli-error-enrollment-store-unconfirmed = ローカルの資格情報ストアを確認し、同じコマンドで登録を再開してください。
+cli-error-enrollment-slot-busy = 同じ保存先を使っている別の登録が終わるまで待ってください。
+cli-error-enrollment-pending-scope = 元のスコープと置き換えオプションで登録を再開してください。
+cli-error-enrollment-worker-replacement-required = 既存の Worker 登録を確認してください。Node を維持して資格情報を置き換えるには --replace を使います。
+cli-error-enrollment-worker-identity-unconfirmed = 資格情報を置き換える前に既存の Worker 登録を確認してください。
+cli-error-enrollment-inactive = サーバーはこの登録を有効にしませんでした。
+cli-error-enrollment-code-expired = コードの期限が切れました。登録コマンドをもう一度実行して、新しいコードを取得してください。
+cli-error-enrollment-approval-pending = 承認はまだ保留です。要求端末を確認してください。
+cli-error-code-enrollment-unsupported = このサーバーは承認コードによる登録に対応していません。
+cli-error-code-enrollment-invalid-request = サーバーが登録要求を拒否しました。
+cli-error-code-enrollment-lookup-rejected = サーバーが承認または登録要求を確認できませんでした。
+cli-error-code-enrollment-requester-proof-rejected = サーバーが要求元を確認できませんでした。
+cli-error-code-enrollment-candidate-proof-rejected = サーバーが登録予定の資格情報を確認できませんでした。
+cli-error-code-enrollment-authority-rejected = 登録の承認にはデプロイメントの Operator 資格情報を使ってください。
+cli-error-code-enrollment-intent-conflict = 保存済みの登録要求と今回の要求が一致しません。
+cli-error-code-enrollment-capacity = サーバーの登録枠が埋まっています。時間をおいて再実行してください。
+cli-error-code-enrollment-slow-down = 少し待ってから同じ登録操作を再実行してください。
+cli-error-code-enrollment-retry-allocation = サーバーがコードを発行できませんでした。同じコマンドを再実行してください。
+cli-error-code-enrollment-registry-unavailable = 登録情報を利用できません。サーバーを確認してください。

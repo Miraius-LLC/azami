@@ -55,7 +55,7 @@ async fn direct(
     let deadline = Instant::now() + std::time::Duration::from_millis(BUDGET_MS);
     for attempt in 0..=1 {
         let bearer = credential.bearer_header().unwrap();
-        let transport = OriginTransport::new().unwrap();
+        let transport = OriginTransport::new(None).unwrap();
         let config = ClientConfig::new(origin.clone());
         let stub = HandshakeServiceClient::new(transport.clone(), config.clone());
         let handshake = HandshakeRequest {
