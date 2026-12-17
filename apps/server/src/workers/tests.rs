@@ -492,6 +492,7 @@ async fn enrolled_create_rejects_replaced_or_revoked_remote_seats() {
                 initial,
                 TeamName::parse(id).unwrap(),
                 (origin, &source_digest),
+                false,
                 async {
                     assert_ne!(
                         id, "revoked-target",

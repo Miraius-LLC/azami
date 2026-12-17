@@ -59,12 +59,15 @@ impl DeliveryRecovery {
             }
             #[cfg(test)]
             self.connections.pause_after_recovery_commit().await;
-            let short_reference = self
-                .storage
-                .message_notice_reference(&offer)
-                .await
-                .unwrap_or_default()
-                .map_or_else(String::new, |reference| reference.to_string());
+            let short_reference = if offer.guide_team_name.is_some() {
+                String::new()
+            } else {
+                self.storage
+                    .message_notice_reference(&offer)
+                    .await
+                    .unwrap_or_default()
+                    .map_or_else(String::new, |reference| reference.to_string())
+            };
             if let Err(binding_lost) = confirm() {
                 // The offer is still local to the Server. Release the reservation
                 // without interrupting other deliveries on this Worker stream.
@@ -111,6 +114,7 @@ impl DeliveryRecovery {
                     source_member_id: offer.source_member_id,
                     operator_sender: offer.operator_sender,
                     announcement: offer.announcement,
+                    coordinator_guide_team_name: offer.guide_team_name,
                     ..Default::default()
                 }
                 .into(),

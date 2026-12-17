@@ -1453,6 +1453,26 @@ pub mod native_input {
                 .all(|byte| byte.is_ascii_hexdigit()))
         .then_some(offer.short_reference.as_str());
         if offer.purpose.as_known() == Some(azami_client::DeliveryPurpose::TeamMessage) {
+            if let Some(team) = &message.coordinator_guide_team_name {
+                if offer.run_id.is_empty()
+                    || offer.member_id.is_empty()
+                    || !offer.assignment_id.is_empty()
+                    || !message.message_id.is_empty()
+                    || !message.body.is_empty()
+                {
+                    return Err(ClientError::ProtocolIncompatible);
+                }
+                let text = catalog
+                    .render(
+                        "worker-picker-coordinator-guide",
+                        &[
+                            ("team", MessageValue::Text(&display_id(team))),
+                            ("run", MessageValue::Text(&display_id(&offer.run_id))),
+                        ],
+                    )
+                    .map_err(|_| ClientError::InvalidConfiguration)?;
+                return Ok(frame.append_to(&text));
+            }
             if offer.run_id.is_empty()
                 || offer.member_id.is_empty()
                 || !offer.assignment_id.is_empty()
@@ -3246,6 +3266,103 @@ exit 1
                 assert_eq!(short.matches(short_command).count(), 1);
                 assert_eq!(short, text.replace(command, short_command));
                 offer.short_reference.clear();
+            }
+        }
+
+        fn coordinator_guide_offer() -> Delivery {
+            let mut offer = offer();
+            offer.assignment_id.clear();
+            offer.purpose = DeliveryPurpose::TeamMessage.into();
+            offer.notice_attempt = 1;
+            offer.message = Default::default();
+            offer
+                .message
+                .get_or_insert_default()
+                .coordinator_guide_team_name = Some("fixture-team".to_owned());
+            offer
+        }
+
+        #[test]
+        fn coordinator_guide_renders_the_worker_team_and_skill_in_both_languages() {
+            for language in [Language::English, Language::Japanese] {
+                let catalog = crate::product_catalog(language).unwrap();
+                let text =
+                    render_delivery_text(&coordinator_guide_offer(), &"a".repeat(64), &catalog)
+                        .unwrap();
+                assert!(
+                    text.contains("Worker")
+                        && text.contains("fixture-team")
+                        && text.contains("run:fixture")
+                );
+                assert!(text.contains("azami skills show coordinator"));
+                assert!(!text.contains("azami message read"));
+            }
+        }
+
+        #[tokio::test]
+        async fn coordinator_guide_sends_no_input_if_the_selected_session_changes_or_disappears() {
+            struct DisappearingHost<'a>(&'a Host);
+            impl WorkerHost for DisappearingHost<'_> {
+                fn observe(
+                    &self,
+                ) -> HostFuture<'_, Result<ObservationSubscription, HostUnavailable>>
+                {
+                    self.0.observe()
+                }
+                fn native_sessions(
+                    &self,
+                ) -> HostFuture<'_, Result<Vec<NativeSessionIdentity>, HostUnavailable>>
+                {
+                    if self.0.changes.load(Ordering::Relaxed) > 0 {
+                        Box::pin(std::future::ready(Ok(Vec::new())))
+                    } else {
+                        self.0.native_sessions()
+                    }
+                }
+                fn submit<'a>(
+                    &'a self,
+                    request: Submission<'a>,
+                ) -> HostFuture<'a, SubmissionOutcome> {
+                    self.0.submit(request)
+                }
+            }
+
+            let dir = tempfile::tempdir().unwrap();
+            let program = queue_fixture(dir.path());
+            for disappear in [false, true] {
+                let deferral = (
+                    "/azami.v1.WorkerService/ReportDeliveryDeferral",
+                    "200 OK",
+                    "application/proto",
+                    b"\x0a\x08deferred".to_vec(),
+                );
+                let (worker, server) =
+                    connect_fixture_worker(vec![bind_ack(), admit(), deferral]).await;
+                let offer = coordinator_guide_offer();
+                let gate = DeliveryInputGate::for_offer(&offer, "generation");
+                let host = Host {
+                    agent: "codex",
+                    socket: None,
+                    changes: AtomicUsize::new(0),
+                    replace_after_selection: !disappear,
+                    failed_lookups: 0,
+                    lookup_delay: Duration::ZERO,
+                };
+                let missing = DisappearingHost(&host);
+                let target: &dyn WorkerHost = if disappear { &missing } else { &host };
+                handle_offer_with(
+                    target,
+                    &runtime_catalog(Language::English).unwrap(),
+                    &worker,
+                    &gate,
+                    offer,
+                    Duration::from_secs(3),
+                    async |_, _| Ok(program.clone()),
+                )
+                .await
+                .unwrap();
+                server.await.unwrap();
+                assert!(!dir.path().join("transcript").exists());
             }
         }
 

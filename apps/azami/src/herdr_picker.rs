@@ -551,10 +551,7 @@ impl Popup {
         let Some(intent) = self.review.take() else {
             return;
         };
-        match enrolled
-            .confirm(intent, self.draft.source.clone(), self.language)
-            .await
-        {
+        match enrolled.confirm(intent, self.draft.source.clone()).await {
             Ok(outcome) => self.outcome = Some(outcome),
             Err(error) => self.message = Some(create::refusal(error)),
         }
@@ -616,7 +613,7 @@ impl Popup {
                     (&self.outcome, &self.enrolled, key)
                     && let Some(result) = enrolled.lookup(pending).await
                 {
-                    self.outcome = Some(enrolled.created(result, self.language).await);
+                    self.outcome = Some(Outcome::Created { result });
                 }
             }
             Tab::Picker if self.review.is_some() => {
