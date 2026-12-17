@@ -16,7 +16,7 @@ Explicit Task targets and explicit continuation cursors SHALL remain independent
 
 #### Scenario: Read the next Report after a restart
 - **WHEN** the coordinator repeats an all-open wait without an explicit cursor
-- **AND** the Server confirms the saved position belongs to the same authorized history
+- **AND** the Server confirms the saved position belongs to the same authorized history, placement and Report filter
 - **THEN** wait SHALL start after the saved Report, including when it remains open
 
 #### Scenario: The Ledger cannot confirm the saved position
@@ -30,3 +30,12 @@ Explicit Task targets and explicit continuation cursors SHALL remain independent
 #### Scenario: The caller changes the wait mode or supplies an explicit cursor
 - **WHEN** the caller changes between Results-only and Progress, selects another seat, or supplies an explicit cursor or Task ID
 - **THEN** the CLI SHALL NOT apply a saved position from a different scope or to explicit traversal
+
+#### Scenario: The local position is unavailable
+- **WHEN** the local path fails ownership, permission or file type checks
+- **THEN** the CLI SHALL ignore the local position
+- **AND** a returned Report SHALL include a continuation command with an explicit cursor that remains usable if saving fails
+
+#### Scenario: The coordinator starts another conversation
+- **WHEN** a new conversation has a new placement
+- **THEN** help and the coordinator skill SHALL explain that wait starts from the beginning and give the replay command for a conversation that keeps its placement

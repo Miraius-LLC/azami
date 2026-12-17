@@ -1,19 +1,27 @@
 //! Private local continuation for the coordinator's all-open wait.
 
+use std::io::{self, Write};
+#[cfg(unix)]
 use std::{
-    fs,
-    io::{self, Read as _, Write},
-    path::{Path, PathBuf},
+    env,
+    fs::File,
+    io::Read as _,
+    os::fd::OwnedFd,
+    path::{Component, Path, PathBuf},
 };
 
 #[cfg(unix)]
 use azami_cli::MemberArgs;
 use azami_client::formation_entry::{OpenTaskWait, OpenTaskWaitPosition, ReadOpenTaskWait};
+#[cfg(unix)]
+use rustix::{
+    fs::{self, AtFlags, FileType, Mode, OFlags, Stat},
+    io::Errno,
+    process::geteuid,
+};
 use serde::{Deserialize, Serialize};
 #[cfg(unix)]
 use sha2::{Digest as _, Sha256};
-#[cfg(unix)]
-use std::env;
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct Position {
@@ -22,7 +30,10 @@ struct Position {
 }
 
 pub(crate) struct Checkpoint {
-    path: PathBuf,
+    #[cfg(unix)]
+    directory: OwnedFd,
+    #[cfg(unix)]
+    key: String,
     previous: Option<Position>,
 }
 
@@ -53,11 +64,19 @@ impl Checkpoint {
             .iter()
             .map(|byte| format!("{byte:02x}"))
             .collect();
-        let path = directory
-            .join("azami/open-task-wait")
-            .join(format!("{key}.json"));
-        let previous = read(&path);
-        Some(Self { path, previous })
+        Self::open(&directory, key).ok()
+    }
+
+    #[cfg(unix)]
+    fn open(state_home: &Path, key: String) -> io::Result<Self> {
+        let directory = open_directory(state_home)?;
+        let previous = read_position(&directory, &format!("{key}.json"))?;
+        check_file(&directory, &format!("{key}.lock"))?;
+        Ok(Self {
+            directory,
+            key,
+            previous,
+        })
     }
 
     pub(crate) fn apply(&self, request: &mut ReadOpenTaskWait) {
@@ -106,99 +125,158 @@ pub(crate) fn check_stdout(pending: Option<&PendingCheckpoint>) -> io::Result<()
     Ok(())
 }
 
+#[cfg(unix)]
 impl PendingCheckpoint {
     fn save(self) -> io::Result<()> {
-        let path = &self.checkpoint.path;
-        let parent = path.parent().expect("checkpoint has a directory");
-        let mut directories = fs::DirBuilder::new();
-        directories.recursive(true);
-        let mut lock_options = fs::OpenOptions::new();
-        lock_options.create(true).write(true).truncate(false);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _};
-            directories.mode(0o700);
-            lock_options
-                .mode(0o600)
-                .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32);
-        }
-        directories.create(parent)?;
-        let lock = lock_options.open(path.with_extension("lock"))?;
+        let directory = &self.checkpoint.directory;
+        check_directory(directory, true)?;
+        let name = format!("{}.json", self.checkpoint.key);
+        let lock_name = format!("{}.lock", self.checkpoint.key);
+        check_file(directory, &lock_name)?;
+        let lock = File::from(fs::openat(
+            directory,
+            lock_name.as_str(),
+            OFlags::CREATE | OFlags::WRONLY | FILE_FLAGS,
+            Mode::RUSR | Mode::WUSR,
+        )?);
+        check_private_file(&fs::fstat(&lock)?)?;
         lock.try_lock()?;
-        if read(path) != self.checkpoint.previous {
+        if read_position(directory, &name)? != self.checkpoint.previous {
             return Ok(());
         }
-        let mut temporary = tempfile::NamedTempFile::new_in(parent)?;
-        serde_json::to_writer(&mut temporary, &self.position)?;
-        temporary.persist(path)?;
-        Ok(())
+
+        let temporary = format!(".{}.tmp", uuid::Uuid::new_v4());
+        let mut file = File::from(fs::openat(
+            directory,
+            temporary.as_str(),
+            OFlags::CREATE | OFlags::EXCL | OFlags::WRONLY | FILE_FLAGS,
+            Mode::RUSR | Mode::WUSR,
+        )?);
+        let result = (|| {
+            serde_json::to_writer(&mut file, &self.position)?;
+            fs::renameat(directory, temporary.as_str(), directory, name.as_str())?;
+            Ok(())
+        })();
+        if result.is_err() {
+            let _ = fs::unlinkat(directory, temporary.as_str(), AtFlags::empty());
+        }
+        result
     }
 }
 
-fn read(path: &Path) -> Option<Position> {
-    let mut options = fs::OpenOptions::new();
-    options.read(true);
-    #[cfg(unix)]
+#[cfg(unix)]
+const FILE_FLAGS: OFlags = OFlags::NOFOLLOW
+    .union(OFlags::NONBLOCK)
+    .union(OFlags::CLOEXEC);
+
+#[cfg(unix)]
+fn open_directory(state_home: &Path) -> io::Result<OwnedFd> {
+    let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let mut components = state_home.components();
+    if components.next() != Some(Component::RootDir) {
+        return Err(Errno::INVAL.into());
+    }
+    let mut directory = fs::open("/", flags, Mode::empty())?;
+    check_directory(&directory, false)?;
+    // Resolve each child relative to a checked descriptor without following symlinks.
+    for component in components.chain(
+        ["azami", "open-task-wait"]
+            .iter()
+            .map(|name| Component::Normal(std::ffi::OsStr::new(name))),
+    ) {
+        let Component::Normal(name) = component else {
+            return Err(Errno::INVAL.into());
+        };
+        directory = match fs::openat(&directory, name, flags, Mode::empty()) {
+            Err(Errno::NOENT) => {
+                match fs::mkdirat(&directory, name, Mode::RWXU) {
+                    Ok(()) | Err(Errno::EXIST) => {}
+                    Err(error) => return Err(error.into()),
+                }
+                fs::openat(&directory, name, flags, Mode::empty())?
+            }
+            result => result?,
+        };
+        check_directory(&directory, false)?;
+    }
+    check_directory(&directory, true)?;
+    Ok(directory)
+}
+
+#[cfg(unix)]
+fn check_directory(directory: &OwnedFd, private: bool) -> io::Result<()> {
+    let stat = fs::fstat(directory)?;
+    let owned = stat.st_uid == geteuid().as_raw();
+    let mode = Mode::from_raw_mode(stat.st_mode);
+    // A root-owned sticky ancestor protects entries owned by root or this user.
+    let trusted = if private {
+        owned && mode.bits() & 0o077 == 0
+    } else {
+        (owned || stat.st_uid == 0)
+            && (mode.bits() & 0o022 == 0 || stat.st_uid == 0 && mode.contains(Mode::SVTX))
+    };
+    if !trusted {
+        return Err(Errno::ACCESS.into());
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn check_private_file(stat: &Stat) -> io::Result<()> {
+    if FileType::from_raw_mode(stat.st_mode) != FileType::RegularFile
+        || stat.st_uid != geteuid().as_raw()
+        || stat.st_mode & 0o077 != 0
     {
-        use rustix::fs::OFlags;
-        use std::os::unix::fs::OpenOptionsExt as _;
-        options.custom_flags((OFlags::NOFOLLOW | OFlags::NONBLOCK).bits() as i32);
+        return Err(Errno::ACCESS.into());
     }
-    let file = options.open(path).ok()?;
-    if !file.metadata().ok()?.is_file() {
-        return None;
+    Ok(())
+}
+
+#[cfg(unix)]
+fn check_file(directory: &OwnedFd, name: &str) -> io::Result<bool> {
+    match fs::statat(directory, name, AtFlags::SYMLINK_NOFOLLOW) {
+        Ok(stat) => {
+            check_private_file(&stat)?;
+            Ok(true)
+        }
+        Err(Errno::NOENT) => Ok(false),
+        Err(error) => Err(error.into()),
     }
+}
+
+#[cfg(unix)]
+fn read_position(directory: &OwnedFd, name: &str) -> io::Result<Option<Position>> {
+    if !check_file(directory, name)? {
+        return Ok(None);
+    }
+    let file = File::from(fs::openat(
+        directory,
+        name,
+        OFlags::RDONLY | FILE_FLAGS,
+        Mode::empty(),
+    )?);
+    check_private_file(&fs::fstat(&file)?)?;
     let mut bytes = Vec::new();
-    file.take(513).read_to_end(&mut bytes).ok()?;
-    let position: Position = serde_json::from_slice(&bytes).ok()?;
-    (position.sequence > 0).then_some(position)
+    file.take(513).read_to_end(&mut bytes)?;
+    if bytes.len() > 512 {
+        return Ok(None);
+    }
+    Ok(serde_json::from_slice::<Position>(&bytes)
+        .ok()
+        .filter(|position| position.sequence > 0))
 }
 
 pub(crate) fn finish(mut output: impl Write, pending: Option<PendingCheckpoint>) -> io::Result<()> {
     if let Some(pending) = pending {
         output.flush()?;
-        // A failed local save is safe. Another wait can replay the Report.
+        // The output already carries an explicit continuation if this save fails.
+        #[cfg(unix)]
         let _ = pending.save();
+        #[cfg(not(unix))]
+        let _ = pending;
     }
     Ok(())
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn flush_failure_keeps_the_previous_position_and_concurrent_updates_are_preserved() {
-        struct Unflushable;
-        impl io::Write for Unflushable {
-            fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-                Ok(bytes.len())
-            }
-
-            fn flush(&mut self) -> io::Result<()> {
-                Err(io::Error::other("fixture flush failure"))
-            }
-        }
-
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("wait.json");
-        let pending = |sequence| PendingCheckpoint {
-            checkpoint: Checkpoint {
-                path: path.clone(),
-                previous: read(&path),
-            },
-            position: Position {
-                sequence,
-                history_proof: [4; 32],
-            },
-        };
-        finish(Vec::new(), Some(pending(1))).unwrap();
-        assert!(finish(Unflushable, Some(pending(2))).is_err());
-        assert_eq!(read(&path).unwrap().sequence, 1);
-
-        let concurrent = pending(2);
-        finish(Vec::new(), Some(pending(3))).unwrap();
-        finish(Vec::new(), Some(concurrent)).unwrap();
-        assert_eq!(read(&path).unwrap().sequence, 3);
-    }
-}
+#[cfg(all(test, unix))]
+mod tests;
