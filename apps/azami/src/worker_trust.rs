@@ -7,9 +7,7 @@ use std::{
 
 use azami_cli::{Failure, Language, SuccessReport, TrustFailure, write_json};
 use azami_client::{CaCertificates, Client, Credential};
-use azami_config::{
-    canonical_worker_origin, load_worker_trust, save_worker_trust, worker_trust_path,
-};
+use azami_config::{canonical_worker_origin, save_worker_trust, worker_trust_path};
 use serde::{Deserialize, Serialize};
 
 #[derive(Deserialize, Serialize)]
@@ -88,17 +86,7 @@ pub(crate) fn client(
     }
 }
 
-pub(crate) fn load(server: &str) -> Result<Option<CaCertificates>, TrustFailure> {
-    let Some(path) = slot(server) else {
-        return Ok(None);
-    };
-    let Some(pem) = load_worker_trust(&path).map_err(|_| TrustFailure::Load)? else {
-        return Ok(None);
-    };
-    CaCertificates::from_pem(&pem)
-        .map(Some)
-        .map_err(|_| TrustFailure::Load)
-}
+pub(crate) use azami_cli::provisioned_ca as load;
 
 fn https_origin(server: &str) -> Option<String> {
     canonical_worker_origin(server).filter(|origin| origin.starts_with("https://"))

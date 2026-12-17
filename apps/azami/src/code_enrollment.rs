@@ -21,7 +21,7 @@ use azami_client::{
 };
 use azami_config::{
     CredentialError, CredentialKeyring, CredentialScope, CredentialStore, CredentialTarget,
-    PendingEnrollmentSlot,
+    KeyringError, PendingEnrollmentSlot,
 };
 use azami_i18n::MessageValue::Text;
 use secrecy::{ExposeSecret as _, SecretString};
@@ -64,6 +64,8 @@ enum Error {
     #[error(transparent)]
     Local(#[from] LocalError),
     #[error(transparent)]
+    CredentialSave(CredentialError),
+    #[error(transparent)]
     Trust(#[from] TrustFailure),
     #[error(transparent)]
     Registry(#[from] CodeEnrollmentError),
@@ -77,10 +79,12 @@ impl From<ClientError> for Error {
 
 impl From<CredentialError> for Error {
     fn from(error: CredentialError) -> Self {
-        if matches!(error, CredentialError::EnrollmentBusy) {
-            LocalError::Busy.into()
-        } else {
-            LocalError::Store.into()
+        match error {
+            CredentialError::EnrollmentBusy => LocalError::Busy.into(),
+            CredentialError::Keyring(
+                KeyringError::MacWrite { .. } | KeyringError::WriteUnconfirmed,
+            ) => Self::CredentialSave(error),
+            _ => LocalError::Store.into(),
         }
     }
 }
@@ -89,6 +93,10 @@ impl Error {
     fn failure(self, next: String) -> Failure {
         match self {
             Self::Local(error) => Failure::Enrollment { error, next },
+            Self::CredentialSave(error) => Failure::OperatorCredentialSave {
+                error,
+                resume: Some(next),
+            },
             Self::Trust(error) => Failure::Trust(error),
             Self::Registry(error) => Failure::CodeEnrollment { error, next },
         }
@@ -109,11 +117,9 @@ pub(crate) fn lock_operator_store(
     origin: &str,
     next: &str,
 ) -> std::result::Result<Option<PendingEnrollmentSlot>, Failure> {
-    match store.lock_pending_enrollment(origin) {
-        Ok(slot) => Ok(Some(slot)),
-        Err(CredentialError::MissingDirectory) => Ok(None),
-        Err(error) => Err(Error::from(error).failure(next.to_owned())),
-    }
+    store
+        .lock_manual_operator(origin)
+        .map_err(|error| Error::from(error).failure(next.to_owned()))
 }
 
 fn registry_client(server: &str, budget: u64) -> Result<CodeEnrollmentClient> {
@@ -172,6 +178,7 @@ pub(crate) async fn register(
         } else {
             None
         };
+        local.check_worker_origin()?;
         let slot = store.lock_pending_enrollment(origin)?;
         let mut pending = match load_pending(&slot)? {
             Some(pending) if pending.scopes == scopes && pending.replace == replace => pending,
@@ -216,6 +223,16 @@ pub(crate) async fn register(
             } else {
                 "azami operator save --help".to_owned()
             }
+        } else if matches!(error, Error::Local(LocalError::WorkerOrigin)) {
+            origin_hint.map_or_else(
+                || "azami worker join --help".into(),
+                |origin| {
+                    format!(
+                        "azami worker join {} --replace",
+                        azami_cli::quote_shell_word(&origin)
+                    )
+                },
+            )
         } else {
             next
         };
@@ -567,14 +584,12 @@ async fn activate(
     current_worker: Option<&SecretString>,
     terminal: &impl EnrollmentTerminal,
 ) -> Result<CodeEnrollmentAttempt> {
+    let mut reconcile_unknown = false;
     let attempt = if pending.active || pending.complete_started {
         if pending.active {
             pending.confirmed(local.origin)?
         } else {
             match registry.resume(pending.proof()?).await {
-                Ok(attempt) if state(&attempt)? == State::Expired => {
-                    pending.confirmed(local.origin)?
-                }
                 Ok(attempt) => attempt,
                 Err(Error::Registry(CodeEnrollmentError::Refused {
                     reason:
@@ -584,6 +599,7 @@ async fn activate(
                 })) => {
                     // The proof window may have elapsed after Complete. The staged
                     // bearers can still be verified through their ordinary RPCs.
+                    reconcile_unknown = true;
                     pending.confirmed(local.origin)?
                 }
                 Err(error) => return Err(error),
@@ -636,16 +652,27 @@ async fn activate(
             ) => {
                 let resolved = registry.resume(pending.proof()?).await;
                 match resolved {
-                    Ok(attempt) if state_of(&attempt, State::Active) => attempt,
+                    Ok(attempt)
+                        if matches!(
+                            attempt.state.as_known(),
+                            Some(State::Active | State::Expired)
+                        ) =>
+                    {
+                        attempt
+                    }
                     _ => return Err(error),
                 }
             }
             result => result?,
         };
-        if pending.record(&attempt, local.origin)? != State::Active {
-            return Err(LocalError::Inactive.into());
+        match pending.record(&attempt, local.origin)? {
+            State::Active => attempt,
+            State::Expired => {
+                slot.clear()?;
+                return Err(LocalError::CodeExpired.into());
+            }
+            _ => return Err(LocalError::Inactive.into()),
         }
-        attempt
     } else {
         attempt
     };
@@ -685,6 +712,9 @@ async fn activate(
         }
     }
     if let Some(error) = first_error {
+        if !pending.active && reconcile_unknown {
+            return Err(ClientError::OutcomeUnknown.into());
+        }
         return Err(error);
     }
     Ok(active)
@@ -719,6 +749,7 @@ impl Pending {
     }
 }
 
+#[cfg(test)]
 fn state_of(attempt: &CodeEnrollmentAttempt, expected: State) -> bool {
     attempt.state.as_known() == Some(expected)
 }
@@ -731,6 +762,22 @@ async fn wait_for_approval(
     current_worker: Option<&SecretString>,
     terminal: &impl EnrollmentTerminal,
 ) -> Result<CodeEnrollmentAttempt> {
+    if pending.attempt_id.is_some() {
+        // Resume can confirm that an approved attempt expired after its code was displayed.
+        // Only an attempt still waiting for approval needs Start to display the code again.
+        match registry.resume(pending.proof()?).await {
+            Ok(attempt) => {
+                if pending.record(&attempt, origin)? != State::Pending {
+                    return Ok(attempt);
+                }
+            }
+            Err(Error::Registry(CodeEnrollmentError::Refused {
+                reason: azami_client::code_enrollment::Refusal::SlowDown,
+                ..
+            })) => {} // A pending attempt was polled before its next lookup.
+            Err(error) => return Err(error),
+        }
+    }
     let started = registry.start(pending.start()?, current_worker).await?;
     let mut attempt = started.attempt;
     if pending.record(&attempt, origin)? != State::Pending {

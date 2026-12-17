@@ -486,9 +486,46 @@ impl<K: CredentialKeyring> CredentialStore<K> {
         })
     }
 
+    /// Serialize a manual Keychain operation with registration when a protected slot is usable.
+    pub fn lock_manual_operator(
+        &self,
+        origin: &str,
+    ) -> Result<Option<PendingEnrollmentSlot>, CredentialError> {
+        match self.lock_pending_enrollment(origin) {
+            Ok(slot) => Ok(Some(slot)),
+            Err(
+                error @ (CredentialError::MissingDirectory
+                | CredentialError::FileOperation
+                | CredentialError::UnsafeFile),
+            ) => {
+                let root = match self.open_directory(false) {
+                    Ok(Some(root)) => root,
+                    Ok(None) | Err(CredentialError::UnsafeFile) => return Ok(None),
+                    Err(error) => return Err(error),
+                };
+                let target = CredentialTarget::new(origin, CredentialScope::Client)?;
+                let name = format!("enrollment-{}", target.filename());
+                let lock_name = format!("{name}.lock");
+                if protected_file::open_file(&root, &lock_name)?.is_some() {
+                    let lock = protected_file::lock_file(&root, &lock_name)?;
+                    return Ok(Some(PendingEnrollmentSlot {
+                        root,
+                        name,
+                        _lock: lock,
+                    }));
+                }
+                if protected_file::open_file(&root, &name)?.is_some() {
+                    return Err(error);
+                }
+                Ok(None)
+            }
+            Err(error) => Err(error),
+        }
+    }
+
     /// Check the local save route before Complete without replacing the active bearer.
-    /// The staged keyring entry uses a separate account and the ordinary resolver
-    /// reads it with the same precedence as the active entry.
+    /// The staged entry uses a separate account with the same save and selection
+    /// rules as the active entry.
     pub fn check_enrollment_promotion(
         &self,
         target: &CredentialTarget,
@@ -505,7 +542,7 @@ impl<K: CredentialKeyring> CredentialStore<K> {
 
         let existing = match self.keyring.read(target) {
             Ok(existing) => existing,
-            Err(KeyringError::Unavailable) if cfg!(not(target_os = "macos")) => None,
+            Err(KeyringError::Unavailable) => None,
             Err(error) => return Err(error.into()),
         };
         if let Some(existing) = existing {
@@ -517,26 +554,27 @@ impl<K: CredentialKeyring> CredentialStore<K> {
             scope: target.scope,
             pending: true,
         };
-        match self.keyring.write(&staged, secret) {
-            Ok(()) => {
-                let selected = self.resolve(&staged, None, None, true)?;
-                self.keyring.forget(&staged)?;
-                if selected.is_some_and(|selected| {
-                    selected.secret.expose_secret() == secret.expose_secret()
-                }) {
-                    Ok(())
-                } else {
-                    Err(CredentialError::EnrollmentShadowed)
-                }
-            }
-            Err(KeyringError::Unavailable) => match self.keyring.read(target) {
-                Ok(None) => Ok(()),
-                Err(KeyringError::Unavailable) if cfg!(not(target_os = "macos")) => Ok(()),
-                Ok(Some(_)) => Err(CredentialError::EnrollmentShadowed),
-                Err(error) => Err(error.into()),
-            },
-            Err(error) => Err(error.into()),
+        let source = self.save(&staged, secret.clone())?;
+        let selected = self.resolve(&staged, None, None, true);
+        match source {
+            CredentialSource::Keyring => self.keyring.forget(&staged)?,
+            CredentialSource::ProtectedFile => self.forget_file(&staged)?,
+            _ => return Err(CredentialError::EnrollmentShadowed),
         }
+        if !selected?.is_some_and(|selected| {
+            selected.source == source && selected.secret.expose_secret() == secret.expose_secret()
+        }) {
+            return Err(CredentialError::EnrollmentShadowed);
+        }
+        if source == CredentialSource::ProtectedFile {
+            match self.keyring.read(target) {
+                Ok(None) => {}
+                Err(KeyringError::Unavailable) if cfg!(not(target_os = "macos")) => {}
+                Ok(Some(_)) => return Err(CredentialError::EnrollmentShadowed),
+                Err(error) => return Err(error.into()),
+            }
+        }
+        Ok(())
     }
 
     /// Save a server-approved credential. Rejected enrollment never opens a store.

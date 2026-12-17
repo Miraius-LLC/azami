@@ -72,11 +72,18 @@ pub(crate) fn open_file(root: &OwnedFd, name: &str) -> Result<Option<OwnedFd>, C
 }
 
 pub(crate) fn lock_file(root: &OwnedFd, name: &str) -> Result<File, CredentialError> {
+    if let Some(fd) = open_file(root, name)? {
+        return lock(fd);
+    }
     let flags =
         OFlags::RDWR | OFlags::CREATE | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK;
     let fd =
         unix::openat(root, name, flags, OWNER_FILE).map_err(|_| CredentialError::FileOperation)?;
     check_owner(&fd, FileType::RegularFile, OWNER_FILE, geteuid())?;
+    lock(fd)
+}
+
+fn lock(fd: OwnedFd) -> Result<File, CredentialError> {
     let lock = File::from(fd);
     lock.try_lock().map_err(|error| match error {
         std::fs::TryLockError::WouldBlock => CredentialError::EnrollmentBusy,
