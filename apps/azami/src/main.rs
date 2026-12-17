@@ -1983,9 +1983,12 @@ async fn manage_operator_credential(
             }
             let _lock =
                 code_enrollment::lock_operator_store(&store, origin, "azami operator save")?;
-            let saved = store
-                .save_client(origin, token)
-                .map_err(Failure::OperatorCredentialSave)?;
+            let saved = store.save_client(origin, token).map_err(|error| {
+                Failure::OperatorCredentialSave {
+                    error,
+                    resume: None,
+                }
+            })?;
             let keyring_may_override = saved.source == CredentialSource::ProtectedFile;
             let key = if keyring_may_override {
                 "cli-operator-saved-protected-file"

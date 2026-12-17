@@ -108,7 +108,8 @@ impl EnrollmentTerminal for Terminal {
             .unwrap_or("-")
             .escape_debug()
             .to_string();
-        let deadline = attempt.expires_at_unix_ms.to_string();
+        let deadline = azami_cli::format_unix_millis(attempt.expires_at_unix_ms)
+            .ok_or(ClientError::ProtocolIncompatible)?;
         self.line(
             "cli-enrollment-preview",
             &[

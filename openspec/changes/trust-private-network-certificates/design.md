@@ -284,7 +284,10 @@ known attempt state, report an unknown write outcome. Recover Start with
 the original `start_id` and requester proof, Decide with the original
 approval handle, and Complete with Resume using the original attempt
 selector and requester proof. Keep the existing staged bearers and stay on
-the short-code flow.
+the short-code flow. Resume with the matching proof can confirm that an
+approved attempt expired without activation. An absent attempt or rejected
+proof does not establish expiry, so the requester retains its candidates
+while completion remains unknown.
 
 An attempt's `Active` state records historical atomic completion across
 all requested scopes. Independent revocation leaves that state intact.

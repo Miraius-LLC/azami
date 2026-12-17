@@ -14,7 +14,8 @@ pub(super) struct Context<'a> {
     pub origin: &'a str,
 }
 
-fn timestamp(ms: i64) -> Option<String> {
+/// Format a Unix timestamp in milliseconds as UTC RFC 3339.
+pub fn format_unix_millis(ms: i64) -> Option<String> {
     time::OffsetDateTime::from_unix_timestamp_nanos(i128::from(ms) * 1_000_000)
         .ok()?
         .format(&time::format_description::well_known::Rfc3339)
@@ -30,7 +31,7 @@ fn report(value: &StatusReport) -> Value {
             Some(azami_client::ReportKind::Result) => "result",
             _ => "unknown",
         },
-        "sequence": value.sequence, "occurred_at": timestamp(value.occurred_at_unix_ms)
+        "sequence": value.sequence, "occurred_at": format_unix_millis(value.occurred_at_unix_ms)
     })
 }
 
@@ -52,12 +53,12 @@ pub(super) fn overview(value: Option<&RunMemberOverview>, context: &Context<'_>)
             "seat":row.seat.as_option().map(|seat| json!({"node_id":seat.node_id,"pane_id":seat.pane_id})),
             "open_tasks":row.open_tasks.iter().map(|task| json!({"task_id":task.task_id,"has_result":task.has_result,"latest_report":task.latest_report.as_option().map(report)})).collect::<Vec<_>>(),
             "latest_report":row.latest_report.as_option().map(report),
-            "latest_cancellation":row.latest_cancellation.as_option().map(|cancel| json!({"task_id":cancel.task_id,"sequence":cancel.sequence,"occurred_at":timestamp(cancel.occurred_at_unix_ms)})),
+            "latest_cancellation":row.latest_cancellation.as_option().map(|cancel| json!({"task_id":cancel.task_id,"sequence":cancel.sequence,"occurred_at":format_unix_millis(cancel.occurred_at_unix_ms)})),
             "observation":{
                 "availability":if observation.is_some_and(|o| o.available) { "available" } else { "unavailable" },
                 "continuity":observation.map_or("unknown",|o|o.continuity.as_str()),
                 "activity":observation.and_then(|o|o.activity.as_deref()),
-                "received_at":observation.and_then(|o|o.received_at_unix_ms).and_then(timestamp),
+                "received_at":observation.and_then(|o|o.received_at_unix_ms).and_then(format_unix_millis),
                 "age_ms":observation.and_then(|o|o.age_ms),
                 "reason":observation.and_then(|o|o.reason.as_deref()),
                 "label":observation.and_then(|o|o.label.as_deref()),

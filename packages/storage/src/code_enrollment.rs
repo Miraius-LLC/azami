@@ -664,7 +664,9 @@ impl Operation<'_, '_> {
         let mut row = db::lookup(self.tx, self.registry.origin, proof.lookup).await?;
         let valid = row.as_ref().is_some_and(|row| {
             proof.requester.is_some_and(|proof| row.binds(proof))
-                && (self.now < row.deadline || row.unapproved_code_expired())
+                && (self.now < row.deadline
+                    || row.unapproved_code_expired()
+                    || (row.state == State::Expired && matches!(action, RequesterAction::Resume)))
         });
         if !valid || !matches!(action, RequesterAction::Cancel) {
             let recovery = valid
