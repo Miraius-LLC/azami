@@ -3136,6 +3136,8 @@ mod worker_connection {
     #[cfg(unix)]
     mod picker;
     #[cfg(unix)]
+    mod private_ca;
+    #[cfg(unix)]
     mod running;
 
     use std::{net::TcpListener, path::PathBuf, time::Duration};

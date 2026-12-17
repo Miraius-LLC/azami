@@ -3,17 +3,15 @@
 use std::{
     env,
     ffi::OsString,
-    fs::{self, DirBuilder, File},
-    io::{Read, Write},
-    os::unix::fs::DirBuilderExt,
+    fs::File,
+    io::Read,
     path::{Path, PathBuf},
 };
 
 use rustix::{
     fd::OwnedFd,
-    fs::{self as unix, AtFlags, FileType, Mode, OFlags},
+    fs::{self as unix, AtFlags},
     io::Errno,
-    process::geteuid,
 };
 use secrecy::zeroize::Zeroizing;
 pub use secrecy::{ExposeSecret, SecretString};
@@ -22,14 +20,12 @@ use sha2::{Digest, Sha256};
 use thiserror::Error;
 use url::Url;
 
-use crate::schema::parse_origin;
+use crate::{protected_file, schema::parse_origin};
 
 /// The explicit Client credential input.
 pub const CLIENT_TOKEN_ENV: &str = "AZAMI_TOKEN";
 
 const KEYRING_SERVICE: &str = "azami";
-const OWNER_DIRECTORY: Mode = Mode::from_bits_truncate(0o700);
-const OWNER_FILE: Mode = Mode::from_bits_truncate(0o600);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CredentialScope {
@@ -462,7 +458,7 @@ impl<K: CredentialKeyring> CredentialStore<K> {
         let Some(root) = self.open_directory(false)? else {
             return Ok(None);
         };
-        let Some(file) = open_credential(&root, &target.filename())? else {
+        let Some(file) = protected_file::open_file(&root, &target.filename())? else {
             return Ok(None);
         };
         let mut file = File::from(file);
@@ -482,19 +478,7 @@ impl<K: CredentialKeyring> CredentialStore<K> {
         let root = self
             .open_directory(true)?
             .ok_or(CredentialError::MissingDirectory)?;
-        let lock = unix::openat(
-            &root,
-            format!("{name}.lock").as_str(),
-            OFlags::RDWR | OFlags::CREATE | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK,
-            OWNER_FILE,
-        )
-        .map_err(|_| CredentialError::FileOperation)?;
-        check_owner(&lock, FileType::RegularFile, OWNER_FILE)?;
-        let lock = File::from(lock);
-        lock.try_lock().map_err(|error| match error {
-            std::fs::TryLockError::WouldBlock => CredentialError::EnrollmentBusy,
-            std::fs::TryLockError::Error(_) => CredentialError::FileOperation,
-        })?;
+        let lock = protected_file::lock_file(&root, &format!("{name}.lock"))?;
         Ok(PendingEnrollmentSlot {
             root,
             name,
@@ -514,7 +498,7 @@ impl<K: CredentialKeyring> CredentialStore<K> {
         let root = self
             .open_directory(true)?
             .ok_or(CredentialError::MissingDirectory)?;
-        open_credential(&root, &target.filename())?;
+        protected_file::open_file(&root, &target.filename())?;
         if target.scope == CredentialScope::Worker {
             return Ok(());
         }
@@ -597,7 +581,7 @@ impl<K: CredentialKeyring> CredentialStore<K> {
         }
         if let Some(root) = self.open_directory(false)? {
             let name = target.filename();
-            open_credential(&root, &name)?;
+            protected_file::open_file(&root, &name)?;
             match unix::unlinkat(&root, name.as_str(), AtFlags::empty()) {
                 Ok(()) | Err(Errno::NOENT) => {}
                 Err(_) => return Err(CredentialError::FileOperation),
@@ -623,34 +607,14 @@ impl<K: CredentialKeyring> CredentialStore<K> {
         let root = self
             .open_directory(true)?
             .ok_or(CredentialError::MissingDirectory)?;
-        write_credential(&root, &target.filename(), &secret)?;
+        protected_file::write_file(&root, &target.filename(), secret.expose_secret().as_bytes())?;
         Ok(CredentialSource::ProtectedFile)
     }
 
     fn open_directory(&self, create: bool) -> Result<Option<OwnedFd>, CredentialError> {
-        let Some(path) = &self.directory else {
-            return Ok(None);
-        };
-
-        if create {
-            let parent = path.parent().ok_or(CredentialError::MissingDirectory)?;
-            fs::create_dir_all(parent).map_err(|_| CredentialError::FileOperation)?;
-            match DirBuilder::new().mode(0o700).create(path) {
-                Ok(()) => {}
-                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
-                Err(_) => return Err(CredentialError::FileOperation),
-            }
-        }
-
-        let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
-        let directory = match unix::open(path, flags, Mode::empty()) {
-            Ok(directory) => directory,
-            Err(Errno::NOENT) => return Ok(None),
-            Err(Errno::LOOP | Errno::NOTDIR) => return Err(CredentialError::UnsafeFile),
-            Err(_) => return Err(CredentialError::FileOperation),
-        };
-        check_owner(&directory, FileType::Directory, OWNER_DIRECTORY)?;
-        Ok(Some(directory))
+        self.directory.as_deref().map_or(Ok(None), |path| {
+            protected_file::open_directory(path, create)
+        })
     }
 }
 
@@ -663,7 +627,7 @@ pub struct PendingEnrollmentSlot {
 
 impl PendingEnrollmentSlot {
     pub fn load(&self) -> Result<Option<SecretString>, CredentialError> {
-        let Some(file) = open_credential(&self.root, &self.name)? else {
+        let Some(file) = protected_file::open_file(&self.root, &self.name)? else {
             return Ok(None);
         };
         let mut value = Zeroizing::new(String::new());
@@ -674,7 +638,7 @@ impl PendingEnrollmentSlot {
     }
 
     pub fn save(&self, record: &SecretString) -> Result<(), CredentialError> {
-        write_credential(&self.root, &self.name, record)
+        protected_file::write_file(&self.root, &self.name, record.expose_secret().as_bytes())
     }
 
     pub fn clear(&self) -> Result<(), CredentialError> {
@@ -695,59 +659,6 @@ fn validate(secret: &SecretString) -> Result<(), CredentialError> {
     let bytes = secret.expose_secret().as_bytes();
     if bytes.is_empty() || !bytes.iter().all(u8::is_ascii_graphic) {
         return Err(CredentialError::InvalidToken);
-    }
-    Ok(())
-}
-
-fn check_owner(file: &OwnedFd, file_type: FileType, allowed: Mode) -> Result<(), CredentialError> {
-    let stat = unix::fstat(file).map_err(|_| CredentialError::FileOperation)?;
-    let kind = FileType::from_raw_mode(stat.st_mode);
-    let mode = Mode::from_raw_mode(stat.st_mode);
-    if kind != file_type
-        || stat.st_uid != geteuid().as_raw()
-        || !mode.difference(allowed).is_empty()
-    {
-        return Err(CredentialError::UnsafeFile);
-    }
-    Ok(())
-}
-
-fn open_credential(root: &OwnedFd, name: &str) -> Result<Option<OwnedFd>, CredentialError> {
-    let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
-    let file = match unix::openat(root, name, flags, Mode::empty()) {
-        Ok(file) => file,
-        Err(Errno::NOENT) => return Ok(None),
-        Err(Errno::LOOP) => return Err(CredentialError::UnsafeFile),
-        Err(_) => return Err(CredentialError::FileOperation),
-    };
-    check_owner(&file, FileType::RegularFile, OWNER_FILE)?;
-    Ok(Some(file))
-}
-
-fn write_credential(
-    root: &OwnedFd,
-    name: &str,
-    secret: &SecretString,
-) -> Result<(), CredentialError> {
-    // Refuse to silently overwrite an existing file that fails policy checks.
-    open_credential(root, name)?;
-    let mut random = [0; 16];
-    getrandom::fill(&mut random).map_err(|_| CredentialError::FileOperation)?;
-    let temporary = format!(".credential-{:032x}", u128::from_ne_bytes(random));
-    let flags = OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC;
-    let fd = unix::openat(root, temporary.as_str(), flags, OWNER_FILE)
-        .map_err(|_| CredentialError::FileOperation)?;
-    let mut file = File::from(fd);
-    let mut install = || -> std::io::Result<()> {
-        unix::fchmod(&file, OWNER_FILE)?;
-        file.write_all(secret.expose_secret().as_bytes())?;
-        file.sync_all()?;
-        unix::renameat(root, temporary.as_str(), root, name)?;
-        Ok(())
-    };
-    if install().is_err() {
-        let _ = unix::unlinkat(root, temporary.as_str(), AtFlags::empty());
-        return Err(CredentialError::FileOperation);
     }
     Ok(())
 }

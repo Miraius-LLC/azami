@@ -1,5 +1,7 @@
 use std::{
+    fs,
     net::TcpListener,
+    os::unix::fs::PermissionsExt as _,
     process::{Command, Stdio},
     sync::{Arc, Mutex},
 };
@@ -26,9 +28,7 @@ use buffa::Message;
 
 use super::{FixtureCa, OPERATOR, import};
 
-#[path = "../support/pairing_terminal.rs"]
-mod pairing_terminal;
-use pairing_terminal::{Terminal, finish};
+use crate::pairing_terminal::{Terminal, finish};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Call {
@@ -55,6 +55,7 @@ fn enrollment_api(calls: &Arc<Mutex<Vec<Call>>>) -> Router {
     let handshake_calls = Arc::clone(calls);
     let start_calls = Arc::clone(calls);
     let preview_calls = Arc::clone(calls);
+    let original_start = Arc::new(Mutex::new(None));
     Router::new()
         .route(
             HANDSHAKE_SERVICE_HANDSHAKE_SPEC.procedure,
@@ -90,6 +91,13 @@ fn enrollment_api(calls: &Arc<Mutex<Vec<Call>>>) -> Router {
                 let request = StartCodeEnrollmentRequest::decode_from_slice(&body).unwrap();
                 assert!(!request.start_id.is_empty());
                 start_calls.lock().unwrap().push(Call::Start);
+                let mut original = original_start.lock().unwrap();
+                if let Some(original) = original.as_ref() {
+                    assert_eq!(original, &request);
+                } else {
+                    *original = Some(request);
+                    return protobuf(&StartCodeEnrollmentResponse::default());
+                }
                 protobuf(&StartCodeEnrollmentResponse {
                     outcome: Some(start_code_enrollment_response::Outcome::Rejection(reject())),
                     ..Default::default()
@@ -173,6 +181,13 @@ async fn imported_ca_authenticates_handshake_and_enrollment_at_the_exact_origin(
 
     let bundle = serde_json::json!({"result":{"origin":origin,"ca_pem":ca.pem}});
     import(home, &bundle, &origin).await;
+    let trust = azami_config::worker_trust_path(Some(&home.join("config")), None, &origin).unwrap();
+    fs::set_permissions(&trust, fs::Permissions::from_mode(0o644)).unwrap();
+    let (status, diagnostic) = run(home, "login", &origin);
+    assert_eq!(status, 11, "{diagnostic}");
+    assert!(diagnostic.contains("trust_load_failed"), "{diagnostic}");
+    assert!(calls.lock().unwrap().is_empty());
+    fs::set_permissions(&trust, fs::Permissions::from_mode(0o600)).unwrap();
 
     let (status, diagnostic) = run(home, "login", &other_port);
     assert_eq!(status, 11, "{diagnostic}");
@@ -183,14 +198,28 @@ async fn imported_ca_authenticates_handshake_and_enrollment_at_the_exact_origin(
     assert!(calls.lock().unwrap().is_empty());
 
     let (status, diagnostic) = run(home, "login", &format!("{origin}/"));
-    assert_eq!(status, 5, "{diagnostic}");
+    assert_eq!(status, 9, "{diagnostic}");
+    assert!(
+        diagnostic.contains("client_outcome_unknown"),
+        "{diagnostic}"
+    );
     assert_eq!(*calls.lock().unwrap(), [Call::Handshake, Call::Start]);
+
+    let (status, diagnostic) = run(home, "login", &origin);
+    assert_eq!(status, 5, "{diagnostic}");
 
     let (status, diagnostic) = run(home, "approve", &origin);
     assert_eq!(status, 5, "{diagnostic}");
     assert_eq!(
         *calls.lock().unwrap(),
-        [Call::Handshake, Call::Start, Call::Handshake, Call::Preview]
+        [
+            Call::Handshake,
+            Call::Start,
+            Call::Handshake,
+            Call::Start,
+            Call::Handshake,
+            Call::Preview,
+        ]
     );
 
     server.abort();

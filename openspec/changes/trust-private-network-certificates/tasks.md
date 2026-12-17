@@ -47,12 +47,10 @@ the actual SQL.
 - [x] Exercise the short-code CLI over private TLS with an imported CA and
   a contract fixture. Verify the anonymous handshake and the subsequent RPCs
   use the same exact-origin trust, including the port.
-- [x] Exercise the short-code CLI with the live SQLite registry and an
-  imported private CA. Worker-only enrollment passed with the standard
-  binary. Operator-only and combined enrollment passed with a disposable
-  keyring fixture for the protected-file fallback. Verify the native
-  Operator keyring path in a session with access to the keyring.
+- [ ] Exercise the short-code CLI with the reviewed live registry, imported
+  private CA, and access to the native Operator keyring.
 - [ ] Verify the remaining work units with their focused checks.
 - [ ] Before shipping N, run strict OpenSpec validation and workspace
   verification with disposable PostgreSQL. Test planned replacement and
-  backup restore separately using the [deployment recovery procedure](../../../docs/operations/server.md#enrollment-after-server-replacement-or-restore).
+  backup restore separately against the
+  [enrollment recovery gate](specs/central-server-deployment/spec.md#requirement-close-enrollment-authority-during-backup-recovery).

@@ -1,25 +1,23 @@
-#![cfg(unix)]
-
-mod support;
-
-#[path = "private_ca/code_enrollment.rs"]
+#[path = "code_enrollment_trust.rs"]
 mod code_enrollment;
 
 use std::{
     fs,
+    io::Write as _,
     path::{Path, PathBuf},
     process::{Output, Stdio},
     time::Duration,
 };
 
-use azami_client::{CaCertificates, Client, Credential};
 use rcgen::{BasicConstraints, CertificateParams, IsCa, Issuer, KeyPair, KeyUsagePurpose};
-use secrecy::ExposeSecret as _;
 use serde_json::Value;
 use sha2::{Digest as _, Sha256};
 use tokio::{io::AsyncWriteExt as _, process::Command, task::JoinHandle, time::timeout};
 
-use support::{ServerListeners, migrate_fixture_ledger};
+use crate::{
+    pairing_terminal::{Terminal, finish},
+    support::{ServerListeners, migrate_fixture_ledger},
+};
 
 const OPERATOR: &str = "fixture-trust-operator";
 
@@ -106,16 +104,47 @@ impl Drop for Server {
     }
 }
 
-fn azami(home: &Path) -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_azami"));
+fn azami_command(home: &Path) -> std::process::Command {
+    let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_azami"));
     command
         .env_clear()
         .env("HOME", home)
         .env("XDG_CONFIG_HOME", home.join("config"))
-        .env("XDG_DATA_HOME", home.join("data"))
-        .arg("--json")
-        .kill_on_drop(true);
+        .env("XDG_DATA_HOME", home.join("data"));
     command
+}
+
+fn azami(home: &Path) -> Command {
+    let mut command = Command::from(azami_command(home));
+    command.arg("--json").kill_on_drop(true);
+    command
+}
+
+async fn issue_pairing(home: &Path, origin: &str) -> (String, String) {
+    let mut command = azami_command(home);
+    command.args(["--lang", "en", "worker", "pairing", origin]);
+    tokio::task::spawn_blocking(move || {
+        let mut terminal = Terminal::new();
+        let mut child = command
+            .stdin(Stdio::piped())
+            .stdout(terminal.slave.try_clone().unwrap())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        writeln!(child.stdin.take().unwrap(), "{OPERATOR}").unwrap();
+        let output = finish(child);
+        assert!(output.status.success(), "{output:?}");
+        let presentation = terminal.output();
+        let [node, "Pairing input:", input] = presentation.lines().collect::<Vec<_>>()[..] else {
+            panic!("pairing did not display the Node and input");
+        };
+        (
+            node.strip_prefix("Node ID: ").unwrap().to_owned(),
+            input.to_owned(),
+        )
+    })
+    .await
+    .unwrap()
 }
 
 fn success(output: Output) -> Value {
@@ -139,9 +168,13 @@ async fn import(home: &Path, bundle: &Value, origin: &str) {
     );
 }
 
-async fn join(home: &Path, origin: &str, pairing: &str) -> Output {
-    let mut child = azami(home)
-        .args(["worker", "join", origin])
+async fn join(home: &Path, origin: &str, pairing: &str, replace: bool) -> Output {
+    let mut command = azami(home);
+    command.args(["worker", "join", origin]);
+    if replace {
+        command.arg("--replace");
+    }
+    let mut child = command
         .stdin(Stdio::piped())
         .stderr(Stdio::piped())
         .stdout(Stdio::piped())
@@ -157,14 +190,17 @@ async fn join(home: &Path, origin: &str, pairing: &str) -> Output {
     child.wait_with_output().await.unwrap()
 }
 
-async fn reject_join(home: &Path, origin: &str, pairing: &str) {
-    let output = join(home, origin, pairing).await;
+async fn reject_join(home: &Path, origin: &str, pairing: &str, replace: bool) {
+    let output = join(home, origin, pairing, replace).await;
     assert_eq!(output.status.code(), Some(11), "{output:?}");
     assert!(output.stdout.is_empty());
     let diagnostic: Value = serde_json::from_slice(&output.stderr).unwrap();
     assert_eq!(diagnostic["code"], "client_tls_failed", "{diagnostic}");
     assert!(!String::from_utf8_lossy(&output.stderr).contains(pairing));
-    assert!(!home.join("config/azami/worker-origin").exists());
+    if !replace {
+        assert!(!home.join("config/azami/worker-origin").exists());
+        assert!(!home.join("data/azami/credentials").exists());
+    }
 }
 
 async fn start_worker(home: &Path, node: &str) {
@@ -227,33 +263,54 @@ async fn legacy_pairing_and_restart_use_only_the_provisioned_https_origin() {
         ca.pem.replace("\r\n", "\n"),
     );
 
-    let operator = Client::new(&server.origin, 4_000, Credential::Client(OPERATOR.into()))
-        .unwrap()
-        .with_private_ca(CaCertificates::from_pem(ca.pem.as_bytes()).unwrap())
-        .unwrap();
-    let pairing = operator.grant_worker_pairing().await.unwrap();
-    let input = pairing.pairing_input.expose_secret();
+    import(&home, &bundle, &server.origin).await;
+    let (node, input) = issue_pairing(&home, &server.origin).await;
 
     let mut alternate = bundle.clone();
     alternate["result"]["ca_pem"] = FixtureCa::new().pem.into();
     import(&home, &alternate, &server.origin).await;
-    reject_join(&home, &server.origin, input).await;
+    reject_join(&home, &server.origin, &input, false).await;
 
     import(&home, &bundle, &server.origin).await;
-    reject_join(&home, &wrong_port.origin, input).await;
+    reject_join(&home, &wrong_port.origin, &input, false).await;
 
     let wrong_identity = server.origin.replace("127.0.0.1", "localhost");
     alternate = bundle.clone();
     alternate["result"]["origin"] = wrong_identity.clone().into();
     import(&home, &alternate, &wrong_identity).await;
-    reject_join(&home, &wrong_identity, input).await;
+    reject_join(&home, &wrong_identity, &input, false).await;
 
     alternate["result"]["origin"] = expired.origin.clone().into();
     import(&home, &alternate, &expired.origin).await;
-    reject_join(&home, &expired.origin, input).await;
+    reject_join(&home, &expired.origin, &input, false).await;
 
-    let result = success(join(&home, &server.origin, input).await);
-    assert_eq!(result["result"]["node_id"], pairing.node_id);
-    start_worker(&home, &pairing.node_id).await;
-    start_worker(&home, &pairing.node_id).await;
+    let result = success(join(&home, &server.origin, &input, false).await);
+    assert_eq!(result["result"]["node_id"], node);
+    start_worker(&home, &node).await;
+    start_worker(&home, &node).await;
+
+    let credential_snapshot = || {
+        fs::read_dir(home.join("data/azami/credentials"))
+            .unwrap()
+            .map(|entry| {
+                let path = entry.unwrap().path();
+                let value = fs::read(&path).unwrap();
+                (path, value)
+            })
+            .collect::<std::collections::BTreeMap<_, _>>()
+    };
+    let before = credential_snapshot();
+    assert_eq!(before.len(), 1);
+    alternate = bundle.clone();
+    alternate["result"]["ca_pem"] = FixtureCa::new().pem.into();
+    import(&home, &alternate, &server.origin).await;
+    reject_join(&home, &server.origin, &input, true).await;
+    assert!(
+        before == credential_snapshot(),
+        "the saved credential changed"
+    );
+    assert_eq!(
+        azami_config::load_worker_origin(&home.join("config/azami/worker-origin")).unwrap(),
+        server.origin,
+    );
 }
