@@ -463,6 +463,7 @@ dependencies = [
  "keyring",
  "rustix",
  "secrecy",
+ "security-framework",
  "serde",
  "sha2",
  "tempfile",
