@@ -1,5 +1,7 @@
 use std::{
     env,
+    ffi::OsStr,
+    io::ErrorKind,
     os::unix::fs::FileTypeExt as _,
     path::{Path, PathBuf},
     sync::Arc,
@@ -39,10 +41,12 @@ impl HerdrWorkerProvider {
             .or_else(|| self.socket.clone())
             .or_else(|| {
                 let explicit = env::var_os("HERDR_SOCKET_PATH");
+                let session = env::var_os("HERDR_SESSION");
                 let xdg = env::var_os("XDG_CONFIG_HOME");
                 let home = env::var_os("HOME");
                 herdr_socket_path(
                     explicit.as_deref().map(Path::new),
+                    session.as_deref(),
                     xdg.as_deref().map(Path::new),
                     home.as_deref().map(Path::new),
                 )
@@ -62,37 +66,80 @@ impl WorkerProvider for HerdrWorkerProvider {
     }
 }
 
-/// Resolve the default local Herdr socket unless a path was explicitly selected.
+/// Resolve the local Herdr socket, giving explicit paths and sessions priority.
 pub fn herdr_socket_path(
     explicit: Option<&Path>,
+    session: Option<&OsStr>,
     xdg: Option<&Path>,
     home: Option<&Path>,
 ) -> Option<PathBuf> {
-    explicit
-        .filter(|path| !path.as_os_str().is_empty())
+    if let Some(explicit) = explicit.filter(|path| !path.as_os_str().is_empty()) {
+        return Some(explicit.to_owned());
+    }
+    let herdr = xdg
+        .filter(|path| path.is_absolute())
         .map(Path::to_path_buf)
         .or_else(|| {
-            xdg.filter(|path| path.is_absolute())
-                .map(Path::to_path_buf)
-                .or_else(|| {
-                    home.filter(|path| path.is_absolute())
-                        .map(|path| path.join(".config"))
-                })
-                .map(|base| {
-                    let herdr = base.join("herdr");
-                    let default = herdr.join("herdr.sock");
-                    let main = herdr.join("sessions/main/herdr.sock");
-                    if matches!(default.try_exists(), Ok(false))
-                        && main
-                            .metadata()
-                            .is_ok_and(|entry| entry.file_type().is_socket())
-                    {
-                        main
-                    } else {
-                        default
-                    }
-                })
-        })
+            home.filter(|path| path.is_absolute())
+                .map(|path| path.join(".config"))
+        })?
+        .join("herdr");
+    let default = herdr.join("herdr.sock");
+    if let Some(session) = session {
+        let name = session.to_str()?;
+        if name.is_empty()
+            || name.len() > 64
+            || matches!(name, "." | "..")
+            || !name
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
+        {
+            return None;
+        }
+        let socket = if name == "default" {
+            default
+        } else {
+            herdr.join("sessions").join(name).join("herdr.sock")
+        };
+        return (!socket_unavailable(&socket)).then_some(socket);
+    }
+    let main = herdr.join("sessions/main/herdr.sock");
+    if main
+        .metadata()
+        .is_ok_and(|entry| entry.file_type().is_socket())
+        && socket_unavailable(&default)
+    {
+        Some(main)
+    } else {
+        Some(default)
+    }
+}
+
+// Only a definitive local failure permits implicit selection to move to main.
+fn socket_unavailable(path: &Path) -> bool {
+    match path.metadata() {
+        Ok(entry) if !entry.file_type().is_socket() => return true,
+        Err(error) => {
+            return matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory);
+        }
+        Ok(_) => {}
+    }
+    use rustix::{
+        io::{Errno, FdFlags, fcntl_setfd, ioctl_fionbio},
+        net::{AddressFamily, SocketAddrUnix, SocketType, connect, socket},
+    };
+
+    let probe = || {
+        let address = SocketAddrUnix::new(path)?;
+        let stream = socket(AddressFamily::UNIX, SocketType::STREAM, None)?;
+        fcntl_setfd(&stream, FdFlags::CLOEXEC)?;
+        ioctl_fionbio(&stream, true)?;
+        connect(&stream, &address)
+    };
+    matches!(
+        probe(),
+        Err(Errno::CONNREFUSED | Errno::NOENT | Errno::NOTDIR)
+    )
 }
 
 /// A local Herdr host with a fixed socket path.
@@ -1888,18 +1935,18 @@ mod tests {
         let xdg = Path::new("/settings");
         let home = Path::new("/home/worker");
         assert_eq!(
-            herdr_socket_path(Some(explicit), Some(xdg), Some(home)),
+            herdr_socket_path(Some(explicit), None, Some(xdg), Some(home)),
             Some(explicit.into())
         );
         assert_eq!(
-            herdr_socket_path(None, Some(xdg), Some(home)),
+            herdr_socket_path(None, None, Some(xdg), Some(home)),
             Some(xdg.join("herdr/herdr.sock"))
         );
         assert_eq!(
-            herdr_socket_path(None, Some(Path::new("relative")), Some(home)),
+            herdr_socket_path(None, None, Some(Path::new("relative")), Some(home)),
             Some(home.join(".config/herdr/herdr.sock"))
         );
-        assert_eq!(herdr_socket_path(None, None, None), None);
+        assert_eq!(herdr_socket_path(None, None, None, None), None);
     }
 
     #[test]
@@ -1911,18 +1958,57 @@ mod tests {
         let default = directory.join("herdr.sock");
         let main = directory.join("sessions/main/herdr.sock");
         std::fs::create_dir_all(main.parent().unwrap()).unwrap();
-        let resolve = |explicit| herdr_socket_path(explicit, Some(config.path()), None);
+        let resolve = |explicit| herdr_socket_path(explicit, None, Some(config.path()), None);
 
         std::fs::write(&main, "").unwrap();
         assert_eq!(resolve(None), Some(default.clone()));
         std::fs::remove_file(&main).unwrap();
         let _main_listener = UnixListener::bind(&main).unwrap();
-        assert_eq!(resolve(None), Some(main));
+        assert_eq!(resolve(None), Some(main.clone()));
+        std::fs::write(&default, "").unwrap();
+        assert_eq!(resolve(None), Some(main.clone()));
+        std::fs::remove_file(&default).unwrap();
         let explicit = directory.join("custom.sock");
         assert_eq!(resolve(Some(&explicit)), Some(explicit.clone()));
 
-        let _default_listener = UnixListener::bind(&default).unwrap();
+        let default_listener = UnixListener::bind(&default).unwrap();
         assert_eq!(resolve(None), Some(default));
+        drop(default_listener);
+        assert_eq!(resolve(None), Some(main));
+    }
+
+    #[test]
+    fn socket_discovery_keeps_the_requested_session() {
+        use std::os::unix::{ffi::OsStrExt as _, net::UnixListener};
+
+        let config = tempfile::tempdir_in("/tmp").unwrap();
+        let directory = config.path().join("herdr");
+        let default = directory.join("herdr.sock");
+        let main = directory.join("sessions/main/herdr.sock");
+        let named = directory.join("sessions/work-1.2_a/herdr.sock");
+        std::fs::create_dir_all(main.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(named.parent().unwrap()).unwrap();
+        let _main_listener = UnixListener::bind(&main).unwrap();
+        let named_listener = UnixListener::bind(&named).unwrap();
+        let resolve = |explicit: Option<&Path>, session: &OsStr| {
+            herdr_socket_path(explicit, Some(session), Some(config.path()), None)
+        };
+
+        assert_eq!(resolve(None, OsStr::new("work-1.2_a")), Some(named));
+        drop(named_listener);
+        assert_eq!(resolve(None, OsStr::new("work-1.2_a")), None);
+        assert_eq!(resolve(None, OsStr::new("default")), None);
+        let _default_listener = UnixListener::bind(&default).unwrap();
+        assert_eq!(resolve(None, OsStr::new("default")), Some(default));
+        for invalid in ["", ".", "..", "../main", "with space", &"x".repeat(65)] {
+            assert_eq!(resolve(None, OsStr::new(invalid)), None);
+        }
+        assert_eq!(resolve(None, OsStr::from_bytes(&[0xff])), None);
+        let explicit = directory.join("custom.sock");
+        assert_eq!(
+            resolve(Some(&explicit), OsStr::new("../invalid")),
+            Some(explicit.clone())
+        );
     }
 
     #[tokio::test]

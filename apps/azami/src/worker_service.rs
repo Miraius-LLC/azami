@@ -1000,6 +1000,7 @@ async fn plan(
         )?;
     }
     let herdr_env = std::env::var_os("HERDR_SOCKET_PATH").filter(|value| !value.is_empty());
+    let herdr_session = std::env::var_os("HERDR_SESSION");
     let provider_source: String = if socket_env
         .as_ref()
         .is_some_and(|path| !path.as_os_str().is_empty())
@@ -1009,6 +1010,8 @@ async fn plan(
         "worker.provider_socket"
     } else if herdr_env.is_some() {
         "HERDR_SOCKET_PATH"
+    } else if herdr_session.is_some() {
+        "HERDR_SESSION"
     } else {
         "default"
     }
@@ -1018,9 +1021,13 @@ async fn plan(
         .as_ref()
         .map(|socket| socket.value.as_path())
         .or_else(|| herdr_env.as_deref().map(Path::new));
-    let provider =
-        azami_plugin_herdr::herdr_socket_path(explicit, xdg.as_deref(), Some(&paths.home))
-            .ok_or(Failure::Service(Error::ProviderUnavailable))?;
+    let provider = azami_plugin_herdr::herdr_socket_path(
+        explicit,
+        herdr_session.as_deref(),
+        xdg.as_deref(),
+        Some(&paths.home),
+    )
+    .ok_or(Failure::Service(Error::ProviderUnavailable))?;
     let provider_socket = absolute(&provider, &cwd).map_err(Failure::Service)?;
     if !require_enrollment {
         let pane = std::env::var("HERDR_PANE_ID").ok();
