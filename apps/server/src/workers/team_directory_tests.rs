@@ -811,6 +811,7 @@ async fn notice_observation_gap(replace_generation: bool) {
         &transport.lifecycle,
         &transport.connections,
         RunPrincipal::Member {
+            placement_event: None,
             run: task_team.clone(),
             member: member.clone(),
             role: RoleId("lead".into()),

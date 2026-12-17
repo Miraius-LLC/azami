@@ -132,7 +132,8 @@ for saving and resending accepted evidence.
 The Worker periodically checks the foreground Claude Code session.
 If Claude starts a different conversation in the window,
 Azami can show the replacement once its native session is verified.
-Seating the replacement still requires explicit placement recovery.
+Use explicit placement recovery when the new conversation has no
+verified link to the seated conversation.
 If the new conversation cannot be verified, check `azami worker status`
 and the foreground Claude window's native delivery setup. A temporary
 socket outage can pause native input while an already verified,
@@ -229,6 +230,37 @@ a stale Herdr session or missing registration can cause a deferral.
 Use `azami pane list --json` to inspect the current pane and its binding
 before selecting the intended session. macOS also rechecks process start
 time and socket peer identity before writing input.
+
+## Claude conversation branches and seats
+
+On a supported Claude Code foreground session, Azami can move a seat
+to a verified continuation when it receives a qualifying prompt.
+An Azami Task, Message, or seat-move notice retains its own Delivery
+and Receipt. Known Claude background completion notifications leave
+the seat where it is. An automatic plaintext submission that looks like
+user or peer input can move the seat. Until another qualifying prompt
+moves it again, the new placement can receive Deliveries and exercise
+the Member's authority. Moving the seat again leaves those Deliveries
+and operations in place.
+
+Run `azami hooks install` to add the Claude session hooks used to
+verify `/clear`. The seat moves on a subsequent qualifying prompt in
+that session.
+
+A move keeps each Member and Role. If a different Member already
+occupies the destination in a Team, Azami leaves that Team's seat in
+place and alerts its coordinator. A postponed or uncertain native
+input may still belong to the original Delivery. Check the Team's
+Delivery history before taking another action.
+
+Detached Claude runtimes opened through background mode or `attach`
+cannot claim seats. For a runtime without eligible foreground
+observations, use the existing seat recovery procedure. To disable
+Claude's background agent view for a foreground-only setup, set
+`disableAgentView` in Claude Code's user settings. Azami still checks
+foreground attachment before using a prompt.
+[Seat recovery](../../openspec/changes/rebind-member-session/proposal.md)
+
 
 ## Start a fresh Claude Code conversation in the same terminal
 

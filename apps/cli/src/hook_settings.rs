@@ -15,6 +15,8 @@ use crate::{
     Failure, HOOK_RECEIPT_COMMAND, Language, SuccessReport, catalog, quote_shell_word, write_json,
 };
 
+const CLAUDE: &str = "Claude Code settings.json";
+
 const LEGACY_COMMAND: &str = "azami hook-receipt";
 const COMMAND_TAIL: &str = " hook-receipt >/dev/null 2>&1 || :";
 const OWNERSHIP_MARKER: &str = " # azami-delivery-receipt:v1";
@@ -331,6 +333,7 @@ enum EditError {
 }
 
 fn edit(
+    install_clear: bool,
     mut settings: Value,
     action: Action<'_>,
     executable: Option<&Path>,
@@ -344,11 +347,42 @@ fn edit(
         return Ok(SettingsEdit::default());
     };
     let hooks = hooks.as_object_mut().ok_or(InvalidSettings)?;
-    if matches!(action, Action::Install(_)) {
-        hooks.entry("UserPromptSubmit").or_insert_with(|| json!([]));
+    let mut changed = false;
+    let mut unverified_legacy = false;
+    for (event, matcher) in [
+        ("UserPromptSubmit", None),
+        ("SessionStart", Some("clear")),
+        ("SessionEnd", Some("clear")),
+    ] {
+        if matcher.is_some() && !install_clear {
+            continue;
+        }
+        let status = edit_event(hooks, event, matcher, action, executable, releases)?;
+        changed |= status.0;
+        unverified_legacy |= status.1;
     }
-    let Some(groups) = hooks.get_mut("UserPromptSubmit") else {
-        return Ok(SettingsEdit::default());
+    if changed && hooks.is_empty() {
+        settings_object.remove("hooks");
+    }
+    Ok(SettingsEdit {
+        replacement: changed.then_some(settings),
+        unverified_legacy,
+    })
+}
+
+fn edit_event(
+    hooks: &mut serde_json::Map<String, Value>,
+    event: &str,
+    matcher: Option<&str>,
+    action: Action<'_>,
+    executable: Option<&Path>,
+    releases: &[ReleaseExecutable<'_>],
+) -> Result<(bool, bool), EditError> {
+    if matches!(action, Action::Install(_)) {
+        hooks.entry(event).or_insert_with(|| json!([]));
+    }
+    let Some(groups) = hooks.get_mut(event) else {
+        return Ok((false, false));
     };
     let groups = groups.as_array_mut().ok_or(InvalidSettings)?;
     let mut changed = false;
@@ -357,10 +391,15 @@ fn edit(
     let mut retained = Vec::with_capacity(groups.len());
     for mut group in std::mem::take(groups) {
         let group_object = group.as_object_mut().ok_or(InvalidSettings)?;
-        let match_all = match group_object.get("matcher") {
-            Some(matcher) => matches!(matcher.as_str(), Some("" | "*")),
-            None => true,
+        let actual = group_object.get("matcher").and_then(Value::as_str);
+        let matches_event = match matcher {
+            Some(expected) => actual == Some(expected),
+            None => !group_object.contains_key("matcher") || matches!(actual, Some("" | "*")),
         };
+        if matcher.is_some() && !matches_event {
+            retained.push(group);
+            continue;
+        }
         let can_prune = group_object
             .keys()
             .all(|key| matches!(key.as_str(), "hooks" | "matcher"));
@@ -409,7 +448,7 @@ fn edit(
                         Action::Install(replacement) => {
                             // Even individually recognized entries may have different
                             // placement or routing. Leave duplicate entries for review.
-                            if !match_all
+                            if !matches_event
                                 || installed
                                 || handler.as_object().is_some_and(|fields| {
                                     fields.keys().any(|key| {
@@ -445,23 +484,21 @@ fn edit(
     *groups = retained;
     match action {
         Action::Install(command) if !installed => {
-            groups.push(json!({
+            let mut group = json!({
                 "hooks": [{"type": "command", "command": command, "timeout": 1}]
-            }));
+            });
+            if let Some(matcher) = matcher {
+                group["matcher"] = json!(matcher);
+            }
+            groups.push(group);
             changed = true;
         }
         Action::Uninstall(_) if changed && groups.is_empty() => {
-            hooks.remove("UserPromptSubmit");
-            if hooks.is_empty() {
-                settings_object.remove("hooks");
-            }
+            hooks.remove(event);
         }
         _ => {}
     }
-    Ok(SettingsEdit {
-        replacement: changed.then_some(settings),
-        unverified_legacy,
-    })
+    Ok((changed, unverified_legacy))
 }
 
 fn read_settings(path: &Path) -> std::io::Result<Option<Vec<u8>>> {
@@ -604,13 +641,19 @@ fn prepare(
         None if matches!(action, Action::Uninstall(_)) => return Ok(None),
         None => json!({}),
     };
-    let edit =
-        edit(settings, action, executable, RELEASE_EXECUTABLES).map_err(|error| match error {
-            EditError::Invalid(_) => failure(SettingsFailure::Structure),
-            EditError::OwnershipConflict => Failure::HookOwnershipConflict {
-                path: format!("{path:?}"),
-            },
-        })?;
+    let edit = edit(
+        provider == CLAUDE,
+        settings,
+        action,
+        executable,
+        RELEASE_EXECUTABLES,
+    )
+    .map_err(|error| match error {
+        EditError::Invalid(_) => failure(SettingsFailure::Structure),
+        EditError::OwnershipConflict => Failure::HookOwnershipConflict {
+            path: format!("{path:?}"),
+        },
+    })?;
     if edit.unverified_legacy {
         result.unverified_legacy.push(path.to_owned());
     }
@@ -716,7 +759,6 @@ fn apply_to_files(
     executable: Option<&Path>,
     mut publish: impl FnMut(&Path, &Change) -> Result<(), PublishError>,
 ) -> Result<HookSettingsResult, Failure> {
-    const CLAUDE: &str = "Claude Code settings.json";
     const CODEX: &str = "Codex hooks.json";
     let mut result = HookSettingsResult::default();
     let claude_change = prepare(claude, CLAUDE, claude_action, executable, &mut result)?;
@@ -867,6 +909,7 @@ mod tests {
         };
 
         let installed = edit(
+            false,
             settings(&[legacy]),
             Action::Install(&command),
             Some(&canonical),
@@ -879,6 +922,7 @@ mod tests {
         commands.push(&command);
         assert!(matches!(
             edit(
+                false,
                 settings(&commands),
                 Action::Install(&command),
                 Some(&canonical),
@@ -887,6 +931,7 @@ mod tests {
             Err(EditError::OwnershipConflict)
         ));
         let uninstalled = edit(
+            false,
             settings(&commands),
             Action::Uninstall(&command),
             Some(&canonical),
@@ -943,6 +988,7 @@ mod tests {
         for (old_command, new_command) in [(generic.as_str(), &new_generic), (&routed, &new_routed)]
         {
             let result = edit(
+                false,
                 settings(old_command),
                 Action::Install(new_command),
                 None,
@@ -954,6 +1000,7 @@ mod tests {
         let changed_route = routed.replace("123-hooks", "456-hooks");
         assert!(matches!(
             edit(
+                false,
                 settings(&changed_route),
                 Action::Install(&new_routed),
                 None,
@@ -976,6 +1023,7 @@ mod tests {
             );
             assert!(matches!(
                 edit(
+                    false,
                     settings(&pinned_command),
                     Action::Install(&new_routed),
                     None,
@@ -990,6 +1038,7 @@ mod tests {
         std::os::unix::fs::symlink(&pinned_copy, &old_entry).unwrap();
         assert!(matches!(
             edit(
+                false,
                 settings(&routed),
                 Action::Install(&new_routed),
                 None,
@@ -1014,6 +1063,7 @@ exit 0
         );
         assert!(matches!(
             edit(
+                false,
                 settings(&wrapped),
                 Action::Install(&new_routed),
                 None,
@@ -1024,6 +1074,7 @@ exit 0
         std::fs::write(&old_keg, &wrapper_bytes).unwrap();
         assert!(matches!(
             edit(
+                false,
                 settings(&routed),
                 Action::Install(&new_routed),
                 None,
@@ -1240,9 +1291,9 @@ exit 0
             persist,
         )
         .unwrap();
-        for path in [&claude, &codex] {
+        for (path, count) in [(&claude, 3), (&codex, 1)] {
             let settings = std::fs::read_to_string(path).unwrap();
-            assert_eq!(settings.matches(&command).count(), 1);
+            assert_eq!(settings.matches(&command).count(), count);
         }
         let failure = apply_to_files(
             &claude,

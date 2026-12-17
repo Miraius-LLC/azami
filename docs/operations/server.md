@@ -75,7 +75,7 @@ required by the candidate, and verify the backup before that operation.
 See [storage policy](../adr/0013-fresh-ledger-release-cutover.md) and
 [migration mechanics](../adr/0005-storage-and-speed.md#migrations-and-version-compatibility).
 
-The Server allows up to 10 seconds for the database connection and
+The Server allows up to 11 seconds for the database connection and
 startup migrations together, including lock waits. PostgreSQL applies
 the remaining time to lock and statement timeouts. SQLite applies it
 to busy waits. An unsuccessful migration rolls back its changes. When

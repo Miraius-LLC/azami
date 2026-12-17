@@ -3203,3 +3203,515 @@ async fn rebind_writer_order(storage: &Storage) {
         );
     }
 }
+
+#[tokio::test]
+async fn sqlite_continuation_claims_pin_their_cross_team_scope() {
+    let directory = tempfile::tempdir().unwrap();
+    let database = directory.path().join("continuation.db");
+    let storage = Storage::connect(&format!("sqlite://{}?mode=rwc", database.display()))
+        .await
+        .unwrap();
+    continuation_contract(storage).await;
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable PostgreSQL service supplied by CI"]
+async fn postgres_continuation_claims_pin_their_cross_team_scope() {
+    let url = crate::test_postgres_url("AZAMI_TEST_POSTGRES_URL").unwrap();
+    let control = Storage::connect(&url).await.unwrap();
+    let Pool::Postgres(pool) = &control.pool else {
+        unreachable!()
+    };
+    sqlx::query("CREATE SCHEMA azami_continuation_fixture")
+        .execute(pool)
+        .await
+        .unwrap();
+    let options = url
+        .parse::<sqlx::postgres::PgConnectOptions>()
+        .unwrap()
+        .options([("search_path", "azami_continuation_fixture")]);
+    #[expect(clippy::disallowed_methods, reason = "isolated disposable schema")]
+    let fixture = sqlx::PgPool::connect_with(options).await.unwrap();
+    continuation_contract(Storage::from_pool(Pool::Postgres(fixture))).await;
+    sqlx::query("DROP SCHEMA azami_continuation_fixture CASCADE")
+        .execute(pool)
+        .await
+        .unwrap();
+}
+
+async fn continuation_contract(storage: Storage) {
+    use azami_formation::{
+        DeliveryDeferralReason, DeliveryHookEvidence, DeliveryId, DeliveryInputBinding,
+    };
+
+    use crate::continuation::ContinuationUse;
+
+    storage.migrate(MigrationMode::Explicit).await.unwrap();
+    let _reader = storage.register_ledger_reader().await.unwrap();
+    worker(&storage, "node", 1).await;
+    worker(&storage, "other-node", 2).await;
+    let digest = [65; 32];
+    let credential = (ORIGIN, &digest);
+    let branch = |id: &str| SeatBinding {
+        node_id: "node".into(),
+        pane_id: format!("pane-{id}"),
+        session_id: format!("session-{id}"),
+    };
+    let (a, b, c, sender_binding) = (branch("a"), branch("b"), branch("c"), branch("sender"));
+    for (team, bindings) in [
+        ("run:one", vec![&a, &sender_binding]),
+        ("run:two", vec![&a]),
+        ("run:conflict", vec![&a, &b]),
+        ("run:existing", vec![&b]),
+    ] {
+        let team = RunId(team.into());
+        let seats: Vec<_> = bindings
+            .iter()
+            .zip(["lead", "worker"])
+            .map(|(binding, role)| Seat {
+                placement: MemberPlacement {
+                    seat: ActiveMemberSeat {
+                        run: team.clone(),
+                        member: MemberId(role.into()),
+                        role: RoleId(role.into()),
+                        team_name: None,
+                    },
+                    event_id: format!("{}-{role}", team.0),
+                    ended: false,
+                    inferred_task: None,
+                },
+                binding: (*binding).clone(),
+                digest,
+            })
+            .collect();
+        seed_team_seats(&storage, &team, "owner", None, &seats).await;
+    }
+    let team = RunId("run:one".into());
+    let seat = |name: &str, binding: &SeatBinding| Seat {
+        placement: MemberPlacement {
+            seat: ActiveMemberSeat {
+                run: team.clone(),
+                member: MemberId(name.into()),
+                role: RoleId(name.into()),
+                team_name: None,
+            },
+            event_id: format!("{}-{name}", team.0),
+            ended: false,
+            inferred_task: None,
+        },
+        binding: binding.clone(),
+        digest,
+    };
+    let lead = seat("lead", &a);
+    let sender = seat("worker", &sender_binding);
+    let pending = send(
+        &storage,
+        &sender,
+        MessageRoute::OwnCoordinator,
+        "Still pending",
+    )
+    .await;
+    let delivery = DeliveryId(format!("delivery:{}", pending.id));
+    let offer = storage
+        .message_notice_candidates("node", "old-generation")
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|offer| offer.delivery == delivery)
+        .unwrap();
+    assert!(
+        storage
+            .reserve_message_notice(&offer, "old-generation", credential, || Ok(()))
+            .await
+            .unwrap()
+    );
+    let bind = NewLedgerEvent {
+        event_id: format!("worker-bind:{}:old-generation:1", delivery.0),
+        occurred_at: 6,
+        source_at: None,
+        actor: LedgerActor::default(),
+        node_id: Some("node".into()),
+        command_id: Some(format!("worker-bind:{}:old-generation:1", delivery.0)),
+        causation_id: Some(delivery.0.clone()),
+        event: RunEvent {
+            run: team.clone(),
+            transition: RunTransition::BindDeliverySession {
+                delivery: delivery.clone(),
+                evidence: DeliveryHookEvidence {
+                    session_id: a.session_id.clone(),
+                    token_digest: [29; 32],
+                },
+                native_session_id: Some("old-native".into()),
+            },
+        },
+    };
+    storage
+        .append_worker_delivery_evidence_for_offer(&bind, Some("old-generation"), || Ok(()))
+        .await
+        .unwrap();
+    let outgoing = existing_prepare(
+        &storage,
+        &lead,
+        MessageRoute::OwnMember(MemberId("worker".into())),
+        "Old placement",
+    )
+    .await;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis()
+        .try_into()
+        .unwrap();
+    let first = ContinuationUse {
+        anchor: &a,
+        destination: &b,
+        generation: "generation",
+        order: 2,
+        prompt: "first",
+        revision: "revision-b",
+        scope_revision: "original-scope",
+        expires_at_ms: now + 30_000,
+        anchor_launch: "launch-a",
+        anchor_transcript: "transcript-a",
+        destination_launch: "launch-b",
+        destination_transcript: "transcript-b",
+    };
+    let old = ContinuationUse {
+        order: 1,
+        prompt: "old",
+        ..first
+    };
+    assert!(matches!(
+        storage.plan_continuation((ORIGIN, &[66; 32]), &first).await,
+        Err(LedgerError::WorkerCredentialRejected)
+    ));
+    let expired = ContinuationUse {
+        expires_at_ms: now + 150,
+        prompt: "expired",
+        ..first
+    };
+    let expired_plan = storage
+        .plan_continuation(credential, &expired)
+        .await
+        .unwrap();
+    let before_expiry = storage.read_run_events(&team).await.unwrap();
+    let writer = storage.begin_ledger_write().await.unwrap();
+    let (rejected, ()) = tokio::join!(
+        storage.commit_continuation::<()>(credential, &expired, &expired_plan, now, async || {
+            panic!("expired evidence must fail before final observation")
+        }),
+        async {
+            tokio::time::sleep(std::time::Duration::from_millis(175)).await;
+            writer.finish(Ok(())).await.unwrap();
+        }
+    );
+    assert_eq!(rejected, Err(LedgerError::TargetSessionIneligible));
+    assert_eq!(storage.read_run_events(&team).await.unwrap(), before_expiry);
+    assert_eq!(
+        storage
+            .recorded_continuation(credential, &expired)
+            .await
+            .unwrap(),
+        None
+    );
+    let old_plan = storage.plan_continuation(credential, &old).await.unwrap();
+    let plan = storage.plan_continuation(credential, &first).await.unwrap();
+    assert!(matches!(
+        storage
+            .commit_continuation(credential, &first, &plan, now, async || {
+                ((), Err(LedgerError::TargetSessionIneligible))
+            })
+            .await,
+        Err(LedgerError::TargetSessionIneligible)
+    ));
+    assert!(
+        storage
+            .recorded_continuation(credential, &first)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let committing = tokio::sync::Notify::new();
+    let finish = tokio::sync::Notify::new();
+    let change = storage.commit_continuation(credential, &first, &plan, now, async || {
+        committing.notify_one();
+        finish.notified().await;
+        ((), Ok(()))
+    });
+    let competing = async {
+        committing.notified().await;
+        let old_command =
+            storage.submit_message(lead.scope(), &outgoing.command_id, "Old placement");
+        let old_input = storage.append_delivery_input_admission(
+            &delivery,
+            "node",
+            DeliveryInputBinding {
+                generation: "old-generation",
+                expected_session_id: &a.session_id,
+                bind_event_id: &bind.event_id,
+            },
+            (1000, 0),
+            || Ok(()),
+        );
+        let (old_command, old_input, ()) = tokio::join!(old_command, old_input, async {
+            tokio::task::yield_now().await;
+            finish.notify_one();
+        });
+        assert!(old_command.is_err(), "{old_command:?}");
+        assert!(old_input.is_err());
+    };
+    let (outcome, ()) = tokio::join!(change, competing);
+    let outcome = outcome.unwrap();
+    assert!(matches!(
+        storage
+            .submit_message(lead.scope(), &outgoing.command_id, "Old placement")
+            .await,
+        Err(MessageError::Source)
+    ));
+    assert_eq!(outcome.teams.len(), 3);
+    assert_eq!(outcome.teams.iter().filter(|team| team.moved).count(), 2);
+    assert_eq!(
+        storage
+            .recorded_continuation(credential, &first)
+            .await
+            .unwrap(),
+        Some(outcome)
+    );
+    assert!(matches!(
+        storage
+            .commit_continuation(credential, &old, &old_plan, now, async || ((), Ok(())))
+            .await,
+        Err(LedgerError::TargetSessionIneligible)
+    ));
+    let notices = storage
+        .message_notice_candidates("node", "generation")
+        .await
+        .unwrap();
+    assert_eq!(notices.len(), 4);
+    let successor = notices
+        .iter()
+        .find(|notice| notice.message_id == pending.id)
+        .unwrap();
+    assert_ne!(successor.delivery, delivery);
+    assert_eq!(successor.destination, b);
+    assert_eq!(
+        notices
+            .iter()
+            .filter(|notice| notice
+                .continuation
+                .as_ref()
+                .is_some_and(|(_, moved)| *moved))
+            .count(),
+        2
+    );
+
+    let lead_id = MemberId("lead".into());
+    let b_rows = storage.read_run_events(&team).await.unwrap();
+    let b_placement = crate::placement_event_id(&b_rows, &lead_id).unwrap();
+    // Simulate a Worker that lost its local history and now proposes A as
+    // both endpoints. The persisted branch must not lead it to B's seats.
+    for (launch, transcript) in [
+        ("new-launch-a", "transcript-a"),
+        ("launch-a", "replaced-transcript-a"),
+    ] {
+        let recreated = ContinuationUse {
+            anchor: &a,
+            destination: &a,
+            anchor_launch: launch,
+            destination_launch: launch,
+            anchor_transcript: transcript,
+            destination_transcript: transcript,
+            generation: "new-worker-generation",
+            order: 1,
+            prompt: "recreated-anchor",
+            revision: "new-observation-a",
+            ..first
+        };
+        assert!(matches!(
+            storage.plan_continuation(credential, &recreated).await,
+            Err(LedgerError::TargetSessionIneligible)
+        ));
+        assert_eq!(
+            storage
+                .recorded_continuation(credential, &recreated)
+                .await
+                .unwrap(),
+            None
+        );
+    }
+    let replacement_target = ContinuationUse {
+        anchor: &b,
+        destination: &a,
+        anchor_launch: "launch-b",
+        anchor_transcript: "transcript-b",
+        destination_launch: "launch-a",
+        destination_transcript: "replaced-transcript-a",
+        order: 3,
+        prompt: "replacement-target",
+        ..first
+    };
+    assert!(matches!(
+        storage
+            .plan_continuation(credential, &replacement_target)
+            .await,
+        Err(LedgerError::TargetSessionIneligible)
+    ));
+    assert_eq!(storage.read_run_events(&team).await.unwrap(), b_rows);
+    let second = ContinuationUse {
+        anchor: &b,
+        destination: &c,
+        anchor_launch: "launch-b",
+        anchor_transcript: "transcript-b",
+        destination_launch: "launch-c",
+        destination_transcript: "transcript-c",
+        order: 3,
+        prompt: "second",
+        revision: "revision-c",
+        ..first
+    };
+    let second_plan = storage
+        .plan_continuation(credential, &second)
+        .await
+        .unwrap();
+    assert_eq!(second_plan.source(), &b);
+    let outcome = storage
+        .commit_continuation(credential, &second, &second_plan, now, async || {
+            ((), Ok(()))
+        })
+        .await
+        .unwrap();
+    assert_eq!(outcome.teams.len(), 2);
+    assert!(outcome.teams.iter().all(|team| team.moved));
+
+    let late = ContinuationUse {
+        order: 4,
+        prompt: "late",
+        ..first
+    };
+    let same = ContinuationUse {
+        destination: &c,
+        anchor: &c,
+        anchor_launch: "launch-c",
+        anchor_transcript: "transcript-c",
+        order: 5,
+        prompt: "same",
+        ..second
+    };
+    let same_plan = storage.plan_continuation(credential, &same).await.unwrap();
+    let late_plan = storage.plan_continuation(credential, &late).await.unwrap();
+    assert!(
+        storage
+            .commit_continuation(credential, &same, &same_plan, now, async || {
+                ((), Ok(()))
+            })
+            .await
+            .unwrap()
+            .teams
+            .is_empty()
+    );
+    assert!(matches!(
+        storage
+            .commit_continuation(credential, &late, &late_plan, now, async || ((), Ok(())))
+            .await,
+        Err(LedgerError::TargetSessionIneligible)
+    ));
+
+    for (team, binding) in [
+        ("run:one", &c),
+        ("run:two", &c),
+        ("run:conflict", &a),
+        ("run:existing", &b),
+    ] {
+        let rows = storage.read_run_events(&RunId(team.into())).await.unwrap();
+        let events: Vec<_> = rows.iter().map(|row| row.entry.event.clone()).collect();
+        let run = Run::replay(&events).unwrap();
+        let lead = MemberId("lead".into());
+        assert_eq!(run.occupant(&RoleId("lead".into())), Some(&lead));
+        assert_eq!(run.seat_binding(&lead), Some(binding));
+    }
+
+    let returned = ContinuationUse {
+        anchor: &a,
+        destination: &a,
+        destination_launch: "launch-a",
+        destination_transcript: "transcript-a",
+        order: 6,
+        prompt: "returned",
+        revision: "revision-a",
+        ..first
+    };
+    let return_plan = storage
+        .plan_continuation(credential, &returned)
+        .await
+        .unwrap();
+    storage
+        .commit_continuation(credential, &returned, &return_plan, now, async || {
+            ((), Ok(()))
+        })
+        .await
+        .unwrap();
+    let rows = storage.read_run_events(&team).await.unwrap();
+    let new_placement = crate::placement_event_id(&rows, &lead_id).unwrap();
+    assert_ne!(new_placement, lead.placement.event_id);
+    let mut issue = NewLedgerEvent {
+        event_id: "bearer-write-after-return".into(),
+        occurred_at: now,
+        source_at: None,
+        actor: LedgerActor {
+            member: Some(lead_id.clone()),
+            role: Some(RoleId("lead".into())),
+            session_id: Some(a.session_id.clone()),
+            expected_placement_event: None,
+        },
+        node_id: Some("node".into()),
+        command_id: Some("bearer-write-after-return".into()),
+        causation_id: None,
+        event: RunEvent {
+            run: team.clone(),
+            transition: RunTransition::IssueTask {
+                by: lead_id.clone(),
+                task: azami_formation::Task {
+                    id: azami_formation::TaskId("task:bearer-write-after-return".into()),
+                    member: MemberId("worker".into()),
+                    summary: "Write through the current placement".into(),
+                    touching: vec![],
+                    acceptance: vec!["Only the current credential writes".into()],
+                },
+            },
+        },
+    };
+    for expired in [&lead.placement.event_id, b_placement] {
+        issue.actor.expected_placement_event = Some(expired.to_owned());
+        assert_eq!(
+            storage
+                .append_task_delivery(&issue, &a, |_| Err(
+                    DeliveryDeferralReason::WorkerUnavailable
+                ))
+                .await,
+            Err(LedgerError::SeatBindingChanged),
+        );
+    }
+    issue.actor.expected_placement_event = Some(new_placement.to_owned());
+    storage
+        .append_task_delivery(&issue, &a, |_| {
+            Err(DeliveryDeferralReason::WorkerUnavailable)
+        })
+        .await
+        .unwrap();
+    assert!(
+        storage
+            .append_delivery_input_admission(
+                &delivery,
+                "node",
+                DeliveryInputBinding {
+                    generation: "old-generation",
+                    expected_session_id: &a.session_id,
+                    bind_event_id: &bind.event_id,
+                },
+                (1000, 0),
+                || Ok(()),
+            )
+            .await
+            .is_err()
+    );
+}

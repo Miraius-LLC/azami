@@ -144,6 +144,14 @@ fn gated_event_versions() -> impl Iterator<Item = (&'static str, i64)> {
                 GatedEventKind::RunStartedWithName.name(),
                 super::ENROLLED_CREATE_VERSION,
             ),
+            (
+                GatedEventKind::MemberRebound.name(),
+                super::CONTINUATION_REBIND_VERSION,
+            ),
+            (
+                GatedEventKind::MessageNoticeRebound.name(),
+                super::CROSS_PANE_NOTICE_VERSION,
+            ),
             (report_content::KIND, report_content::VERSION),
             (
                 GatedEventKind::DeliveryFencedOfferReserved.name(),

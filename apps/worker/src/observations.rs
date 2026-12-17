@@ -44,6 +44,13 @@ impl WorkerObservations {
             .is_ok_and(|updates| updates.continuity_only(target))
     }
 
+    pub(crate) fn foreground_claude_launch(
+        &self,
+        target: &TargetId,
+    ) -> Option<(u32, std::num::NonZeroU64)> {
+        self.updates.as_ref().ok()?.foreground_claude_launch(target)
+    }
+
     /// Apply and return the next ordered change. After continuity is lost,
     /// start a new subscription to obtain another snapshot.
     pub async fn next_change(&mut self) -> Result<ObservationChange, ContinuityLost> {

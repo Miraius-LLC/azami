@@ -15,6 +15,7 @@ fn binding(i: usize) -> SeatBinding {
 }
 fn principal(i: usize) -> RunPrincipal {
     RunPrincipal::Member {
+        placement_event: None,
         run: RunId("run".into()),
         member: MemberId(format!("member-{i}")),
         role: RoleId(format!("role-{i}")),

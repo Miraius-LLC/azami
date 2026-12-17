@@ -19,6 +19,7 @@ use azami_client::{Client, ClientError};
 use azami_config::WorkerTiming;
 use azami_plugin::WorkerHost;
 use azami_worker::{
+    continuation::{ContinuationIngress, VerifiedContinuationUse},
     diagnostics::{Priority, emit, inherit_sink},
     hook_receipts::{Listener, ReceiptPayload, ReceiptStore},
     managed_connection::{AdmissionProgress, GenerationReady, ManagedConnection, Retirement},
@@ -46,7 +47,8 @@ const CHILD_PROTOCOL: &str = "AZAMI_MANAGED_WORKER_CHILD_PROTOCOL";
 // The installer and activation record retain their existing format.
 const HOST_VERSION: u32 = 1;
 const LEGACY_CHILD_VERSION: u32 = 1;
-const CHILD_VERSION: u32 = 2;
+const LATE_RECEIPT_CHILD_VERSION: u32 = 2;
+const CHILD_VERSION: u32 = 3;
 const PROBE: &str = "__azami-managed-worker-protocol";
 
 pub(crate) fn probe_invocation() -> bool {
@@ -64,7 +66,8 @@ fn child_version(requested: Option<&std::ffi::OsStr>) -> Result<u32, Error> {
         // A v1 host clears the environment and never sets this variable.
         None => Ok(LEGACY_CHILD_VERSION),
         Some(value) if value == "1" => Ok(LEGACY_CHILD_VERSION),
-        Some(value) if value == "2" => Ok(CHILD_VERSION),
+        Some(value) if value == "2" => Ok(LATE_RECEIPT_CHILD_VERSION),
+        Some(value) if value == "3" => Ok(CHILD_VERSION),
         _ => Err(Error::ChildProtocolMismatch),
     }
 }
@@ -140,6 +143,7 @@ enum ToChild {
         generation: String,
         receipt: ReceiptPayload,
     },
+    Continuation(Box<VerifiedContinuationUse>),
     Stop,
 }
 
@@ -692,11 +696,25 @@ async fn pin_image(plan: &HostPlan, selected: &str) -> Result<PinnedImage, Error
     if fingerprint(&executable)? != selected {
         return Err(Error::TargetChanged);
     }
-    let mut probe = Command::new(&executable);
+    let protocol_version = match probe_child_version(&executable, CHILD_VERSION).await? {
+        Some(version) => version,
+        None => probe_child_version(&executable, LATE_RECEIPT_CHILD_VERSION)
+            .await?
+            .ok_or(Error::ChildProtocolMismatch)?,
+    };
+    Ok(PinnedImage {
+        protocol_version,
+        directory,
+        executable,
+    })
+}
+
+async fn probe_child_version(executable: &Path, offered: u32) -> Result<Option<u32>, Error> {
+    let mut probe = Command::new(executable);
     probe
         .arg(PROBE)
         .env_clear()
-        .env(CHILD_PROTOCOL, CHILD_VERSION.to_string())
+        .env(CHILD_PROTOCOL, offered.to_string())
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .stdout(Stdio::piped())
@@ -710,17 +728,16 @@ async fn pin_image(plan: &HostPlan, selected: &str) -> Result<PinnedImage, Error
     })
     .await
     .map_err(|_| Error::Timeout)??;
-    let protocol_version = [CHILD_VERSION, LEGACY_CHILD_VERSION]
-        .into_iter()
-        .find(|version| {
-            passed.success() && output == format!("azami-managed-worker:{version}\n").as_bytes()
-        })
-        .ok_or(Error::ChildProtocolMismatch)?;
-    Ok(PinnedImage {
-        protocol_version,
-        directory,
-        executable,
+    Ok([
+        CHILD_VERSION,
+        LATE_RECEIPT_CHILD_VERSION,
+        LEGACY_CHILD_VERSION,
+    ]
+    .into_iter()
+    .find(|version| {
+        passed.success() && output == format!("azami-managed-worker:{version}\n").as_bytes()
     })
+    .filter(|version| *version <= offered))
 }
 
 async fn spawn_child(
@@ -917,8 +934,10 @@ async fn forward_one(
     let Some(identity) = child.identity.as_ref() else {
         return Ok(false);
     };
-    let Some(claim) =
-        receipts.claim_compatible(identity, child.protocol_version == CHILD_VERSION)?
+    let Some(claim) = receipts.claim_compatible(
+        identity,
+        child.protocol_version >= LATE_RECEIPT_CHILD_VERSION,
+    )?
     else {
         return Ok(false);
     };
@@ -1364,13 +1383,43 @@ pub(crate) async fn run_host(
             async move { serve_control(&installer, &installs, &status, &intake_fault).await },
         )
     };
+    let (uses, mut continuation_uses) = mpsc::channel::<VerifiedContinuationUse>(8);
+    let observation_task = provider.clone().map(|provider| {
+        tokio::spawn(async move {
+            loop {
+                if let Ok(mut observation) = provider.observe().await {
+                    while observation.updates.next().await.is_ok() {}
+                }
+                tokio::time::sleep(Duration::from_millis(250)).await;
+            }
+        })
+    });
     let receipt_task = {
         let receipts = Arc::clone(&receipts);
         let fault = Arc::clone(&intake_fault);
         tokio::spawn(inherit_sink(async move {
+            let continuation = ContinuationIngress::default();
             loop {
                 match receipts
-                    .receive(&listener, provider.as_deref(), Duration::from_millis(600))
+                    .receive_with_use(
+                        &listener,
+                        provider.as_deref(),
+                        Duration::from_millis(600),
+                        |report, peer, child| {
+                            if let Some(provider) = provider.clone() {
+                                let uses = uses.clone();
+                                continuation.receive(
+                                    report,
+                                    peer,
+                                    provider,
+                                    child.generation,
+                                    move |evidence| async move {
+                                        let _ = uses.try_send(evidence);
+                                    },
+                                );
+                            }
+                        },
+                    )
                     .await
                 {
                     Ok(()) => fault.store(false, Ordering::Release),
@@ -1393,7 +1442,7 @@ pub(crate) async fn run_host(
         status: &status,
         stop,
     };
-    let host = supervise_host(&mut requests, &activation);
+    let host = supervise_host(&mut requests, &mut continuation_uses, &activation);
     tokio::pin!(host);
     let host = tokio::select! {
         biased;
@@ -1405,6 +1454,9 @@ pub(crate) async fn run_host(
         result = &mut host => result,
     };
     receipt_task.abort();
+    if let Some(task) = observation_task {
+        task.abort();
+    }
     control_task.abort();
     let _ = timeout(Duration::from_millis(250), receipt_task).await;
     let _ = control_task.await;
@@ -1454,6 +1506,7 @@ async fn serve_control(
 
 async fn supervise_host(
     requests: &mut mpsc::Receiver<(Install, UnixStream)>,
+    continuation_uses: &mut mpsc::Receiver<VerifiedContinuationUse>,
     activation: &Activation<'_>,
 ) -> Result<(), Error> {
     let plan = activation.plan;
@@ -1467,7 +1520,7 @@ async fn supervise_host(
     // when a stop request races startup.
     let mut child =
         Some(spawn_child(plan, activation.child_socket, &selected, image, false).await?);
-    let outcome = serve_host(requests, &mut child, activation).await;
+    let outcome = serve_host(requests, continuation_uses, &mut child, activation).await;
     activation.mark_stopping();
     if let Some(mut child) = child {
         child.stop(EXIT_BUDGET).await;
@@ -1477,6 +1530,7 @@ async fn supervise_host(
 
 async fn serve_host(
     requests: &mut mpsc::Receiver<(Install, UnixStream)>,
+    continuation_uses: &mut mpsc::Receiver<VerifiedContinuationUse>,
     child: &mut Option<DeliveryChild>,
     activation: &Activation<'_>,
 ) -> Result<(), Error> {
@@ -1553,6 +1607,16 @@ async fn serve_host(
                     }
                 }
             }
+            Some(evidence) = continuation_uses.recv() => {
+                if let Some(current) = child.as_mut()
+                    && current.protocol_version >= CHILD_VERSION
+                    && current.opened
+                    && current.committing.is_none()
+                    && current.identity.as_ref().is_some_and(|identity| identity.generation == evidence.generation)
+                {
+                    current.link.send(&ToChild::Continuation(Box::new(evidence))).await?;
+                }
+            }
             _ = tick.tick() => {
                 if let Some(current) = child.as_mut()
                     && forward_one(current, activation, recovery.is_some()).await.is_err()
@@ -1614,7 +1678,7 @@ pub(crate) async fn run_child(
     let connection = azami_worker::run_managed_connection(
         client,
         timing,
-        Box::new(provider),
+        Box::new(Arc::clone(&provider)),
         (
             async {
                 tokio::select! {
@@ -1640,8 +1704,11 @@ pub(crate) async fn run_child(
             retire,
             client.origin().to_string(),
             progress,
-            version,
-            std::env::var_os(CHILD_REPLACEMENT).as_deref() == Some("1".as_ref()),
+            (
+                version,
+                std::env::var_os(CHILD_REPLACEMENT).as_deref() == Some("1".as_ref()),
+            ),
+            provider,
         )
         .await
     };
@@ -1657,9 +1724,10 @@ async fn child_bridge(
     retirements: mpsc::Sender<Retirement>,
     origin: String,
     mut progress: Option<watch::Receiver<AdmissionProgress>>,
-    version: u32,
-    replacing: bool,
+    (version, replacing): (u32, bool),
+    provider: Arc<dyn WorkerHost>,
 ) -> Result<(), Error> {
+    let mut uses = tokio::task::JoinSet::new();
     let mut worker: Option<azami_client::ConnectedWorker> = None;
     let mut pending_commit = None;
     let mut pending_open = None;
@@ -1707,11 +1775,12 @@ async fn child_bridge(
                 worker = None;
                 pending_open = Some((connection, open, opened));
             }
+            _ = uses.join_next(), if !uses.is_empty() => {},
             command = link.incoming.recv() => match command {
                 Some(ToChild::Receipt { attempt, generation, receipt }) => {
                     let request = receipt.into_request();
                     let command = request.command_id.clone();
-                    let settlement = if request.require_input_admission && version != CHILD_VERSION {
+                    let settlement = if request.require_input_admission && version < LATE_RECEIPT_CHILD_VERSION {
                         ReceiptSettlement::Retained
                     } else if let Some(connection) = worker.as_ref().filter(|c| c.generation() == generation) {
                         ReceiptSettlement::from_submission(connection.record_delivery_receipt(request).await.map(|_| ()))
@@ -1719,6 +1788,16 @@ async fn child_bridge(
                         ReceiptSettlement::Retained
                     };
                     link.send(&FromChild::Receipt { attempt, generation, command, settlement }).await?;
+                }
+                Some(ToChild::Continuation(evidence)) => {
+                    if version >= CHILD_VERSION
+                        && uses.len() < 8
+                        && let Some(connection) = worker.as_ref().filter(|c| c.generation() == evidence.generation)
+                    {
+                        let connection = connection.clone();
+                        let provider = Arc::clone(&provider);
+                        uses.spawn(async move { evidence.submit(&connection, provider.as_ref()).await });
+                    }
                 }
                 Some(ToChild::Prepare { transition, generation }) => {
                     let (prepared, wait_prepared) = oneshot::channel();

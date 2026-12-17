@@ -53,6 +53,7 @@ impl RequestedEntry {
         use azami_application::RunIntent;
         use azami_formation::{MemberId, TaskId};
         let principal = RunPrincipal::Member {
+            placement_event: None,
             run: run.id().clone(),
             member: member.clone(),
             role: role.clone(),
@@ -905,6 +906,7 @@ fn operation_authorized(
 
     let seat = &placement.seat;
     let principal = RunPrincipal::Member {
+        placement_event: None,
         run: seat.run.clone(),
         member: seat.member.clone(),
         role: seat.role.clone(),
@@ -1369,6 +1371,7 @@ impl WorkerTransport {
         };
         let seat = &placement.seat;
         let principal = RunPrincipal::Member {
+            placement_event: None,
             run: seat.run.clone(),
             member: seat.member.clone(),
             role: seat.role.clone(),
@@ -1630,6 +1633,7 @@ use azami_storage::MemberReadScope;
 
 fn prepared_principal(pending: &PreparedEntry, placement: &MemberPlacement) -> RunPrincipal {
     RunPrincipal::Member {
+        placement_event: None,
         run: placement.seat.run.clone(),
         member: placement.seat.member.clone(),
         role: placement.seat.role.clone(),
@@ -2580,6 +2584,7 @@ mod tests {
                         seats,
                     },
                     name.clone(),
+                    None,
                     |_| true,
                 )
                 .await
@@ -2674,6 +2679,7 @@ mod tests {
                         occurred_at: 2,
                     },
                     &RunPrincipal::Member {
+                        placement_event: None,
                         run: run.clone(),
                         member: coordinator,
                         role: RoleId("lead".into()),
@@ -2944,6 +2950,7 @@ mod tests {
                     }],
                 },
                 name.clone(),
+                None,
                 |_| true,
             )
             .await
@@ -3015,6 +3022,7 @@ mod tests {
                     occurred_at: 3,
                 },
                 &RunPrincipal::Member {
+                    placement_event: None,
                     run: lead.clone(),
                     member: MemberId("actor".into()),
                     role: RoleId("lead".into()),

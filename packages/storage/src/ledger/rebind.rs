@@ -439,110 +439,16 @@ impl Storage {
                     transition,
                 },
             };
-            let heads: Vec<_> = run
-                .rebind_delivery_heads(request.member)
-                .into_iter()
-                .filter(|id| has_exact_non_submission(&rows, id, &old.node_id))
-                .collect();
-            let notices = if matches!(authority, RebindAuthority::Owner(_)) {
-                message_notices::rebind_candidates(&mut tx, &run, request.member, &old).await?
-            } else {
-                Vec::new()
-            };
-            run.apply(&entry.event)
-                .map_err(|_| LedgerError::TargetSessionIneligible)?;
-            require_active(
+            let continued = append_rebind(
                 &mut tx,
-                GatedEventKind::MemberRebound.name(),
-                SCHEMA_VERSION,
+                &request,
+                entry,
+                &actor,
+                &mut run,
+                &rows,
+                matches!(authority, RebindAuthority::Owner(_)),
             )
             .await?;
-            let mut sequences =
-                vec![append(tx.connection(), &entry, Some(&actor), None, None).await?];
-            if !heads.is_empty() {
-                require_active(
-                    &mut tx,
-                    GatedEventKind::DeliveryReboundRegistered.name(),
-                    SCHEMA_VERSION,
-                )
-                .await?;
-            }
-            let mut continued = Vec::new();
-            for predecessor in heads {
-                let id = format!(
-                    "delivery:rebind-{}",
-                    hex::encode(Sha256::digest(predecessor.0.as_bytes()))
-                );
-                let task = run
-                    .delivery_binding(&predecessor)
-                    .ok_or(LedgerError::InvalidEvent)?
-                    .0
-                    .clone();
-                let successor = NewLedgerEvent {
-                    event_id: id.clone(),
-                    occurred_at: request.occurred_at,
-                    source_at: None,
-                    actor: LedgerActor::default(),
-                    node_id: Some(old.node_id.clone()),
-                    command_id: Some(request.command_id.into()),
-                    causation_id: Some(entry.event_id.clone()),
-                    event: RunEvent {
-                        run: request.run.clone(),
-                        transition: RunTransition::RegisterReboundDelivery {
-                            delivery: DeliveryId(id.clone()),
-                            predecessor,
-                            destination: request.destination.clone(),
-                        },
-                    },
-                };
-                run.apply(&successor.event)
-                    .map_err(LedgerError::DeliveryTransition)?;
-                sequences.push(append(tx.connection(), &successor, None, None, None).await?);
-                continued.push((task, DeliveryId(id)));
-            }
-            if !notices.is_empty() {
-                require_active(
-                    &mut tx,
-                    GatedEventKind::MessageNoticeRebound.name(),
-                    SCHEMA_VERSION,
-                )
-                .await?;
-            }
-            for (notice_command, predecessor) in notices {
-                let delivery = DeliveryId(format!(
-                    "message-notice-rebound:{}",
-                    hex::encode(Sha256::digest(predecessor.0.as_bytes())),
-                ));
-                let successor = NewLedgerEvent {
-                    event_id: delivery.0.clone(),
-                    occurred_at: request.occurred_at,
-                    source_at: None,
-                    actor: LedgerActor::default(),
-                    node_id: Some(old.node_id.clone()),
-                    command_id: Some(request.command_id.into()),
-                    causation_id: Some(entry.event_id.clone()),
-                    event: RunEvent {
-                        run: request.run.clone(),
-                        transition: RunTransition::RebindMessageNotice {
-                            delivery: delivery.clone(),
-                            predecessor: predecessor.clone(),
-                            destination: request.destination.clone(),
-                        },
-                    },
-                };
-                run.apply(&successor.event)
-                    .map_err(LedgerError::DeliveryTransition)?;
-                sequences.push(append(tx.connection(), &successor, None, None, None).await?);
-                message_notices::advance_rebound_notice(
-                    &mut tx,
-                    &notice_command,
-                    &predecessor,
-                    &delivery,
-                )
-                .await?;
-            }
-            record_command_range(tx.connection(), request.command_id, request.run, &sequences)
-                .await?;
             let (guard, checked) = confirm(old).await?;
             let finalize = async {
                 checked?;
@@ -608,6 +514,125 @@ impl Storage {
     }
 }
 
+pub(super) async fn append_rebind(
+    tx: &mut LedgerWriteTx,
+    request: &MemberRebind<'_>,
+    entry: NewLedgerEvent,
+    actor: &SeatingActor,
+    run: &mut Run,
+    rows: &[LedgerEvent],
+    handoff_notices: bool,
+) -> Result<Vec<(TaskId, DeliveryId)>, LedgerError> {
+    let old = run
+        .seat_binding(request.member)
+        .cloned()
+        .ok_or(LedgerError::SeatBindingChanged)?;
+    let heads: Vec<_> = run
+        .rebind_delivery_heads(request.member)
+        .into_iter()
+        .filter(|id| has_exact_non_submission(rows, id, &old.node_id))
+        .collect();
+    let notices = if handoff_notices {
+        message_notices::rebind_candidates(tx, run, request.member, &old).await?
+    } else {
+        Vec::new()
+    };
+    run.apply(&entry.event)
+        .map_err(|_| LedgerError::TargetSessionIneligible)?;
+    let version = if matches!(actor, SeatingActor::EnrolledWorker { .. }) {
+        CONTINUATION_REBIND_VERSION
+    } else {
+        SCHEMA_VERSION
+    };
+    require_active(tx, GatedEventKind::MemberRebound.name(), version).await?;
+    let mut sequences = vec![append(tx.connection(), &entry, Some(actor), None, None).await?];
+    if !heads.is_empty() {
+        require_active(
+            tx,
+            GatedEventKind::DeliveryReboundRegistered.name(),
+            SCHEMA_VERSION,
+        )
+        .await?;
+    }
+    let mut continued = Vec::new();
+    for predecessor in heads {
+        let id = format!(
+            "delivery:rebind-{}",
+            hex::encode(Sha256::digest(predecessor.0.as_bytes()))
+        );
+        let task = run
+            .delivery_binding(&predecessor)
+            .ok_or(LedgerError::InvalidEvent)?
+            .0
+            .clone();
+        let successor = NewLedgerEvent {
+            event_id: id.clone(),
+            occurred_at: request.occurred_at,
+            source_at: None,
+            actor: LedgerActor::default(),
+            node_id: Some(old.node_id.clone()),
+            command_id: Some(request.command_id.into()),
+            causation_id: Some(entry.event_id.clone()),
+            event: RunEvent {
+                run: request.run.clone(),
+                transition: RunTransition::RegisterReboundDelivery {
+                    delivery: DeliveryId(id.clone()),
+                    predecessor,
+                    destination: request.destination.clone(),
+                },
+            },
+        };
+        run.apply(&successor.event)
+            .map_err(LedgerError::DeliveryTransition)?;
+        sequences.push(append(tx.connection(), &successor, None, None, None).await?);
+        continued.push((task, DeliveryId(id)));
+    }
+    let cross_pane = old.pane_id != request.destination.pane_id;
+    if !notices.is_empty() {
+        require_active(
+            tx,
+            GatedEventKind::MessageNoticeRebound.name(),
+            if cross_pane {
+                CROSS_PANE_NOTICE_VERSION
+            } else {
+                SCHEMA_VERSION
+            },
+        )
+        .await?;
+    }
+    for (notice_command, predecessor) in notices {
+        let delivery = DeliveryId(format!(
+            "message-notice-rebound:{}",
+            hex::encode(Sha256::digest(predecessor.0.as_bytes())),
+        ));
+        let successor = NewLedgerEvent {
+            event_id: delivery.0.clone(),
+            occurred_at: request.occurred_at,
+            source_at: None,
+            actor: LedgerActor::default(),
+            node_id: Some(old.node_id.clone()),
+            command_id: Some(request.command_id.into()),
+            causation_id: Some(entry.event_id.clone()),
+            event: RunEvent {
+                run: request.run.clone(),
+                transition: RunTransition::RebindMessageNotice {
+                    delivery: delivery.clone(),
+                    predecessor: predecessor.clone(),
+                    source_pane: cross_pane.then(|| old.pane_id.clone()),
+                    destination: request.destination.clone(),
+                },
+            },
+        };
+        run.apply(&successor.event)
+            .map_err(LedgerError::DeliveryTransition)?;
+        sequences.push(append(tx.connection(), &successor, None, None, None).await?);
+        message_notices::advance_rebound_notice(tx, &notice_command, &predecessor, &delivery)
+            .await?;
+    }
+    record_command_range(tx.connection(), request.command_id, request.run, &sequences).await?;
+    Ok(continued)
+}
+
 fn recorded_rebind(
     rows: &[LedgerEvent],
     range: &CommandRange,
@@ -629,7 +654,7 @@ fn recorded_rebind(
     rebind_outcome(rows, index, range.last_sequence)
 }
 
-fn finish_observed<G: Send + 'static>(
+pub(super) fn finish_observed<G: Send + 'static>(
     guard: G,
     complete: impl Future<Output = Result<(), LedgerError>> + Send + 'static,
 ) -> tokio::task::JoinHandle<Result<(), LedgerError>> {

@@ -72,12 +72,14 @@ fn run_with_assignment(id: &str) -> (Run, RunPrincipal, RunPrincipal, TaskId) {
         .unwrap();
 
     let lead = RunPrincipal::Member {
+        placement_event: None,
         run: run.clone(),
         member: coordinator,
         role: coordinator_role,
         binding: coordinator_binding,
     };
     let worker = RunPrincipal::Member {
+        placement_event: None,
         run,
         member: assignee,
         role: worker_role,
@@ -308,6 +310,7 @@ fn an_ended_run_remains_readable_to_its_operator() {
     ])
     .unwrap();
     let authenticated_member = RunPrincipal::Member {
+        placement_event: None,
         run: id.clone(),
         member: member.clone(),
         role,
@@ -392,6 +395,7 @@ async fn authorized_follow_on_start_preserves_actor_in_the_ledger() {
         .await
         .unwrap();
     let coordinator = RunPrincipal::Member {
+        placement_event: None,
         run: source.clone(),
         member: lead,
         role,

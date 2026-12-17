@@ -88,6 +88,7 @@ async fn isolate_unreadable_team(database_url: &str) {
             |_| true,
         ).await.unwrap();
         let principal = RunPrincipal::Member {
+            placement_event: None,
             run: run.clone(),
             member: member.clone(),
             role: role.clone(),

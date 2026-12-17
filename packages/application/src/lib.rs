@@ -179,7 +179,7 @@ impl RunLifecycle {
         initial: InitialSeating,
         binding_is_current: impl FnMut(&SeatBinding) -> bool + Send,
     ) -> Result<LedgerCommandResult, LedgerError> {
-        self.start_with_optional_name(command, initial, None, binding_is_current)
+        self.start_with_optional_name(command, initial, None, None, binding_is_current)
             .await
     }
 
@@ -192,10 +192,17 @@ impl RunLifecycle {
         command: &SeatingCommand<'_>,
         initial: InitialSeating,
         name: azami_formation::TeamName,
+        placement_event: Option<&str>,
         binding_is_current: impl FnMut(&SeatBinding) -> bool + Send,
     ) -> Result<LedgerCommandResult, LedgerError> {
-        self.start_with_optional_name(command, initial, Some(name), binding_is_current)
-            .await
+        self.start_with_optional_name(
+            command,
+            initial,
+            Some(name),
+            placement_event,
+            binding_is_current,
+        )
+        .await
     }
 
     async fn start_with_optional_name(
@@ -203,6 +210,7 @@ impl RunLifecycle {
         command: &SeatingCommand<'_>,
         initial: InitialSeating,
         name: Option<azami_formation::TeamName>,
+        placement_event: Option<&str>,
         binding_is_current: impl FnMut(&SeatBinding) -> bool + Send,
     ) -> Result<LedgerCommandResult, LedgerError> {
         let header = RunTransition::StartWithSeating {
@@ -221,8 +229,7 @@ impl RunLifecycle {
                 .into_iter()
                 .map(RunTransition::ChangeSeat)
                 .collect(),
-            None,
-            None,
+            (None, None, placement_event),
             binding_is_current,
         )
         .await
@@ -327,6 +334,8 @@ impl RunLifecycle {
         let (prepared_event, admission) = prepared.unzip();
         let event_id = if let Some(prepared_event) = prepared_event {
             Some(prepared_event.to_owned())
+        } else if let Some(placement) = principal.placement_event() {
+            Some(placement.to_owned())
         } else if let Some(binding) = binding {
             confirm_live()?;
             Some(
@@ -370,7 +379,7 @@ impl RunLifecycle {
             command,
             expected_revision,
             changes,
-            None,
+            (None, None),
             binding_is_current,
         )
         .await
@@ -381,7 +390,7 @@ impl RunLifecycle {
         command: &SeatingCommand<'_>,
         expected_revision: &[usize],
         changes: &[SeatingChange],
-        intent_digest: Option<[u8; 32]>,
+        (intent_digest, placement_event): (Option<[u8; 32]>, Option<&str>),
         binding_is_current: impl FnMut(&SeatBinding) -> bool + Send,
     ) -> Result<LedgerCommandResult, LedgerError> {
         let mut transitions = Vec::new();
@@ -418,8 +427,7 @@ impl RunLifecycle {
             command,
             header,
             transitions,
-            Some(expected_revision),
-            intent_digest,
+            (Some(expected_revision), intent_digest, placement_event),
             binding_is_current,
         )
         .await
@@ -430,11 +438,15 @@ impl RunLifecycle {
         command: &SeatingCommand<'_>,
         header: RunTransition,
         changes: Vec<RunTransition>,
-        expected_revision: Option<&[usize]>,
-        intent_digest: Option<[u8; 32]>,
+        (expected_revision, intent_digest, placement_event): (
+            Option<&[usize]>,
+            Option<[u8; 32]>,
+            Option<&str>,
+        ),
         binding_is_current: impl FnMut(&SeatBinding) -> bool + Send,
     ) -> Result<LedgerCommandResult, LedgerError> {
-        let entries = azami_storage::seating_entries(command, header, changes);
+        let mut entries = azami_storage::seating_entries(command, header, changes);
+        entries[0].actor.expected_placement_event = placement_event.map(str::to_owned);
         self.storage
             .append_seating_command_with_intent(
                 &entries,

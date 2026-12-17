@@ -1102,6 +1102,8 @@ cli-error-macos-keychain-save =
        *[false] このセッションからキーリングを利用できるか確認してください。
     } 再試行する前に azami config explain で選ばれる資格情報を確認してください。
 
+worker-continuation-moved = Azami は { $address } の席を使用中の Claude の会話ブランチに移しました。
+worker-continuation-conflict = 使用中の Claude の会話ブランチには別のメンバーがいるため、Azami は { $address } の席を維持しました。
 cli-message-notice-retrying-codex-thread-missing = 再試行待ちです。Worker の Codex の保存先に窓のセッションが見つかりません。
 cli-message-notice-expired-codex-thread-missing = 再試行の期限が切れました。Worker の Codex の保存先に窓のセッションが見つかりませんでした。
 cli-message-notice-deferred-codex-thread-missing = Worker の Codex の保存先に窓のセッションが見つかりませんでした。

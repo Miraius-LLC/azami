@@ -65,28 +65,37 @@ pub struct MemberBinding {
     pub member_id: String,
     pub pane_id: String,
     pub session_id: String,
+    pub placement_event: String,
 }
 
 impl MemberBinding {
     /// Use the current occupant and binding of a Run loaded by the server.
-    pub fn from_run(run: &Run, member: &MemberId) -> Option<Self> {
+    pub fn from_run(run: &Run, member: &MemberId, placement_event: &str) -> Option<Self> {
         if run.is_ended() {
             return None;
         }
-        Self::occupant_binding(run, member)
+        Self::occupant_binding(run, member, placement_event)
     }
 
     /// Match the last coordinator's seat for post-termination receipt reads.
-    pub(crate) fn ended_coordinator(run: &Run, member: &MemberId) -> Option<Self> {
+    pub(crate) fn ended_coordinator(
+        run: &Run,
+        member: &MemberId,
+        placement_event: &str,
+    ) -> Option<Self> {
         if !run.has_late_delivery_receipts()
             || run.occupant(&run.start_facts().definition.coordinator) != Some(member)
         {
             return None;
         }
-        Self::occupant_binding(run, member)
+        Self::occupant_binding(run, member, placement_event)
     }
 
-    pub(crate) fn occupant_binding(run: &Run, member: &MemberId) -> Option<Self> {
+    pub(crate) fn occupant_binding(
+        run: &Run,
+        member: &MemberId,
+        placement_event: &str,
+    ) -> Option<Self> {
         let role = run.member_role(member)?;
         if run.occupant(role) != Some(member) {
             return None;
@@ -98,6 +107,7 @@ impl MemberBinding {
             member_id: member.0.clone(),
             pane_id: binding.pane_id.clone(),
             session_id: binding.session_id.clone(),
+            placement_event: placement_event.into(),
         })
     }
 

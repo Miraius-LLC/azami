@@ -307,34 +307,8 @@ pub(super) async fn register_with_capacity(
     } else {
         "skipped_capacity"
     };
-    if disposition == "pending" {
-        require_active(
-            tx,
-            GatedEventKind::MessageNoticeRegistered.name(),
-            SCHEMA_VERSION,
-        )
-        .await?;
-        append_worker_event_in_write(
-            tx,
-            &NewLedgerEvent {
-                event_id: delivery.0.clone(),
-                occurred_at: now,
-                source_at: None,
-                actor: LedgerActor::default(),
-                node_id: Some(destination.node_id.clone()),
-                command_id: None,
-                causation_id: Some(notice.into()),
-                event: RunEvent {
-                    run: endpoint.team.clone(),
-                    transition: RunTransition::RegisterMessageNotice {
-                        delivery: delivery.clone(),
-                        member: endpoint.member.clone(),
-                        destination: destination.clone(),
-                    },
-                },
-            },
-        )
-        .await?;
+    if has_capacity {
+        register_notice_event(tx, notice, &delivery, endpoint, &destination, now).await?;
     }
     write!(
         tx,
@@ -363,6 +337,87 @@ pub(super) async fn register_with_capacity(
     } else {
         Ok(MessageNotice::State(disposition))
     }
+}
+
+async fn register_notice_event(
+    tx: &mut LedgerWriteTx,
+    causation: &str,
+    delivery: &DeliveryId,
+    recipient: &MessageEndpoint,
+    destination: &SeatBinding,
+    now: i64,
+) -> Result<(), LedgerError> {
+    require_active(
+        tx,
+        GatedEventKind::MessageNoticeRegistered.name(),
+        SCHEMA_VERSION,
+    )
+    .await?;
+    append_worker_event_in_write(
+        tx,
+        &NewLedgerEvent {
+            event_id: delivery.0.clone(),
+            occurred_at: now,
+            source_at: None,
+            actor: LedgerActor::default(),
+            node_id: Some(destination.node_id.clone()),
+            command_id: None,
+            causation_id: Some(causation.into()),
+            event: RunEvent {
+                run: recipient.team.clone(),
+                transition: RunTransition::RegisterMessageNotice {
+                    delivery: delivery.clone(),
+                    member: recipient.member.clone(),
+                    destination: destination.clone(),
+                },
+            },
+        },
+    )
+    .await?;
+    Ok(())
+}
+
+/// Store a fixed-content coordinator notice using the ordinary notice admission.
+pub(super) async fn register_continuation(
+    tx: &mut LedgerWriteTx,
+    identity: &str,
+    run: &Run,
+    (affected, moved): (&MemberId, bool),
+    now: i64,
+) -> Result<(), LedgerError> {
+    let Some(coordinator) = run.occupant(&run.start_facts().definition.coordinator) else {
+        return Ok(());
+    };
+    let Some(destination) = run.seat_binding(coordinator) else {
+        return Ok(());
+    };
+    let endpoint = MessageEndpoint {
+        team: run.id().clone(),
+        member: coordinator.clone(),
+    };
+    let delivery = DeliveryId(format!("delivery:{identity}"));
+    register_notice_event(tx, identity, &delivery, &endpoint, destination, now).await?;
+    write!(
+        tx,
+        |db| {
+            sqlx::query(
+            "INSERT INTO azami_continuation_notices
+             (command_id, delivery_id, team_id, member_id, node_id, deadline_ms, state, affected_member, moved)
+             VALUES ($1, $2, $3, $4, $5, $6, 'pending', $7, $8)",
+        )
+        .bind(identity)
+        .bind(&delivery.0)
+        .bind(&endpoint.team.0)
+        .bind(&endpoint.member.0)
+        .bind(&destination.node_id)
+        .bind(now.saturating_add(DEADLINE_MS))
+        .bind(&affected.0)
+        .bind(moved)
+        .execute(db)
+        },
+        LedgerError::Write
+    )?;
+    Ok(())
 }
 
 pub(super) async fn state(
@@ -469,7 +524,11 @@ pub(super) async fn rebind_candidates(
              WHERE n.team_id = $1 AND n.member_id = $2 AND n.node_id = $3
                AND n.state = 'pending' AND n.deadline_ms > $4
                AND m.body_swept = 0 AND m.expires_ms > $4
-             ORDER BY n.command_id"
+             UNION ALL
+             SELECT command_id, delivery_id FROM azami_continuation_notices
+             WHERE team_id = $1 AND member_id = $2 AND node_id = $3
+               AND state = 'pending' AND deadline_ms > $4
+             ORDER BY command_id"
         )
         .bind(&run.id().0)
         .bind(&recipient.0)
@@ -506,6 +565,24 @@ pub(super) async fn advance_rebound_notice(
         .execute(c),
         LedgerError::Write
     )?;
+    let changed = if changed == 0 {
+        write!(
+            tx,
+            |db| {
+                sqlx::query(
+                    "UPDATE azami_continuation_notices SET delivery_id = $1
+                 WHERE command_id = $2 AND delivery_id = $3 AND state = 'pending'",
+                )
+                .bind(&next.0)
+                .bind(command)
+                .bind(&previous.0)
+                .execute(db)
+            },
+            LedgerError::Write
+        )?
+    } else {
+        changed
+    };
     if changed != 1 {
         return Err(LedgerError::InvalidEvent);
     }
@@ -528,6 +605,23 @@ pub(super) async fn admit(
         .execute(c),
         LedgerError::Write
     )?;
+    let changed = if changed == 0 {
+        write!(
+            tx,
+            |db| {
+                sqlx::query(
+                    "UPDATE azami_continuation_notices SET state = 'admitted'
+                 WHERE delivery_id = $1 AND deadline_ms > $2 AND state = 'pending'",
+                )
+                .bind(&delivery.0)
+                .bind(now)
+                .execute(db)
+            },
+            LedgerError::Write
+        )?
+    } else {
+        changed
+    };
     if changed != 1 {
         return Err(LedgerError::DeliveryTransition(
             TransitionError::DeliveryOutcomeRecorded,
@@ -547,10 +641,24 @@ pub(super) async fn sweep(tx: &mut LedgerWriteTx, now: i64) -> Result<(), Ledger
         .execute(c),
         LedgerError::Write
     )?;
+    write!(
+        tx,
+        |db| {
+            sqlx::query(
+                "UPDATE azami_continuation_notices SET state = 'expired'
+             WHERE state = 'pending' AND deadline_ms <= $1",
+            )
+            .bind(now)
+            .execute(db)
+        },
+        LedgerError::Write
+    )?;
     let pending = db!(
         tx,
         |c| sqlx::query_as::<_, (String, String, String)>(
             "SELECT delivery_id, team_id, node_id FROM azami_message_notices
+         WHERE state = 'pending'
+         UNION ALL SELECT delivery_id, team_id, node_id FROM azami_continuation_notices
          WHERE state = 'pending' ORDER BY team_id"
         )
         .fetch_all(c),
@@ -581,7 +689,7 @@ async fn set_disposition(
     delivery: &DeliveryId,
     state: &str,
 ) -> Result<(), LedgerError> {
-    write!(
+    let changed = write!(
         tx,
         |c| {
             sqlx::query(
@@ -590,6 +698,21 @@ async fn set_disposition(
         },
         LedgerError::Write
     )?;
+    if changed == 0 {
+        write!(
+            tx,
+            |db| {
+                sqlx::query(
+                    "UPDATE azami_continuation_notices SET state = $1
+                 WHERE delivery_id = $2 AND state = 'pending'",
+                )
+                .bind(state)
+                .bind(&delivery.0)
+                .execute(db)
+            },
+            LedgerError::Write
+        )?;
+    }
     Ok(())
 }
 
@@ -606,8 +729,25 @@ pub struct MessageNoticeOffer {
     pub source_member_id: String,
     pub operator_sender: bool,
     pub announcement: bool,
+    pub continuation: Option<(String, bool)>,
     pub attempt: u32,
     pub destination: SeatBinding,
+}
+
+#[derive(FromRow)]
+struct MessageNoticeCandidate {
+    command_id: String,
+    delivery_id: String,
+    team_id: String,
+    member_id: String,
+    source_team: String,
+    source_member: String,
+    operator_sender: bool,
+    announcement: i32,
+    source_name: Option<String>,
+    coordinator_guide: bool,
+    affected_member: Option<String>,
+    moved: Option<bool>,
 }
 
 impl Storage {
@@ -633,30 +773,23 @@ impl Storage {
         let result = async {
             let rows = db!(
                 &mut tx,
-                |c| sqlx::query_as::<
-                    _,
-                    (
-                        String,
-                        String,
-                        String,
-                        String,
-                        String,
-                        String,
-                        bool,
-                        i32,
-                        Option<String>,
-                        bool
-                    ),
-                >(
+                |c| sqlx::query_as::<_, MessageNoticeCandidate>(
                     "SELECT n.command_id, n.delivery_id, n.team_id, n.member_id,
-                     COALESCE(m.source_team, ''), COALESCE(m.source_member, ''),
-                     m.source_operator IS NOT NULL, COALESCE(m.announcement, 0),
-                     source.name, n.guide_team_name IS NOT NULL
-                 FROM azami_message_notices n LEFT JOIN azami_messages m USING (command_id)
-                 LEFT JOIN azami_active_team_names source ON m.source_team = source.run_id
-                 WHERE n.node_id = $1 AND n.state = 'pending'
-                   AND ($2 OR n.guide_team_name IS NULL)
-                 ORDER BY n.deadline_ms, n.delivery_id"
+                        COALESCE(m.source_team, '') AS source_team,
+                        COALESCE(m.source_member, '') AS source_member,
+                        m.source_operator IS NOT NULL AS operator_sender,
+                        COALESCE(m.announcement, 0) AS announcement, source.name AS source_name,
+                        n.guide_team_name IS NOT NULL AS coordinator_guide,
+                        NULL AS affected_member, NULL AS moved, n.deadline_ms
+                     FROM azami_message_notices n LEFT JOIN azami_messages m USING (command_id)
+                     LEFT JOIN azami_active_team_names source ON m.source_team = source.run_id
+                     WHERE n.node_id = $1 AND n.state = 'pending'
+                       AND ($2 OR n.guide_team_name IS NULL)
+                     UNION ALL
+                     SELECT command_id, delivery_id, team_id, member_id, '', '', FALSE, 0, NULL, FALSE,
+                            affected_member, moved, deadline_ms
+                     FROM azami_continuation_notices WHERE node_id = $1 AND state = 'pending'
+                     ORDER BY deadline_ms, delivery_id"
                 )
                 .bind(node)
                 .bind(guides_supported)
@@ -665,21 +798,9 @@ impl Storage {
             )?;
             let mut candidates = Vec::new();
             let mut teams = HashMap::new();
-            for (
-                command,
-                delivery,
-                team,
-                member,
-                source_team_id,
-                source_member_id,
-                operator_sender,
-                announcement,
-                source_team_name,
-                coordinator_guide,
-            ) in rows
-            {
-                let team = RunId(team);
-                let delivery = DeliveryId(delivery);
+            for row in rows {
+                let team = RunId(row.team_id);
+                let delivery = DeliveryId(row.delivery_id);
                 let Some(run) =
                     restore_delivery_scan_team(&mut teams, &mut tx, &team, skipped).await?
                 else {
@@ -690,22 +811,23 @@ impl Storage {
                     && let Some((attempt, _)) = run.message_notice_attempt(&delivery)
                 {
                     candidates.push(MessageNoticeOffer {
-                        message_id: if coordinator_guide {
+                        message_id: if row.coordinator_guide {
                             String::new()
                         } else {
-                            messages::message_id(&command)
+                            messages::message_id(&row.command_id)
                         },
-                        coordinator_guide,
-                        source_team_id,
-                        source_team_name,
+                        coordinator_guide: row.coordinator_guide,
+                        source_team_id: row.source_team,
+                        source_team_name: row.source_name,
                         destination_team_name: run.name().map(|name| name.as_str().to_owned()),
-                        source_member_id,
-                        operator_sender,
-                        announcement: announcement != 0,
+                        source_member_id: row.source_member,
+                        operator_sender: row.operator_sender,
+                        announcement: row.announcement != 0,
+                        continuation: row.affected_member.zip(row.moved),
                         attempt,
                         delivery,
                         team,
-                        member: MemberId(member),
+                        member: MemberId(row.member_id),
                         destination: destination.clone(),
                     });
                 }
@@ -819,6 +941,8 @@ impl Storage {
                 &mut tx,
                 |c| sqlx::query_scalar::<_, bool>(
                     "SELECT EXISTS (SELECT 1 FROM azami_message_notices
+                                WHERE delivery_id = $1 AND deadline_ms > $2 AND state = 'pending'
+                        UNION ALL SELECT 1 FROM azami_continuation_notices
                                 WHERE delivery_id = $1 AND deadline_ms > $2 AND state = 'pending')"
                 )
                 .bind(&offer.delivery.0)
