@@ -408,8 +408,9 @@ effective rule's file and line, and continues with the other selected skills.
 It excludes legacy Codex copies of skipped roles from duplicate checks.
 An explicit Codex install still refuses if a role is disabled.
 Custom CLAUDE_CONFIG_DIR, linked roots/files, legacy same-name entries
-and current-workspace shadowing are rejected before installation. Checks cover
-standard personal roots and the current directory's ancestors through the repository
+and current-workspace shadowing are rejected for the selected providers before
+installation. Checks cover their standard personal roots and the current
+directory's ancestors through the repository
 root, not every future workspace or cloud distribution. Use separate standard
 folders or `skills show`; check the menu once in the intended fresh provider session.
 Mutations lock each selected root and recheck hashes. Finish manual editing before

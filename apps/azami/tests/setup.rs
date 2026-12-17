@@ -32,6 +32,7 @@ fn setup_env(mut command: Command, root: &Path, agents: &[&str]) -> Command {
         .env("HOME", home)
         .env("XDG_CONFIG_HOME", root.join("config"))
         .env("XDG_RUNTIME_DIR", root.join("run"))
+        .env("XDG_DATA_HOME", root.join("data"))
         .env("PATH", bin)
         .current_dir(root);
     command
@@ -147,7 +148,7 @@ fn an_optional_failure_keeps_independent_steps_and_registration_guidance() {
         "{failure}"
     );
     assert_eq!(failure["path"], codex.join("hooks.json").to_str().unwrap());
-    assert_eq!(report["steps"][2]["outcome"], "deferred", "{report}");
+    assert_eq!(report["steps"][2]["outcome"], "not_applicable", "{report}");
     assert!(
         report["registration_commands"]
             .as_array()
@@ -224,9 +225,9 @@ fn skip_registration(
     language: &str,
 ) -> String {
     let prompt = if language == "ja" {
-        "Enter でスキップします。"
+        "Server の HTTPS URL"
     } else {
-        "press Enter to skip."
+        "Server HTTPS URL"
     };
     let menu = terminal.wait_output(child, prompt);
     terminal.send(b"\r");
@@ -240,18 +241,22 @@ fn interactive_setup_shows_one_localized_checklist_and_applies_toggles() {
     let first = terminal.wait_output(&mut child, "Esc 中止");
     let logo = first.find("⢠").expect("horizontal setup logo");
     assert!(logo < first.find("言語  [ 日本語 ]").unwrap(), "{first}");
+    assert!(
+        first.contains("\x1b[35m") || first.contains("\x1b[38;5;"),
+        "{first}"
+    );
     for label in [
         "言語  [ 日本語 ]",
         "Claude Code",
         "[x] スキル",
         "[x] フック",
-        "[x] 自動起動",
+        "[-] 自動起動",
         "スペース 切り替え",
     ] {
         assert!(first.contains(label), "{first}");
     }
     assert!(
-        !first.contains("Codex") && !first.contains("Herdr"),
+        !first.contains("Codex") && !first.contains("[x] Herdr"),
         "{first}"
     );
     terminal.send(b"\x1b[B ");
@@ -407,8 +412,32 @@ esac
     let managed = result(&run());
     assert_eq!(
         managed["steps"][0]["next_command"],
-        "herdr plugin enable azami"
+        "herdr plugin list --plugin azami --json"
     );
+    assert_eq!(managed["steps"][0]["outcome"], "preserved");
+
+    let external = root.path().join("external-herdr.toml");
+    fs::write(&external, "# externally managed link").unwrap();
+    fs::write(
+        root.path().join("home/manifest"),
+        format!("{}\n", external.display()),
+    )
+    .unwrap();
+    fs::remove_file(root.path().join("home/source")).unwrap();
+    let (mut terminal, mut child) =
+        spawn_setup(env(root.path(), &[]).args(["--lang", "en", "setup"]));
+    terminal.wait_output(&mut child, "Esc Cancel");
+    review(&mut terminal, &mut child, "en");
+    terminal.send(b"\r");
+    skip_registration(&mut terminal, &mut child, "en");
+    let output = pairing_terminal::finish(child);
+    assert!(output.status.success(), "{output:?}");
+    let output = String::from_utf8(output.stdout).unwrap();
+    assert!(
+        output.contains("existing registration preserved"),
+        "{output}"
+    );
+    assert!(output.contains(external.to_str().unwrap()), "{output}");
     assert_eq!(
         fs::read_to_string(root.path().join("home/herdr-operations")).unwrap(),
         "--disabled\n--enabled\n"
@@ -704,7 +733,7 @@ fn fresh_home_setup_handles_each_provider_combination() {
         );
         assert_eq!(
             report["steps"].as_array().unwrap().last().unwrap()["outcome"],
-            "deferred"
+            "not_applicable"
         );
         for (provider, files) in [
             (
@@ -911,19 +940,11 @@ fn registration_scope_selection_does_not_write_until_the_origin_is_confirmed() {
     terminal.wait_output(&mut child, "Esc Cancel");
     review(&mut terminal, &mut child, "en");
     terminal.send(b"\r");
-    let menu = terminal.wait_output(&mut child, "press Enter to skip.");
-    assert!(menu.contains("3. Operator and Worker"), "{menu}");
-    terminal.send(b"3\r");
     terminal.wait_output(&mut child, "Server HTTPS URL");
     assert!(root.path().join("home/.claude/settings.json").is_file());
     assert!(!root.path().join("config/azami/config.toml").exists());
     assert!(!root.path().join("config/azami/worker-origin").exists());
-    assert!(
-        !root
-            .path()
-            .join("home/.local/share/azami/credentials")
-            .exists()
-    );
+    assert!(!root.path().join("data/azami/credentials").exists());
     terminal.send(b"\r");
     let output = pairing_terminal::finish(child);
     assert!(output.status.success(), "{output:?}");
@@ -932,5 +953,212 @@ fn registration_scope_selection_does_not_write_until_the_origin_is_confirmed() {
         guidance.contains("azami login 'SERVER' --with-worker"),
         "{guidance}"
     );
+    assert!(root.path().join("home/.claude/settings.json").is_file());
+}
+
+#[test]
+fn review_blocks_enter_after_resize_until_the_contents_and_keys_fit() {
+    for (language, cancel, enlarge) in [
+        ("en", "Esc Cancel", "Enlarge terminal"),
+        ("ja", "Esc 中止", "端末を広げて確認"),
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let mut command = env(root.path(), &["claude"]);
+        let (mut terminal, mut child) =
+            spawn_setup(command.args(["--lang", language, "setup", "--agent", "claude"]));
+        terminal.wait_output(&mut child, cancel);
+        review(&mut terminal, &mut child, language);
+        for height in [2, 3, 4] {
+            rustix::termios::tcsetwinsize(
+                &terminal.slave,
+                rustix::termios::Winsize {
+                    ws_row: height,
+                    ws_col: 36,
+                    ws_xpixel: 0,
+                    ws_ypixel: 0,
+                },
+            )
+            .unwrap();
+            // Redraw on an input event, including on PTYs without SIGWINCH.
+            let blocked = height < 4 || language == "ja";
+            terminal.send(if blocked { b"\r" } else { b"\x1b[B" });
+            terminal.wait_output(&mut child, if blocked { enlarge } else { cancel });
+            assert!(!root.path().join("home/.claude").exists());
+        }
+        rustix::termios::tcsetwinsize(
+            &terminal.slave,
+            rustix::termios::Winsize {
+                ws_row: 24,
+                ws_col: 92,
+                ws_xpixel: 0,
+                ws_ypixel: 0,
+            },
+        )
+        .unwrap();
+        terminal.send(b"\x1b[A");
+        wait_review(&mut terminal, &mut child, language);
+        assert!(!root.path().join("home/.claude").exists());
+        terminal.send(b"\r");
+        skip_registration(&mut terminal, &mut child, language);
+        assert!(pairing_terminal::finish(child).status.success());
+        assert!(root.path().join("home/.claude/settings.json").is_file());
+    }
+}
+
+#[test]
+fn narrowed_skills_do_not_read_the_other_provider_config() {
+    let root = tempfile::tempdir().unwrap();
+    let mut command = env(root.path(), &["claude", "codex"]);
+    let codex = root.path().join("home/.codex");
+    fs::create_dir(&codex).unwrap();
+    fs::write(codex.join("config.toml"), "[broken").unwrap();
+    let report = result(
+        &command
+            .args(["setup", "--yes", "--agent", "claude", "--json"])
+            .output()
+            .unwrap(),
+    );
+    assert_eq!(report["steps"][0]["outcome"], "ready");
+    assert_eq!(report["steps"][1]["outcome"], "ready");
+    assert_eq!(
+        fs::read_to_string(codex.join("config.toml")).unwrap(),
+        "[broken"
+    );
+}
+
+#[test]
+fn codex_disabled_skill_is_unavailable_in_setup_plan() {
+    let root = tempfile::tempdir().unwrap();
+    let mut command = env(root.path(), &["codex"]);
+    let codex = root.path().join("home/.codex");
+    fs::create_dir(&codex).unwrap();
+    fs::write(
+        codex.join("config.toml"),
+        "[[skills.config]]\nname = 'azami-member'\nenabled = false\n",
+    )
+    .unwrap();
+    let output = command
+        .args(["--lang", "en", "setup", "--yes", "--agent", "codex"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(5), "{output:?}");
+    let plan = String::from_utf8(output.stderr).unwrap();
+    assert!(plan.contains("[-] Skills (codex)"), "{plan}");
+    assert!(plan.contains("[x] Hooks (codex)"), "{plan}");
+    assert!(codex.join("hooks.json").is_file());
+}
+
+#[test]
+fn pending_combined_takes_precedence_over_a_promoted_client() {
+    use azami_config::{
+        CredentialKeyring, CredentialStore, CredentialTarget, KeyringError, SecretString,
+    };
+    struct FileOnly;
+    impl CredentialKeyring for FileOnly {
+        fn read(&self, _: &CredentialTarget) -> Result<Option<SecretString>, KeyringError> {
+            Err(KeyringError::Unavailable)
+        }
+        fn write(&self, _: &CredentialTarget, _: &SecretString) -> Result<(), KeyringError> {
+            Err(KeyringError::Unavailable)
+        }
+    }
+    let root = tempfile::tempdir().unwrap();
+    let mut command = env(root.path(), &["claude"]);
+    let origin = "https://127.0.0.1:9";
+    let config = root.path().join("config/azami");
+    fs::create_dir_all(&config).unwrap();
+    fs::write(
+        config.join("config.toml"),
+        format!("version = 1\nserver_url = '{origin}'\n"),
+    )
+    .unwrap();
+    let store = CredentialStore::new(Some(root.path().join("data/azami/credentials")), FileOnly);
+    store
+        .save_client(origin, SecretString::from("fixture-client"))
+        .unwrap();
+    let record = SecretString::from(
+        serde_json::json!({
+            "scopes": "Both", "replace": false, "start_id": "test",
+            "proof": null, "operator": null, "worker": "fixture-only",
+            "replace_node": null, "attempt_id": "fixture-attempt", "effects": [],
+            "complete_started": true, "active": true
+        })
+        .to_string(),
+    );
+    store
+        .lock_pending_enrollment(origin)
+        .unwrap()
+        .save(&record)
+        .unwrap();
+    let report = result(
+        &command
+            .args(["setup", "--yes", "--agent", "claude", "--json"])
+            .output()
+            .unwrap(),
+    );
+    assert_eq!(
+        report["registration_commands"],
+        serde_json::json!([format!("azami login '{origin}' --with-worker")])
+    );
+}
+
+#[test]
+fn server_choice_reports_worker_bound_to_another_origin() {
+    let root = tempfile::tempdir().unwrap();
+    let mut command = env(root.path(), &["claude"]);
+    let saved = root.path().join("config/azami/worker-origin");
+    fs::create_dir_all(saved.parent().unwrap()).unwrap();
+    azami_config::save_worker_origin(&saved, "https://127.0.0.1:8").unwrap();
+    let (mut terminal, mut child) =
+        spawn_setup(command.args(["--lang", "en", "setup", "--agent", "claude"]));
+    terminal.wait_output(&mut child, "Esc Cancel");
+    review(&mut terminal, &mut child, "en");
+    terminal.send(b"\r");
+    terminal.wait_output(&mut child, "https://127.0.0.1:8");
+    terminal.send(b"https://127.0.0.1:9\r");
+    let menu = terminal.wait_output(&mut child, "press Enter to skip.");
+    assert!(menu.contains("enrollment_worker_origin_changed"), "{menu}");
+    assert!(menu.contains("1. Operator login"), "{menu}");
+    assert!(!menu.contains("2. Worker registration"), "{menu}");
+    terminal.send(b"\r");
+    let output = pairing_terminal::finish(child);
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        azami_config::load_worker_origin(&saved).unwrap(),
+        "https://127.0.0.1:8"
+    );
+}
+
+#[test]
+fn setup_keeps_its_selected_language_for_the_final_error() {
+    let root = tempfile::tempdir().unwrap();
+    let mut command = env(root.path(), &["claude"]);
+    let (mut terminal, mut child) = spawn_setup(
+        command
+            .env("AZAMI_LANG", "en")
+            .args(["setup", "--agent", "claude"]),
+    );
+    terminal.wait_output(&mut child, "Esc Cancel");
+    terminal.send(b"\t");
+    terminal.wait_output(&mut child, "Esc 中止");
+    let plan = review(&mut terminal, &mut child, "ja");
+    assert!(plan.contains("次回は AZAMI_LANG が優先"), "{plan}");
+    terminal.send(b"\r");
+    terminal.wait_output(&mut child, "Server の HTTPS URL");
+    terminal.send(b"not-a-url\r");
+    let diagnostic = terminal.wait_output(&mut child, "retry_safe: false");
+    assert!(
+        diagnostic.contains("enrollment_origin_mismatch"),
+        "{diagnostic}"
+    );
+    assert!(
+        !diagnostic.contains("effective Server origin"),
+        "{diagnostic}"
+    );
+    assert!(
+        diagnostic.contains("有効なサーバーの origin"),
+        "{diagnostic}"
+    );
+    assert_eq!(pairing_terminal::finish(child).status.code(), Some(2));
     assert!(root.path().join("home/.claude/settings.json").is_file());
 }

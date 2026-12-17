@@ -375,14 +375,48 @@ async fn setup_registers_worker_over_private_tls_and_saved_credential_starts_wor
         requester.wait_output(&mut setup, "Enter Install and save");
         assert!(!fixture_home.join(".claude/settings.json").exists());
         requester.send(b"\r");
-        let menu = requester.wait_output(&mut setup, "press Enter to skip.");
-        assert!(menu.contains("Hooks (claude): ready"), "{menu}");
-        assert!(menu.contains("3. Operator and Worker"), "{menu}");
+        let review = requester.wait_output(&mut setup, "Server HTTPS URL");
+        assert!(review.contains("Hooks (claude): ready"), "{review}");
         assert!(fixture_home.join(".claude/settings.json").is_file());
-        requester.send(b"2\r");
-        requester.wait_output(&mut setup, "Server HTTPS URL");
         assert!(!fixture_home.join("data/azami/credentials").exists());
         requester.send(format!("{origin}\r").as_bytes());
+        let menu = requester.wait_output(&mut setup, "press Enter to skip.");
+        assert!(menu.contains("3. Operator and Worker"), "{menu}");
+        assert!(!fixture_home.join("data/azami/credentials").exists());
+        requester.send(b"2\r");
+        requester.wait_output(&mut setup, "Waiting for approval.");
+        nix::sys::signal::kill(
+            nix::unistd::Pid::from_raw(setup.id().try_into().unwrap()),
+            nix::sys::signal::Signal::SIGINT,
+        )
+        .unwrap();
+        let resumed_command = format!("azami worker join '{}' --code", origin);
+        let interruption = requester.wait_output(&mut setup, &resumed_command);
+        assert!(
+            interruption.contains("Registration stopped"),
+            "{interruption}"
+        );
+        assert!(finish(setup).status.success());
+        assert!(fixture_home.join(".claude/settings.json").is_file());
+
+        let mut setup = spawn(
+            azami_command(&fixture_home)
+                .env("PATH", &fixture_bin)
+                .args(["--lang", "en", "setup", "--agent", "claude"]),
+            &requester,
+        );
+        requester.wait_output(&mut setup, "Esc Cancel");
+        requester.send(b"\r");
+        requester.wait_output(&mut setup, "Enter Install and save");
+        requester.send(b"\r");
+        requester.wait_output(&mut setup, "Server HTTPS URL");
+        requester.send(format!("{origin}\r").as_bytes());
+        let menu = requester.wait_output(&mut setup, "press Enter to skip.");
+        assert!(
+            menu.contains("1. Resume registration · Worker registration"),
+            "{menu}"
+        );
+        requester.send(b"1\r");
         let issued = requester.wait_output(&mut setup, "Waiting for approval.");
         let field = |prefix: &str| {
             issued
@@ -405,8 +439,14 @@ async fn setup_registers_worker_over_private_tls_and_saved_credential_starts_wor
         approval.send(format!("{}\r", field("Verification phrase ")).as_bytes());
         approval.wait_output(&mut approve, "Approve these changes? [y/N]");
         approval.send(b"y\r");
+        approval.wait_output(
+            &mut approve,
+            "Approved. The requester can finish registration.",
+        );
         assert!(finish(approve).status.success());
-        let registered = requester.wait_output(&mut setup, "Register Worker Node ");
+        // A resumed attempt can have a longer polling delay after a SlowDown.
+        let registered =
+            requester.wait_output_for(&mut setup, "Register Worker Node ", Duration::from_secs(25));
         assert!(finish(setup).status.success());
         registered
             .lines()

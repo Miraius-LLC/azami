@@ -373,6 +373,7 @@ pub fn save_user_language(
         }
         Err(error) => return Err(error),
     };
+    let original = permissions.as_ref().map(|_| source.clone());
     let invalid = |error| io::Error::new(io::ErrorKind::InvalidData, error);
     let version = decode::<VersionHeader>(&path, &source)
         .map_err(invalid)?
@@ -393,13 +394,19 @@ pub fn save_user_language(
         let start = usize::from(source.starts_with('\u{feff}')) * '\u{feff}'.len_utf8();
         source.insert_str(start, &format!("lang = {value}\n"));
     }
-    write_config_atomically(&path, source.as_bytes(), permissions)
+    write_config_atomically(
+        &path,
+        source.as_bytes(),
+        permissions,
+        Some(original.as_deref()),
+    )
 }
 
 fn write_config_atomically(
     path: &Path,
     bytes: &[u8],
     permissions: Option<fs::Permissions>,
+    original: Option<Option<&str>>,
 ) -> io::Result<()> {
     use io::Write as _;
 
@@ -418,12 +425,44 @@ fn write_config_atomically(
         }
         file.write_all(bytes)?;
         file.sync_all()?;
-        fs::rename(&staged, path)
+        match original {
+            Some(original) => {
+                publish_user_config_if_current(path, original, || fs::rename(&staged, path))
+            }
+            None => fs::rename(&staged, path),
+        }
     })();
     if write.is_err() {
         let _ = fs::remove_file(staged);
     }
     write
+}
+
+/// Publish a staged user configuration only if its source is still current.
+/// Serialize cooperating writers on the directory so replacement of the file
+/// cannot release the lock or leave a second state file.
+pub fn publish_user_config_if_current(
+    path: &Path,
+    original: Option<&str>,
+    publish: impl FnOnce() -> io::Result<()>,
+) -> io::Result<()> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "Invalid configuration path"))?;
+    let directory = fs::File::open(parent)?;
+    directory.lock()?;
+    let current = match fs::read_to_string(path) {
+        Ok(contents) => Some(contents),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(error) => return Err(error),
+    };
+    if current.as_deref() != original {
+        return Err(io::Error::new(
+            io::ErrorKind::WouldBlock,
+            "User configuration changed while preparing the update. Review it and retry.",
+        ));
+    }
+    publish()
 }
 
 /// Load the policy relative to a Git root already identified by the host.

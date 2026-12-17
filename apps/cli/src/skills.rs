@@ -261,7 +261,7 @@ pub fn probe_agent(agent: Agent) -> Result<bool, SkillsError> {
 
 /// Check the installed skill paths with the standalone status checks.
 pub fn inspect_agent_skills(agent: Agent) -> Result<(), SkillsError> {
-    storage::Context::environment()?.inspect(agent)
+    storage::Context::environment(Some(agent))?.inspect(agent)
 }
 
 /// Execute without server, Worker, or provider configuration mutation.
@@ -302,7 +302,11 @@ pub fn execute_to(
         }
         return Ok(());
     }
-    let context = storage::Context::environment()?;
+    let selected = match command {
+        SkillsCommand::Install { agent } | SkillsCommand::Uninstall { agent } => agent,
+        _ => None,
+    };
+    let context = storage::Context::environment(selected)?;
     let result = context.run(command, |agent, path, notice| {
         if !show_notices {
             return;

@@ -48,7 +48,7 @@ pub(super) fn select(
     initial_language: Language,
 ) -> io::Result<Option<Vec<bool>>> {
     let mut screen = Screen::open(io::stderr())?;
-    let style = Style::detect(io::stdout().is_terminal(), Background::Terminal);
+    let style = Style::detect(io::stderr().is_terminal(), Background::Terminal);
     let mut selected = steps.iter().map(Step::available).collect::<Vec<_>>();
     let mut focus = if steps.is_empty() {
         0
@@ -253,7 +253,7 @@ fn review(
             .iter()
             .zip(selected)
             .filter(|&(_, checked)| *checked)
-            .map(|(step, _)| format!("  {}", step.component.label(language))),
+            .map(|(step, _)| format!("  {}", step.review_label(language))),
     );
     if rows.len() == 1 {
         rows.push(format!("  {}", text("review-none")));
@@ -269,18 +269,22 @@ fn review(
     );
     if rows.len() == config_heading + 1 {
         rows.push(format!("  {}", text("review-none")));
+    } else if let Ok(value) = std::env::var("AZAMI_LANG")
+        && !value.trim().is_empty()
+        && Language::from_locale(&value).unwrap_or_default() != language
+    {
+        rows.push(text("review-language-override"));
     }
     let mut top = 0usize;
     loop {
         let size = rustix::termios::tcgetwinsize(io::stderr())?;
         let height = size.ws_row;
-        let header = u16::from(height > 1);
-        let controls = footer(
-            &text("review-controls"),
-            size.ws_col,
-            height.saturating_sub(header + 1),
-        );
-        let body = usize::from(height.saturating_sub(header + controls.len() as u16).max(1));
+        let controls = fit_lines(&text("review-controls"), size.ws_col);
+        let available = height.saturating_sub(controls.len() as u16);
+        // Reserve a section heading and at least one item before allowing Apply.
+        let ready = size.ws_col != 0 && available >= 2;
+        let header = u16::from(available > 2);
+        let body = usize::from(available.saturating_sub(header));
         let lines = rows
             .iter()
             .flat_map(|line| fit_lines(line, size.ws_col))
@@ -297,10 +301,20 @@ fn review(
                 SetAttribute(Attribute::Reset)
             )?;
         }
-        for (row, line) in lines.iter().skip(top).take(body).enumerate() {
-            queue!(output, MoveTo(0, header + row as u16), Print(line))?;
+        if ready {
+            for (row, line) in lines.iter().skip(top).take(body).enumerate() {
+                queue!(output, MoveTo(0, header + row as u16), Print(line))?;
+            }
+            draw_footer(output, height, &controls)?;
+        } else {
+            for (row, line) in fit_lines(&text("review-resize"), size.ws_col)
+                .iter()
+                .take(usize::from(height))
+                .enumerate()
+            {
+                queue!(output, MoveTo(0, row as u16), Print(line))?;
+            }
         }
-        draw_footer(output, height, &controls)?;
         output.flush()?;
         if let Event::Key(key) = event::read()?
             && key.kind != KeyEventKind::Release
@@ -311,8 +325,11 @@ fn review(
             match key.code {
                 KeyCode::Up => top = top.saturating_sub(1),
                 KeyCode::Down => top = (top + 1).min(bottom),
-                KeyCode::Enter if key.kind == KeyEventKind::Press => {
-                    return Ok(ReviewAction::Apply);
+                KeyCode::Enter if key.kind == KeyEventKind::Press && ready => {
+                    let current = rustix::termios::tcgetwinsize(io::stderr())?;
+                    if (current.ws_row, current.ws_col) == (size.ws_row, size.ws_col) {
+                        return Ok(ReviewAction::Apply);
+                    }
                 }
                 KeyCode::Backspace => return Ok(ReviewAction::Edit),
                 _ => {}

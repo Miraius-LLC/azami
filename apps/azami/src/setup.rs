@@ -81,8 +81,9 @@ impl Component {
             }
             Self::WorkerService => {
                 #[cfg(any(target_os = "macos", target_os = "linux"))]
-                if !worker_needs_enrollment()? {
-                    super::worker_service::inspect_setup_state()?;
+                {
+                    worker_needs_enrollment()?;
+                    super::worker_service::inspect_setup_state().await?;
                 }
                 Ok(())
             }
@@ -93,6 +94,7 @@ impl Component {
         self,
         non_interactive: bool,
         herdr: Option<&Path>,
+        manifest: Option<&Path>,
         json: bool,
         language: Language,
     ) -> Result<(Outcome, Option<String>), (Operation, Box<Failure>)> {
@@ -119,7 +121,9 @@ impl Component {
                 let plugins = inspect_herdr(herdr)
                     .await
                     .map_err(|error| (Operation::Detect, Box::new(error)))?;
-                return install_herdr(herdr, plugins, non_interactive)
+                let manifest =
+                    manifest.ok_or_else(|| install_error(Failure::SetupHerdrManifestMissing))?;
+                return install_herdr(herdr, plugins, manifest, non_interactive)
                     .await
                     .map_err(install_error);
             }
@@ -130,20 +134,15 @@ impl Component {
                     if worker_needs_enrollment()
                         .map_err(|error| (Operation::Detect, Box::new(error)))?
                     {
-                        return Ok((Outcome::Deferred, None));
+                        return Ok((Outcome::Deferred, Some(self.retry())));
                     }
-                    super::worker_service::run_with_output(
-                        None,
-                        &WorkerCommand::Install {
-                            executable: None,
-                            working_directory: None,
-                        },
-                        json,
-                        language,
-                        false,
-                    )
+                    return super::worker_service::setup_install(&WorkerCommand::Install {
+                        executable: None,
+                        working_directory: None,
+                    })
                     .await
-                    .map_err(install_error)?;
+                    .map(Outcome::from_worker_install)
+                    .map_err(install_error);
                 }
             }
         }
@@ -157,16 +156,40 @@ enum Outcome {
     Ready,
     Skipped,
     Disabled,
+    Preserved,
+    NotApplicable,
+    LeftStopped,
+    Unconfirmed,
     Deferred,
     Failed,
     Unavailable,
 }
 impl Outcome {
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    fn from_worker_install(
+        outcome: Option<crate::managed_worker::InstallOutcome>,
+    ) -> (Self, Option<String>) {
+        use crate::managed_worker::InstallOutcome;
+        match outcome {
+            Some(InstallOutcome::LeftStopped) => {
+                (Self::LeftStopped, Some("azami worker status".into()))
+            }
+            Some(InstallOutcome::Unconfirmed) => {
+                (Self::Unconfirmed, Some("azami worker status".into()))
+            }
+            _ => (Self::Ready, None),
+        }
+    }
+
     fn key(self) -> &'static str {
         match self {
             Self::Ready => "ready",
             Self::Skipped => "skipped",
             Self::Disabled => "disabled",
+            Self::Preserved => "preserved",
+            Self::NotApplicable => "not-applicable",
+            Self::LeftStopped => "left-stopped",
+            Self::Unconfirmed => "unconfirmed",
             Self::Deferred => "deferred",
             Self::Failed => "failed",
             Self::Unavailable => "unavailable",
@@ -195,6 +218,8 @@ struct Step {
         serialize_with = "serialize_diagnostic"
     )]
     diagnostic: Option<Failure>,
+    #[serde(skip)]
+    manifest: Option<PathBuf>,
     #[serde(skip_serializing_if = "Option::is_none")]
     next_command: Option<String>,
 }
@@ -214,12 +239,24 @@ impl Step {
             operation: None,
             path: None,
             diagnostic: None,
+            manifest: match component {
+                Component::HerdrPlugin => bundled_manifest(),
+                _ => None,
+            },
             next_command: None,
         }
     }
 
+    fn review_label(&self, language: Language) -> String {
+        let label = self.component.label(language);
+        match &self.manifest {
+            Some(manifest) => format!("{label} ({manifest:?})"),
+            None => label,
+        }
+    }
+
     fn available(&self) -> bool {
-        !matches!(self.outcome, Outcome::Unavailable)
+        !matches!(self.outcome, Outcome::Unavailable | Outcome::NotApplicable)
     }
 
     fn fail(&mut self, operation: Operation, error: Failure, herdr: Option<&Path>) {
@@ -269,6 +306,22 @@ struct Report {
     herdr_detected: bool,
     steps: Vec<Step>,
     registration_commands: Vec<String>,
+    #[serde(
+        skip_serializing_if = "Vec::is_empty",
+        serialize_with = "serialize_registration_diagnostics"
+    )]
+    registration_diagnostics: Vec<Failure>,
+}
+
+fn serialize_registration_diagnostics<S: serde::Serializer>(
+    errors: &[Failure],
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    errors
+        .iter()
+        .map(Failure::report)
+        .collect::<Vec<_>>()
+        .serialize(serializer)
 }
 
 const SERVICE_MANAGER: Option<&str> = if cfg!(target_os = "macos") {
@@ -283,9 +336,11 @@ pub(super) async fn run(
     yes: bool,
     agent: Option<Agent>,
     json: bool,
-    mut language: Language,
+    selected_language: &mut Language,
     language_explicit: bool,
 ) -> Result<(), Failure> {
+    #[allow(unused_mut)]
+    let mut language = *selected_language;
     if !yes && (json || !io::stdin().is_terminal() || !io::stderr().is_terminal()) {
         return Err(Failure::SetupTerminalRequired);
     }
@@ -297,6 +352,7 @@ pub(super) async fn run(
         herdr_detected: herdr.is_some(),
         steps: Vec::new(),
         registration_commands: Vec::new(),
+        registration_diagnostics: Vec::new(),
     };
     for provider in [Agent::Claude, Agent::Codex]
         .into_iter()
@@ -330,10 +386,32 @@ pub(super) async fn run(
         }
     }
     for step in &mut report.steps {
-        if step.available()
-            && let Err(error) = step.component.inspect(herdr.as_deref()).await
-        {
+        if !step.available() {
+            continue;
+        }
+        let inspected = step
+            .component
+            .inspect(herdr.as_deref())
+            .await
+            .and_then(|()| {
+                if matches!(step.component, Component::HerdrPlugin) && step.manifest.is_none() {
+                    return Err(Failure::SetupHerdrManifestMissing);
+                }
+                Ok(())
+            });
+        if let Err(error) = inspected {
+            let optional = matches!(step.component, Component::WorkerService)
+                && matches!(
+                    error,
+                    Failure::Service(
+                        azami_cli::ServiceFailure::ProviderUnavailable
+                            | azami_cli::ServiceFailure::ManagerUnavailable
+                    )
+                );
             step.fail(Operation::Detect, error, herdr.as_deref());
+            if optional {
+                step.outcome = Outcome::NotApplicable;
+            }
         }
     }
     #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -341,6 +419,15 @@ pub(super) async fn run(
     let selected = if yes {
         if !json {
             show_detection(&report, language);
+            eprintln!("{}", setup_message(language, "review-install"));
+            for step in &report.steps {
+                let label = step.review_label(language);
+                if let Some(reason) = step.reason(language) {
+                    eprintln!("  [-] {label}: {reason}");
+                } else {
+                    eprintln!("  [x] {label}");
+                }
+            }
         }
         report.steps.iter().map(Step::available).collect()
     } else {
@@ -359,6 +446,7 @@ pub(super) async fn run(
                 selected
             };
             language = preferences::display_language(&preferences, language);
+            *selected_language = language;
             eprintln!("{}", setup_message(language, "applying"));
             for preference in preferences {
                 if let Err(error) = preference.save_if_changed() {
@@ -379,7 +467,13 @@ pub(super) async fn run(
             eprintln!("  … {}", component.label(language));
         }
         match component
-            .install(yes, herdr.as_deref(), json, language)
+            .install(
+                yes,
+                herdr.as_deref(),
+                step.manifest.as_deref(),
+                json,
+                language,
+            )
             .await
         {
             Ok((outcome, next_command)) => {
@@ -390,10 +484,27 @@ pub(super) async fn run(
         }
     }
     #[cfg(any(target_os = "macos", target_os = "linux"))]
-    let registration = registration::Registration::detect();
+    let mut default_origin = registration::default_origin();
     #[cfg(any(target_os = "macos", target_os = "linux"))]
-    {
-        report.registration_commands = registration.commands();
+    if yes {
+        match &default_origin {
+            Ok(origin) => {
+                let plan = match origin {
+                    Some(origin) => registration::Registration::inspect(origin).await,
+                    None => registration::Registration::missing(
+                        std::env::var_os(azami_config::CLIENT_TOKEN_ENV).is_none(),
+                        true,
+                    ),
+                };
+                report.registration_commands = plan.commands(origin.as_deref());
+                report.registration_diagnostics = plan.diagnostics;
+            }
+            Err(_) => {
+                if let Err(error) = std::mem::replace(&mut default_origin, Ok(None)) {
+                    report.registration_diagnostics.push(error);
+                }
+            }
+        }
     }
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     let worker_deferred = report.steps.iter().any(|step| {
@@ -403,13 +514,21 @@ pub(super) async fn run(
     let mut next_commands = Vec::new();
     for step in &report.steps {
         if step.diagnostic.is_some()
+            && !matches!(step.outcome, Outcome::NotApplicable)
             && let Some(command) = &step.next_command
             && !next_commands.contains(command)
         {
             next_commands.push(command.clone());
         }
     }
-    let failure = if next_commands.is_empty() {
+    for error in &report.registration_diagnostics {
+        for command in error.report().next_commands {
+            if !next_commands.iter().any(|next| next == command) {
+                next_commands.push(command.into());
+            }
+        }
+    }
+    let failure = if next_commands.is_empty() && report.registration_diagnostics.is_empty() {
         None
     } else {
         Some(Failure::SetupIncomplete {
@@ -471,35 +590,41 @@ pub(super) async fn run(
     drop(output);
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     let registration_result = if yes {
-        Ok(None)
+        Ok(registration::Offer::Commands(report.registration_commands))
     } else {
-        registration.offer(language).await
+        match default_origin {
+            Ok(origin) => registration::Registration::offer(origin.as_deref(), language).await,
+            Err(error) => Err(error),
+        }
     };
     #[cfg(any(target_os = "macos", target_os = "linux"))]
-    let registered = registration_result.as_ref().is_ok_and(Option::is_some);
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-    let registered = false;
-    if !registered && !report.registration_commands.is_empty() {
-        let mut output = io::stdout().lock();
-        writeln!(output, "\n{}", setup_message(language, "registration"))
-            .map_err(Failure::OutputFailed)?;
-        for command in report.registration_commands {
-            writeln!(output, "  {command}").map_err(Failure::OutputFailed)?;
-        }
+    for error in &report.registration_diagnostics {
+        eprintln!("{}", error.terminal_report(language));
     }
     #[cfg(any(target_os = "macos", target_os = "linux"))]
-    let registration_result =
-        match registration_result {
-            Ok(Some(
-                crate::code_enrollment::Scopes::Worker | crate::code_enrollment::Scopes::Both,
-            )) if worker_deferred => Component::WorkerService
-                .install(false, None, false, language)
-                .await
-                .map(|_| ())
-                .map_err(|(_, error)| *error),
-            Ok(_) => Ok(()),
-            Err(error) => Err(error),
-        };
+    let registration_result = match registration_result {
+        Ok(registration::Offer::Commands(commands)) if !commands.is_empty() => {
+            let mut output = io::stdout().lock();
+            writeln!(output, "\n{}", setup_message(language, "registration"))
+                .map_err(Failure::OutputFailed)?;
+            for command in commands {
+                writeln!(output, "  {command}").map_err(Failure::OutputFailed)?;
+            }
+            Ok(())
+        }
+        Ok(registration::Offer::Registered(
+            crate::code_enrollment::Scopes::Worker | crate::code_enrollment::Scopes::Both,
+        )) if worker_deferred => {
+            let step = install_worker_after_registration(language).await;
+            if let Some(error) = step.diagnostic {
+                Err(error)
+            } else {
+                Ok(())
+            }
+        }
+        Ok(_) => Ok(()),
+        Err(error) => Err(error),
+    };
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     if let Err(error) = registration_result {
         if failure.is_some() || preference_failure.is_some() {
@@ -519,6 +644,31 @@ pub(super) async fn run(
         return Err(failure.unwrap_or(error));
     }
     failure.map_or(Ok(()), Err)
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+async fn install_worker_after_registration(language: Language) -> Step {
+    let mut step = Step::new(Component::WorkerService);
+    match step
+        .component
+        .install(false, None, None, false, language)
+        .await
+    {
+        Ok((outcome, next)) => {
+            step.outcome = outcome;
+            step.next_command = next;
+        }
+        Err((operation, error)) => step.fail(operation, *error, None),
+    }
+    println!(
+        "{}: {}",
+        step.component.label(language),
+        setup_message(language, step.outcome.key())
+    );
+    if let Some(next) = &step.next_command {
+        println!("  {}: {next}", setup_message(language, "next"));
+    }
+    step
 }
 
 fn show_detection(report: &Report, language: Language) {
@@ -645,73 +795,47 @@ fn herdr_process(executable: &Path) -> tokio::process::Command {
 async fn install_herdr(
     herdr: &Path,
     list: PluginList,
+    manifest: &Path,
     non_interactive: bool,
 ) -> Result<(Outcome, Option<String>), Failure> {
-    let manifest = bundled_manifest();
-    let action = |command: &'static str| {
-        let mut process = herdr_process(herdr);
-        process.args(["plugin", command]);
-        process
-    };
     let enabled = if let Some(plugin) = list.result.plugins.first() {
         let local = plugin
             .source
             .as_ref()
-            .is_some_and(|source| source.kind == "local");
-        let replace = (local || plugin.source.is_none())
-            && manifest.as_ref().is_some_and(|manifest| {
-                manifest != &plugin.manifest_path
-                    && same_homebrew_package(&plugin.manifest_path, manifest)
-            });
-        if !replace {
-            let inaccessible = |error| Failure::SetupHerdrFailed {
-                path: plugin.manifest_path.clone(),
-                next: HERDR_STATUS_COMMAND.into(),
-                reason: SetupHerdrError::Io(error),
-            };
-            if !plugin
-                .manifest_path
-                .metadata()
-                .map_err(inaccessible)?
-                .is_file()
-            {
-                return Err(inaccessible(io::Error::from(io::ErrorKind::InvalidData)));
-            }
-            if plugin.enabled {
-                return Ok((Outcome::Ready, None));
-            }
-            if local
-                || (plugin.source.is_none() && manifest.as_ref() == Some(&plugin.manifest_path))
-            {
-                if non_interactive {
-                    return Ok((
-                        Outcome::Disabled,
-                        Some(herdr_link_command(&plugin.manifest_path, "--enabled")),
-                    ));
-                }
-                link_herdr(herdr, &plugin.manifest_path, "--enabled").await?;
+            .is_none_or(|source| source.kind == "local");
+        if !local
+            || (plugin.manifest_path != manifest
+                && !same_homebrew_package(&plugin.manifest_path, manifest))
+        {
+            let next = if local {
+                herdr_link_command(&plugin.manifest_path, "--enabled")
             } else {
-                const ENABLE: &str = "herdr plugin enable azami";
-                if non_interactive {
-                    return Ok((Outcome::Disabled, Some(ENABLE.into())));
-                }
-                herdr_action(action("enable").arg("azami"), &plugin.manifest_path, ENABLE).await?;
-            }
-            return Ok((Outcome::Ready, None));
+                HERDR_STATUS_COMMAND.into()
+            };
+            return Ok((Outcome::Preserved, Some(next)));
+        }
+        if plugin.manifest_path == manifest && (plugin.enabled || non_interactive) {
+            return Ok(if plugin.enabled {
+                (Outcome::Ready, None)
+            } else {
+                (
+                    Outcome::Disabled,
+                    Some(herdr_link_command(manifest, "--enabled")),
+                )
+            });
         }
         plugin.enabled || !non_interactive
     } else {
         !non_interactive
     };
-    let manifest = manifest.ok_or(Failure::SetupHerdrManifestMissing)?;
     let flag = if enabled { "--enabled" } else { "--disabled" };
-    link_herdr(herdr, &manifest, flag).await?;
+    link_herdr(herdr, manifest, flag).await?;
     Ok(if enabled {
         (Outcome::Ready, None)
     } else {
         (
             Outcome::Disabled,
-            Some(herdr_link_command(&manifest, "--enabled")),
+            Some(herdr_link_command(manifest, "--enabled")),
         )
     })
 }
@@ -787,4 +911,22 @@ fn bundled_manifest() -> Option<PathBuf> {
         )
         .map(|directory| directory.join("herdr-plugin.toml"))
         .find_map(|manifest| manifest.canonicalize().ok().filter(|path| path.is_file()))
+}
+
+#[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
+mod tests {
+    use super::Outcome;
+    use crate::managed_worker::InstallOutcome;
+
+    #[test]
+    fn worker_install_status_keeps_stopped_and_unconfirmed_distinct() {
+        for (installer, expected) in [
+            (InstallOutcome::LeftStopped, "left-stopped"),
+            (InstallOutcome::Unconfirmed, "unconfirmed"),
+        ] {
+            let (outcome, next) = Outcome::from_worker_install(Some(installer));
+            assert_eq!(outcome.key(), expected);
+            assert_eq!(next.as_deref(), Some("azami worker status"));
+        }
+    }
 }

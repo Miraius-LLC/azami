@@ -92,7 +92,16 @@ impl Terminal {
     }
 
     pub fn wait_output(&mut self, child: &mut Child, expected: &str) -> String {
-        let until = Instant::now() + Duration::from_secs(10);
+        self.wait_output_for(child, expected, Duration::from_secs(10))
+    }
+
+    pub fn wait_output_for(
+        &mut self,
+        child: &mut Child,
+        expected: &str,
+        timeout: Duration,
+    ) -> String {
+        let until = Instant::now() + timeout;
         let mut bytes = Vec::new();
         loop {
             bytes.extend(self.read_output());

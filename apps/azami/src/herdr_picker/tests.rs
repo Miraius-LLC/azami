@@ -474,3 +474,42 @@ async fn specific_pane_failures_replace_the_generic_empty_message() {
         );
     }
 }
+
+#[test]
+fn settings_prefers_one_line_mark_when_the_full_mark_would_hide_help() {
+    let mut popup = popup();
+    popup.tab = Tab::Settings;
+    popup.open_shortcuts = Some(Vec::new());
+    let settings = popup.settings.as_mut().unwrap();
+    settings.endpoint = Some(format!("https://{}.example.invalid", "long.".repeat(43)));
+    settings.endpoint_source = Some("the selected profile ".repeat(6));
+    let catalog = product_catalog(Language::English).unwrap();
+    let mut narrow = Vec::new();
+    terminal::draw(
+        &mut narrow,
+        &popup,
+        &catalog,
+        Language::English,
+        68,
+        20,
+        Style::PLAIN,
+    )
+    .unwrap();
+    let narrow = String::from_utf8(narrow).unwrap();
+    let mut wide = Vec::new();
+    terminal::draw(
+        &mut wide,
+        &popup,
+        &catalog,
+        Language::English,
+        68,
+        30,
+        Style::PLAIN,
+    )
+    .unwrap();
+    let wide = String::from_utf8(wide).unwrap();
+    assert!(wide.contains('⢹'), "{wide}");
+    assert!(!narrow.contains('⢹'), "{narrow}");
+    assert!(narrow.contains("Open without a binding"), "{narrow}");
+    assert!(narrow.contains("To add a shortcut"), "{narrow}");
+}
