@@ -31,10 +31,10 @@ Keep `result.task_id` and `result.command_id`. Put the request in `--summary`, l
 ## Watch and read
 
 ```sh
-azami --json task wait --team '[TEAM ID]' --progress
+azami --json task wait -p
 ```
 
-Review the Result, close accepted work, then continue with the `--after` wait in `result.next_commands`. Use `result.body_read_command` when present.
+This watches all open Tasks. Add `--team` for ambiguous seating. Review Results, close accepted work, and repeat the wait. Use `result.body_read_command` when present.
 
 Before retrying, check the original Receipt in `azami team show`. If still uncertain, ask the owning Operator. A Report cannot substitute for a Receipt.
 

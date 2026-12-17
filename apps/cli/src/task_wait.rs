@@ -22,7 +22,7 @@ pub struct TaskWaitArgs {
     /// Also return on unseen progress; this does not mean the Task is complete.
     #[arg(short = 'p', long)]
     pub progress: bool,
-    /// Resume from next_cursor. When Task IDs are omitted, skip already returned Results too.
+    /// Resume from next_cursor. Use 0 to replay an all-open wait without saving its position.
     #[arg(long)]
     pub after: Option<String>,
 }
@@ -108,6 +108,9 @@ impl TaskWaitArgs {
         let Some(raw) = self.after.as_deref() else {
             return Ok(0);
         };
+        if raw == "0" {
+            return Ok(0);
+        }
         serde_json::from_str::<OpenCursor>(raw)
             .ok()
             .filter(|cursor| {
@@ -126,6 +129,7 @@ impl TaskWaitArgs {
         mut output: impl Write,
         json: bool,
         language: Language,
+        remember_position: bool,
     ) -> Result<(), Failure> {
         let report = reply
             .report
@@ -151,7 +155,7 @@ impl TaskWaitArgs {
             previous_sequence: reply.previous_sequence,
             kind,
         };
-        let next = self.open_wait_command(Some(&cursor), json);
+        let next = self.open_wait_command((!remember_position).then_some(cursor.as_str()), json);
         let close = (kind == "result").then(|| {
             format!(
                 "azami task close {} --team={}",
@@ -629,8 +633,14 @@ mod tests {
             ),
         ] {
             let mut output = Vec::new();
-            args.write_open_match(reply(ReportKind::Result), &mut output, false, language)
-                .unwrap();
+            args.write_open_match(
+                reply(ReportKind::Result),
+                &mut output,
+                false,
+                language,
+                false,
+            )
+            .unwrap();
             let text = String::from_utf8(output).unwrap();
             assert!(text.contains(close));
             assert!(text.contains("azami task close 'task:a' --team='run:test'"));
@@ -640,8 +650,14 @@ mod tests {
             assert!(report.message.contains(empty), "{report:?}");
             assert_eq!(report.next_commands.len(), 2);
             output = Vec::new();
-            args.write_open_match(reply(ReportKind::Result), &mut output, true, language)
-                .unwrap();
+            args.write_open_match(
+                reply(ReportKind::Result),
+                &mut output,
+                true,
+                language,
+                false,
+            )
+            .unwrap();
             let result: serde_json::Value = serde_json::from_slice(&output).unwrap();
             assert_eq!(
                 result["result"]["next_commands"][0],
@@ -668,12 +684,19 @@ mod tests {
             &mut output,
             true,
             Language::English,
+            true,
         )
         .unwrap();
         let json: serde_json::Value = serde_json::from_slice(&output).unwrap();
         let result = &json["result"];
         assert_eq!(result["kind"], "progress");
         assert_eq!(result["next_commands"].as_array().unwrap().len(), 1);
+        assert!(
+            !result["next_commands"][0]
+                .as_str()
+                .unwrap()
+                .contains("--after")
+        );
         args.after = Some(result["next_cursor"].as_str().unwrap().to_owned());
         assert_eq!(args.open_wait_after(&args.actor).unwrap(), 18);
         let rejected = args.open_wait_failure(Failure::OpenTaskWaitCoordinator);

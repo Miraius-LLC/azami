@@ -1626,6 +1626,13 @@ message ReadOpenTaskWait {
   int64 after = 1;
   bool progress = 2;
   uint32 hold_ms = 3;
+  // The legacy after field stays zero when resuming from a local checkpoint.
+  OpenTaskWaitPosition checkpoint = 4;
+}
+
+message OpenTaskWaitPosition {
+  int64 sequence = 1;
+  bytes history_proof = 2;
 }
 
 message OpenTaskWait {
@@ -1633,6 +1640,7 @@ message OpenTaskWait {
   uint64 previous_sequence = 2;
   bool has_open_tasks = 3;
   bool held = 4;
+  bytes history_proof = 5;
 }
 
 message WaitReportVisit {
