@@ -206,42 +206,38 @@ Check that the running build reported in the startup log matches the staged
 artifact.
 
 [Set the effective client origin](#verify-client-destinations) to the new
-deployment in every Worker and CLI context. Prepare the Operator terminal
-before pairing any Worker.
+deployment in every Worker and CLI context. Preserve the old credentials,
+Worker configuration, and launch environment for rollback.
 
-1. Obtain the Client token provisioned for the new Server. Use the
-   deployment's protected Operator token source.
-2. Replace the old `AZAMI_TOKEN` in the Operator terminal or launcher.
-   For commands that read the token from standard input, including
-   `worker pairing` and `worker revoke`, switch to the new protected input
-   source too. Keep the token out of command arguments and shell history.
-3. Run `azami --json config explain` in that context and verify the
-   effective `server_url` and `credential_source`. The explanation never
-   reads the separate standard input used by pairing or revocation, so
-   check that input source separately. Verify the new token and origin with
-   a successful `azami --json team list --operator`.
+1. For HTTPS, follow the [Server enrollment procedure](server.md#connect-a-worker-on-another-machine)
+   to verify the new name and port, import trust for a private CA, and
+   use code approval where supported. Use the new deployment's protected
+   bootstrap Operator token source for approval. In a requesting Operator
+   terminal, remove any old `AZAMI_TOKEN` override so the enrolled credential
+   can be selected after login.
+2. For HTTP loopback, a Server without code enrollment, or a Worker moving
+   from a different saved origin, use the
+   [legacy pairing procedure](../conventions/cli.md#legacy-worker-pairing).
+   Use the new deployment's Operator token on standard input for pairing,
+   and use the fresh pairing input for the new origin. If you use a
+   bootstrap token for ordinary Operator commands, set `AZAMI_TOKEN` to
+   the new deployment's token. Review the previous Worker enrollment and
+   its seats before confirming a replacement. Keep the old Node
+   registration and its credential for rollback.
+3. Run `azami --json config explain` in each CLI context. Verify the new
+   `server_url` and, in the Operator terminal, `credential_source`. Check
+   the protected input source for commands that read a token from stdin,
+   including legacy pairing and Worker revocation, separately.
+4. Run `azami setup` in each client account to refresh the local agent
+   integrations and any managed Worker service. For a foreground Worker,
+   leave managed service installation unselected and run `azami worker start`.
+   Use [the first Team procedure](../getting-started.md) to verify
+   pane readiness and seating. Check that the new Server logs a connection
+   for each enrolled Node and that `azami --json pane list --operator`
+   shows the expected Nodes and panes.
 
-Then run `azami worker pairing NEW_ORIGIN` from the Operator terminal.
-In each Worker context, run `azami worker join NEW_ORIGIN` and enter the
-fresh pairing input when prompted. Worker join does not save the Operator's
-Client token.
-Follow [Worker enrollment](../getting-started.md#enroll-and-start-a-worker) and the
-[replacement rules](../conventions/cli.md#setup-and-remote-access) if the
-client already holds an enrollment. Verify the saved server origin and
-new Node in the join confirmation. Joining updates the selected origin
-and stores a separate credential for the new origin. Keep the old Node
-registration and credential available for rollback. Start each Worker
-through exactly one of the foreground or
-[managed service](../worker-service.md#install-and-inspect) paths.
-
-Install hooks and refresh bundled skills on each client. Use the
-[pane setup and first Team procedure](../getting-started.md) to verify
-pane readiness and seating. Confirm the new server logs a connection for
-each Node ID reported by pairing and that `azami --json pane list --operator`
-in the configured Operator terminal shows the expected Nodes and panes.
 Create new Teams with `azami team create NAME` using the updated Formation
-definitions. Use the new Team IDs and seats before resuming agents. Keep the old
-origin, Worker configuration and credentials for rollback to the old deployment.
+definitions. Use the new Team IDs and seats before resuming agents.
 
 ## Verify client destinations
 
