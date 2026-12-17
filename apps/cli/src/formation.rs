@@ -1185,8 +1185,8 @@ pub struct CreateTaskArgs {
     /// State what must be true before accepting the result. Repeat for each condition.
     #[arg(long, required = true)]
     acceptance: Vec<String>,
-    /// Use this command ID for the write.
-    #[arg(long)]
+    /// With no --team, look up this command ID without creating a Task.
+    #[arg(long, short = 'c')]
     command_id: Option<String>,
 }
 

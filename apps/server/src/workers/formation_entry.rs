@@ -1,5 +1,6 @@
 use std::{
     collections::{HashMap, hash_map::Entry},
+    sync::atomic::{AtomicBool, AtomicUsize, Ordering},
     time::{Duration, Instant},
 };
 
@@ -502,12 +503,34 @@ impl WorkerTransport {
         };
         let selected_team = scope.team.as_ref().map(|value| RunId(value.clone()));
         let authorization_scope = team_name.as_ref().map(|_| scope.clone());
+        let missing_task_coordinators = AtomicUsize::new(0);
+        let full_task = match (scope.route, scope.targets.as_slice()) {
+            (Route::TaskRead, [task]) if azami_formation::ShortReference::parse(task).is_none() => {
+                Some(azami_formation::TaskId(task.clone()))
+            }
+            _ => None,
+        };
+        let record_missing_task = |run: &azami_formation::Run, role: &azami_formation::RoleId| {
+            if role == &run.start_facts().definition.coordinator
+                && full_task
+                    .as_ref()
+                    .is_some_and(|task| run.task(task).is_none())
+            {
+                missing_task_coordinators.fetch_add(1, Ordering::Relaxed);
+            }
+        };
         let authorize = |run: &azami_formation::Run,
                          member: &azami_formation::MemberId,
                          role: &azami_formation::RoleId| {
-            authorization_scope
-                .as_ref()
-                .is_none_or(|scope| scope.permits_named_team(run, member, role, &binding))
+            authorization_scope.as_ref().is_none_or(|scope| {
+                let permitted = scope.permits_named_team(run, member, role, &binding);
+                if !permitted {
+                    // Keep named Team eligibility unchanged. An existing match
+                    // takes precedence over a missing Task in another Team.
+                    record_missing_task(run, role);
+                }
+                permitted
+            })
         };
         let short_targets = matches!(
             scope.route,
@@ -618,6 +641,18 @@ impl WorkerTransport {
                     super::member_binding_rejected()
                 }));
             };
+            // Both callbacks count only current seats verified by the storage
+            // query. Match one coordinator without weakening Team selection.
+            let solely_missing = if team_name.is_some() {
+                placements.is_empty()
+            } else {
+                placements.len() == 1
+            };
+            if solely_missing && missing_task_coordinators.load(Ordering::Relaxed) == 1 {
+                return Ok(Err(ConnectError::failed_precondition(
+                    "assignment_not_found",
+                )));
+            }
             if let Some(name) = &team_name {
                 match select_named_team(
                     name,
@@ -697,7 +732,6 @@ impl WorkerTransport {
                         | Route::TeamList
                         | Route::PaneList
                 );
-                use std::sync::atomic::{AtomicBool, Ordering};
                 let has_directory_owner = AtomicBool::new(false);
                 self.storage
                     .with_member_entry_task_targets(
@@ -718,6 +752,9 @@ impl WorkerTransport {
                                 has_directory_owner.fetch_or(coordinator, Ordering::Relaxed);
                                 true
                             } else {
+                                if team_name.is_none() {
+                                    record_missing_task(run, &placement.seat.role);
+                                }
                                 operation_authorized(
                                     &scope,
                                     run,
