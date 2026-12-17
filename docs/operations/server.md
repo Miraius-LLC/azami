@@ -495,11 +495,23 @@ After readiness succeeds, set `AZAMI_SERVER_URL` in the Operator terminal
 to an HTTPS origin using the certificate's DNS name and the client-facing
 port. Use the same origin for the Worker. When publishing on loopback,
 arrange for the certificate name to reach that bind from the local
-client or use a TCP forwarder. For a private CA, first import its CA
-certificate for this origin as described in
-[Worker enrollment](#connect-a-worker-on-another-machine). With
-`operator_token_file` set to the private bootstrap token file on the Operator
-machine, verify authenticated access before approving the first registration.
+client or use a TCP forwarder.
+
+For a private CA, set `tls_ca` to its mounted certificate path in the
+container, such as `/run/azami/tls/ca.pem`. From a shell on the Docker
+host with `AZAMI_SERVER_URL` set to the same origin, run the CLI inside
+the running Server container as with the readiness probe. Save the output
+on the host and import the file as described in
+[Worker enrollment](#connect-a-worker-on-another-machine).
+
+```sh
+docker exec CONTAINER_ID azami server trust-export "$AZAMI_SERVER_URL" \
+  --config /run/azami/server.toml > azami-trust.json
+```
+
+With `operator_token_file` set to the private bootstrap token file on the
+Operator machine, verify authenticated access before approving the first
+registration.
 
 ```sh
 AZAMI_TOKEN="$(cat "$operator_token_file")" azami --json pane list --operator
