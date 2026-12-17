@@ -3,10 +3,9 @@
 ### Requirement: Close enrollment authority during backup recovery
 
 Planned replacement MAY reuse a verified final registry. Recovery from
-a backup outside that handoff SHALL use the
-[deployment recovery procedure](../../../../../docs/operations/server.md#enrollment-after-server-replacement-or-restore)
-and keep authorization, subscriptions, and activation closed as required
-by that procedure.
+a backup outside that handoff SHALL keep authorization, subscriptions,
+and activation closed until the deployment Operator resets restored
+enrollment authority.
 
 #### Scenario: Restore an old backup and then restart
 

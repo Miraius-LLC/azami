@@ -9,6 +9,24 @@ registration are separate commands. This gives multi-machine deployments
 a common onboarding path while leaving workload movement and cluster
 management to later work. [Research and current setup inventory](../../../docs/research/operator-code-authentication.md)
 
+## Provisioned trust for existing Worker pairing
+
+On the Server host, `azami server trust-export SERVER` uses the public
+certificate file selected by `tls_ca`. The export contains the canonical
+HTTPS origin and the public CA certificates. Obtain the file from the
+Server administrator through a channel whose identity you already trust.
+On the Worker host, `azami worker trust-import FILE` saves the CA for that
+origin under the Worker's account and reports the selected origin.
+
+Existing pairing, Worker startup and short-code enrollment select the saved
+CA only for the exact HTTPS origin, including its port. The short-code
+client uses those roots on its anonymous handshake and subsequent RPCs. Rustls verifies the certificate
+chain, identity, and validity normally. If a provisioned CA fails to
+verify the endpoint, the connection fails before sending the pairing
+input or Worker credential. Origins with no provisioned CA use the
+existing transport policy. Restart uses the same enrolled credential
+and Node identity.
+
 ## Local setup
 
 After binary installation or package upgrade, `azami setup` detects
@@ -383,8 +401,10 @@ authority is not made safe by rotating the approver's token alone.
 
 #### Planned replacement and backup recovery
 
-Use the [deployment recovery procedure](../../../docs/operations/server.md#enrollment-after-server-replacement-or-restore)
-for continuity and recovery. Its gate applies only to backup recovery.
+A planned replacement may reuse the verified final registry. Recovery from
+an earlier backup requires the
+[enrollment recovery gate](specs/central-server-deployment/spec.md#requirement-close-enrollment-authority-during-backup-recovery).
+The registry work will document how to reset restored authority before deployment.
 
 ### First-release trust
 

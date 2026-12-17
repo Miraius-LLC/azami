@@ -77,7 +77,7 @@ health_port = 7421
 
 To use the same file for personal and server settings:
 
-1. Move any `listen`, `health_port`, `tls_cert`, and `tls_key` entries
+1. Move any `listen`, `health_port`, `tls_cert`, `tls_key`, and `tls_ca` entries
    into `[server]`, preserving their values.
 2. Move any `database_url`, `client_token_sha256`, and
    `worker_token_sha256` entries to a protected deployment file or use

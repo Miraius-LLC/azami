@@ -30,9 +30,9 @@ use thiserror::Error;
 use tokio::time::timeout_at;
 
 use crate::{
-    ClientError, Credential, HIGHEST_WIRE_VERSION, MINIMUM_WIRE_VERSION, OriginTransport,
-    RecoveryAction, connect_failed_before_dispatch, deadline_after, negotiated_version,
-    transport_failure, validate_origin,
+    CaCertificates, ClientError, Credential, HIGHEST_WIRE_VERSION, MINIMUM_WIRE_VERSION,
+    OriginTransport, RecoveryAction, connect_failed_before_dispatch, deadline_after,
+    negotiated_version, transport_failure, validate_origin,
 };
 
 /// One negotiated short-code operation failed. Raw RPC text is never retained.
@@ -145,10 +145,16 @@ impl CodeEnrollmentClient {
         let config = ClientConfig::new(validate_origin(&origin)?);
         Ok(Self {
             origin,
-            transport: OriginTransport::new()?,
+            transport: OriginTransport::new(None)?,
             config,
             budget: Duration::from_millis(unary_deadline_ms),
         })
+    }
+
+    /// Use the deployment roots resolved for this client's exact HTTPS origin.
+    pub fn with_private_ca(mut self, ca: CaCertificates) -> Result<Self, CodeEnrollmentError> {
+        self.transport = OriginTransport::new(Some(&ca.roots))?;
+        Ok(self)
     }
 
     pub fn origin(&self) -> &str {

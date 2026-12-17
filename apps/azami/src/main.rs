@@ -1,6 +1,7 @@
 //! Assemble the application libraries into the azami executable.
 
 mod build_identity;
+mod code_enrollment;
 #[cfg(unix)]
 mod formation_entry;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -12,6 +13,7 @@ mod team_messages;
 mod worker_notices;
 mod worker_output;
 mod worker_pairing;
+mod worker_trust;
 
 use std::{
     ffi::OsString,
@@ -222,17 +224,21 @@ async fn run_invocation(
         Ok(Some(
             Command::Member(_)
                 | Command::Server {
-                    action: ServerCommand::CheckReady,
+                    action: ServerCommand::CheckReady | ServerCommand::TrustExport { .. },
                     ..
                 }
                 | Command::Config { .. }
+                | Command::Login { .. }
+                | Command::Approve { .. }
                 | Command::Operator { .. }
                 | Command::Run { .. }
                 | Command::Pane { .. }
                 | Command::Task(_)
                 | Command::Message(_)
                 | Command::Worker {
-                    action: WorkerCommand::Join { .. } | WorkerCommand::Revoke { .. },
+                    action: WorkerCommand::Join { .. }
+                        | WorkerCommand::Revoke { .. }
+                        | WorkerCommand::TrustImport { .. },
                     ..
                 }
                 | Command::Hooks { .. }
@@ -1068,6 +1074,10 @@ async fn run_command(
         }
         Command::Member(_) => Err(Failure::InvalidArguments),
         Command::Skills { action } => azami_cli::skills::execute(action, json, language),
+        Command::Server {
+            config,
+            action: ServerCommand::TrustExport { server },
+        } => worker_trust::export(config.as_deref(), &server, &mut *output),
         Command::Server { config, action } => {
             let (listen, bind_address) = match &action {
                 ServerCommand::Start {
@@ -1154,6 +1164,20 @@ async fn run_command(
         Command::Config {
             action: ConfigCommand::Explain,
         } => explain_config(json, language_option, stdin_is_terminal(), &mut *output),
+        Command::Login {
+            server,
+            with_worker,
+        } => {
+            let scopes = if with_worker {
+                code_enrollment::Scopes::Both
+            } else {
+                code_enrollment::Scopes::Operator
+            };
+            code_enrollment::register(&server, scopes, false, json, language).await
+        }
+        Command::Approve { server } => {
+            code_enrollment::approve(server.as_deref(), json, language).await
+        }
         Command::Operator { action } => {
             manage_operator_credential(action, json, language, output).await
         }
@@ -1311,6 +1335,10 @@ async fn run_command(
             let client = configured_member_client(&args.actor, &mut binding).await?;
             args.execute(&client, &mut *output, json, language).await
         }
+        Command::Worker {
+            action: WorkerCommand::TrustImport { file },
+            ..
+        } => worker_trust::import(&file, json, language, &mut *output),
         Command::Worker { config, action } => {
             run_worker(config.as_deref(), action, json, language, worker_output).await
         }
@@ -1953,6 +1981,8 @@ async fn manage_operator_credential(
                     next_command: SAVE_HELP,
                 });
             }
+            let _lock =
+                code_enrollment::lock_operator_store(&store, origin, "azami operator save")?;
             let saved = store
                 .save_client(origin, token)
                 .map_err(Failure::OperatorCredentialSave)?;
@@ -1974,6 +2004,8 @@ async fn manage_operator_credential(
             )
         }
         OperatorCommand::Forget => {
+            let _lock =
+                code_enrollment::lock_operator_store(&store, origin, "azami operator forget")?;
             let removal = store
                 .forget_client(origin)
                 .map_err(formation_configuration_failure)?;
@@ -2451,13 +2483,28 @@ async fn run_worker(
             .ok_or_else(|| worker_failure(ClientError::InvalidConfiguration))
     };
     match action {
+        WorkerCommand::TrustImport { .. } => Err(Failure::InvalidArguments),
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         WorkerCommand::Install { .. }
         | WorkerCommand::Status
         | WorkerCommand::Restart
         | WorkerCommand::Uninstall => Err(Failure::InvalidArguments),
-        WorkerCommand::Join { replace, .. } => {
+        WorkerCommand::Join {
+            replace,
+            code,
+            server,
+        } => {
             timing()?;
+            if code {
+                return code_enrollment::register(
+                    &server,
+                    code_enrollment::Scopes::Worker,
+                    replace,
+                    json,
+                    language,
+                )
+                .await;
+            }
             // Inspection also considers the previous configured origin. An
             // invalid environment override cannot veto a valid explicit join.
             let configured = resolve(local.inputs(), &environment, &Invocation::default())
@@ -2901,12 +2948,11 @@ fn enrolled_worker_client(origin: &str, unary_deadline_ms: u64) -> Result<Client
         .resolve(&target, None, None, false)
         .map_err(|_| Failure::WorkerCredentialStore)?
         .ok_or(Failure::WorkerEnrollmentMissing)?;
-    Client::new(
+    worker_trust::client(
         target.origin().as_str(),
         unary_deadline_ms,
         Credential::Worker(credential.secret),
     )
-    .map_err(worker_failure)
 }
 
 fn worker_origin_path(xdg: Option<&Path>, home: Option<&Path>) -> Option<PathBuf> {

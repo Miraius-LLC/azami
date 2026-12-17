@@ -48,6 +48,7 @@ pub struct Config {
     pub(crate) require_postgres: bool,
     pub(crate) database_url: Option<SecretString>,
     pub(crate) tls: Option<(PathBuf, PathBuf)>,
+    tls_ca: Option<PathBuf>,
     pub(crate) token_hashes: TokenHashes,
     enrollment_code_key: Option<TokenHash>,
     pub(crate) enrollment_recovery_required: bool,
@@ -162,6 +163,11 @@ impl Config {
         self.database_url_from_environment
     }
 
+    /// Public CA file selected for provisioning Workers.
+    pub fn tls_ca(&self) -> Option<&Path> {
+        self.tls_ca.as_deref()
+    }
+
     fn resolve(
         file: ServerFileConfig,
         listen: Option<String>,
@@ -251,6 +257,7 @@ impl Config {
             require_postgres,
             database_url,
             tls,
+            tls_ca: file.tls_ca,
             token_hashes,
             enrollment_code_key,
             enrollment_recovery_required,
