@@ -91,6 +91,41 @@ pub enum CredentialSource {
     ProtectedFile,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RemovalStatus {
+    Cleared,
+    Unconfirmed,
+}
+
+impl RemovalStatus {
+    fn from_result<T, E>(result: Result<T, E>) -> Self {
+        if result.is_ok() {
+            Self::Cleared
+        } else {
+            Self::Unconfirmed
+        }
+    }
+}
+
+#[derive(Debug)]
+pub struct ClientCredentialSave {
+    pub source: CredentialSource,
+    pub protected_file_cleanup: Option<RemovalStatus>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+pub struct CredentialRemoval {
+    pub keyring: RemovalStatus,
+    pub protected_file: RemovalStatus,
+}
+
+impl CredentialRemoval {
+    pub fn confirmed(self) -> bool {
+        self.keyring == RemovalStatus::Cleared && self.protected_file == RemovalStatus::Cleared
+    }
+}
+
 impl CredentialSource {
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -125,6 +160,30 @@ pub enum KeyringError {
         "The operating system keyring did not confirm the save. Check the keyring before trying again."
     )]
     WriteUnconfirmed,
+    #[error("macOS Keychain {stage:?} failed (OSStatus {status}).")]
+    MacWrite {
+        stage: MacKeychainStage,
+        status: i32,
+    },
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum MacKeychainStage {
+    Open,
+    Find,
+    Add,
+    Update,
+}
+
+impl MacKeychainStage {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Open => "open",
+            Self::Find => "find",
+            Self::Add => "add",
+            Self::Update => "update",
+        }
+    }
 }
 
 /// The host keyring interface also allows tests to exercise headless resolution.
@@ -132,6 +191,10 @@ pub trait CredentialKeyring {
     fn read(&self, target: &CredentialTarget) -> Result<Option<SecretString>, KeyringError>;
 
     fn write(&self, target: &CredentialTarget, secret: &SecretString) -> Result<(), KeyringError>;
+
+    fn forget(&self, _target: &CredentialTarget) -> Result<(), KeyringError> {
+        Err(KeyringError::Unavailable)
+    }
 }
 
 #[derive(Default)]
@@ -160,10 +223,40 @@ impl CredentialKeyring for OsKeyring {
         }
     }
 
+    #[cfg(target_os = "macos")]
+    fn write(&self, target: &CredentialTarget, secret: &SecretString) -> Result<(), KeyringError> {
+        use security_framework::os::macos::keychain::{SecKeychain, SecPreferencesDomain};
+
+        let store = SecKeychain::default_for_domain(SecPreferencesDomain::User)
+            .map_err(|error| mac_keychain_write_error(MacKeychainStage::Open, error.code()))?;
+        let account = target.account();
+        let bytes = secret.expose_secret().as_bytes();
+        match store.find_generic_password(KEYRING_SERVICE, &account) {
+            Ok((_, mut item)) => item
+                .set_password(bytes)
+                .map_err(|error| mac_keychain_write_error(MacKeychainStage::Update, error.code())),
+            Err(error) if error.code() == ERR_SEC_ITEM_NOT_FOUND => store
+                .add_generic_password(KEYRING_SERVICE, &account, bytes)
+                .map_err(|error| mac_keychain_write_error(MacKeychainStage::Add, error.code())),
+            Err(error) => Err(mac_keychain_write_error(
+                MacKeychainStage::Find,
+                error.code(),
+            )),
+        }
+    }
+
+    #[cfg(not(target_os = "macos"))]
     fn write(&self, target: &CredentialTarget, secret: &SecretString) -> Result<(), KeyringError> {
         Self::entry(target)?
             .set_password(secret.expose_secret())
             .map_err(keyring_write_error)
+    }
+
+    fn forget(&self, target: &CredentialTarget) -> Result<(), KeyringError> {
+        match Self::entry(target)?.delete_credential() {
+            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+            Err(error) => Err(keyring_access_error(error)),
+        }
     }
 }
 
@@ -177,6 +270,22 @@ fn keyring_access_error(error: keyring::Error) -> KeyringError {
     }
 }
 
+#[cfg(target_os = "macos")]
+const ERR_SEC_ITEM_NOT_FOUND: i32 = -25300;
+#[cfg(target_os = "macos")]
+const ERR_SEC_INTERACTION_NOT_ALLOWED: i32 = -25308;
+
+#[cfg(target_os = "macos")]
+fn mac_keychain_write_error(stage: MacKeychainStage, status: i32) -> KeyringError {
+    match (stage, status) {
+        // Add runs only after lookup confirms the item is missing. This status
+        // specifically refuses the interaction required to create the item.
+        (MacKeychainStage::Add, ERR_SEC_INTERACTION_NOT_ALLOWED) => KeyringError::Unavailable,
+        _ => KeyringError::MacWrite { stage, status },
+    }
+}
+
+#[cfg(any(not(target_os = "macos"), test))]
 fn keyring_write_error(error: keyring::Error) -> KeyringError {
     match error {
         // An error from the native write may arrive after the store applied it.
@@ -185,6 +294,28 @@ fn keyring_write_error(error: keyring::Error) -> KeyringError {
             KeyringError::WriteUnconfirmed
         }
         _ => KeyringError::Failed,
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+#[test]
+fn only_creation_denied_for_lack_of_interaction_can_use_the_protected_file() {
+    assert!(matches!(
+        mac_keychain_write_error(MacKeychainStage::Add, ERR_SEC_INTERACTION_NOT_ALLOWED),
+        KeyringError::Unavailable
+    ));
+
+    for (stage, status) in [
+        (MacKeychainStage::Open, ERR_SEC_INTERACTION_NOT_ALLOWED),
+        (MacKeychainStage::Find, ERR_SEC_INTERACTION_NOT_ALLOWED),
+        (MacKeychainStage::Update, ERR_SEC_INTERACTION_NOT_ALLOWED),
+        (MacKeychainStage::Add, -25299),
+    ] {
+        assert!(matches!(
+            mac_keychain_write_error(stage, status),
+            KeyringError::MacWrite { stage: actual_stage, status: actual_status }
+                if (actual_stage, actual_status) == (stage, status)
+        ));
     }
 }
 
@@ -337,7 +468,56 @@ impl<K: CredentialKeyring> CredentialStore<K> {
         target: &CredentialTarget,
         enrollment: Result<SecretString, EnrollmentRejected>,
     ) -> Result<CredentialSource, CredentialError> {
-        let secret = enrollment?;
+        self.save(target, enrollment?)
+    }
+
+    /// Save an explicitly supplied Client credential for the canonical origin.
+    pub fn save_client(
+        &self,
+        origin: &str,
+        secret: SecretString,
+    ) -> Result<ClientCredentialSave, CredentialError> {
+        let target = CredentialTarget::new(origin, CredentialScope::Client)?;
+        let source = self.save(&target, secret)?;
+        let protected_file_cleanup = (source == CredentialSource::Keyring)
+            .then(|| RemovalStatus::from_result(self.forget_file(&target)));
+        Ok(ClientCredentialSave {
+            source,
+            protected_file_cleanup,
+        })
+    }
+
+    /// Forget both stored forms of the Client credential without reading its value.
+    pub fn forget_client(&self, origin: &str) -> Result<CredentialRemoval, CredentialError> {
+        let target = CredentialTarget::new(origin, CredentialScope::Client)?;
+        let keyring = self.keyring.forget(&target);
+        let protected_file = self.forget_file(&target);
+        Ok(CredentialRemoval {
+            keyring: RemovalStatus::from_result(keyring),
+            protected_file: RemovalStatus::from_result(protected_file),
+        })
+    }
+
+    fn forget_file(&self, target: &CredentialTarget) -> Result<(), CredentialError> {
+        if self.directory.is_none() {
+            return Err(CredentialError::MissingDirectory);
+        }
+        if let Some(root) = self.open_directory(false)? {
+            let name = target.filename();
+            open_credential(&root, &name)?;
+            match unix::unlinkat(&root, name.as_str(), AtFlags::empty()) {
+                Ok(()) | Err(Errno::NOENT) => {}
+                Err(_) => return Err(CredentialError::FileOperation),
+            }
+        }
+        Ok(())
+    }
+
+    fn save(
+        &self,
+        target: &CredentialTarget,
+        secret: SecretString,
+    ) -> Result<CredentialSource, CredentialError> {
         validate(&secret)?;
         if target.scope == CredentialScope::Client {
             match self.keyring.write(target, &secret) {

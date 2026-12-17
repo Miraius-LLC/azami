@@ -100,9 +100,17 @@ async fn repeat_install_preserves_saved_registration_and_process_state() {
         working_directory: None,
     };
     let manager = NoManager;
-    let result = apply_action(&paths, &manager, None, &command, true, Language::English)
-        .await
-        .unwrap();
+    let result = apply_action(
+        &paths,
+        &manager,
+        None,
+        &command,
+        true,
+        Language::English,
+        Some(OsStr::new("/saved/cli path")),
+    )
+    .await
+    .unwrap();
     assert_eq!(result.plan, Some(plan.clone()));
     assert_eq!(result.pid, None);
     assert!(
@@ -118,7 +126,8 @@ async fn repeat_install_preserves_saved_registration_and_process_state() {
             Some(Path::new("/different/config.toml")),
             &command,
             true,
-            Language::English
+            Language::English,
+            Some(OsStr::new("/different/bin")),
         )
         .await,
         Err(Failure::Service(Error::DefinitionConflict))
@@ -159,8 +168,16 @@ async fn repeat_install_reports_a_missing_saved_executable_without_changing_regi
         executable: None,
         working_directory: None,
     };
-    let Err(failure) =
-        apply_action(&paths, &NoManager, None, &action, true, Language::English).await
+    let Err(failure) = apply_action(
+        &paths,
+        &NoManager,
+        None,
+        &action,
+        true,
+        Language::English,
+        Some(OsStr::new(MINIMAL_PATH)),
+    )
+    .await
     else {
         panic!("repeat install must fail while the saved executable is unavailable");
     };
@@ -204,11 +221,110 @@ async fn missing_codex_is_json_diagnostic_not_registration_failure() {
     assert_eq!(json["installed"], true);
     assert_eq!(json["codex_executable"], serde_json::Value::Null);
     assert_eq!(json["codex_delivery"], "unavailable");
-    assert_eq!(json["codex_repair_commands"][0], "azami worker uninstall");
-    assert_eq!(json["codex_repair_commands"][1], "azami worker install");
+    assert_eq!(
+        json["codex_repair_commands"],
+        serde_json::json!(["azami worker install"])
+    );
     for language in [Language::English, Language::Japanese] {
         let message = azami_cli::service_message(language, "codex-unavailable");
-        assert!(message.contains("azami worker uninstall"));
         assert!(message.contains("azami worker install"));
+        assert!(message.contains("azami worker install"));
+    }
+}
+
+struct ExistingJob(Job);
+
+impl Manager for ExistingJob {
+    fn inspect(&self, _: &Paths) -> Result<Option<Job>, Error> {
+        Ok(Some(self.0.clone()))
+    }
+
+    fn action(&self, _: &[String]) -> Result<(), Error> {
+        panic!("saving PATH must not use the service manager to change the job")
+    }
+}
+
+#[tokio::test]
+async fn repeat_install_saves_path_atomically_for_the_next_start() {
+    let command = WorkerCommand::Install {
+        executable: None,
+        working_directory: None,
+    };
+    for platform in [Platform::Mac, Platform::Linux] {
+        for running in [false, true] {
+            let (_temp, mut paths, mut plan) = fixture();
+            paths.platform = platform;
+            plan.config = Some(paths.home.join("saved.toml"));
+            plan.environment.insert(
+                "XDG_RUNTIME_DIR".into(),
+                string(&paths.home.join("runtime")).unwrap(),
+            );
+            {
+                let _lock = lock(&paths).unwrap();
+                prepare_files(&paths, &plan).unwrap();
+            }
+            let definition = fs::read(&paths.plist).unwrap();
+            let original = fs::read(paths.manifest()).unwrap();
+            let manager = ExistingJob(Job {
+                path: paths.plist.clone(),
+                arguments: arguments(&paths, &plan).unwrap(),
+                pid: running.then_some(123),
+                state: if running { "running" } else { "stopped" }.into(),
+            });
+            let attempt = |path| {
+                apply_action(
+                    &paths,
+                    &manager,
+                    None,
+                    &command,
+                    true,
+                    Language::English,
+                    path,
+                )
+            };
+
+            for path in [None, Some(OsStr::new("relative::./bin:/bad\npath"))] {
+                let Err(error) = attempt(path).await else {
+                    panic!("install must refuse PATH without usable absolute entries");
+                };
+                assert!(matches!(error, Failure::Service(Error::WorkerPathEmpty)));
+                let report = error.terminal_report(Language::English);
+                assert_eq!(report.code, "service_worker_path_empty");
+                assert_eq!(report.exit_code, 5);
+                assert!(!report.retry_safe);
+                assert_eq!(report.next_commands, ["azami worker install"]);
+                assert_eq!(fs::read(paths.manifest()).unwrap(), original);
+                assert_eq!(fs::read(&paths.plist).unwrap(), definition);
+            }
+
+            // A process dying before rename leaves a sibling temporary file.
+            let mut interrupted = tempfile::NamedTempFile::new_in(&paths.state).unwrap();
+            interrupted.write_all(b"{").unwrap();
+            assert_eq!(
+                load_host_plan(&paths).unwrap().environment,
+                plan.environment
+            );
+
+            let new_path = Some(OsStr::new("relative:/new/tool bin::/usr/bin"));
+            let result = attempt(new_path).await.unwrap();
+            assert!(result.path_updated);
+            assert_eq!(result.pid, manager.0.pid);
+            plan.environment
+                .insert("PATH".into(), "/new/tool bin:/usr/bin".into());
+            assert_eq!(result.plan, Some(plan.clone()));
+            assert_eq!(
+                load_host_plan(&paths).unwrap().environment,
+                plan.environment
+            );
+
+            // If the save finished but the caller lost the answer, the same
+            // operation sees the published value without rewriting the unit.
+            let published = fs::read(paths.manifest()).unwrap();
+            let retry = attempt(new_path).await.unwrap();
+            assert!(!retry.path_updated);
+            assert_eq!(retry.pid, manager.0.pid);
+            assert_eq!(fs::read(paths.manifest()).unwrap(), published);
+            assert_eq!(fs::read(&paths.plist).unwrap(), definition);
+        }
     }
 }

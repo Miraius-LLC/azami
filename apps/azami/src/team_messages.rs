@@ -63,7 +63,15 @@ pub(super) async fn run(
                 let result = result.map_err(|error| lookup_failure(error, &recovery))?;
                 return match result {
                     WireResult::Recorded(receipt) => {
-                        write_receipt(&receipt, json, language, &command_id, recovery)
+                        let canonical =
+                            receipt.message_id.strip_prefix("message:").ok_or_else(|| {
+                                message_failure(
+                                    ClientError::ProtocolIncompatible.into(),
+                                    WRITE_HELP,
+                                )
+                            })?;
+                        let recovery = lookup_command(&actor.run, canonical);
+                        write_receipt(&receipt, json, language, canonical, recovery)
                     }
                     WireResult::Announcement(receipt) => {
                         write_announcement(&receipt, json, language, &command_id, recovery)
@@ -81,6 +89,7 @@ pub(super) async fn run(
                 };
             }
             MessageCommand::Read(args) => {
+                let exact = args.message.is_some();
                 let action = Action::Read(Box::new(ReadTeamMessage {
                     message_id: args.message.unwrap_or_default(),
                     page_token: args.page_token.unwrap_or_default(),
@@ -92,6 +101,11 @@ pub(super) async fn run(
                     format!("azami message read --team={}", quote_shell_word(&actor.run));
                 let result = result.map_err(|error| {
                     let next = match error {
+                        MessageCallError::FullIdRequired => {
+                            return message_full_id_required(
+                                args.team.as_ref().and(Some(actor.run.as_str())),
+                            );
+                        }
                         MessageCallError::Source => "azami member show",
                         MessageCallError::NotFound | MessageCallError::Page => &read_command,
                         MessageCallError::BodyMissing => "",
@@ -110,6 +124,7 @@ pub(super) async fn run(
                     &page,
                     &read_command,
                     args.page_size,
+                    exact,
                     json,
                     language,
                 );
@@ -123,6 +138,20 @@ pub(super) async fn run(
         )
         .await
     }
+}
+
+#[cfg(unix)]
+fn message_full_id_required(team: Option<&str>) -> Failure {
+    let next = team.map_or_else(
+        || "azami member show".to_owned(),
+        |team| {
+            format!(
+                "azami message read --team={} --json",
+                quote_shell_word(team)
+            )
+        },
+    );
+    message_failure(MessageCallError::FullIdRequired, next)
 }
 
 #[cfg(unix)]
@@ -148,7 +177,7 @@ async fn send(
                 "azami member show".to_owned(),
             ),
             Some("member") => (
-                Destination::OwnMemberId(args.member.expect("checked recipient")),
+                Destination::OwnMemberId(args.recipient().expect("checked recipient").to_owned()),
                 format!("azami member list{scope}"),
             ),
             Some(target) => {
@@ -179,6 +208,9 @@ async fn send(
     let (actor, command_id, result) = formation_entry::send_message(team, draft, body.into_bytes())
         .await
         .map_err(|error| match error {
+            Failure::MemberConnection(ClientError::MemberBinding(
+                azami_client::MemberBindingFailure::ObservationUnavailable,
+            )) => error,
             Failure::MemberConnection(error) => write_failure(
                 MessageCallError::from_shared(error),
                 &inspect,
@@ -188,8 +220,14 @@ async fn send(
             error => message_seat_failure(error),
         })?;
     let recovery = lookup_command(&actor.run, &command_id);
-    let result =
-        result.map_err(|error| write_failure(error, &inspect, team_address, Some(&recovery)))?;
+    let result = result.map_err(|error| match error {
+        MessageCallError::Connection(
+            error @ ClientError::MemberBinding(
+                azami_client::MemberBindingFailure::ObservationUnavailable,
+            ),
+        ) => Failure::MemberConnection(error).for_member(&actor),
+        error => write_failure(error, &inspect, team_address, Some(&recovery)),
+    })?;
     match result {
         WireResult::Recorded(receipt) => {
             write_receipt(&receipt, json, language, &command_id, recovery)
@@ -243,7 +281,7 @@ async fn operator_message(
     };
     let recovery = |id: &str| {
         format!(
-            "azami message write --operator --command-id={} </dev/null",
+            "azami message write --operator -c {} </dev/null",
             quote_shell_word(id)
         )
     };
@@ -311,7 +349,7 @@ fn message_seat_failure(error: Failure) -> Failure {
 
 fn lookup_command(team: &str, command: &str) -> String {
     format!(
-        "azami message write --team={} --command-id={} </dev/null",
+        "azami message write --team={} -c {} </dev/null",
         quote_shell_word(team),
         quote_shell_word(command)
     )
@@ -620,6 +658,7 @@ fn write_page(
     page: &TeamMessagePage,
     command: &str,
     page_size: Option<u32>,
+    exact: bool,
     json: bool,
     language: Language,
 ) -> Result<(), Failure> {
@@ -650,24 +689,19 @@ fn write_page(
             .receipt
             .as_option()
             .ok_or_else(|| message_failure(ClientError::ProtocolIncompatible.into(), READ_HELP))?;
-        let sender = if receipt.operator_sender {
-            render(language, "cli-message-operator", &[])
-        } else {
-            format!(
-                "{} / {}",
-                receipt.source_team_id.escape_debug(),
-                receipt.source_member_id.escape_debug()
-            )
-        };
-        writeln!(
-            output,
-            "{}  {} → {} / {}",
-            receipt.message_id.escape_debug(),
-            sender,
-            receipt.recipient_team_id.escape_debug(),
-            receipt.recipient_member_id.escape_debug(),
-        )
-        .map_err(Failure::OutputFailed)?;
+        if !exact {
+            let sender = if receipt.operator_sender {
+                render(language, "cli-message-operator", &[])
+            } else {
+                format!(
+                    "{} / {}",
+                    receipt.source_team_id.escape_debug(),
+                    receipt.source_member_id.escape_debug()
+                )
+            };
+            writeln!(output, "{}  {sender}", receipt.message_id.escape_debug())
+                .map_err(Failure::OutputFailed)?;
+        }
         let body = item
             .body
             .as_deref()
@@ -691,6 +725,29 @@ fn write_page(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn short_message_recovery_never_uses_an_inferred_team() {
+        let absent = message_full_id_required(None);
+        assert_eq!(absent.report().next_commands, ["azami member show"]);
+        let explicit = message_full_id_required(Some("run:original"));
+        assert_eq!(
+            explicit.report().next_commands,
+            ["azami message read --team='run:original' --json"]
+        );
+        for (language, original) in [
+            (Language::English, "original Team"),
+            (Language::Japanese, "元の Team"),
+        ] {
+            assert!(
+                explicit
+                    .terminal_report(language)
+                    .message
+                    .contains(original)
+            );
+        }
+    }
 
     #[test]
     fn invalid_text_is_rejected_without_echoing_it() {
@@ -717,6 +774,7 @@ mod tests {
             &page,
             "azami message read --team='run:fixture'",
             Some(1),
+            false,
             false,
             Language::English,
         )
@@ -798,9 +856,7 @@ mod tests {
         assert!(!after.retry_safe);
         assert_eq!(
             after.next_commands,
-            [
-                "azami message write --team='run:fixture' --command-id='message-write-original' </dev/null"
-            ]
+            ["azami message write --team='run:fixture' -c 'message-write-original' </dev/null"]
         );
     }
 }

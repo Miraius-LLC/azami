@@ -841,7 +841,7 @@ pub(super) async fn create_task_with_authority(
     let dispatch = if let Some((reserved, destination)) = reservation
         && result.projection.delivery_is_pending(&delivery)
     {
-        let offer = task_offer(
+        let mut offer = task_offer(
             &run,
             &request.command_id,
             &id,
@@ -849,6 +849,19 @@ pub(super) async fn create_task_with_authority(
             &destination,
             summary,
         );
+        offer.destination_team_name = result
+            .projection
+            .name()
+            .map_or_else(String::new, |name| name.as_str().to_owned());
+        offer.short_reference = lifecycle
+            .task_delivery_reference(
+                &run,
+                &TaskId(id.clone()),
+                &MemberId(member.clone()),
+                &destination,
+            )
+            .await
+            .map_or_else(String::new, |reference| reference.to_string());
         Some(
             workers
                 .dispatch_task_offer(lifecycle, reserved, offer)
@@ -1485,6 +1498,9 @@ pub(crate) fn ledger_error(error: LedgerError) -> ConnectError {
         }
         LedgerError::InvalidSeatingPlan(_) => ConnectError::failed_precondition(error.code()),
         LedgerError::RunActorRequired => ConnectError::permission_denied(error.code()),
+        LedgerError::MemberObservationUnavailable => {
+            ConnectError::unavailable(azami_protocol::MEMBER_OBSERVATION_UNAVAILABLE)
+        }
         LedgerError::WorkerCredentialRejected => ConnectError::unauthenticated(error.code()),
         LedgerError::CommitUnknown => ConnectError::failed_precondition(error.code()),
         LedgerError::SeatingPlanStale {

@@ -409,7 +409,11 @@ fn member_verification_has_localized_value_free_guidance_and_parseable_commands(
         assert_eq!(localized.next_commands, diagnostic.next_commands);
         assert_eq!(localized.code, code);
         assert_eq!(localized.exit_code, exit);
-        assert!(!localized.retry_safe);
+        let retry_safe = matches!(
+            failure,
+            Failure::MemberConnection(ClientError::MemberBinding(Stage::ObservationUnavailable))
+        );
+        assert_eq!(localized.retry_safe, retry_safe);
         crate::Cli::try_parse_from(next.split_whitespace()).unwrap();
 
         let mut output = Vec::new();
@@ -419,9 +423,9 @@ fn member_verification_has_localized_value_free_guidance_and_parseable_commands(
             json!({
                 "code": code,
                 "exit_code": exit,
-                "retry_safe": false,
+                "retry_safe": retry_safe,
                 "message": diagnostic.message,
-                "next_commands": [next, "azami worker --help"],
+                "next_commands": if retry_safe { vec![next] } else { vec![next, "azami worker --help"] },
                 "diagnostic": { "reason": reason },
             })
         );
@@ -1165,5 +1169,37 @@ fn readiness_guidance_points_to_the_target_server_environment() {
                 assert!(message.contains(phrase), "{code}: {message}");
             }
         }
+    }
+}
+
+#[test]
+fn macos_keychain_save_identifies_the_failed_stage_and_status() {
+    let failure = Failure::OperatorCredentialSave(azami_config::CredentialError::Keyring(
+        azami_config::KeyringError::MacWrite {
+            stage: azami_config::MacKeychainStage::Find,
+            status: -25308,
+        },
+    ));
+
+    for (language, stage, reason) in [
+        (
+            Language::English,
+            "looking up the entry",
+            "did not allow user interaction",
+        ),
+        (
+            Language::Japanese,
+            "項目を検索する",
+            "対話を許可しませんでした",
+        ),
+    ] {
+        let report = failure.terminal_report(language);
+        assert_eq!(report.code, "operator_credential_save_unconfirmed");
+        assert_eq!(report.exit_code, 78);
+        assert!(!report.retry_safe);
+        assert_eq!(report.next_commands, ["azami config explain"]);
+        assert!(report.message.contains(stage));
+        assert!(report.message.contains(reason));
+        assert!(report.message.contains("-25308"));
     }
 }

@@ -77,6 +77,7 @@ pub struct PreparedReportReader {
     issuer: Option<HeaderValue>,
     response_failed: Arc<AtomicBool>,
     placement_event_id: String,
+    target_ids: Vec<String>,
     expires_at: Option<Instant>,
 }
 
@@ -341,6 +342,7 @@ impl PreparedFormationEntry {
                 issuer: self.issuer,
                 response_failed: self.response_failed,
                 placement_event_id,
+                target_ids: self.scope.target_ids,
                 expires_at,
             }),
             first,
@@ -395,6 +397,14 @@ impl PreparedFormationEntry {
         })
         .await?;
         let response = reply.map_err(|error| {
+            // An explicit observation refusal from Execute proves admission
+            // stopped. A missing response still needs reconciliation.
+            if write
+                && error.code == ErrorCode::Unavailable
+                && error.message.as_deref() == Some(azami_protocol::MEMBER_OBSERVATION_UNAVAILABLE)
+            {
+                return ClientError::MemberBinding(MemberBindingFailure::ObservationUnavailable);
+            }
             if let Some(failure) = rejected_proof(&error, self.issuer.as_ref()) {
                 return failure;
             }
@@ -440,6 +450,11 @@ impl PreparedFormationEntry {
 }
 
 impl PreparedReportReader {
+    /// Canonical Task IDs pinned during preparation.
+    pub fn target_ids(&self) -> &[String] {
+        &self.target_ids
+    }
+
     /// The committed placement pinned to the lifetime of this reader.
     pub fn placement_event_id(&self) -> &str {
         &self.placement_event_id

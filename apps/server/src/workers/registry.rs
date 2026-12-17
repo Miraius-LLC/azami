@@ -1311,6 +1311,16 @@ impl DeliveryRecovery {
                     .await;
                 match result {
                     Ok(Some(task)) => {
+                        let short_reference = self
+                            .lifecycle
+                            .task_delivery_reference(
+                                &candidate.run,
+                                &task.id,
+                                &task.member,
+                                destination,
+                            )
+                            .await
+                            .map_or_else(String::new, |reference| reference.to_string());
                         // The write has committed. If the binding changed in
                         // the meantime, close this stream so the replacement
                         // generation can recover again from the ledger.
@@ -1328,15 +1338,21 @@ impl DeliveryRecovery {
                             destination,
                             task.summary,
                         );
+                        offer.short_reference = short_reference;
                         if let Some(run) =
                             self.lifecycle.load_run(&candidate.run).await.map_err(|_| {
                                 ConnectError::unavailable("Could not read original Message")
                             })?
-                            && let Some(root) = run.delivery_root(&candidate.delivery)
-                            && let Some(command) = root.0.strip_prefix("delivery:")
                         {
-                            offer.message.get_or_insert_default().message_id =
-                                format!("message:{command}");
+                            offer.destination_team_name = run
+                                .name()
+                                .map_or_else(String::new, |name| name.as_str().to_owned());
+                            if let Some(root) = run.delivery_root(&candidate.delivery)
+                                && let Some(command) = root.0.strip_prefix("delivery:")
+                            {
+                                offer.message.get_or_insert_default().message_id =
+                                    format!("message:{command}");
+                            }
                         }
                         self.in_flight = Some(InFlightReoffer {
                             run: candidate.run.clone(),

@@ -3,6 +3,7 @@
 //! No manager output is forwarded: it can contain inherited environment values.
 use std::{
     collections::BTreeMap,
+    ffi::OsStr,
     fs::{self, File, OpenOptions},
     io::{Read, Write},
     os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt},
@@ -59,6 +60,19 @@ struct Manifest {
     label: String,
     plist_sha256: String,
     plan: Plan,
+    // The manager continues to launch the host using the original definition.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    worker_path: Option<String>,
+}
+
+impl Manifest {
+    fn worker_plan(&self) -> Plan {
+        let mut plan = self.plan.clone();
+        if let Some(path) = &self.worker_path {
+            plan.environment.insert("PATH".into(), path.clone());
+        }
+        plan
+    }
 }
 
 #[derive(Clone)]
@@ -533,18 +547,18 @@ pub(crate) fn managed_plan() -> Result<Option<crate::managed_worker::HostPlan>, 
     if paths.state != state {
         return Err(Error::ConfigurationInvalid);
     }
-    systemd::validate_managed_start(&paths)?;
-    let manifest =
-        read_private(&paths.manifest(), paths.uid)?.ok_or(Error::ConfigurationInvalid)?;
-    let manifest: Manifest =
-        serde_json::from_slice(&manifest).map_err(|_| Error::DefinitionConflict)?;
-    Ok(Some(crate::managed_worker::HostPlan {
-        executable: manifest.plan.executable,
-        config: manifest.plan.config,
-        state: paths.state,
-        working_directory: manifest.plan.working_directory,
-        environment: manifest.plan.environment,
-    }))
+    load_host_plan(&paths).map(Some)
+}
+
+fn load_host_plan(paths: &Paths) -> Result<crate::managed_worker::HostPlan, Error> {
+    let plan = systemd::validate_managed_start(paths)?.worker_plan();
+    Ok(crate::managed_worker::HostPlan {
+        executable: plan.executable,
+        config: plan.config,
+        state: paths.state.clone(),
+        working_directory: plan.working_directory,
+        environment: plan.environment,
+    })
 }
 
 fn saved_receipt_socket(plan: &Plan) -> Result<PathBuf, Error> {
@@ -589,19 +603,41 @@ fn prepare_files(paths: &Paths, plan: &Plan) -> Result<(), Error> {
     )?;
     prepare_logs(paths)?;
     let content = plist(paths, plan)?;
-    let manifest = Manifest {
+    let expected = Manifest {
         schema: 1,
         label: paths.label.clone(),
         plist_sha256: digest(&content),
         plan: plan.clone(),
+        worker_path: None,
     };
-    let record = serde_json::to_vec_pretty(&manifest).map_err(|_| Error::OperationFailed)?;
     match read_private(&paths.manifest(), paths.uid)? {
-        Some(existing) if existing == record => {}
-        Some(_) => return Err(Error::DefinitionConflict),
-        None => create_new_file(&paths.manifest(), &record)?,
+        Some(existing) => {
+            let existing: Manifest =
+                serde_json::from_slice(&existing).map_err(|_| Error::DefinitionConflict)?;
+            if existing.schema != expected.schema
+                || existing.label != expected.label
+                || existing.plist_sha256 != expected.plist_sha256
+                || existing.plan != expected.plan
+            {
+                return Err(Error::DefinitionConflict);
+            }
+        }
+        None => {
+            let record =
+                serde_json::to_vec_pretty(&expected).map_err(|_| Error::OperationFailed)?;
+            create_new_file(&paths.manifest(), &record)?;
+        }
     }
     create_new_file(&paths.plist, &content)
+}
+
+fn save_worker_path(paths: &Paths, manifest: &mut Manifest, path: String) -> Result<(), Error> {
+    manifest.worker_path = (manifest.plan.environment.get("PATH") != Some(&path)).then_some(path);
+    let record = serde_json::to_vec_pretty(manifest).map_err(|_| Error::OperationFailed)?;
+    if record.len() as u64 > MAX_RECORD {
+        return Err(Error::ConfigurationInvalid);
+    }
+    atomic_write(&paths.manifest(), &record)
 }
 
 async fn stop_process(
@@ -828,7 +864,7 @@ async fn verify_install_provider(
 
 const MINIMAL_PATH: &str = "/usr/bin:/bin:/usr/sbin:/sbin";
 
-fn service_path(value: Option<&std::ffi::OsStr>) -> Result<String, Error> {
+fn service_path(value: Option<&OsStr>) -> Result<String, Error> {
     let entries = value
         .map(std::env::split_paths)
         .into_iter()
@@ -901,6 +937,7 @@ async fn plan(
     config: Option<&Path>,
     executable: Option<&Path>,
     working_directory: Option<&Path>,
+    path: String,
 ) -> Result<Plan, Failure> {
     let cwd = std::env::current_dir().map_err(|_| Failure::Service(Error::ConfigurationInvalid))?;
     let xdg = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from);
@@ -974,10 +1011,7 @@ async fn plan(
             "HOME".into(),
             string(&paths.home).map_err(Failure::Service)?,
         ),
-        (
-            "PATH".into(),
-            service_path(std::env::var_os("PATH").as_deref()).map_err(Failure::Service)?,
-        ),
+        ("PATH".into(), path),
         (
             WORKER_PROVIDER_SOCKET_ENV.into(),
             string(&provider_socket).map_err(Failure::Service)?,
@@ -1012,6 +1046,7 @@ struct Status {
     component: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     install_outcome: Option<InstallOutcome>,
+    path_updated: bool,
     manager: &'static str,
     installed: bool,
     loaded: bool,
@@ -1067,8 +1102,9 @@ async fn describe_registration(
     } else {
         Some(false)
     };
-    let codex_executable = match manifest.as_ref() {
-        Some(manifest) => service_codex(paths, &manifest.plan).await,
+    let plan = manifest.as_ref().map(Manifest::worker_plan);
+    let codex_executable = match plan.as_ref() {
+        Some(plan) => service_codex(paths, plan).await,
         None => None,
     };
     let codex_delivery = if manifest.is_none() {
@@ -1088,6 +1124,7 @@ async fn describe_registration(
     Ok(Status {
         component: "worker",
         install_outcome: None,
+        path_updated: false,
         manager: if paths.platform == Platform::Linux {
             "systemd"
         } else {
@@ -1100,9 +1137,7 @@ async fn describe_registration(
         executable_entry: manifest
             .as_ref()
             .map(|manifest| manifest.plan.executable.clone()),
-        selected_build: manifest
-            .as_ref()
-            .and_then(|manifest| selected_build(&manifest.plan)),
+        selected_build: plan.as_ref().and_then(selected_build),
         running_build: job
             .as_ref()
             .and_then(|job| job.pid)
@@ -1127,21 +1162,16 @@ async fn describe_registration(
         provider_availability,
         server_connection: "unknown",
         server_connection_log_events: ["worker_connection_lost", "worker_reconnected"],
-        plan: manifest.as_ref().map(|manifest| manifest.plan.clone()),
+        plan: plan.clone(),
         codex_delivery,
         codex_repair_commands: if manifest.is_some() && codex_executable.is_none() {
-            vec![
-                "azami worker uninstall".into(),
-                "azami worker install".into(),
-            ]
+            vec!["azami worker install".into()]
         } else {
             Vec::new()
         },
         codex_executable,
-        minimal_service_path: manifest.as_ref().is_some_and(|manifest| {
-            manifest
-                .plan
-                .environment
+        minimal_service_path: plan.as_ref().is_some_and(|plan| {
+            plan.environment
                 .get("PATH")
                 .is_some_and(|path| path == MINIMAL_PATH)
         }),
@@ -1324,7 +1354,17 @@ pub(super) async fn run(
     }
     let paths = Paths::new(home, uid, LABEL.into());
     let manager = systemd::NativeManager(paths.platform);
-    let result = apply_action(&paths, &manager, config, action, json, language).await?;
+    let path = std::env::var_os("PATH");
+    let result = apply_action(
+        &paths,
+        &manager,
+        config,
+        action,
+        json,
+        language,
+        path.as_deref(),
+    )
+    .await?;
     render_status(std::io::stdout().lock(), &result, json, language).map_err(Failure::OutputFailed)
 }
 
@@ -1335,6 +1375,7 @@ async fn apply_action(
     action: &WorkerCommand,
     json: bool,
     language: Language,
+    path: Option<&OsStr>,
 ) -> Result<Status, Failure> {
     if matches!(action, WorkerCommand::Status) {
         return status(paths, manager).await.map_err(Failure::Service);
@@ -1347,7 +1388,12 @@ async fn apply_action(
             executable,
             working_directory,
         } => {
-            let (saved, job) = owned(paths, manager).map_err(Failure::Service)?;
+            let (mut saved, job) = owned(paths, manager).map_err(Failure::Service)?;
+            let path = service_path(path).map_err(Failure::Service)?;
+            if path.is_empty() {
+                return Err(Failure::Service(Error::WorkerPathEmpty));
+            }
+            let mut path_update = None;
             let plan = if let Some(saved) = &saved {
                 check_install_overrides(
                     &saved.plan,
@@ -1361,13 +1407,19 @@ async fn apply_action(
                         path: format!("{:?}", saved.plan.executable),
                     }));
                 }
-                saved.plan.clone()
+                let mut plan = saved.worker_plan();
+                if plan.environment.get("PATH") != Some(&path) {
+                    path_update = Some(path.clone());
+                    plan.environment.insert("PATH".into(), path);
+                }
+                plan
             } else {
                 plan(
                     paths,
                     config,
                     executable.as_deref(),
                     working_directory.as_deref(),
+                    path,
                 )
                 .await?
             };
@@ -1375,18 +1427,9 @@ async fn apply_action(
             let message = |key| azami_cli::service_message(language, key);
             if json {
                 let mut output = std::io::stderr().lock();
-                if saved.is_some() {
-                    write_json(&mut output, &serde_json::json!({
-                        "service_path_source": "saved",
-                        "path_change_commands": ["azami worker uninstall", "azami worker install"]
-                    })).map_err(Failure::OutputFailed)?;
-                }
                 write_json(&mut output, &serde_json::json!({"service_plan": plan}))
                     .map_err(Failure::OutputFailed)?;
             } else {
-                if saved.is_some() {
-                    eprintln!("{}", message("saved-path"));
-                }
                 eprintln!("{}", message("plan"));
                 eprintln!(
                     "  executable: {}
@@ -1426,7 +1469,20 @@ async fn apply_action(
                 } else {
                     eprintln!("{} ({})", message("verified"), plan.provider_source);
                 }
-                prepare_files(paths, &plan).map_err(Failure::Service)?;
+            }
+            if let Some((manifest, path)) = saved.as_mut().zip(path_update) {
+                save_worker_path(paths, manifest, path).map_err(Failure::Service)?;
+                if has_definition {
+                    let mut result = describe_registration(paths, manager, false)
+                        .await
+                        .map_err(Failure::Service)?;
+                    result.path_updated = true;
+                    return Ok(result);
+                }
+            }
+            if saved.is_none() || !has_definition {
+                let definition_plan = saved.as_ref().map_or(&plan, |manifest| &manifest.plan);
+                prepare_files(paths, definition_plan).map_err(Failure::Service)?;
                 start(paths, manager).await.map_err(Failure::Service)?;
             } else {
                 let outcome = if let Some(pid) = job.as_ref().and_then(|job| job.pid) {
@@ -1487,6 +1543,14 @@ fn render_status(
     let message = |key| azami_cli::service_message(language, key);
     if let Some(outcome) = result.install_outcome {
         writeln!(output, "{}", message(outcome.message()))?;
+    }
+    if result.path_updated {
+        let guidance = if matches!(result.state.as_str(), "stopped" | "not_loaded" | "failed") {
+            "path-next-start"
+        } else {
+            "path-restart"
+        };
+        writeln!(output, "{}", message(guidance))?;
     }
     if result.plan.is_some() {
         writeln!(

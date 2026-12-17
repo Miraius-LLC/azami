@@ -1,12 +1,9 @@
 cli-about = Coordinate coding agents in formations.
 worker-member-guidance = Follow the instructions for your { $role } role.
 worker-task-delivery =
-    Team: { $run } | Member: { $member } | Azami Task: { $task }
+    Task { $task }{ $scope }
     Report (stdin): { $command }
     Scope and acceptance: { $task_list } --json
-    Check the scope before working. No manual receipt operation is needed.
-    Send your actual result on stdin. For progress or blockers, use --kind progress and say what help you need.
-    Follow the next command shown in the error. Check recorded state before retrying an uncertain report. If reporting is unavailable, tell the coordinator here.
 
 cli-command-config = Inspect shared configuration.
 cli-command-explain = Show effective public settings and their sources.
@@ -62,6 +59,7 @@ cli-option-summary = Describe the work the receiving Member should do.
 cli-option-touching = Allow edits to this repository-relative path. Repeat to add paths.
 cli-option-acceptance = State what must be true before accepting the result. Repeat --acceptance for each condition.
 cli-option-task = Select the Task by its ID.
+cli-option-task-reference = Select the Task by its full ID or eight hexadecimal digits.
 cli-option-kind = Select progress or result. The report text is read from standard input.
 cli-option-task-wait-after = Resume a Result or Progress wait from next_cursor. With Task IDs omitted, already returned Results are skipped.
 cli-option-after = Continue after the sequence returned by the previous page.
@@ -281,7 +279,7 @@ cli-member-no-pane = This terminal has no Herdr pane context for a Member seat, 
 cli-read-unseated-operator = This terminal has no verified Member seat for this read. Use a seated agent pane, or specify --operator from a terminal configured with the Operator credential.
 cli-read-unseated-operator-team = This terminal has no verified Member seat for this read. Use a seated agent pane, or specify --operator and an explicit Team from a terminal configured with the Operator credential.
 cli-read-unseated-operator-member = This terminal has no verified Member seat for this read. Use a seated agent pane, or specify --operator, an explicit Team, and a Member other than self from a terminal configured with the Operator credential.
-cli-member-observation-unavailable = Member seat verification stopped at observation because no current pane and agent session observation is available. For a managed Worker on this machine, run azami worker status. For a manually started Worker, check its output.
+cli-member-observation-unavailable = Member seat verification stopped at observation because no current pane and agent session observation is available. For a managed Worker on this machine, run azami worker status. For a manually started Worker, check its output. When observations return, retry the same command.
 cli-member-observation-missing = The selected Herdr observation could not verify this pane. Compare the socket shown by azami worker status with the socket of the session containing this pane.
 cli-member-binding-changed = Member seat verification stopped because the observed binding changed during the check. Interact with the agent in that pane once, then run azami member show to verify your seat.
 cli-member-caller-session-mismatch = Azami could not select your seat because this Claude Code session differs from the one Herdr sees for the pane. If you are in the correct pane, wait for Herdr to update, then run azami member show in the same pane. If you are in the wrong pane, ask a person to resume the session from the correct pane.
@@ -342,6 +340,7 @@ cli-error-coordinator-role-required = Keep the Coordinator Role occupied in the 
 
 cli-error-service-manager-unavailable = The login service manager is unavailable. Execute this command in your logged-in user session with its service manager available.
 
+cli-error-service-worker-path-empty = The invoking PATH contains no usable absolute directories. To fix this, run azami worker install from the terminal with the PATH you want the Worker to use.
 cli-error-service-configuration-invalid = The service configuration is invalid. Check absolute executable, configuration, and runtime paths.
 
 cli-error-service-definition-conflict = The service files or loaded job do not match the owned definition. Inspect them before making changes. If this service was installed before the worker start command cutover, use the previous binary to run azami worker uninstall, then use this binary to run azami worker install. Do not edit the owned files to bypass this check.
@@ -362,7 +361,7 @@ cli-error-service-foreground-worker = A foreground Worker is running. Stop it yo
 cli-error-service-provider-unavailable = The selected Herdr socket is unavailable or did not answer as Herdr. Start Herdr at that path before installing.
 cli-error-service-provider-pane-unverified = Worker installation stopped before registration because the default Herdr socket could not verify the current pane. Find the socket of the Herdr session containing this pane, then run azami worker install with AZAMI_WORKER_PROVIDER_SOCKET set to that path.
 
-cli-command-worker-install = Start the enrolled Worker at login in this user session.
+cli-command-worker-install = Start the enrolled Worker at login or refresh its saved PATH.
 
 cli-command-worker-status = Inspect the owned login service, process, and logs.
 
@@ -535,9 +534,11 @@ cli-error-member-add-missing-target = Provide ROLE@LABEL as a positional argumen
 cli-option-add = Add only to vacant Roles, with automatic Member IDs; repeat ROLE@LABEL entries.
 
 cli-service-codex = Codex executable (saved service environment)
-cli-service-saved-path = Uses the saved PATH. To change it, run azami worker uninstall, then azami worker install from the intended terminal.
-cli-service-codex-unavailable = No usable Codex queue command was found in the saved PATH. Installation can continue, but delivery to Codex windows will not work. Make codex and its dependencies available on PATH, then run azami worker uninstall and azami worker install.
-cli-service-minimal-path = The saved PATH contains only system directories. To include tools installed elsewhere, run azami worker uninstall, then azami worker install from the intended terminal.
+cli-service-path-restart = Saved the new PATH. To apply it to the running Worker, run azami worker restart.
+cli-service-path-next-start = Saved the new PATH. It will apply the next time the Worker starts.
+cli-service-saved-path = Uses the saved PATH. To change it, run azami worker install from the intended terminal.
+cli-service-codex-unavailable = No usable Codex queue command was found in the saved PATH. Installation can continue, but delivery to Codex windows will not work. Make codex and its dependencies available on PATH, then run azami worker install.
+cli-service-minimal-path = The saved PATH contains only system directories. To include tools installed elsewhere, run azami worker install from the intended terminal.
 
 cli-error-team-not-found = The Team does not exist. Verify the Team ID and server origin.
 
@@ -587,7 +588,7 @@ cli-delivery-recovery = Task { $task }: Delivery { $delivery }, attempt { $attem
     }. Reason: { cli-delivery-reason } ({ $reason }). Next check (Unix ms; — means unscheduled): { $next }.
 cli-recovery-more-in-task-list = See { $command } and follow its pagination cursor for more recovery details.
 
-worker-task-cancellation = Team: { $run } | Member: { $member } | Canceled Azami Task: { $task }
+worker-task-cancellation = Canceled Task { $task }{ $scope }
     This Task is canceled. No further work or Report is requested for it. Authorized replacement work is unaffected. Read cancellation history: { $task_list } --all
     This notice does not stop running tools or roll back their effects. Reason:
 
@@ -597,6 +598,7 @@ cli-cancellation-worker-unsupported = This Worker does not support cancellation 
 
 cli-error-task-selection-no-match = No open Task is assigned to this Member. Use azami task list and specify --task.
 cli-error-task-selection-ambiguous = Several open Tasks are assigned to this Member. Use azami task list and specify --task.
+cli-error-task-full-id-required = The short Task reference is unavailable. Select the original Team or ask the sender which Team to use. Open its history with azami task list --team TEAM --all --json, and use the full Task ID.
 
 cli-self-default = Omit selectors to use your own seat. For multiple seats, use --team; team list and pane list are exceptions.
 
@@ -810,23 +812,24 @@ cli-command-message-read = Read received Messages or one Message you sent or rec
 cli-example-message-write =
     Coordinators can find other Team coordinators using the team_name or team_id column of azami team list.
     Pass the recipient Team name or ID as the positional argument. --team selects your own source Team.
-    Send: cat message.txt | azami message write target --team source
-    Use a Team ID for a saved address or a Team named coordinator or member: cat message.txt | azami message write run:target --team run:source
+    Send: azami message write target < message.txt
+    Use a Team ID for a saved address or a Team named coordinator or member: azami message write run:target < message.txt
     All coordinators except yourself: azami message write --all < notice.txt (add --operator to include every coordinator).
-    Any seated Member can send to another seated Member on the same active Team: cat reply.txt | azami message write member --team run:source --member MEMBER_ID
-    Use azami member list --team run:source to find recipient IDs, or use the sender ID shown by azami message read for a reply.
-    Check a previous write: azami message write --team run:source --command-id COMMAND </dev/null
+    Any seated Member can send to another seated Member on the same active Team: azami message write member MEMBER_ID < reply.txt
+    Use azami member list to find recipient IDs, or use the sender ID shown by azami message read for a reply.
+    Check a previous write: azami message write --team run:source -c COMMAND </dev/null
 cli-example-message-read =
+    Read from your seat: azami message read 1a2b3c4d
     To reply across Teams, pass the source Team ID shown on the left as the destination:
-    cat reply.txt | azami message write run:original-source --team run:your-team
-    This addresses the Team's coordinator. To reply to a Member on your own Team, use the shown source Member ID with message write member --member MEMBER_ID.
+    azami message write run:original-source < reply.txt
+    This addresses the Team's coordinator. To reply to a Member on your own Team, use the shown source Member ID with message write member MEMBER_ID.
 cli-example-team-list-message =
     The team_name and team_id columns supply destinations for azami message write.
     An empty coordinator_node_id means the Team has no seated coordinator to receive a Message.
 cli-option-message-page-size = Return 1 to 50 Messages per page. The default is 20.
-cli-option-message-destination = Choose a recipient Team name or ID, coordinator, or member with --member.
-cli-option-message-id = Read one immutable Message ID. Omit it to list received Messages.
-cli-option-message-command-id = Look up an earlier write using its original Command ID and source Team. Use </dev/null and omit the destination. To send a new Message, omit --command-id.
+cli-option-message-destination = Choose a recipient Team name or ID, coordinator, or member followed by a Member ID.
+cli-option-message-id = Read one full Message ID or eight hex digits. Omit it to list received Messages.
+cli-option-message-command-id = Look up an earlier write using its original Command ID and source Team. A seated sender can also use eight hex digits for one recorded Message. Use </dev/null and omit the destination. To send a new Message, omit --command-id.
 cli-message-lookup-with-write-input =
     The Message was not sent. --command-id is only for looking up an earlier write and cannot be combined with a destination or body input.
     To send the body, omit --command-id.
@@ -847,6 +850,8 @@ cli-message-conflict = The Command ID conflicts with the recorded intent. Look u
 cli-message-unknown = The server did not confirm whether the Message was recorded. Look up the outcome before deciding to send again.
 cli-message-unavailable-outcome = The original outcome could not be verified. A commit is still possible. Confirm with the intended recipient through an authorized channel before deciding whether to send again.
 cli-message-not-found = The requested Message is unavailable to this Member. Read the mailbox for the verified seat.
+cli-message-lookup-full-id-required = The short reference cannot identify a recorded send. Use the full Command ID and original Team from the send result.
+cli-message-full-id-required = The short Message reference is unavailable. Select the original Team or ask the sender which Team to use. Open azami message read --team TEAM --json. Follow the page token if needed and use the full Message ID.
 cli-message-page-invalid = This page token cannot be used for the current mailbox. Start again from the first page.
 cli-message-rate-after = The write rate limit was reached before recording. Wait at least { $seconds } seconds before deciding whether to send again.
 cli-message-rate = The write rate limit was reached before recording. Wait before deciding whether to send again.
@@ -861,10 +866,8 @@ cli-message-recipient-can-read = The recipient can use azami message read from t
 cli-message-none = No received Messages.
 cli-message-expired = The server-managed Message body has expired.
 cli-message-continue = Continue with
-worker-team-message-sender = From { $team } / { $member }
-worker-team-message = A private Team message is available for { $member } on { $run }.
+worker-team-message = Private Message · { $address }
     { $command }
-    After reading, continue your current task unless the Message changes it. Reply by Message only when needed. Use Task Results for work outcomes.
 cli-message-notice-pending = Waiting to notify the recipient.
 cli-message-notice-capacity = Skipped because the notice queue is full.
 cli-message-notice-expired = The notice expired.
@@ -938,7 +941,7 @@ herdr-picker-edit-help = Enter apply  ·  Esc cancel
 herdr-picker-review-help = Esc back
 herdr-picker-review-resize = Make this window larger to review every seat.
 herdr-picker-teams-help = ↑↓ select  Enter detail  R refresh  M more  Tab tabs  Esc close
-herdr-picker-file = Formation TOML
+herdr-picker-file = Team definition file
 herdr-picker-name = Team name
 herdr-picker-team-id = Team ID
 herdr-picker-roles = Roles
@@ -955,13 +958,12 @@ herdr-picker-no-panes = No pane observations to display. Check the Worker connec
 herdr-picker-pending-help = Interact with the agent in this pane once, then press R.
 herdr-picker-stale-help = Check the Worker connection for this pane, then press R.
 herdr-picker-unavailable-help = Check the Worker and agent in this pane, then press R.
-herdr-picker-connect = No Operator connection. Check Settings and the Azami Operator setup, then reopen.
 herdr-picker-incompatible = The server does not support this read. Use matching Azami builds, then press R.
 herdr-picker-denied = This Operator cannot read the selected data. Check the configured account before retrying.
 herdr-picker-read-error = The server did not return this view. Check the connection, then press R.
 herdr-picker-changed = A selected binding changed. Unchanged choices were kept. Review the seating again.
-herdr-picker-file-error = Cannot load a valid Formation TOML. Press F and check the file and its Role definitions.
-herdr-picker-required = A Formation TOML and Team name are required. Use F and N.
+herdr-picker-file-error = Cannot load a valid Team definition file. Press F and check the file and its Role definitions.
+herdr-picker-required = A Team definition file and name are required. Use F and N.
 herdr-picker-conflict = A Role or pane is selected more than once. Change the conflicting choices.
 herdr-picker-coordinator-required = The coordinator seat is empty. Assign its Role to a ready pane.
 herdr-picker-review = Review initial seating
@@ -970,14 +972,20 @@ herdr-picker-secret = Remove the credential from the Team name or Formation, the
 herdr-picker-empty-teams = No active Teams in this directory.
 herdr-picker-teams-unavailable = Team directory unavailable.
 herdr-picker-settings-readonly = Effective settings · read only
-herdr-picker-settings-error = Cannot read settings. Check the local Azami config, then reopen.
+herdr-picker-settings-error = Cannot read Azami settings. Check azami config explain, then reopen.
 herdr-picker-endpoint = Server
-herdr-picker-endpoint-help = Set server_url in Azami's user configuration or set AZAMI_SERVER_URL, then reopen.
+herdr-picker-endpoint-help = No server is configured. Set server_url and reopen.
 herdr-picker-source = Server source
 herdr-picker-language = Language
-herdr-picker-authority = Authority
+herdr-picker-language-en = English
+herdr-picker-language-ja = Japanese
+herdr-picker-shortcut = Open shortcut (Herdr config)
+herdr-picker-shortcut-unknown = Cannot read the Herdr shortcut settings.
+herdr-picker-authority = Connection credential
 herdr-picker-operator = Operator
-herdr-picker-operator-missing = Operator setup needed
+herdr-picker-operator-missing = Use azami operator save in a terminal, then reopen.
+herdr-picker-operator-unreadable = Cannot read Operator credentials. Check the keyring or credential file.
+herdr-picker-operator-endpoint = Check the server URL in Azami settings, then reopen.
 herdr-picker-keyless = Open without a binding: herdr plugin action invoke azami.open
 herdr-picker-binding = To add a shortcut, bind azami.open to an unused key in Herdr.
 cli-error-task-close-input-unresolved =
@@ -1022,8 +1030,8 @@ cli-message-announcement-recorded = Messages recorded: { $count }
 cli-message-operator = Operator
 cli-message-announcement-relay = Ask a coordinator to relay it.
 cli-message-announcement-individual = Send to individual Teams after checking the list.
-worker-team-message-operator = From Operator
-worker-team-announcement = Announcement for { $member } on { $run }.
+worker-team-message-operator = Operator
+worker-team-announcement = Announcement · { $address }
     { $command }
 cli-message-audience-empty = No Messages recorded. No eligible coordinator is available.
 cli-message-announcement-expired = No Messages recorded. The preparation expired and was closed. Check the audience before writing again.
@@ -1065,3 +1073,28 @@ cli-error-managed-restart-work-unresolved = This seat has open work or unresolve
 cli-details-agent = Targets and authority: agent run starts Claude Code in your current terminal without requiring a Team seat.
 cli-command-member-restart = Open a new Claude Code conversation after the person exits the old one.
 cli-option-restart-command-id = Inspect the original request in the selected Team without starting another conversation.
+
+cli-command-operator = Manage the local Operator token for the configured server.
+cli-command-operator-save = Save the token from standard input for the configured server. Terminal input is hidden.
+cli-command-operator-forget = Remove the saved token for the configured server.
+cli-operator-saved = Saved the Operator token for { $origin } in the keyring.
+cli-operator-saved-cleanup-unconfirmed = Saved the Operator token for { $origin } in the keyring. Cleanup of the old protected file is unconfirmed. An older token may be used if the keyring becomes unavailable. Check HOME or an absolute XDG_DATA_HOME and the credential directory, then repeat azami operator save with keyring access.
+cli-operator-saved-protected-file = Saved the Operator token for { $origin } in the protected file. An older keyring entry can take precedence once the keyring is available. To replace it, run azami operator save from a session with keyring access.
+cli-operator-forgotten = Cleared the saved Operator token for { $origin } from the keyring and protected file.
+cli-error-operator-token-invalid = Enter a token without whitespace or control characters.
+cli-error-operator-credential-save-unconfirmed = The keyring did not confirm the save. Check the keyring before trying again.
+cli-error-operator-credential-save-failed = The Operator token could not be saved. Check keyring access and the permissions of the local credential directory.
+cli-error-operator-keyring-removal-unconfirmed = Protected file cleared. Keyring removal is unconfirmed. From a session with keyring access, repeat azami operator forget.
+cli-error-operator-file-removal-unconfirmed = Keyring cleared. Protected file removal is unconfirmed. Check HOME or an absolute XDG_DATA_HOME and the credential directory, then repeat azami operator forget.
+cli-error-operator-credential-forget-unconfirmed = Removal is unconfirmed in both stores. Check HOME or an absolute XDG_DATA_HOME and the credential directory, then repeat azami operator forget with keyring access.
+
+cli-error-macos-keychain-save =
+    Could not save the Operator token. Keychain failed while { $stage ->
+        [open] opening the default keychain
+        [find] looking up the entry
+        [add] creating the entry
+       *[update] updating the entry
+    } (OSStatus { $status }). { $interaction_denied ->
+        [true] macOS did not allow user interaction. Check the Keychain from a GUI terminal.
+       *[false] Check Keychain access in this session.
+    } Check the selected credential with azami config explain before retrying.

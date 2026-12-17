@@ -544,6 +544,11 @@ mod tests {
         };
         migrate(&fresh, startup()).await.unwrap();
         migrate_with(&upgrade, &formation, startup()).await.unwrap();
+        assert_eq!(
+            migrate(&upgrade, startup()).await,
+            Err(MigrationFailure::RequiresMigration)
+        );
+        migrate(&upgrade, None).await.unwrap();
         migrate(&upgrade, startup()).await.unwrap();
         let allocated: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM azami_active_team_names")
             .fetch_one(&upgrade)

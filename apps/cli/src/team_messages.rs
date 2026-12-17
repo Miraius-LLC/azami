@@ -20,11 +20,14 @@ pub struct MessageWriteArgs {
     /// Choose a Team name or ID, coordinator, or member with --member.
     #[arg(value_name = "DESTINATION", required_unless_present_any = ["command_id", "all_coordinators"])]
     pub destination: Option<String>,
+    /// Select the Member when the destination is member.
+    #[arg(value_name = "MEMBER", requires = "destination")]
+    pub member_target: Option<String>,
     /// Send to the active coordinators.
-    #[arg(long, visible_alias = "all", conflicts_with_all = ["destination", "member", "command_id"])]
+    #[arg(long, visible_alias = "all", conflicts_with_all = ["destination", "member", "member_target", "command_id"])]
     pub all_coordinators: bool,
     /// Use the Operator credential.
-    #[arg(long, conflicts_with_all = ["team", "destination", "member"])]
+    #[arg(long, conflicts_with_all = ["team", "destination", "member", "member_target"])]
     pub operator: bool,
     /// Choose the acting Team by name or ID.
     #[arg(long, value_name = "TEAM")]
@@ -33,13 +36,13 @@ pub struct MessageWriteArgs {
     #[arg(long, value_name = "MEMBER", requires = "destination")]
     pub member: Option<String>,
     /// Check an earlier write. Use the original Team ID and redirect stdin from the null device.
-    #[arg(long, conflicts_with_all = ["destination", "member"])]
+    #[arg(short = 'c', long, conflicts_with_all = ["destination", "member", "member_target"])]
     pub command_id: Option<String>,
 }
 
 #[derive(Args)]
 pub struct MessageReadArgs {
-    /// Read one immutable Message ID.
+    /// Read one full Message ID.
     #[arg(value_name = "MESSAGE")]
     pub message: Option<String>,
     /// Choose the acting Team by name or ID.
@@ -53,20 +56,33 @@ pub struct MessageReadArgs {
     pub page_size: Option<u32>,
 }
 
+impl MessageWriteArgs {
+    /// The explicit Member destination, from either spelling.
+    pub fn recipient(&self) -> Option<&str> {
+        self.member_target.as_deref().or(self.member.as_deref())
+    }
+}
+
 impl MessageCommand {
     pub(crate) fn validate(&self) -> Result<(), Failure> {
         let (team, next) = match self {
             Self::Write(args) => {
-                let valid = match args.destination.as_deref() {
-                    Some("coordinator") => args.member.is_none(),
-                    Some("member") => args.member.as_deref().is_some_and(identifier),
-                    Some(team) => args.member.is_none() && team_selector(team),
-                    None => {
-                        args.all_coordinators
-                            || (args.team.is_some() || args.operator)
-                                && args.command_id.as_deref().is_some_and(identifier)
-                    }
-                };
+                let agrees = args
+                    .member_target
+                    .as_ref()
+                    .zip(args.member.as_ref())
+                    .is_none_or(|(target, option)| target == option);
+                let valid = agrees
+                    && match args.destination.as_deref() {
+                        Some("coordinator") => args.recipient().is_none(),
+                        Some("member") => args.recipient().is_some_and(identifier),
+                        Some(team) => args.recipient().is_none() && team_selector(team),
+                        None => {
+                            args.all_coordinators
+                                || (args.team.is_some() || args.operator)
+                                    && args.command_id.as_deref().is_some_and(identifier)
+                        }
+                    };
                 if !valid {
                     return Err(message_failure(
                         MessageCallError::InvalidInput,
@@ -134,6 +150,7 @@ impl MessageFailure {
             Error::Unknown => ("client_outcome_unknown", false, 9),
             Error::OutcomeUnavailable => ("message_outcome_unavailable", false, 9),
             Error::NotFound => ("message_not_found", false, 5),
+            Error::FullIdRequired => ("message_full_id_required", false, 5),
             Error::BodyMissing => ("message_body_missing", false, 1),
             Error::Rate { .. } => ("message_rate_limited", false, 5),
             Error::Capacity => ("message_capacity_exhausted", false, 5),
@@ -174,6 +191,8 @@ impl MessageFailure {
             Error::Unknown => "cli-message-unknown",
             Error::OutcomeUnavailable => "cli-message-unavailable-outcome",
             Error::NotFound => "cli-message-not-found",
+            Error::FullIdRequired if self.lookup => "cli-message-lookup-full-id-required",
+            Error::FullIdRequired => "cli-message-full-id-required",
             Error::BodyMissing => "cli-message-body-missing",
             Error::Page => "cli-message-page-invalid",
             Error::Rate {
@@ -264,6 +283,8 @@ mod tests {
         for args in [
             &["message", "write", "coordinator"][..],
             &["message", "write", "member", "--member", "test"][..],
+            &["message", "write", "member", "test"][..],
+            &["message", "read", "1a2b3c4d"][..],
             &["message", "write", "run:target"][..],
             &["message", "write", "named-team", "--team", "source"][..],
             &[
@@ -287,6 +308,7 @@ mod tests {
         }
         for args in [
             &["message", "write", "member"][..],
+            &["message", "write", "member", "first", "--member", "second"][..],
             &["message", "write", "Invalid-Team"][..],
             &["message", "write", "coordinator", "--operator"][..],
             &[
@@ -324,7 +346,7 @@ mod tests {
             assert!(help.contains("--operator"));
             assert!(!help.contains("review-1"));
             assert!(help.contains("team_id"));
-            assert!(help.contains("message write run:target --team run:source"));
+            assert!(help.contains("message write run:target"));
             let read_help = command
                 .find_subcommand_mut("message")
                 .unwrap()
@@ -332,15 +354,15 @@ mod tests {
                 .unwrap()
                 .render_long_help()
                 .to_string();
-            assert!(read_help.contains("message write run:original-source --team run:your-team"));
+            assert!(read_help.contains("message write run:original-source"));
             if language == Language::Japanese {
                 assert!(help.contains("宛先の Team 名か ID"));
                 assert!(help.contains("新規送信では --command-id を外してください"));
-                assert!(read_help.contains("変更されない Message ID"));
+                assert!(read_help.contains("完全な Message ID"));
             } else {
                 assert!(help.contains("Look up an earlier write using its original Command ID"));
                 assert!(help.contains("Choose a recipient Team name or ID"));
-                assert!(read_help.contains("Read one immutable Message ID"));
+                assert!(read_help.contains("Read one full Message ID or eight hex digits"));
             }
             let team_help = command
                 .find_subcommand_mut("team")

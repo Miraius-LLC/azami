@@ -55,6 +55,7 @@ pub(super) fn topic_parser() -> clap::builder::PossibleValuesParser {
         PossibleValue::new("worker"),
         PossibleValue::new("hooks"),
         PossibleValue::new("config"),
+        PossibleValue::new("operator"),
         PossibleValue::new("setup"),
         PossibleValue::new("teams").hide(true),
         PossibleValue::new("members").hide(true),
@@ -70,7 +71,7 @@ fn localize(mut command: Command, catalog: &Catalog, parent: Option<&str>) -> Co
             format!("cli-command-{}-{name}", parent.unwrap())
         }
         (Some("agent"), "run") => "cli-command-agent-run".to_owned(),
-        (Some("skills"), _) => format!("cli-command-skills-{name}"),
+        (Some("skills" | "operator"), _) => format!("cli-command-{}-{name}", parent.unwrap()),
         (None, "azami") => "cli-about".to_owned(),
         (Some("hooks"), "install") => "cli-command-install-hooks".to_owned(),
         (Some("hooks"), "uninstall") => "cli-command-uninstall-hooks".to_owned(),
@@ -241,6 +242,11 @@ fn localize(mut command: Command, catalog: &Catalog, parent: Option<&str>) -> Co
             Some("NAME-OR-ID" | "TEAM") => "team",
             Some("TEAM-ID") => "run",
             Some("MEMBER") => "member",
+            Some("TASK")
+                if parent == Some("task") && matches!(name.as_str(), "read" | "write" | "wait") =>
+            {
+                "task-reference"
+            }
             Some("TASK") => "task",
             Some("DESTINATION") if parent == Some("message") && name == "write" => {
                 "message-destination"
@@ -273,7 +279,7 @@ pub(super) fn topic(language: Language, topic: Option<&str>) -> String {
     let mut root = command(language);
     if topic == Some("setup") {
         let mut text = String::new();
-        for name in ["server", "worker", "hooks", "config", "skills"] {
+        for name in ["server", "worker", "hooks", "config", "operator", "skills"] {
             if let Some(child) = root.find_subcommand_mut(name) {
                 text.push_str(&child.render_long_help().to_string());
                 text.push('\n');

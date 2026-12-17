@@ -27,7 +27,7 @@ At seat setup, the user explicitly invokes the role skill (`/azami-member` or `/
 | `azami skills install` | Install both role skills for each detected supported local provider, or update unchanged owned installations to this binary's bundle. |
 | `azami skills install --agent codex` / `--agent claude` | Explicit target override; both role skills still installed. |
 | `azami skills status` | Read provider/skill location, ownership, installed bundle version/hash and bundled version/hash; distinguish current, outdated, modified, foreign, duplicate and absent. |
-| `azami skills uninstall [--agent codex|claude]` | Remove only selected unchanged owned entries and owned installed entries (retained backups are never removed). Default selects providers recorded in the ownership manifest, even if their executable is now absent. |
+| `azami skills uninstall [--agent codex|claude]` | Remove only selected unchanged owned entries and owned installed entries. Default selects providers recorded in the ownership manifest, even if their executable is now absent. |
 | `azami skills show [coordinator|member]` | Offline stdout display of bundled role body; without a role show both with a short role-selection introduction. Exit zero, no installation, identity lookup or network. |
 
 Use Advanced placement with hooks; install is also the short update command. No generic `azami update` dependency. Before installation, print target providers and paths; no additional confirmation is needed for safe owned updates. If nothing is detected, return actionable guidance to select --agent; do not install blindly for unused providers. Detect executable availability or an existing provider-specific user configuration directory; a shared .agents directory alone is not evidence Codex is used. The initial version supports only the standard personal roots below. Reject configuration overrides that relocate skill discovery, custom roots, or layouts that cannot be verified, before any mutation; --agent selects a provider, not an arbitrary path.
@@ -49,31 +49,43 @@ Read-only preflight checks both standard roots when present, selected destinatio
 
 Status is read-only and reports the inspected scope and unsupported layout explicitly. It cannot inspect every future repository; recommend a fresh-session menu check in the intended workspace. Special layouts are rejection tests, not supported installation variants.
 
-### Preserve old directories instead of deleting them
+### Preserve edits and discard verified stock backups
 
-Azami never deletes old skill files. Update and uninstall first verify ownership
+Update and uninstall first verify ownership
 and reject existing manual edits or foreign content, then rename the whole
 installed directory into a unique user backup directory outside provider scan
 roots: HOME/.azami-skill-backups/<agent>-<skill>-unix-ms-<timestamp>-<random>/previous.
 The UTC Unix millisecond timestamp identifies when the backup was created; the
 random suffix prevents collisions. Report all retained paths in text and JSON,
-including before a later step can fail. Users decide whether to remove them.
+including after an error leaves retained material.
 
 Build each replacement in a new persistent directory there named new. Write its
 ownership manifest before publication so it travels atomically with the skill;
 this avoids a separate post-publication ownership-record gap. Revalidate paths,
 then rename the old directory to previous and rename new into the vacant target.
-Uninstall performs only the first rename. Never unlink old files, use cleaning
-markers, resume a journal, or classify partially deleted old versions. Renames
+Uninstall performs only the first rename. Install cleans up completed stock
+backups only after the replacement is published. While holding the provider
+lock, require a standard timestamped operation directory with exactly one
+child, previous. Verify its layout, ownership, revision, and file hashes
+against bundled history. Move the entire backup to a private operation directory
+with a rename, then verify the same manifest and content at the new location
+before deleting files. If verification fails, restore the original path when
+vacant; otherwise report the private location. Leave interrupted cleanup
+workspaces intact. An operation containing new is interrupted and stays intact. Renames
 must stay on one filesystem; a cross-device error preserves both paths and stops.
 
-On interruption, the next install leaves every old temporary/backup directory
-untouched, reports its path, and starts fresh. If the destination already holds
+On interruption, install preserves workspaces with staged files, reports their
+paths, and starts fresh. Generate the embedded stock fingerprints with
+cargo xtask skill-revisions --write from Git history and the canonical working
+assets. The workspace check verifies the list in full checkouts. Installation
+uses the embedded list offline. If the destination already holds
 an unchanged current bundle, it is a no-op; if it is foreign or edited, refuse
 and explain how to save/move that destination before retrying. Existing legacy
 stage/backup/operation remnants are preserved with guidance, never resumed.
-Concurrent late edits survive in the retained old directory, even if they occur
-after ownership validation or after rename. Parent/link replacement is checked
+Edits found in the renamed directory during final verification prevent cleanup.
+Writes through file handles opened before the move are outside this guarantee.
+Finish manual editing before install because editors do not participate in the
+lock. Parent/link replacement is checked
 before renames; do not repair user layout. Installation mutations remain locked.
 Default uninstall selects only providers with installed ownership records.
 

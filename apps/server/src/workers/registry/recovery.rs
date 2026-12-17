@@ -157,9 +157,25 @@ impl WorkerConnections {
         };
         #[cfg(test)]
         self.pause_after_recovery_commit().await;
+        let short_reference = if successor.is_some() {
+            let candidate = &check.candidate;
+            storage
+                .task_delivery_reference(
+                    &candidate.run,
+                    &candidate.task.id,
+                    &candidate.task.member,
+                    &candidate.destination,
+                )
+                .await
+                .unwrap_or_default()
+                .map_or_else(String::new, |reference| reference.to_string())
+        } else {
+            String::new()
+        };
         let offer = successor.map(|delivery| {
             let mut offer = recovery_offer(&check.candidate);
             offer.delivery_id = delivery.0;
+            offer.short_reference = short_reference;
             offer.action = DeliveryAction::HandOff.into();
             offer
         });
@@ -263,6 +279,16 @@ impl DeliveryRecovery {
             self.deferred.checks += 1;
             let id = format!("{}:{}", self.generation, self.deferred.checks);
             let mut offer = recovery_offer(&candidate);
+            offer.short_reference = self
+                .lifecycle
+                .task_delivery_reference(
+                    &candidate.run,
+                    &candidate.task.id,
+                    &candidate.task.member,
+                    &candidate.destination,
+                )
+                .await
+                .map_or_else(String::new, |reference| reference.to_string());
             offer.action = DeliveryAction::CheckRecovery.into();
             offer.recovery_check_id = id.clone();
             due.1 = due.1.saturating_add(1);
@@ -300,5 +326,6 @@ fn recovery_offer(candidate: &DeliveryRecoveryCandidate) -> Delivery {
         candidate.task.summary.clone(),
     );
     offer.delivery_id.clone_from(&candidate.delivery.0);
+    offer.destination_team_name = candidate.team_name.clone().unwrap_or_default();
     offer
 }

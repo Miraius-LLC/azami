@@ -183,11 +183,21 @@ pub(super) fn draw(
         }
     }
     queue!(output, ResetColor)?;
-    let body_height = body_height(height);
+    let body_height = if popup.tab == Tab::Settings {
+        usize::from(height.saturating_sub(7))
+    } else {
+        body_height(height)
+    };
     let (content, controls) = match popup.tab {
         Tab::Picker => picker(popup, &t, body_height),
         Tab::Teams => teams(popup, &t, body_height),
-        Tab::Settings => (settings(popup, &t, language), t("herdr-picker-tabs-help")),
+        Tab::Settings => (
+            settings(popup, &t, language)
+                .into_iter()
+                .flat_map(|line| wrap(&line, available))
+                .collect(),
+            t("herdr-picker-tabs-help"),
+        ),
     };
     for (index, line) in content.into_iter().take(body_height).enumerate() {
         let text = clip(&line, available);
@@ -520,7 +530,11 @@ fn teams(popup: &Popup, t: &impl Fn(&str) -> String, height: usize) -> (Vec<Stri
 }
 
 fn settings(popup: &Popup, t: &impl Fn(&str) -> String, language: Language) -> Vec<String> {
-    let mut lines = vec![t("herdr-picker-settings-readonly")];
+    let mut lines = Vec::new();
+    if let Err(message) = &popup.client {
+        lines.push(t(message));
+    }
+    lines.push(t("herdr-picker-settings-readonly"));
     if let Ok(settings) = &popup.settings {
         let endpoint = settings.endpoint.as_deref().unwrap_or("—");
         let source = settings
@@ -537,29 +551,32 @@ fn settings(popup: &Popup, t: &impl Fn(&str) -> String, language: Language) -> V
             format!(
                 "{}  {}  ·  {}",
                 t("herdr-picker-language"),
-                language.tag(),
+                t(match language {
+                    Language::English => "herdr-picker-language-en",
+                    Language::Japanese => "herdr-picker-language-ja",
+                }),
                 language_source
             ),
-            format!(
+        ]);
+        if popup.client.is_ok() {
+            lines.push(format!(
                 "{}  {}",
                 t("herdr-picker-authority"),
-                t(if popup.client.is_some() {
-                    "herdr-picker-operator"
-                } else {
-                    "herdr-picker-operator-missing"
-                })
-            ),
-        ]);
-        if settings.endpoint.is_none() {
-            lines.push(t("herdr-picker-endpoint-help"));
+                t("herdr-picker-operator")
+            ));
         }
-    } else {
-        lines.push(t("herdr-picker-settings-error"));
     }
-    lines.extend([
-        String::new(),
-        t("herdr-picker-keyless"),
-        t("herdr-picker-binding"),
-    ]);
+    match popup.open_shortcuts.as_deref() {
+        Some([]) => lines.extend([t("herdr-picker-keyless"), t("herdr-picker-binding")]),
+        Some(keys) => lines.push(format!(
+            "{}  {}",
+            t("herdr-picker-shortcut"),
+            keys.join(", ")
+        )),
+        None => lines.extend([
+            t("herdr-picker-shortcut-unknown"),
+            t("herdr-picker-keyless"),
+        ]),
+    }
     lines
 }
