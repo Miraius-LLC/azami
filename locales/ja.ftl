@@ -1206,6 +1206,7 @@ cli-enrollment-approved = 承認しました。要求端末で登録を完了で
 cli-enrollment-registered = { $origin } への登録が完了しました。
 cli-error-enrollment-terminal-required = この登録コマンドは対話端末で実行してください。
 cli-error-enrollment-origin-mismatch = 有効なサーバーのアドレスを登録先と一致させてから再実行してください。
+cli-error-enrollment-https-required = コード登録には HTTPS の Server URL を指定してください。ローカルの HTTP Server を試す場合は、docs/getting-started.md の「Try a local SQLite server」にある従来のペアリング手順に従ってください。
 cli-error-enrollment-credential-override = AZAMI_TOKEN を解除してから Operator 資格情報を登録してください。
 cli-error-enrollment-store-unconfirmed = ローカルの資格情報ストアを確認し、同じコマンドで登録を再開してください。
 cli-error-enrollment-slot-busy = 同じ保存先を使っている別の登録が終わるまで待ってください。

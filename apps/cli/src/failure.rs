@@ -2378,6 +2378,8 @@ pub enum EnrollmentFailure {
     Terminal,
     #[error("The effective server origin is different.")]
     Origin,
+    #[error("Code registration requires HTTPS.")]
+    HttpsRequired,
     #[error("An explicit Operator credential overrides registration.")]
     Override,
     #[error("The registration could not be saved or selected.")]
@@ -2405,6 +2407,7 @@ impl EnrollmentFailure {
         match self {
             Self::Terminal => ("enrollment_terminal_required", false, 2),
             Self::Origin => ("enrollment_origin_mismatch", false, 2),
+            Self::HttpsRequired => ("enrollment_https_required", false, 2),
             Self::Override => ("enrollment_credential_override", false, 2),
             Self::Store => ("enrollment_store_unconfirmed", true, 5),
             Self::Busy => ("enrollment_slot_busy", true, 5),
