@@ -1530,7 +1530,11 @@ async fn receipts_replay_once_and_keep_hook_proof_separate_from_pane_handoff() {
     );
 }
 
-async fn reserved_delivery_with_result() -> (Fixture, TaskId, DeliveryId, String) {
+async fn reserved_delivery_with_result(
+    reference: Option<&str>,
+) -> (Fixture, TaskId, DeliveryId, String) {
+    use sha2::{Digest as _, Sha256};
+
     let f = seated_run().await;
     let task = Task {
         id: TaskId("input-task".into()),
@@ -1553,8 +1557,8 @@ async fn reserved_delivery_with_result() -> (Fixture, TaskId, DeliveryId, String
     let delivery = DeliveryId("delivery:issue-input".into());
     let binding = f
         .lifecycle
-        .bind_delivery_session(
-            "node",
+        .bind_delivery_session_with_credential(
+            ("node", None),
             &DeliveryCommand {
                 delivery: &delivery,
                 command_id: "bind-input",
@@ -1562,9 +1566,11 @@ async fn reserved_delivery_with_result() -> (Fixture, TaskId, DeliveryId, String
             },
             azami_formation::DeliveryHookEvidence {
                 session_id: "session-worker".into(),
-                token_digest: [7; 32],
+                token_digest: reference.map_or([7; 32], |value| Sha256::digest(value).into()),
             },
-            Some("native-session".into()),
+            (Some("native-session".into()), reference.is_some()),
+            None,
+            || Ok(()),
         )
         .await
         .unwrap();
@@ -1583,7 +1589,7 @@ async fn reserved_delivery_with_result() -> (Fixture, TaskId, DeliveryId, String
 
 #[tokio::test]
 async fn a_closed_assignment_cannot_admit_its_reserved_delivery() {
-    let (f, task, delivery, binding) = reserved_delivery_with_result().await;
+    let (f, task, delivery, binding) = reserved_delivery_with_result(None).await;
     let command = |command_id| RunCommand {
         run: &f.run,
         command_id,
@@ -1615,7 +1621,7 @@ async fn a_closed_assignment_cannot_admit_its_reserved_delivery() {
 
 #[tokio::test]
 async fn one_admission_blocks_closure_and_end_until_receipt() {
-    let (f, task, delivery, bind) = reserved_delivery_with_result().await;
+    let (f, task, delivery, bind) = reserved_delivery_with_result(None).await;
     let command = |command_id| RunCommand {
         run: &f.run,
         command_id,
@@ -1702,7 +1708,7 @@ async fn one_admission_blocks_closure_and_end_until_receipt() {
                 &RunPrincipal::deployment_operator(),
                 delivery.clone(),
                 "Unknown".into(),
-                |_, _, _| Ok(()),
+                |_, _, _, _| Ok(()),
             )
             .await,
         Err(RunCommandError::Ledger(LedgerError::DeliveryTransition(
@@ -1734,8 +1740,66 @@ async fn one_admission_blocks_closure_and_end_until_receipt() {
 }
 
 #[tokio::test]
+async fn coordinator_abandons_registered_input_and_replays_with_the_full_id() {
+    let reference = "a1b2c3d4";
+    let (f, _, delivery, bind) = reserved_delivery_with_result(Some(reference)).await;
+    f.storage
+        .append_delivery_input_admission(
+            &delivery,
+            "node",
+            DeliveryInputBinding {
+                generation: "generation",
+                expected_session_id: "session-worker",
+                bind_event_id: &bind,
+            },
+            (1, 0),
+            || Ok(()),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(3)).await;
+
+    let command = RunCommand {
+        run: &f.run,
+        command_id: "abandon-short-ref",
+        occurred_at: 3,
+    };
+    let record =
+        async |target, check: fn(&DeliveryId, i64, i64, i64) -> Result<(), LedgerError>| {
+            f.lifecycle
+                .abandon_delivery_input(&command, &f.leader, target, "Unknown".into(), check)
+                .await
+                .unwrap()
+        };
+    assert_eq!(
+        record(DeliveryId(reference.to_uppercase()), |id, _, _, _| {
+            assert_eq!(id.0, "delivery:issue-input");
+            Ok(())
+        })
+        .await,
+        delivery
+    );
+    assert_eq!(
+        record(delivery.clone(), |_, _, _, _| {
+            panic!("a replay must not recheck the lease");
+        })
+        .await,
+        delivery
+    );
+    let events = f.storage.read_run_events(&f.run).await.unwrap();
+    assert_eq!(
+        events
+            .iter()
+            .filter(|row| row.entry.command_id.as_deref() == Some(command.command_id))
+            .count(),
+        1
+    );
+}
+
+#[tokio::test]
 async fn end_identifies_the_unresolved_delivery_even_when_a_newer_offer_is_pending() {
-    let (f, _, delivery, bind) = reserved_delivery_with_result().await;
+    let (f, _, delivery, bind) = reserved_delivery_with_result(None).await;
     f.storage
         .append_delivery_input_admission(
             &delivery,
@@ -1798,7 +1862,7 @@ async fn capacity_deferral_preserves_an_existing_different_outcome() {
         },
     };
     for (first, second) in [(unroutable, capacity), (capacity, unroutable)] {
-        let (f, _, delivery, _) = reserved_delivery_with_result().await;
+        let (f, _, delivery, _) = reserved_delivery_with_result(None).await;
         let report = DeliveryCommand {
             delivery: &delivery,
             command_id: "deferral",
@@ -1838,7 +1902,7 @@ async fn capacity_deferral_preserves_an_existing_different_outcome() {
 
 #[tokio::test]
 async fn capacity_deferral_preserves_the_first_generation_and_is_visible() {
-    let (f, _, delivery, _) = reserved_delivery_with_result().await;
+    let (f, _, delivery, _) = reserved_delivery_with_result(None).await;
     let command = DeliveryCommand {
         delivery: &delivery,
         command_id: "capacity",
@@ -1897,7 +1961,7 @@ async fn an_expired_offer_can_be_deferred_without_an_input_admission() {
         DeliveryNonSubmissionReport,
     };
 
-    let (f, _, delivery, _) = reserved_delivery_with_result().await;
+    let (f, _, delivery, _) = reserved_delivery_with_result(None).await;
     let command = DeliveryCommand {
         delivery: &delivery,
         command_id: "expired",
@@ -1940,7 +2004,7 @@ async fn an_expired_offer_can_be_deferred_without_an_input_admission() {
 
 #[tokio::test]
 async fn verified_non_submission_defers_once_and_releases_closure() {
-    let (f, task, delivery, bind) = reserved_delivery_with_result().await;
+    let (f, task, delivery, bind) = reserved_delivery_with_result(None).await;
     let admission = f
         .storage
         .append_delivery_input_admission(
@@ -2073,7 +2137,7 @@ async fn verified_non_submission_defers_once_and_releases_closure() {
 
 #[tokio::test]
 async fn late_evidence_is_read_only_and_does_not_change_command_replays() {
-    let (f, task, delivery, bind) = reserved_delivery_with_result().await;
+    let (f, task, delivery, bind) = reserved_delivery_with_result(None).await;
     let command = |command_id| RunCommand {
         run: &f.run,
         command_id,
@@ -2087,12 +2151,12 @@ async fn late_evidence_is_read_only_and_does_not_change_command_replays() {
                 &f.leader,
                 delivery.clone(),
                 "Unknown".into(),
-                |_, _, _| Ok(()),
+                |_, _, _, _| Ok(()),
             )
             .await,
-        Err(RunCommandError::Authorization(
-            RunAuthorizationError::Denied
-        ))
+        Err(RunCommandError::Ledger(LedgerError::DeliveryTransition(
+            TransitionError::DeliveryInputNotUnresolved
+        )))
     ));
     f.lifecycle
         .close_task(&command("close"), &f.leader, &task, |_, _, _, _| Ok(()))

@@ -105,7 +105,15 @@ pub struct DeliveryAbandonmentNotice {
     pub delivery: DeliveryId,
     pub task: TaskId,
     pub detail: String,
-    pub operator_reported: bool,
+    pub source: DeliveryAbandonmentSource,
+}
+
+/// Authority that explicitly recorded an unknown Delivery input outcome.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeliveryAbandonmentSource {
+    Unspecified,
+    Operator,
+    Coordinator,
 }
 
 /// The recorded lifecycle fact that placed work in a Member's inbox.
@@ -899,10 +907,17 @@ fn delivery_abandonment(run: &Run, event: &LedgerEvent) -> Option<DeliveryAbando
         delivery: delivery.clone(),
         task: task.clone(),
         detail: reason.clone(),
-        operator_reported: matches!(
-            event.seating_actor,
-            Some(azami_formation::SeatingActor::Operator { .. })
-        ),
+        source: match &event.seating_actor {
+            Some(azami_formation::SeatingActor::Operator { .. }) => {
+                DeliveryAbandonmentSource::Operator
+            }
+            Some(azami_formation::SeatingActor::Member { .. })
+                if event.entry.command_id.is_some() =>
+            {
+                DeliveryAbandonmentSource::Coordinator
+            }
+            _ => DeliveryAbandonmentSource::Unspecified,
+        },
     })
 }
 

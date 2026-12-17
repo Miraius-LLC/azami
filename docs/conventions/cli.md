@@ -241,13 +241,15 @@ and Member reports.
 | `team_not_found` | 5 | No | Verify the Team ID and check the resolved origin with `azami config explain`. |
 | `ledger_event_kind_unavailable` | 5 | No | Check server readiness with `azami server check-ready` and verify that the Ledger supports the required event. |
 | `ledger_command_conflict` | 5 | No | Use the supplied `azami team show --team` command to inspect the requested Team before deciding what to do next. |
-| `delivery_input_unresolved` | 5 | No | Check the supplied `azami team show` for a matching Receipt. If the outcome remains unknown after the input lease and grace period, ask the owning Operator to record it with `azami team abandon-input --operator`. |
-| `delivery_input_lease_active` | 5 | No | Wait until the lease and grace period expire. For `task close`, retry the close. For `team abandon-input`, check the supplied `azami team show` again before retrying as the owning Operator. |
+| `delivery_input_unresolved` | 5 | No | Check the supplied `azami team show` for a matching Receipt. If the outcome remains unknown after the input lease and grace period, the Team coordinator can record it with `azami team abandon-input`. |
+| `delivery_input_lease_active` | 5 | No | Wait until the lease and grace period expire. For `task close`, retry the close. For `team abandon-input`, check the supplied `azami team show` again before retrying with the same authority. |
 | `team_ended`, `team_has_open_tasks` | 5 | No | Inspect the recorded state or outstanding work before choosing a new action. Follow the help command supplied with the diagnostic. |
 
-Use `azami team abandon-input --operator --team <TEAM> --delivery <DELIVERY> --reason <REASON> --command-id <COMMAND>`
+From the coordinator's verified seat, use
+`azami team abandon-input --team <TEAM-ID> --delivery <DELIVERY> --reason <REASON> --command-id <COMMAND>`
 to record an unknown input outcome after the server's admission lease and
-grace period expire. The reason belongs to this invocation. Use
+grace period expire. The owning Operator can add `--operator`. The reason
+belongs to this invocation. Use
 `azami team close --operator --team <TEAM> --command-id <COMMAND>` separately when the Team meets its closure
 conditions. If the abandonment response is lost, inspect the affected Team
 with the supplied `azami team show --team` command before deciding what to do.
@@ -260,7 +262,7 @@ Result is recorded and the input lease and grace period have expired, close
 records any unresolved Delivery input as unknown and closes the Task in one
 write. An active lease advises retrying the same close after expiry. Without a
 current Result, the existing `delivery_input_unresolved` guidance identifies
-the blocking Delivery when available and explains Operator abandonment.
+the blocking Delivery when available and explains coordinator recovery.
 
 The Team Operator or current coordinator can cancel an open Task
 without a Result Report. The Operator runs
@@ -268,7 +270,7 @@ without a Result Report. The Operator runs
 The current coordinator omits `--operator` and uses its verified pane. Cancellation
 records the reason, preserves existing Reports and Delivery evidence, and
 rejects later Reports. If the command returns `delivery_input_unresolved`, the
-Operator uses the Delivery ID in the diagnostic to record the unknown input
+coordinator or owning Operator uses the Delivery ID in the diagnostic to record the unknown input
 outcome through `azami team abandon-input` after the lease and grace period
 expire. Then the Operator or coordinator can cancel the Task.
 
@@ -574,7 +576,7 @@ older development builds may still report `0.0.3-dev` but accept different synta
 
 | Object | Operations |
 | --- | --- |
-| `team` | create, show, close, list; Operator-only abandon-input |
+| `team` | create, show, close, list; coordinator or Operator abandon-input |
 | `member` | show, list, add, delete, move |
 | `task` | list, create, write, read, wait, close, cancel |
 | `pane` | list |
@@ -626,10 +628,9 @@ Membership batches are add (`ROLE@LABEL`), delete (Member IDs), or move
 file is not supported. Open Task holders and unresolved Delivery inputs retain
 existing protections. See [membership operations](../seated-run-commands.md).
 
-`--delivery` is a local evidence reference for Operator-only abandon-input,
-not another shared identity selector. That command retains `--reason` and
-requires explicit Team, Delivery and command ID. Task cancel retains `--reason`.
-No operation guesses the latest uncertain input.
+`team abandon-input` requires an explicit immutable Team ID, a Delivery ID or
+registered eight-digit hexadecimal reference via `--delivery`, a reason, and a
+Command ID. Task cancel also requires `--reason`.
 
 After a confirmed Task write, `task create` succeeds even if Delivery is
 deferred or unconfirmed. Check the supplied `azami team show` command for
