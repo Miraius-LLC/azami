@@ -9,7 +9,8 @@ do not establish expected savings in Azami.
 
 ## Project A
 
-The configuration and the original trials were inspected at their respective revisions.
+The configuration was checked at the reference revision. The trial results
+below come from records supplied by the project.
 
 | Change | Observed effect and limits |
 | --- | --- |
