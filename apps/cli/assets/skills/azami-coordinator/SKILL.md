@@ -41,8 +41,8 @@ Before retrying, check the original Receipt in `azami team show`. If still uncer
 Inspect uncertain Message writes using original IDs: `azami message write --team '[TEAM ID]' --command-id '[COMMAND ID]' </dev/null`. Omit the destination.
 
 - `azami message read` shows the latest received Message. Reopening a `--history` page repeats it. Get full IDs by adding `--json` to the notice command or scoped history. Record work in Task Results.
-- Reply with `azami message write member '[FULL SENDER ID]' --team '[YOUR TEAM ID]'`.
-- Reach another coordinator under your Operator with `azami message write '[OTHER TEAM ID]' --team '[YOUR TEAM ID]'`.
+- Same-Team Member reply: `azami message write member '[FULL SENDER ID]' --team '[YOUR TEAM ID]'`.
+- Other-Team coordinator reply: `azami message write '[SOURCE TEAM ID]' --team '[YOUR TEAM ID]'` (JSON `source_team_id`).
 - Announce to your Operator's other active coordinators with `azami message write --all --team '[YOUR TEAM ID]'`. Pipe the text and include a reply destination if needed.
 
 ## Restore seats
