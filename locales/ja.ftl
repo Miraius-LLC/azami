@@ -1103,10 +1103,14 @@ cli-error-macos-keychain-save =
         [find] 項目を検索する
         [add] 項目を追加する
        *[update] 項目を更新する
-    }段階で失敗しました（OSStatus { $status }）。{ $interaction_denied ->
-        [true] macOS が認証のための対話を許可しませんでした。GUI の端末からキーリングを確認してください。
-       *[false] このセッションからキーリングを利用できるか確認してください。
-    } 再試行する前に azami config explain で選ばれる資格情報を確認してください。
+    }段階で失敗しました（OSStatus { $status }）。{ $cause ->
+        [interaction_denied] macOS が認証のための対話を許可しませんでした。GUI の端末からキーリングを確認してください。
+        [missing_default] 通常の HOME と既定のキーリングが利用できる、普段の macOS アカウントから実行してください。
+       *[other] このセッションからキーリングを利用できるか確認してください。
+    } { $registration ->
+        [true] その後、同じコマンドで登録を再開してください。
+       *[false] 再試行する前に azami config explain で選ばれる資格情報を確認してください。
+    }
 
 worker-continuation-moved = Azami は { $address } の席を使用中の Claude の会話ブランチに移しました。
 worker-continuation-conflict = 使用中の Claude の会話ブランチには別のメンバーがいるため、Azami は { $address } の席を維持しました。
