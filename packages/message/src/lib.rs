@@ -59,6 +59,7 @@ pub trait HandoffAdapter: Send + Sync {
     ) -> MessageFuture<'a, HandoffOutcome>;
 }
 
+const DELIVERY_MARKER_PREFIX: &str = "[azami-delivery:";
 const DELIVERY_FRAME_PREFIX: &str = "[azami-delivery:v1 ";
 const DELIVERY_TOKEN_HEX_LEN: usize = 64;
 
@@ -70,6 +71,11 @@ pub struct DeliveryFrame<'a> {
 }
 
 impl<'a> DeliveryFrame<'a> {
+    /// Detect a Delivery marker even when its frame cannot be read or validated.
+    pub fn contains_marker(text: &str) -> bool {
+        text.contains(DELIVERY_MARKER_PREFIX)
+    }
+
     /// Check whether a Delivery ID can be represented in the trailer line.
     pub fn is_valid_id(delivery_id: &str) -> bool {
         !delivery_id.trim().is_empty() && !delivery_id.chars().any(char::is_control)

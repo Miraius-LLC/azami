@@ -1,4 +1,25 @@
-# Claude 2.1.348 submission-origin probe
+# Claude 2.1.348 continuation probes
+
+## Foreground clear and retained callers
+
+The foreground trial reused the disposable PTY, loopback model and
+kernel-peer checks from the self-rebind research. After `/clear`, the
+Claude PID and native socket inode stayed the same, and the PID
+registration showed the new session. The socket peer remained the
+foreground Claude process.
+
+| Caller | Seat writes in the scratch model |
+| --- | ---: |
+| Bash child retained from A after clear | 0 |
+| Ordinary shell given B's session marker | 0 |
+| Bash from another Claude terminal | 0 |
+| Normal Bash from B | 1 |
+
+The scratch model kept the same Member. The retained child still
+descended from the foreground Claude process and still used A's
+session marker. The trial exercised real Claude and the OS peer
+checks. The Worker, Server, and both Ledger backends remain separate
+acceptance checks for the feature.
 
 ## Submission origin comparison
 
@@ -65,10 +86,10 @@ the installed Azami hook and a loopback model stub. It modeled the
 placement writer and admission evidence. It did not use the original
 app, Herdr, a deployed Worker or a production Ledger.
 
-The reported background-app case fits the proposed rule: a verified
-unframed prompt in B can move the seat while A remains alive, without
-evidence that the prompt was entered by a person. The historical input
-and a product seat transfer remain unverified.
+The trial shows that an unframed prompt can demonstrate use of B
+while A remains live. The background-app case remains outside the
+foreground-only release. The historical input and a product seat
+transfer remain unverified.
 
 The wrong-token control above exercised the earlier classifier. Under
 the current specification all marked inputs leave the seat where it is.
