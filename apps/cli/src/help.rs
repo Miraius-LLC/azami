@@ -263,6 +263,9 @@ fn localize(mut command: Command, catalog: &Catalog, parent: Option<&str>) -> Co
                 "restart-command-id"
             }
             _ if id == "after" && parent == Some("task") && name == "list" => "task-list-after",
+            _ if id == "server" && name == "trust-export" => "trust-export-origin",
+            _ if id == "file" && name == "trust-import" => "trust-import-file",
+            _ if id == "server" && name == "recover" => "recover-origin",
             _ if id == "yes" && name == "setup" => "setup-yes",
             _ if id == "agent" && name == "setup" => "setup-agent",
             _ if id == "agent" && name == "install" && parent == Some("hooks") => {
@@ -284,11 +287,25 @@ pub(super) fn topic(language: Language, topic: Option<&str>) -> String {
     let mut root = command(language);
     if topic == Some("setup") {
         let mut text = String::new();
-        for name in [
-            "setup", "server", "worker", "hooks", "config", "operator", "skills",
+        for (name, verb) in [
+            ("setup", None),
+            ("server", None),
+            ("server", Some("trust-export")),
+            ("worker", Some("trust-import")),
+            ("login", None),
+            ("approve", None),
+            ("worker", None),
+            ("hooks", None),
+            ("config", None),
+            ("operator", None),
+            ("skills", None),
         ] {
-            if let Some(child) = root.find_subcommand_mut(name) {
-                text.push_str(&child.render_long_help().to_string());
+            let command = root.find_subcommand_mut(name).and_then(|child| match verb {
+                Some(verb) => child.find_subcommand_mut(verb),
+                None => Some(child),
+            });
+            if let Some(command) = command {
+                text.push_str(&command.render_long_help().to_string());
                 text.push('\n');
             }
         }
