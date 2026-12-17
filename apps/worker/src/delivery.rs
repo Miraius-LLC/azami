@@ -3602,6 +3602,16 @@ printf '%s\n' '{"id":2,"result":{}}'
                 );
                 assert!(text.contains("azami skills show coordinator"));
                 assert!(!text.contains("azami message read"));
+                let short = render_native_delivery_text(
+                    &coordinator_guide_offer(),
+                    &"a".repeat(64),
+                    &catalog,
+                    Some("5a17c0de"),
+                    None,
+                )
+                .unwrap();
+                assert!(short.ends_with("[azami-delivery:v3 5a17c0de]"));
+                assert!(short.contains("azami skills show coordinator"));
             }
         }
 

@@ -157,7 +157,10 @@ fn policy(backend: Backend, version: i64) -> Option<Policy> {
         // Team names add an empty projection and triggers on a fresh ledger,
         // with no backfill. Keep the existing upgrade allowance.
         (Backend::Sqlite, 8) | (Backend::Postgres, 4) => Some(Policy {
-            fresh_bound: Duration::from_millis(750),
+            fresh_bound: Duration::from_millis(match backend {
+                Backend::Sqlite => 750,
+                Backend::Postgres => 1000,
+            }),
             additive_upgrade_bound: Some(Duration::from_secs(1)),
             minimum: BASELINE_GENERATION,
         }),

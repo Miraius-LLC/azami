@@ -14,6 +14,6 @@ leaves Team creation successful and the popup gives the skill command for
 manual recovery.
 
 The notice table now references committed ledger commands. Existing notices
-keep their original commands and bindings. PostgreSQL validates the new
-foreign key. SQLite copies the notice table and its index. Both operations
-require an explicit server migration on existing ledgers.
+keep their original commands and bindings. PostgreSQL migration 0012 validates
+the new foreign key. SQLite migration 0016 copies the notice table and rebuilds
+its index. Both operations require an explicit server migration on existing ledgers.
