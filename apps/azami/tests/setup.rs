@@ -1123,6 +1123,9 @@ fn server_choice_reports_worker_bound_to_another_origin() {
     terminal.send(b"\r");
     let output = pairing_terminal::finish(child);
     assert!(output.status.success(), "{output:?}");
+    let next = String::from_utf8(output.stdout).unwrap();
+    assert!(next.contains("azami login 'https://127.0.0.1:9'"), "{next}");
+    assert!(!next.contains("azami worker join"), "{next}");
     assert_eq!(
         azami_config::load_worker_origin(&saved).unwrap(),
         "https://127.0.0.1:8"
@@ -1164,7 +1167,7 @@ fn setup_keeps_its_selected_language_for_the_final_error() {
 }
 
 #[test]
-fn registration_does_not_contact_a_different_origin_with_the_environment_token() {
+fn registration_explains_why_a_different_origin_is_blocked_without_contacting_it() {
     use std::{io::ErrorKind, net::TcpListener};
 
     let root = tempfile::tempdir().unwrap();
@@ -1188,10 +1191,24 @@ fn registration_does_not_contact_a_different_origin_with_the_environment_token()
     terminal.send(b"\r");
     terminal.wait_output(&mut child, &configured_origin);
     terminal.send(format!("{destination_origin}\r").as_bytes());
-    let menu = terminal.wait_output(&mut child, "press Enter to skip.");
-    assert!(menu.contains("2. Worker registration"), "{menu}");
-    terminal.send(b"\r");
-    assert!(pairing_terminal::finish(child).status.success());
+    let diagnostic = terminal.wait_output(&mut child, "next: azami config explain");
+    assert!(
+        diagnostic.contains("enrollment_credential_override"),
+        "{diagnostic}"
+    );
+    assert!(diagnostic.contains("Unset AZAMI_TOKEN"), "{diagnostic}");
+    assert!(
+        diagnostic.contains("enrollment_origin_mismatch"),
+        "{diagnostic}"
+    );
+    assert!(
+        diagnostic.contains("Set the effective Server origin"),
+        "{diagnostic}"
+    );
+    assert!(!diagnostic.contains("press Enter to skip."), "{diagnostic}");
+    let result = pairing_terminal::finish(child);
+    assert_eq!(result.status.code(), Some(2), "{result:?}");
+    assert!(!String::from_utf8_lossy(&result.stdout).contains(&destination_origin));
     assert_eq!(
         destination.accept().unwrap_err().kind(),
         ErrorKind::WouldBlock
@@ -1258,4 +1275,27 @@ fn japanese_review_cannot_apply_in_a_one_column_terminal() {
     terminal.send(b"\x1b");
     assert!(pairing_terminal::finish(child).status.success());
     assert!(!root.path().join("home/.claude").exists());
+}
+
+#[test]
+fn setup_without_a_server_guides_only_the_scopes_allowed_by_the_environment() {
+    let root = tempfile::tempdir().unwrap();
+    let output = env(root.path(), &["claude"])
+        .env(azami_config::CLIENT_TOKEN_ENV, "fixture-environment-token")
+        .args(["setup", "--yes", "--json", "--agent", "claude"])
+        .output()
+        .unwrap();
+    let report = result(&output);
+    assert_eq!(
+        report["registration_commands"],
+        serde_json::json!(["azami worker join 'SERVER' --code"])
+    );
+    let diagnostic = &report["registration_diagnostics"][0];
+    assert_eq!(diagnostic["code"], "enrollment_credential_override");
+    assert!(
+        diagnostic["message"]
+            .as_str()
+            .unwrap()
+            .contains("Unset AZAMI_TOKEN")
+    );
 }

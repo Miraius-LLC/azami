@@ -32,13 +32,28 @@ pub(super) struct Registration {
 }
 
 impl Registration {
-    pub(super) fn missing(operator: bool, worker: bool) -> Self {
-        let mut plan = Self::default();
-        for (enabled, scope) in [
-            (operator, Scopes::Operator),
-            (worker, Scopes::Worker),
-            (operator && worker, Scopes::Both),
-        ] {
+    pub(super) fn without_origin() -> Self {
+        Self::from_checks(
+            None,
+            code_enrollment::check_setup_registration(None, Scopes::Operator).map(|()| true),
+            code_enrollment::check_setup_registration(None, Scopes::Worker).map(|()| true),
+        )
+    }
+
+    fn from_checks(
+        origin: Option<&str>,
+        operator: Result<bool, Failure>,
+        worker: Result<bool, Failure>,
+    ) -> Self {
+        let (operator_ok, worker_ok) = (matches!(operator, Ok(true)), matches!(worker, Ok(true)));
+        let mut plan = Self {
+            diagnostics: [operator, worker]
+                .into_iter()
+                .filter_map(Result::err)
+                .collect(),
+            ..Self::default()
+        };
+        for (enabled, scope) in [(operator_ok, Scopes::Operator), (worker_ok, Scopes::Worker)] {
             if enabled {
                 plan.choices.push(Choice {
                     scope,
@@ -47,20 +62,32 @@ impl Registration {
                 });
             }
         }
+        if operator_ok && worker_ok {
+            match code_enrollment::check_setup_registration(origin, Scopes::Both) {
+                Ok(()) => plan.choices.push(Choice {
+                    scope: Scopes::Both,
+                    replace: false,
+                    resume: false,
+                }),
+                Err(error) => plan.diagnostics.push(error),
+            }
+        }
         plan
     }
 
     pub(super) async fn inspect(origin: &str, inspection: Inspection) -> Self {
         match code_enrollment::pending_setup(origin) {
             Ok(Some((scope, replace))) => {
-                return Self {
-                    choices: vec![Choice {
+                let mut plan = Self::default();
+                match code_enrollment::check_setup_registration(Some(origin), scope) {
+                    Ok(()) => plan.choices.push(Choice {
                         scope,
                         replace,
                         resume: true,
-                    }],
-                    diagnostics: Vec::new(),
-                };
+                    }),
+                    Err(error) => plan.diagnostics.push(error),
+                }
+                return plan;
             }
             Err(error) => {
                 return Self {
@@ -74,10 +101,7 @@ impl Registration {
             operator_missing(origin, inspection),
             worker_missing(origin, inspection),
         );
-        let mut plan = Self::missing(matches!(operator, Ok(true)), matches!(worker, Ok(true)));
-        plan.diagnostics
-            .extend([operator, worker].into_iter().filter_map(Result::err));
-        plan
+        Self::from_checks(Some(origin), operator, worker)
     }
 
     pub(super) fn commands(&self, origin: Option<&str>) -> Vec<String> {
@@ -103,10 +127,11 @@ impl Registration {
         };
         let origin = if input.is_empty() {
             let Some(origin) = default else {
-                return Ok(Offer::Commands(
-                    Self::missing(std::env::var_os(CLIENT_TOKEN_ENV).is_none(), true)
-                        .commands(None),
-                ));
+                let plan = Self::without_origin();
+                for error in &plan.diagnostics {
+                    eprintln!("{}", error.terminal_report(language));
+                }
+                return Ok(Offer::Commands(plan.commands(None)));
             };
             origin.to_owned()
         } else {
@@ -244,18 +269,15 @@ async fn operator_missing(origin: &str, inspection: Inspection) -> Result<bool, 
             .await
             .map(|_| false)
             .map_err(Failure::OperatorConnection),
-        Err(Failure::MissingOperatorCredential) => Ok(true),
+        Err(Failure::MissingOperatorCredential) => {
+            code_enrollment::check_setup_registration(Some(origin), Scopes::Operator).map(|()| true)
+        }
         Err(error) => Err(error),
     }
 }
 
 async fn worker_missing(origin: &str, inspection: Inspection) -> Result<bool, Failure> {
-    if saved_worker_origin()?.is_some_and(|saved| saved != origin) {
-        return Err(Failure::Enrollment {
-            error: EnrollmentFailure::WorkerOrigin,
-            next: "azami worker status".into(),
-        });
-    }
+    code_enrollment::check_setup_registration(Some(origin), Scopes::Worker)?;
     let (_, budget) = super::worker_registration_settings()?;
     match crate::enrolled_worker_client(origin, budget) {
         Ok(_) if matches!(inspection, Inspection::Local) => Ok(false),
@@ -267,6 +289,20 @@ async fn worker_missing(origin: &str, inspection: Inspection) -> Result<bool, Fa
         Err(Failure::WorkerEnrollmentMissing) => Ok(true),
         Err(error) => Err(error),
     }
+}
+
+// These are registration prerequisites users can address separately. They
+// do not change the result of non-interactive local installation.
+pub(super) fn blocks_registration(error: &Failure) -> bool {
+    matches!(
+        error,
+        Failure::Enrollment {
+            error: EnrollmentFailure::Override
+                | EnrollmentFailure::Origin
+                | EnrollmentFailure::WorkerOrigin,
+            ..
+        }
+    )
 }
 
 fn prompt(label: &str) -> Result<Option<String>, Failure> {

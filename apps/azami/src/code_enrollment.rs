@@ -178,13 +178,12 @@ pub(crate) async fn register(
         } else {
             None
         };
-        local.check_worker_origin()?;
+        local.check_origin()?;
         let slot = store.lock_pending_enrollment(origin)?;
         let mut pending = match load_pending(&slot)? {
             Some(pending) if pending.scopes == scopes && pending.replace == replace => pending,
             Some(_) => return Err(LocalError::PendingScope.into()),
             None => {
-                local.check_origin()?;
                 let replacement = local.replacement(replace).await?;
                 let pending = Pending::new(scopes, replace, replacement)?;
                 pending.save(&slot)?;
@@ -446,6 +445,26 @@ impl Pending {
         }
         Ok(state)
     }
+}
+
+/// Read the same local origin and scope constraints used when starting or
+/// resuming registration, without taking a lock or contacting the Server.
+pub(super) fn check_setup_registration(
+    origin: Option<&str>,
+    scopes: Scopes,
+) -> std::result::Result<(), Failure> {
+    let check = || -> Result<()> {
+        Paths::capture()?.check_registration_origin(origin, scopes)?;
+        Ok(())
+    };
+    check().map_err(|error| {
+        let next = match error {
+            Error::Local(LocalError::Origin) => "azami config explain",
+            Error::Local(LocalError::WorkerOrigin) => "azami worker status",
+            _ => "azami setup",
+        };
+        error.failure(next.into())
+    })
 }
 
 pub(super) fn pending_setup(origin: &str) -> std::result::Result<Option<(Scopes, bool)>, Failure> {

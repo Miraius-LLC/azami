@@ -75,6 +75,7 @@ the confirmed origin.
 
 - **WHEN** an Operator environment token belongs to the configured Server and the person enters a different Server
 - **THEN** setup does not use that token to check registration at the entered Server
+- **AND** setup explains which local prerequisite blocks a role and omits its registration choice and standalone command
 
 ### Requirement: Select setup mode and target explicitly
 
