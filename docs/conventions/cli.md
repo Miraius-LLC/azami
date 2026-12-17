@@ -460,6 +460,28 @@ that value to `azami worker join SERVER`. Secret-free instructions and
 the join command for the canonical server origin appear on standard error. The `pairing` and `revoke` commands read
 the Operator's Client credential from standard input.
 
+For a Server using a private CA, set `tls_ca` in its configuration to the
+public CA PEM file. Export trust on the Server host and transfer the
+result to the Worker account through a trusted channel.
+
+```sh
+azami server trust-export https://server.example:8443 --config server.toml > azami-trust.json
+```
+
+On the Worker host, import the file as the account that runs the Worker.
+Have the Operator issue a pairing input with `azami worker pairing SERVER`
+for the same origin. The Operator can import the same export if their
+account needs the private CA. Use the reported HTTPS origin when joining.
+
+```sh
+azami worker trust-import azami-trust.json
+azami worker join https://server.example:8443
+```
+
+The imported CA applies to that HTTPS origin, including its port. To update
+the CA, import a new trusted export and restart the Worker so it reads the
+new trust. The Worker can continue to use its saved credential and Node ID.
+
 On terminal stdin, pairing, join and revoke hide the input and prompt on
 standard error. Wait for the prompt, then enter the Operator token for
 pairing or revoke, or the one-time pairing input for join. Pipes and redirected files supply

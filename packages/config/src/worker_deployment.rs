@@ -50,6 +50,20 @@ pub fn canonical_worker_origin(input: &str) -> Option<String> {
     Some(origin.origin().ascii_serialization())
 }
 
+/// Select the provisioned CA path for an exact canonical HTTPS origin.
+pub fn worker_trust_path(
+    xdg: Option<&std::path::Path>,
+    home: Option<&std::path::Path>,
+    server: &str,
+) -> Option<std::path::PathBuf> {
+    use sha2::{Digest as _, Sha256};
+
+    let origin = canonical_worker_origin(server).filter(|origin| origin.starts_with("https://"))?;
+    let directory = crate::user_config_path(xdg, home)?.with_file_name("worker-trust");
+    let fingerprint = hex::encode(Sha256::digest(origin));
+    Some(directory.join(format!("{fingerprint}.pem")))
+}
+
 /// Read the non-secret server origin selected by the last successful Worker enrollment.
 pub fn load_worker_origin(path: &std::path::Path) -> std::io::Result<String> {
     use std::io::{Error, ErrorKind, Read as _};

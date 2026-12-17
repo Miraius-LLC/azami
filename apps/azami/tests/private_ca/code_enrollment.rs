@@ -1,0 +1,198 @@
+use std::{
+    net::TcpListener,
+    process::{Command, Stdio},
+    sync::{Arc, Mutex},
+};
+
+use axum::{
+    Router,
+    body::{Body, Bytes},
+    http::{HeaderMap, Response, header},
+    routing::post,
+};
+use axum_server::tls_rustls::RustlsConfig;
+use azami_protocol::{
+    CODE_ENROLLMENT_CAPABILITY,
+    azami::v1::{
+        CODE_ENROLLMENT_SERVICE_PREVIEW_SPEC, CODE_ENROLLMENT_SERVICE_START_SPEC,
+        CodeEnrollmentRejection, HANDSHAKE_SERVICE_HANDSHAKE_SPEC, HandshakeRequest,
+        HandshakeResponse, PeerCompatibility, PreviewCodeEnrollmentRequest,
+        PreviewCodeEnrollmentResponse, StartCodeEnrollmentRequest, StartCodeEnrollmentResponse,
+        code_enrollment_rejection, handshake_response, preview_code_enrollment_response,
+        start_code_enrollment_response,
+    },
+};
+use buffa::Message;
+
+use super::{FixtureCa, OPERATOR, import};
+
+#[path = "../support/pairing_terminal.rs"]
+mod pairing_terminal;
+use pairing_terminal::{Terminal, finish};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Call {
+    Handshake,
+    Start,
+    Preview,
+}
+
+fn protobuf(message: &impl Message) -> Response<Body> {
+    Response::builder()
+        .header(header::CONTENT_TYPE, "application/proto")
+        .body(Body::from(message.encode_to_vec()))
+        .unwrap()
+}
+
+fn reject() -> Box<CodeEnrollmentRejection> {
+    Box::new(CodeEnrollmentRejection {
+        code: code_enrollment_rejection::Code::LookupRejected.into(),
+        ..Default::default()
+    })
+}
+
+fn enrollment_api(calls: &Arc<Mutex<Vec<Call>>>) -> Router {
+    let handshake_calls = Arc::clone(calls);
+    let start_calls = Arc::clone(calls);
+    let preview_calls = Arc::clone(calls);
+    Router::new()
+        .route(
+            HANDSHAKE_SERVICE_HANDSHAKE_SPEC.procedure,
+            post(move |headers: HeaderMap, body: Bytes| async move {
+                assert!(!headers.contains_key(header::AUTHORIZATION));
+                let request = HandshakeRequest::decode_from_slice(&body).unwrap();
+                assert!(
+                    request
+                        .peer
+                        .capabilities
+                        .iter()
+                        .any(|id| id == CODE_ENROLLMENT_CAPABILITY)
+                );
+                assert!(request.worker.as_option().is_none());
+                handshake_calls.lock().unwrap().push(Call::Handshake);
+                protobuf(&HandshakeResponse {
+                    peer: PeerCompatibility {
+                        version: 1,
+                        minimum_supported_version: 1,
+                        capabilities: vec![CODE_ENROLLMENT_CAPABILITY.into()],
+                        ..Default::default()
+                    }
+                    .into(),
+                    outcome: Some(handshake_response::Outcome::NegotiatedVersion(1)),
+                    ..Default::default()
+                })
+            }),
+        )
+        .route(
+            CODE_ENROLLMENT_SERVICE_START_SPEC.procedure,
+            post(move |headers: HeaderMap, body: Bytes| async move {
+                assert!(!headers.contains_key(header::AUTHORIZATION));
+                let request = StartCodeEnrollmentRequest::decode_from_slice(&body).unwrap();
+                assert!(!request.start_id.is_empty());
+                start_calls.lock().unwrap().push(Call::Start);
+                protobuf(&StartCodeEnrollmentResponse {
+                    outcome: Some(start_code_enrollment_response::Outcome::Rejection(reject())),
+                    ..Default::default()
+                })
+            }),
+        )
+        .route(
+            CODE_ENROLLMENT_SERVICE_PREVIEW_SPEC.procedure,
+            post(move |headers: HeaderMap, body: Bytes| async move {
+                assert_eq!(headers[header::AUTHORIZATION], format!("Bearer {OPERATOR}"));
+                let request = PreviewCodeEnrollmentRequest::decode_from_slice(&body).unwrap();
+                assert_eq!(request.code, "fixture-code");
+                preview_calls.lock().unwrap().push(Call::Preview);
+                protobuf(&PreviewCodeEnrollmentResponse {
+                    outcome: Some(preview_code_enrollment_response::Outcome::Rejection(
+                        reject(),
+                    )),
+                    ..Default::default()
+                })
+            }),
+        )
+}
+
+fn run(home: &std::path::Path, command: &str, origin: &str) -> (i32, String) {
+    let approve = command == "approve";
+    let mut terminal = Terminal::new();
+    let mut diagnostics = Terminal::new();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_azami"));
+    child
+        .env_clear()
+        .env("HOME", home)
+        .env("XDG_CONFIG_HOME", home.join("config"))
+        .env("XDG_DATA_HOME", home.join("data"))
+        .args(["--lang", "en", command, origin])
+        .stdin(terminal.slave.try_clone().unwrap())
+        .stderr(diagnostics.slave.try_clone().unwrap())
+        .stdout(Stdio::null());
+    if approve {
+        child.env("AZAMI_TOKEN", OPERATOR);
+    }
+    let mut child = child.spawn().unwrap();
+    if approve {
+        terminal.wait_hidden(&mut child);
+        diagnostics.wait_output(&mut child, "Approval code:");
+        terminal.send(b"fixture-code\n");
+    }
+    let output = finish(child);
+    terminal.assert_restored();
+    (output.status.code().unwrap(), diagnostics.output())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn imported_ca_authenticates_handshake_and_enrollment_at_the_exact_origin() {
+    let home = tempfile::tempdir().unwrap();
+    let ca = FixtureCa::new();
+    let (certificate, key) = ca.leaf(false);
+    let tls = RustlsConfig::from_pem(certificate.into_bytes(), key.into_bytes())
+        .await
+        .unwrap();
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let router = enrollment_api(&calls);
+    let start = || {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let origin = format!("https://{}", listener.local_addr().unwrap());
+        let server = axum_server::from_tcp_rustls(listener, tls.clone()).unwrap();
+        let task = tokio::spawn(server.serve(router.clone().into_make_service()));
+        (origin, task)
+    };
+    let (origin, server) = start();
+    let (other_port, other_server) = start();
+    let home = home.path();
+
+    let (status, diagnostic) = run(home, "login", &origin);
+    assert_eq!(status, 11, "{diagnostic}");
+    assert!(
+        diagnostic.contains("The server TLS connection could not be verified."),
+        "{diagnostic}"
+    );
+    assert!(calls.lock().unwrap().is_empty());
+
+    let bundle = serde_json::json!({"result":{"origin":origin,"ca_pem":ca.pem}});
+    import(home, &bundle, &origin).await;
+
+    let (status, diagnostic) = run(home, "login", &other_port);
+    assert_eq!(status, 11, "{diagnostic}");
+    assert!(
+        diagnostic.contains("The server TLS connection could not be verified."),
+        "{diagnostic}"
+    );
+    assert!(calls.lock().unwrap().is_empty());
+
+    let (status, diagnostic) = run(home, "login", &format!("{origin}/"));
+    assert_eq!(status, 5, "{diagnostic}");
+    assert_eq!(*calls.lock().unwrap(), [Call::Handshake, Call::Start]);
+
+    let (status, diagnostic) = run(home, "approve", &origin);
+    assert_eq!(status, 5, "{diagnostic}");
+    assert_eq!(
+        *calls.lock().unwrap(),
+        [Call::Handshake, Call::Start, Call::Handshake, Call::Preview]
+    );
+
+    server.abort();
+    other_server.abort();
+}

@@ -20,7 +20,7 @@ fn client(server: &TestServer) -> CodeEnrollmentClient {
     CodeEnrollmentClient {
         origin: ORIGIN.into(),
         config: ClientConfig::new(server.origin.parse().unwrap()),
-        transport: OriginTransport::new().unwrap(),
+        transport: OriginTransport::new(None).unwrap(),
         budget: Duration::from_secs(5),
     }
 }

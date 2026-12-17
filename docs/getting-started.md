@@ -61,6 +61,10 @@ On an HTTPS Server that supports code enrollment, choose the command for
 the scopes this OS account needs. Replace the example origin with the
 verified Server origin, including its port when required.
 
+For a private CA, use `azami worker trust-import FILE` on each participating
+account before registering. Use the bundle for that exact origin from the
+[Server administrator](conventions/cli.md#setup-and-remote-access).
+
 | Registration | Request command |
 | --- | --- |
 | Operator | `azami login https://server.example` |

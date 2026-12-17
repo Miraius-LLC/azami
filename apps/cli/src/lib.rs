@@ -37,7 +37,9 @@ pub use catalog::product_catalog;
 use clap::{FromArgMatches, Parser, Subcommand};
 pub use config::{ConfigCommand, LocalConfig, explain_config};
 pub use diagnostics::{Diagnostic, DiagnosticReason, ParseDiagnostic};
-pub use failure::{Failure, FailureReport, OperatorRead, ServiceFailure, WorkerRetirementReason};
+pub use failure::{
+    Failure, FailureReport, OperatorRead, ServiceFailure, TrustFailure, WorkerRetirementReason,
+};
 pub use formation::{
     CancelArgs, CloseArgs, CreateTaskArgs, InboxArgs, MemberArgs, RecordedWrite, ReportArgs,
     RunSubcommand, TaskReportsArgs, end_run, enrolled_create_id, enrolled_create_source,
@@ -275,6 +277,11 @@ pub enum ServerCommand {
     },
     /// Check the loopback readiness endpoint and exit.
     CheckReady,
+    /// Export the deployment's public CA and exact HTTPS origin.
+    TrustExport {
+        /// HTTPS origin that Workers will use, including any nondefault port.
+        server: String,
+    },
     /// Apply pending ledger migrations using the server's database settings.
     Migrate,
 }
@@ -314,6 +321,8 @@ pub enum WorkerCommand {
     },
     /// Restore the server origin using the saved Worker credential.
     Recover { server: String },
+    /// Import a public CA and its HTTPS origin from a trusted export file.
+    TrustImport { file: PathBuf },
     /// Issue a one-time pairing input as an Operator, authenticated via standard input.
     Pairing { server: String },
     /// Revoke a Worker as an Operator, authenticated via standard input.

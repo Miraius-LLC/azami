@@ -8,7 +8,7 @@ use std::{
     time::Duration,
 };
 
-use azami_cli::{EnrollmentFailure as LocalError, Failure, Language};
+use azami_cli::{EnrollmentFailure as LocalError, Failure, Language, TrustFailure};
 use azami_client::{
     ClientError,
     code_enrollment::{
@@ -64,6 +64,8 @@ enum Error {
     #[error(transparent)]
     Local(#[from] LocalError),
     #[error(transparent)]
+    Trust(#[from] TrustFailure),
+    #[error(transparent)]
     Registry(#[from] CodeEnrollmentError),
 }
 
@@ -87,6 +89,7 @@ impl Error {
     fn failure(self, next: String) -> Failure {
         match self {
             Self::Local(error) => Failure::Enrollment { error, next },
+            Self::Trust(error) => Failure::Trust(error),
             Self::Registry(error) => Failure::CodeEnrollment { error, next },
         }
     }
@@ -110,6 +113,14 @@ pub(crate) fn lock_operator_store(
         Ok(slot) => Ok(Some(slot)),
         Err(CredentialError::MissingDirectory) => Ok(None),
         Err(error) => Err(Error::from(error).failure(next.to_owned())),
+    }
+}
+
+fn registry_client(server: &str, budget: u64) -> Result<CodeEnrollmentClient> {
+    let client = CodeEnrollmentClient::new(server, budget)?;
+    match crate::worker_trust::load(client.origin())? {
+        Some(ca) => Ok(client.with_private_ca(ca)?),
+        None => Ok(client),
     }
 }
 
@@ -139,7 +150,7 @@ pub(crate) async fn register(
     let run = async {
         require_terminal(json)?;
         let paths = Paths::capture()?;
-        let client = CodeEnrollmentClient::new(server, paths.budget)?;
+        let client = registry_client(server, paths.budget)?;
         let origin = client.origin();
         let store = CredentialStore::from_environment();
         let local = LocalStores {
@@ -231,7 +242,7 @@ pub(crate) async fn approve(
         let paths = Paths::capture()?;
         let configured = paths.configured()?;
         let origin = server.or(configured.as_deref()).ok_or(LocalError::Origin)?;
-        let client = CodeEnrollmentClient::new(origin, paths.budget)?;
+        let client = registry_client(origin, paths.budget)?;
         let store = CredentialStore::from_environment();
         let target = CredentialTarget::new(client.origin(), CredentialScope::Client)?;
         let operator = store
@@ -450,6 +461,13 @@ trait Registry {
         &self,
         request: CompleteCodeEnrollmentRequest,
     ) -> Result<CodeEnrollmentAttempt>;
+    async fn verify_credential(
+        &self,
+        budget: u64,
+        scope: EnrollmentScope,
+        secret: SecretString,
+        expected_node: Option<&str>,
+    ) -> Result<()>;
     async fn preview(
         &self,
         operator: &SecretString,
@@ -491,6 +509,16 @@ impl Registry for CodeEnrollmentClient {
         Ok(self.complete(request).await?)
     }
 
+    async fn verify_credential(
+        &self,
+        budget: u64,
+        scope: EnrollmentScope,
+        secret: SecretString,
+        expected_node: Option<&str>,
+    ) -> Result<()> {
+        local::verify_credential(self.origin(), budget, scope, secret, expected_node).await
+    }
+
     async fn preview(
         &self,
         operator: &SecretString,
@@ -526,12 +554,10 @@ async fn activate(
 ) -> Result<CodeEnrollmentAttempt> {
     let attempt = if pending.active || pending.complete_started {
         if pending.active {
-            local.verify_active(pending).await?;
             pending.confirmed(local.origin)?
         } else {
             match registry.resume(pending.proof()?).await {
                 Ok(attempt) if state(&attempt)? == State::Expired => {
-                    local.verify_active(pending).await?;
                     pending.confirmed(local.origin)?
                 }
                 Ok(attempt) => attempt,
@@ -541,9 +567,8 @@ async fn activate(
                         | azami_client::code_enrollment::Refusal::RequesterProofRejected,
                     ..
                 })) => {
-                    // The proof window may have elapsed after Complete. Check the
-                    // original staged bearers without starting a replacement attempt.
-                    local.verify_active(pending).await?;
+                    // The proof window may have elapsed after Complete. The staged
+                    // bearers can still be verified through their ordinary RPCs.
                     pending.confirmed(local.origin)?
                 }
                 Err(error) => return Err(error),
@@ -606,6 +631,17 @@ async fn activate(
         attempt
     };
 
+    // Active records past completion. Verify the current authorization of
+    // each staged bearer before replacing any locally selected credential.
+    let expected_node = pending
+        .effects
+        .iter()
+        .find_map(|effect| effect.node_id.as_deref());
+    for (scope, secret) in pending.bearers() {
+        registry
+            .verify_credential(local.paths.budget, scope, secret, expected_node)
+            .await?;
+    }
     pending.active = true;
     pending.proof.zeroize();
     pending.save(slot)?;
