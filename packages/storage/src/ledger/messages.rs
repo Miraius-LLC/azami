@@ -901,7 +901,7 @@ impl Storage {
                 let notice = message_notices::register(
                     &mut tx,
                     command,
-                    &event.event_id,
+                    message_notices::NoticeKind::Message(&event.event_id),
                     &recipient.endpoint,
                     binding,
                     now,

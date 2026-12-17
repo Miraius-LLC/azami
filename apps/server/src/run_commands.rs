@@ -298,7 +298,7 @@ async fn start_run(
         ),
     };
     let at = now()?;
-    let outcome = if let Some((_, origin, digest, identity)) = worker_create {
+    let outcome = if let Some((source, origin, digest, identity)) = worker_create {
         let actor = SeatingActor::EnrolledWorker {
             node_id: identity.node_id,
         };
@@ -319,6 +319,7 @@ async fn start_run(
                 },
                 name,
                 (origin, &digest),
+                source.coordinator_guide,
                 async {
                     let guard = workers.create_observations.read().await;
                     workers

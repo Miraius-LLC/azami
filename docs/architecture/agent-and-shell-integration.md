@@ -295,11 +295,11 @@ the Team name and ID. If the outcome is unknown, press Enter to check the
 original submission while the popup is open. Keep the Team ID for
 inspection if you close the popup first.
 
-After creation is confirmed, Picker sends the opening window a short guide
-from the Worker that created the Team. From that window, use
+After creation commits, the Worker delivers a short guide to the original
+coordinator session. From that window, use
 `azami member show` to verify the seat and `azami skills show coordinator`
-to read the guide. If Picker cannot confirm delivery and the guide is
-absent, ask the agent in that window to run those commands.
+to read the guide. If the guide is absent, ask the agent in that window to
+run those commands.
 
 ### Auto Title coexistence
 

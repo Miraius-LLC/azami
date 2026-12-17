@@ -153,7 +153,7 @@ pub(super) async fn exercise(
     socket: &Path,
     operator: &Client,
     language: &str,
-    prompts: &std::sync::Mutex<Vec<serde_json::Value>>,
+    deliveries: &mut azami_client::DeliverySubscription,
     proxy: Option<&super::response_loss::Proxy>,
     change_window: impl AsyncFnOnce(),
 ) {
@@ -192,7 +192,6 @@ pub(super) async fn exercise(
     assert!(reviewed.contains("lead  →  lead desk"), "{reviewed}");
     assert!(reviewed.contains("verify  →  verify desk"), "{reviewed}");
     assert!(teams().await.is_empty());
-    assert!(prompts.lock().unwrap().is_empty());
 
     if !ja {
         // Escape returns to the draft without dispatch. A fresh review is required.
@@ -214,7 +213,6 @@ pub(super) async fn exercise(
     });
     assert!(refused.contains("demo") && refused.contains(if ja { "R を押し" } else { "Press R" }));
     assert!(teams().await.is_empty());
-    assert!(prompts.lock().unwrap().is_empty());
     println!("refusal {language}: {refused}");
     popup.press(b"r");
     let refreshed = tokio::task::block_in_place(|| {
@@ -245,24 +243,13 @@ pub(super) async fn exercise(
         // Keep the committed response inaccessible until the client's retry budget ends.
         drop(lost.return_response);
         assert_eq!(teams().await.len(), 1);
-        assert!(prompts.lock().unwrap().is_empty());
         popup.press(b"\r");
     }
     let success = tokio::task::block_in_place(|| popup.frame(created));
-    if ja {
-        assert!(success.contains("案内未確認。窓に案内がなければ、"));
-        assert!(success.contains("azami skills show coordinator"));
-        assert!(success.contains("を読むよう頼んでください。"), "{success}");
-        resize(&popup.terminal, 40, 15);
-        popup.press(b"?");
-        let narrow = tokio::task::block_in_place(|| popup.frame("を読むよう頼んでください。"));
-        assert!(
-            narrow.contains(created) && narrow.contains("azami skills show coordinator"),
-            "{narrow}"
-        );
-    } else {
-        assert!(success.contains("Coordinator guide sent to this pane (accepted by Herdr)."));
-    }
+    assert!(
+        success.contains("azami skills show coordinator"),
+        "{success}"
+    );
     let listed = teams().await;
     assert_eq!(listed.len(), 1);
     assert_eq!(listed[0].team_name.as_deref(), Some("demo"));
@@ -279,29 +266,28 @@ pub(super) async fn exercise(
         popup.press(key);
         tokio::task::block_in_place(|| popup.frame(created));
     }
-    let prompt = {
-        let prompts = prompts.lock().unwrap();
-        assert_eq!(prompts.len(), 1);
-        prompts[0].clone()
-    };
-    let pane = prompt["params"]["target"].as_str().unwrap();
+    let offer = tokio::time::timeout(Duration::from_secs(4), deliveries.receive())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    let pane = offer.pane_id.as_str();
     assert_eq!(pane, "lead-pane");
-    let text = prompt["params"]["text"].as_str().unwrap();
-    assert_eq!(text.lines().count(), 3, "{text}");
-    assert!(
-        text.lines().next().is_some_and(|line| {
-            line.contains(if ja {
-                "を作成した Worker"
-            } else {
-                "The Worker that created"
-            }) && line.contains("demo")
-                && line.contains(&listed[0].team_id)
-        }),
-        "{text}"
+    assert_eq!(offer.run_id, listed[0].team_id);
+    assert_eq!(offer.member_id, "member-1");
+    assert_eq!(
+        offer.expected_session_id,
+        r#"["fixture","codex","lead-session"]"#
     );
-    assert!(text.contains("`azami member show`"), "{text}");
-    assert!(text.contains("`azami skills show coordinator`"), "{text}");
-    println!("prompt {language}: {text}");
+    assert_eq!(
+        offer.message.coordinator_guide_team_name.as_deref(),
+        Some("demo")
+    );
+    assert!(
+        tokio::time::timeout(Duration::from_millis(1200), deliveries.receive())
+            .await
+            .is_err()
+    );
 
     let from_coordinator = |args: &[&str]| {
         let mut command = fixture.directory.azami();

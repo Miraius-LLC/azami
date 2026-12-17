@@ -10236,6 +10236,10 @@ pub struct Message {
     pub operator_sender: bool,
     /// Field 22: `announcement`
     pub announcement: bool,
+    /// Field 23: `coordinator_guide_team_name`
+    pub coordinator_guide_team_name: ::core::option::Option<
+        ::buffa::alloc::string::String,
+    >,
     #[doc(hidden)]
     pub __buffa_unknown_fields: ::buffa::UnknownFields,
 }
@@ -10248,6 +10252,7 @@ impl ::core::fmt::Debug for Message {
             .field("source_member_id", &self.source_member_id)
             .field("operator_sender", &self.operator_sender)
             .field("announcement", &self.announcement)
+            .field("coordinator_guide_team_name", &self.coordinator_guide_team_name)
             .finish()
     }
 }
@@ -10257,6 +10262,18 @@ impl Message {
     ///
     /// Format: `type.googleapis.com/<fully.qualified.TypeName>`
     pub const TYPE_URL: &'static str = "type.googleapis.com/azami.v1.Message";
+}
+impl Message {
+    #[must_use = "with_* setters return `self` by value; assign or chain the result"]
+    #[inline]
+    ///Sets [`Self::coordinator_guide_team_name`] to `Some(value)`, consuming and returning `self`.
+    pub fn with_coordinator_guide_team_name(
+        mut self,
+        value: impl Into<::buffa::alloc::string::String>,
+    ) -> Self {
+        self.coordinator_guide_team_name = Some(value.into());
+        self
+    }
 }
 ::buffa::impl_default_instance!(Message);
 impl ::buffa::MessageName for Message {
@@ -10300,6 +10317,9 @@ impl ::buffa::Message for Message {
         if self.announcement {
             size += 2u64 + ::buffa::types::BOOL_ENCODED_LEN as u64;
         }
+        if let Some(ref v) = self.coordinator_guide_team_name {
+            size += 2u64 + ::buffa::types::string_encoded_len(v) as u64;
+        }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
         ::buffa::saturate_size(size)
     }
@@ -10327,6 +10347,9 @@ impl ::buffa::Message for Message {
         }
         if self.announcement {
             ::buffa::types::put_bool_field(22u32, self.announcement, buf);
+        }
+        if let Some(ref v) = self.coordinator_guide_team_name {
+            ::buffa::types::put_string_field(23u32, v, buf);
         }
         self.__buffa_unknown_fields.write_to(buf);
     }
@@ -10383,6 +10406,18 @@ impl ::buffa::Message for Message {
                 )?;
                 self.announcement = ::buffa::types::decode_bool(buf)?;
             }
+            23u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(
+                    self
+                        .coordinator_guide_team_name
+                        .get_or_insert_with(::buffa::alloc::string::String::new),
+                    buf,
+                )?;
+            }
             _ => {
                 self.__buffa_unknown_fields
                     .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
@@ -10397,6 +10432,7 @@ impl ::buffa::Message for Message {
         self.source_member_id.clear();
         self.operator_sender = false;
         self.announcement = false;
+        self.coordinator_guide_team_name = ::core::option::Option::None;
         self.__buffa_unknown_fields.clear();
     }
 }
@@ -12657,6 +12693,8 @@ pub struct WorkerCreateSource {
     ///
     /// Field 3: `intent_digest`
     pub intent_digest: ::buffa::alloc::vec::Vec<u8>,
+    /// Field 4: `coordinator_guide`
+    pub coordinator_guide: bool,
     #[doc(hidden)]
     pub __buffa_unknown_fields: ::buffa::UnknownFields,
 }
@@ -12666,6 +12704,7 @@ impl ::core::fmt::Debug for WorkerCreateSource {
             .field("pane_id", &self.pane_id)
             .field("session_id", &self.session_id)
             .field("intent_digest", &self.intent_digest)
+            .field("coordinator_guide", &self.coordinator_guide)
             .finish()
     }
 }
@@ -12705,6 +12744,9 @@ impl ::buffa::Message for WorkerCreateSource {
         if !self.intent_digest.is_empty() {
             size += 1u64 + ::buffa::types::bytes_encoded_len(&self.intent_digest) as u64;
         }
+        if self.coordinator_guide {
+            size += 1u64 + ::buffa::types::BOOL_ENCODED_LEN as u64;
+        }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
         ::buffa::saturate_size(size)
     }
@@ -12723,6 +12765,9 @@ impl ::buffa::Message for WorkerCreateSource {
         }
         if !self.intent_digest.is_empty() {
             ::buffa::types::put_shared_bytes_field(3u32, &self.intent_digest, buf);
+        }
+        if self.coordinator_guide {
+            ::buffa::types::put_bool_field(4u32, self.coordinator_guide, buf);
         }
         self.__buffa_unknown_fields.write_to(buf);
     }
@@ -12758,6 +12803,13 @@ impl ::buffa::Message for WorkerCreateSource {
                 )?;
                 ::buffa::types::merge_bytes(&mut self.intent_digest, buf)?;
             }
+            4u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::Varint,
+                )?;
+                self.coordinator_guide = ::buffa::types::decode_bool(buf)?;
+            }
             _ => {
                 self.__buffa_unknown_fields
                     .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
@@ -12769,6 +12821,7 @@ impl ::buffa::Message for WorkerCreateSource {
         self.pane_id.clear();
         self.session_id.clear();
         self.intent_digest.clear();
+        self.coordinator_guide = false;
         self.__buffa_unknown_fields.clear();
     }
 }
@@ -44364,6 +44417,8 @@ pub mod __buffa {
             pub operator_sender: bool,
             /// Field 22: `announcement`
             pub announcement: bool,
+            /// Field 23: `coordinator_guide_team_name`
+            pub coordinator_guide_team_name: ::core::option::Option<&'a str>,
             pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
         }
         impl<'a> ::buffa::MessageView<'a> for MessageView<'a> {
@@ -44444,6 +44499,15 @@ pub mod __buffa {
                         )?;
                         view.announcement = ::buffa::types::decode_bool(&mut cur)?;
                     }
+                    23u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        view.coordinator_guide_team_name = Some(
+                            ::buffa::types::borrow_str(&mut cur)?,
+                        );
+                    }
                     _ => {
                         ::buffa::encoding::skip_field_depth(tag, &mut cur, ctx.depth())?;
                         let span_len = before_tag.len() - cur.len();
@@ -44473,6 +44537,9 @@ pub mod __buffa {
                     source_member_id: self.source_member_id.to_string(),
                     operator_sender: self.operator_sender,
                     announcement: self.announcement,
+                    coordinator_guide_team_name: self
+                        .coordinator_guide_team_name
+                        .map(|s| s.to_string()),
                     __buffa_unknown_fields: self
                         .__buffa_unknown_fields
                         .to_owned()?
@@ -44514,6 +44581,9 @@ pub mod __buffa {
                 if self.announcement {
                     size += 2u64 + ::buffa::types::BOOL_ENCODED_LEN as u64;
                 }
+                if let Some(ref v) = self.coordinator_guide_team_name {
+                    size += 2u64 + ::buffa::types::string_encoded_len(v) as u64;
+                }
                 size += self.__buffa_unknown_fields.encoded_len() as u64;
                 ::buffa::saturate_size(size)
             }
@@ -44542,6 +44612,9 @@ pub mod __buffa {
                 }
                 if self.announcement {
                     ::buffa::types::put_bool_field(22u32, self.announcement, buf);
+                }
+                if let Some(ref v) = self.coordinator_guide_team_name {
+                    ::buffa::types::put_string_field(23u32, v, buf);
                 }
                 self.__buffa_unknown_fields.write_to(buf);
             }
@@ -44671,6 +44744,13 @@ pub mod __buffa {
             #[must_use]
             pub fn announcement(&self) -> bool {
                 self.0.reborrow().announcement
+            }
+            /// Field 23: `coordinator_guide_team_name`
+            #[must_use]
+            pub fn coordinator_guide_team_name(
+                &self,
+            ) -> ::core::option::Option<&'_ str> {
+                self.0.reborrow().coordinator_guide_team_name
             }
         }
         impl ::core::convert::From<::buffa::OwnedView<MessageView<'static>>>
@@ -49257,6 +49337,8 @@ pub mod __buffa {
             ///
             /// Field 3: `intent_digest`
             pub intent_digest: &'a [u8],
+            /// Field 4: `coordinator_guide`
+            pub coordinator_guide: bool,
             pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
         }
         impl<'a> ::buffa::MessageView<'a> for WorkerCreateSourceView<'a> {
@@ -49316,6 +49398,13 @@ pub mod __buffa {
                         )?;
                         view.intent_digest = ::buffa::types::borrow_bytes(&mut cur)?;
                     }
+                    4u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::Varint,
+                        )?;
+                        view.coordinator_guide = ::buffa::types::decode_bool(&mut cur)?;
+                    }
                     _ => {
                         ::buffa::encoding::skip_field_depth(tag, &mut cur, ctx.depth())?;
                         let span_len = before_tag.len() - cur.len();
@@ -49348,6 +49437,7 @@ pub mod __buffa {
                     pane_id: self.pane_id.to_string(),
                     session_id: self.session_id.to_string(),
                     intent_digest: (self.intent_digest).to_vec(),
+                    coordinator_guide: self.coordinator_guide,
                     __buffa_unknown_fields: self
                         .__buffa_unknown_fields
                         .to_owned()?
@@ -49379,6 +49469,9 @@ pub mod __buffa {
                             + ::buffa::types::bytes_encoded_len(&self.intent_digest)
                                 as u64;
                 }
+                if self.coordinator_guide {
+                    size += 1u64 + ::buffa::types::BOOL_ENCODED_LEN as u64;
+                }
                 size += self.__buffa_unknown_fields.encoded_len() as u64;
                 ::buffa::saturate_size(size)
             }
@@ -49402,6 +49495,9 @@ pub mod __buffa {
                         &self.intent_digest,
                         buf,
                     );
+                }
+                if self.coordinator_guide {
+                    ::buffa::types::put_bool_field(4u32, self.coordinator_guide, buf);
                 }
                 self.__buffa_unknown_fields.write_to(buf);
             }
@@ -49514,6 +49610,11 @@ pub mod __buffa {
             #[must_use]
             pub fn intent_digest(&self) -> &'_ [u8] {
                 self.0.reborrow().intent_digest
+            }
+            /// Field 4: `coordinator_guide`
+            #[must_use]
+            pub fn coordinator_guide(&self) -> bool {
+                self.0.reborrow().coordinator_guide
             }
         }
         impl ::core::convert::From<::buffa::OwnedView<WorkerCreateSourceView<'static>>>

@@ -102,11 +102,20 @@ prevented creation and what the user can do next in English and Japanese.
 - **THEN** Picker displays the original immutable Team ID and offers a read-only lookup with the same Command ID and intent
 - **AND** an inconclusive lookup preserves the unknown outcome during the open popup
 
-#### Scenario: Offer the coordinator guide once
+#### Scenario: Register one guide when creating a Team
 
-- **WHEN** creation is confirmed directly or by lookup in the open popup
-- **THEN** Picker offers the localized guide once to the original coordinator pane if its captured session still matches
-- **AND** the guide names the creating Worker and Team, and asks the coordinator to verify the seat with `azami member show` and read `azami skills show coordinator`
-- **AND** the committed Team name and ID remain visible with a separate Herdr acceptance or unconfirmed prompt status
-- **AND** an unconfirmed prompt tells the user to ask the agent in that pane to read the coordinator skill
-- **AND** the popup never retries a prompt or sends one while creation is unconfirmed
+- **WHEN** an enrolled picker Worker commits a Team with its original opening session seated as coordinator
+- **THEN** the create command registers one native guide Delivery addressed to that exact seat binding
+- **AND** the localized guide names the creating Worker and Team and points to `azami skills show coordinator`
+- **AND** repeating the create command or reading its committed result does not register another guide
+
+#### Scenario: The coordinator session changes before input
+
+- **WHEN** the committed coordinator pane disappears or presents a different session before input
+- **THEN** the native delivery path sends no guide to that pane
+- **AND** the guide is never moved to a replacement seat or sent through Herdr prompt
+
+#### Scenario: The guide is unavailable
+
+- **WHEN** Team creation commits and the guide could not be registered or handed off
+- **THEN** the popup still shows the committed Team and directs the user to ask the coordinator to read the skill if the guide does not appear

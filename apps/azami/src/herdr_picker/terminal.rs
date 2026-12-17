@@ -201,10 +201,7 @@ pub(super) fn draw(
     }
     let pane_message = if popup.tab == Tab::Picker {
         match &popup.outcome {
-            Some(Outcome::Created { prompted: true, .. }) => Some("herdr-picker-prompt-accepted"),
-            Some(Outcome::Created {
-                prompted: false, ..
-            }) => Some("herdr-picker-prompt-unconfirmed"),
+            Some(Outcome::Created { .. }) => Some("herdr-picker-prompt-unconfirmed"),
             Some(Outcome::Unknown(_)) => None,
             None => popup.pane_message,
         }

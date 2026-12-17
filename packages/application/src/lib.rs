@@ -97,6 +97,7 @@ impl RunLifecycle {
         initial: InitialSeating,
         name: azami_formation::TeamName,
         credential: (&str, &[u8; 32]),
+        coordinator_guide: bool,
         confirm: impl Future<Output = Result<G, LedgerError>> + Send,
     ) -> Result<LedgerCommandResult, LedgerError> {
         let header = RunTransition::StartWithSeating {
@@ -113,7 +114,14 @@ impl RunLifecycle {
             initial.seats.into_iter().map(RunTransition::ChangeSeat),
         );
         self.storage
-            .append_enrolled_create(&entries, command.actor, credential.0, credential.1, confirm)
+            .append_enrolled_create(
+                &entries,
+                command.actor,
+                credential.0,
+                credential.1,
+                coordinator_guide,
+                confirm,
+            )
             .await
     }
 
