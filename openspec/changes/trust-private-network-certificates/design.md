@@ -40,8 +40,9 @@ visible item checked. Up and Down move between items and Space toggles a
 checkbox. Enter opens a review screen that shows which components will
 be installed and which preferences will be written to `config.toml`.
 Enter on that screen submits the plan. Only then write the confirmed
-preferences and invoke existing installers in dependency order. Esc or
-Ctrl-C on either screen discards the plan without changes. The selected
+preferences and invoke existing installers in dependency order. Backspace
+returns from the review to editing with the same choices. Esc or Ctrl-C
+on either screen discards the plan without changes. The selected
 Herdr row authorizes enabling that plugin on submission. Forward the
 confirmed selection through each installer and preserve its remaining
 consent and ownership checks.

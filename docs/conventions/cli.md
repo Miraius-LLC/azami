@@ -527,7 +527,8 @@ Install Azami using the [Getting started guide](../getting-started.md#install-az
 Run `azami setup` in a terminal to review the checked list of detected
 integrations. Use Up and Down to move, Space to toggle a component, and
 Enter to review the checked items and changed preferences. Press Enter
-again on the review to install and save, or Esc to cancel.
+again on the review to install and save. Backspace returns to the checklist.
+Esc or Ctrl-C cancels before applying any changes.
 Tab or either horizontal arrow switches the display language. Submitting
 the review saves a changed language preference in the user configuration. An explicit
 `--lang` or `--yes` skips language selection.

@@ -256,6 +256,12 @@ fn review_can_cancel_a_checked_install_and_changed_language_without_writing() {
         assert!(!root.path().join("home/.claude").exists());
     };
     assert_unmodified();
+    terminal.send(&[127]);
+    let checklist = terminal.wait_output(&mut child, "Enter Review");
+    assert!(checklist.contains("Language  [ English ]"), "{checklist}");
+    assert!(checklist.contains("[x] Skills"), "{checklist}");
+    assert_unmodified();
+    review(&mut terminal, &mut child, "en");
     terminal.send(&[3]);
     let output = pairing_terminal::finish(child);
     terminal.assert_modes_restored();
