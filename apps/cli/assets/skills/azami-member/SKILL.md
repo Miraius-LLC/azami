@@ -11,7 +11,7 @@ Ask to be seated if needed. Never seek Operator credentials or switch to `--oper
 
 Use only Azami Messages and Tasks to reach agents. Never send pane input with Herdr or similar tools.
 
-Never use `/clear` in seated Codex panes. Herdr can point to the old thread until the next turn, so deliveries can go unseen. In Claude Code, Ctrl+B and `/background` can fork the conversation.
+Never use `/clear` in seated Codex panes. Herdr may report the old thread until the next turn, hiding deliveries. A foreground Claude Code fork opens a new session. Claude's `/clear` can change the session ID in place.
 
 ## Confirm before working
 
@@ -25,7 +25,7 @@ When blocked, promptly write Progress with what you tried and what is needed, th
 
 Before writing a Result, list received Messages with `azami message read --team '[TEAM ID]'`. Read new instructions by Message ID and incorporate them.
 
-Reports take their body from stdin. Replace every bracketed placeholder; never execute this example unchanged. Choose a delimiter absent from your actual body:
+Report bodies come from stdin. Replace placeholders and choose a delimiter absent from the body:
 
 ```sh
 azami task write --team '[TEAM ID]' --task '[TASK ID]' --kind result <<'AZAMI_REPORT'
@@ -43,6 +43,6 @@ Task write/read may omit --task only when exactly one currently held open Task r
 
 When canceled, stop planning the Task and reports; refresh task list. A notice cannot stop running tools or roll back effects. Preserve authorized replacement work. On task_already_closed, stop reporting this Task and inspect its history with `azami task list --all`.
 
-Follow the error and `next_commands`. Inspect recorded state before retrying. Retry a Report only when permitted, preserving its Command ID, body and Team. Look up uncertain Message writes by original Command ID and Team with no destination and empty stdin. Never switch authority or create replacement work. Check `azami task write --help`.
+Follow the error and `next_commands`. Check recorded state before retrying. Preserve the Report's Command ID, body and Team. For uncertain Messages use the original IDs: `azami message write --team '[TEAM ID]' --command-id '[COMMAND ID]' </dev/null`. Omit the destination. An empty pipe is insufficient.
 
-Use the requested language. Stay within Message and edit permissions. Pin work with `--team`. If work is missing, check task list, member show and team show, then ask your coordinator. Refer unresolved delivery to a human. Change services only with authorization. Reload guidance with `azami skills show member`.
+Use the requested language. Pin work with `--team`. For missing work, check task list, member show and team show, then ask your coordinator. Never switch authority or create replacement work. Change services only with authorization. Reload with `azami skills show member`.

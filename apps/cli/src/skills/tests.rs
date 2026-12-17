@@ -775,6 +775,8 @@ fn bundled_commands() -> Vec<Vec<String>> {
                     .collect()
             };
             for example in examples {
+                // The shell handles this redirection before invoking Azami.
+                let example = example.strip_suffix(" </dev/null").unwrap_or(example);
                 // The bundled examples use single quotes, with no shell expansion.
                 let mut args = Vec::new();
                 let mut word = String::new();
