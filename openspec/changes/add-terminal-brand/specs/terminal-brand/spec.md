@@ -23,3 +23,14 @@ without preventing the existing controls and review from being displayed.
 - **WHEN** the popup is too narrow or short for the compact mark
 - **THEN** the popup uses a one-line title when it fits
 - **AND** an otherwise complete review remains available
+
+### Requirement: Fit the horizontal mark in interactive setup
+
+The first interactive setup screen SHALL show the horizontal mark above
+the language choice. Setup SHALL use the one-line wordmark when space
+is limited and preserve room for input and controls.
+
+#### Scenario: Setup runs without the interactive screen
+
+- **WHEN** setup runs with explicit non-interactive consent, requests JSON, or cannot open a terminal screen
+- **THEN** setup prints no brand artwork

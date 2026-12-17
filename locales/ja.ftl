@@ -1149,7 +1149,6 @@ cli-setup-review-install = インストールする部品
 cli-setup-review-config = 書き込む設定（config.toml）
 cli-setup-review-none = なし
 cli-setup-review-controls = ↑/↓ スクロール  Enter インストールと保存  Backspace 編集  Esc 中止
-cli-setup-title = Azami のセットアップ
 cli-setup-applying = セットアップを実行しています…
 cli-setup-results = セットアップの結果
 cli-setup-unavailable = 確認できません

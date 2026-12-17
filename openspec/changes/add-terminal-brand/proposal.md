@@ -6,7 +6,7 @@ The Herdr picker and interactive setup need a shared terminal version of the Aza
 
 - Keep horizontal and stacked renderings of the brand blossom for setup and the picker.
 - Show the selected horizontal mark in the Herdr popup, with a one-line title when space is limited.
-- Expose the shared renderer for interactive setup.
+- Show the selected horizontal mark above the language choice in interactive setup.
 
 ## Capabilities
 

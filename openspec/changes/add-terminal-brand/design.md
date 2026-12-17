@@ -9,4 +9,5 @@ wordmark color. With an unknown background, the terminal foreground is used.
 
 The picker favors readable content over the header. If the available width
 or height cannot fit the mark and a complete review, use a one-line title.
-Setup can call the same renderer once its interactive screen is available.
+Setup uses the same renderer above the language choice, reserving room for
+the checklist and its controls. The mark belongs to the interactive screen.
