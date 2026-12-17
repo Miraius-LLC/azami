@@ -196,7 +196,7 @@ Operator on the connected Server. Other Members SHALL receive no Message.
 
 - **WHEN** Prepare selects announcement recipients
 - **THEN** it excludes ended Teams, vacant or unbound coordinator seats, and seats without a valid Worker registration
-- **AND** a coordinator send excludes the acting seat, while an Operator send includes every eligible seat
+- **AND** a coordinator send excludes every seat sharing the sender's verified Node, pane, and session, while an Operator send includes every eligible seat
 - **AND** a disconnected but still registered Worker does not disqualify an eligible seat
 
 #### Scenario: Render an announcement notice

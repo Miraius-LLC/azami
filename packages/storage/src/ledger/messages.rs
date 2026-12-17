@@ -692,6 +692,7 @@ impl Storage {
                         &mut tx,
                         announcements::Sender::Member(actor),
                         owner,
+                        Some(query.binding),
                         body_sha256,
                         response_limit,
                     )
