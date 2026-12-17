@@ -153,7 +153,7 @@ fn an_optional_failure_keeps_independent_steps_and_registration_guidance() {
             .as_array()
             .unwrap()
             .iter()
-            .any(|command| command == "azami worker join SERVER")
+            .any(|command| command == "azami worker join 'SERVER' --code")
     );
     assert_eq!(
         fs::read_to_string(codex.join("hooks.json")).unwrap(),
@@ -218,6 +218,21 @@ fn wait_review(
     )
 }
 
+fn skip_registration(
+    terminal: &mut pairing_terminal::Terminal,
+    child: &mut std::process::Child,
+    language: &str,
+) -> String {
+    let prompt = if language == "ja" {
+        "Enter でスキップします。"
+    } else {
+        "press Enter to skip."
+    };
+    let menu = terminal.wait_output(child, prompt);
+    terminal.send(b"\r");
+    menu
+}
+
 #[test]
 fn interactive_setup_shows_one_localized_checklist_and_applies_toggles() {
     let root = tempfile::tempdir().unwrap();
@@ -249,6 +264,7 @@ fn interactive_setup_shows_one_localized_checklist_and_applies_toggles() {
     assert!(!root.path().join("home/.claude").exists());
     terminal.send(b"\r");
     terminal.wait_output(&mut child, "\x1b[?1049l");
+    skip_registration(&mut terminal, &mut child, "ja");
     let output = pairing_terminal::finish(child);
     terminal.assert_modes_restored();
     assert!(output.status.success(), "{output:?}");
@@ -379,6 +395,7 @@ esac
     terminal.wait_output(&mut child, "Esc Cancel");
     review(&mut terminal, &mut child, "en");
     terminal.send(b"\r");
+    skip_registration(&mut terminal, &mut child, "en");
     let output = pairing_terminal::finish(child);
     assert!(output.status.success(), "{output:?}");
     assert_eq!(
@@ -416,6 +433,7 @@ fn interactive_language_change_preserves_user_settings() {
     assert_eq!(fs::read_to_string(&config).unwrap(), initial);
     assert!(!root.path().join("home/.claude").exists());
     terminal.send(b"\r");
+    skip_registration(&mut terminal, &mut child, "ja");
     let output = pairing_terminal::finish(child);
     assert!(output.status.success(), "{output:?}");
     assert!(
@@ -436,6 +454,7 @@ fn interactive_language_change_preserves_user_settings() {
     let plan = review(&mut terminal, &mut child, "en");
     assert!(!plan.contains("Language:"), "{plan}");
     terminal.send(b"\r");
+    skip_registration(&mut terminal, &mut child, "en");
     let output = pairing_terminal::finish(child);
     assert!(output.status.success(), "{output:?}");
     assert_eq!(fs::read_to_string(&config).unwrap(), expected);
@@ -454,6 +473,7 @@ fn explicit_language_and_yes_leave_preferences_unmodified() {
     assert!(!first.contains("Language  ["), "{first}");
     review(&mut terminal, &mut child, "en");
     terminal.send(b"\r");
+    skip_registration(&mut terminal, &mut child, "en");
     let output = pairing_terminal::finish(child);
     assert!(output.status.success(), "{output:?}");
 
@@ -475,6 +495,7 @@ fn interactive_language_change_creates_versioned_user_configuration() {
     terminal.wait_output(&mut child, "Language  [ English ]");
     review(&mut terminal, &mut child, "en");
     terminal.send(b"\r");
+    skip_registration(&mut terminal, &mut child, "en");
     assert!(pairing_terminal::finish(child).status.success());
     assert_eq!(
         fs::read_to_string(root.path().join("config/azami/config.toml")).unwrap(),
@@ -578,6 +599,7 @@ fn interactive_unavailable_hook_keeps_its_reason_and_cannot_be_selected() {
         assert!(!plan.contains(hooks), "{plan}");
         terminal.send(b"\r");
         terminal.wait_output(&mut child, "\x1b[?1049l");
+        skip_registration(&mut terminal, &mut child, language);
         let output = pairing_terminal::finish(child);
         assert_eq!(output.status.code(), Some(5), "{output:?}");
         let result = String::from_utf8(output.stdout).unwrap();
@@ -877,5 +899,38 @@ fn preference_save_failure_is_reported_after_other_installers_finish() {
         assert!(result.contains(expected), "{result}");
     }
     assert!(config.is_dir());
+    assert!(root.path().join("home/.claude/settings.json").is_file());
+}
+
+#[test]
+fn registration_scope_selection_does_not_write_until_the_origin_is_confirmed() {
+    let root = tempfile::tempdir().unwrap();
+    let mut command = env(root.path(), &["claude"]);
+    let (mut terminal, mut child) =
+        spawn_setup(command.args(["--lang", "en", "setup", "--agent", "claude"]));
+    terminal.wait_output(&mut child, "Esc Cancel");
+    review(&mut terminal, &mut child, "en");
+    terminal.send(b"\r");
+    let menu = terminal.wait_output(&mut child, "press Enter to skip.");
+    assert!(menu.contains("3. Operator and Worker"), "{menu}");
+    terminal.send(b"3\r");
+    terminal.wait_output(&mut child, "Server HTTPS URL");
+    assert!(root.path().join("home/.claude/settings.json").is_file());
+    assert!(!root.path().join("config/azami/config.toml").exists());
+    assert!(!root.path().join("config/azami/worker-origin").exists());
+    assert!(
+        !root
+            .path()
+            .join("home/.local/share/azami/credentials")
+            .exists()
+    );
+    terminal.send(b"\r");
+    let output = pairing_terminal::finish(child);
+    assert!(output.status.success(), "{output:?}");
+    let guidance = String::from_utf8(output.stdout).unwrap();
+    assert!(
+        guidance.contains("azami login 'SERVER' --with-worker"),
+        "{guidance}"
+    );
     assert!(root.path().join("home/.claude/settings.json").is_file());
 }

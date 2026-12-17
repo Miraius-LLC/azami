@@ -69,7 +69,7 @@ resolution for the requested roles. Keep credentials that already work
 at that origin. If both roles need registration, present combined as an
 explicit choice alongside the eligible single-role choices. Once accepted,
 invoke the same terminal flow as `azami login SERVER`,
-`azami worker join SERVER`, or `azami login SERVER --with-worker`. The
+`azami worker join SERVER --code`, or `azami login SERVER --with-worker`. The
 existing approver still confirms the requested scopes. A Worker service
 installation deferred until enrollment runs inside setup only when the
 person selected it.

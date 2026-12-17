@@ -314,3 +314,130 @@ async fn legacy_pairing_and_restart_use_only_the_provisioned_https_origin() {
         server.origin,
     );
 }
+
+#[tokio::test]
+async fn setup_registers_worker_over_private_tls_and_saved_credential_starts_worker() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let scratch = tempfile::tempdir_in("/tmp").unwrap();
+    let home = scratch.path().join("requester");
+    let approver = scratch.path().join("approver");
+    let bin = home.join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    fs::create_dir(&approver).unwrap();
+    let claude = bin.join("claude");
+    fs::write(&claude, "#!/bin/sh\nexit 1\n").unwrap();
+    fs::set_permissions(&claude, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let server = Server::start(&scratch.path().join("server"), &FixtureCa::new(), false).await;
+    let bundle = success(
+        azami(&approver)
+            .args(["server", "trust-export", &server.origin, "--config"])
+            .arg(&server.config)
+            .output()
+            .await
+            .unwrap(),
+    );
+    import(&home, &bundle, &server.origin).await;
+    import(&approver, &bundle, &server.origin).await;
+
+    let fixture_home = home.clone();
+    let fixture_bin = bin.clone();
+    let origin = server.origin.clone();
+    let node = tokio::task::spawn_blocking(move || {
+        let spawn = |command: &mut std::process::Command, terminal: &Terminal| {
+            rustix::termios::tcsetwinsize(
+                &terminal.slave,
+                rustix::termios::Winsize {
+                    ws_row: 24,
+                    ws_col: 92,
+                    ws_xpixel: 0,
+                    ws_ypixel: 0,
+                },
+            )
+            .unwrap();
+            command
+                .stdin(terminal.slave.try_clone().unwrap())
+                .stderr(terminal.slave.try_clone().unwrap())
+                .stdout(terminal.slave.try_clone().unwrap())
+                .spawn()
+                .unwrap()
+        };
+        let mut requester = Terminal::new();
+        let mut setup = spawn(
+            azami_command(&fixture_home)
+                .env("PATH", &fixture_bin)
+                .args(["--lang", "en", "setup", "--agent", "claude"]),
+            &requester,
+        );
+        requester.wait_output(&mut setup, "Esc Cancel");
+        requester.send(b"\r");
+        requester.wait_output(&mut setup, "Enter Install and save");
+        assert!(!fixture_home.join(".claude/settings.json").exists());
+        requester.send(b"\r");
+        let menu = requester.wait_output(&mut setup, "press Enter to skip.");
+        assert!(menu.contains("Hooks (claude): ready"), "{menu}");
+        assert!(menu.contains("3. Operator and Worker"), "{menu}");
+        assert!(fixture_home.join(".claude/settings.json").is_file());
+        requester.send(b"2\r");
+        requester.wait_output(&mut setup, "Server HTTPS URL");
+        assert!(!fixture_home.join("data/azami/credentials").exists());
+        requester.send(format!("{origin}\r").as_bytes());
+        let issued = requester.wait_output(&mut setup, "Waiting for approval.");
+        let field = |prefix: &str| {
+            issued
+                .lines()
+                .find_map(|line| line.strip_prefix(prefix))
+                .unwrap_or_else(|| panic!("missing enrollment prompt: {prefix}"))
+        };
+        let mut approval = Terminal::new();
+        let mut approve = spawn(
+            azami_command(&approver)
+                .env("AZAMI_TOKEN", OPERATOR)
+                .args(["--lang", "en", "approve", &origin]),
+            &approval,
+        );
+        approval.wait_output(&mut approve, "Approval code:");
+        approval.wait_hidden(&mut approve);
+        approval.send(format!("{}\r", field("Approval code ")).as_bytes());
+        approval.wait_output(&mut approve, "live screen and enter it here:");
+        approval.wait_hidden(&mut approve);
+        approval.send(format!("{}\r", field("Verification phrase ")).as_bytes());
+        approval.wait_output(&mut approve, "Approve these changes? [y/N]");
+        approval.send(b"y\r");
+        assert!(finish(approve).status.success());
+        let registered = requester.wait_output(&mut setup, "Register Worker Node ");
+        assert!(finish(setup).status.success());
+        registered
+            .lines()
+            .find_map(|line| line.strip_prefix("Register Worker Node "))
+            .unwrap()
+            .trim_end_matches('.')
+            .to_owned()
+    })
+    .await
+    .unwrap();
+
+    assert_eq!(
+        fs::read_to_string(home.join("config/azami/worker-origin"))
+            .unwrap()
+            .trim(),
+        server.origin,
+    );
+    start_worker(&home, &node).await;
+    let repeat = success(
+        azami(&home)
+            .env("PATH", bin)
+            .args(["setup", "--yes", "--agent", "claude"])
+            .output()
+            .await
+            .unwrap(),
+    );
+    assert_eq!(
+        repeat["result"]["registration_commands"],
+        serde_json::json!([format!(
+            "azami login {}",
+            azami_cli::quote_shell_word(&server.origin)
+        )]),
+    );
+}

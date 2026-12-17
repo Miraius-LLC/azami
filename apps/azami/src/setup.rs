@@ -15,6 +15,8 @@ use serde::Serialize;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 mod preferences;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
+mod registration;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 mod terminal;
 
 #[derive(Clone, Copy, Serialize)]
@@ -266,7 +268,7 @@ struct Report {
     detected_agents: Vec<Agent>,
     herdr_detected: bool,
     steps: Vec<Step>,
-    registration_commands: Vec<&'static str>,
+    registration_commands: Vec<String>,
 }
 
 const SERVICE_MANAGER: Option<&str> = if cfg!(target_os = "macos") {
@@ -387,7 +389,17 @@ pub(super) async fn run(
             Err((operation, error)) => step.fail(operation, *error, herdr.as_deref()),
         }
     }
-    report.registration_commands = registration_commands();
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    let registration = registration::Registration::detect();
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    {
+        report.registration_commands = registration.commands();
+    }
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    let worker_deferred = report.steps.iter().any(|step| {
+        matches!(step.component, Component::WorkerService)
+            && matches!(step.outcome, Outcome::Deferred)
+    });
     let mut next_commands = Vec::new();
     for step in &report.steps {
         if step.diagnostic.is_some()
@@ -455,7 +467,20 @@ pub(super) async fn run(
                 .map_err(Failure::OutputFailed)?;
         }
     }
-    if !report.registration_commands.is_empty() {
+    output.flush().map_err(Failure::OutputFailed)?;
+    drop(output);
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    let registration_result = if yes {
+        Ok(None)
+    } else {
+        registration.offer(language).await
+    };
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    let registered = registration_result.as_ref().is_ok_and(Option::is_some);
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    let registered = false;
+    if !registered && !report.registration_commands.is_empty() {
+        let mut output = io::stdout().lock();
         writeln!(output, "\n{}", setup_message(language, "registration"))
             .map_err(Failure::OutputFailed)?;
         for command in report.registration_commands {
@@ -463,7 +488,29 @@ pub(super) async fn run(
         }
     }
     #[cfg(any(target_os = "macos", target_os = "linux"))]
+    let registration_result =
+        match registration_result {
+            Ok(Some(
+                crate::code_enrollment::Scopes::Worker | crate::code_enrollment::Scopes::Both,
+            )) if worker_deferred => Component::WorkerService
+                .install(false, None, false, language)
+                .await
+                .map(|_| ())
+                .map_err(|(_, error)| *error),
+            Ok(_) => Ok(()),
+            Err(error) => Err(error),
+        };
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    if let Err(error) = registration_result {
+        if failure.is_some() || preference_failure.is_some() {
+            eprintln!("{}", error.terminal_report(language));
+        } else {
+            return Err(error);
+        }
+    }
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     if let Some(error) = preference_failure {
+        let mut output = io::stdout().lock();
         // Keep the localized preference failure with the installer results if
         // a component failure also needs to be returned.
         let diagnostic = error.terminal_report(language);
@@ -502,30 +549,8 @@ fn show_detection(report: &Report, language: Language) {
     );
 }
 
-// Unit 4 can use these local enrollment checks to dispatch the shared terminal flow.
-fn registration_commands() -> Vec<&'static str> {
-    let mut commands = Vec::new();
-    match super::configured_operator_client() {
-        Err(Failure::MissingFormationServerOrigin) => {
-            commands.push("azami config explain");
-            commands.push("azami operator save");
-        }
-        Err(Failure::MissingOperatorCredential) => commands.push(if super::stdin_is_terminal() {
-            "azami operator save"
-        } else {
-            "azami operator --help"
-        }),
-        _ => {}
-    }
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
-    if matches!(worker_needs_enrollment(), Ok(true)) {
-        commands.push("azami worker join SERVER");
-    }
-    commands
-}
-
 #[cfg(any(target_os = "macos", target_os = "linux"))]
-fn worker_needs_enrollment() -> Result<bool, Failure> {
+fn worker_registration_settings() -> Result<(Option<String>, u64), Failure> {
     use azami_config::{Environment, Invocation, resolve_worker};
     let home = std::env::var_os("HOME").map(PathBuf::from);
     let xdg = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from);
@@ -542,17 +567,32 @@ fn worker_needs_enrollment() -> Result<bool, Failure> {
     )
     .map_err(super::worker_config_failure)?;
     super::apply_saved_worker_origin(&mut settings, origin_file.as_deref())?;
-    let Some(origin) = &settings.server_url else {
-        return Ok(true);
+    let budget = settings.non_replayable_unary_deadline_ms().get();
+    Ok((
+        settings
+            .server_url
+            .map(|origin| origin.value.origin().ascii_serialization()),
+        budget,
+    ))
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn worker_needs_enrollment() -> Result<bool, Failure> {
+    worker_enrollment_status().map(|(_, missing)| missing)
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn worker_enrollment_status() -> Result<(Option<String>, bool), Failure> {
+    let (origin, budget) = worker_registration_settings()?;
+    let Some(origin) = origin else {
+        return Ok((None, true));
     };
-    match super::enrolled_worker_client(
-        origin.value.as_str(),
-        settings.non_replayable_unary_deadline_ms().get(),
-    ) {
-        Ok(_) => Ok(false),
-        Err(Failure::WorkerEnrollmentMissing) => Ok(true),
-        Err(error) => Err(error),
-    }
+    let missing = match super::enrolled_worker_client(&origin, budget) {
+        Ok(_) => false,
+        Err(Failure::WorkerEnrollmentMissing) => true,
+        Err(error) => return Err(error),
+    };
+    Ok((Some(origin), missing))
 }
 
 #[derive(serde::Deserialize)]
