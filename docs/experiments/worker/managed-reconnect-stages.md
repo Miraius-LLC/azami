@@ -25,7 +25,7 @@ anchor = "steady-state-read-probes"
 Determine whether a new generation waits for the periodic provider comparison
 or for another operation before its first observations and Delivery admission.
 Measure subscribed-to-first-snapshot-acknowledged and
-snapshot-acknowledged-to-reopened in a managed Worker child. Keep the same
+snapshot-acknowledged-to-`allow_input`-complete in a managed Worker child. Keep the same
 fresh snapshot, generation checks, Receipt attachment, and heartbeat.
 Target `apps/worker/src/connection.rs:441` and
 `apps/azami/src/managed_worker.rs:1753`.
@@ -65,37 +65,66 @@ The test verified that the same child and Receipt socket survived and
 that the host admitted the new generation.
 
 The baseline was `c68c92c2` with temporary timing instrumentation. The
-candidate used that baseline plus this commit's change to
-`apps/azami/src/managed_worker.rs` and identical instrumentation. A
-temporary variant of
-`managed_worker_replaces_child_after_installer_disconnect_and_preserves_receipt_socket`
-ran the same host and fake provider without invoking the installer after
-the initial generation. It used the existing `ReceiptServerProcess` helper
-to stop and start the Server twice. The measurement command was
-`cargo test --locked -p azami --test worker_receipts measure_managed_rejoin_stages -- --exact --nocapture`.
-Child-side monotonic timestamps bracketed successful subscription receipt,
-first snapshot ACK, and completion of `allow_input`. This includes the
-managed host's opening confirmation and heartbeat. It excludes transport
-time before the subscription response reaches the child. A preliminary
+candidate used that baseline plus the change to
+`apps/azami/src/managed_worker.rs` from `f2b96a91` and identical
+instrumentation. Child-side monotonic timestamps bracketed receipt of the
+subscription response, first snapshot ACK, and successful return from
+`allow_input`. The second interval includes the host's Open signal to
+the child, the child's heartbeat, and signaling completion to the child
+bridge. The bridge sends `FromChild::Opened` and the host records its open
+state after this interval. Transport before the subscription response
+reaches the child is outside the first interval. A preliminary
 fixture run completed two restarts. The initial snapshot ACK took 0.765
-and 0.785 ms, followed by 1.652 and 2.220 ms to reopen. A subsequent
-harness rebuild failed
-borrow checking before sampling and was corrected before the six paired
-runs.
+and 0.785 ms, followed by 1.652 and 2.220 ms to complete `allow_input`.
+A subsequent harness rebuild failed borrow checking before sampling and
+was corrected before the six paired runs.
+
+### Reproduce the fixture
+
+1. Use disposable checkouts of `c68c92c2` and `f2b96a91`. In both builds,
+   instrument the managed initialization branch in
+   [the Worker connection loop](../../../apps/worker/src/connection.rs).
+   Start an `Instant` on entering that branch after subscribing. Capture
+   elapsed time after `reports.initialize(&worker)` succeeds and emit the
+   two interval lengths in microseconds after `control.allow_input(&worker)`
+   succeeds. Leave the deadlines, host handoff, and heartbeat in place.
+2. Copy the setup through initial child readiness from
+   `managed_worker_replaces_child_after_installer_disconnect_and_preserves_receipt_socket`
+   in [the Receipt tests](../../../apps/azami/tests/worker_receipts.rs)
+   into a temporary `measure_managed_rejoin_stages` test. Keep its isolated
+   directories, real host and child, and empty-snapshot Unix provider.
+   Reserve the listener addresses, write the config, and release the
+   reservations before starting the real Server with `ReceiptServerProcess`.
+   After setup, stop and start only the Server twice with the same config
+   and Ledger. Use `managed_worker::status` to wait for a fresh open state
+   after each restart and verify the original child PID and Receipt
+   socket inode. Stop the host and the Server at the end.
+3. Run
+   `cargo test --locked -p azami --test worker_receipts measure_managed_rejoin_stages -- --exact --nocapture`.
+   Use each revision's instrumented executable for its Server and child.
+   Run fresh fixtures serially in A, A, A, B, B, A order. Discard the
+   initial connection from each comparison and match the two restarts by
+   position within each pair of fixtures.
+
+The tracked JSONL contains per-run interval lengths, executable digests,
+load, and exit status. The temporary harness source, instrumented binaries,
+full process logs, and per-RPC timestamps were not retained in the
+repository. These steps reconstruct the fixture rather than reproduce
+those exact executable digests.
 
 ## Results
 
 All 12 paired restarts passed. The corresponding A/A pairs differed by
 0.031 and 2.324 ms to reach the first snapshot ACK and by 0.480 and
-0.256 ms from ACK to admission. A/B compared runs 3 and 4, and B/A runs 5
+0.256 ms from ACK to `allow_input` completion. A/B compared runs 3 and 4, and B/A runs 5
 and 6, pairing the corresponding restarts. Every A/B or B/A pair saved
 0.858–2.600 ms in the stage affected by the change.
 
 | Child-side stage | A, 8 restarts | B, 4 restarts |
 | --- | ---: | ---: |
 | Subscribed to snapshot ACK, range and median | 0.881–3.210 ms, 1.111 ms | 0.995–1.360 ms, 1.211 ms |
-| Snapshot ACK to admission, range and median | 1.465–3.332 ms, 2.642 ms | 0.607–0.773 ms, 0.749 ms |
-| Snapshot ACK to admission, p95 / p99 | 3.332 / 3.332 ms | 0.773 / 0.773 ms |
+| Snapshot ACK to `allow_input` completion, range and median | 1.465–3.332 ms, 2.642 ms | 0.607–0.773 ms, 0.749 ms |
+| Snapshot ACK to `allow_input` completion, p95 / p99 | 3.332 / 3.332 ms | 0.773 / 0.773 ms |
 
 The nearest-rank tails describe these small samples. See the
 [original stage timings and executable digests](managed-reconnect-stages.jsonl).
