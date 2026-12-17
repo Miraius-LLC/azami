@@ -1,0 +1,143 @@
+# Local machine setup
+
+## Purpose
+
+Prepare the installed Azami binary and selected local integrations
+with one command. Use the same setup entry
+point to reconcile those integrations after a package upgrade.
+
+## ADDED Requirements
+
+### Requirement: Prepare selected integrations through one setup command
+
+After the binary is installed, `azami setup` SHALL detect the OS, PATH,
+Claude Code, Codex, and Herdr. It SHALL plan the applicable hooks, skills,
+Herdr plugin, and Worker service for the selected roles and providers.
+It SHALL invoke the selected component installers in dependency order,
+respect component consent and ownership checks, and report the outcome
+of each operation.
+
+#### Scenario: Prepare a supported fresh machine
+
+- **WHEN** the user runs setup and accepts the plan for the detected environment
+- **THEN** the selected integrations are prepared without separate component commands or a Server credential
+- **AND** an unenrolled Worker awaits registration before starting
+
+#### Scenario: An optional provider or component is absent
+
+- **WHEN** setup detects that an optional provider or host integration is unavailable
+- **THEN** it skips the affected component and explains which supported roles can be prepared
+
+### Requirement: Offer two stages for a new machine
+
+Once the supported binary and prerequisites are available, a clean
+machine SHALL be able to complete local setup and optional registration
+in one interactive `azami setup` invocation. Registration SHALL use an
+already verified Server origin, store the approved origin, and grant the
+selected scopes with one approval, including an explicit combined request.
+
+#### Scenario: Set up and register a new machine
+
+- **WHEN** an eligible user runs setup and chooses to register a Client, Worker or both
+- **THEN** the machine is ready for the selected roles after registration without manual origin file edits, bearer transfer, or separate component installer commands
+
+### Requirement: Offer registration after local setup
+
+Interactive setup SHALL offer the existing short-code workflow for
+requested roles that still need registration at the intended Server.
+The offer SHALL remain optional and available after an installer
+failure when registration prerequisites are met. Non-interactive setup
+SHALL provide standalone registration guidance when registration remains.
+
+#### Scenario: Continue with one missing role
+
+- **WHEN** the selected Server already has working credentials for one requested role
+- **THEN** setup offers registration for the missing role and preserves the working credentials
+
+#### Scenario: Skip or retry registration
+
+- **WHEN** the user skips registration, cancels it, or an approval or enrollment operation fails after local installation
+- **THEN** installed components remain in place and setup identifies the standalone registration or resume command
+
+#### Scenario: Finish a non-interactive installation
+
+- **WHEN** a script runs `azami setup --yes` and a role still needs registration
+- **THEN** setup identifies the next standalone command and exits without starting a registration attempt
+
+### Requirement: Select setup mode and target explicitly
+
+Without `--yes` (`-y`), setup SHALL require terminal input and a terminal for
+prompts, show detected components, and obtain the user's selection before
+mutation. With `--yes`, setup SHALL apply the detected or filtered plan
+without prompting. It SHALL honor each installer's own consent and
+ownership requirements. An explicit provider filter SHALL narrow both
+modes to that provider's integrations. Neither `CI` nor `--json` SHALL
+substitute for explicit consent.
+
+#### Scenario: Choose applicable components individually
+
+- **WHEN** the user runs interactive setup on a host with some integrations available
+- **THEN** setup asks separately about applicable skills, hooks, the Herdr plugin, and the Worker service, shows the recommended defaults, and omits questions for unavailable providers
+- **AND** setup invokes only the chosen installers and preserves their own consent checks
+
+#### Scenario: No terminal and no consent flag
+
+- **WHEN** setup cannot use a terminal for input and prompts and neither `--yes` nor `-y` is supplied, including when `CI` is set or `--json` is requested
+- **THEN** it reports how to select non-interactive mode and leaves components unchanged
+
+#### Scenario: Automation selects one provider
+
+- **WHEN** a script runs `azami setup --yes --agent codex`
+- **THEN** setup reports the plan and invokes only applicable Codex component installers without prompting
+- **AND** a component that still requires separate consent is reported for individual resolution
+
+### Requirement: Follow the shared CLI presentation language
+
+Interactive setup SHALL use the shared CLI presentation language rules
+for detection summaries, questions, choices, and results.
+Non-interactive JSON output SHALL follow the shared CLI JSON contract
+and remain independent of the display language.
+
+#### Scenario: Localize an interactive setup
+
+- **WHEN** the OS locale is Japanese and no higher-priority language preference is set
+- **THEN** setup shows its detection summary, questions, choices, and results in Japanese
+- **AND** an explicit English preference takes precedence under the shared CLI rules
+
+#### Scenario: Keep automation output stable across languages
+
+- **WHEN** equivalent non-interactive setup runs request JSON with Japanese and English display preferences
+- **THEN** their JSON results and diagnostics have the same fields, values, and diagnostic text
+
+### Requirement: Preserve independent component installers
+
+The component install entry points SHALL remain available for standalone
+install, update, and diagnosis. Setup SHALL invoke the same component
+operations and honor their existing ownership and recovery rules.
+Register SHALL be callable without a prior successful setup. Setup
+SHALL rely on each installer's own state for repeat runs.
+
+#### Scenario: A component fails during setup
+
+- **WHEN** one installer reports a failure
+- **THEN** setup identifies the component and reports the corresponding standalone command with the relevant non-secret selection
+- **AND** failure of an optional installer leaves unrelated steps eligible to run
+- **AND** the user can retry the failed step independently
+
+### Requirement: Reconcile local installation after a package upgrade
+
+The same setup command SHALL work for initial preparation and after an
+external package upgrade. It SHALL preserve saved enrollment, local
+choices, and operator-owned edits. Worker activation SHALL use the
+managed compatibility and drain checks.
+
+#### Scenario: Repeat setup with the same build and configuration
+
+- **WHEN** the same installed build, component selections, and local configuration are already reconciled
+- **THEN** setup leaves owned component files unchanged and neither duplicates integrations nor restarts the Worker
+
+#### Scenario: Reconcile a changed package
+
+- **WHEN** the user upgrades the package and runs setup again
+- **THEN** the component installers reconcile verified owned integrations to the newly installed build
+- **AND** existing credentials and the selected Server origin remain usable without re-enrollment
