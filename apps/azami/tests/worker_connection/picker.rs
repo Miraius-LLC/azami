@@ -155,7 +155,7 @@ async fn enrolled_popup_explains_a_stale_seat_and_preserves_the_draft_in_japanes
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn enrolled_popup_keeps_ordinary_message_delivery_on_a_pre_guide_worker() {
+async fn enrolled_popup_preserves_the_last_message_slot_on_a_pre_guide_worker() {
     enrolled_team_create_fixture(
         ServerFixture::new("popup-pre-guide-worker"),
         Some(Scenario::Create("en", Guide::Unavailable)),
@@ -300,6 +300,12 @@ pub(super) async fn exercise(
             Some("")
         );
     } else {
+        let storage = azami_storage::Storage::connect(&fixture.database_url)
+            .await
+            .unwrap();
+        azami_storage::test_fixtures::fill_fixture_notice_capacity(&storage)
+            .await
+            .unwrap();
         let mut command = fixture.directory.azami();
         command
             .env("AZAMI_SERVER_URL", &fixture.origin)

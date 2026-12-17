@@ -105,7 +105,7 @@ prevented creation and what the user can do next in English and Japanese.
 #### Scenario: Register one guide when creating a Team
 
 - **WHEN** an enrolled picker Worker commits a Team with its original opening session seated as coordinator
-- **THEN** the create command registers one native guide Delivery addressed to that exact seat binding
+- **THEN** the create command registers one native guide Delivery addressed to that exact seat binding if the current Worker generation supports guides and notice capacity is available
 - **AND** the localized guide identifies the Team by its validated ID, attributes creation to an enrolled Worker, and points to `azami skills show coordinator`
 - **AND** repeating the create command or reading its committed result does not register another guide
 
@@ -123,7 +123,7 @@ prevented creation and what the user can do next in English and Japanese.
 #### Scenario: Server and Worker builds differ during replacement
 
 - **WHEN** the Worker generation has not advertised support for coordinator guides
-- **THEN** the Server skips the guide and continues ordinary Delivery on that connection
+- **THEN** the Server registers no guide or pending notice for that create and continues ordinary Delivery on that connection
 - **AND** the popup shows the skill command as a manual fallback
 
 #### Scenario: An earlier Server handles a Picker create
@@ -131,3 +131,9 @@ prevented creation and what the user can do next in English and Japanese.
 - **WHEN** a new Picker submits a create to a Server that supports enrolled Team creation and predates coordinator guides
 - **THEN** the Server commits the Team through the existing create route
 - **AND** the popup shows the committed Team and the manual skill command
+
+#### Scenario: An incompatible offer arrives on a negotiated stream
+
+- **WHEN** a Worker receives a malformed or unsupported Delivery offer
+- **THEN** the Worker refuses that offer before it requests input admission
+- **AND** it continues receiving on the same stream

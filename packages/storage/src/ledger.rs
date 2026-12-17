@@ -1065,8 +1065,7 @@ impl Storage {
         actor: &SeatingActor,
         origin: &str,
         digest: &[u8; 32],
-        coordinator_guide: bool,
-        confirm_observations: impl Future<Output = Result<G, LedgerError>> + Send,
+        confirm_observations: impl Future<Output = Result<(G, bool), LedgerError>> + Send,
     ) -> Result<LedgerCommandResult, LedgerError> {
         let SeatingActor::EnrolledWorker { node_id } = actor else {
             return Err(LedgerError::RunActorRequired);
@@ -1133,14 +1132,15 @@ impl Storage {
                 }),
             )
             .await?;
-            let guard = if replay {
-                None
+            let (guard, coordinator_guide) = if replay {
+                (None, false)
             } else {
-                Some(confirm_observations.await?)
+                let (guard, coordinator_guide) = confirm_observations.await?;
+                (Some(guard), coordinator_guide)
             };
             match appended {
                 CommandAppend::Recorded(result, _) => {
-                    if coordinator_guide && !replay {
+                    if coordinator_guide {
                         message_notices::try_register_coordinator_guide(
                             &mut transaction,
                             command,
