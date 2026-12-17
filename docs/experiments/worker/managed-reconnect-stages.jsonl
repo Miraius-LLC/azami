@@ -1,0 +1,6 @@
+{"run": 1, "variant": "A", "binary_sha256": "e2e3bfb99b18e6d861d79cf8881531f52fd7210c292353109d64cdcd399a738b", "load_1m": 17.52, "exit": 0, "startup_us": [3932, 14357], "restart_us": [[912, 2466], [886, 2770]]}
+{"run": 2, "variant": "A", "binary_sha256": "e2e3bfb99b18e6d861d79cf8881531f52fd7210c292353109d64cdcd399a738b", "load_1m": 17.64, "exit": 0, "startup_us": [1512, 13645], "restart_us": [[881, 1986], [3210, 2514]]}
+{"run": 3, "variant": "A", "binary_sha256": "e2e3bfb99b18e6d861d79cf8881531f52fd7210c292353109d64cdcd399a738b", "load_1m": 17.64, "exit": 0, "startup_us": [1526, 13099], "restart_us": [[1134, 3190], [1475, 3046]]}
+{"run": 4, "variant": "B", "binary_sha256": "6596dc437ee74e32ceda46eaadca5809eabdd1924635d60bb896f19ecf46174b", "load_1m": 17.64, "exit": 0, "startup_us": [2069, 17167], "restart_us": [[1294, 773], [1360, 765]]}
+{"run": 5, "variant": "B", "binary_sha256": "6596dc437ee74e32ceda46eaadca5809eabdd1924635d60bb896f19ecf46174b", "load_1m": 17.64, "exit": 0, "startup_us": [1672, 13540], "restart_us": [[995, 607], [1128, 732]]}
+{"run": 6, "variant": "A", "binary_sha256": "e2e3bfb99b18e6d861d79cf8881531f52fd7210c292353109d64cdcd399a738b", "load_1m": 17.64, "exit": 0, "startup_us": [1998, 14025], "restart_us": [[1087, 1465], [1351, 3332]]}

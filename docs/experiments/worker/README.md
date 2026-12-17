@@ -18,6 +18,7 @@ Experiments for the Worker in `apps/worker`.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-18 | Latency | Measure managed Worker reconnection stages | Adopted | Remove one retirement check RPC from ordinary managed reconnection while preserving the replacement check and fresh observation. | [Record](../worker/managed-reconnect-stages.md#results) |
 | 2026-12-17 | Latency | Verify Codex thread lookup on the queue endpoint | Adopted | Only the live queue endpoint found the fresh thread. Its warm reads completed within the probe budget without starting another Codex process. | [Record](../worker/codex-store-route-probe.md#preregistration) |
 | 2026-12-15 | Diagnosis | Diagnose managed Worker startup with software SHA-256 | Adopted | Optimizing the existing SHA-256 implementation keeps the same image checks within the existing deadline on the tested Linux configuration. | [Record](../worker/managed-startup-sha256.md#preregistration) |
 | 2026-12-15 | Latency | Measure the private Message notice queue | Adopted | Three slots cut the median paired four-Message burst by 2.69 s outbound and 2.98 s inbound, with each notice enqueued once. | [Record](../worker/message-notice-burst.md#preregistration) |
@@ -26,6 +27,7 @@ Experiments for the Worker in `apps/worker`.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-18 | Diagnosis | Observe steady-state Member read deadlines | On hold | No Team show probe timed out. The Member seat lacked permission to sample successful Team Directory reads. | [Record](../worker/managed-reconnect-stages.md#steady-state-read-probes) |
 | 2026-12-16 | Latency | Measure Codex native queue pickup in an idle standalone session | On hold | Direct-owner and per-pane rehearsals reproduced faster pickup. Matched polling phases and end-to-end Worker acceptance remain open. | [Record](../worker/codex-native-queue-pickup.md#preregistration) |
 | 2026-12-16 | Latency | Compare Codex external queue pickup with direct App Server submission | On hold | Direct submission avoids the queue poll. Shared App Server execution inherits the daemon's pane environment and can break seated commands. | [Record](../worker/codex-native-queue-pickup.md#shared-app-server-preregistration) |
 | 2026-12-16 | Latency | Measure one Codex App Server per Herdr pane | On hold | Dedicated owners preserve the pane environment and direct queue pickup, with an extra process, higher RSS, and launch and cleanup responsibilities per pane. | [Record](../worker/codex-native-queue-pickup.md#per-pane-app-server-preregistration) |
@@ -42,6 +44,7 @@ Experiments for the Worker in `apps/worker`.
 
 ## Revisit conditions
 
+- **Observe steady-state Member read deadlines** — Run the same three Team Directory probes for two minutes from an authorized coordinator seat outside a replacement window. ([Record](../worker/managed-reconnect-stages.md#steady-state-read-probes))
 - **Attempt a raw stdio proxy probe against the Codex control socket** — Repeat only if a Codex release exposes a documented newline-framed Unix control endpoint. ([Record](../worker/codex-store-route-probe.md#stopped-attempt))
 - **Measure Codex native queue pickup in an idle standalone session** — Repeat external and same-owner sends at matched polling phases, then validate one turn and one genuine Worker Receipt per enqueue. ([Record](../worker/codex-native-queue-pickup.md#preregistration))
 - **Compare Codex external queue pickup with direct App Server submission** — Verify window-specific seat context and Receipt handling on the actual Herdr setup before an opt-in trial. ([Record](../worker/codex-native-queue-pickup.md#shared-app-server-preregistration))
