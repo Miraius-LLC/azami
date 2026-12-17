@@ -1530,6 +1530,27 @@ pub mod native_input {
             {
                 return Err(ClientError::ProtocolIncompatible);
             }
+            if let Some(moved) = message.continuation_moved {
+                if message.continuation_member_id.is_empty() || short.is_some() {
+                    return Err(ClientError::ProtocolIncompatible);
+                }
+                let address = display_address(
+                    &offer.destination_team_name,
+                    &offer.run_id,
+                    &message.continuation_member_id,
+                );
+                let text = catalog
+                    .render(
+                        if moved {
+                            "worker-continuation-moved"
+                        } else {
+                            "worker-continuation-conflict"
+                        },
+                        &[("address", MessageValue::Text(&address))],
+                    )
+                    .map_err(|_| ClientError::InvalidConfiguration)?;
+                return Ok(append_frame(&text));
+            }
             let command = if let Some(reference) = short {
                 format!("azami message read {reference}")
             } else {
@@ -4928,13 +4949,15 @@ pub mod hook_receipts {
 
     impl HookUseReport {
         /// Build a report only for the locally classified explicit input.
-        pub fn from_prompt(session_id: String, prompt_id: String, prompt: &str) -> Option<Self> {
+        pub fn from_prompt(session_id: &str, prompt_id: String, prompt: &str) -> Option<Self> {
+            if !matches!(classify_hook_prompt(prompt), HookPrompt::Unmarked) {
+                return None;
+            }
             let report = Self {
-                session_id,
+                session_id: session_id.to_owned(),
                 prompt_id,
             };
-            (matches!(classify_hook_prompt(prompt), HookPrompt::Unmarked) && report.valid())
-                .then_some(report)
+            report.valid().then_some(report)
         }
 
         fn valid(&self) -> bool {
@@ -4951,24 +4974,17 @@ pub mod hook_receipts {
             &self.prompt_id
         }
 
-        /// Verify a bounded, same-user hook call with the foreground provider.
-        pub async fn verify(
-            &self,
-            provider: &dyn azami_plugin::WorkerHost,
-            peer: &UnixStream,
-            budget: Duration,
-        ) -> Option<azami_plugin::worker::ForegroundClaudePrompt> {
-            if !self.valid() || !is_same_user(peer, local_uid()) {
-                return None;
+        pub(crate) fn session_id(&self) -> &str {
+            &self.session_id
+        }
+
+        /// Read the caller identity from the authenticated local socket.
+        pub(crate) fn peer_pid(&self, peer: &UnixStream) -> Option<u32> {
+            if self.valid() && is_same_user(peer, local_uid()) {
+                hook_peer_pid(peer)
+            } else {
+                None
             }
-            let pid = hook_peer_pid(peer)?;
-            timeout(
-                budget,
-                provider.verify_foreground_claude_prompt(&self.session_id, pid),
-            )
-            .await
-            .ok()?
-            .ok()?
         }
     }
 
@@ -5074,7 +5090,7 @@ pub mod hook_receipts {
             session_id: Cow::Borrowed(session_id),
             correlation_token: Cow::Borrowed(frame.correlation_token()),
         };
-        forward_payload(&report, deadline, connect)
+        forward_payload(&report, deadline, DURABLE_ACK, connect)
             .await
             .map_err(|failure| (frame.delivery_id().to_owned(), failure))
     }
@@ -5117,7 +5133,7 @@ pub mod hook_receipts {
         struct Use<'a> {
             seat_use: &'a HookUseReport,
         }
-        forward_payload(&Use { seat_use: report }, deadline, async || {
+        forward_payload(&Use { seat_use: report }, deadline, USE_ACK, async || {
             connect_to_worker(path).await
         })
         .await
@@ -5126,6 +5142,7 @@ pub mod hook_receipts {
     async fn forward_payload(
         report: &impl Serialize,
         deadline: Instant,
+        expected_ack: &[u8; 6],
         connect: impl AsyncFnOnce() -> io::Result<UnixStream>,
     ) -> Result<(), HookForwardFailure> {
         let bytes = serde_json::to_vec(report).map_err(|_| HookForwardFailure::Encode)?;
@@ -5145,13 +5162,13 @@ pub mod hook_receipts {
         if Instant::now() >= deadline {
             return Err(HookForwardFailure::ConnectTimeout);
         }
-        // Once connected, never resend: a lost ACK does not rule out a durable save.
+        // Once connected, a lost ACK leaves intake uncertain.
         timeout_at(deadline, async {
             stream.write_all(&bytes).await?;
             stream.shutdown().await?;
             let mut ack = [0; DURABLE_ACK.len()];
             stream.read_exact(&mut ack).await?;
-            if ack != DURABLE_ACK {
+            if &ack != expected_ack {
                 return Err(io::Error::from(io::ErrorKind::InvalidData));
             }
             Ok(())
@@ -5289,9 +5306,15 @@ pub mod hook_receipts {
     const MAX_SAVED_RECEIPT_BYTES: usize = 16 * 1024;
     pub(crate) const MAX_PENDING_RECEIPTS: usize = 64;
 
-    pub(crate) const DURABLE_ACK: &[u8] = b"saved\n";
+    pub(crate) const DURABLE_ACK: &[u8; 6] = b"saved\n";
+    const USE_ACK: &[u8; 6] = b"heard\n";
+
+    pub(crate) async fn acknowledge_use(peer: &mut UnixStream) {
+        let _ = timeout(Duration::from_millis(25), peer.write_all(USE_ACK)).await;
+    }
     pub use crate::connection::{
         ReceiptIntake, run_connection_with_persistent_receipts,
+        run_connection_with_persistent_receipts_and_connect,
         run_connection_with_persistent_receipts_observed,
     };
 
@@ -5970,7 +5993,10 @@ pub mod hook_receipts {
 
             let frame = DeliveryFrame::new("delivery:42", TOKEN).unwrap();
             let prompt = frame.append_to("body");
-            assert_eq!(classify_hook_prompt(&prompt), HookPrompt::Receipt(frame));
+            assert_eq!(
+                classify_hook_prompt(&prompt),
+                HookPrompt::Receipt(frame.clone())
+            );
             let wrapped = format!(
                 "{}{prompt}{}",
                 crate::native_input::CLAUDE_MESSAGE_PREFIX,
@@ -6013,8 +6039,7 @@ pub mod hook_receipts {
             let session = "10000000-0000-4000-8000-000000000000";
             let prompt = "20000000-0000-4000-8000-000000000000";
             let report =
-                HookUseReport::from_prompt(session.into(), prompt.into(), "private prompt body")
-                    .unwrap();
+                HookUseReport::from_prompt(session, prompt.into(), "private prompt body").unwrap();
             assert_eq!(
                 serde_json::to_value(&report).unwrap(),
                 serde_json::json!({"session_id": session, "prompt_id": prompt}),
@@ -6029,7 +6054,8 @@ pub mod hook_receipts {
                     };
                     assert_eq!(received.prompt_id(), prompt);
                     assert_eq!(hook_peer_pid(&peer), Some(std::process::id()));
-                    acknowledge_intake(&mut peer).await;
+                    assert!(!is_same_user(&peer, local_uid().wrapping_add(1)));
+                    acknowledge_use(&mut peer).await;
                 }
             );
             sent.unwrap();

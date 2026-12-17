@@ -1098,3 +1098,6 @@ cli-error-macos-keychain-save =
         [true] macOS did not allow user interaction. Check the Keychain from a GUI terminal.
        *[false] Check Keychain access in this session.
     } Check the selected credential with azami config explain before retrying.
+
+worker-continuation-moved = Azami moved the seat for { $address } to the Claude conversation branch in use.
+worker-continuation-conflict = Azami kept the seat for { $address } in place because another Member occupies the Claude conversation branch in use.

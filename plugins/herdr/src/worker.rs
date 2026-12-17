@@ -6,7 +6,9 @@ use std::{
 };
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-use azami_plugin::worker::{ForegroundClaudePrompt, NativeRouteRejection, NativeSocket};
+use azami_plugin::worker::{
+    ClaudeHookCaller, ForegroundClaudePrompt, NativeRouteRejection, NativeSocket,
+};
 use azami_plugin::worker::{NativeSessionIdentity, ReceiptSessionMatch};
 use azami_plugin::{
     HostFuture, HostUnavailable, NonSubmissionReason, ObservationSubscription, ProviderSettings,
@@ -46,7 +48,10 @@ impl HerdrWorkerProvider {
                 .map(Arc::new)
             })
             .ok_or(HostUnavailable)?;
-        Ok(HerdrWorkerHost { socket })
+        Ok(HerdrWorkerHost {
+            socket,
+            launches: Arc::default(),
+        })
     }
 }
 
@@ -78,6 +83,7 @@ fn herdr_socket_path(
 /// A local Herdr host with a fixed socket path.
 pub struct HerdrWorkerHost {
     socket: Arc<PathBuf>,
+    launches: Arc<crate::observation::ClaudeLaunches>,
 }
 
 impl HerdrWorkerHost {
@@ -116,7 +122,10 @@ impl HerdrWorkerHost {
 
 impl WorkerHost for HerdrWorkerHost {
     fn observe(&self) -> HostFuture<'_, Result<ObservationSubscription, HostUnavailable>> {
-        Box::pin(crate::observation::observe(Arc::clone(&self.socket)))
+        Box::pin(crate::observation::observe_with_launches(
+            Arc::clone(&self.socket),
+            Arc::clone(&self.launches),
+        ))
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -163,33 +172,69 @@ impl WorkerHost for HerdrWorkerHost {
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    fn verify_foreground_claude_prompt<'a>(
+    fn capture_claude_hook_caller<'a>(
         &'a self,
         session: &'a str,
         peer_pid: u32,
+    ) -> HostFuture<'a, Result<Option<ClaudeHookCaller>, HostUnavailable>> {
+        Box::pin(capture_hook_ancestry(peer_pid, session))
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    fn verify_foreground_claude_prompt<'a>(
+        &'a self,
+        session: &'a str,
+        caller: &'a ClaudeHookCaller,
     ) -> HostFuture<'a, Result<Option<ForegroundClaudePrompt>, HostUnavailable>> {
         Box::pin(async move {
-            let caller = verified_hook_caller(peer_pid, session).await?;
-            let Some(caller) = caller else {
-                return Ok(None);
-            };
-            let sessions = self.native_sessions().await?;
-            let mut matches = sessions
-                .iter()
-                .filter(|identity| identity.agent_label == "claude" && identity.id == session);
-            let Some(identity) = matches.next() else {
-                return Ok(None);
-            };
-            if matches.next().is_some() {
-                return Ok(None);
+            loop {
+                let sessions = self.native_sessions().await.unwrap_or_default();
+                let mut matches = sessions
+                    .iter()
+                    .filter(|identity| identity.agent_label == "claude" && identity.id == session);
+                if let Some(identity) = matches.next() {
+                    if matches.next().is_some() {
+                        return Ok(None);
+                    }
+                    if let Ok(observed) = resolve_claude(&self.socket, &identity.target).await
+                        && !observed.continuity_only
+                    {
+                        let Some(mut prompt) =
+                            observed.into_verified_prompt(&caller.ancestry, session)
+                        else {
+                            return Ok(None);
+                        };
+                        let history = self.launches.history();
+                        if let Some(anchor) = resolve_continuation_anchor(&prompt, &history).await?
+                        {
+                            prompt.anchor_target = anchor.target;
+                            prompt.anchor_binding = anchor.binding;
+                            self.launches.refresh();
+                            return Ok(Some(prompt));
+                        }
+                    }
+                }
+                // The Worker bounds this call. Retain the original ancestry
+                // while the foreground identity and native registration settle.
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
             }
-            let Ok(observed) = resolve_claude(&self.socket, &identity.target).await else {
-                return Ok(None);
+        })
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn confirm_foreground_claude_prompt<'a>(
+        &'a self,
+        prompt: &'a ForegroundClaudePrompt,
+    ) -> HostFuture<'a, Result<bool, HostUnavailable>> {
+        Box::pin(async move {
+            let Ok(observed) = resolve_claude(&self.socket, &prompt.identity.target).await else {
+                return Ok(false);
             };
-            if verified_hook_caller(peer_pid, session).await? != Some(caller) {
-                return Ok(None);
-            }
-            Ok(observed.into_verified_prompt(caller, session))
+            self.launches.refresh();
+            Ok(observed.identity == prompt.identity
+                && observed.generation() == (prompt.process_id, prompt.process_generation)
+                && !observed.continuity_only
+                && observed.version.as_deref() == Some("2.1.348"))
         })
     }
 
@@ -370,23 +415,310 @@ fn claude_hook_session_marker<'a>(
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-async fn verified_hook_caller(
+async fn capture_hook_ancestry(
     peer_pid: u32,
     session: &str,
-) -> Result<Option<u32>, HostUnavailable> {
+) -> Result<Option<ClaudeHookCaller>, HostUnavailable> {
     let session = session.to_owned();
     tokio::task::spawn_blocking(move || {
+        let uid = worker_effective_uid()?;
+        let (start, _) = process_stamp(peer_pid, uid)?;
         if claude_process_environment(peer_pid, |entries| {
             claude_hook_session_marker(entries, &session)
         }) != Some(true)
         {
             return None;
         }
-        let caller = claude_hook_registration(peer_pid)?;
-        (caller.session_id == session).then_some(caller.pid)
+        let mut pid = peer_pid;
+        let mut ancestry = Vec::new();
+        for _ in 0..8 {
+            if pid <= 1 {
+                break;
+            }
+            let Some((generation, parent)) = process_stamp(pid, uid) else {
+                break;
+            };
+            ancestry.push((pid, generation));
+            pid = parent;
+        }
+        (ancestry.first() == Some(&(peer_pid, start))
+            && process_stamp(peer_pid, uid).map(|(generation, _)| generation) == Some(start))
+        .then_some(ClaudeHookCaller { ancestry })
     })
     .await
     .map_err(|_| HostUnavailable)
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+async fn resolve_continuation_anchor(
+    prompt: &ForegroundClaudePrompt,
+    history: &[crate::observation::ClaudeLaunch],
+) -> Result<Option<crate::observation::ClaudeLaunch>, HostUnavailable> {
+    let prompt = prompt.clone();
+    let history = history.to_vec();
+    tokio::task::spawn_blocking(move || continuation_anchor(&prompt, &history))
+        .await
+        .map_err(|_| HostUnavailable)
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn continuation_anchor(
+    prompt: &ForegroundClaudePrompt,
+    history: &[crate::observation::ClaudeLaunch],
+) -> Option<crate::observation::ClaudeLaunch> {
+    use crate::observation::{ClaudeLaunch, matches_claude_session};
+
+    let process = (prompt.process_id, prompt.process_generation);
+    let uid = worker_effective_uid()?;
+    let (start, _) = process_stamp(process.0, uid)?;
+    if start != process.1 {
+        return None;
+    }
+    let arguments = process_arguments(process.0)?;
+    let mut launch_source = None;
+    let mut fork = false;
+    let mut arguments = arguments.iter().skip(1);
+    while let Some(arg) = arguments.next() {
+        if arg == "--fork-session" {
+            fork = true;
+        } else if arg == "--resume" || arg == "-r" {
+            if launch_source.is_some() {
+                return None;
+            }
+            launch_source = Some(arguments.next()?.to_str()?);
+        } else if let Some(source) = arg.to_str()?.strip_prefix("--resume=")
+            && launch_source.replace(source).is_some()
+        {
+            return None;
+        }
+    }
+    if let Some(source) = launch_source {
+        let source_path = Path::new(source);
+        let source_id = if source_path.extension().is_some_and(|ext| ext == "jsonl") {
+            source_path.file_stem()?.to_str()?
+        } else {
+            source
+        };
+        let mut sources = history.iter().filter(|known| {
+            known.process != process && matches_claude_session(&known.binding, source_id)
+        });
+        if let Some(anchor) = sources.next() {
+            if sources.any(|other| other.target != anchor.target) {
+                return None;
+            }
+            let config = claude_process_config(process.0)?;
+            let source = claude_transcript(&config, source_id)?;
+            if source_path.extension().is_some_and(|ext| ext == "jsonl")
+                && source_path.canonicalize().ok()? != source
+            {
+                return None;
+            }
+            if fork {
+                let destination = claude_transcript(&config, &prompt.identity.id)?;
+                if !shares_transcript_ancestry(&source, &destination) {
+                    return None;
+                }
+            } else if source_id != prompt.identity.id {
+                // A continued process can clear after its original resume.
+                return prior_in_launch(prompt, history);
+            }
+            if !fork
+                && history.iter().any(|known| {
+                    known.process != process
+                        && matches_claude_session(&known.binding, source_id)
+                        && process_stamp(known.process.0, uid)
+                            .is_some_and(|(generation, _)| generation == known.process.1)
+                })
+            {
+                return None;
+            }
+            return (process_stamp(process.0, uid)?.0 == process.1).then(|| anchor.clone());
+        }
+        // This launch names a conversation, but it has no corroborated seat
+        // candidate in this Worker. Its own verified binding can still be used.
+        if fork && source_id != prompt.identity.id {
+            return None;
+        }
+    }
+    prior_in_launch(prompt, history).or_else(|| {
+        Some(ClaudeLaunch {
+            target: prompt.identity.target.clone(),
+            binding: prompt.identity.binding.clone(),
+            process,
+        })
+    })
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn prior_in_launch(
+    prompt: &ForegroundClaudePrompt,
+    history: &[crate::observation::ClaudeLaunch],
+) -> Option<crate::observation::ClaudeLaunch> {
+    let process = (prompt.process_id, prompt.process_generation);
+    let known_elsewhere = history
+        .iter()
+        .any(|known| known.binding == prompt.identity.binding && known.process != process);
+    if known_elsewhere {
+        return None;
+    }
+    history
+        .iter()
+        .rev()
+        .find(|known| {
+            known.target == prompt.identity.target
+                && known.process == process
+                && known.binding != prompt.identity.binding
+        })
+        .cloned()
+}
+
+#[cfg(target_os = "linux")]
+fn process_arguments(pid: u32) -> Option<Vec<std::ffi::OsString>> {
+    use std::io::Read as _;
+    use std::os::unix::ffi::OsStringExt as _;
+
+    let mut bytes = Vec::new();
+    let bound = 1024 * 1024;
+    std::fs::File::open(format!("/proc/{pid}/cmdline"))
+        .ok()?
+        .take(bound + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    if bytes.len() as u64 > bound || bytes.pop() != Some(0) {
+        return None;
+    }
+    Some(
+        bytes
+            .split(|byte| *byte == 0)
+            .map(|arg| std::ffi::OsString::from_vec(arg.to_vec()))
+            .collect(),
+    )
+}
+
+#[cfg(target_os = "macos")]
+fn process_arguments(pid: u32) -> Option<Vec<std::ffi::OsString>> {
+    use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
+
+    let pid = Pid::from_u32(pid);
+    let mut system = System::new().ok()?;
+    system.refresh_processes_specifics(
+        ProcessesToUpdate::Some(&[pid]),
+        true,
+        ProcessRefreshKind::nothing().with_cmd(UpdateKind::Always),
+    );
+    Some(system.process(pid)?.cmd().to_vec())
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn claude_transcript(config: &Path, session: &str) -> Option<PathBuf> {
+    if session.len() != 36
+        || !session
+            .bytes()
+            .all(|byte| byte.is_ascii_hexdigit() || byte == b'-')
+    {
+        return None;
+    }
+    let name = format!("{session}.jsonl");
+    let mut transcript = None;
+    for directory in std::fs::read_dir(config.join("projects")).ok()?.take(512) {
+        let directory = directory.ok()?;
+        if directory.file_type().ok()?.is_dir() {
+            let candidate = directory.path().join(&name);
+            if std::fs::symlink_metadata(&candidate).is_ok_and(|metadata| metadata.is_file())
+                && transcript.replace(candidate.canonicalize().ok()?).is_some()
+            {
+                return None;
+            }
+        }
+    }
+    transcript
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn shares_transcript_ancestry(source: &Path, destination: &Path) -> bool {
+    use std::collections::HashSet;
+
+    let mut ancestors = HashSet::new();
+    if transcript_records(source, |record| {
+        if let Some(id) = record.uuid {
+            ancestors.insert(id);
+        }
+        false
+    })
+    .is_some()
+        && !ancestors.is_empty()
+    {
+        return transcript_records(destination, |record| {
+            record.parent_uuid.is_some_and(|id| ancestors.contains(&id))
+                && record.uuid.is_some_and(|id| ancestors.contains(&id))
+        })
+        .unwrap_or(false);
+    }
+    false
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TranscriptRecord {
+    uuid: Option<String>,
+    parent_uuid: Option<String>,
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn transcript_records(
+    path: &Path,
+    mut found: impl FnMut(TranscriptRecord) -> bool,
+) -> Option<bool> {
+    use rustix::fs::{Mode, OFlags, open};
+    use std::io::{BufRead as _, BufReader, Read as _};
+
+    let file = std::fs::File::from(
+        open(
+            path,
+            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK,
+            Mode::empty(),
+        )
+        .ok()?,
+    );
+    if !file.metadata().ok()?.is_file() {
+        return None;
+    }
+    for line in BufReader::new(file.take(2 * 1024 * 1024)).split(b'\n') {
+        if let Ok(record) = serde_json::from_slice::<TranscriptRecord>(&line.ok()?)
+            && found(record)
+        {
+            return Some(true);
+        }
+    }
+    Some(false)
+}
+
+#[cfg(target_os = "linux")]
+fn process_stamp(pid: u32, uid: u32) -> Option<(std::num::NonZeroU64, u32)> {
+    use std::os::unix::fs::MetadataExt as _;
+
+    let dir = PathBuf::from(format!("/proc/{pid}"));
+    if std::fs::metadata(&dir).ok()?.uid() != uid {
+        return None;
+    }
+    let stat = std::fs::read_to_string(dir.join("stat")).ok()?;
+    let mut fields = stat.rsplit_once(") ")?.1.split_whitespace();
+    let parent = fields.nth(1)?.parse().ok()?;
+    let generation = fields.nth(17)?.parse().ok()?;
+    Some((generation, parent))
+}
+
+#[cfg(target_os = "macos")]
+fn process_stamp(pid: u32, uid: u32) -> Option<(std::num::NonZeroU64, u32)> {
+    use proc_pidinfo::{Pid, ProcBSDInfo, proc_pidinfo};
+
+    i32::try_from(pid).ok()?;
+    let info = proc_pidinfo::<ProcBSDInfo>(Pid(pid)).ok()??;
+    if info.pbi_pid.0 != pid || info.pbi_uid != uid {
+        return None;
+    }
+    Some((macos_process_generation(&info)?, info.pbi_ppid.0))
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -553,12 +885,18 @@ impl ClaudeObservation {
         (self.foreground.pid, self.foreground.generation)
     }
 
-    fn into_verified_prompt(self, caller: u32, session: &str) -> Option<ForegroundClaudePrompt> {
+    fn into_verified_prompt(
+        self,
+        ancestry: &[(u32, std::num::NonZeroU64)],
+        session: &str,
+    ) -> Option<ForegroundClaudePrompt> {
         (!self.continuity_only
             && self.identity.id == session
-            && self.foreground.pid == caller
+            && ancestry.contains(&self.generation())
             && self.version.as_deref() == Some("2.1.348"))
         .then_some(ForegroundClaudePrompt {
+            anchor_target: self.identity.target.clone(),
+            anchor_binding: self.identity.binding.clone(),
             identity: self.identity,
             process_id: self.foreground.pid,
             process_generation: self.foreground.generation,
@@ -608,7 +946,7 @@ async fn resolve_claude_at(
     use tokio::net::UnixStream;
 
     #[cfg(target_os = "macos")]
-    let uid = macos_worker_effective_uid().ok_or(Rejection::WorkerIdentityUnavailable)?;
+    let uid = worker_effective_uid().ok_or(Rejection::WorkerIdentityUnavailable)?;
     #[cfg(target_os = "linux")]
     let uid = UnixStream::pair()
         .and_then(|(stream, _)| stream.peer_cred())
@@ -728,13 +1066,7 @@ fn claude_hook_matches(peer: u32, id: &str) -> Option<bool> {
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 fn claude_hook_registration(mut peer: u32) -> Option<ClaudeRegistration> {
-    #[cfg(target_os = "macos")]
-    let uid = macos_worker_effective_uid()?;
-    #[cfg(target_os = "linux")]
-    let uid = {
-        use std::os::unix::fs::MetadataExt as _;
-        std::fs::metadata("/proc/self").ok()?.uid()
-    };
+    let uid = worker_effective_uid()?;
     for _ in 0..8 {
         if peer <= 1 {
             break;
@@ -783,13 +1115,7 @@ async fn claude_foreground(
     {
         return Err(Rejection::ProcessUidMismatch);
     }
-    let stat =
-        std::fs::read_to_string(dir.join("stat")).map_err(|_| Rejection::ProcessUnavailable)?;
-    let generation = stat
-        .rsplit_once(") ")
-        .and_then(|(_, fields)| fields.split_whitespace().nth(19))
-        .and_then(|start| start.parse().ok())
-        .ok_or(Rejection::ProcessUnavailable)?;
+    let (generation, _) = process_stamp(pid, uid).ok_or(Rejection::ProcessUnavailable)?;
     Ok(ClaudeForeground {
         pid,
         generation,
@@ -832,7 +1158,7 @@ async fn claude_foreground(
 }
 
 #[cfg(target_os = "macos")]
-fn macos_worker_effective_uid() -> Option<u32> {
+fn worker_effective_uid() -> Option<u32> {
     use proc_pidinfo::{ProcBSDInfo, proc_pidinfo_self};
 
     let info = proc_pidinfo_self::<ProcBSDInfo>().ok()??;
@@ -873,14 +1199,24 @@ fn macos_process_identity(
     if info.pbi_uid != uid {
         return Err(NativeRouteRejection::ProcessUidMismatch);
     }
+    macos_process_generation(&info).ok_or(unavailable)
+}
+
+#[cfg(target_os = "linux")]
+fn worker_effective_uid() -> Option<u32> {
+    use std::os::unix::fs::MetadataExt as _;
+    Some(std::fs::metadata("/proc/self").ok()?.uid())
+}
+
+#[cfg(target_os = "macos")]
+fn macos_process_generation(info: &proc_pidinfo::ProcBSDInfo) -> Option<std::num::NonZeroU64> {
     if info.pbi_start_tvusec >= 1_000_000 {
-        return Err(unavailable);
+        return None;
     }
     info.pbi_start_tvsec
         .checked_mul(1_000_000)
         .and_then(|seconds| seconds.checked_add(info.pbi_start_tvusec))
         .and_then(std::num::NonZeroU64::new)
-        .ok_or(unavailable)
 }
 
 #[cfg(target_os = "macos")]
@@ -938,19 +1274,39 @@ mod tests {
             version: version.map(str::to_owned),
         };
         let qualified = Some("2.1.348");
+        let caller = [(42, NonZeroU64::new(5).unwrap())];
+        let replaced = [(42, NonZeroU64::new(6).unwrap())];
         let verified = observation(qualified, false)
-            .into_verified_prompt(42, "new")
+            .into_verified_prompt(&caller, "new")
             .unwrap();
         assert_eq!(verified.process_generation.get(), 5);
         for candidate in [
-            observation(None, false).into_verified_prompt(42, "new"),
-            observation(Some("2.1.351"), false).into_verified_prompt(42, "new"),
-            observation(qualified, true).into_verified_prompt(42, "new"),
-            observation(qualified, false).into_verified_prompt(43, "new"),
-            observation(qualified, false).into_verified_prompt(42, "old"),
+            observation(None, false).into_verified_prompt(&caller, "new"),
+            observation(Some("2.1.351"), false).into_verified_prompt(&caller, "new"),
+            observation(qualified, true).into_verified_prompt(&caller, "new"),
+            observation(qualified, false).into_verified_prompt(&replaced, "new"),
+            observation(qualified, false).into_verified_prompt(&caller, "old"),
         ] {
             assert_eq!(candidate, None);
         }
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn fork_requires_shared_records_after_its_transcript_appears() {
+        let directory = tempfile::tempdir().unwrap();
+        let source = directory.path().join("source.jsonl");
+        let fork = directory.path().join("fork.jsonl");
+        let ancestry = concat!(
+            "{\"uuid\":\"first\",\"parentUuid\":null}\n",
+            "{\"uuid\":\"second\",\"parentUuid\":\"first\"}\n",
+        );
+        std::fs::write(&source, ancestry).unwrap();
+        assert!(!shares_transcript_ancestry(&source, &fork));
+        std::fs::write(&fork, "{\"uuid\":\"other\",\"parentUuid\":\"first\"}\n").unwrap();
+        assert!(!shares_transcript_ancestry(&source, &fork));
+        std::fs::write(&fork, ancestry).unwrap();
+        assert!(shares_transcript_ancestry(&source, &fork));
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -1295,7 +1651,7 @@ mod tests {
         fs::create_dir(&root).unwrap();
         fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
         let pid = std::process::id();
-        let uid = macos_worker_effective_uid().unwrap();
+        let uid = worker_effective_uid().unwrap();
         let path = root.join(format!("{pid}.sock"));
         assert_eq!(
             private_macos_socket_path(&root, pid, uid),

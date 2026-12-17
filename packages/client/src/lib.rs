@@ -51,6 +51,9 @@ use azami_protocol::azami::v1::{
     report_observations_response,
 };
 pub use azami_protocol::azami::v1::{
+    ClaimContinuationSeatRequest, ContinuationBinding, claim_continuation_seat_request,
+};
+pub use azami_protocol::azami::v1::{
     MemberStatusObservation, MemberStatusSeat, OpenTaskStatus, RunMemberOverview, RunMemberStatus,
     StatusCancellation, StatusReport,
 };
@@ -734,7 +737,8 @@ impl DeliveryInputPermit {
 }
 
 #[cfg(target_os = "linux")]
-fn suspend_aware_now() -> Option<Duration> {
+/// Monotonic host time, including suspension, shared by local Worker processes.
+pub fn suspend_aware_now() -> Option<Duration> {
     use rustix::time::{DynamicClockId, clock_gettime_dynamic};
 
     // CLOCK_BOOTTIME advances across system suspend.
@@ -745,7 +749,8 @@ fn suspend_aware_now() -> Option<Duration> {
 }
 
 #[cfg(target_os = "macos")]
-fn suspend_aware_now() -> Option<Duration> {
+/// Monotonic host time, including suspension, shared by local Worker processes.
+pub fn suspend_aware_now() -> Option<Duration> {
     use nix::{libc::CLOCK_MONOTONIC_RAW, time::ClockId};
 
     // Darwin implements CLOCK_MONOTONIC_RAW with mach_continuous_time, so
@@ -757,7 +762,8 @@ fn suspend_aware_now() -> Option<Duration> {
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-fn suspend_aware_now() -> Option<Duration> {
+/// Monotonic host time, including suspension, shared by local Worker processes.
+pub fn suspend_aware_now() -> Option<Duration> {
     None
 }
 
@@ -767,6 +773,7 @@ pub struct ConnectedWorker {
     node_id: String,
     generation: String,
     observations_supported: bool,
+    continuation_supported: bool,
     observation_continuity_supported: bool,
     receipts_supported: bool,
     late_receipts_supported: bool,
@@ -1086,6 +1093,34 @@ impl ConnectedWorker {
             }
             _ => Err(ClientError::ProtocolIncompatible),
         }
+    }
+
+    /// Whether the authenticated generation negotiated continuation use.
+    pub fn supports_continuations(&self) -> bool {
+        self.continuation_supported
+    }
+
+    /// Submit one continuation operation without retrying a possible mutation.
+    pub async fn claim_continuation_seat(
+        &self,
+        mut request: azami_protocol::azami::v1::ClaimContinuationSeatRequest,
+    ) -> Result<azami_protocol::azami::v1::ClaimContinuationSeatResponse, ClientError> {
+        if !self.supports_continuations() {
+            return Err(ClientError::ProtocolIncompatible);
+        }
+        request.connection_generation.clone_from(&self.generation);
+        let deadline = deadline_after(self.unary_budget)?;
+        timeout_at(
+            deadline,
+            self.client.claim_continuation_seat_with_options(
+                request,
+                call_options(&self.bearer, deadline)?,
+            ),
+        )
+        .await
+        .map_err(|_| ClientError::DeadlineExceeded)?
+        .map(|response| response.into_owned())
+        .map_err(worker_rpc_error)
     }
 
     /// Whether both peers support durable Delivery receipts.
@@ -1831,6 +1866,9 @@ impl Client {
             optional.push(azami_protocol::WORKER_DELIVERY_RECOVERY_CAPABILITY);
             optional.push(azami_protocol::WORKER_CANCELLATION_NOTICE_CAPABILITY);
             optional.push(WORKER_DELIVERY_PAYLOAD_SIZE_CAPABILITY);
+            if report_observations {
+                optional.push(azami_protocol::WORKER_CONTINUATION_CAPABILITY);
+            }
         }
         self.connect_worker_with_capabilities(report, &optional)
             .await
@@ -1875,6 +1913,13 @@ impl Client {
                     .capabilities
                     .iter()
                     .any(|capability| capability == WORKER_OBSERVATIONS_CAPABILITY),
+            continuation_supported: optional_capabilities
+                .contains(&azami_protocol::WORKER_CONTINUATION_CAPABILITY)
+                && response
+                    .peer
+                    .capabilities
+                    .iter()
+                    .any(|capability| capability == azami_protocol::WORKER_CONTINUATION_CAPABILITY),
             delivery_input_supported: optional_capabilities
                 .contains(&WORKER_DELIVERY_INPUT_CAPABILITY)
                 && response

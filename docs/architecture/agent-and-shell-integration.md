@@ -230,6 +230,29 @@ Use `azami pane list --json` to inspect the current pane and its binding
 before selecting the intended session. macOS also rechecks process start
 time and socket peer identity before writing input.
 
+## Claude conversation branches and seats
+
+On a supported Claude Code foreground session, Azami can follow the
+latest explicit prompt to a verified continuation of a seated
+conversation. An Azami Task, Message, or seat-move notice retains its
+own Delivery and Receipt. Claude's automatic background completion
+notifications leave the seat where it is.
+
+A move keeps each Member and Role. If a different Member already
+occupies the destination in a Team, Azami leaves that Team's seat in
+place and alerts its coordinator. A postponed or uncertain native
+input may still belong to the original Delivery. Check the Team's
+Delivery history before taking another action.
+
+Detached Claude runtimes opened through background mode or `attach`
+cannot claim seats. For a runtime without eligible foreground
+observations, use the existing seat recovery procedure. To disable
+Claude's background agent view for a foreground-only setup, set
+`disableAgentView` in Claude Code's user settings. Azami still checks
+foreground attachment before using a prompt.
+[Seat recovery](../../openspec/changes/rebind-member-session/proposal.md)
+
+
 ## Start a fresh Claude Code conversation in the same terminal
 
 Start the terminal with `azami agent run claude`, or use the Azami Herdr

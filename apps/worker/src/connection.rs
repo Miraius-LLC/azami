@@ -224,6 +224,33 @@ pub async fn run_connection_with_persistent_receipts_observed(
     deliver: impl AsyncFnMut(&ConnectedWorker, &DeliveryInputGate, Delivery) -> Result<(), ClientError>,
     receive_receipt: impl AsyncFnMut() -> Result<ReceiptIntake, ClientError>,
 ) -> Result<(), ClientError> {
+    run_connection_with_persistent_receipts_and_connect(
+        client,
+        store,
+        timing,
+        host,
+        (shutdown, observe, |_| {}),
+        deliver,
+        receive_receipt,
+    )
+    .await
+}
+
+/// Also supply the authenticated generation to volatile prompt-use intake.
+#[cfg(unix)]
+pub async fn run_connection_with_persistent_receipts_and_connect(
+    client: &Client,
+    store: ReceiptStore,
+    timing: WorkerTiming,
+    host: Option<Box<dyn WorkerHost>>,
+    (shutdown, observe, on_connected): (
+        impl Future<Output = ()>,
+        impl Fn(WorkerLifecycle),
+        impl FnMut(&ConnectedWorker),
+    ),
+    deliver: impl AsyncFnMut(&ConnectedWorker, &DeliveryInputGate, Delivery) -> Result<(), ClientError>,
+    receive_receipt: impl AsyncFnMut() -> Result<ReceiptIntake, ClientError>,
+) -> Result<(), ClientError> {
     let receipts =
         HookReceiptQueue::from_store(store).inspect_err(|_| observe(WorkerLifecycle::Failed))?;
     run_connection_inner(
@@ -231,7 +258,7 @@ pub async fn run_connection_with_persistent_receipts_observed(
         timing,
         host,
         shutdown,
-        (|_| {}, observe),
+        (on_connected, observe),
         deliver,
         (true, receive_receipt, log_shutdown_diagnostic, receipts),
     )

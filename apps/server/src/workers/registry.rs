@@ -1108,6 +1108,7 @@ fn projectable_pane(pane: ObservedPane) -> PaneObservation {
                 agent_runtime_id: session.agent_runtime_id,
                 activity: session.activity,
                 continuity_only: session.continuity_only,
+                foreground_launch: session.foreground_launch,
             }),
     }
 }
@@ -1470,6 +1471,7 @@ mod tests {
                             session_id: binding.session_id.clone(),
                             agent_runtime_id: None,
                             activity: None,
+                            foreground_launch: None,
                             continuity_only,
                         }),
                     }]),
@@ -1538,6 +1540,7 @@ mod tests {
                 session_id: binding.session_id.clone(),
                 agent_runtime_id: None,
                 activity: None,
+                foreground_launch: None,
             }),
         }]);
         connections
@@ -1598,6 +1601,7 @@ mod tests {
                             agent_runtime_id: None,
                             activity: None,
                             continuity_only: false,
+                            foreground_launch: None,
                         }),
                     }]),
                 );
@@ -1729,6 +1733,7 @@ mod tests {
                         session_id: destination.session_id.clone(),
                         agent_runtime_id: None,
                         activity: None,
+                        foreground_launch: None,
                     }),
                 }]),
             );
@@ -2066,6 +2071,7 @@ mod member_status_tests {
                         session_id: "session".into(),
                         agent_runtime_id: None,
                         activity: None,
+                        foreground_launch: None,
                     }),
                 }]),
             );

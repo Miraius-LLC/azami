@@ -57,6 +57,7 @@ fn member_authorization_expires_and_recovery_preserves_the_member() {
             session_id: session_id.into(),
             agent_runtime_id: None,
             activity: None,
+            foreground_launch: None,
         }),
     };
     let mut projection = ObservationProjection::new("node-1", "generation");
@@ -224,6 +225,7 @@ async fn issued_member_credentials_can_apply_seating_within_the_repository_scope
             session_id: binding.session_id.clone(),
             agent_runtime_id: None,
             activity: None,
+            foreground_launch: None,
         }),
     };
     let mut observations = ObservationProjection::new(node, generation);

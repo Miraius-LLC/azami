@@ -30,6 +30,62 @@ const QUIET_RECONCILIATION_INTERVAL: Duration = Duration::from_secs(5);
 
 type Panes = BTreeMap<String, PaneObservation>;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct ClaudeLaunch {
+    pub target: TargetId,
+    pub binding: SessionId,
+    pub process: (u32, std::num::NonZeroU64),
+}
+
+#[derive(Default)]
+pub(crate) struct ClaudeLaunches {
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    history: std::sync::Mutex<VecDeque<ClaudeLaunch>>,
+    changed: tokio::sync::Notify,
+}
+
+impl ClaudeLaunches {
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub fn history(&self) -> Vec<ClaudeLaunch> {
+        self.history
+            .lock()
+            .expect("Claude launches")
+            .iter()
+            .cloned()
+            .collect()
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn record(&self, panes: &Panes, evidence: &BTreeMap<String, ClaudeEvidence>) {
+        const MAX_LAUNCHES: usize = 512;
+        let mut history = self.history.lock().expect("Claude launches");
+        for (pane, stamp) in evidence {
+            if stamp.continuity_only {
+                continue;
+            }
+            if let Some(session) = panes.get(pane).and_then(|pane| pane.session.as_ref()) {
+                let launch = ClaudeLaunch {
+                    target: TargetId(pane.clone()),
+                    binding: session.id.clone(),
+                    process: stamp.process,
+                };
+                if !history.iter().any(|seen| seen == &launch) {
+                    if history.len() == MAX_LAUNCHES {
+                        history.pop_front();
+                    }
+                    history.push_back(launch);
+                }
+            }
+        }
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    pub fn refresh(&self) {
+        self.changed.notify_one();
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[derive(Clone, Copy)]
 struct ClaudeEvidence {
     process: (u32, std::num::NonZeroU64),
@@ -52,13 +108,24 @@ struct ClaudeReconciliation {
     provider_sessions: BTreeMap<String, Option<SessionId>>,
 }
 
-pub(crate) async fn observe(
-    socket: Arc<PathBuf>,
-) -> Result<ObservationSubscription, HostUnavailable> {
-    subscribe(socket).await.map(Updates::into_subscription)
+#[cfg(test)]
+async fn observe(socket: Arc<PathBuf>) -> Result<ObservationSubscription, HostUnavailable> {
+    observe_with_launches(socket, Arc::default()).await
 }
 
-async fn subscribe(socket: Arc<PathBuf>) -> Result<Updates, HostUnavailable> {
+pub(crate) async fn observe_with_launches(
+    socket: Arc<PathBuf>,
+    launches: Arc<ClaudeLaunches>,
+) -> Result<ObservationSubscription, HostUnavailable> {
+    subscribe(socket, launches)
+        .await
+        .map(Updates::into_subscription)
+}
+
+async fn subscribe(
+    socket: Arc<PathBuf>,
+    launches: Arc<ClaudeLaunches>,
+) -> Result<Updates, HostUnavailable> {
     let deadline = Instant::now() + OBSERVATION_SNAPSHOT_BUDGET;
     let (stream, mut current) = tokio::time::timeout_at(deadline, async {
         let mut stream = subscribe_lifecycle(&socket).await?;
@@ -77,15 +144,19 @@ async fn subscribe(socket: Arc<PathBuf>) -> Result<Updates, HostUnavailable> {
         claude
             .refresh(&socket, &mut current, &Panes::new(), deadline)
             .await;
+        launches.record(&current, &claude.evidence);
         let continuity_only = claude.continuity_only();
         (claude, continuity_only)
     };
     Ok(Updates {
         socket,
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
-        claude,
+        launches,
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         reported_continuity: continuity_only.clone(),
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        reported_claude: claude.evidence.clone(),
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        claude,
         #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         reported_continuity: BTreeSet::new(),
         #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -101,6 +172,7 @@ async fn subscribe(socket: Arc<PathBuf>) -> Result<Updates, HostUnavailable> {
 
 struct Updates {
     socket: Arc<PathBuf>,
+    launches: Arc<ClaudeLaunches>,
     stream: Wire,
     current: Panes,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -108,6 +180,8 @@ struct Updates {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     continuity_only: BTreeSet<String>,
     reported_continuity: BTreeSet<String>,
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    reported_claude: BTreeMap<String, ClaudeEvidence>,
     pending: VecDeque<ObservationChange>,
     needs_refresh: bool,
     reconcile_at: Instant,
@@ -149,9 +223,17 @@ impl Updates {
             self.claude
                 .refresh(&self.socket, &mut refreshed, &self.current, deadline)
                 .await;
+            self.launches.record(&refreshed, &self.claude.evidence);
             let continuity_only = self.claude.continuity_only();
             self.pending = differences(&self.current, &refreshed);
-            for id in self.continuity_only.symmetric_difference(&continuity_only) {
+            for id in refreshed.keys() {
+                let old = self.reported_claude.get(id);
+                let new = self.claude.evidence.get(id);
+                if old.map(|e| (e.process, e.continuity_only))
+                    == new.map(|e| (e.process, e.continuity_only))
+                {
+                    continue;
+                }
                 if let Some(pane) = refreshed.get(id)
                     && self.current.get(id) == Some(pane)
                 {
@@ -173,6 +255,12 @@ impl ObservationUpdates for Updates {
         self.reported_continuity.contains(&target.0)
     }
 
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn foreground_claude_launch(&self, target: &TargetId) -> Option<(u32, std::num::NonZeroU64)> {
+        let evidence = self.reported_claude.get(&target.0)?;
+        (!evidence.continuity_only).then_some(evidence.process)
+    }
+
     fn next(&mut self) -> HostFuture<'_, Result<ObservationChange, ContinuityLost>> {
         Box::pin(async {
             if let Some(lost) = self.ended {
@@ -180,6 +268,21 @@ impl ObservationUpdates for Updates {
             }
             loop {
                 if let Some(change) = self.pending.pop_front() {
+                    #[cfg(any(target_os = "linux", target_os = "macos"))]
+                    {
+                        let id = match &change {
+                            ObservationChange::PaneUpdated(pane) => Some(&pane.target.0),
+                            ObservationChange::PaneRemoved(target) => Some(&target.0),
+                            _ => None,
+                        };
+                        if let Some(id) = id {
+                            if let Some(evidence) = self.claude.evidence.get(id) {
+                                self.reported_claude.insert(id.clone(), *evidence);
+                            } else {
+                                self.reported_claude.remove(id);
+                            }
+                        }
+                    }
                     #[cfg(any(target_os = "linux", target_os = "macos"))]
                     match &change {
                         ObservationChange::PaneUpdated(pane)
@@ -200,6 +303,7 @@ impl ObservationUpdates for Updates {
                 if !self.needs_refresh
                     && let Err(lost) = tokio::select! {
                         event = self.stream.event() => event,
+                        () = self.launches.changed.notified() => Ok(()),
                         () = tokio::time::sleep_until(self.reconcile_at) => Ok(())
                     }
                 {

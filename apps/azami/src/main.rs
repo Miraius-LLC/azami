@@ -112,7 +112,9 @@ fn run_parsed(invocation: azami_cli::ParsedInvocation) -> u8 {
 #[cfg(unix)]
 fn run_hook_receipt(hook: azami_cli::HookReceiptInvocation) {
     use azami_cli::HookReceiptInvocation;
-    use azami_worker::hook_receipts::{HOOK_RECEIPT_BUDGET, socket_path, try_forward_until};
+    use azami_worker::hook_receipts::{
+        HOOK_RECEIPT_BUDGET, HookUseReport, forward_use_until, socket_path, try_forward_until,
+    };
     use tokio::time::{Instant, timeout_at};
 
     let deadline = Instant::now() + HOOK_RECEIPT_BUDGET;
@@ -136,8 +138,18 @@ fn run_hook_receipt(hook: azami_cli::HookReceiptInvocation) {
     runtime.block_on(async {
         let submission =
             tokio::task::spawn_blocking(|| azami_cli::read_hook_submission(io::stdin().lock()));
-        if let Ok(Ok(Some(submission))) = timeout_at(deadline, submission).await
-            && let Err((delivery_id, failure)) = try_forward_until(
+        let Ok(Ok(Some(submission))) = timeout_at(deadline, submission).await else {
+            return;
+        };
+        if !installed_codex
+            && let Some(prompt_id) = submission.claude_prompt_id
+            && let Some(report) =
+                HookUseReport::from_prompt(&submission.session_id, prompt_id, &submission.prompt)
+        {
+            let _ = forward_use_until(&socket, &report, deadline).await;
+            return;
+        }
+        if let Err((delivery_id, failure)) = try_forward_until(
                 &socket,
                 &submission.session_id,
                 &submission.prompt,
@@ -2623,24 +2635,54 @@ async fn run_worker(
                     })
                     .await;
             }
+            #[cfg(unix)]
+            let (active, generation) =
+                tokio::sync::watch::channel::<Option<azami_client::ConnectedWorker>>(None);
+            #[cfg(unix)]
+            let continuation = azami_worker::continuation::ContinuationIngress::default();
             let receive_receipt = async || {
                 #[cfg(unix)]
                 loop {
-                    let (request, peer) = hook_listener
-                        .receive_for_ack(hook_deadline)
+                    use azami_worker::hook_receipts::{
+                        LocalHookReport, ReceiptIntake, validate_intake,
+                    };
+
+                    let (report, peer) = hook_listener
+                        .receive_hook(hook_deadline)
                         .await
                         .map_err(hook_accept_error)?;
-                    if let Ok(request) = azami_worker::hook_receipts::validate_intake(
-                        host.as_deref(),
-                        request,
-                        hook_deadline,
-                        &peer,
-                    )
-                    .await
-                    {
-                        return Ok(azami_worker::hook_receipts::ReceiptIntake::from_peer(
-                            request, peer,
-                        ));
+                    match report {
+                        LocalHookReport::Receipt(request) => {
+                            if let Ok(request) =
+                                validate_intake(host.as_deref(), *request, hook_deadline, &peer)
+                                    .await
+                            {
+                                return Ok(ReceiptIntake::from_peer(request, peer));
+                            }
+                        }
+                        LocalHookReport::Use(report) => {
+                            let worker = generation.borrow().clone();
+                            if let Some(worker) =
+                                worker.filter(|worker| worker.supports_continuations())
+                                && let Some(provider) = host.clone()
+                            {
+                                let active = generation.clone();
+                                let epoch = worker.generation().to_owned();
+                                continuation.receive(
+                                    report,
+                                    peer,
+                                    provider.clone(),
+                                    epoch,
+                                    move |evidence| async move {
+                                        if active.borrow().as_ref().is_some_and(|current| {
+                                            current.generation() == evidence.generation
+                                        }) {
+                                            evidence.submit(&worker, provider.as_ref()).await;
+                                        }
+                                    },
+                                );
+                            }
+                        }
                     }
                 }
                 #[cfg(not(unix))]
@@ -2648,7 +2690,7 @@ async fn run_worker(
             };
             #[cfg(unix)]
             let run_connection =
-                azami_worker::hook_receipts::run_connection_with_persistent_receipts_observed;
+                azami_worker::hook_receipts::run_connection_with_persistent_receipts_and_connect;
             #[cfg(not(unix))]
             let run_connection = azami_worker::run_connection_with_worker_and_receipts_observed;
             let notices = worker_notices::WorkerNotices::new(json, language);
@@ -2661,6 +2703,25 @@ async fn run_worker(
                         receipt_store,
                         timing,
                         observation_host,
+                        #[cfg(unix)]
+                        (
+                            shutdown,
+                            |event| {
+                                if matches!(
+                                    event,
+                                    azami_worker::WorkerLifecycle::Interrupted
+                                        | azami_worker::WorkerLifecycle::Stopping
+                                        | azami_worker::WorkerLifecycle::Failed
+                                ) {
+                                    active.send_replace(None);
+                                }
+                                notices.observe(event);
+                            },
+                            |worker: &azami_client::ConnectedWorker| {
+                                active.send_replace(Some(worker.clone()));
+                            },
+                        ),
+                        #[cfg(not(unix))]
                         (shutdown, |event| notices.observe(event)),
                         deliver,
                         receive_receipt,

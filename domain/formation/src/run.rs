@@ -334,6 +334,7 @@ pub enum RunTransition {
         delivery: DeliveryId,
         predecessor: DeliveryId,
         destination: SeatBinding,
+        source_pane: Option<String>,
     },
     RegisterReboundDelivery {
         delivery: DeliveryId,
@@ -926,7 +927,13 @@ impl Run {
                 delivery,
                 predecessor,
                 destination,
-            } => self.rebind_message_notice(delivery, predecessor, destination),
+                source_pane,
+            } => self.rebind_message_notice(
+                delivery,
+                predecessor,
+                destination,
+                source_pane.as_deref(),
+            ),
             RunTransition::RegisterReboundDelivery {
                 delivery,
                 predecessor,
@@ -1570,6 +1577,7 @@ impl Run {
         delivery: &DeliveryId,
         predecessor: &DeliveryId,
         destination: &SeatBinding,
+        source_pane: Option<&str>,
     ) -> Result<(), TransitionError> {
         let member = self
             .message_notices
@@ -1581,7 +1589,8 @@ impl Run {
             || previous.input.is_some()
             || previous.successor.is_some()
             || previous.destination.node_id != destination.node_id
-            || previous.destination.pane_id != destination.pane_id
+            || previous.destination.pane_id != source_pane.unwrap_or(&destination.pane_id)
+            || source_pane == Some(destination.pane_id.as_str())
         {
             return Err(TransitionError::InvalidDeliveryDestination);
         }

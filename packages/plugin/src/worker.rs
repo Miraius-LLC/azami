@@ -115,15 +115,31 @@ pub trait WorkerHost: Send + Sync {
         self.native_sessions()
     }
 
-    /// Verify the foreground Claude runtime that issued a use hook.
-    ///
-    /// Providers that cannot corroborate the caller and runtime return no identity.
-    fn verify_foreground_claude_prompt<'a>(
+    /// Capture the session marker and process ancestry while the hook is connected.
+    fn capture_claude_hook_caller<'a>(
         &'a self,
         _session: &'a str,
         _peer_pid: u32,
+    ) -> HostFuture<'a, Result<Option<ClaudeHookCaller>, HostUnavailable>> {
+        Box::pin(std::future::ready(Ok(None)))
+    }
+
+    /// Verify the captured hook with the foreground runtime and its lineage.
+    /// The caller bounds this observation window.
+    fn verify_foreground_claude_prompt<'a>(
+        &'a self,
+        _session: &'a str,
+        _caller: &'a ClaudeHookCaller,
     ) -> HostFuture<'a, Result<Option<ForegroundClaudePrompt>, HostUnavailable>> {
         Box::pin(std::future::ready(Ok(None)))
+    }
+
+    /// Recheck the exact foreground launch before sending a seat claim.
+    fn confirm_foreground_claude_prompt<'a>(
+        &'a self,
+        _prompt: &'a ForegroundClaudePrompt,
+    ) -> HostFuture<'a, Result<bool, HostUnavailable>> {
+        Box::pin(std::future::ready(Ok(false)))
     }
 
     /// Verify that a known native agent process is still foreground in the target.
@@ -231,6 +247,29 @@ impl<T: WorkerHost + ?Sized> WorkerHost for std::sync::Arc<T> {
         (**self).native_sessions_at(target)
     }
 
+    fn capture_claude_hook_caller<'a>(
+        &'a self,
+        session: &'a str,
+        peer_pid: u32,
+    ) -> HostFuture<'a, Result<Option<ClaudeHookCaller>, HostUnavailable>> {
+        (**self).capture_claude_hook_caller(session, peer_pid)
+    }
+
+    fn verify_foreground_claude_prompt<'a>(
+        &'a self,
+        session: &'a str,
+        caller: &'a ClaudeHookCaller,
+    ) -> HostFuture<'a, Result<Option<ForegroundClaudePrompt>, HostUnavailable>> {
+        (**self).verify_foreground_claude_prompt(session, caller)
+    }
+
+    fn confirm_foreground_claude_prompt<'a>(
+        &'a self,
+        prompt: &'a ForegroundClaudePrompt,
+    ) -> HostFuture<'a, Result<bool, HostUnavailable>> {
+        (**self).confirm_foreground_claude_prompt(prompt)
+    }
+
     fn is_foreground_process<'a>(
         &'a self,
         target: &'a TargetId,
@@ -306,10 +345,17 @@ pub struct NativeSessionIdentity {
     pub id: String,
 }
 
+/// Trusted local process identities captured while a prompt hook was connected.
+pub struct ClaudeHookCaller {
+    pub ancestry: Vec<(u32, NonZeroU64)>,
+}
+
 /// Live foreground identity and process start marker for a verified use hook.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ForegroundClaudePrompt {
     pub identity: NativeSessionIdentity,
+    pub anchor_target: TargetId,
+    pub anchor_binding: SessionId,
     pub process_id: u32,
     pub process_generation: NonZeroU64,
 }
@@ -418,6 +464,11 @@ pub trait ObservationUpdates: Send {
     /// Whether the last reported session at this pane only supports existing placement.
     fn continuity_only(&self, _target: &TargetId) -> bool {
         false
+    }
+
+    /// The process identity for the reported verified Claude foreground.
+    fn foreground_claude_launch(&self, _target: &TargetId) -> Option<(u32, NonZeroU64)> {
+        None
     }
 
     /// Return the next change. Loss of continuity ends this subscription

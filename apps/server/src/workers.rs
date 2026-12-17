@@ -1,5 +1,6 @@
 //! Authentication and RPC transport for enrolled Workers.
 
+mod continuation;
 mod formation_entry;
 mod managed_restart;
 mod rebind;
@@ -509,6 +510,7 @@ fn worker_peer(
         capabilities.push(azami_protocol::WORKER_LATE_RECEIPTS_CAPABILITY.to_owned());
         capabilities.push(WORKER_DELIVERY_OFFERS_CAPABILITY.to_owned());
         capabilities.push(WORKER_DELIVERY_INPUT_CAPABILITY.to_owned());
+        capabilities.push(azami_protocol::WORKER_CONTINUATION_CAPABILITY.to_owned());
         capabilities.push(WORKER_DELIVERY_REOFFER_CAPABILITY.to_owned());
         capabilities.push(azami_protocol::WORKER_RETIREMENT_CAPABILITY.to_owned());
         capabilities.push(azami_protocol::WORKER_DELIVERY_RECOVERY_CAPABILITY.to_owned());
@@ -1061,6 +1063,16 @@ impl WorkerService for WorkerTransport {
             self.connections
                 .report_observations(&node, request.to_owned_message())?,
         )
+    }
+
+    async fn claim_continuation_seat<'a>(
+        &'a self,
+        ctx: RequestContext,
+        request: ServiceRequest<'_, azami_protocol::azami::v1::ClaimContinuationSeatRequest>,
+    ) -> ServiceResult<
+        impl Encodable<azami_protocol::azami::v1::ClaimContinuationSeatResponse> + Send + use<'a>,
+    > {
+        Response::ok(self.claim_seat(&ctx, request.to_owned_message()).await?)
     }
 
     async fn bind_delivery_session<'a>(

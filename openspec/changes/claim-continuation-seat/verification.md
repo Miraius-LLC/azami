@@ -148,3 +148,65 @@ a product Worker and the runs did not measure the time from hook
 ingress to sufficient production evidence. The real Worker must
 verify the bounded hold, cross-Team placement scope, and native
 delivery with both Ledger backends.
+
+## Worker, Server, and Ledger acceptance
+
+The macOS acceptance fixture used Claude Code 2.1.348, Herdr 0.9.5,
+a private home and PTYs, and a loopback model stub. Claude's process
+sandbox restricted network access to loopback. The fixture used real
+Azami Worker and Server processes and separate disposable SQLite and
+PostgreSQL 19 Ledgers.
+
+- The Worker observed the initial Claude binding before two Teams seated
+  that conversation. A foreground fork moved both placements.
+  An unmarked native peer prompt moved them back to the original
+  branch. After a foreground clear, both seats stayed in place until
+  an explicit prompt. An ordinary resume in a new foreground pane
+  moved both placements again after the prior process exited.
+- Ran an ordinary Member command from inside the seated Claude process.
+  Sent a Task and private Message through Azami's native route. For
+  those deliveries and move notices, the hook's receipt matched the
+  original Delivery, native session, Bind digest, and input admission
+  on both backends.
+- Started a real background command and cleared the foreground before
+  it completed. The resulting Claude completion hook left the two
+  placements unchanged. A detached fork could neither move the seats
+  nor run a seated Member command. A new Task reached the resumed
+  foreground recipient. The detached hook log contained no framed
+  delivery for that Task.
+- Replaced the Worker while both foreground branches were still live.
+  The new connection reported a fresh binding revision. The tested
+  move required a fresh peer prompt. A separate run exercised the
+  managed host's receipt socket, authenticated child bridge, and
+  delivery child with the real Server. That fixture invoked the host
+  directly in a private directory and did not start a LaunchAgent.
+- Withheld the fixture's native peer socket on the first fork prompt.
+  Restoring the socket after expiry caused no move. A fresh prompt
+  whose peer reappeared inside the window moved the original seats.
+  A same-UID hook process outside Claude's ancestry could not claim
+  the fork.
+- Interrupted the continuation reply before dispatch, then after
+  committing a fresh prompt. The Worker used the read-only lookup
+  each time. The first lookup had no result and the second returned
+  both committed Teams. The Ledger recorded one move and one
+  notification per Team for that prompt.
+
+The ordered-intake test delays one hook behind a newer hook, verifies
+the original prompt ID and sequence, and drops held evidence after
+expiry. Receipt tests check the same-user socket, body-free wire shape,
+and exclusion of valid, unreadable, and unverifiable Azami markers.
+Herdr tests check matching process launch identity, runtime version,
+missing native evidence and unsupported configurations. The Server
+projection test makes a replacement launch with the same session ID
+invalidate the old revision.
+
+The two-backend continuation contract checks one transaction covering
+multiple Teams, a conflicting Team, subsequent scope, Worker
+authentication, lookup after rollback and commit, and older-order
+rejection after use of the current branch. It lets an old Member
+Message write and old input admission compete with a held continuation
+commit. The old attempts fail and the pending notice has one successor
+on the replacement seat. Existing rebind and Delivery tests exercise
+the shared writer's definitive non-submission evidence, admitted or
+uncertain attempts, original late Receipts, notice deadlines and retry
+state, and Coordinator and Owner authority.

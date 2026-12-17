@@ -493,7 +493,7 @@ async fn sqlite_startup_keeps_the_connection_and_restores_its_busy_timeout() {
 
     migrate(
         &pool,
-        Some(Instant::now() + std::time::Duration::from_secs(10)),
+        Some(Instant::now() + crate::MIGRATION_STARTUP_BUDGET),
     )
     .await
     .unwrap();

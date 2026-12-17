@@ -12,6 +12,7 @@ fn pane(pane_id: &str, session_id: &str) -> PaneObservation {
             session_id: session_id.into(),
             agent_runtime_id: None,
             activity: None,
+            foreground_launch: None,
         }),
     }
 }
@@ -231,4 +232,35 @@ fn duplicate_panes_cannot_replace_the_current_view() {
         view.report("node-a", "first", 2, unique),
         ReportOutcome::Accepted
     );
+}
+
+#[test]
+fn replacing_a_foreground_launch_invalidates_its_binding_revision() {
+    let mut projection = ObservationProjection::new("node", "generation");
+    let observed = |launch: char| {
+        let mut pane = pane("pane", "same-session");
+        pane.session.as_mut().unwrap().foreground_launch = Some(launch.to_string().repeat(64));
+        pane
+    };
+    assert_eq!(
+        projection.report("node", "generation", 1, snapshot(vec![observed('a')])),
+        ReportOutcome::Accepted
+    );
+    let PaneView::Current(first) = projection.pane("pane") else {
+        panic!("initial observation")
+    };
+    let first = first.revision.clone();
+    assert_eq!(
+        projection.report(
+            "node",
+            "generation",
+            2,
+            ObservationReport::PaneUpdated(observed('b'))
+        ),
+        ReportOutcome::Accepted
+    );
+    let PaneView::Current(second) = projection.pane("pane") else {
+        panic!("replacement observation")
+    };
+    assert_ne!(&first, &second.revision);
 }
