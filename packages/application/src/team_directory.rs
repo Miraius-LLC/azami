@@ -3,7 +3,23 @@
 use std::collections::BTreeSet;
 
 use crate::{LoadRunError, RunAuthorizationError, RunIntent, RunLifecycle, RunPrincipal};
-use azami_formation::Run;
+use azami_formation::{RoleId, Run};
+
+/// Check the owner requirement for a matching directory seat and return the
+/// owner and whether this seat is the Team's coordinator.
+///
+/// # Errors
+/// Rejects a Team without an owning Operator.
+pub fn member_team_directory_owner<'a>(
+    team: &'a Run,
+    role: &RoleId,
+) -> Result<(&'a str, bool), RunAuthorizationError> {
+    let owner = team
+        .operator_id()
+        .filter(|owner| !owner.trim().is_empty())
+        .ok_or(RunAuthorizationError::Denied)?;
+    Ok((owner, *role == team.start_facts().definition.coordinator))
+}
 
 /// A directory row, never a Member or work projection.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -73,17 +89,14 @@ pub fn authorize_team_directory(
                     if let Some(member) = team.occupant(&role.id)
                         && team.seat_binding(member) == Some(binding)
                     {
-                        let owner = team
-                            .operator_id()
-                            .filter(|owner| !owner.trim().is_empty())
-                            .ok_or(RunAuthorizationError::Denied)?;
+                        let (owner, coordinator) = member_team_directory_owner(team, &role.id)?;
                         context.extend([
                             team.id().0.clone(),
                             member.0.clone(),
                             role.id.0.clone(),
                             owner.into(),
                         ]);
-                        if role.id == team.start_facts().definition.coordinator {
+                        if coordinator {
                             owners.insert(owner.to_owned());
                         }
                     }

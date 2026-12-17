@@ -1037,6 +1037,9 @@ fn start_fake_herdr_with_reviewer_and_process(
                         };
                         let leader = std::fs::read_to_string(&leader_session)
                             .unwrap_or_else(|_| "fixture-session".into());
+                        if leader.is_empty() {
+                            std::fs::write(leader_session.with_extension("observed"), "").unwrap();
+                        }
                         let review = std::fs::read_to_string(&destination_session)
                             .unwrap_or_else(|_| review_session.into());
                         // Keep Herdr's session unchanged when the native child changes.
@@ -7076,6 +7079,222 @@ async fn prepared_writes_refused_during_worker_disconnect_are_safe_to_retry() {
     assert_eq!(inbox["result"]["messages"], serde_json::json!([]));
 
     stop(&mut worker).await;
+    stop(&mut fixture.server).await;
+    herdr.abort();
+}
+
+#[tokio::test]
+async fn report_reads_wait_through_local_gaps_without_resetting_the_deadline() {
+    let binary = Path::new(CURRENT);
+    let (mut fixture, mut worker, herdr) = credential_fixture().await;
+    successful_member(&fixture, binary, PANE, CREATE, None).await;
+    let local = tempfile::tempdir_in("/tmp").unwrap();
+    fixture.socket = local.path().join("cli-herdr");
+    let local_herdr = start_fake_herdr(&fixture.socket);
+    let session = fixture.socket.with_file_name("fixture-leader-session");
+    let observed = session.with_extension("observed");
+    let lose_session = || {
+        if observed.exists() {
+            std::fs::remove_file(&observed).unwrap();
+        }
+        std::fs::write(&session, "").unwrap();
+    };
+    let restore_session = || std::fs::write(&session, "fixture-session").unwrap();
+    let wait_for_missing = || async {
+        timeout(Duration::from_secs(4), async {
+            while !observed.exists() {
+                sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the local CLI has attempted a snapshot during the gap");
+    };
+
+    let args = [
+        "task",
+        "wait",
+        "task:matrix-task",
+        "--team",
+        TEAM,
+        "--timeout",
+        "12",
+    ];
+    let trace = fixture.trace.as_ref().unwrap();
+    trace.take();
+    lose_session();
+    let (status, expired) = fixture
+        .invoke_from(
+            binary,
+            PANE,
+            &[
+                "task",
+                "wait",
+                "task:matrix-task",
+                "--team",
+                TEAM,
+                "--timeout",
+                "1",
+            ],
+            None,
+            false,
+        )
+        .await;
+    assert_eq!(status.code(), Some(7), "{expired}");
+    assert_eq!(expired["code"], "task_wait_timeout");
+    assert_eq!(expired["retry_safe"], true);
+    assert!(!trace.take().contains(&PREPARE_ENTRY));
+
+    lose_session();
+    let (opening, release_opening) = trace.pause_execute();
+    {
+        let operation = fixture.invoke_from(binary, PANE, &args, None, false);
+        let mut operation = std::pin::pin!(operation);
+        tokio::select! {
+            early = &mut operation => panic!("wait ended with the first local observation gap: {early:?}"),
+            () = wait_for_missing() => {}
+        }
+        restore_session();
+        tokio::select! {
+            early = &mut operation => panic!("wait ended before opening a Reader: {early:?}"),
+            arrived = opening => arrived.unwrap(),
+        }
+        let (reading, release_reading) = trace.pause_execute();
+        release_opening.send(()).unwrap();
+        tokio::select! {
+            early = &mut operation => panic!("wait ended before reading with the Reader: {early:?}"),
+            arrived = reading => arrived.unwrap(),
+        }
+
+        lose_session();
+        trace.refuse(EXECUTE_ENTRY, OBSERVATION_UNAVAILABLE, false);
+        release_reading.send(()).unwrap();
+        tokio::select! {
+            early = &mut operation => panic!("Reader renewal ended during the local observation gap: {early:?}"),
+            () = wait_for_missing() => {}
+        }
+        restore_session();
+        successful_member(&fixture, binary, REVIEW_PANE, WRITE, Some(REPORT)).await;
+        let (status, result) = operation.await;
+        assert!(status.success(), "{result}");
+        assert_eq!(result["result"]["body"], REPORT);
+    }
+
+    let (reading, release_reading) = trace.pause_execute();
+    {
+        let operation = fixture.invoke_from(binary, PANE, READ, None, false);
+        let mut operation = std::pin::pin!(operation);
+        tokio::select! {
+            early = &mut operation => panic!("Report read ended before Execute: {early:?}"),
+            arrived = reading => arrived.unwrap(),
+        }
+        lose_session();
+        trace.refuse(EXECUTE_ENTRY, OBSERVATION_UNAVAILABLE, false);
+        release_reading.send(()).unwrap();
+        tokio::select! {
+            early = &mut operation => panic!("Report read recovery ended during the local observation gap: {early:?}"),
+            () = wait_for_missing() => {}
+        }
+        restore_session();
+        let (status, result) = operation.await;
+        assert!(status.success(), "{result}");
+        assert_eq!(result["result"]["reports"][0]["body"], REPORT);
+    }
+    stop(&mut worker).await;
+    stop(&mut fixture.server).await;
+    local_herdr.abort();
+    herdr.abort();
+}
+
+#[tokio::test]
+async fn same_session_revision_change_requires_a_new_proof_and_directory_requires_a_coordinator() {
+    let binary = Path::new(CURRENT);
+    let (mut fixture, mut worker, herdr) = credential_fixture().await;
+    let operator = Client::new(
+        &fixture.origin,
+        4_000,
+        Credential::Client(SecretString::from(OPERATOR)),
+    )
+    .unwrap();
+    successful_member(&fixture, binary, PANE, CREATE, None).await;
+    successful_member(&fixture, binary, REVIEW_PANE, WRITE, Some(REPORT)).await;
+    let panes: Vec<_> = operator
+        .read_picker_view(Default::default())
+        .await
+        .unwrap()
+        .panes
+        .into_iter()
+        .filter_map(|entry| entry.pane.into_option())
+        .collect();
+    stop(&mut worker).await;
+    let target =
+        azami_config::CredentialTarget::new(&fixture.origin, azami_config::CredentialScope::Worker)
+            .unwrap();
+    let credential = azami_config::CredentialStore::new(
+        Some(fixture.directory.path().join("data/azami/credentials")),
+        azami_config::OsKeyring,
+    )
+    .resolve(&target, None, None, false)
+    .unwrap()
+    .unwrap()
+    .secret;
+    let connection = Client::new(&fixture.origin, 4_000, Credential::Worker(credential))
+        .unwrap()
+        .connect_observing_worker(WorkerHandshake {
+            heartbeat_interval_ms: 500,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let publish = async |sequence, missing: Option<&str>| {
+        let mut snapshot = panes.clone();
+        for pane in &mut snapshot {
+            if missing == Some(pane.pane_id.as_str()) {
+                pane.session = Default::default();
+            }
+        }
+        assert_eq!(
+            connection
+                .report_observations(
+                    sequence,
+                    WorkerObservationReport::Snapshot(Box::new(ObservationSnapshot {
+                        panes: snapshot,
+                        ..Default::default()
+                    }))
+                )
+                .await
+                .unwrap(),
+            azami_client::WorkerObservationOutcome::Accepted
+        );
+    };
+    publish(1, None).await;
+    let trace = fixture.trace.as_ref().unwrap();
+    trace.take();
+    let (reading, release_reading) = trace.pause_execute();
+    {
+        let operation = fixture.invoke_from(binary, PANE, READ, None, false);
+        let mut operation = std::pin::pin!(operation);
+        tokio::select! {
+            early = &mut operation => panic!("read ended before Execute: {early:?}"),
+            arrived = reading => arrived.unwrap(),
+        }
+        publish(2, Some(PANE)).await;
+        publish(3, None).await;
+        release_reading.send(()).unwrap();
+        let (status, result) = operation.await;
+        assert!(status.success(), "{result}");
+        assert_eq!(result["result"]["reports"][0]["body"], REPORT);
+        assert_eq!(
+            trace.take(),
+            [PREPARE_ENTRY, EXECUTE_ENTRY, PREPARE_ENTRY, EXECUTE_ENTRY]
+        );
+    }
+    publish(4, Some(REVIEW_PANE)).await;
+    let (status, refused) = fixture
+        .invoke_from(binary, REVIEW_PANE, &["team", "list"], None, false)
+        .await;
+    assert_eq!(status.code(), Some(6), "{refused}");
+    assert_eq!(refused["retry_safe"], false);
+    assert_eq!(trace.take(), [PREPARE_ENTRY]);
     stop(&mut fixture.server).await;
     herdr.abort();
 }
