@@ -494,7 +494,14 @@ async fn refused_selection_preserves_active_store_and_lost_replies_resume_once()
     ));
     assert_eq!(registry.complete.get(), 1);
     assert!(local.active(CredentialScope::Worker).unwrap().is_none());
-    assert!(!paths.config.exists() && !paths.worker.exists());
+    let locally_selected = local.active(CredentialScope::Client).unwrap().unwrap();
+    assert_eq!(
+        locally_selected.secret.expose_secret(),
+        pending.operator.as_deref().unwrap()
+    );
+    assert_eq!(paths.configured().unwrap().as_deref(), Some(ORIGIN));
+    assert!(!paths.worker.exists());
+    assert!(load_pending(&slot).unwrap().unwrap().worker.is_some());
     registry.revoked.set(None);
     let mut pending = load_pending(&slot).unwrap().unwrap();
     assert!(state_of(
