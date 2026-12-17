@@ -15,7 +15,7 @@ A prompt with an Azami marker SHALL NOT count as use, including an
 invalid frame, unmatched correlation or failed correlation lookup.
 Genuine reports SHALL use the existing Delivery evidence checks.
 
-#### Scenario: A verified background branch receives peer input
+#### Scenario: A verified foreground branch receives peer input
 
 - **WHEN** the verified B receives an unmarked prompt from an app, interactive client or another Claude session
 - **THEN** the prompt counts as use
@@ -27,10 +27,23 @@ Genuine reports SHALL use the existing Delivery evidence checks.
 - **THEN** it does not move the seat even before its Receipt commits or when the correlation cannot be verified
 - **AND** any genuine Receipt is recorded on its original Delivery
 
-### Requirement: Move every seat of the source conversation
+### Requirement: Verify foreground attachment
+
+The existing provider check SHALL independently establish foreground
+attachment before a prompt can move a seat.
+
+#### Scenario: A detached Claude runtime receives an unmarked prompt
+
+- **WHEN** a Claude background, attach or bg-spare runtime has no independently verified foreground attachment
+- **THEN** seats, Member authority and new Delivery destinations stay unchanged
+- **AND** the existing recovery path is shown
+
+### Requirement: Move eligible seats of the source conversation
 
 Under the shared writer, the Server SHALL expand the verified source
-binding to its active placements across Teams. It SHALL recheck their
+binding to its active placements across Teams for the initial move.
+Later moves SHALL include only placements on the current source binding
+that came from the original lineage. The writer SHALL recheck their
 bindings and placement Events, the Worker generation and observation
 revisions before moving them. Each moved seat SHALL keep its Member and
 Role.
@@ -46,6 +59,12 @@ Role.
 - **WHEN** B already seats a different Member in one affected Team
 - **THEN** the Server leaves that Team unchanged, notifies its coordinator and moves otherwise eligible seats
 
+#### Scenario: A later move starts after a Team-local conflict
+
+- **WHEN** A moves eligible seats to B, but B already holds a different Member in one Team, and verified use later moves B to C
+- **THEN** C receives only the seats carried from A to B
+- **AND** A's skipped seat and B's pre-existing seat are unchanged
+
 #### Scenario: A caller outside the verified lineage provides evidence
 
 - **WHEN** an event is from another Node, another UID or an unrelated window on the same account
@@ -58,7 +77,7 @@ within a bounded window for the peer and lineage evidence. The writer
 SHALL compare and record the highest accepted use in the current
 Worker generation, including use on the current branch.
 
-#### Scenario: Initial background hook precedes evidence
+#### Scenario: Initial foreground hook precedes evidence
 
 - **WHEN** PID, peer and lineage become verifiable within the window
 - **THEN** the original hook can be evaluated at its original order

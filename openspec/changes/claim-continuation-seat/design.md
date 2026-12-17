@@ -22,9 +22,9 @@ even if its Receipt is late. Qualification must show that the actual
 rendering of Tasks, Messages and move notifications preserves the
 marker to the hook. The move notification cannot trigger another move.
 
-Count unmarked direct input, Remote Control, `claude attach`, app
-input and Claude peer input under the same rule. This establishes
-conversation use within the same-user trust boundary.
+On an independently verified foreground branch, count unmarked direct,
+app and Claude peer input under the same rule. This establishes use
+within the same-user trust boundary.
 
 ### Extend the existing hook entry
 
@@ -46,9 +46,11 @@ conversation. Verify the connection to that binding and launch as
 well as shared transcript ancestry. An unrelated process with the
 same UID, a copied transcript, or an untrusted ancestry claim alone
 cannot establish the relationship.
-The background process may use `bg-pty-host` or a claimed spare
-without descending from A's launcher. The evidence stays within the
-same-user trust boundary. Concurrent same-UUID resume remains
+Require the existing independent foreground attachment check for each
+new session. For `/clear`, correlate the verified registration and
+new session with the same live foreground process and launch generation.
+For a foreground fork or resume, require a verified foreground process
+and evidence linking it to the seated lineage. Concurrent same-UUID resume remains
 ineligible until the provider can separate the exact input endpoints.
 
 A→B→A is intentional. Compare evidence in the order the Worker
@@ -70,17 +72,17 @@ placement change. An older or replayed event cannot move seats after
 a newer use commits. Reject retired generations under the writer and
 use only fresh evidence after reconnect or restart.
 
-### What this means for the reported background fork
+### Detached Claude sessions
 
-A non-Azami app prompt in the verified B is sufficient, regardless
-of whether the stock hook can identify its interactive source. The
-[background comparison](verification.md#background-use-comparison)
-exercised this behavior using unframed native input as an app surrogate.
-The fixture verified the input and a model seat transition, not a
-product transfer or the historical prompt. The first future verified
-qualifying prompt in that B could recover the seats without a separate
-command or an Operator, if its first hook's evidence completes within
-the bounded observation window.
+Detached runtimes reached through Claude background mode, attach or
+bg-spare are outside the first release. Leave their seats, Member
+authority and Delivery destinations unchanged and direct operators to
+the existing recovery workflow. Sites that need foreground-only
+operation can set `disableAgentView` in Claude Code. That setting
+does not establish or substitute for foreground attachment evidence.
+Revisit detached providers once they can independently verify the
+terminal-to-runtime relationship. The background fixture remains
+research evidence for input classification and hook timing.
 
 ### Fence the transition with the shared writer
 
@@ -90,7 +92,11 @@ Only this path may satisfy
 with newer verified use while A is still observable. Retain the
 ordinary rebind loss and authorization checks. Under the shared
 writer, expand the verified source binding A to every active
-placement across Teams on that Node. Compare the full source and
+placement across Teams on that Node for the initial move. For each
+subsequent move, include only current source placements carried by
+that same lineage from its original binding. A skipped placement
+stays at its original binding and pre-existing seats at a destination
+never join the lineage. Compare the full source and
 replacement bindings, placement Events, Worker generation, observation
 revisions and use order in that transaction. Move all eligible
 Members and Roles to B. If B already seats a different Member in a
