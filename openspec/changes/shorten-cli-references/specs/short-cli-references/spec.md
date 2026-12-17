@@ -99,7 +99,7 @@ address line and retain immutable IDs for explicit command scope.
 - **WHEN** the Worker injects a native Message or Task notice
 - **THEN** the trailer carries a fresh eight-digit hexadecimal Delivery reference registered as part of the bind
 - **AND** a conflicting registration uses the complete Delivery ID and independent challenge
-- **AND** receipt processing resolves the canonical Delivery ID and verifies the authenticated Worker, native session, matching challenge, and durable input admission
+- **AND** the ledger verifies durable input admission against the registered bind for either ID spelling, and receipt processing verifies the authenticated Worker, native session, and matching challenge
 - **AND** an unreadable Azami marker never qualifies as ordinary user input for continuation classification
 
 #### Scenario: Send a small private Message through verified native input
@@ -107,6 +107,7 @@ address line and retain immutable IDs for explicit command scope.
 - **WHEN** admission succeeds for a verified private native route and a live body up to 2 KiB is available
 - **THEN** the Worker includes the body in the native input without placing it in process arguments or diagnostics
 - **AND** if a private route or eligible body is unavailable, the body stays out of the notice and the notice retains its read command
+- **AND** the Worker sends private text only before both the notice deadline and body expiry, including after native connection setup
 - **AND** native enqueue alone does not establish a TurnStarted receipt
 
 ### Requirement: Shorten common invocation syntax without changing intent

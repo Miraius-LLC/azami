@@ -560,7 +560,7 @@ impl Storage {
         &self,
         delivery: &DeliveryId,
         node: &str,
-    ) -> Result<Option<String>, LedgerError> {
+    ) -> Result<Option<(String, u64)>, LedgerError> {
         let mut tx = self.begin_ledger_read().await?;
         let result = async {
             let now = transaction_time_ms(&mut tx.0).await?;
@@ -569,7 +569,7 @@ impl Storage {
                 LedgerConnection::Postgres(_) => "octet_length(body)",
             };
             let sql = format!(
-                "SELECT body FROM azami_message_notices n
+                "SELECT body, n.deadline_ms, m.expires_ms FROM azami_message_notices n
                 JOIN azami_messages m USING (command_id)
                 JOIN azami_message_bodies b ON b.sequence = m.sequence
                 WHERE n.delivery_id = $1 AND n.node_id = $2 AND n.state = 'admitted'
@@ -577,16 +577,21 @@ impl Storage {
             );
             let body = db!(
                 &mut tx,
-                |c| sqlx::query_scalar::<_, Vec<u8>>(sqlx::AssertSqlSafe(sql.as_str()))
+                |c| sqlx::query_as::<_, (Vec<u8>, i64, i64)>(sqlx::AssertSqlSafe(sql.as_str()))
                     .bind(&delivery.0)
                     .bind(node)
                     .bind(now)
                     .fetch_optional(c),
                 LedgerError::Read
             )?;
-            body.map(String::from_utf8)
-                .transpose()
-                .map_err(|_| LedgerError::Read)
+            body.map(|(body, notice_deadline, body_deadline)| {
+                let remaining =
+                    u64::try_from(notice_deadline.min(body_deadline).saturating_sub(now))
+                        .map_err(|_| LedgerError::Read)?;
+                let text = String::from_utf8(body).map_err(|_| LedgerError::Read)?;
+                Ok((text, remaining))
+            })
+            .transpose()
         }
         .await;
         tx.finish(result).await

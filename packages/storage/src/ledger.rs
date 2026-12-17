@@ -1703,24 +1703,13 @@ impl Storage {
                 &run,
                 managed_restart::HoldSubject::Session(expected_session_id),
             ).await?;
-            let bind_matches = history
-                .iter()
-                .rev()
-                .take_while(|row| !matches!(
-                    &row.entry.event.transition,
-                    RunTransition::ReserveFencedDeliveryOffer { delivery: reserved, .. } if reserved == delivery
-                ))
-                .find(|row| matches!(
-                    &row.entry.event.transition,
-                    RunTransition::BindDeliverySession { delivery: bound, .. } if bound == delivery
-                ))
-                .is_some_and(|row| {
-                    row.entry.event_id == bind_event_id
-                        && row.entry.node_id.as_deref() == Some(node)
-                        && matches!(&row.entry.event.transition,
-                            RunTransition::BindDeliverySession { evidence, native_session_id: Some(_), .. }
-                                if evidence.session_id == expected_session_id)
-                });
+            let bind_matches = active_delivery_bind(&history, delivery).is_some_and(|bind| {
+                bind.event_id == bind_event_id
+                    && bind.node_id.as_deref() == Some(node)
+                    && matches!(&bind.event.transition,
+                        RunTransition::BindDeliverySession { evidence, native_session_id: Some(_), .. }
+                            if evidence.session_id == expected_session_id)
+            });
             if !bind_matches {
                 return Err(LedgerError::DeliveryTransition(
                     TransitionError::InvalidReceiptEvidence,
@@ -2161,6 +2150,71 @@ async fn register_delivery_reference(
     result
         .map(|_| ())
         .ok_or(LedgerError::DeliveryReferenceConflict)
+}
+
+fn active_delivery_bind<'a>(
+    rows: &'a [LedgerEvent],
+    delivery: &DeliveryId,
+) -> Option<&'a NewLedgerEvent> {
+    rows.iter().rev()
+        .take_while(|row| !matches!(&row.entry.event.transition,
+            RunTransition::ReserveFencedDeliveryOffer { delivery: reserved, .. } if reserved == delivery))
+        .find(|row| matches!(&row.entry.event.transition,
+            RunTransition::BindDeliverySession { delivery: bound, .. } if bound == delivery))
+        .map(|row| &row.entry)
+}
+
+async fn require_registered_bind_admission(
+    transaction: &mut LedgerWriteTx,
+    rows: &[LedgerEvent],
+    delivery: &DeliveryId,
+) -> Result<bool, LedgerError> {
+    // Match the active Bind Event, independent of the ID and evidence in the
+    // receipt request. A retired reference does not change another bind.
+    let Some(bind) = active_delivery_bind(rows, delivery) else {
+        return Ok(false);
+    };
+    let RunTransition::BindDeliverySession { evidence, .. } = &bind.event.transition else {
+        return Err(LedgerError::InvalidEvent);
+    };
+    let Some(command) = &bind.command_id else {
+        return Ok(false);
+    };
+    const SQL: &str = "SELECT EXISTS (SELECT 1 FROM azami_delivery_references
+        WHERE digest = $1 AND delivery_id = $2 AND bind_command_id = $3)";
+    let registered = match transaction.connection() {
+        LedgerConnection::Sqlite(connection) => {
+            sqlx::query_scalar::<_, bool>(SQL)
+                .bind(evidence.token_digest.as_slice())
+                .bind(&delivery.0)
+                .bind(command)
+                .fetch_one(connection)
+                .await
+        }
+        LedgerConnection::Postgres(connection) => {
+            sqlx::query_scalar::<_, bool>(SQL)
+                .bind(evidence.token_digest.as_slice())
+                .bind(&delivery.0)
+                .bind(command)
+                .fetch_one(connection)
+                .await
+        }
+    }
+    .map_err(|_| LedgerError::Read)?;
+    if registered
+        && !rows.iter().any(|row| {
+            row.entry.node_id == bind.node_id
+                && matches!(&row.entry.event.transition, RunTransition::AdmitDeliveryInput {
+            delivery: admitted, admission,
+        } if admitted == delivery && admission.bind_event_id == bind.event_id
+            && admission.expected_session_id == evidence.session_id)
+        })
+    {
+        return Err(LedgerError::DeliveryTransition(
+            TransitionError::InvalidReceiptEvidence,
+        ));
+    }
+    Ok(registered)
 }
 
 async fn delivery_run_for_node(
@@ -3579,6 +3633,12 @@ async fn project_command(
             Vec::new(),
         )
     };
+    let registered_bind =
+        if let RunTransition::RecordDeliveryReceipt { delivery, .. } = &first.event.transition {
+            require_registered_bind_admission(transaction, &rows, delivery).await?
+        } else {
+            false
+        };
     let admissions = match (&write, &first.event.transition) {
         (
             CommandWrite::BoundMember {
@@ -3650,13 +3710,23 @@ async fn project_command(
         )
     {
         let projection = replay_delivery_projection(&history)?;
-        if matches!(
-            &write,
-            CommandWrite::WorkerEvidence {
-                require_input_admission: true,
-                ..
-            }
-        ) && !matches!(&first.event.transition,
+        let hook_needs_unresolved = registered_bind
+            && matches!(
+                &first.event.transition,
+                RunTransition::RecordDeliveryReceipt {
+                    hook_evidence: Some(_),
+                    ..
+                }
+            );
+        if (hook_needs_unresolved
+            || matches!(
+                &write,
+                CommandWrite::WorkerEvidence {
+                    require_input_admission: true,
+                    ..
+                }
+            ))
+            && !matches!(&first.event.transition,
                 RunTransition::RecordDeliveryReceipt { delivery, hook_evidence: Some(_), .. }
                     if projection.has_unresolved_delivery_input(delivery))
         {

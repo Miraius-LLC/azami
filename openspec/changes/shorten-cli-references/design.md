@@ -142,7 +142,12 @@ frames already in flight.
 The continuation classifier recognizes the shared `[azami-delivery:` prefix,
 including malformed versions. Receipt acceptance also requires the
 authenticated Worker, its original verified native session, a durable input
-admission, the bound challenge, and the existing receipt fence. Admission
+admission, the bound challenge, and the existing receipt fence. The writer
+checks admission for the exact registered bind regardless of whether the
+receipt uses the short or complete Delivery ID. Continuation classification
+excludes every marked prompt even when receipt forwarding fails.
+
+Admission
 precedes submission. A matching marker in the same session can establish a
 receipt before the genuine input is consumed if it was copied or guessed.
 With one eligible bind and `q` blind guesses, the success probability is
@@ -154,7 +159,9 @@ hashing the reference does not make its 32 bits stronger.
 Include a live private Message of up to 2 KiB after admission when the
 verified native route can send it privately. It can persist in that agent's
 conversation history. Larger or unavailable bodies keep the scoped read
-command. The Codex adapter sends JSON-RPC directly to the protected local
+command. The private input permit ends at the earliest of the input lease,
+notice deadline, and body expiry. Before sending bytes, the Worker checks
+that deadline again and reports definitive non-submission if it elapsed. The Codex adapter sends JSON-RPC directly to the protected local
 App Server WebSocket on Unix and verifies the socket peer's user. If the
 default control socket is absent, an App Server on stdio queues the input
 for a standalone session using the same thread ID and persisted queue.
