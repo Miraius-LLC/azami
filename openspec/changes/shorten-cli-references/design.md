@@ -127,7 +127,9 @@ immutable Team IDs as display fallback. Omit the recipient address when
 the scoped short command can be used. For Tasks, keep the Task selector,
 the Result and scope commands, and the supplied body. Keep repeated work
 and reply instructions in the Agent skills. Explicit commands keep
-immutable Team IDs.
+immutable Team IDs. A text read of one exact Message prints its body or
+expiry notice without a repeated identity heading. Inbox listings still
+show the full Message ID and sender for selection and replies.
 
 Emit a final `[azami-delivery:v2 …]` trailer. A type indicator and unpadded
 base64url encode the binary suffix of a generated Delivery ID. The hook
