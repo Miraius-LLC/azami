@@ -103,6 +103,11 @@ substitute for explicit consent.
 - **AND** after submission, setup saves the indicated changes and runs only the checked installers in dependency order, subject to their consent and ownership rules
 - **AND** if the current terminal cannot display review contents and confirmation controls together, Enter SHALL leave the plan unapplied
 
+#### Scenario: Local prerequisites change before Complete
+
+- **WHEN** a pending enrollment has not started Complete and a local prerequisite blocks its scope
+- **THEN** setup omits the resume choice and the standalone command refuses before contacting the Server
+
 #### Scenario: Resume a partially saved combined registration
 
 - **WHEN** setup inspects the confirmed Server and finds a protected combined attempt whose Client credential is already promoted
