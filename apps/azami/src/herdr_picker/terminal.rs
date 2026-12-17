@@ -6,50 +6,27 @@ use std::{
 use azami_cli::Language;
 use azami_i18n::Catalog;
 use crossterm::{
-    cursor::{Hide, MoveTo, Show},
+    cursor::MoveTo,
     event::{self, Event, KeyEventKind, KeyModifiers},
-    execute, queue,
+    queue,
     style::{Attribute, Color, Print, ResetColor, SetAttribute, SetForegroundColor},
-    terminal::{self, Clear, ClearType, EnterAlternateScreen, LeaveAlternateScreen},
+    terminal::{self, Clear, ClearType},
 };
 use unicode_width::UnicodeWidthChar;
 
+use crate::terminal_screen::{Screen, clip, plain};
+
 use super::{Edit, Outcome, PaneState, Popup, Tab, label};
-
-struct Screen;
-
-impl Screen {
-    fn open() -> io::Result<Self> {
-        terminal::enable_raw_mode()?;
-        let screen = Self;
-        execute!(io::stdout(), EnterAlternateScreen, Hide)?;
-        Ok(screen)
-    }
-}
-
-impl Drop for Screen {
-    fn drop(&mut self) {
-        let _ = execute!(io::stdout(), Show, LeaveAlternateScreen);
-        let _ = terminal::disable_raw_mode();
-    }
-}
 
 pub(super) async fn run(
     popup: &mut Popup,
     catalog: &Catalog,
     language: Language,
 ) -> io::Result<()> {
-    let _screen = Screen::open()?;
+    let mut screen = Screen::open(io::stdout())?;
     loop {
         let (width, height) = terminal::size()?;
-        draw(
-            &mut io::stdout().lock(),
-            popup,
-            catalog,
-            language,
-            width,
-            height,
-        )?;
+        draw(screen.output(), popup, catalog, language, width, height)?;
         if let Event::Key(key) = event::read()? {
             if matches!(key.kind, KeyEventKind::Release) {
                 continue;
@@ -76,32 +53,6 @@ pub(super) async fn run(
             }
         }
     }
-}
-
-fn plain(value: &str) -> String {
-    value
-        .chars()
-        .map(|character| {
-            if character.is_control()
-                || matches!(character, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
-            {
-                '�'
-            } else {
-                character
-            }
-        })
-        .collect()
-}
-
-fn clip(value: &str, max: u16) -> String {
-    let mut columns = 0;
-    plain(value)
-        .chars()
-        .take_while(|character| {
-            columns += character.width().unwrap_or(0);
-            columns <= usize::from(max)
-        })
-        .collect()
 }
 
 fn body_height(height: u16) -> usize {

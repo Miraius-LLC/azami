@@ -127,12 +127,19 @@ fn an_optional_failure_keeps_independent_steps_and_registration_guidance() {
     assert!(!root.path().join("config/azami/worker-origin").exists());
 }
 
-#[test]
-fn interactive_setup_uses_shared_language_and_selects_each_component() {
-    let root = tempfile::tempdir().unwrap();
-    let mut terminal = pairing_terminal::Terminal::new();
-    let mut command = env(root.path(), &["claude"]);
-    let mut child = command
+fn interactive(root: &Path, agents: &[&str]) -> (pairing_terminal::Terminal, std::process::Child) {
+    let terminal = pairing_terminal::Terminal::new();
+    rustix::termios::tcsetwinsize(
+        &terminal.slave,
+        rustix::termios::Winsize {
+            ws_row: 24,
+            ws_col: 92,
+            ws_xpixel: 0,
+            ws_ypixel: 0,
+        },
+    )
+    .unwrap();
+    let child = env(root, agents)
         .env("LC_ALL", "ja_JP.UTF-8")
         .arg("setup")
         .stdin(terminal.slave.try_clone().unwrap())
@@ -140,20 +147,54 @@ fn interactive_setup_uses_shared_language_and_selects_each_component() {
         .stdout(Stdio::piped())
         .spawn()
         .unwrap();
-    let first = terminal.wait_output(&mut child, "スキル (claude)");
-    assert!(first.contains("検出した環境"), "{first}");
-    assert!(!first.contains("codex"), "{first}");
-    terminal.send(b"\n");
-    terminal.wait_output(&mut child, "フック (claude)");
-    terminal.send(b"n\n");
-    terminal.wait_output(&mut child, "Worker サービス");
-    terminal.send(b"n\n");
+    (terminal, child)
+}
+
+#[test]
+fn interactive_setup_shows_one_localized_checklist_and_applies_toggles() {
+    let root = tempfile::tempdir().unwrap();
+    let (mut terminal, mut child) = interactive(root.path(), &["claude"]);
+    let first = terminal.wait_output(&mut child, "Esc 中止");
+    for label in [
+        "Claude Code",
+        "[x] スキル",
+        "[x] フック",
+        "[x] 自動起動",
+        "スペース 切り替え",
+    ] {
+        assert!(first.contains(label), "{first}");
+    }
+    assert!(
+        !first.contains("Codex") && !first.contains("Herdr"),
+        "{first}"
+    );
+    terminal.send(b"\x1b[B ");
+    terminal.wait_output(&mut child, "[ ] フック");
+    terminal.send(b"\x1b[B \x1b[A\r");
     let output = pairing_terminal::finish(child);
+    terminal.assert_modes_restored();
     assert!(output.status.success(), "{output:?}");
     let result = String::from_utf8(output.stdout).unwrap();
-    assert!(result.contains("スキル (claude)"), "{result}");
-    assert!(result.contains("準備完了"), "{result}");
+    assert!(result.contains("スキル (claude): 準備完了"), "{result}");
+    assert!(result.contains("フック (claude): スキップ"), "{result}");
     assert!(!root.path().join("home/.claude/settings.json").exists());
+    assert!(!root.path().join("home/.codex").exists());
+}
+
+#[test]
+fn interactive_setup_cancels_without_writing() {
+    let root = tempfile::tempdir().unwrap();
+    let (mut terminal, mut child) = interactive(root.path(), &["claude", "codex", "herdr"]);
+    let first = terminal.wait_output(&mut child, "Esc 中止");
+    for label in ["Claude Code", "Codex", "プラグイン", "[x] Herdr"] {
+        assert!(first.contains(label), "{first}");
+    }
+    terminal.send(b"\x1b");
+    let output = pairing_terminal::finish(child);
+    terminal.assert_modes_restored();
+    assert!(output.status.success(), "{output:?}");
+    assert!(output.stdout.is_empty());
+    assert!(!root.path().join("home/.claude").exists());
     assert!(!root.path().join("home/.codex").exists());
 }
 

@@ -103,12 +103,16 @@ impl Terminal {
     }
 
     pub fn assert_restored(&self) {
+        self.assert_modes_restored();
+        assert_eq!(fcntl_getfl(&self.slave).unwrap(), self.flags);
+    }
+
+    pub fn assert_modes_restored(&self) {
         let restored = tcgetattr(&self.slave).unwrap();
         assert_eq!(restored.local_modes, self.original.local_modes);
         assert_eq!(restored.input_modes, self.original.input_modes);
         assert_eq!(restored.output_modes, self.original.output_modes);
         assert_eq!(restored.control_modes, self.original.control_modes);
-        assert_eq!(fcntl_getfl(&self.slave).unwrap(), self.flags);
     }
 }
 

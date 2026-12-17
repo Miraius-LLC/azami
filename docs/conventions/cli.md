@@ -524,7 +524,9 @@ planned. See the
 ## Installation and updates
 
 Install Azami using the [Getting started guide](../getting-started.md#install-azami).
-Run `azami setup` in a terminal to review and select local integrations.
+Run `azami setup` in a terminal to review the checked list of detected
+integrations. Use Up and Down to move, Space to toggle a component, and
+Enter to apply the checked items.
 For automation, use `azami setup --yes` (`-y`). With no terminal, setup
 requires that explicit choice before writing. `--agent codex` or
 `--agent claude` selects just that agent's skills and receipt hooks.

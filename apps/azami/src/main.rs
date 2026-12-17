@@ -10,6 +10,8 @@ mod open_wait_checkpoint;
 mod private_state;
 mod setup;
 mod team_messages;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+mod terminal_screen;
 mod worker_notices;
 mod worker_output;
 mod worker_pairing;

@@ -1,7 +1,7 @@
 //! Local setup coordinates the existing installers and reports their outcomes.
 
 use std::{
-    io::{self, BufRead, IsTerminal as _, Write as _},
+    io::{self, IsTerminal as _, Write as _},
     path::{Path, PathBuf},
 };
 
@@ -11,6 +11,9 @@ use azami_cli::{
     write_json,
 };
 use serde::Serialize;
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+mod terminal;
 
 #[derive(Clone, Copy, Serialize)]
 #[serde(tag = "component", content = "agent", rename_all = "snake_case")]
@@ -34,11 +37,6 @@ impl Component {
             Some(agent) => format!("{label} ({})", agent.name()),
             None => label,
         }
-    }
-
-    fn recommended(self) -> bool {
-        // Linking an executable Herdr plugin requires an affirmative selection.
-        !matches!(self, Self::HerdrPlugin)
     }
 
     fn retry(self) -> String {
@@ -185,11 +183,12 @@ pub(super) async fn run(
         registration_commands: Vec::new(),
     };
     let mut components = Vec::new();
-    for provider in report
-        .detected_agents
-        .iter()
-        .copied()
-        .filter(|provider| agent.is_none_or(|agent| *provider == agent))
+    for provider in [Agent::Claude, Agent::Codex]
+        .into_iter()
+        .filter(|provider| {
+            report.detected_agents.contains(provider)
+                && agent.is_none_or(|agent| *provider == agent)
+        })
     {
         components.extend([Component::Skills(provider), Component::Hooks(provider)]);
     }
@@ -201,18 +200,25 @@ pub(super) async fn run(
             components.push(Component::WorkerService);
         }
     }
-    if !json {
-        show_detection(&report, language);
-    }
-    // Collect terminal choices before any installer writes.
-    let choices = components
-        .into_iter()
-        .map(|component| {
-            let selected = yes || ask(component, language)?;
-            Ok((component, selected))
-        })
-        .collect::<Result<Vec<_>, Failure>>()?;
-    for (component, selected) in choices {
+    let selected = if yes || components.is_empty() {
+        if !json {
+            show_detection(&report, language);
+        }
+        vec![true; components.len()]
+    } else {
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        {
+            let Some(selected) =
+                terminal::select(&components, language).map_err(Failure::OutputFailed)?
+            else {
+                return Ok(());
+            };
+            selected
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        return Err(Failure::SetupTerminalRequired);
+    };
+    for (component, selected) in components.into_iter().zip(selected) {
         let mut step = Step {
             component,
             outcome: Outcome::Skipped,
@@ -302,46 +308,6 @@ fn show_detection(report: &Report, language: Language) {
         report.service_manager.unwrap_or("-"),
         setup_message(language, "agents")
     );
-}
-
-fn ask(component: Component, language: Language) -> Result<bool, Failure> {
-    let mut input = io::stdin().lock();
-    let mut output = io::stderr().lock();
-    ask_component(component, language, &mut input, &mut output)
-}
-
-fn ask_component(
-    component: Component,
-    language: Language,
-    mut input: impl BufRead,
-    mut output: impl io::Write,
-) -> Result<bool, Failure> {
-    let label = component.label(language);
-    let key = if component.recommended() {
-        "ask-default-yes"
-    } else {
-        "ask-default-no"
-    };
-    loop {
-        write!(output, "{label}: {} ", setup_message(language, key))
-            .and_then(|()| output.flush())
-            .map_err(Failure::OutputFailed)?;
-        let mut answer = String::new();
-        if input
-            .read_line(&mut answer)
-            .map_err(|_| Failure::SetupTerminalRequired)?
-            == 0
-        {
-            return Err(Failure::SetupTerminalRequired);
-        }
-        match answer.trim().to_ascii_lowercase().as_str() {
-            "" => return Ok(component.recommended()),
-            "y" | "yes" | "はい" => return Ok(true),
-            "n" | "no" | "いいえ" => return Ok(false),
-            _ => writeln!(output, "{}", setup_message(language, "answer"))
-                .map_err(Failure::OutputFailed)?,
-        }
-    }
 }
 
 // Unit 4 can use these local enrollment checks to dispatch the shared terminal flow.

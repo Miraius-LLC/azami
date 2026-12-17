@@ -61,7 +61,7 @@ Worker rotation never grants Operator authority.
 ## New-machine setup inventory
 
 A supported new machine joining an existing deployment can run
-`brew install azami` and then interactive `azami setup`. Setup asks about
+`brew install azami` and then interactive `azami setup`. Setup shows a checklist of
 applicable local components and can then continue into optional
 registration against one verified Server origin. The requested scope or
 explicit combination of scopes still takes one approval. Standalone
