@@ -2,25 +2,25 @@
 
 ## Why
 
-A person can continue talking in a Claude background fork while the
-original process still runs. Delivery needs to follow the conversation
-the person is using, including when they return to an earlier branch.
+An occupied Claude conversation can continue in a background branch.
+Delivery should follow the branch being used while Azami's own
+deliveries must never move the seat.
 
 ## What Changes
 
-- Follow the newest verified human submission in the seated conversation's
-  lineage, using UserPromptSubmit with positive evidence of human ingress.
-  Task and Message delivery and other agent turns do not move a seat.
+- Follow the latest verified UserPromptSubmit that does not match
+  Azami's Delivery correlation in the seated lineage. Count
+  interactive, app and peer input under the same rule.
 - Keep the Member and Role on the same enrolled Node. Fence the old
   placement and reservations in the same write, then notify the coordinator.
-- Qualify human-ingress evidence and background native delivery through
-  the real Worker and both Ledger backends before enabling this path.
+- Share the existing admission and Receipt evidence and qualify the
+  design through the real Worker and both Ledger backends.
 
 ## Capabilities
 
 ### New Capabilities
 
-- `continuation-seat-claim`: Follow the latest verified human turn across branches of the seated conversation.
+- `continuation-seat-claim`: Follow conversation use across branches while excluding Azami's own deliveries.
 
 ### Modified Capabilities
 
@@ -29,6 +29,5 @@ None.
 ## Impact
 
 Reuse the shared rebind writer, Worker observations and native admission.
-Add a scoped authority for a verified human submission. Existing
-coordinator and Operator paths retain their scope. Codex is outside this
-change.
+Add a scoped authority for verified conversation use. Existing coordinator
+and Operator paths retain their scope. Codex is outside this change.

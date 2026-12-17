@@ -2,113 +2,103 @@
 
 ## Context
 
-The [isolated Claude trials](../../../docs/research/claude-seat-lineage.md)
-showed that both A and its background fork B could receive native input.
-In the [submission comparison](verification.md), stock Claude Code
-2.1.348 emitted the same UserPromptSubmit fields for interactive attach
-input and unframed native input. Only their opaque prompt IDs differed.
+Claude Code 2.1.348 can accept native input in a background fork while
+its source remains live. The
+[submission comparison](verification.md#submission-origin-comparison)
+did not distinguish interactive and native prompts through the stock
+hook. Azami can instead recognize its own input through the frame and
+its durable delivery evidence.
 
 ## Decisions
 
-### Follow the latest verified human submission
+### Count conversation use and exclude Azami delivery
 
-A verified human UserPromptSubmit in branch B may move the seat from A
-to B. If the person later submits in A, the seat returns to A with a
-new placement Event. The same rule applies to sibling branches with a
-verified common ancestor in the original seated lineage. A person does
-not issue a separate rebind or ask an Operator. A provider nomination
-is not required.
+Use UserPromptSubmit from a verified branch. Normalize only the fields
+needed to identify the prompt and validate its final Delivery frame.
+An input is Azami delivery when its Delivery ID and correlation digest
+match the durable Bind and input admission for the exact native session.
+Reuse the existing Receipt correlation, including an older matching
+attempt when its hook or Receipt arrives late. A matching admission
+suffices before the Receipt commits. Passage through the hook alone
+does not prove admission. Check the durable record before classifying
+a framed prompt; when that record cannot be read, wait for a definitive
+classification rather than treating a failed read as a mismatch.
 
-The hook establishes that a concrete prompt was submitted. Require
-positive ingress evidence that the submission came from the person's
-interactive composer or attach client. Bind it to the exact prompt ID
-and verified process generation and session. No Task, Message, agent
-turn or programmatic submission qualifies, even without an Azami
-Delivery frame. Startup, copied history, foreground status, unframed
-text, and last activity time do not establish human input. The first
-path stays disabled until a provider supplies the positive evidence
-and the isolated real Worker trial proves it. A provider may expose
-this provenance directly or a managed interactive entrance may
-produce it if it can tie the human submit to the exact accepted prompt.
-An unfiltered hook is insufficient.
+Everything else counts as use, including direct input, Remote Control,
+`claude attach`, app input and a non-Azami peer message from another
+Claude session. A fake or mismatched frame counts as use after the
+correlation lookup returns a definitive mismatch. This classification
+measures conversation use and does not claim to identify a human.
+Azami-delivered Tasks, Messages and the coordinator notification cannot
+move the seat. Retain event identity and correlation as needed, without
+recording prompt text or raw tokens in seat history or diagnostics.
 
 ### Verify lineage, caller and ordering
 
-Verify B's caller marker, PID registration, kernel socket peer, launch
-generation and live target under the same enrolled Node and OS user.
-Corroborate that B's transcript descends from the seated lineage.
-The background process may sit under `bg-pty-host` or a claimed spare.
-It need not descend from A's launcher. If multiple live processes reuse
-one UUID, withhold the move unless their exact input endpoints can be
-distinguished. For the initial qualification, concurrent same-UUID
-resume stays ineligible. This evidence is within the same-user trust
-boundary and does not identify which person used the account.
+Verify the caller's marker, PID registration, kernel socket peer,
+live target and launch generation under the same enrolled Node and OS
+user. Corroborate lineage against the original seated conversation.
+The background process may use `bg-pty-host` or a claimed spare
+without descending from A's launcher. The evidence stays within the
+same-user trust boundary. Concurrent same-UUID resume remains
+ineligible until the provider can separate the exact input endpoints.
 
-Order verified submissions across the lineage with a common monotonic
-provider order at acceptance, scoped to the Node and source epoch.
-Never order by hook arrival, transcript timestamp or message delivery.
-Store the winning order under the placement writer, including a newer
-human submit on the current branch that needs no move. An older or
-replayed event cannot win after it. If order or provenance cannot be
-established across a Worker restart or reconnection, leave the seat at
-the committed placement until fresh, comparable evidence is available.
-Race two branches and delayed hooks in the acceptance tests.
+The current branch is the latest verified one with a qualifying prompt.
+A→B→A→B is intentional. Each actual move creates a new placement
+Event; an event in the current branch updates the order without
+creating a move. Use a common monotonically ordered hook-ingress
+stream on the enrolled Node. Include the session generation and hook
+`prompt_id` in duplicate detection. Use ingress order before any
+asynchronous correlation lookup, so delayed processing cannot
+overwrite a newer winning event. This is the order of verified
+submission evidence at the Worker, independent of transcript
+timestamps or time spent classifying it. Do not replay stale or
+unorderable evidence after a reconnect or restart. A fresh qualifying
+prompt can move the seat after the Worker re-establishes the current
+placement and full observation.
 
 ### What this means for the reported background fork
 
-The reported human use of B while A was idle is exactly the behavior
-to follow. If the provider positively identifies the human prompt in B
-and verifies B's lineage and native endpoint, the next human turn
-would move the seat without extra steps. The stock recorded incident
-does not provide that provenance, so this design cannot claim a
-retroactive repair. The smallest missing piece is provenance at
-interactive submit, correlated to the hook for both the local and
-background attach cases. A provider without this evidence keeps the
-existing authorized recovery path.
+A non-Azami app prompt in the verified B is sufficient, regardless
+of whether the stock hook can identify its interactive source. The
+[background comparison](verification.md#background-use-comparison)
+exercised this behavior using unframed native input as an app surrogate.
+The fixture verified the input and a model seat transition, not a
+product transfer or the historical prompt. The first future verified
+qualifying prompt in that B could recover the seat without a separate
+command or an Operator. Do not replay older transcript records as
+current use evidence.
 
 ### Fence the transition with the shared writer
 
-Use a capability-negotiated, scoped claim through shared Prepare/Execute.
+Use a capability-negotiated recovery claim scoped to verified use.
 Only this path may satisfy
 [`check_rebind`](../../../apps/server/src/workers/registry.rs#L836)
-with a newer verified human submission while A remains observable.
-Keep the existing authorization and loss checks on ordinary rebind.
-Under the same writer, verify the source placement, exact target and
-observation revision, lineage, and the latest ordered submission.
-Commit the new placement and fence the old placement's CLI access,
-offers and reservations. Retain the commit guard until the Ledger
-decides even if the request drops. If B changes before the final
-observed check, refuse; an unseen switch cannot grant authority or
-input to the unverified session. Reconcile using the original Command
-ID and exact committed intent, with no second write.
+with newer verified use while A is still observable. Retain the
+ordinary rebind loss and authorization checks. Under the shared
+writer, verify the source placement, latest use and exact replacement
+revision. Commit the new placement and retire CLI access, old offers
+and reservations for A. Keep the guard until the Ledger decides even
+if the request drops. Reject an observed B change before the final
+check. An unseen change cannot authorize the newer session in place
+of B. Reconcile an unknown result by original Command ID and intent
+without performing another write.
 
-### Keep existing delivery outcomes and notify the coordinator
+### Preserve existing Delivery outcomes
 
 The [shared rebind writer](../../../packages/storage/src/ledger/rebind.rs#L211)
 moves only a Task with definitive non-submission for the exact
-admission and safe ancestors. Admitted, unknown and started attempts
-stay in place with their genuine late Receipts. Old admissions that
-win before commit remain authoritative for their Deliveries. Use
-the same Owner notice routine for the scoped claim, without widening
-ordinary Coordinator authority. Move only the pending current notice
-with retained body, unelapsed deadline and no admission, once in the
-same transaction. Keep the same slot, deadline and retry state.
-The current branch receives eligible native input and notices through
-ordinary admission and current binding checks. Returning to A never
-revives a retired placement or attempt.
+admission and safe ancestors. Accepted, unknown and started attempts
+stay with the original Delivery, as do their genuine late Receipts.
+Use the existing Owner notice routine for the scoped claim, without
+widening ordinary Coordinator authority. Move only the pending
+current notice with retained body, unelapsed deadline and no
+admission. Keep its capacity slot, deadline and retry state. A new
+Placement on a previously used branch does not reopen its retired
+attempts.
 
-Register one coordinator notification per committed move, correlated
-to its placement Event and scoped to that Team. It identifies the
-Member and new placement without copying prompt text. Resolve the
-notification against the committed current coordinator seat, including
-the new branch when the moving Member is the coordinator. Replays do
-not create extra notices. Apply ordinary notice admission and Receipt
-rules. The notice's own turn and other Azami deliveries cannot move a
-seat.
-
-## Qualification boundary
-
-The existing background trial shows native reachability. Implement
-automatic movement only after qualifying trusted human provenance and
-order, with the actual Worker, native hook and both Ledger backends.
-Until then the current behavior stays available.
+Register one coordinator notification per committed move, with no
+prompt text. Resolve it against the current coordinator placement, so
+if the coordinator is moving it reaches the new branch. Its own
+framed input and authenticated Receipt follow the ordinary Delivery
+path and are subject to the same exclusion from use.
