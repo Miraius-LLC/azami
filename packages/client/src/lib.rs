@@ -85,6 +85,7 @@ use hyper_util::{
 use secrecy::{ExposeSecret, SecretString};
 use tokio::time::{Instant, sleep, timeout_at};
 
+pub mod code_enrollment;
 pub mod enrollment;
 mod tls;
 

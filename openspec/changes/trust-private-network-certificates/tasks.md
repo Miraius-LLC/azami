@@ -41,8 +41,21 @@ existing Events and Worker authorization, and transactional rejection of
 conflicting digests. Justify any later change to startup migration using
 the actual SQL.
 
-- [ ] Verify each unit with its focused checks, including regenerated
-  bindings when applicable.
+- [x] Verify unit 1 with regenerated bindings, legacy wire fixtures,
+  capability negotiation, and the workspace check.
+- [x] Verify unit 4 against the shared-client contract with a fake registry.
+- [x] Exercise the short-code CLI over private TLS with an imported CA and
+  a contract fixture. Verify the anonymous handshake and the subsequent RPCs
+  use the same exact-origin trust, including the port.
+- [x] Exercise the short-code CLI against the reviewed SQLite registry with
+  an explicitly configured enrollment code key and a private CA. Worker-only
+  registration passed using the standard executable. Operator-only and
+  combined registration passed using the protected-file path with a
+  disposable keyring fixture.
+- [ ] Exercise Operator registration with an accessible native keyring.
+- [x] Verify unit 3 with the SQLite and PostgreSQL registry contracts,
+  migration backfill, protected recovery mode, and Server RPC fixtures.
+- [ ] Verify the remaining work units with their focused checks.
 - [ ] Before shipping N, run strict OpenSpec validation and workspace
   verification with disposable PostgreSQL. Test planned replacement and
   backup restore separately against the

@@ -18,8 +18,9 @@ Server administrator through a channel whose identity you already trust.
 On the Worker host, `azami worker trust-import FILE` saves the CA for that
 origin under the Worker's account and reports the selected origin.
 
-The existing pairing and Worker startup paths select the saved CA only for
-the exact HTTPS origin, including its port. Rustls verifies the certificate
+Existing pairing, Worker startup and short-code enrollment select the saved
+CA only for the exact HTTPS origin, including its port. The short-code
+client uses those roots on its anonymous handshake and subsequent RPCs. Rustls verifies the certificate
 chain, identity, and validity normally. If a provisioned CA fails to
 verify the endpoint, the connection fails before sending the pairing
 input or Worker credential. Origins with no provisioned CA use the
@@ -78,6 +79,10 @@ nonce up to four total draws in the creation transaction. On exhaustion
 return a typed retryable failure without assigning a duplicate code or
 resetting the caller's budget. Rotation of the code-index key invalidates
 unapproved codes. Existing proof-bound approvals are unaffected.
+A TLS Server with a deployment Operator generates a 32-byte key in memory
+at every startup unless the deployment supplies an explicit key. The
+Ledger stores the key ID. A requester who proves ownership of an expired
+unapproved attempt receives `Expired` and can start a new registration.
 
 Use one enrollment admission implementation backed by the existing
 registry, writer fence and database time. Evaluate the following
@@ -246,9 +251,50 @@ Worker-only is the default for dedicated Worker machines.
 | Start, duplicate Start or lost Start response | Store one **pending** attempt and reserve its unique code. Same Start key, proof and commitments return the same pending attempt. A changed intent conflicts. | Retry with preserved local secrets. Code is visible only while pending and unexpired. |
 | Pending approval, refusal, cancellation or expiry | First eligible commit wins under the registry writer fence. Check database time before every transition; at or beyond expiry commit **expired** rather than granting. Confirm consumes the code and becomes **approved**; denial or cancellation consumes it and is terminal. | Review only the exact attempt. A lost confirm response is a status lookup via the same authenticated approval handle, or via `R` on the initiating terminal. Consumed code alone cannot resume the attempt. |
 | Approved, Complete races with cancel, expiry or revocation | Under the writer fence verify all required proofs and current authority, then move directly to **active**. Cancellation, expiry or revocation first closes the attempt. | Partial saves or invalid proofs leave no partial approval state. An identical completion retry returns current status; cancellation after activation requires explicit revocation. |
-| Active, response lost or local promotion interrupted | Keep only the original commitments and public IDs. Resolve the same outcome without issuing a new bearer or Node. | Resume with `R` within the window, or verify each preserved candidate afterward. Keep any unresolved candidate even if the other scope is already promoted. A revoked entry reports revoked; no replay reopens it. |
+| Active, response lost or local promotion interrupted | Keep only the original commitments and public IDs. Resolve the same outcome without issuing a new bearer or Node. | Resume with `R` within the window, or verify each preserved candidate afterward. Keep any unresolved candidate even if the other scope is already promoted. A revoked credential fails its own authentication check. Replaying the attempt cannot reactivate it. |
 | Any recoverable state, ordinary Server restart | Reload durable attempt state, budgets, expiry, decisions and revocations. Re-evaluate deadlines and current authority before work. | Server restart does not reopen a code, reset budgets, or extend expiry. A stale restore uses the recovery gate below. |
 | Rotation or Node replacement with concurrent operations | At most one successor intent per active credential or binding. Confirm under the same fence, keep the predecessor until activation, and fence the prior generation on success. Revocation serializes before or after activation and applies to the stable installation or Node. | Identical retry recovers the same successor status. A distinct conflicting intent is rejected. Prove existing Node control on verified TLS or obtain explicit approval of the exact replacement Node. |
+
+### Unit 1 wire contract
+
+Use `azami.v1.CodeEnrollmentService` when the Server advertises
+`auth.code-enrollment`. The client offers this identifier and
+`auth.enrollment` on an anonymous handshake. The old identifier lets
+preceding Servers answer that handshake, while only the new identifier
+allows code enrollment. Advertise the new identifier on the Server
+only after the handlers are ready. An unsupported capability is distinct
+from TLS, handshake, and approval errors. Neither enrollment route invokes
+the other. The existing `EnrollmentService.Enroll` stays intact.
+
+| RPC | Authority and payload |
+| --- | --- |
+| `Start` | Client-generated `start_id`, the exact 32-byte requester proof, one SHA-256 digest of the exact bearer bytes per requested scope, and optional device label and replacement Node ID. An existing Worker bearer is optional for explicit Node continuity. The original response or a pending replay can return the code and phrase to the proven requester. |
+| `Poll`, `Resume` | Select the exact attempt by public attempt ID or original Start ID and present the requester proof. Poll uses the pending lookup budget. Resume gives a valid approved requester access to its separate budget. |
+| `Preview`, `Decide`, `ApprovalStatus` | Deployment Operator bearer. Preview takes the code and returns an approval handle, origin, expiry, device label and requested effects. A Client effect grants Team management and carries no enrollment administration. Decide takes that handle and the explicit decision, with the entered phrase for approval. Use the handle to resolve a lost decision response. |
+| `Complete` | Present the requester proof and one exact candidate bearer per immutable scope in a single call. Persist scope-bound commitments on the Server and use the unbound SHA-256 bearer digest for equality checks across credential sources. Successful responses carry only public state and IDs. |
+| `Cancel`, `CancelByOperator` | The requester selects the attempt with its proof. The authenticated deployment Operator selects it by public attempt ID. |
+
+The wire identifies the origin using its canonical HTTPS serialization
+with any nondefault port, without a trailing slash. The shared client
+pins the origin and returns the confirmed effects. Scope and authority are
+still verified at the Server before every operation. Refusals carry a
+typed code and an optional delay in milliseconds, with no user-supplied
+values. If Start, Decide, or Complete returns without a usable outcome or
+known attempt state, report an unknown write outcome. Recover Start with
+the original `start_id` and requester proof, Decide with the original
+approval handle, and Complete with Resume using the original attempt
+selector and requester proof. Keep the existing staged bearers and stay on
+the short-code flow.
+
+An attempt's `Active` state records historical atomic completion across
+all requested scopes. Independent revocation leaves that state intact.
+Before promoting each staged candidate, confirm its scope and public IDs
+against the completed effects and authenticate with that exact candidate
+at the recorded origin. For Client, require a successful standard
+authenticated Client handshake. For Worker, inspect the enrollment using
+the candidate Worker bearer and require its Node ID to match the effect.
+Promote each verified candidate independently and retain unresolved staged
+candidates for reconciliation.
 
 ### Upgrade an existing deployment
 

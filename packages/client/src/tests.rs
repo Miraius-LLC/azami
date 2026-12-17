@@ -60,13 +60,13 @@ use tokio::{net::TcpListener, task::JoinHandle};
 
 use super::{Client, ClientError, Credential, UNARY_RETRY_DELAY};
 
-struct TestServer {
-    origin: String,
+pub(super) struct TestServer {
+    pub(super) origin: String,
     task: JoinHandle<()>,
 }
 
 impl TestServer {
-    async fn start(router: Router) -> Self {
+    pub(super) async fn start(router: Router) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let origin = format!("http://{}", listener.local_addr().unwrap());
         let task = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
@@ -1512,7 +1512,7 @@ async fn does_not_retry_a_conflicting_run_start() {
     assert_eq!(*requests.lock().unwrap(), [original, conflict]);
 }
 
-fn protobuf(message: &impl Message) -> Response<Body> {
+pub(super) fn protobuf(message: &impl Message) -> Response<Body> {
     Response::builder()
         .header(header::CONTENT_TYPE, "application/proto")
         .body(Body::from(message.encode_to_vec()))

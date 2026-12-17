@@ -130,6 +130,13 @@ impl LedgerWriteTx {
     pub(crate) async fn finish<T>(self, outcome: Result<T, LedgerError>) -> Result<T, LedgerError> {
         self.0.finish(outcome).await
     }
+
+    pub(crate) async fn commit_confirmed(self) -> Result<(), LedgerError> {
+        self.0
+            .complete(true)
+            .await
+            .map_err(|_| LedgerError::CommitUnknown)
+    }
 }
 
 impl Storage {

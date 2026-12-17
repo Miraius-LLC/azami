@@ -11,7 +11,7 @@ cli-command-explain = Show effective public settings and their sources.
     Set client.unary_deadline_ms in the user or system configuration to override the unary deadline. Defaults are 30 seconds for replayable calls and 10 seconds for other calls.
 cli-command-server = Start the central server.
 cli-command-worker = Start the enrolled Node Worker.
-cli-command-join = Enroll this Worker using a one-time pairing input from stdin. Terminal input is hidden; paste the input and press Enter. Pipes and files keep first-line input. JSON mode suppresses prompts. Replacing an existing enrollment requires confirmation or --replace.
+cli-command-join = Enroll this Worker using a one-time pairing input from stdin. Use --code for live approval. Legacy terminal input is hidden; paste the input and press Enter. Pipes and files keep first-line input. JSON mode suppresses prompts. Replacing an existing enrollment requires confirmation or --replace.
 cli-command-pairing = Issue a one-time Worker pairing input as an Operator. Read the Client token from stdin; display labeled Node ID and pairing input on terminal stdout, with the next join command on stderr.
 cli-command-revoke = Revoke a Worker registration as an Operator.
 cli-command-migrate = Apply pending ledger migrations using the server's database settings.
@@ -1116,3 +1116,47 @@ cli-message-notice-deferred-codex-thread-missing = The Worker could not find the
 cli-message-notice-short-retrying-codex-thread-missing = Held: Codex thread missing
 cli-message-notice-short-expired-codex-thread-missing = Expired: Codex thread missing
 cli-message-notice-short-deferred-codex-thread-missing = Codex thread missing
+
+cli-command-login = Register an Operator credential with a live approval code.
+cli-command-approve = Review and approve a registration from a verified device.
+cli-enrollment-origin = Server { $origin }
+cli-enrollment-request =
+    Server { $origin }
+    Approval code { $code }
+    Verification phrase { $phrase }
+    Ask the Operator to run azami approve and compare this screen. Waiting for approval.
+cli-enrollment-enter-code = Approval code:
+cli-enrollment-enter-phrase = Read the phrase from the verified requester's live screen and enter it here:
+cli-enrollment-confirm = Approve these changes? [y/N]
+cli-enrollment-preview =
+    Server { $origin }
+    Device label (unverified) { $label }
+    Expires at Unix time { $deadline } ms
+cli-enrollment-operator-effect = Grant Operator Team management. Enrollment administration is excluded.
+cli-enrollment-worker-effect = Register Worker Node { $node }.
+cli-enrollment-replace-effect = Replace the Worker credential for Node { $node }.
+cli-enrollment-credential-id = Credential { $id }
+cli-enrollment-approved = Approved. The requester can finish registration.
+cli-enrollment-registered = Registration is ready on { $origin }.
+cli-error-enrollment-terminal-required = An interactive terminal is required for this registration command.
+cli-error-enrollment-origin-mismatch = Set the effective Server origin to the exact registration origin and repeat the command.
+cli-error-enrollment-credential-override = Unset AZAMI_TOKEN before registering an Operator credential.
+cli-error-enrollment-store-unconfirmed = Check the local credential store and repeat the same command to resume registration.
+cli-error-enrollment-slot-busy = Wait for the other registration using this local slot.
+cli-error-enrollment-pending-scope = Resume the registration with the original scopes and replacement option.
+cli-error-enrollment-worker-replacement-required = Review the existing Worker registration. Use --replace to keep its Node and replace its credential.
+cli-error-enrollment-worker-identity-unconfirmed = Verify the existing Worker enrollment before replacing its credential.
+cli-error-enrollment-inactive = The Server did not activate this registration.
+cli-error-enrollment-code-expired = The approval code expired. To request a new code, repeat the registration command.
+cli-error-enrollment-approval-pending = Approval is still pending. Check the requesting terminal.
+cli-error-code-enrollment-unsupported = This Server does not support approval-code enrollment.
+cli-error-code-enrollment-invalid-request = The Server rejected the enrollment request.
+cli-error-code-enrollment-lookup-rejected = The Server could not verify this approval or enrollment attempt.
+cli-error-code-enrollment-requester-proof-rejected = The Server could not verify the requester.
+cli-error-code-enrollment-candidate-proof-rejected = The Server could not verify the proposed credentials.
+cli-error-code-enrollment-authority-rejected = Use the deployment Operator credential to approve enrollment.
+cli-error-code-enrollment-intent-conflict = The stored enrollment request differs from this attempt.
+cli-error-code-enrollment-capacity = The Server has reached its enrollment capacity. Try again later.
+cli-error-code-enrollment-slow-down = Wait before repeating this enrollment operation.
+cli-error-code-enrollment-retry-allocation = The Server could not allocate a code. Repeat the same command.
+cli-error-code-enrollment-registry-unavailable = The enrollment registry is unavailable. Check the Server.

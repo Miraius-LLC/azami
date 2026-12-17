@@ -7,6 +7,7 @@ mod failure;
 mod formation;
 pub mod formation_picker;
 mod help;
+pub use failure::EnrollmentFailure;
 mod hook_settings;
 mod member_commands;
 pub mod member_current;
@@ -155,6 +156,15 @@ pub enum Command {
         #[command(subcommand)]
         action: ConfigCommand,
     },
+    /// Register an Operator credential using a live approval code.
+    Login {
+        server: String,
+        /// Register a Worker Node with the same approval.
+        #[arg(long)]
+        with_worker: bool,
+    },
+    /// Review and approve a registration from a verified device.
+    Approve { server: Option<String> },
     /// Manage the local Operator token for the configured server.
     #[command(display_order = 103)]
     Operator {
@@ -302,6 +312,9 @@ pub enum WorkerCommand {
     /// Join a server using a one-time pairing input read from standard input.
     Join {
         server: String,
+        /// Use a live approval code.
+        #[arg(long)]
+        code: bool,
         /// Explicitly replace an existing local Worker enrollment.
         #[arg(long)]
         replace: bool,

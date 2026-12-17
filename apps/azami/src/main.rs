@@ -1,6 +1,7 @@
 //! Assemble the application libraries into the azami executable.
 
 mod build_identity;
+mod code_enrollment;
 #[cfg(unix)]
 mod formation_entry;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -227,6 +228,8 @@ async fn run_invocation(
                     ..
                 }
                 | Command::Config { .. }
+                | Command::Login { .. }
+                | Command::Approve { .. }
                 | Command::Operator { .. }
                 | Command::Run { .. }
                 | Command::Pane { .. }
@@ -1161,6 +1164,20 @@ async fn run_command(
         Command::Config {
             action: ConfigCommand::Explain,
         } => explain_config(json, language_option, stdin_is_terminal(), &mut *output),
+        Command::Login {
+            server,
+            with_worker,
+        } => {
+            let scopes = if with_worker {
+                code_enrollment::Scopes::Both
+            } else {
+                code_enrollment::Scopes::Operator
+            };
+            code_enrollment::register(&server, scopes, false, json, language).await
+        }
+        Command::Approve { server } => {
+            code_enrollment::approve(server.as_deref(), json, language).await
+        }
         Command::Operator { action } => {
             manage_operator_credential(action, json, language, output).await
         }
@@ -1964,6 +1981,8 @@ async fn manage_operator_credential(
                     next_command: SAVE_HELP,
                 });
             }
+            let _lock =
+                code_enrollment::lock_operator_store(&store, origin, "azami operator save")?;
             let saved = store
                 .save_client(origin, token)
                 .map_err(Failure::OperatorCredentialSave)?;
@@ -1985,6 +2004,8 @@ async fn manage_operator_credential(
             )
         }
         OperatorCommand::Forget => {
+            let _lock =
+                code_enrollment::lock_operator_store(&store, origin, "azami operator forget")?;
             let removal = store
                 .forget_client(origin)
                 .map_err(formation_configuration_failure)?;
@@ -2468,8 +2489,22 @@ async fn run_worker(
         | WorkerCommand::Status
         | WorkerCommand::Restart
         | WorkerCommand::Uninstall => Err(Failure::InvalidArguments),
-        WorkerCommand::Join { replace, .. } => {
+        WorkerCommand::Join {
+            replace,
+            code,
+            server,
+        } => {
             timing()?;
+            if code {
+                return code_enrollment::register(
+                    &server,
+                    code_enrollment::Scopes::Worker,
+                    replace,
+                    json,
+                    language,
+                )
+                .await;
+            }
             // Inspection also considers the previous configured origin. An
             // invalid environment override cannot veto a valid explicit join.
             let configured = resolve(local.inputs(), &environment, &Invocation::default())
