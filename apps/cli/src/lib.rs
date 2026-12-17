@@ -715,6 +715,23 @@ mod tests {
     }
 
     #[test]
+    fn setup_and_enrollment_guide_examples_parse() {
+        for example in [
+            "azami setup",
+            "azami setup --yes",
+            "azami login https://server.example.com:7420 --with-worker",
+            "azami approve https://server.example.com:7420",
+            "azami server trust-export https://server.example.com:7420 --config server.toml",
+            "azami worker trust-import azami-trust.json",
+            "azami worker join https://server.example.com:7420 --code",
+            "azami --json pane list --operator",
+        ] {
+            Cli::try_parse_from(example.split_whitespace())
+                .unwrap_or_else(|error| panic!("{example}: {error}"));
+        }
+    }
+
+    #[test]
     fn pane_inventory_has_explicit_operator_and_id_only_machine_filter() {
         for args in [
             vec!["azami", "pane", "list"],

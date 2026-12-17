@@ -450,38 +450,27 @@ for deployment files and listener overrides.
 
 ## Setup and remote access
 
-Configure the server through its [configuration files](../operations/server.md#configuration-files)
-and supplied options. Remote listeners require TLS and authentication.
-For a Worker, run `azami worker pairing SERVER` as an Operator to issue a
-one-time pairing input. Use the default output mode with standard output
-attached to a terminal. The result labels the Node ID and pairing input;
-the input appears alone immediately below `Pairing input:`. Supply only
-that value to `azami worker join SERVER`. Secret-free instructions and
-the join command for the canonical server origin appear on standard error. The `pairing` and `revoke` commands read
-the Operator's Client credential from standard input.
+Follow the [Server enrollment procedure](../operations/server.md#connect-a-worker-on-another-machine)
+for TLS configuration, private CA import, and code approval. For
+interactive enrollment on a compatible HTTPS Server, use `azami login SERVER`
+for an Operator Client or `azami worker join SERVER --code` for a Worker.
+Code enrollment and private CA trust use the exact HTTPS origin, including
+any nondefault port. Import an updated trusted CA export and restart the
+Worker to apply a CA change with the existing credential and Node ID.
 
-For a Server using a private CA, set `tls_ca` in its configuration to the
-public CA PEM file. Export trust on the Server host and transfer the
-result to the Worker account through a trusted channel.
+### Legacy Worker pairing
 
-```sh
-azami server trust-export https://server.example:8443 --config server.toml > azami-trust.json
-```
+Use legacy pairing for HTTP loopback, older compatible deployments,
+paired-input automation, or a Worker moving to a different origin.
+A failed code enrollment or TLS check does not switch to this path.
 
-On the Worker host, import the file as the account that runs the Worker.
-Have the Operator issue a pairing input with `azami worker pairing SERVER`
-for the same origin. The Operator can import the same export if their
-account needs the private CA. Use the reported HTTPS origin when joining.
-
-```sh
-azami worker trust-import azami-trust.json
-azami worker join https://server.example:8443
-```
-
-The imported CA applies to that HTTPS origin, including its port. Azami
-uses the same owner-only file checks as the Worker credential store. To
-update the CA, import a new trusted export and restart the Worker so it reads the
-new trust. The Worker can continue to use its saved credential and Node ID.
+Run `azami worker pairing SERVER` as a deployment Operator. Keep standard
+output attached to a terminal and use the default output mode. The
+one-time input appears alone below `Pairing input:` on stdout with the
+Node ID shown separately. The join command for the canonical origin
+appears on stderr. Supply only the one-time input to
+`azami worker join SERVER` (without `--code`). Pairing and revocation read
+the deployment Operator token from standard input.
 
 On terminal stdin, pairing, join and revoke hide the input and prompt on
 standard error. Wait for the prompt, then enter the Operator token for
