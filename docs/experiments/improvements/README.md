@@ -72,6 +72,8 @@ for the source format.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-18 | server | Observe Member reads during a Server replacement | On hold | One Server-only replacement completed every read. The trial did not exercise writes, Worker-only replacement, or fallback. | [Record](../server/operational-replacement-acceptance.md#results) |
+| 2026-12-18 | server | Qualify independent Server and managed Worker replacements | On hold | Multiple complete operational pairs, Receipt continuity, and a fallback on the post-switch Ledger still need evidence. | [Record](../server/operational-replacement-acceptance.md#preregistration) |
 | 2026-12-18 | worker | Observe steady-state Member read deadlines | On hold | No Team show probe timed out. The Member seat lacked permission to sample successful Team Directory reads. | [Record](../worker/managed-reconnect-stages.md#steady-state-read-probes) |
 | 2026-12-16 | cli | Census of CLI command latency and ledger work | On hold | The census ranks the measured paths and identifies which grow with Team history. Candidate changes have not been tested. | [Record](../cli/all-commands-census.md#results) |
 | 2026-12-16 | cli | Collect CLI census with only the range history probe | On hold | The first four cohorts completed, but the range probe missed histories from streaming reads. The expanded census supersedes these history counts. | [Record](../cli/all-commands-census.md#range-only) |
@@ -180,6 +182,8 @@ No recorded trials.
 
 ## Revisit conditions
 
+- **Observe Member reads during a Server replacement** — Repeat with paired Server-only and Worker-only windows and compare effects and Receipts by identity. ([Record](../server/operational-replacement-acceptance.md#results))
+- **Qualify independent Server and managed Worker replacements** — Run up to three integration cycles with the registered workload and verify at least two complete pairs. ([Record](../server/operational-replacement-acceptance.md#preregistration))
 - **Observe steady-state Member read deadlines** — Run the same three Team Directory probes for two minutes from an authorized coordinator seat outside a replacement window. ([Record](../worker/managed-reconnect-stages.md#steady-state-read-probes))
 - **Attempt a raw stdio proxy probe against the Codex control socket** — Repeat only if a Codex release exposes a documented newline-framed Unix control endpoint. ([Record](../worker/codex-store-route-probe.md#stopped-attempt))
 - **Census of CLI command latency and ledger work** — Compare a shared entry or fewer full-history replays with the same command cases and sealed baseline cohorts. Keep the authorization and commit checks. ([Record](../cli/all-commands-census.md#results))

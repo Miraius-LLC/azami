@@ -10,6 +10,9 @@ revisit_when = "Repeat the same SCRAM workload with bounded pre-dispatch recover
 
 # Development Server replacement under active work
 
+See the [operational replacement plan](operational-replacement-acceptance.md)
+for repeated Server-only and Worker-only trials and fallback verification.
+
 ## Preregistration
 
 On a single host, run a cold process handoff from `549c63a0` to
