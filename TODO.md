@@ -27,12 +27,11 @@ The [release roadmap](docs/roadmap/v0-0-3.md) gives the scope and order.
 
 ## Later releases
 
-- [ ] Finish the cross-machine trial of `azami setup` and approval-code
-  registration. Close when a combined registration that stores the Operator
-  in the native macOS Keychain, Worker service registration under launchd and
-  systemd, an upgrade between two packaged builds, and a Linux machine all
-  complete without manual recovery, and a person has tried the whole flow on
-  a new machine.
+- [ ] Record live acceptance for `azami setup` and approval-code registration.
+  Cover combined registration with the macOS Keychain, Worker service
+  registration under launchd and systemd, an upgrade between two packaged
+  builds, and a person completing the flow on a new machine. Close when
+  each succeeds without manual recovery, including on a live Linux session.
 - [ ] Retire legacy pairing input in two releases. Release N makes approval
   codes the default and keeps issuing and redeeming pairing input. Remove the
   legacy path in N+1 after the Server, Workers, and CLIs have upgraded and
@@ -42,9 +41,8 @@ The [release roadmap](docs/roadmap/v0-0-3.md) gives the scope and order.
   Close when an A/A baseline and the before-and-after comparison are recorded
   in [experiments](docs/experiments/README.md) with an adoption decision.
   Machines without the tool and CI keep using the current disk.
-- [ ] Finish shortening references. Close when delivery markers, Command ID
-  lookups, and `member rebind` targets use the same 8-digit form as Message
-  and Task IDs, and short Message notices carry the body. See the
+- [ ] Finish shortening references. Close when the remaining Command ID
+  lookups and Delivery markers support short references. See the
   [command length survey](docs/research/command-length.md).
 - [ ] Retire legacy `member rebind` targets in two releases. In release N,
   issue eight-digit references and keep accepting coordinator `rebind-v1-…`
@@ -52,14 +50,11 @@ The [release roadmap](docs/roadmap/v0-0-3.md) gives the scope and order.
   all CLIs have upgraded to N, remove the legacy target formats in N+1.
   Verify that successful recoveries can still be reconciled by Command ID.
   Follow [ADR 0003](docs/adr/0003-protocol-transport-and-auth.md#rpc-and-request-retirement).
-- [ ] Add defaults and shortcuts to everyday commands. Close when an omitted
-  target resolves to yourself, the latest item, or the only open item where
-  that is unambiguous, and `task wait` without Task IDs keeps its own cursor.
-- [ ] Let a seat follow its conversation. Close when a conversation that
-  continues a seated one in the foreground (clear, fork, or resume) takes
-  over the seat after its first prompt that Azami did not deliver, with no
-  manual rebind. Agent-view background sessions remain out of scope until a
-  provider can prove their terminal attachment; turn off agent view meanwhile.
+- [ ] Add remaining unambiguous target defaults to everyday commands.
+  Close when the affected commands can infer yourself, the latest item,
+  or the only open item where appropriate.
+- [ ] Revisit automatic seat moves for Claude Code background sessions when
+  a provider can prove their terminal attachment.
 - [ ] Restart an exited Codex pane from outside. Close when Codex matches
   `member restart --fresh` for Claude Code without pane input.
 - [ ] Explain macOS Keychain refusals in `operator save`. Close when the
