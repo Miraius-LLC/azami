@@ -1,12 +1,12 @@
 # Tasks
 
-## 1. Qualify the evidence with the real Worker
+## 1. Qualify human ingress with the real Worker
 
-- [ ] 1.1 With disposable Claude Code 2.1.348, qualify one provider-managed background handoff while A and B are alive. Show the nomination bound to A's placement and B's exact launch, followed by an automatic B hook claim. Verify B's registered native socket, Member Prepare/Execute and a native Task and Message Receipt in the real Worker and Ledger, without Herdr or pane typing.
-- [ ] 1.2 Exercise two forks with no nomination, one nomination and racing claims, and contradictory provider evidence. Reject copied markers, wrong peers, stale source placement, a same-UUID resume, and a bg-spare without a valid claim record. Verify a nominated bg-spare can complete without source argv.
-- [ ] 1.3 Exercise B replacement just before final verification, Worker reconnection or restart with a stale grant, and response loss before and after commit. Verify read-only reconciliation at the original Command ID, one placement, and rejection of A's placement credentials and reservations after commit.
+- [ ] 1.1 Verify positive human origin and shared ordering at UserPromptSubmit through the real Worker in disposable Claude Code. Contrast local and background attach composer submits with framed Task and Message delivery, unframed native input and agent-driven turns. Verify B's marker, socket, ancestry, background launch and one normal Member command after the move. Require a supported provider path without Herdr before claiming Herdr-free support.
+- [ ] 1.2 Test A→B→A→B, two competing forks and reversed hook arrival, same-branch events advancing the order, same-UUID resume, bg-spare, and B replacement immediately before final verification. Reject stale evidence after Worker reconnect or restart and check that an unseen replacement cannot use B's authority.
+- [ ] 1.3 Reconcile lost responses before and after commit under the exact original Command ID. Verify one placement transition and one coordinator notice per committed move, including when the coordinator is the Member moving. Check that the notification's own turn cannot claim the seat.
 
-## 2. Verify the delivery race on both databases
+## 2. Verify delivery on both databases
 
-- [ ] 2.1 On SQLite and PostgreSQL, race old input admission and transfer in both orders through the real Worker and Server. Verify that definitive Task non-submission is the only Task replay path, unresolved and started attempts stay with A, and an old Receipt can only attach to its original Delivery.
-- [ ] 2.2 Verify a pending unadmitted Message notice moves once, preserving expiry, capacity, retry budget and next retry time. Verify admission-winning, expired and uncertain notices remain on A, Coordinator authority gains no Owner-only behavior, and B alone can take new admitted input after transfer.
+- [ ] 2.1 Run SQLite and PostgreSQL races through the real Worker and Server, including old CLI and admission on both sides of the commit. Verify that unfinished accepted, started or uncertain work remains fixed to the old attempt, and that late Receipts match only the original Delivery.
+- [ ] 2.2 Verify proven-unsent Task successors and unadmitted pending notice handoffs with the existing writer. Check original deadlines, slots, retry state, admission-winning and expired cases, and one current native Receipt. Verify existing Coordinator and Owner modes retain their current scope.

@@ -2,27 +2,25 @@
 
 ## Why
 
-Claude Code can continue an occupied conversation in a background fork
-while the original process still runs. The new process can receive
-native input, but copied history alone cannot designate the seat's next
-recipient.
+A person can continue talking in a Claude background fork while the
+original process still runs. Delivery needs to follow the conversation
+the person is using, including when they return to an earlier branch.
 
 ## What Changes
 
-- Verify a claim from the successor Claude session against a managed,
-  one-use nomination of that successor from the old placement's provider.
-- Transfer the same Member and Role on the same enrolled Node and fence
-  the old placement in one write. Use the verified background endpoint
-  for native input and keep older input evidence with the original attempt.
-- Qualify one managed Claude path through the real Worker and both
-  Ledger backends. A plain fork, resume or SessionStart event by itself
-  leaves the placement as it was.
+- Follow the newest verified human submission in the seated conversation's
+  lineage, using UserPromptSubmit with positive evidence of human ingress.
+  Task and Message delivery and other agent turns do not move a seat.
+- Keep the Member and Role on the same enrolled Node. Fence the old
+  placement and reservations in the same write, then notify the coordinator.
+- Qualify human-ingress evidence and background native delivery through
+  the real Worker and both Ledger backends before enabling this path.
 
 ## Capabilities
 
 ### New Capabilities
 
-- `continuation-seat-claim`: Transfer an occupied seat to one designated and verified Claude continuation.
+- `continuation-seat-claim`: Follow the latest verified human turn across branches of the seated conversation.
 
 ### Modified Capabilities
 
@@ -30,7 +28,7 @@ None.
 
 ## Impact
 
-Reuse the shared rebind writer, Worker observation and native input
-checks. Add one scoped authority for a nominated successor. Existing
-coordinator and Operator paths retain their current scope. Codex is
-outside this change.
+Reuse the shared rebind writer, Worker observations and native admission.
+Add a scoped authority for a verified human submission. Existing
+coordinator and Operator paths retain their scope. Codex is outside this
+change.

@@ -3,125 +3,112 @@
 ## Context
 
 The [isolated Claude trials](../../../docs/research/claude-seat-lineage.md)
-showed that A and its background fork B could both receive native input.
-A warm `bg-spare` child did not retain the source transcript in argv.
-The self-rebind trial (`bd8c70c1`) also found that a Bash descendant
-started in A could stay alive with A's marker after a session change.
-
-## Goals / Non-Goals
-
-Qualify one managed continuation on the same Node without an Operator
-credential or an extra human step. Preserve the same Member and Role and
-keep the delivery fences. Automatic adoption of arbitrary forks,
-cross-Node moves and Codex are outside scope.
+showed that both A and its background fork B could receive native input.
+In the [submission comparison](verification.md), stock Claude Code
+2.1.348 emitted the same UserPromptSubmit fields for interactive attach
+input and unframed native input. Only their opaque prompt IDs differed.
 
 ## Decisions
 
-### B claims an exact nomination
+### Follow the latest verified human submission
 
-A current managed provider may nominate one successor when it performs
-an explicit continuation of the seated A. The provider registers a
-single-use grant on its authenticated Worker path. It pins A's Team,
-Member, placement Event and launch generation, and the exact B target,
-launch generation and session. Tie B to the launch that the provider
-observed or started, including a verified spare claim if one was used.
-A second nomination for that placement cannot silently replace the
-first. Keep the grant short-lived and within the live Worker generation.
-It is scoped to this transfer and conveys no Member credential.
+A verified human UserPromptSubmit in branch B may move the seat from A
+to B. If the person later submits in A, the seat returns to A with a
+new placement Event. The same rule applies to sibling branches with a
+verified common ancestor in the original seated lineage. A person does
+not issue a separate rebind or ask an Operator. A provider nomination
+is not required.
 
-B makes the request. A provider-installed SessionStart hook with source
-`fork` or `resume` can request the nominated transfer when B becomes
-ready. An explicit `azami member rebind` from B's Bash can use the same
-claim path. Neither path chooses a Team, Member or target from arbitrary
-caller text. Early hook evidence can be associated with the live
-nomination until registration and the peer check agree. It cannot
-authorize a write before they agree.
+The hook establishes that a concrete prompt was submitted. Require
+positive ingress evidence that the submission came from the person's
+interactive composer or attach client. Bind it to the exact prompt ID
+and verified process generation and session. No Task, Message, agent
+turn or programmatic submission qualifies, even without an Azami
+Delivery frame. Startup, copied history, foreground status, unframed
+text, and last activity time do not establish human input. The first
+path stays disabled until a provider supplies the positive evidence
+and the isolated real Worker trial proves it. A provider may expose
+this provenance directly or a managed interactive entrance may
+produce it if it can tie the human submit to the exact accepted prompt.
+An unfiltered hook is insufficient.
 
-Verify the local caller's kernel peer and lineage under the exact B
-generation, B's distinct UUID marker and PID registration, the registered
-socket's kernel peer, the shared OS user and enrolled Node, and copied
-transcript ancestry from A. The hook source helps corroborate the
-transition. A background B can be under `bg-pty-host` or a claimed spare,
-even when it is outside A's launcher tree. Verify ancestry under B, not
-under A. Treat UID and PID as process evidence and transcript, argv,
-hook source and marker as corroboration inside the same-user trust
-boundary. This does not isolate malicious same-user code or identify
-the person using either session.
+### Verify lineage, caller and ordering
 
-An ordinary Bash invocation or SessionStart in B can demonstrate a live
-B, but cannot say which of two valid forks was designated by A. Reject a
-claim with no nomination or conflicting nomination evidence, regardless
-of which fork claims first or was last active. Reject a same-UUID resume
-in this qualification, since the old and new endpoints can share the
-same native ID. A full in-place replacement under the same UUID needs
-separate evidence and is outside this first path.
+Verify B's caller marker, PID registration, kernel socket peer, launch
+generation and live target under the same enrolled Node and OS user.
+Corroborate that B's transcript descends from the seated lineage.
+The background process may sit under `bg-pty-host` or a claimed spare.
+It need not descend from A's launcher. If multiple live processes reuse
+one UUID, withhold the move unless their exact input endpoints can be
+distinguished. For the initial qualification, concurrent same-UUID
+resume stays ineligible. This evidence is within the same-user trust
+boundary and does not identify which person used the account.
 
-### What the reported incident establishes
+Order verified submissions across the lineage with a common monotonic
+provider order at acceptance, scoped to the Node and source epoch.
+Never order by hook arrival, transcript timestamp or message delivery.
+Store the winning order under the placement writer, including a newer
+human submit on the current branch that needs no move. An older or
+replayed event cannot win after it. If order or provenance cannot be
+established across a Worker restart or reconnection, leave the seat at
+the committed placement until fresh, comparable evidence is available.
+Race two branches and delayed hooks in the acceptance tests.
 
-The reported background fork and later use of B fit the endpoint path
-we need to qualify, including a B outside A's original launcher. The
-reported stock launch did not supply an authenticated seat nomination.
-There is no verified record that its hook or an ordinary Bash invocation
-was a request to move this seat. The first version therefore cannot
-automatically or retroactively recover that existing incident. It could
-prevent the same failure for a future managed background continuation:
-the provider that launches B nominates it as part of the existing
-continuation action, and B's hook claims automatically. A stock
-unmanaged case still needs existing authorized recovery. Do not guess
-at historical intent from later activity or from the last available
-transcript.
+### What this means for the reported background fork
 
-### Commit and fence the old seat
+The reported human use of B while A was idle is exactly the behavior
+to follow. If the provider positively identifies the human prompt in B
+and verifies B's lineage and native endpoint, the next human turn
+would move the seat without extra steps. The stock recorded incident
+does not provide that provenance, so this design cannot claim a
+retroactive repair. The smallest missing piece is provenance at
+interactive submit, correlated to the hook for both the local and
+background attach cases. A provider without this evidence keeps the
+existing authorized recovery path.
 
-Use a capability-negotiated claim through shared Prepare/Execute and
-a narrow writer authority distinct from Member and Operator. Recheck
-the same Node, active enrollment, Team and old placement Event under
-the shared writer. The existing
+### Fence the transition with the shared writer
+
+Use a capability-negotiated, scoped claim through shared Prepare/Execute.
+Only this path may satisfy
 [`check_rebind`](../../../apps/server/src/workers/registry.rs#L836)
-requires A to be absent or changed. Keep that rule on existing paths.
-The claim path can instead prove the exact live nomination and B's
-full native-ready binding through the final observation guard. It may
-commit while A is alive. If B changes before the final observed check,
-reject. If an unseen change occurs, commit only the pinned B; neither
-credentials nor native admission may follow the newer session.
+with a newer verified human submission while A remains observable.
+Keep the existing authorization and loss checks on ordinary rebind.
+Under the same writer, verify the source placement, exact target and
+observation revision, lineage, and the latest ordered submission.
+Commit the new placement and fence the old placement's CLI access,
+offers and reservations. Retain the commit guard until the Ledger
+decides even if the request drops. If B changes before the final
+observed check, refuse; an unseen switch cannot grant authority or
+input to the unverified session. Reconcile using the original Command
+ID and exact committed intent, with no second write.
 
-Consume the grant with the placement write. Use the changed placement
-Event and recorded command range as durable evidence of consumption.
-In that same transaction
-retire A's old binding and reservations, and fence old Member Prepare,
-Execute, and input admission by its placement Event. A previously
-accepted write can win the writer before transfer. An old credential
-cannot write after it. Keep the guard through commit or rollback after
-a disconnect. A new Worker generation cannot reuse an old grant.
-After Worker replacement, retain durable outcomes, reject unproven
-grants, and require fresh current evidence and authorization for any new
-attempt. Reconcile uncertain completion by original Command ID and the
-exact committed intent from verified B. An absent result never grants
-permission to write again.
+### Keep existing delivery outcomes and notify the coordinator
 
-### Move only proven-unsent work
+The [shared rebind writer](../../../packages/storage/src/ledger/rebind.rs#L211)
+moves only a Task with definitive non-submission for the exact
+admission and safe ancestors. Admitted, unknown and started attempts
+stay in place with their genuine late Receipts. Old admissions that
+win before commit remain authoritative for their Deliveries. Use
+the same Owner notice routine for the scoped claim, without widening
+ordinary Coordinator authority. Move only the pending current notice
+with retained body, unelapsed deadline and no admission, once in the
+same transaction. Keep the same slot, deadline and retry state.
+The current branch receives eligible native input and notices through
+ordinary admission and current binding checks. Returning to A never
+revives a retired placement or attempt.
 
-Use the [shared rebind writer](../../../packages/storage/src/ledger/rebind.rs#L211)
-and preserve the Task lineage check. Link one successor only for a head
-with definitive non-submission for the exact admission and safe
-ancestors. Unsettled admission, unknown outcomes, started Tasks and
-their late Receipts remain with the original attempt. The Member keeps
-the Task and history. This path does not replay work or authorize
-reports from A. An admission that wins the same writer fence first
-remains authoritative for its original attempt.
+Register one coordinator notification per committed move, correlated
+to its placement Event and scoped to that Team. It identifies the
+Member and new placement without copying prompt text. Resolve the
+notification against the committed current coordinator seat, including
+the new branch when the moving Member is the coordinator. Replays do
+not create extra notices. Apply ordinary notice admission and Receipt
+rules. The notice's own turn and other Azami deliveries cannot move a
+seat.
 
-Allow the new claim authority to use the existing Owner notice-handoff
-routine; do not give it Owner authority or expand ordinary Coordinator
-rebind. Move only the current pending notice with a retained body,
-unelapsed deadline and no admission. Retire its predecessor and update
-the existing pointer in the placement transaction. Preserve its slot,
-deadline and retry budget and schedule. New input uses B's native
-socket after the ordinary binding and admission checks. Accept genuine
-late Receipts for A only against the original Delivery, admission,
-session and correlation.
+## Qualification boundary
 
-## Risks / Trade-offs
-
-The grant is the unproven provider dependency. Qualify it with a
-disposable managed background launch and the actual Worker and Ledger.
-Do not enable a plain fork hook or caller marker as an automatic grant.
+The existing background trial shows native reachability. Implement
+automatic movement only after qualifying trusted human provenance and
+order, with the actual Worker, native hook and both Ledger backends.
+Until then the current behavior stays available.
