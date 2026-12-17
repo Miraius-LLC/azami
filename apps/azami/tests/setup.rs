@@ -263,7 +263,7 @@ fn interactive_language_change_preserves_user_settings() {
     let (mut terminal, mut child) = interactive(root.path(), &["claude"]);
     let first = terminal.wait_output(&mut child, "Esc Cancel");
     assert!(first.contains("Language  [ English ]"), "{first}");
-    terminal.send(b"\x1b[C");
+    terminal.send(b"\x1b[A\x1b[C");
     let japanese = terminal.wait_output(&mut child, "Esc 中止");
     assert!(japanese.contains("言語  [ 日本語 ]"), "{japanese}");
     assert_eq!(fs::read_to_string(&config).unwrap(), initial);

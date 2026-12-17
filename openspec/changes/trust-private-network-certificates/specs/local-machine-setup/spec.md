@@ -115,19 +115,19 @@ and remain independent of the display language.
 - **WHEN** equivalent non-interactive setup runs request JSON with Japanese and English display preferences
 - **THEN** their JSON results and diagnostics have the same fields, values, and diagnostic text
 
-### Requirement: Choose the interactive setup language
+### Requirement: Choose and preserve interactive setup preferences
 
-Interactive setup SHALL place a Japanese or English selector first on
-the checklist, initialized by the shared CLI presentation resolver.
-Tab or either horizontal arrow SHALL switch the language of the screen.
-On Enter, setup SHALL use the selected language for the rest of the
-invocation and save a changed choice as the top-level `lang` in the
-existing user configuration. It SHALL preserve unrelated settings.
+Interactive setup SHALL initialize preferences using their existing
+resolution rules and save only confirmed changes through the user
+configuration writer. It SHALL preserve unrelated settings and leave
+preferences unchanged on cancellation or with `--yes`. The first field
+SHALL be the Japanese or English selector, initialized by the shared
+CLI resolver and saved as top-level `lang`.
 
 #### Scenario: Confirm or cancel a language change
 
-- **WHEN** the person switches the selector to the other language
-- **THEN** the checklist immediately uses that language
+- **WHEN** the person switches the selector with Tab or a horizontal arrow
+- **THEN** the checklist immediately uses that language and setup uses it for subsequent output
 - **AND** Enter saves the change while Esc leaves the file unchanged
 - **AND** confirming the initial choice leaves the configuration unchanged
 

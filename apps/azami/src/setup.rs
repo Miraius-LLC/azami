@@ -13,6 +13,8 @@ use azami_cli::{
 use serde::Serialize;
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
+mod preferences;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 mod terminal;
 
 #[derive(Clone, Copy, Serialize)]
@@ -201,7 +203,7 @@ pub(super) async fn run(
             components.push(Component::WorkerService);
         }
     }
-    let selected = if yes || (components.is_empty() && language_explicit) {
+    let selected = if yes {
         if !json {
             show_detection(&report, language);
         }
@@ -209,25 +211,22 @@ pub(super) async fn run(
     } else {
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         {
-            let Some((selected, chosen_language)) =
-                terminal::select(&components, language, !language_explicit)
+            let mut preferences = preferences::editable(language, language_explicit);
+            let selected = if components.is_empty() && preferences.is_empty() {
+                show_detection(&report, language);
+                Vec::new()
+            } else {
+                let Some(selected) = terminal::select(&components, &mut preferences, language)
                     .map_err(Failure::OutputFailed)?
-            else {
-                return Ok(());
+                else {
+                    return Ok(());
+                };
+                selected
             };
-            if chosen_language != language {
-                language = chosen_language;
-                let xdg = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from);
-                let home = std::env::var_os("HOME").map(PathBuf::from);
-                if let Err(error) = azami_config::save_user_language(
-                    xdg.as_deref(),
-                    home.as_deref(),
-                    language.tag(),
-                ) {
-                    eprintln!(
-                        "{}",
-                        Failure::SetupLanguageSave(error).terminal_report(language)
-                    );
+            language = preferences::display_language(&preferences, language);
+            for preference in preferences {
+                if let Err(error) = preference.save_if_changed() {
+                    eprintln!("{}", error.terminal_report(language));
                 }
             }
             selected
