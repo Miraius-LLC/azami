@@ -1775,3 +1775,169 @@ message ExecuteFormationEntryResponse {
     ManagedRestartStatus managed_restart = 20;
   }
 }
+
+// Short-code enrollment over verified HTTPS. Requires auth.code-enrollment.
+// Handshake carries no credential. Approval RPCs use the deployment Operator
+// bearer. Requester RPCs prove possession in their bodies.
+service CodeEnrollmentService {
+  rpc Start(StartCodeEnrollmentRequest) returns (StartCodeEnrollmentResponse);
+  rpc Poll(CodeEnrollmentProofRequest) returns (CodeEnrollmentResponse);
+  rpc Resume(CodeEnrollmentProofRequest) returns (CodeEnrollmentResponse);
+  rpc Preview(PreviewCodeEnrollmentRequest) returns (PreviewCodeEnrollmentResponse);
+  rpc Decide(DecideCodeEnrollmentRequest) returns (CodeEnrollmentResponse);
+  rpc ApprovalStatus(CodeEnrollmentApprovalStatusRequest) returns (CodeEnrollmentResponse);
+  rpc Complete(CompleteCodeEnrollmentRequest) returns (CodeEnrollmentResponse);
+  rpc Cancel(CodeEnrollmentProofRequest) returns (CodeEnrollmentResponse);
+  rpc CancelByOperator(CancelCodeEnrollmentByOperatorRequest) returns (CodeEnrollmentResponse);
+}
+
+// A per-scope SHA-256 digest of the exact bytes of the proposed bearer.
+// The Server binds the digest to its registry, origin, attempt and scope.
+message CodeEnrollmentCandidate {
+  EnrollmentScope scope = 1;
+  bytes bearer_digest = 2;
+}
+
+message StartCodeEnrollmentRequest {
+  // Stable caller-generated idempotency key. Reuse it only with the original input.
+  string start_id = 1;
+  // Secret 32 random bytes, generated and preserved by the requester.
+  bytes requester_proof = 2;
+  // One entry per requested scope. Reject duplicate or unknown scopes.
+  repeated CodeEnrollmentCandidate candidates = 3;
+  // Unverified display text supplied by the requester.
+  optional string device_label = 4;
+  // Worker replacement intent. A current Worker bearer may prove continuity
+  // on Start, or the Operator may explicitly approve this exact Node.
+  optional string replace_node_id = 5;
+}
+
+message StartCodeEnrollmentResponse {
+  oneof outcome {
+    StartedCodeEnrollment started = 1;
+    CodeEnrollmentRejection rejection = 2;
+  }
+}
+
+message StartedCodeEnrollment {
+  CodeEnrollmentAttempt attempt = 1;
+  // Sensitive values for the proven requester, returned only while pending.
+  optional string code = 2;
+  optional string verification_phrase = 3;
+}
+
+message CodeEnrollmentProofRequest {
+  oneof attempt {
+    string attempt_id = 1;
+    string start_id = 2;
+  }
+  // Original secret, not its digest.
+  bytes requester_proof = 3;
+}
+
+message PreviewCodeEnrollmentRequest {
+  // Sensitive short code supplied by the authenticated approver.
+  string code = 1;
+}
+
+message PreviewCodeEnrollmentResponse {
+  oneof outcome {
+    CodeEnrollmentPreview preview = 1;
+    CodeEnrollmentRejection rejection = 2;
+  }
+}
+
+message CodeEnrollmentPreview {
+  // Opaque handle bound to the exact attempt and approver. No phrase is returned.
+  string approval_handle = 1;
+  CodeEnrollmentAttempt attempt = 2;
+  optional string device_label = 3;
+}
+
+message DecideCodeEnrollmentRequest {
+  enum Decision {
+    DECISION_UNSPECIFIED = 0;
+    DECISION_APPROVE = 1;
+    DECISION_DENY = 2;
+  }
+  string approval_handle = 1;
+  Decision decision = 2;
+  // Required for approval. Only the phrase entered by the approver is sent.
+  optional string verification_phrase = 3;
+}
+
+message CodeEnrollmentApprovalStatusRequest {
+  string approval_handle = 1;
+}
+
+message CompleteCodeEnrollmentRequest {
+  CodeEnrollmentProofRequest proof = 1;
+  // Supply every requested scope in one RPC. The server activates all or none.
+  repeated CodeEnrollmentBearerProof candidates = 2;
+}
+
+message CodeEnrollmentBearerProof {
+  EnrollmentScope scope = 1;
+  // Secret exact bytes of the candidate bearer, never returned by the server.
+  bytes bearer = 2;
+}
+
+message CancelCodeEnrollmentByOperatorRequest {
+  string attempt_id = 1;
+}
+
+message CodeEnrollmentResponse {
+  oneof outcome {
+    CodeEnrollmentAttempt attempt = 1;
+    CodeEnrollmentRejection rejection = 2;
+  }
+}
+
+message CodeEnrollmentAttempt {
+  enum State {
+    STATE_UNSPECIFIED = 0;
+    STATE_PENDING = 1;
+    STATE_APPROVED = 2;
+    STATE_ACTIVE = 3;
+    STATE_DENIED = 4;
+    STATE_CANCELLED = 5;
+    STATE_EXPIRED = 6;
+    STATE_REVOKED = 7;
+  }
+  string attempt_id = 1;
+  string origin = 2;
+  State state = 3;
+  // Current code or completion/resume deadline, in Unix milliseconds.
+  int64 expires_at_unix_ms = 4;
+  repeated CodeEnrollmentEffect effects = 5;
+  // Server-directed delay before the next pending poll.
+  optional uint64 poll_after_ms = 6;
+}
+
+message CodeEnrollmentEffect {
+  EnrollmentScope scope = 1;
+  // Stable public credential ID, when assigned. Never a bearer.
+  optional string credential_id = 2;
+  // Allocated or explicitly selected Node for a Worker effect.
+  optional string node_id = 3;
+  bool replaces_existing_node = 4;
+}
+
+message CodeEnrollmentRejection {
+  enum Code {
+    CODE_UNSPECIFIED = 0;
+    CODE_INVALID_REQUEST = 1;
+    CODE_LOOKUP_REJECTED = 2;
+    CODE_REQUESTER_PROOF_REJECTED = 3;
+    CODE_CANDIDATE_PROOF_REJECTED = 4;
+    CODE_AUTHORITY_REJECTED = 5;
+    CODE_INTENT_CONFLICT = 6;
+    CODE_CAPACITY = 7;
+    CODE_SLOW_DOWN = 8;
+    CODE_RETRY_ALLOCATION = 9;
+    CODE_REGISTRY_UNAVAILABLE = 10;
+  }
+  Code code = 1;
+  // Delay before repeating the original request, when provided by the server.
+  optional uint64 retry_after_ms = 2;
+}
