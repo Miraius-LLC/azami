@@ -10,7 +10,7 @@ disable-model-invocation: true
 Start when asked from an unseated pane with an enrolled Worker: `azami team create '[TEAM NAME]' --formation '[FILE]' --seat '[ROLE]=[MEMBER]@[THIS PANE LABEL]'`. Repeat `--seat`. Use 1–63 lowercase ASCII letters or digits with single hyphens between groups. Names are unique per Operator among active Teams.
 Reserve `--operator` for authorized administration. Never seek or share credentials.
 
-Use Azami Messages and Tasks. Never send pane input.
+Use Messages and Tasks. Never send pane input.
 
 Verify your seat with `azami member show` and the Formation. Disambiguate with `--team` or the intended pane.
 
@@ -41,19 +41,17 @@ owning Operator if uncertain. A Report cannot substitute for a Receipt.
 
 Inspect uncertain Message writes with original IDs: `azami message write --team '[TEAM ID]' --command-id '[COMMAND ID]' </dev/null`. Omit the destination.
 
-- `azami message read` shows your latest received Message. Repeating a
-  `--history` page repeats its Messages. Get full IDs by adding `--json` to
-  the notice command or running `azami message read --history --team '[TEAM ID]' --json`.
+- `azami message read` shows the latest received Message. Rereading a `--history` page repeats it.
+  Full IDs: add `--json` to the notice command or use `azami message read --history --team '[TEAM ID]' --json`.
   Record work in Task Results.
-- Pipe a same-Team reply to `azami message write member '[FULL SENDER ID]' --team '[YOUR TEAM ID]'`.
-- Reply to another coordinator under your Operator with `azami message write '[SOURCE TEAM ID]' --team '[YOUR TEAM ID]'` (JSON `source_team_id`).
-- Announce to your Operator's other active coordinators with `azami message write --all --team '[YOUR TEAM ID]'`. Pipe the text and include a reply destination if needed.
+- Same-Team reply: `azami message write member '[FULL SENDER ID]' --team '[YOUR TEAM ID]'`.
+- Reply to another coordinator under your Operator: `azami message write '[SOURCE TEAM ID]' --team '[YOUR TEAM ID]'` (JSON `source_team_id`).
+- Announce to your Operator's other active coordinators with `azami message write --all --team '[YOUR TEAM ID]'`. Pipe the text. Add a reply destination if needed.
 
 ## Restore seats
 
 A user's normal prompt outside Azami can move the seat to a verified
 foreground Claude Code continuation. Check with `azami member show --team TEAM-ID`.
-Use manual recovery if needed.
 
 Recover with `azami member rebind MEMBER [TARGET]`. Omit TARGET
 to list candidates and copy the reference verbatim. Only for coordinator
