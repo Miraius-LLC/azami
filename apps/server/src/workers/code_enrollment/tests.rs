@@ -195,26 +195,33 @@ async fn enrollment_routes_only_advertise_on_tls_and_separate_operator_authority
         if attempt.state == code_enrollment_attempt::State::Approved)
     );
 
+    let complete_body = encode_proto(&CompleteCodeEnrollmentRequest {
+        proof: CodeEnrollmentProofRequest {
+            attempt: Some(code_enrollment_proof_request::Attempt::AttemptId(
+                started.attempt.attempt_id.clone(),
+            )),
+            requester_proof: vec![7; 32],
+            ..Default::default()
+        }
+        .into(),
+        candidates: vec![azami_protocol::azami::v1::CodeEnrollmentBearerProof {
+            scope: EnrollmentScope::Client.into(),
+            bearer: candidate.as_bytes().to_vec(),
+            ..Default::default()
+        }],
+        ..Default::default()
+    })
+    .unwrap();
+    storage.lose_next_prepared_commit_acknowledgement();
+    let unknown = rpc(&tls_origin, "CodeEnrollmentService/Complete")
+        .body(complete_body.clone())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(unknown.status(), reqwest::StatusCode::SERVICE_UNAVAILABLE);
+
     let complete_reply = rpc(&tls_origin, "CodeEnrollmentService/Complete")
-        .body(
-            encode_proto(&CompleteCodeEnrollmentRequest {
-                proof: CodeEnrollmentProofRequest {
-                    attempt: Some(code_enrollment_proof_request::Attempt::AttemptId(
-                        started.attempt.attempt_id.clone(),
-                    )),
-                    requester_proof: vec![7; 32],
-                    ..Default::default()
-                }
-                .into(),
-                candidates: vec![azami_protocol::azami::v1::CodeEnrollmentBearerProof {
-                    scope: EnrollmentScope::Client.into(),
-                    bearer: candidate.as_bytes().to_vec(),
-                    ..Default::default()
-                }],
-                ..Default::default()
-            })
-            .unwrap(),
-        )
+        .body(complete_body)
         .send()
         .await
         .unwrap()
@@ -226,7 +233,8 @@ async fn enrollment_routes_only_advertise_on_tls_and_separate_operator_authority
     let complete_reply: CodeEnrollmentResponse = decode_proto(&complete_reply).unwrap();
     assert!(
         matches!(complete_reply.outcome, Some(code_enrollment_response::Outcome::Attempt(attempt))
-        if attempt.state == code_enrollment_attempt::State::Active)
+        if attempt.state == code_enrollment_attempt::State::Active
+            && attempt.effects == started.attempt.effects)
     );
 
     let accepted = rpc(&tls_origin, "HandshakeService/Handshake")
@@ -278,4 +286,190 @@ async fn enrollment_routes_only_advertise_on_tls_and_separate_operator_authority
     );
     tls.abort();
     plain.abort();
+}
+
+#[tokio::test]
+async fn interrupted_replacement_retires_only_the_predecessor() {
+    use futures_util::StreamExt as _;
+    use registry::{Decision, Start};
+    use tokio::time::{sleep, timeout};
+
+    let dir = tempfile::tempdir().unwrap();
+    let url = format!(
+        "sqlite://{}?mode=rwc",
+        dir.path().join("ledger.db").display()
+    );
+    let storage = Arc::new(
+        Storage::open_ledger(&url, MigrationMode::Explicit)
+            .await
+            .unwrap(),
+    );
+    let authority = [31; 32];
+    let old = [32; 32];
+    let key = [33; 32];
+    let candidate = "replacement-worker-fixture-bearer";
+    let node = "node:replacement-fixture";
+    let context = || CodeContext {
+        origin: "https://worker.example:8443".into(),
+        source: "127.0.0.1".into(),
+        key,
+    };
+    let origin = context().origin;
+    storage
+        .configure_enrollment_registry(Some(&authority), None, Some(&key), false)
+        .await
+        .unwrap();
+    assert!(
+        storage
+            .create_worker_pairing(node, &origin, &[34; 32], Duration::from_secs(60))
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        storage
+            .redeem_worker_pairing(&origin, &[34; 32], &old)
+            .await
+            .unwrap(),
+        azami_storage::WorkerPairingOutcome::Enrolled(node.into())
+    );
+    let transport = Arc::new(
+        WorkerTransport::new(
+            Arc::clone(&storage),
+            Duration::from_secs(30),
+            ServerCredentialLifetimes::resolve(None, None).unwrap(),
+            crate::config::TokenHashes {
+                client: Some(authority),
+                worker: None,
+            },
+        )
+        .with_code_enrollment(Some(key), false),
+    );
+    let Reply::Started(started) = context()
+        .execute(
+            &storage,
+            Operation::Start(Start {
+                id: "replace",
+                candidates: vec![(Scope::Worker, digest(candidate))],
+                requester: [35; 32],
+                label: None,
+                replacement: Some(node.into()),
+                current_worker: Some(old),
+            }),
+        )
+        .await
+        .unwrap()
+        .unwrap()
+    else {
+        panic!("expected a replacement attempt");
+    };
+    let Reply::Preview(preview) = context()
+        .execute(
+            &storage,
+            Operation::Preview {
+                authority,
+                code: started.code.as_deref().unwrap(),
+            },
+        )
+        .await
+        .unwrap()
+        .unwrap()
+    else {
+        panic!("expected an approval preview");
+    };
+    context()
+        .execute(
+            &storage,
+            Operation::Decide {
+                authority,
+                handle: &preview.handle,
+                decision: Decision::Approve(started.phrase.as_deref().unwrap()),
+            },
+        )
+        .await
+        .unwrap()
+        .unwrap();
+
+    let request = CompleteCodeEnrollmentRequest {
+        proof: CodeEnrollmentProofRequest {
+            attempt: Some(code_enrollment_proof_request::Attempt::AttemptId(
+                started.attempt.id.clone(),
+            )),
+            requester_proof: vec![35; 32],
+            ..Default::default()
+        }
+        .into(),
+        candidates: vec![azami_protocol::azami::v1::CodeEnrollmentBearerProof {
+            scope: EnrollmentScope::Worker.into(),
+            bearer: candidate.as_bytes().to_vec(),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let connect = |generation, credential| {
+        transport.connections.connect_generation(
+            node,
+            generation,
+            Some(credential),
+            Default::default(),
+            Vec::new(),
+        )
+    };
+    connect("old", old);
+    let mut subscription = transport.connections.subscribe(node, "old").unwrap();
+
+    let observations = transport.connections.create_observations.read().await;
+    let caller = tokio::spawn({
+        let transport = Arc::clone(&transport);
+        let context = context();
+        let request = request.clone();
+        async move { transport.complete_code_operation(context, request).await }
+    });
+    timeout(Duration::from_secs(5), async {
+        while storage
+            .authenticate_worker(&origin, &digest(candidate))
+            .await
+            .unwrap()
+            .is_none()
+        {
+            sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    caller.abort();
+    assert!(matches!(caller.await, Err(error) if error.is_cancelled()));
+    drop(observations);
+    assert!(
+        timeout(Duration::from_secs(5), subscription.next())
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    // Simulate an old generation left in memory after an unconfirmed COMMIT.
+    connect("unretired", old);
+    let mut subscription = transport.connections.subscribe(node, "unretired").unwrap();
+    let Reply::Completed { attempt, .. } = transport
+        .complete_code_operation(context(), request.clone())
+        .await
+        .unwrap()
+        .unwrap()
+    else {
+        panic!("expected the original completion");
+    };
+    assert_eq!(attempt.id, started.attempt.id);
+    assert!(
+        timeout(Duration::from_secs(5), subscription.next())
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    connect("successor", digest(candidate));
+    transport
+        .complete_code_operation(context(), request)
+        .await
+        .unwrap()
+        .unwrap();
+    transport.connections.renew(node, "successor").unwrap();
 }

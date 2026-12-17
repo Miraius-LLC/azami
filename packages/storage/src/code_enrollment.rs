@@ -162,8 +162,13 @@ pub enum Reply {
     Attempt(Attempt),
     Completed {
         attempt: Attempt,
-        replaced_node: Option<String>,
+        replaced_worker: Option<ReplacedWorker>,
     },
+}
+
+pub struct ReplacedWorker {
+    pub node_id: String,
+    pub credential: Digest,
 }
 
 pub struct Registry<'a> {
@@ -295,7 +300,20 @@ impl Storage {
             operation.execute(request).await
         }
         .await;
-        tx.finish(result).await
+        match result {
+            Ok(Ok(reply)) => {
+                tx.commit_confirmed().await?;
+                #[cfg(feature = "test-fixtures")]
+                if self
+                    .lose_prepared_commit_ack
+                    .swap(false, std::sync::atomic::Ordering::AcqRel)
+                {
+                    return Err(LedgerError::CommitUnknown);
+                }
+                Ok(Ok(reply))
+            }
+            result => tx.finish(result).await,
+        }
     }
 
     pub async fn configure_enrollment_registry(
@@ -648,24 +666,26 @@ impl Operation<'_, '_> {
             proof.requester.is_some_and(|proof| row.binds(proof))
                 && (self.now < row.deadline || row.unapproved_code_expired())
         });
-        let recovery = valid
-            && row
-                .as_ref()
-                .is_some_and(|row| matches!(row.state, State::Approved | State::Active))
-            && matches!(
-                action,
-                RequesterAction::Resume | RequesterAction::Complete(_)
-            );
-        let (budget, subject) = if recovery {
-            (
-                db::Budget::Recover,
-                row.as_ref().ok_or(LedgerError::InvalidEvent)?.id.as_str(),
-            )
-        } else {
-            (db::Budget::Poll, self.registry.source)
-        };
-        if let Some(refusal) = self.budget(budget, subject).await? {
-            return Ok(Err(refusal));
+        if !valid || !matches!(action, RequesterAction::Cancel) {
+            let recovery = valid
+                && row
+                    .as_ref()
+                    .is_some_and(|row| matches!(row.state, State::Approved | State::Active))
+                && matches!(
+                    action,
+                    RequesterAction::Resume | RequesterAction::Complete(_)
+                );
+            let (budget, subject) = if recovery {
+                (
+                    db::Budget::Recover,
+                    row.as_ref().ok_or(LedgerError::InvalidEvent)?.id.as_str(),
+                )
+            } else {
+                (db::Budget::Poll, self.registry.source)
+            };
+            if let Some(refusal) = self.budget(budget, subject).await? {
+                return Ok(Err(refusal));
+            }
         }
         if !valid {
             return Ok(Err(Refusal::RequesterProofRejected));
@@ -711,6 +731,9 @@ impl Operation<'_, '_> {
         if !row.matches_candidates(&proofs) {
             return Ok(Err(Refusal::CandidateProofRejected));
         }
+        if row.state == State::Active {
+            return Ok(Ok(completed(&row)));
+        }
         if row.state != State::Approved {
             return Ok(Ok(Reply::Attempt(row.attempt())));
         }
@@ -742,10 +765,22 @@ impl Operation<'_, '_> {
         }
         row.state = State::Active;
         db::save(self.tx, &row, true).await?;
-        Ok(Ok(Reply::Completed {
-            attempt: row.attempt(),
-            replaced_node: row.record.replacement,
-        }))
+        Ok(Ok(completed(&row)))
+    }
+}
+
+fn completed(row: &Row) -> Reply {
+    Reply::Completed {
+        attempt: row.attempt(),
+        replaced_worker: row
+            .record
+            .replacement
+            .as_ref()
+            .zip(row.record.predecessor)
+            .map(|(node, credential)| ReplacedWorker {
+                node_id: node.clone(),
+                credential,
+            }),
     }
 }
 

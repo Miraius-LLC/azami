@@ -147,7 +147,7 @@ pub(crate) struct WorkerTransport {
     rebind_epoch: Option<String>,
     code_enrollment_key: Option<crate::config::TokenHash>,
     pub(crate) enrollment_recovery_required: bool,
-    admission: tokio::sync::Mutex<()>,
+    admission: Arc<tokio::sync::Mutex<()>>,
     server_phase: Option<tokio::sync::watch::Receiver<crate::ServerPhase>>,
 }
 
@@ -171,7 +171,7 @@ impl WorkerTransport {
             rebind_epoch: random_identifier().ok(),
             code_enrollment_key: None,
             enrollment_recovery_required: false,
-            admission: tokio::sync::Mutex::new(()),
+            admission: Arc::new(tokio::sync::Mutex::new(())),
             server_phase: None,
         }
     }
@@ -716,7 +716,8 @@ impl HandshakeService for WorkerTransport {
         };
         if let Some(worker) = request.worker.into_option() {
             let _admission = self.admission.lock().await;
-            let node_id = self.authenticate(&ctx).await?;
+            let (origin, credential) = request_credential(&ctx)?;
+            let node_id = self.authenticate_credential(origin, &credential).await?;
             let heartbeat = Duration::from_millis(worker.heartbeat_interval_ms);
             if !offered
                 .capabilities
@@ -734,9 +735,10 @@ impl HandshakeService for WorkerTransport {
             let generation = random_identifier()?;
             let _observations = self.connections.create_observations.write().await;
             let _ready = self.worker_connection_phase()?;
-            self.connections.connect(
+            self.connections.connect_generation(
                 &node_id,
                 &generation,
+                Some(credential),
                 worker.resources.into_option().unwrap_or_default(),
                 offered.capabilities,
             );

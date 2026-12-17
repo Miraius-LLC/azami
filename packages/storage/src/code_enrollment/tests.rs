@@ -247,6 +247,20 @@ async fn check_registry(url: &str) {
         attempt(call(&storage, "complete", Request::Resume(proof(winner_id))).await).state,
         State::Approved
     );
+    let invalid = || Proof {
+        lookup: Lookup::Attempt(winner_id),
+        requester: Some([99; 32]),
+    };
+    for _ in 0..30 {
+        assert!(matches!(
+            call(&storage, "cancel", Request::Cancel(invalid())).await,
+            Err(Refusal::RequesterProofRejected)
+        ));
+    }
+    assert!(matches!(
+        call(&storage, "cancel", Request::Cancel(invalid())).await,
+        Err(Refusal::Capacity(_))
+    ));
     assert_eq!(
         attempt(call(&storage, "cancel", Request::Cancel(proof(winner_id))).await).state,
         State::Cancelled

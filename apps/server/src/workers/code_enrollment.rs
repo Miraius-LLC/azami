@@ -16,8 +16,12 @@ use azami_protocol::azami::v1::{
     StartCodeEnrollmentResponse, StartedCodeEnrollment, code_enrollment_attempt,
     code_enrollment_proof_request, code_enrollment_rejection, decide_code_enrollment_request,
 };
-use azami_storage::code_enrollment::{
-    self as registry, Digest as CredentialDigest, Lookup, Proof, Reply, Request as Operation, Scope,
+use azami_storage::{
+    LedgerError, Storage,
+    code_enrollment::{
+        self as registry, Digest as CredentialDigest, Lookup, Proof, Reply, Request as Operation,
+        Scope,
+    },
 };
 use connectrpc::{
     ConnectError, Encodable, RequestContext, Response, ServiceRequest, ServiceResult,
@@ -42,12 +46,11 @@ impl WorkerTransport {
             .with_state(self)
     }
 
-    async fn code_operation(&self, ctx: &RequestContext, request: Operation<'_>) -> Result<Reply> {
+    fn code_context(&self, ctx: &RequestContext) -> Result<CodeContext> {
         let key = self
             .code_enrollment_key
-            .as_ref()
             .ok_or(registry::Refusal::RegistryUnavailable)?;
-        let origin = https_origin(ctx)?;
+        let origin = https_origin(ctx)?.to_owned();
         let source = ctx
             .extensions()
             .get::<ConnectInfo<SocketAddr>>()
@@ -55,31 +58,89 @@ impl WorkerTransport {
             .0
             .ip()
             .to_string();
-        let result = self
-            .storage
-            .code_enrollment(
-                registry::Registry {
-                    origin,
-                    source: &source,
-                    code_key: key,
-                },
-                request,
-            )
-            .await
-            .map_err(|_| registry::Refusal::RegistryUnavailable)?;
-        if let Ok(Reply::Completed {
-            replaced_node: Some(node),
-            ..
-        }) = &result
-        {
-            let _observations = self.connections.create_observations.write().await;
-            self.connections.revoke(node);
+        Ok(CodeContext {
+            origin,
+            source,
+            key,
+        })
+    }
+
+    async fn code_operation(
+        &self,
+        ctx: &RequestContext,
+        request: Result<Operation<'_>>,
+    ) -> std::result::Result<Result<Reply>, ConnectError> {
+        match request.and_then(|operation| Ok((self.code_context(ctx)?, operation))) {
+            Ok((context, operation)) => context.execute(&self.storage, operation).await,
+            Err(refusal) => Ok(Err(refusal)),
         }
-        result
+    }
+
+    async fn complete_code_operation(
+        &self,
+        context: CodeContext,
+        req: CompleteCodeEnrollmentRequest,
+    ) -> std::result::Result<Result<Reply>, ConnectError> {
+        let admission = Arc::clone(&self.admission).lock_owned().await;
+        let storage = Arc::clone(&self.storage);
+        let connections = Arc::clone(&self.connections);
+        // Once admitted, complete the write and retire the replaced credential
+        // even if the RPC stops waiting for its response.
+        tokio::spawn(async move {
+            let _admission = admission;
+            let operation = match complete(&req) {
+                Ok(operation) => operation,
+                Err(refusal) => return Ok(Err(refusal)),
+            };
+            let reply = context.execute(&storage, operation).await?;
+            if let Ok(Reply::Completed {
+                replaced_worker: Some(worker),
+                ..
+            }) = &reply
+            {
+                let _observations = connections.create_observations.write().await;
+                connections.revoke_credential(&worker.node_id, &worker.credential);
+            }
+            Ok::<_, ConnectError>(reply)
+        })
+        .await
+        .map_err(|_| ConnectError::internal("Enrollment completion task ended"))?
     }
 
     fn enrollment_authority(&self, ctx: &RequestContext) -> Result<CredentialDigest> {
         deployment_authority(self, ctx.headers()).ok_or(registry::Refusal::AuthorityRejected)
+    }
+}
+
+struct CodeContext {
+    origin: String,
+    source: String,
+    key: CredentialDigest,
+}
+
+impl CodeContext {
+    async fn execute(
+        &self,
+        storage: &Storage,
+        operation: Operation<'_>,
+    ) -> std::result::Result<Result<Reply>, ConnectError> {
+        match storage
+            .code_enrollment(
+                registry::Registry {
+                    origin: &self.origin,
+                    source: &self.source,
+                    code_key: &self.key,
+                },
+                operation,
+            )
+            .await
+        {
+            Ok(reply) => Ok(reply),
+            Err(LedgerError::CommitUnknown) => Err(ConnectError::unavailable(
+                "The enrollment operation outcome is unknown",
+            )),
+            Err(_) => Ok(Err(registry::Refusal::RegistryUnavailable)),
+        }
     }
 }
 
@@ -315,10 +376,10 @@ async fn outcome(
     ctx: RequestContext,
     operation: Result<Operation<'_>>,
 ) -> ServiceResult<CodeEnrollmentResponse> {
-    let reply = match operation {
-        Ok(operation) => transport.code_operation(&ctx, operation).await,
-        Err(error) => Err(error),
-    };
+    enrollment_response(transport.code_operation(&ctx, operation).await?)
+}
+
+fn enrollment_response(reply: Result<Reply>) -> ServiceResult<CodeEnrollmentResponse> {
     let outcome = match reply {
         Ok(Reply::Attempt(view) | Reply::Completed { attempt: view, .. }) => attempt(view).into(),
         Err(error) => rejection(error).into(),
@@ -350,10 +411,8 @@ impl CodeEnrollmentService for WorkerTransport {
         req: ServiceRequest<'_, StartCodeEnrollmentRequest>,
     ) -> ServiceResult<impl Encodable<StartCodeEnrollmentResponse> + Send + use<'a>> {
         let req = req.to_owned_message();
-        let reply = match start(&req, &ctx) {
-            Ok(request) => self.code_operation(&ctx, Operation::Start(request)).await,
-            Err(error) => Err(error),
-        };
+        let operation = start(&req, &ctx).map(Operation::Start);
+        let reply = self.code_operation(&ctx, operation).await?;
         let outcome = match reply {
             Ok(Reply::Started(started)) => StartedCodeEnrollment {
                 attempt: attempt(started.attempt).into(),
@@ -381,15 +440,13 @@ impl CodeEnrollmentService for WorkerTransport {
         req: ServiceRequest<'_, PreviewCodeEnrollmentRequest>,
     ) -> ServiceResult<impl Encodable<PreviewCodeEnrollmentResponse> + Send + use<'a>> {
         let req = req.to_owned_message();
-        let reply = match self.enrollment_authority(&ctx).and_then(|authority| {
+        let operation = self.enrollment_authority(&ctx).and_then(|authority| {
             Ok(Operation::Preview {
                 authority,
                 code: text(&req.code, 64)?,
             })
-        }) {
-            Ok(operation) => self.code_operation(&ctx, operation).await,
-            Err(error) => Err(error),
-        };
+        });
+        let reply = self.code_operation(&ctx, operation).await?;
         let outcome = match reply {
             Ok(Reply::Preview(preview)) => CodeEnrollmentPreview {
                 approval_handle: preview.handle,
@@ -455,8 +512,11 @@ impl CodeEnrollmentService for WorkerTransport {
         req: ServiceRequest<'_, CompleteCodeEnrollmentRequest>,
     ) -> ServiceResult<impl Encodable<CodeEnrollmentResponse> + Send + use<'a>> {
         let req = req.to_owned_message();
-        let _admission = self.admission.lock().await;
-        outcome(self, ctx, complete(&req)).await
+        let context = match self.code_context(&ctx) {
+            Ok(context) => context,
+            Err(refusal) => return enrollment_response(Err(refusal)),
+        };
+        enrollment_response(self.complete_code_operation(context, req).await?)
     }
 
     async fn cancel_by_operator<'a>(
