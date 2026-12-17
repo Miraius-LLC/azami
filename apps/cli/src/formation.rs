@@ -1876,13 +1876,11 @@ impl TaskReportsArgs {
                 restart: Self::first_page_command(request),
             };
         }
-        let command = format!(
-            "azami task read {} --team={} --page-size={} --page-token={}",
-            quote_shell_word(&request.assignment_id),
-            quote_shell_word(&request.run_id),
-            request.page_size,
-            quote_shell_word(&request.page_token),
-        );
+        let mut command = Self::first_page_command(request);
+        if !request.page_token.is_empty() {
+            command.push_str(" --page-token=");
+            command.push_str(&quote_shell_word(&request.page_token));
+        }
         Failure::TaskReportsRead { error, command }
     }
 

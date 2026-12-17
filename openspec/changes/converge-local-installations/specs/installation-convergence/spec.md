@@ -8,11 +8,11 @@ Keep local Worker and hook installations aligned with the selected installed exe
 
 ### Requirement: Preserve saved Worker installation intent
 
-Repeated `worker install` SHALL use the owned saved configuration, preserving executable entry, configuration path, working directory, Herdr socket, and environment including PATH. It SHALL reject conflicting explicit overrides and foreign or edited service definitions without changing them.
+Repeated `worker install` SHALL use the owned saved configuration, preserving executable entry, configuration path, working directory, Herdr socket, and the rest of the environment. Refreshing PATH follows the service-autostart contract. It SHALL reject conflicting explicit overrides and foreign or edited service definitions without changing them.
 
 #### Scenario: Ambient environment changes
 - **WHEN** installation is repeated with no explicit overrides and a different shell PATH or Herdr environment
-- **THEN** the saved settings remain authoritative and unchanged
+- **THEN** PATH is refreshed and the saved Herdr socket and other settings remain authoritative
 
 #### Scenario: Explicit configuration conflicts
 - **WHEN** installation specifies a value different from the saved configuration or encounters an edited service definition
@@ -20,7 +20,7 @@ Repeated `worker install` SHALL use the owned saved configuration, preserving ex
 
 ### Requirement: Preserve process state on first-stage repeat installation
 
-In stage 1, repeating registration for an owned Worker SHALL report its current state without starting or restarting it. A stopped Worker SHALL be reported with guidance to explicit restart. An identical registration SHALL stay unchanged even when Herdr is unavailable.
+In stage 1, repeating registration for an owned Worker with the same filtered PATH SHALL report its current state without starting or restarting it. A stopped Worker SHALL be reported with guidance to explicit restart. An identical registration SHALL stay unchanged even when Herdr is unavailable.
 
 #### Scenario: Same build and same registration
 - **WHEN** installation is repeated for the same build and saved settings

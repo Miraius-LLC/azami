@@ -409,7 +409,11 @@ fn member_verification_has_localized_value_free_guidance_and_parseable_commands(
         assert_eq!(localized.next_commands, diagnostic.next_commands);
         assert_eq!(localized.code, code);
         assert_eq!(localized.exit_code, exit);
-        assert!(!localized.retry_safe);
+        let retry_safe = matches!(
+            failure,
+            Failure::MemberConnection(ClientError::MemberBinding(Stage::ObservationUnavailable))
+        );
+        assert_eq!(localized.retry_safe, retry_safe);
         crate::Cli::try_parse_from(next.split_whitespace()).unwrap();
 
         let mut output = Vec::new();
@@ -419,9 +423,9 @@ fn member_verification_has_localized_value_free_guidance_and_parseable_commands(
             json!({
                 "code": code,
                 "exit_code": exit,
-                "retry_safe": false,
+                "retry_safe": retry_safe,
                 "message": diagnostic.message,
-                "next_commands": [next, "azami worker --help"],
+                "next_commands": if retry_safe { vec![next] } else { vec![next, "azami worker --help"] },
                 "diagnostic": { "reason": reason },
             })
         );

@@ -279,7 +279,7 @@ cli-member-no-pane = この端末には Herdr の窓情報がなく、観察に�
 cli-read-unseated-operator = この端末には、この読み取りに使える確認済みの Member の席がありません。着席しているエージェントの窓で実行するか、Operator の資格情報を設定した端末で --operator を指定してください。
 cli-read-unseated-operator-team = この端末には、この読み取りに使える確認済みの Member の席がありません。着席しているエージェントの窓で実行するか、Operator の資格情報を設定した端末で --operator と Team を明示してください。
 cli-read-unseated-operator-member = この端末には、この読み取りに使える確認済みの Member の席がありません。着席しているエージェントの窓で実行するか、Operator の資格情報を設定した端末で --operator、Team、self 以外の Member を明示してください。
-cli-member-observation-unavailable = 窓とエージェントのセッションの最新の観察がないため、Member の着席確認は観察段階で止まりました。この機械の管理下の Worker は azami worker status で、手動で起動した Worker はその出力で確認してください。
+cli-member-observation-unavailable = 窓とエージェントのセッションの最新の観察がないため、Member の着席確認は観察段階で止まりました。この機械の管理下の Worker は azami worker status で、手動で起動した Worker はその出力で確認してください。観測が戻ったら同じコマンドを再実行してください。
 cli-member-observation-missing = 選択した Herdr の観察で、この窓を確認できませんでした。azami worker status を実行し、表示された Herdr の socket と、この窓があるセッションの socket を比べてください。
 cli-member-binding-changed = 確認中に観察された結び付きが変わったため、Member の席の確認が止まりました。その窓でエージェントと一度やり取りしてから、azami member show で席を確認してください。
 cli-member-caller-session-mismatch = この Claude Code の会話が、Herdr が窓で観測した会話と異なるため、席を選べません。正しい窓にいる場合は、Herdr の観測が更新されるのを待ち、同じ窓で azami member show を実行してください。窓が違う場合は、人に正しい窓から会話を再開してもらってください。
@@ -340,6 +340,7 @@ cli-error-coordinator-role-required = 配席案では Coordinator Role に担当
 
 cli-error-service-manager-unavailable = ログイン用のサービス管理機能を利用できません。サービス管理機能が利用できる、ログインした本人のセッションで実行してください。
 
+cli-error-service-worker-path-empty = この端末の PATH には利用できる絶対パスがありません。Worker に使わせたい PATH の端末で azami worker install を実行してください。
 cli-error-service-configuration-invalid = サービスの設定が正しくありません。実行ファイル、設定、実行時ファイルの絶対パスを確認してください。
 
 cli-error-service-definition-conflict = サービスのファイルまたは登録内容が所有記録と一致しません。変更する前に確認してください。 worker start への切り替え前に登録した場合は、以前の binary で azami worker uninstall を実行し、今の binary で azami worker install を実行してください。この確認を避けるために登録ファイルを編集しないでください。
@@ -360,7 +361,7 @@ cli-error-service-foreground-worker = 手動で起動した Worker が動いて�
 cli-error-service-provider-unavailable = 選んだ Herdr socket が利用できないか、Herdr として応答しませんでした。その場所で Herdr を起動してから登録してください。
 cli-error-service-provider-pane-unverified = 既定の Herdr socket で現在の窓を確認できなかったため、Worker の登録前に停止しました。この窓がある Herdr セッションの socket を確認し、そのパスを AZAMI_WORKER_PROVIDER_SOCKET に指定して azami worker install を実行してください。
 
-cli-command-worker-install = ユーザーセッションへのログイン時に登録済みの Worker を起動します。
+cli-command-worker-install = ログイン時の Worker 起動を登録するか、保存済みの PATH を更新します。
 
 cli-command-worker-status = 登録したサービス、プロセス、ログを確認します。
 
@@ -533,9 +534,11 @@ cli-error-member-add-missing-target = 空き Role を埋めるには ROLE@LABEL 
 cli-option-add = 空いた Role だけに、自動生成した Member ID で追加します。ROLE@LABEL を複数指定できます。
 
 cli-service-codex = Codex の場所（保存済みの service 環境）
-cli-service-saved-path = 保存済みの PATH を使います。変更するには azami worker uninstall の後、使いたい端末で azami worker install を実行してください。
-cli-service-codex-unavailable = 保存済み PATH に利用できる Codex queue コマンドがありません。登録は続けられますが、Codex の窓へは届きません。codex と必要な実行ファイルを PATH で使えるようにして、azami worker uninstall、azami worker install を実行してください。
-cli-service-minimal-path = 保存済み PATH はシステムのディレクトリだけです。それ以外の場所のツールを使うには、azami worker uninstall の後、使いたい端末で azami worker install を実行してください。
+cli-service-path-restart = 新しい PATH を保存しました。稼働中の Worker に反映するには azami worker restart を実行してください。
+cli-service-path-next-start = 新しい PATH を保存しました。次に Worker を起動したときに反映します。
+cli-service-saved-path = 保存済みの PATH を使います。変更するには、使いたい端末で azami worker install を実行してください。
+cli-service-codex-unavailable = 保存済み PATH に利用できる Codex queue コマンドがありません。登録は続けられますが、Codex の窓へは届きません。codex と必要な実行ファイルを PATH で使えるようにして、azami worker install を実行してください。
+cli-service-minimal-path = 保存済み PATH はシステムのディレクトリだけです。それ以外の場所のツールを使うには、使いたい端末で azami worker install を実行してください。
 
 cli-error-team-not-found = Team が見つかりません。Team ID とサーバーの接続先を確認してください。
 
@@ -938,11 +941,11 @@ herdr-picker-edit-help = Enter 適用  ·  Esc 戻る
 herdr-picker-review-help = Esc 戻る
 herdr-picker-review-resize = すべての席を確認できるよう、窓を広げてください。
 herdr-picker-teams-help = ↑↓ 選択  Enter 詳細  R 更新  M 続き  Tab タブ  Esc 閉じる
-herdr-picker-file = Formation TOML
+herdr-picker-file = チームの定義ファイル
 herdr-picker-name = チーム名
 herdr-picker-team-id = チーム ID
 herdr-picker-roles = 役割
-herdr-picker-workspace = ワークスペース
+herdr-picker-workspace = 開いている場所
 herdr-picker-coordinator = 司令塔
 herdr-picker-ready = 準備完了
 herdr-picker-identity-pending = 識別待ち
@@ -955,13 +958,13 @@ herdr-picker-no-panes = 窓の観測がありません。Worker の接続を確�
 herdr-picker-pending-help = この窓のエージェントを一度操作し、R を押してください。
 herdr-picker-stale-help = この窓の Worker の接続を確かめて R を押してください。
 herdr-picker-unavailable-help = この窓の Worker とエージェントを確かめて R を押してください。
-herdr-picker-connect = Operator で接続できません。設定と Azami の Operator の準備を確認し、開き直してください。
+herdr-picker-connect = チーム一覧を開けません。設定タブでサーバーと Operator の資格情報を確認してください。
 herdr-picker-incompatible = サーバーがこの読み取りに対応していません。Azami の版を揃えて R を押してください。
 herdr-picker-denied = この Operator に読み取り権限がありません。再試行の前に設定したアカウントを確かめてください。
 herdr-picker-read-error = サーバーから一覧を読み取れませんでした。接続を確かめて R を押してください。
 herdr-picker-changed = 選んだ席の観測が変わりました。変わっていない選択は残っています。席を確認してください。
-herdr-picker-file-error = 有効な Formation TOML を読み込めません。F を押し、ファイルと役割の定義を確認してください。
-herdr-picker-required = Formation TOML とチーム名が必要です。F と N を使ってください。
+herdr-picker-file-error = 有効なチームの定義ファイルを読み込めません。F を押し、ファイルと役割の定義を確認してください。
+herdr-picker-required = チームの定義ファイルと名前が必要です。F と N を使ってください。
 herdr-picker-conflict = 同じ役割か窓が複数選ばれています。重複する選択を直してください。
 herdr-picker-coordinator-required = 司令塔が空席です。準備済みの窓を割り当ててください。
 herdr-picker-review = 最初の着席を確認
@@ -975,10 +978,14 @@ herdr-picker-endpoint = サーバー
 herdr-picker-endpoint-help = Azami の利用者設定で server_url を設定するか、AZAMI_SERVER_URL を設定して開き直してください。
 herdr-picker-source = サーバー設定元
 herdr-picker-language = 表示言語
-herdr-picker-authority = 権限
+herdr-picker-language-en = 英語
+herdr-picker-language-ja = 日本語
+herdr-picker-shortcut = 開くキー（Herdr の設定）
+herdr-picker-shortcut-unknown = Herdr のキー設定を読み取れません。
+herdr-picker-authority = 接続に使う資格
 herdr-picker-operator = Operator
-herdr-picker-operator-missing = Operator の準備が必要
-herdr-picker-keyless = キーなしで開く: herdr plugin action invoke azami.open
+herdr-picker-operator-missing = 接続先を確認し、端末で azami operator save を実行して開き直してください。
+herdr-picker-keyless = コマンドで開く　herdr plugin action invoke azami.open
 herdr-picker-binding = キーを割り当てる場合は Herdr で未使用のキーに azami.open を指定してください。
 cli-error-task-close-input-unresolved =
     まだ閉じられません。この Task がメンバーの窓に届いたかを確認できていません。下のコマンドで Receipt を確かめ、記録されていたら同じコマンドをもう一度実行してください。
@@ -1065,3 +1072,17 @@ cli-error-managed-restart-work-unresolved = この席に未完了の仕事か結
 cli-details-agent = 対象と権限: agent run は今の端末で Claude Code を起動します。Team の席は不要です。
 cli-command-member-restart = 利用者が Claude Code を終了した後、新しい会話を開きます。
 cli-option-restart-command-id = 選んだ Team の元の依頼を照会します。新しい会話は起動しません。
+
+cli-command-operator = 設定したサーバーの Operator トークンを手元で管理します。
+cli-command-operator-save = 標準入力からトークンを読み、設定したサーバー用に保存します。端末での入力は表示しません。
+cli-command-operator-forget = 設定したサーバー用に保存したトークンを削除します。
+cli-operator-saved = { $origin } の Operator トークンをキーリングに保存しました。
+cli-operator-saved-cleanup-unconfirmed = { $origin } の Operator トークンをキーリングに保存しました。古い保護ファイルの片付けは未確認です。キーリングを使えないときは古い値が選ばれる場合があります。HOME または絶対パスの XDG_DATA_HOME と保存先を確認し、キーリングにアクセスできる状態で azami operator save を再実行してください。
+cli-operator-saved-protected-file = { $origin } の Operator トークンを保護ファイルに保存しました。キーリングに再びアクセスできると、古いキーリングの値が優先される場合があります。置き換えるには、キーリングにアクセスできるセッションで azami operator save を実行してください。
+cli-operator-forgotten = { $origin } の保存済み Operator トークンをキーリングと保護ファイルから削除しました。
+cli-error-operator-token-invalid = 空白や制御文字を含まないトークンを入力してください。
+cli-error-operator-credential-save-unconfirmed = キーリングへの保存を確認できませんでした。再試行する前にキーリングを確認してください。
+cli-error-operator-credential-save-failed = Operator トークンを保存できませんでした。キーリングへのアクセスと、手元の資格情報の保存先の権限を確認してください。
+cli-error-operator-keyring-removal-unconfirmed = 保護ファイルは削除済みです。キーリングからの削除は未確認です。キーリングにアクセスできるセッションで azami operator forget を再実行してください。
+cli-error-operator-file-removal-unconfirmed = キーリングは削除済みです。保護ファイルの削除は未確認です。HOME または絶対パスの XDG_DATA_HOME と保存先を確認し、azami operator forget を再実行してください。
+cli-error-operator-credential-forget-unconfirmed = キーリングと保護ファイルの両方で削除は未確認です。HOME または絶対パスの XDG_DATA_HOME と保存先を確認し、キーリングにアクセスできる状態で azami operator forget を再実行してください。

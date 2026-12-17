@@ -2511,6 +2511,54 @@ fn empty_worker_input_is_actionable_without_connecting() {
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn noninteractive_operator_leaves_the_saved_store_unopened() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let fixture = ServerConfigFixture::new("operator-no-tty");
+    let store = fixture.0.join("data/azami/credentials");
+    std::fs::create_dir_all(&store).unwrap();
+    std::fs::set_permissions(&store, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let result = fixture
+        .azami()
+        .args(["--json", "team", "list", "--operator"])
+        .env(
+            "AZAMI_SERVER_URL",
+            "https://noninteractive-operator-fixture.example.test",
+        )
+        .stdin(std::process::Stdio::null())
+        .output()
+        .unwrap();
+    assert_eq!(result.status.code(), Some(12), "{result:?}");
+    let error: serde_json::Value = serde_json::from_slice(&result.stderr).unwrap();
+    assert_eq!(error["diagnostic"]["reason"], "missing_local_credential");
+    let explain = || {
+        let mut command = fixture.azami();
+        command
+            .args(["--json", "config", "explain"])
+            .env(
+                "AZAMI_SERVER_URL",
+                "https://noninteractive-operator-fixture.example.test",
+            )
+            .stdin(std::process::Stdio::null());
+        command
+    };
+    for (token, expected) in [
+        (None, serde_json::Value::Null),
+        (Some("fixture-token"), serde_json::json!("environment")),
+    ] {
+        let mut command = explain();
+        if let Some(token) = token {
+            command.env("AZAMI_TOKEN", token);
+        }
+        let output = command.output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(result["result"]["credential_source"], expected);
+    }
+}
+
 #[test]
 fn worker_start_and_join_reject_invalid_timing_before_using_credentials() {
     let fixture = ServerConfigFixture::new("worker-invalid-timing");
@@ -3175,6 +3223,119 @@ mod worker_connection {
             }
             self.listeners.start(&self.config).await
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn operator_save_and_forget_use_the_disposable_headless_store() {
+        use super::pairing_terminal::Terminal;
+        use tokio::io::AsyncWriteExt as _;
+
+        let fixture = ServerFixture::new("operator-save");
+        let server = fixture.start().await;
+        let invoke = |args: &[&str]| {
+            let mut command = tokio::process::Command::from(fixture.directory.azami());
+            command
+                .args(["--lang", "en", "--json"])
+                .args(args)
+                .env("AZAMI_SERVER_URL", &fixture.origin)
+                .env(
+                    "XDG_RUNTIME_DIR",
+                    fixture.directory.0.join("no-session-bus"),
+                )
+                .kill_on_drop(true);
+            command
+        };
+        let save = |input: &'static str| {
+            let mut command = invoke(&["operator", "save"]);
+            async move {
+                let mut child = command
+                    .stdin(std::process::Stdio::piped())
+                    .stdout(std::process::Stdio::piped())
+                    .stderr(std::process::Stdio::piped())
+                    .spawn()
+                    .unwrap();
+                child
+                    .stdin
+                    .take()
+                    .unwrap()
+                    .write_all(input.as_bytes())
+                    .await
+                    .unwrap();
+                child.wait_with_output().await.unwrap()
+            }
+        };
+        let diagnostic = |output: &std::process::Output| {
+            serde_json::from_slice::<serde_json::Value>(&output.stderr).unwrap()
+        };
+
+        let output = save(OPERATOR).await;
+        assert!(output.status.success(), "{output:?}");
+        assert!(!String::from_utf8_lossy(&output.stdout).contains(OPERATOR));
+        assert!(output.stderr.is_empty(), "{output:?}");
+        let result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(result["result"]["operation"], "saved");
+        assert_eq!(result["result"]["origin"], format!("{}/", fixture.origin));
+        assert_eq!(result["result"]["source"], "protected_file");
+        assert_eq!(result["result"]["keyring_may_override"], true);
+
+        let output = save("invalid fixture credential").await;
+        assert_eq!(diagnostic(&output)["code"], "operator_token_invalid");
+        assert!(!String::from_utf8_lossy(&output.stderr).contains("invalid fixture credential"));
+
+        let reference = "op://fixture/item/token";
+        let output = save(reference).await;
+        let error = diagnostic(&output);
+        assert_eq!(error["code"], "client_authentication_failed");
+        assert_eq!(error["next_commands"][0], "azami operator save --help");
+        assert!(error["message"].as_str().unwrap().contains("1Password"));
+        assert!(!String::from_utf8_lossy(&output.stderr).contains(reference));
+
+        let operator = ["team", "list", "--operator"];
+        let output = invoke(&operator).output().await.unwrap();
+        assert_eq!(
+            diagnostic(&output)["diagnostic"]["reason"],
+            "missing_local_credential"
+        );
+        let terminal = Terminal::new();
+        let output = invoke(&operator)
+            .stdin(terminal.slave.try_clone().unwrap())
+            .output()
+            .await
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let output = invoke(&operator)
+            .env("AZAMI_TOKEN", OPERATOR)
+            .output()
+            .await
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let output = invoke(&operator)
+            .stdin(terminal.slave.try_clone().unwrap())
+            .env("AZAMI_TOKEN", "synthetic-invalid-override")
+            .output()
+            .await
+            .unwrap();
+        assert_eq!(output.status.code(), Some(12), "{output:?}");
+
+        let output = invoke(&["operator", "forget"]).output().await.unwrap();
+        assert_eq!(
+            diagnostic(&output)["code"],
+            "operator_keyring_removal_unconfirmed"
+        );
+        let error = diagnostic(&output);
+        assert_eq!(error["credential_removal"]["keyring"], "unconfirmed");
+        assert_eq!(error["credential_removal"]["protected_file"], "cleared");
+        let output = invoke(&operator)
+            .stdin(terminal.slave.try_clone().unwrap())
+            .output()
+            .await
+            .unwrap();
+        assert_eq!(
+            diagnostic(&output)["diagnostic"]["reason"],
+            "missing_local_credential"
+        );
+        server.abort();
     }
 
     #[cfg(unix)]
