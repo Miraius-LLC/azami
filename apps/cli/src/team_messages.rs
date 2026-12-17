@@ -191,6 +191,7 @@ impl MessageFailure {
             Error::Unknown => "cli-message-unknown",
             Error::OutcomeUnavailable => "cli-message-unavailable-outcome",
             Error::NotFound => "cli-message-not-found",
+            Error::FullIdRequired if self.lookup => "cli-message-lookup-full-id-required",
             Error::FullIdRequired => "cli-message-full-id-required",
             Error::BodyMissing => "cli-message-body-missing",
             Error::Page => "cli-message-page-invalid",
