@@ -1066,16 +1066,16 @@ async fn plan(
 }
 
 #[derive(Serialize)]
-struct Status {
+pub(super) struct Status {
     component: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
-    install_outcome: Option<InstallOutcome>,
+    pub(super) install_outcome: Option<InstallOutcome>,
     path_updated: bool,
     manager: &'static str,
     installed: bool,
-    loaded: bool,
+    pub(super) loaded: bool,
     enabled: Option<bool>,
-    readiness: &'static str,
+    pub(super) readiness: &'static str,
     executable_entry: Option<PathBuf>,
     selected_build: Option<String>,
     running_build: Option<Build>,
@@ -1084,7 +1084,7 @@ struct Status {
     startup_mode: &'static str,
     boot_start: Option<bool>,
     login_required: Option<bool>,
-    state: String,
+    pub(super) state: String,
     pid: Option<u32>,
     provider_availability: &'static str,
     server_connection: &'static str,
@@ -1416,15 +1416,11 @@ pub(super) async fn inspect_setup_state() -> Result<(), Failure> {
     }
 }
 
-pub(super) async fn setup_install(
-    action: &WorkerCommand,
-) -> Result<Option<InstallOutcome>, Failure> {
+pub(super) async fn setup_install(action: &WorkerCommand) -> Result<Status, Failure> {
     let paths = service_paths()?;
     let manager = systemd::NativeManager(paths.platform);
     let path = std::env::var_os("PATH");
-    apply_action(&paths, &manager, None, action, None, path.as_deref())
-        .await
-        .map(|status| status.install_outcome)
+    apply_action(&paths, &manager, None, action, None, path.as_deref()).await
 }
 
 pub(super) fn setup_definition() -> Option<PathBuf> {

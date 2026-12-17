@@ -47,7 +47,9 @@ Interactive setup SHALL offer short-code registration for missing roles at
 the confirmed Server. It SHALL start enrollment only after the user confirms
 the Server and selects a role. It SHALL offer the original scopes of a
 pending attempt for that Server. Non-interactive setup SHALL provide
-standalone guidance for outstanding registration.
+standalone guidance for outstanding registration using local credentials
+and pending records. Registration checks SHALL use credentials scoped to
+the confirmed origin.
 
 #### Scenario: Installers partially fail before registration
 
@@ -67,7 +69,12 @@ standalone guidance for outstanding registration.
 #### Scenario: Finish a non-interactive installation
 
 - **WHEN** a script runs `azami setup --yes` and a role still needs registration
-- **THEN** setup identifies the next standalone command and exits without starting a registration attempt
+- **THEN** setup identifies the next standalone command from local state without contacting the Server for registration
+
+#### Scenario: Select a different Server
+
+- **WHEN** an Operator environment token belongs to the configured Server and the person enters a different Server
+- **THEN** setup does not use that token to check registration at the entered Server
 
 ### Requirement: Select setup mode and target explicitly
 
