@@ -242,6 +242,11 @@ fn localize(mut command: Command, catalog: &Catalog, parent: Option<&str>) -> Co
             Some("NAME-OR-ID" | "TEAM") => "team",
             Some("TEAM-ID") => "run",
             Some("MEMBER") => "member",
+            Some("TASK")
+                if parent == Some("task") && matches!(name.as_str(), "read" | "write" | "wait") =>
+            {
+                "task-reference"
+            }
             Some("TASK") => "task",
             Some("DESTINATION") if parent == Some("message") && name == "write" => {
                 "message-destination"

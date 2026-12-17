@@ -140,6 +140,9 @@ pub enum Failure {
     MemberAddMixedModes,
     MemberAddMissingTarget,
     TaskSelection(crate::task_selection::SelectionError),
+    TaskFullIdRequired {
+        next: String,
+    },
     InvalidArguments,
     ParseArguments(Box<crate::ParseDiagnostic>),
     MissingOperatorCredential,
@@ -416,6 +419,20 @@ impl FailureReport<'_> {
 }
 
 impl Failure {
+    /// Recover a short Task selector using the original Team, when supplied.
+    #[must_use]
+    pub fn task_full_id_required(team: &str) -> Self {
+        let next = if team.is_empty() {
+            "azami member show".to_owned()
+        } else {
+            format!(
+                "azami task list --team={} --all --json",
+                crate::quote_shell_word(team)
+            )
+        };
+        Self::TaskFullIdRequired { next }
+    }
+
     pub fn task_wait_timeout(command: String) -> Self {
         Self::TaskWaitTimeout {
             command,
@@ -664,6 +681,7 @@ impl Failure {
                 "azami task create --help",
                 2,
             ),
+            Self::TaskFullIdRequired { next } => ("task_full_id_required", false, next.as_str(), 5),
             Self::TaskSelection(error) => (error.code(), false, "azami task list", 2),
             Self::MemberSelection(error) => (error.code(), false, "azami member show", 2),
             Self::UnseatedRead {

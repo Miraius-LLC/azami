@@ -40,8 +40,8 @@ Before retrying, check the original Receipt in `azami team show`. If still uncer
 
 Inspect an uncertain Message write with its original IDs: `azami message write --team '[TEAM ID]' --command-id '[COMMAND ID]' </dev/null`. Omit the destination. An empty pipe is insufficient.
 
-- List Messages with `azami message read --team '[YOUR TEAM ID]'`. Supply the Message ID to read its body. Keep work outcomes in Task Results.
-- Reply on your Team with `azami message write member --member '[SENDER ID]' --team '[YOUR TEAM ID]'`.
+- Use the notified Message command. If its short ID fails, page `azami message read --team '[YOUR TEAM ID]' --json` for the full ID. Keep work outcomes in Task Results.
+- Reply on your Team by piping text to `azami message write member '[SENDER ID]' --team '[YOUR TEAM ID]'`.
 - Reach another Team's coordinator under the same Operator with `azami message write '[OTHER TEAM ID]' --team '[YOUR TEAM ID]'`.
 - Pipe announcements to `azami message write --all --team '[YOUR TEAM ID]'` for your Operator's other active coordinators. Announcements have no reply mechanism. Include a reply destination if needed.
 

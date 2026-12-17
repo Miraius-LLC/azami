@@ -1316,18 +1316,28 @@ enum ReportType {
 pub struct ReportArgs {
     #[command(flatten)]
     pub actor: MemberArgs,
-    /// Select the Task by its ID.
+    /// Select the Task by full ID or eight hex digits.
     #[arg(value_name = "TASK", default_value = "", hide_default_value = true)]
     pub task: String,
     /// Select the same target using a named option.
     #[arg(long = "task", value_name = "TASK")]
     task_option: Option<String>,
     /// Select progress or result. The report text is read from standard input.
-    #[arg(long)]
+    #[arg(short = 'k', long)]
     kind: ReportType,
     /// Use this command ID for the write.
-    #[arg(long)]
+    #[arg(short = 'c', long)]
     command_id: Option<String>,
+}
+
+/// Format a Report retry for its original scope, identity, kind, and stdin.
+pub fn report_retry_command(team: &str, task: &str, kind: &str, command: &str) -> String {
+    format!(
+        "azami task write {} --team={} -k {kind} -c {}",
+        quote_shell_word(task),
+        quote_shell_word(team),
+        quote_shell_word(command),
+    )
 }
 
 impl ReportArgs {
@@ -1374,7 +1384,10 @@ impl ReportArgs {
         else {
             return failure;
         };
-        if self.actor.run.is_empty() || self.task.is_empty() {
+        if self.actor.run.is_empty()
+            || self.task.is_empty()
+            || azami_formation::ShortReference::parse(&self.task).is_some()
+        {
             return failure;
         }
         let kind = match self.kind {
@@ -1383,12 +1396,7 @@ impl ReportArgs {
         };
         Failure::ReportRetry {
             error,
-            retry_command: format!(
-                "azami task write --team={} --task={} --kind={kind} --command-id={}",
-                quote_shell_word(&self.actor.run),
-                quote_shell_word(&self.task),
-                quote_shell_word(id)
-            ),
+            retry_command: report_retry_command(&self.actor.run, &self.task, kind, id),
         }
     }
 
@@ -1435,14 +1443,7 @@ impl ReportArgs {
             ReportType::Progress => (ReportKind::Progress, "progress"),
             ReportType::Result => (ReportKind::Result, "result"),
         };
-        let retry_command = || {
-            format!(
-                "azami task write --team={} --task={} --kind={kind_arg} --command-id={}",
-                quote_shell_word(&self.actor.run),
-                quote_shell_word(&self.task),
-                quote_shell_word(&id)
-            )
-        };
+        let retry_command = || report_retry_command(&self.actor.run, &self.task, kind_arg, &id);
         let result = submit(SubmitReportRequest {
             command_id: id.clone(),
             assignment_id: self.task.clone(),

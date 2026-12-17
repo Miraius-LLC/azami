@@ -1446,6 +1446,12 @@ pub mod native_input {
             .ok_or(ClientError::ProtocolIncompatible)?;
         let frame = DeliveryFrame::new(&offer.delivery_id, token)
             .ok_or(ClientError::ProtocolIncompatible)?;
+        let short = (offer.short_reference.len() == 8
+            && offer
+                .short_reference
+                .bytes()
+                .all(|byte| byte.is_ascii_hexdigit()))
+        .then_some(offer.short_reference.as_str());
         if offer.purpose.as_known() == Some(azami_client::DeliveryPurpose::TeamMessage) {
             if offer.run_id.is_empty()
                 || offer.member_id.is_empty()
@@ -1457,11 +1463,15 @@ pub mod native_input {
             }
             let run = display_id(&offer.run_id);
             let member = display_id(&offer.member_id);
-            let command = format!(
-                "azami message read {} --team={}",
-                shell_argument(&message.message_id),
-                shell_argument(&offer.run_id),
-            );
+            let command = if let Some(reference) = short {
+                format!("azami message read {reference}")
+            } else {
+                format!(
+                    "azami message read {} --team={}",
+                    shell_argument(&message.message_id),
+                    shell_argument(&offer.run_id),
+                )
+            };
             let header = catalog
                 .render(
                     if message.announcement {
@@ -1508,12 +1518,23 @@ pub mod native_input {
         let run = display_id(&offer.run_id);
         let member = display_id(&offer.member_id);
         let task = display_id(&offer.assignment_id);
-        let actor = format!("--team={}", shell_argument(&offer.run_id));
-        let report = format!(
-            "azami task write {actor} --task={} --kind result",
-            shell_argument(&offer.assignment_id),
-        );
-        let task_list = format!("azami task list {actor}");
+        let (report, task_list) = if let Some(reference) = short
+            && offer.purpose.as_known() == Some(azami_client::DeliveryPurpose::Work)
+        {
+            (
+                format!("azami task write {reference} -k result"),
+                "azami task list".to_owned(),
+            )
+        } else {
+            let actor = format!("--team={}", shell_argument(&offer.run_id));
+            (
+                format!(
+                    "azami task write {actor} --task={} --kind result",
+                    shell_argument(&offer.assignment_id),
+                ),
+                format!("azami task list {actor}"),
+            )
+        };
         let header_key = match offer.purpose.as_known() {
             Some(azami_client::DeliveryPurpose::Work) => "worker-task-delivery",
             Some(azami_client::DeliveryPurpose::TaskCancellation) => "worker-task-cancellation",
@@ -3219,54 +3240,90 @@ exit 1
                 assert_eq!(text.matches("message:fixture-message").count(), 1);
                 assert!(text.lines().any(|line| line == command));
                 assert!(text.contains(resume) && text.contains(reply) && text.contains(result));
+                offer.short_reference = "1a2b3c4d".into();
+                let short = render_delivery_text(&offer, &"a".repeat(64), &catalog).unwrap();
+                let short_command = "azami message read 1a2b3c4d";
+                assert_eq!(short.matches(short_command).count(), 1);
+                assert_eq!(short, text.replace(command, short_command));
+                offer.short_reference.clear();
             }
+        }
+
+        #[test]
+        fn task_delivery_shortens_both_commands_and_keeps_the_handoff_frame() {
+            let mut offer = offer();
+            offer.assignment_id = format!("task:assign-1a2b3c4d{}", "0".repeat(24));
+            let catalog = crate::product_catalog(Language::English).unwrap();
+            let token = "a".repeat(64);
+            let full = render_delivery_text(&offer, &token, &catalog).unwrap();
+            offer.short_reference = "1a2b3c4d".into();
+            let short = render_delivery_text(&offer, &token, &catalog).unwrap();
+            let expected = full
+                .replace(
+                    &format!(
+                        "azami task write --team='run:fixture' --task='{}' --kind result",
+                        offer.assignment_id
+                    ),
+                    "azami task write 1a2b3c4d -k result",
+                )
+                .replace("azami task list --team='run:fixture'", "azami task list");
+            assert_eq!(short, expected);
+            assert!(short.contains("azami task write 1a2b3c4d -k result"));
+            assert!(short.contains("azami task list --json"));
         }
 
         #[tokio::test]
         async fn codex_gets_one_private_message_pointer_without_the_body() {
-            let directory = tempfile::tempdir().unwrap();
-            let program = queue_fixture(directory.path());
-            let (worker, server) = connect_fixture_worker(vec![bind_ack(), admit()]).await;
-            let mut offer = offer();
-            offer.assignment_id.clear();
-            offer.purpose = azami_client::DeliveryPurpose::TeamMessage.into();
-            let message = offer.message.get_or_insert_default();
-            message.message_id = "message:fixture-message".into();
-            message.body.clear();
-            let gate = DeliveryInputGate::for_offer(&offer, "generation");
-            let host = Host {
-                agent: "codex",
-                socket: None,
-                changes: AtomicUsize::new(0),
-                replace_after_selection: false,
-                failed_lookups: 0,
-                lookup_delay: Duration::ZERO,
-            };
-            let catalog = runtime_catalog(Language::Japanese).unwrap();
-            for _ in 0..2 {
-                handle_offer_with(
-                    &host,
-                    &catalog,
-                    &worker,
-                    &gate,
-                    offer.clone(),
-                    Duration::from_secs(3),
-                    async |_, _| Ok(program.clone()),
-                )
-                .await
-                .unwrap();
+            let canonical = format!("message:message-write-1a2b3c4d{}", "0".repeat(56));
+            for (reference, command) in [
+                ("1a2b3c4d", "azami message read 1a2b3c4d".to_owned()),
+                (
+                    "",
+                    format!("azami message read '{canonical}' --team='run:fixture'"),
+                ),
+            ] {
+                let directory = tempfile::tempdir().unwrap();
+                let program = queue_fixture(directory.path());
+                let (worker, server) = connect_fixture_worker(vec![bind_ack(), admit()]).await;
+                let mut offer = offer();
+                offer.assignment_id.clear();
+                offer.purpose = azami_client::DeliveryPurpose::TeamMessage.into();
+                let message = offer.message.get_or_insert_default();
+                message.message_id = canonical.clone();
+                message.body.clear();
+                offer.short_reference = reference.into();
+                let gate = DeliveryInputGate::for_offer(&offer, "generation");
+                let host = Host {
+                    agent: "codex",
+                    socket: None,
+                    changes: AtomicUsize::new(0),
+                    replace_after_selection: false,
+                    failed_lookups: 0,
+                    lookup_delay: Duration::ZERO,
+                };
+                let catalog = runtime_catalog(Language::Japanese).unwrap();
+                for _ in 0..2 {
+                    handle_offer_with(
+                        &host,
+                        &catalog,
+                        &worker,
+                        &gate,
+                        offer.clone(),
+                        Duration::from_secs(3),
+                        async |_, _| Ok(program.clone()),
+                    )
+                    .await
+                    .unwrap();
+                }
+                let transcript =
+                    std::fs::read_to_string(directory.path().join("transcript")).unwrap();
+                assert_eq!(transcript.matches("--thread").count(), 1);
+                assert_eq!(transcript.matches(command.as_str()).count(), 1);
+                assert_eq!(transcript.matches("azami message read ").count(), 1);
+                assert!(!transcript.contains("assignment body"));
+                assert!(!transcript.contains("azami task write"));
+                server.await.unwrap();
             }
-            let transcript = std::fs::read_to_string(directory.path().join("transcript")).unwrap();
-            assert_eq!(transcript.matches("--thread").count(), 1);
-            assert_eq!(
-                transcript
-                    .matches("azami message read 'message:fixture-message' --team='run:fixture'")
-                    .count(),
-                1
-            );
-            assert!(!transcript.contains("assignment body"));
-            assert!(!transcript.contains("azami task write"));
-            server.await.unwrap();
         }
 
         #[tokio::test]

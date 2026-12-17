@@ -510,12 +510,22 @@ impl WorkerTransport {
                 .as_ref()
                 .is_none_or(|scope| scope.permits_named_team(run, member, role, &binding))
         };
+        let short_targets = matches!(
+            scope.route,
+            Route::TaskRead | Route::TaskWrite | Route::TaskWait
+        ) && scope
+            .targets
+            .iter()
+            .any(|id| azami_formation::ShortReference::parse(id).is_some());
         let query = MemberEntryQuery {
             binding: &binding,
-            authorize: team_name.as_ref().map(|_| match scope.route {
-                Route::TaskWait => MemberEntryAuthorization::Prefer(&authorize),
-                _ => MemberEntryAuthorization::Require(&authorize),
-            }),
+            authorize: team_name
+                .as_ref()
+                .filter(|_| !short_targets)
+                .map(|_| match scope.route {
+                    Route::TaskWait => MemberEntryAuthorization::Prefer(&authorize),
+                    _ => MemberEntryAuthorization::Require(&authorize),
+                }),
             team_name: team_name.as_ref(),
             team: selected_team.as_ref(),
             allow_ended_coordinator: scope.route == Route::TeamShow,
@@ -685,14 +695,23 @@ impl WorkerTransport {
                         | Route::PaneList
                 );
                 self.storage
-                    .with_member_entry_authority(
-                        query,
+                    .with_member_entry_task_targets(
+                        (query, if short_targets { &scope.targets } else { &[] }),
                         (origin, &digest),
                         placement_access(scope.route),
                         distinguish_unseated,
-                        |run, placement| operation_authorized(&scope, run, placement, &binding),
-                        |placements, unseated, authorized| {
-                            issue(scope.clone(), placements, unseated, authorized)
+                        |run, placement, short_targets| {
+                            operation_authorized(&scope, run, placement, &binding, short_targets)
+                        },
+                        |placements, unseated, authorized, targets| {
+                            let mut scope = scope.clone();
+                            if let Some(targets) = targets {
+                                scope.targets = targets;
+                                scope.team = placements
+                                    .first()
+                                    .map(|placement| placement.seat.run.0.clone());
+                            }
+                            issue(scope, placements, unseated, authorized)
                         },
                     )
                     .await
@@ -821,6 +840,7 @@ fn operation_authorized(
     run: &azami_formation::Run,
     placement: &MemberPlacement,
     binding: &SeatBinding,
+    short_targets: Option<&[String]>,
 ) -> bool {
     use azami_application::RunIntent;
     use azami_formation::{MemberId, TaskId};
@@ -833,12 +853,13 @@ fn operation_authorized(
         binding: binding.clone(),
     };
     let permits = |intent| principal.authorize(run, intent).is_ok();
+    let targets = short_targets.unwrap_or(&scope.targets);
     match scope.route {
         Route::TaskCreate => permits(RunIntent::CreateTask {
             assignee: &MemberId(scope.targets[0].clone()),
         }),
         Route::TaskRead | Route::TaskWrite => {
-            let target = match (scope.targets.as_slice(), &placement.inferred_task) {
+            let target = match (targets, &placement.inferred_task) {
                 ([task], _) => TaskId(task.clone()),
                 ([], Some(MemberTaskSelection::One(task))) => task.clone(),
                 _ => return false,
@@ -849,7 +870,7 @@ fn operation_authorized(
                 permits(RunIntent::ReadReports { task: &target })
             }
         }
-        Route::TaskWait => scope.targets.iter().all(|target| {
+        Route::TaskWait => targets.iter().all(|target| {
             principal
                 .authorize(
                     run,
@@ -2332,6 +2353,7 @@ fn member_selection_no_match() -> ConnectError {
 
 fn preparation_storage_error(error: LedgerError) -> ConnectError {
     match error {
+        LedgerError::TaskFullIdRequired => ConnectError::failed_precondition(error.code()),
         LedgerError::Read
         | LedgerError::InvalidEvent
         | LedgerError::UnsupportedSchemaVersion(_) => member_selection_no_match(),

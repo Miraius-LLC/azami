@@ -101,15 +101,49 @@ impl Storage {
         mut authorized: impl FnMut(&Run, &MemberPlacement) -> bool + Send,
         confirm: impl FnOnce(Vec<MemberPlacement>, bool, bool) -> Result<T, LedgerError> + Send,
     ) -> Result<T, LedgerError> {
+        self.with_member_entry_task_targets(
+            (query, &[]),
+            credential,
+            access,
+            distinguish_unseated,
+            |run, placement, _| authorized(run, placement),
+            |placements, unseated, all_authorized, _| confirm(placements, unseated, all_authorized),
+        )
+        .await
+    }
+
+    /// Resolve shortened Task targets in the verified seat's Ledger snapshot.
+    ///
+    /// # Errors
+    /// Returns an authority, storage, or unavailable reference failure.
+    pub async fn with_member_entry_task_targets<T: Send>(
+        &self,
+        selection: (MemberEntryQuery<'_>, &[String]),
+        credential: (&str, &[u8; 32]),
+        access: MemberEntryAccess,
+        distinguish_unseated: bool,
+        mut authorized: impl FnMut(&Run, &MemberPlacement, Option<&[String]>) -> bool + Send,
+        confirm: impl FnOnce(
+            Vec<MemberPlacement>,
+            bool,
+            bool,
+            Option<Vec<String>>,
+        ) -> Result<T, LedgerError>
+        + Send,
+    ) -> Result<T, LedgerError> {
+        let (query, targets) = selection;
         let check = async move |transaction: &mut LedgerTransaction| {
             let mut unauthorized = std::collections::HashSet::new();
+            let mut short_target_run = None;
             let placements = read_member_placements_inspecting(
                 transaction,
                 query,
                 credential,
                 false,
                 |run, placement| {
-                    if !authorized(run, placement) {
+                    if !targets.is_empty() {
+                        short_target_run.get_or_insert_with(|| run.clone());
+                    } else if !authorized(run, placement, None) {
                         unauthorized
                             .insert((placement.seat.run.clone(), placement.seat.member.clone()));
                     }
@@ -125,7 +159,21 @@ impl Storage {
             let all_authorized = placements.iter().all(|placement| {
                 !unauthorized.contains(&(placement.seat.run.clone(), placement.seat.member.clone()))
             });
-            confirm(placements, unseated, all_authorized)
+            let resolved = match placements.as_slice() {
+                [placement] if !targets.is_empty() => {
+                    let resolved =
+                        resolve_task_targets(transaction, &placement.seat.run, targets).await?;
+                    let run = short_target_run
+                        .as_ref()
+                        .ok_or(LedgerError::TaskFullIdRequired)?;
+                    if !authorized(run, placement, Some(&resolved.abbreviated)) {
+                        return Err(LedgerError::TaskFullIdRequired);
+                    }
+                    Some(resolved.targets)
+                }
+                _ => None,
+            };
+            confirm(placements, unseated, all_authorized, resolved)
         };
         match access {
             MemberEntryAccess::ReadSnapshot => {
@@ -140,6 +188,43 @@ impl Storage {
             }
         }
     }
+}
+
+struct ResolvedTaskTargets {
+    targets: Vec<String>,
+    abbreviated: Vec<String>,
+}
+
+async fn resolve_task_targets(
+    transaction: &mut LedgerTransaction,
+    team: &RunId,
+    targets: &[String],
+) -> Result<ResolvedTaskTargets, LedgerError> {
+    let mut resolved = Vec::with_capacity(targets.len());
+    let mut abbreviated = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for target in targets {
+        let target = if let Some(reference) = azami_formation::ShortReference::parse(target) {
+            let candidates = task_reference_candidates(transaction, reference).await?;
+            let [(id, run)] = candidates.as_slice() else {
+                return Err(LedgerError::TaskFullIdRequired);
+            };
+            if run != &team.0 {
+                return Err(LedgerError::TaskFullIdRequired);
+            }
+            abbreviated.push(id.clone());
+            id.clone()
+        } else {
+            target.clone()
+        };
+        if seen.insert(target.clone()) {
+            resolved.push(target);
+        }
+    }
+    Ok(ResolvedTaskTargets {
+        targets: resolved,
+        abbreviated,
+    })
 }
 
 pub(super) async fn read_member_placements(
@@ -643,4 +728,46 @@ async fn committed_member_command(
         _ => return Ok(None),
     };
     Ok(Some((placement, record)))
+}
+
+pub(super) async fn task_reference_candidates(
+    transaction: &mut LedgerTransaction,
+    reference: azami_formation::ShortReference,
+) -> Result<Vec<(String, String)>, LedgerError> {
+    let low = format!("task:assign-{reference}");
+    let high = format!("{low}g");
+    let connection = transaction.connection();
+    let (key, suffix_filter) = match &connection {
+        LedgerConnection::Sqlite(_) => (
+            "assignment_id COLLATE BINARY",
+            "substr(assignment_id, 13) NOT GLOB '*[^0-9a-f]*'",
+        ),
+        LedgerConnection::Postgres(_) => (
+            "assignment_id COLLATE \"C\"",
+            "substring(assignment_id from 13) !~ '[^0-9a-f]'",
+        ),
+    };
+    let sql = format!(
+        "SELECT DISTINCT {key} AS task_id, run_id FROM azami_ledger_events
+         WHERE event_type = 'assignment_issued' AND assignment_id IS NOT NULL
+           AND {key} >= $1 AND {key} < $2 AND length(assignment_id) = 44 AND {suffix_filter}
+         ORDER BY task_id, run_id LIMIT 2"
+    );
+    match connection {
+        LedgerConnection::Sqlite(conn) => {
+            sqlx::query_as::<_, (String, String)>(sqlx::AssertSqlSafe(sql.as_str()))
+                .bind(&low)
+                .bind(&high)
+                .fetch_all(conn)
+                .await
+        }
+        LedgerConnection::Postgres(conn) => {
+            sqlx::query_as::<_, (String, String)>(sqlx::AssertSqlSafe(sql.as_str()))
+                .bind(&low)
+                .bind(&high)
+                .fetch_all(conn)
+                .await
+        }
+    }
+    .map_err(|_| LedgerError::Read)
 }

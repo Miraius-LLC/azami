@@ -527,12 +527,33 @@ async fn sqlite_applies_team_naming_migration_on_an_existing_ledger() {
     };
     migrate_with(&pool, &previous, None).await.unwrap();
     let startup_deadline = || Some(Instant::now() + std::time::Duration::from_secs(10));
-    migrate(&pool, startup_deadline()).await.unwrap();
+    assert_eq!(
+        migrate(&pool, startup_deadline()).await,
+        Err(MigrationFailure::RequiresMigration)
+    );
+    let unchanged: i64 = sqlx::query_scalar("SELECT MAX(version) FROM _sqlx_migrations")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(unchanged, 7);
+
+    let before_task_index = Migrator {
+        migrations: MIGRATIONS
+            .iter()
+            .filter(|migration| migration.version < 13)
+            .cloned()
+            .collect::<Vec<_>>()
+            .into(),
+        ..Migrator::DEFAULT
+    };
+    migrate_with(&pool, &before_task_index, startup_deadline())
+        .await
+        .unwrap();
     let history: i64 = sqlx::query_scalar("SELECT MAX(version) FROM _sqlx_migrations")
         .fetch_one(&pool)
         .await
         .unwrap();
-    assert_eq!(history, MIGRATIONS.iter().last().unwrap().version);
+    assert_eq!(history, 12);
     let allocated: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM azami_active_team_names")
         .fetch_one(&pool)
         .await
@@ -546,4 +567,9 @@ async fn sqlite_applies_team_naming_migration_on_an_existing_ledger() {
 
     migrate(&pool, None).await.unwrap();
     migrate(&pool, startup_deadline()).await.unwrap();
+    let history: i64 = sqlx::query_scalar("SELECT MAX(version) FROM _sqlx_migrations")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(history, MIGRATIONS.iter().last().unwrap().version);
 }

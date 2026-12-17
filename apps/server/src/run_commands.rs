@@ -841,7 +841,7 @@ pub(super) async fn create_task_with_authority(
     let dispatch = if let Some((reserved, destination)) = reservation
         && result.projection.delivery_is_pending(&delivery)
     {
-        let offer = task_offer(
+        let mut offer = task_offer(
             &run,
             &request.command_id,
             &id,
@@ -849,6 +849,15 @@ pub(super) async fn create_task_with_authority(
             &destination,
             summary,
         );
+        offer.short_reference = lifecycle
+            .task_delivery_reference(
+                &run,
+                &TaskId(id.clone()),
+                &MemberId(member.clone()),
+                &destination,
+            )
+            .await
+            .map_or_else(String::new, |reference| reference.to_string());
         Some(
             workers
                 .dispatch_task_offer(lifecycle, reserved, offer)

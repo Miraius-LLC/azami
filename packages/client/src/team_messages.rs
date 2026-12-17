@@ -45,6 +45,8 @@ pub enum MessageCallError {
     OutcomeUnavailable,
     #[error("the Message is not available to this reader")]
     NotFound,
+    #[error("use the full Message ID")]
+    FullIdRequired,
     #[error("the live Message body is missing from the ledger")]
     BodyMissing,
     #[error("the Message page cursor is invalid")]
@@ -109,6 +111,12 @@ const REFUSALS: &[(ErrorCode, &str, u8, MessageCallError)] = {
             Failure::AnnouncementResponseTooLarge,
         ),
         (NotFound, "message_not_found", 5, Failure::NotFound),
+        (
+            NotFound,
+            "message_full_id_required",
+            5,
+            Failure::FullIdRequired,
+        ),
         (DataLoss, "message_body_missing", 5, Failure::BodyMissing),
         (InvalidArgument, "message_body_blank", 2, Failure::Blank),
         (
