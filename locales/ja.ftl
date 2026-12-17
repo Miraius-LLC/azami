@@ -526,6 +526,7 @@ cli-skills-cross-device = スキルの配置先は HOME の退避先とは別の
 cli-error-member-selection-no-match = 一致する有効な席がありません。azami member show で自分の席を確認してください。打ち直すときは記録で元の Team ID を確かめ、同じ Team を指定してください。
 cli-error-member-pane-unseated = このペインに有効な Member の席がありません。Member として操作するには、席のあるペインを開いてください。
 cli-error-member-selection-ambiguous = 一致する席が複数あります。azami member show で確認し、目的の Team を --team で指定してください。
+cli-error-member-selection-candidates = 一致する席が複数あります。目的の Team を --team で指定してください。候補には { $candidates } があります。
 
 cli-member-added = Member を { $count } 人追加しました。
 cli-error-member-add-role-unavailable = その Role にはすでに席があります。team show で、選択した Team の空いている Role を確認してください。
@@ -601,6 +602,7 @@ cli-cancellation-worker-unsupported = この Worker は取り消し通知に対�
 
 cli-error-task-selection-no-match = 自分が持つ未完了の Task がありません。azami task list で確認し、--task を指定してください。
 cli-error-task-selection-ambiguous = 自分が持つ未完了の Task が複数あります。azami task list で確認し、--task を指定してください。
+cli-error-task-selection-candidates = 自分が持つ未完了の Task が複数あります。目的の Task を --task で指定してください。候補には { $candidates } があります。
 cli-error-task-full-id-required = 短い Task 参照を使えません。元の Team を選び直し（分からなければ送り主に確認し）、azami task list --team TEAM --all --json で履歴を開いて完全な Task ID を指定してください。
 
 cli-self-default = 省いたら自分。席が2つ以上なら --team（team list と pane list は例外）。
@@ -638,7 +640,7 @@ cli-command-task-create = Member に範囲を決めた Task を割り当てま�
 
 cli-command-task-write = 標準入力から --kind progress|result を記録します。自分の未完了 Task が1つなら、ID を付けずに task write -k result を使えます。
 
-cli-command-task-read = 報告の本文を読みます。自分の未完了 Task が1つなら、ID を付けずに task read を使えます。
+cli-command-task-read = Task の最新の報告を読みます。自分の未完了 Task が1つなら、ID を省略できます。すべての報告を順に読むには --history を使います。
 
 cli-command-task-list =
     未完了の Task を表示します。作業可能なパスと受け入れ条件は --json で確認できます。
@@ -812,7 +814,7 @@ cli-hook-settings-absent = { $provider }: 管理対象の受領フックは見�
 
 cli-command-message = 確認済みの Member の席の間で、非公開のメッセージをやり取りします。
 cli-command-message-write = 最大 16 KiB の UTF-8 本文を標準入力から送るか、以前の書き込みを照合します。
-cli-command-message-read = 受信一覧か送受信した 1 件を読みます。サーバーが本文を削除した後も、出力は会話履歴や保存ファイルに残ることがあります。
+cli-command-message-read = 受信メッセージのうち最新の1件を読みます。受信履歴には --history、特定のメッセージには ID を指定します。サーバーが本文を削除した後も、出力は会話履歴や保存ファイルに残ることがあります。
 cli-example-message-write =
     司令塔は、別 Team の司令塔への宛先を azami team list の team_name または team_id 列から選べます。
     位置引数に宛先 Team の名前か ID を指定します。--team は自分の送信元 Team を選びます。
@@ -830,9 +832,9 @@ cli-example-message-read =
 cli-example-team-list-message =
     team_name と team_id 列の値を azami message write の宛先に指定できます。
     coordinator_node_id が空欄の Team には、メッセージを受け取る司令塔の席がありません。
-cli-option-message-page-size = 1 ページに 1〜50 件を返します。既定は 20 件です。
+cli-option-message-page-size = 履歴の1ページに 1〜50 件を返します。履歴の既定は 20 件です。
 cli-option-message-destination = 宛先の Team 名か ID、coordinator、または member に続けて Member ID を指定します。
-cli-option-message-id = 完全な Message ID か16進8桁を指定して1件を読みます。省略すると受信一覧を表示します。
+cli-option-message-id = 完全な Message ID か16進8桁を指定して1件を読みます。省略すると受信した最新の1件を読みます。
 cli-option-message-command-id = 元の送信元 Team と Command ID で以前の書き込みを照合します。席に着いた送り主は、記録済みの 1 件を 8 桁の 16 進数でも照合できます。宛先を省き、標準入力は </dev/null にします。新規送信では --command-id を外してください。
 cli-message-lookup-with-write-input =
     メッセージは送信されていません。--command-id は以前の書き込みの照合専用で、宛先や本文の入力と一緒には使えません。

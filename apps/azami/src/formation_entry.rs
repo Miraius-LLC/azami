@@ -104,12 +104,22 @@ async fn prepare_entry(
                 "member_selection_no_match" => {
                     Failure::MemberSelection(member_selection::SelectionError::NoMatch)
                 }
+                "member_selection_ambiguous" if !candidates.is_empty() => {
+                    Failure::ReadSeatAmbiguous {
+                        candidates: format_candidates(&candidates),
+                    }
+                }
                 "member_selection_ambiguous" => {
                     Failure::MemberSelection(member_selection::SelectionError::Ambiguous)
                 }
                 "task_full_id_required" => Failure::task_full_id_required(&actor.run),
                 "task_selection_no_match" => {
                     Failure::TaskSelection(task_selection::SelectionError::NoMatch)
+                }
+                "task_selection_ambiguous" if !candidates.is_empty() => {
+                    Failure::ReadTaskAmbiguous {
+                        candidates: format_candidates(&candidates),
+                    }
                 }
                 "task_selection_ambiguous" => {
                     Failure::TaskSelection(task_selection::SelectionError::Ambiguous)
@@ -968,7 +978,7 @@ pub(super) async fn dispatch_single_task(
                         subcommand: "report",
                         command_id: Some(id.clone()),
                         inspect_command: Some(format!(
-                            "azami task read {} --team={}",
+                            "azami task read {} --team={} --history",
                             azami_cli::quote_shell_word(&target),
                             azami_cli::quote_shell_word(&selected.run)
                         )),
@@ -1000,6 +1010,7 @@ pub(super) async fn dispatch_single_task(
                     task: Some(&request.assignment_id),
                     after,
                     page_size: request.page_size,
+                    latest: request.latest,
                 },
                 None,
                 false,
@@ -1020,6 +1031,16 @@ pub(super) async fn dispatch_single_task(
                 }
                 return Ok(false);
             };
+            if request.latest
+                && !prepared.scope.capabilities.iter().any(|capability| {
+                    capability == azami_client::formation_entry::LATEST_TASK_REPORT_CAPABILITY
+                })
+            {
+                return Err(azami_cli::TaskReportsArgs::read_failure(
+                    &request,
+                    ClientError::ProtocolIncompatible,
+                ));
+            }
             let selected = actor(&prepared)?;
             request.run_id.clone_from(&selected.run);
             let [task] = prepared.scope.target_ids.as_slice() else {
@@ -1034,6 +1055,7 @@ pub(super) async fn dispatch_single_task(
                     task: Some(&request.assignment_id),
                     after,
                     page_size: request.page_size,
+                    latest: request.latest,
                 },
                 binding,
                 deadline,
@@ -1051,6 +1073,7 @@ pub(super) async fn dispatch_single_task(
             let WireResult::TaskReports(result) = outcome else {
                 return Err(incompatible());
             };
+            azami_cli::TaskReportsArgs::check_reply(&request, &result)?;
             azami_cli::write_task_reports(&mut output, *result, json, language)?;
             (selected, None)
         }
@@ -1147,7 +1170,7 @@ fn shared_task_writes_keep_inspection_context_when_stdout_fails() {
                 report,
                 written,
                 "report-command",
-                "azami task read 'task:fixture' --team='run:fixture'",
+                "azami task read 'task:fixture' --team='run:fixture' --history",
             ),
             (
                 created_output,
@@ -1730,7 +1753,7 @@ pub(super) async fn rebind_member(
             let seat = result.restored.as_option().ok_or_else(incompatible)?;
             let next = format!("azami task list --team {team}");
             let guidance = rebind_message(language, "continue");
-            let messages = format!("azami message read --team {team}");
+            let messages = format!("azami message read --team {team} --history");
             let inspect = azami_cli::team_inspection_command(&selected.run, args.operator);
             let registrations = &result.registered_deliveries;
             let mut next_commands = vec![&next];

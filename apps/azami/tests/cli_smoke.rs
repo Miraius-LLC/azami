@@ -642,6 +642,26 @@ fn executable_localizes_root_and_nested_help_using_display_precedence() {
             &["azami task wait -p", "--after=0", "新しい会話"][..],
         ),
         (
+            &["--lang", "en", "task", "read", "--help"][..],
+            "ja",
+            &["latest Report", "--history"][..],
+        ),
+        (
+            &["--lang", "ja", "task", "read", "--help"][..],
+            "en",
+            &["最新の報告", "--history"][..],
+        ),
+        (
+            &["--lang", "en", "message", "read", "--help"][..],
+            "ja",
+            &["latest received Message", "--history"][..],
+        ),
+        (
+            &["--lang", "ja", "message", "read", "--help"][..],
+            "en",
+            &["最新の1件", "--history"][..],
+        ),
+        (
             &["--lang", "ja", "--help"][..],
             "en",
             &[
@@ -2249,7 +2269,7 @@ fn malformed_report_page_tokens_explain_first_page_recovery() {
         "xdg/azami/config.toml",
         "version = 1\nserver_url = 'http://127.0.0.1:1'\n",
     );
-    let restart = "azami task read 'task:fixture' --team='run:fixture' --page-size=3";
+    let restart = "azami task read 'task:fixture' --team='run:fixture' --history --page-size=3";
     for (token, language) in [("not-a-token", "en"), ("-1", "ja")] {
         let flag = format!("--page-token={token}");
         let args = [
@@ -9335,8 +9355,9 @@ mod worker_connection {
                 "version = 1\nserver_url = '{proxy_origin}'\n[client]\nunary_deadline_ms = 1500\n"
             ),
         );
-        let next =
-            format!(r#""next_commands":["azami task read 'task:assign-fixture' --team='{run}'"]"#);
+        let next = format!(
+            r#""next_commands":["azami task read 'task:assign-fixture' --team='{run}' --history"]"#
+        );
         for server_deadline in [true, false] {
             let (observed, terminal_fault) = tokio::sync::oneshot::channel();
             report_faults.send(ReportFault::LoseReply).unwrap();

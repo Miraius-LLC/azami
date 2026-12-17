@@ -12,7 +12,8 @@ use azami_protocol::{
 
 use super::*;
 pub use azami_protocol::formation_entry::{
-    Intent, Targets, WAIT_BATCH_CAPABILITY, WAIT_BATCH_SIZE, WAIT_HOLD_MS,
+    Intent, LATEST_TASK_REPORT_CAPABILITY, Targets, WAIT_BATCH_CAPABILITY, WAIT_BATCH_SIZE,
+    WAIT_HOLD_MS,
 };
 
 pub use azami_protocol::azami::v1::{
@@ -175,26 +176,38 @@ impl Client {
                 return Err(ClientError::OutcomeUnknown);
             }
             Err(error) => {
-                if error.message.as_deref() == Some("team_name_ambiguous") {
-                    use azami_protocol::azami::v1::TeamNameCandidates;
+                if matches!(
+                    error.message.as_deref(),
+                    Some(
+                        "team_name_ambiguous"
+                            | "member_selection_ambiguous"
+                            | "task_selection_ambiguous"
+                    )
+                ) {
+                    use azami_protocol::azami::v1::{ReadSelectionCandidates, TeamNameCandidates};
                     use buffa::Message as _;
                     if let Some(found) = error.details.iter().find_map(|detail| {
-                        if !matches!(
-                            detail.type_url.as_str(),
-                            "azami.v1.TeamNameCandidates"
-                                | "type.googleapis.com/azami.v1.TeamNameCandidates"
-                        ) {
-                            return None;
-                        }
                         use base64::Engine as _;
                         let value = detail.value.as_ref()?;
                         let raw = base64::engine::general_purpose::STANDARD_NO_PAD
                             .decode(value)
                             .or_else(|_| base64::engine::general_purpose::STANDARD.decode(value))
                             .ok()?;
-                        TeamNameCandidates::decode_from_slice(&raw).ok()
+                        match detail.type_url.rsplit('/').next()? {
+                            "azami.v1.TeamNameCandidates" => {
+                                TeamNameCandidates::decode_from_slice(&raw)
+                                    .ok()
+                                    .map(|found| found.team_ids)
+                            }
+                            "azami.v1.ReadSelectionCandidates" => {
+                                ReadSelectionCandidates::decode_from_slice(&raw)
+                                    .ok()
+                                    .map(|found| found.ids)
+                            }
+                            _ => None,
+                        }
                     }) {
-                        candidates(found.team_ids);
+                        candidates(found);
                     }
                 }
                 return Err(self.classify_formation_read_error(error));

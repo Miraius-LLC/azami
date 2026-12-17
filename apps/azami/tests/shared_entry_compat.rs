@@ -943,7 +943,16 @@ const WRITE: &[&str] = &[
     "--command-id",
     "matrix-report",
 ];
-const READ: &[&str] = &["task", "read", "--team", TEAM, "--task", "task:matrix-task"];
+const READ: &[&str] = &[
+    "task",
+    "read",
+    "--team",
+    TEAM,
+    "--task",
+    "task:matrix-task",
+    "--page-size",
+    "50",
+];
 
 fn start_fake_herdr(socket: &Path) -> tokio::task::JoinHandle<()> {
     start_fake_herdr_with_gate(socket, None, "fixture")
@@ -2693,6 +2702,19 @@ async fn check_announcement_entry(database: Option<&str>) {
         })
         .await
         .unwrap();
+    successful_member(&fixture, binary, PANE, CREATE, None).await;
+    for args in [["task", "read"], ["message", "read"]] {
+        let (status, failure) = fixture
+            .invoke_from(binary, REVIEW_PANE, &args, None, false)
+            .await;
+        assert_eq!(status.code(), Some(2), "{failure}");
+        assert_eq!(failure["code"], "member_selection_ambiguous");
+        let message = failure["message"].as_str().unwrap();
+        assert!(
+            message.contains(TEAM) && message.contains(DESTINATION),
+            "{failure}"
+        );
+    }
     let trace = fixture.trace.as_ref().unwrap();
     for (is_operator, expected) in [(false, vec![DESTINATION]), (true, vec![DESTINATION, TEAM])] {
         let mut args = vec!["message", "write", "--all"];
@@ -3227,7 +3249,7 @@ async fn compare_message_reads(baseline: &Path, baseline_url: &str, candidate_ur
                         } else {
                             (&old, baseline, &old_message, (3, 6))
                         };
-                    let (pane, args) = match case {
+                    let (pane, mut args) = match case {
                         "inbox" => (REVIEW_PANE, vec!["message", "read", "--team", TEAM]),
                         "exact" => (
                             REVIEW_PANE,
@@ -3238,6 +3260,9 @@ async fn compare_message_reads(baseline: &Path, baseline_url: &str, candidate_ur
                             vec!["message", "write", "--team", TEAM, "--command-id", command],
                         ),
                     };
+                    if case == "inbox" && binary == candidate {
+                        args.push("--history");
+                    }
                     let trace = fixture.trace.as_ref().unwrap();
                     trace.take_requests();
                     let started = std::time::Instant::now();
@@ -3315,8 +3340,11 @@ async fn check_message_reads(database: Option<&str>) {
     let storage = azami_storage::Storage::connect(&fixture.database_url)
         .await
         .unwrap();
+    let empty = successful_member(&fixture, binary, REVIEW_PANE, &["message", "read"], None).await;
+    assert_eq!(empty["result"]["messages"], serde_json::json!([]));
+    assert!(empty["result"]["next_page_token"].is_null());
     let (message, command) = seed_message(&fixture, binary).await;
-    let inbox = ["message", "read", "--team", TEAM];
+    let inbox = ["message", "read", "--team", TEAM, "--history"];
     let exact = ["message", "read", &message, "--team", TEAM];
     let lookup = ["message", "write", "--team", TEAM, "--command-id", &command];
     let before = history(&storage).await;
@@ -3401,6 +3429,8 @@ async fn check_message_reads(database: Option<&str>) {
         command_history(before)
     );
 
+    check_latest_message(&fixture, binary).await;
+
     let trace = fixture.trace.as_ref().unwrap();
     let (arrived, resume) = trace.pause_execute();
     let output = wait_for_paused_message(&fixture, REVIEW_PANE, &exact, arrived).await;
@@ -3422,6 +3452,63 @@ async fn check_message_reads(database: Option<&str>) {
     stop(&mut worker).await;
     stop(&mut fixture.server).await;
     herdr.abort();
+}
+
+async fn check_latest_message(fixture: &Fixture, binary: &Path) {
+    let (oldest, _) = seed_message(fixture, binary).await;
+    let (middle, _) = seed_message(fixture, binary).await;
+    let (latest, _) = seed_message(fixture, binary).await;
+    let read = ["message", "read"];
+    let exact = ["message", "read", &oldest, "--team", TEAM];
+    let result = successful_member(fixture, binary, REVIEW_PANE, &exact, None).await;
+    assert_eq!(result["result"]["messages"][0]["message_id"], oldest);
+
+    let failed = seated_json_command(fixture, REVIEW_PANE, &read)
+        .stdout(Stdio::from(std::fs::File::open("/dev/null").unwrap()))
+        .spawn()
+        .unwrap()
+        .wait_with_output()
+        .await
+        .unwrap();
+    assert_eq!(failed.status.code(), Some(74), "{failed:?}");
+    let error: serde_json::Value = serde_json::from_slice(&failed.stderr).unwrap();
+    assert_eq!(error["code"], "output_failed");
+
+    let trace = fixture.trace.as_ref().unwrap();
+    for _ in 0..2 {
+        trace.take();
+        let value = successful_member(fixture, binary, REVIEW_PANE, &read, None).await;
+        let messages = value["result"]["messages"].as_array().unwrap();
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0]["message_id"], latest);
+        assert_eq!(messages[0]["body"], MESSAGE_BODY);
+        assert!(value["result"]["next_page_token"].is_null());
+        assert_eq!(trace.take(), [PREPARE_ENTRY, EXECUTE_ENTRY]);
+    }
+    assert!(
+        !fixture
+            .directory
+            .path()
+            .join("home/.local/state/azami/message-read")
+            .exists()
+    );
+
+    let history = ["message", "read", "--history", "--page-size", "2"];
+    let first = successful_member(fixture, binary, REVIEW_PANE, &history, None).await;
+    let messages = first["result"]["messages"].as_array().unwrap();
+    assert_eq!(messages.len(), 2);
+    assert_eq!(messages[0]["message_id"], latest);
+    assert_eq!(messages[1]["message_id"], middle);
+    let token = first["result"]["next_page_token"].as_str().unwrap();
+    let next = ["message", "read", "--page-size", "2", "--page-token", token];
+    let older = successful_member(fixture, binary, REVIEW_PANE, &next, None).await;
+    assert_eq!(older["result"]["messages"][0]["message_id"], oldest);
+    let repeated = successful_member(fixture, binary, REVIEW_PANE, &next, None).await;
+    assert_eq!(older, repeated);
+
+    let (newer, _) = seed_message(fixture, binary).await;
+    let value = successful_member(fixture, binary, REVIEW_PANE, &read, None).await;
+    assert_eq!(value["result"]["messages"][0]["message_id"], newer);
 }
 
 async fn wait_for_paused_message(
@@ -4192,6 +4279,35 @@ async fn check_open_task_wait(database: Option<&str>) {
         first["next_commands"][0],
         "azami task close 'task:matrix-task' --team='run:entry-compat'"
     );
+    let latest = successful_member(&fixture, binary, REVIEW_PANE, &["task", "read"], None).await;
+    let reports = latest["result"]["reports"].as_array().unwrap();
+    assert_eq!(reports.len(), 1);
+    assert_eq!(reports[0]["report_id"], "report:matrix-report");
+    let latest_explicit = successful_member(
+        &fixture,
+        binary,
+        PANE,
+        &["task", "read", "task:matrix-task", "--team", TEAM],
+        None,
+    )
+    .await;
+    assert_eq!(
+        latest_explicit["result"]["reports"],
+        latest["result"]["reports"]
+    );
+    let history = successful_member(
+        &fixture,
+        binary,
+        REVIEW_PANE,
+        &["task", "read", "--history"],
+        None,
+    )
+    .await;
+    let reports = history["result"]["reports"].as_array().unwrap();
+    assert_eq!(reports.len(), 2);
+    assert_eq!(reports[0]["report_id"], "report:matrix-progress");
+    assert_eq!(reports[1]["report_id"], "report:matrix-report");
+
     let cursor = first["next_cursor"].as_str().unwrap();
     let resume = [
         "task",
@@ -4227,6 +4343,20 @@ async fn check_open_task_wait(database: Option<&str>) {
         *create.last_mut().unwrap() = &id;
         successful_member(&fixture, binary, PANE, &create, None).await;
     }
+    let (status, ambiguity) = fixture
+        .invoke_from(
+            binary,
+            REVIEW_PANE,
+            &["task", "read", "--team", TEAM],
+            None,
+            false,
+        )
+        .await;
+    assert_eq!(status.code(), Some(2), "{ambiguity}");
+    assert_eq!(ambiguity["code"], "task_selection_ambiguous");
+    let candidates = ambiguity["message"].as_str().unwrap();
+    assert!(candidates.contains("task:matrix-task") && candidates.contains("task:no-report-0"));
+    assert!(!candidates.contains("task:no-report-9"));
     let mut create = CREATE.to_vec();
     *create.last_mut().unwrap() = "other-task";
     successful_member(&fixture, binary, PANE, &create, None).await;
@@ -6780,6 +6910,7 @@ async fn prepare_short_task_hides_another_assignees_full_id() {
                 task: Some(reference),
                 after: 0,
                 page_size: 0,
+                latest: false,
             },
             Intent::TaskWrite {
                 task: Some(reference),

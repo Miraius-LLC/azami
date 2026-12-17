@@ -1481,7 +1481,7 @@ impl ReportArgs {
                 command_id: Some(id.clone()),
                 inspect_command: Some(if error == ClientError::OutcomeUnknown {
                     format!(
-                        "azami task read {} --team={}",
+                        "azami task read {} --team={} --history",
                         quote_shell_word(&self.task),
                         quote_shell_word(&self.actor.run)
                     )
@@ -1521,7 +1521,7 @@ pub fn write_task_report_result(
         recorded_id: report_id,
         command_id,
         inspect: format!(
-            "azami task read {} --team={}",
+            "azami task read {} --team={} --history",
             quote_shell_word(task),
             quote_shell_word(team)
         ),
@@ -1802,12 +1802,15 @@ pub struct TaskReportsArgs {
     /// Select the same target using a named option.
     #[arg(long = "task", value_name = "TASK")]
     task_option: Option<String>,
-    /// Continue with a token returned by the previous page.
-    #[arg(long, default_value = "")]
-    page_token: String,
-    /// Set the maximum reports per page. Zero uses the server default.
-    #[arg(long, default_value_t = 0)]
-    page_size: u32,
+    /// Read Report history in Ledger order.
+    #[arg(long)]
+    history: bool,
+    /// Continue Report history with the token from the previous page.
+    #[arg(long)]
+    page_token: Option<String>,
+    /// Read Report history with this page size. Zero uses the server default.
+    #[arg(long)]
+    page_size: Option<u32>,
 }
 
 impl TaskReportsArgs {
@@ -1816,8 +1819,9 @@ impl TaskReportsArgs {
         ListAssignmentReportsRequest {
             assignment_id: self.task.clone(),
             run_id: self.actor.run.clone(),
-            page_token: self.page_token.clone(),
-            page_size: self.page_size,
+            page_token: self.page_token.clone().unwrap_or_default(),
+            page_size: self.page_size.unwrap_or_default(),
+            latest: !self.history && self.page_token.is_none() && self.page_size.is_none(),
             ..Default::default()
         }
     }
@@ -1834,6 +1838,9 @@ impl TaskReportsArgs {
         if !request.run_id.is_empty() {
             command.push_str(" --team=");
             command.push_str(&quote_shell_word(&request.run_id));
+        }
+        if !request.latest {
+            command.push_str(" --history");
         }
         if request.page_size != 0 {
             command.push_str(&format!(" --page-size={}", request.page_size));
@@ -1890,7 +1897,27 @@ impl TaskReportsArgs {
             .list_task_reports(request.clone())
             .await
             .map_err(|error| Self::read_failure(&request, error))?;
+        Self::check_reply(&request, &page)?;
         write_task_reports(output, page, json, language)
+    }
+
+    /// Confirm that the server used the selected report mode.
+    ///
+    /// # Errors
+    /// Returns a protocol incompatibility if the reply disagrees with the mode.
+    pub fn check_reply(
+        request: &ListAssignmentReportsRequest,
+        page: &ListAssignmentReportsResponse,
+    ) -> Result<(), Failure> {
+        if request.latest != page.latest
+            || request.latest && (page.reports.len() > 1 || !page.next_page_token.is_empty())
+        {
+            return Err(Self::read_failure(
+                request,
+                ClientError::ProtocolIncompatible,
+            ));
+        }
+        Ok(())
     }
 }
 
