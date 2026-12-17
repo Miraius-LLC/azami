@@ -716,15 +716,20 @@ pub(super) async fn task_reference_candidates(
     let low = format!("task:assign-{reference}");
     let high = format!("{low}g");
     let connection = transaction.connection();
-    let suffix_filter = match &connection {
-        LedgerConnection::Sqlite(_) => "substr(task_id, 13) NOT GLOB '*[^0-9a-f]*'",
-        LedgerConnection::Postgres(_) => "substring(task_id from 13) !~ '[^0-9a-f]'",
+    let (key, suffix_filter) = match &connection {
+        LedgerConnection::Sqlite(_) => (
+            "assignment_id COLLATE BINARY",
+            "substr(assignment_id, 13) NOT GLOB '*[^0-9a-f]*'",
+        ),
+        LedgerConnection::Postgres(_) => (
+            "assignment_id COLLATE \"C\"",
+            "substring(assignment_id from 13) !~ '[^0-9a-f]'",
+        ),
     };
     let sql = format!(
-        "SELECT task_id, run_id FROM azami_task_references
-         WHERE task_id >= $1 AND task_id < $2 AND length(task_id) = 44 AND {suffix_filter}
-           AND EXISTS (SELECT 1 FROM azami_task_reference_backfill
-             WHERE singleton = 1 AND indexed_sequence >= target_sequence)
+        "SELECT DISTINCT {key} AS task_id, run_id FROM azami_ledger_events
+         WHERE event_type = 'assignment_issued' AND assignment_id IS NOT NULL
+           AND {key} >= $1 AND {key} < $2 AND length(assignment_id) = 44 AND {suffix_filter}
          ORDER BY task_id, run_id LIMIT 2"
     );
     match connection {
