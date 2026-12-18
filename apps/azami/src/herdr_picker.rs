@@ -296,7 +296,7 @@ fn read_open_shortcuts(path: &Path) -> Option<Vec<String>> {
     if config.len() as u64 > HERDR_CONFIG_LIMIT {
         return None;
     }
-    configured_open_shortcuts(config.strip_prefix('\u{feff}').unwrap_or(&config))
+    configured_open_shortcuts(config.trim_prefix('\u{feff}'))
 }
 
 fn operator_setup_message(error: Failure, settings_readable: bool) -> &'static str {

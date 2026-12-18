@@ -2395,12 +2395,6 @@ async fn managed_worker_replaces_child_after_installer_disconnect_and_preserves_
         "unchanged"
     );
     use rustix::process::{Pid, Signal, kill_process};
-    struct ResumeChild(Pid);
-    impl Drop for ResumeChild {
-        fn drop(&mut self) {
-            let _ = kill_process(self.0, Signal::CONT);
-        }
-    }
     let running = managed_worker::status(&receipt, pid).await.unwrap();
     assert!(running.delivery_ready);
     let running_pid = running.delivery_pid.unwrap();
@@ -2408,7 +2402,9 @@ async fn managed_worker_replaces_child_after_installer_disconnect_and_preserves_
     // Suspend only this test's delivery child so shutdown must outlive the
     // host's eight-second wait budget. The receipt listener stays reachable.
     kill_process(delivery_pid, Signal::STOP).unwrap();
-    let resume = ResumeChild(delivery_pid);
+    let resume = core::mem::DropGuard::new(delivery_pid, |pid| {
+        let _ = kill_process(pid, Signal::CONT);
+    });
     stop_host.send(()).unwrap();
     assert!(
         tokio::time::timeout(Duration::from_secs(9), &mut host)

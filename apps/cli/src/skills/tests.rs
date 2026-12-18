@@ -924,14 +924,14 @@ fn bundled_commands() -> Vec<Vec<String>> {
             };
             for example in examples {
                 // The shell handles this redirection before invoking Azami.
-                let example = example.strip_suffix(" </dev/null").unwrap_or(example);
+                let example = example.trim_suffix(" </dev/null");
                 // The bundled examples use single quotes, with no shell expansion.
                 let mut args = Vec::new();
                 let mut word = String::new();
                 let mut quoted = false;
                 for c in example.chars() {
                     if c == '\'' {
-                        quoted = !quoted;
+                        quoted.toggle();
                     } else if c.is_whitespace() && !quoted {
                         if !word.is_empty() {
                             args.push(std::mem::take(&mut word));
