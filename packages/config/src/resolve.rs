@@ -651,7 +651,10 @@ mod provider_tests {
 
     #[test]
     fn worker_provider_socket_uses_invocation_environment_and_deployment_in_order() {
-        let file = Path::new("/settings/worker.toml");
+        let root = tempfile::tempdir().unwrap();
+        let file = root.path().join("worker.toml");
+        let explicit = root.path().join("explicit/provider.sock");
+        let environment = root.path().join("environment/provider.sock");
         let deployment = WorkerDeployment {
             provider_socket: Some("provider.sock".into()),
             ..WorkerDeployment::default()
@@ -661,7 +664,7 @@ mod provider_tests {
                 ResolveInputs::default(),
                 &Environment::default(),
                 invocation,
-                Some((file, &deployment)),
+                Some((&file, &deployment)),
                 environment,
             )
             .unwrap()
@@ -670,29 +673,23 @@ mod provider_tests {
         };
 
         let option = Invocation {
-            worker_provider_socket: Some("/explicit/provider.sock".into()),
+            worker_provider_socket: Some(explicit.clone()),
             ..Invocation::default()
         };
-        let from_option = resolve_socket(&option, Some(Path::new("/environment/provider.sock")));
-        assert_eq!(from_option.value, Path::new("/explicit/provider.sock"));
+        let from_option = resolve_socket(&option, Some(&environment));
+        assert_eq!(from_option.value, explicit);
         assert_eq!(from_option.origin, Origin::Option(WORKER_PROVIDER_SOCKET));
 
         let default_invocation = Invocation::default();
-        let from_environment = resolve_socket(
-            &default_invocation,
-            Some(Path::new("/environment/provider.sock")),
-        );
-        assert_eq!(
-            from_environment.value,
-            Path::new("/environment/provider.sock")
-        );
+        let from_environment = resolve_socket(&default_invocation, Some(&environment));
+        assert_eq!(from_environment.value, environment);
         assert_eq!(
             from_environment.origin,
             Origin::Environment(WORKER_PROVIDER_SOCKET_ENV)
         );
 
         let from_file = resolve_socket(&default_invocation, Some(Path::new("")));
-        assert_eq!(from_file.value, Path::new("/settings/provider.sock"));
-        assert_eq!(from_file.origin, Origin::File(FileLayer::Deployment, file));
+        assert_eq!(from_file.value, root.path().join("provider.sock"));
+        assert_eq!(from_file.origin, Origin::File(FileLayer::Deployment, &file));
     }
 }

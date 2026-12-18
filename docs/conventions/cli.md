@@ -189,6 +189,7 @@ Ask these three questions in every review of a failure or refusal path:
 | `worker_input_empty` | 2 | Yes | Supply the expected input on stdin. The diagnostic links to the corresponding Worker command help. |
 | `worker_input_cancelled` | 130 | Yes | Hidden input was cancelled before sending a request. Follow the help for that command. |
 | `worker_input_failed` | 74 | Yes | Check the terminal before retrying. No request was sent. Follow the help for that command. |
+| `local_protected_state_unsupported` | 69 | No | Run the operation on Linux or macOS. See the supplied command help. |
 | `worker_enrollment_interrupted` | 130 | No | Enrollment may have completed remotely. Do not reuse the pairing input. Verify any prior saved credential with `azami worker recover SERVER`. Before joining again, have the Operator revoke the Node from the pairing output and issue fresh input. |
 | `worker_pairing_interrupted` | 130 | No | The server may have issued a pairing input. If none was displayed, run `azami worker pairing` again for fresh input. Unseen input expires on the server. |
 | `worker_revocation_interrupted` | 130 | No | Revocation may have completed remotely. Verify the original server and Node ID before repeating revocation for that same Node. See `azami worker revoke --help`. |

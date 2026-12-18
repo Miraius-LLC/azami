@@ -1,15 +1,17 @@
+use std::{cell::RefCell, io::Cursor};
+#[cfg(unix)]
 use std::{
-    cell::RefCell,
     fs,
-    io::Cursor,
     os::unix::fs::{PermissionsExt, symlink},
 };
 
 use azami_config::{
     ConfigExplanation, CredentialError, CredentialKeyring, CredentialScope, CredentialSource,
-    CredentialStore, CredentialTarget, EnrollmentRejected, ExposeSecret, KeyringError,
-    RemovalStatus, SecretString, credential_directory,
+    CredentialStore, CredentialTarget, ExposeSecret, KeyringError, SecretString,
+    credential_directory,
 };
+#[cfg(unix)]
+use azami_config::{EnrollmentRejected, RemovalStatus};
 
 const ORIGIN: &str = "https://example.test";
 const ORIGINAL: &str = "test-credential-original";
@@ -22,6 +24,7 @@ struct FakeKeyring {
     entry: RefCell<Option<(String, SecretString)>>,
 }
 
+#[cfg(unix)]
 impl FakeKeyring {
     fn headless() -> Self {
         Self {
@@ -72,6 +75,7 @@ impl CredentialKeyring for FakeKeyring {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn manual_keychain_operations_survive_an_unusable_protected_directory() {
     let root = tempfile::tempdir().unwrap();
@@ -89,6 +93,7 @@ fn manual_keychain_operations_survive_an_unusable_protected_directory() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn manual_keychain_operations_respect_an_active_registration_lock() {
     let root = tempfile::tempdir().unwrap();
@@ -105,6 +110,7 @@ fn manual_keychain_operations_respect_an_active_registration_lock() {
     assert!(store.lock_manual_operator(ORIGIN).unwrap().is_some());
 }
 
+#[cfg(unix)]
 #[test]
 fn forget_client_clears_both_backends_without_touching_other_credentials() {
     let root = tempfile::tempdir().unwrap();
@@ -139,6 +145,7 @@ fn forget_client_clears_both_backends_without_touching_other_credentials() {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn unavailable_keyring_is_reported_even_when_forget_removes_the_protected_file() {
     let root = tempfile::tempdir().unwrap();
@@ -161,6 +168,7 @@ fn unavailable_keyring_is_reported_even_when_forget_removes_the_protected_file()
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn keyring_recovery_clears_the_fallback_after_a_confirmed_save() {
     let root = tempfile::tempdir().unwrap();
@@ -205,6 +213,7 @@ fn keyring_recovery_clears_the_fallback_after_a_confirmed_save() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn confirmed_keyring_save_reports_an_unsafe_fallback_as_unconfirmed() {
     let root = tempfile::tempdir().unwrap();
@@ -224,6 +233,7 @@ fn confirmed_keyring_save_reports_an_unsafe_fallback_as_unconfirmed() {
     assert_eq!(credential.secret.expose_secret(), ORIGINAL);
 }
 
+#[cfg(unix)]
 #[test]
 fn successful_keyring_write_keeps_the_fallback_when_read_access_is_denied() {
     let root = tempfile::tempdir().unwrap();
@@ -254,6 +264,7 @@ fn successful_keyring_write_keeps_the_fallback_when_read_access_is_denied() {
     assert_eq!(selected.secret.expose_secret(), ORIGINAL);
 }
 
+#[cfg(unix)]
 #[test]
 fn unconfirmed_keyring_save_keeps_the_existing_fallback() {
     let root = tempfile::tempdir().unwrap();
@@ -278,6 +289,7 @@ fn unconfirmed_keyring_save_keeps_the_existing_fallback() {
     assert_eq!(fallback.secret.expose_secret(), ORIGINAL);
 }
 
+#[cfg(unix)]
 #[test]
 fn forget_client_cannot_confirm_an_unknown_protected_file_location() {
     let store = CredentialStore::new(None, FakeKeyring::default());
@@ -292,6 +304,7 @@ fn forget_client_cannot_confirm_an_unknown_protected_file_location() {
     assert_eq!(result.protected_file, RemovalStatus::Unconfirmed);
 }
 
+#[cfg(unix)]
 #[test]
 fn forget_client_attempts_keyring_even_when_protected_file_is_unsafe() {
     let root = tempfile::tempdir().unwrap();
@@ -307,6 +320,7 @@ fn forget_client_attempts_keyring_even_when_protected_file_is_unsafe() {
     assert!(store.resolve(&client, None, None, true).unwrap().is_none());
 }
 
+#[cfg(unix)]
 #[test]
 fn unconfirmed_native_write_does_not_save_a_fallback_copy() {
     let root = tempfile::tempdir().unwrap();
@@ -483,6 +497,7 @@ fn client_uses_requested_stdin_then_environment_then_interactive_storage() {
     let directory = credential_directory(Some(root.path()), None).unwrap();
     let store = CredentialStore::new(Some(directory.clone()), FakeKeyring::default());
     let target = target(CredentialScope::Client);
+    #[cfg(unix)]
     assert_eq!(
         store.save_enrollment(&target, Ok(ORIGINAL.into())).unwrap(),
         CredentialSource::Keyring
@@ -508,19 +523,26 @@ fn client_uses_requested_stdin_then_environment_then_interactive_storage() {
     assert_eq!(selected.source, CredentialSource::Environment);
     assert_eq!(selected.secret.expose_secret(), "test-environment");
     assert!(store.resolve(&target, None, None, false).unwrap().is_none());
-    let selected = store.resolve(&target, None, None, true).unwrap().unwrap();
-    assert_eq!(selected.source, CredentialSource::Keyring);
-    assert_eq!(selected.secret.expose_secret(), ORIGINAL);
-    assert!(!format!("{selected:?}").contains(ORIGINAL));
-
-    let different =
-        CredentialTarget::new("https://other.example.test", CredentialScope::Client).unwrap();
-    assert!(
-        store
-            .resolve(&different, None, None, true)
-            .unwrap()
-            .is_none()
-    );
+    #[cfg(unix)]
+    {
+        let selected = store.resolve(&target, None, None, true).unwrap().unwrap();
+        assert_eq!(selected.source, CredentialSource::Keyring);
+        assert_eq!(selected.secret.expose_secret(), ORIGINAL);
+        assert!(!format!("{selected:?}").contains(ORIGINAL));
+        let different =
+            CredentialTarget::new("https://other.example.test", CredentialScope::Client).unwrap();
+        assert!(
+            store
+                .resolve(&different, None, None, true)
+                .unwrap()
+                .is_none()
+        );
+    }
+    #[cfg(not(unix))]
+    assert!(matches!(
+        store.resolve(&target, None, None, true),
+        Err(CredentialError::ProtectedStorageUnsupported)
+    ));
 
     let mut invalid = Cursor::new(b"\n");
     assert!(matches!(
@@ -534,6 +556,7 @@ fn client_uses_requested_stdin_then_environment_then_interactive_storage() {
     ));
 }
 
+#[cfg(unix)]
 #[test]
 fn workers_and_headless_clients_use_the_default_owner_only_store() {
     let home = tempfile::tempdir().unwrap();
@@ -609,6 +632,7 @@ fn workers_and_headless_clients_use_the_default_owner_only_store() {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn rejected_enrollment_keeps_the_saved_file_and_replacement_is_atomic() {
     let root = tempfile::tempdir().unwrap();
@@ -647,6 +671,7 @@ fn rejected_enrollment_keeps_the_saved_file_and_replacement_is_atomic() {
     assert_eq!(fs::read_dir(&directory).unwrap().count(), 1);
 }
 
+#[cfg(unix)]
 #[test]
 fn refuses_unsafe_files_and_never_follows_a_symlink() {
     let root = tempfile::tempdir().unwrap();
@@ -701,6 +726,7 @@ fn explanation_serializes_only_the_source_kind() {
 }
 
 #[cfg(target_os = "linux")]
+#[cfg(unix)]
 #[test]
 fn native_linux_without_a_session_keyring_uses_the_default_file() {
     const CHILD: &str = "AZAMI_TEST_HEADLESS_CREDENTIAL_CHILD";

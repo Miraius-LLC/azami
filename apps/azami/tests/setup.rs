@@ -1,25 +1,27 @@
-#![cfg(unix)]
-
+#[cfg(unix)]
 #[allow(dead_code)]
 #[path = "support/pairing_terminal.rs"]
 mod pairing_terminal;
 
 use std::{
     fs,
-    io::Write as _,
-    os::unix::fs::PermissionsExt as _,
     path::{Path, PathBuf},
     process::{Command, Output, Stdio},
 };
+#[cfg(unix)]
+use std::{io::Write as _, os::unix::fs::PermissionsExt as _};
 
 use serde_json::Value;
 
 fn setup_root() -> tempfile::TempDir {
     // setup_env puts the receipt socket's runtime directory under this root.
-    tempfile::Builder::new()
+    #[cfg(unix)]
+    return tempfile::Builder::new()
         .permissions(fs::Permissions::from_mode(0o700))
         .tempdir_in("/tmp")
-        .unwrap()
+        .unwrap();
+    #[cfg(not(unix))]
+    tempfile::tempdir().unwrap()
 }
 
 fn env(root: &Path, agents: &[&str]) -> Command {
@@ -33,12 +35,19 @@ fn setup_env(mut command: Command, root: &Path, agents: &[&str]) -> Command {
     fs::create_dir_all(&bin).unwrap();
     for program in agents {
         let path = bin.join(program);
-        fs::write(&path, "#!/bin/sh\nexit 1\n").unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        #[cfg(unix)]
+        {
+            fs::write(&path, "#!/bin/sh\nexit 1\n").unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        #[cfg(not(unix))]
+        // These cases exercise presence detection only.
+        fs::File::create(&path).unwrap();
     }
     command
         .env_clear()
-        .env("HOME", home)
+        .env("HOME", &home)
+        .env("USERPROFILE", &home)
         .env("XDG_CONFIG_HOME", root.join("config"))
         .env("XDG_RUNTIME_DIR", root.join("run"))
         .env("XDG_DATA_HOME", root.join("data"))
@@ -90,6 +99,7 @@ fn no_tty_or_ci_creates_nothing_without_yes() {
 }
 
 #[test]
+#[cfg(unix)]
 fn setup_rejects_closed_stdin_and_pipes_without_installing() {
     let root = setup_root();
     let (reader, writer) = rustix::pipe::pipe().unwrap();
@@ -155,10 +165,10 @@ fn yes_filters_components_and_repeat_keeps_owned_files_and_json() {
         paths
             .iter()
             .map(|path| {
-                use std::os::unix::fs::MetadataExt as _;
                 let metadata = fs::metadata(path).unwrap();
                 (
-                    metadata.ino(),
+                    #[cfg(unix)]
+                    std::os::unix::fs::MetadataExt::ino(&metadata),
                     metadata.modified().unwrap(),
                     fs::read(path).unwrap(),
                 )
@@ -172,6 +182,7 @@ fn yes_filters_components_and_repeat_keeps_owned_files_and_json() {
 }
 
 #[test]
+#[cfg(unix)]
 fn an_optional_failure_keeps_independent_steps_and_registration_guidance() {
     let root = setup_root();
     let mut command = env(root.path(), &["codex"]);
@@ -211,16 +222,19 @@ fn an_optional_failure_keeps_independent_steps_and_registration_guidance() {
     assert!(!root.path().join("config/azami/worker-origin").exists());
 }
 
+#[cfg(unix)]
 fn interactive(root: &Path, agents: &[&str]) -> (pairing_terminal::Terminal, std::process::Child) {
     // macOS gets its native language from Core Foundation, independently of LC_ALL.
     // Set the starting language without disabling the editable language choice.
     spawn_setup(env(root, agents).env("AZAMI_LANG", "ja").arg("setup"))
 }
 
+#[cfg(unix)]
 fn spawn_setup(command: &mut Command) -> (pairing_terminal::Terminal, std::process::Child) {
     spawn_setup_at(command, 92, 24)
 }
 
+#[cfg(unix)]
 fn spawn_setup_at(
     command: &mut Command,
     width: u16,
@@ -246,6 +260,7 @@ fn spawn_setup_at(
     (terminal, child)
 }
 
+#[cfg(unix)]
 fn review(
     terminal: &mut pairing_terminal::Terminal,
     child: &mut std::process::Child,
@@ -255,6 +270,7 @@ fn review(
     wait_review(terminal, child, language)
 }
 
+#[cfg(unix)]
 fn wait_review(
     terminal: &mut pairing_terminal::Terminal,
     child: &mut std::process::Child,
@@ -269,6 +285,7 @@ fn wait_review(
     )
 }
 
+#[cfg(unix)]
 fn skip_registration(
     terminal: &mut pairing_terminal::Terminal,
     child: &mut std::process::Child,
@@ -285,6 +302,7 @@ fn skip_registration(
 }
 
 #[test]
+#[cfg(unix)]
 fn interactive_setup_shows_one_localized_checklist_and_applies_toggles() {
     let root = setup_root();
     let (mut terminal, mut child) = interactive(root.path(), &["claude"]);
@@ -333,6 +351,7 @@ fn interactive_setup_shows_one_localized_checklist_and_applies_toggles() {
 }
 
 #[test]
+#[cfg(unix)]
 fn interactive_setup_cancels_without_writing() {
     let root = setup_root();
     let (mut terminal, mut child) = interactive(root.path(), &["claude", "codex", "herdr"]);
@@ -353,6 +372,7 @@ fn interactive_setup_cancels_without_writing() {
 }
 
 #[test]
+#[cfg(unix)]
 fn setup_stops_if_the_input_terminal_disconnects_on_the_checklist_or_review() {
     for review_open in [false, true] {
         let root = setup_root();
@@ -393,6 +413,7 @@ fn setup_stops_if_the_input_terminal_disconnects_on_the_checklist_or_review() {
 }
 
 #[test]
+#[cfg(unix)]
 fn setup_handles_a_shared_pty_disconnect_during_registration_inspection() {
     use std::net::TcpListener;
 
@@ -465,6 +486,7 @@ fn setup_handles_a_shared_pty_disconnect_during_registration_inspection() {
 }
 
 #[test]
+#[cfg(unix)]
 fn setup_stops_on_eof_at_each_input_prompt() {
     for (stage, marker) in [
         ("checklist", "Esc Cancel"),
@@ -516,6 +538,7 @@ fn setup_stops_on_eof_at_each_input_prompt() {
 }
 
 #[test]
+#[cfg(unix)]
 fn setup_can_explicitly_skip_a_saved_registration_origin() {
     let root = setup_root();
     let home = root.path().join("config/azami");
@@ -536,6 +559,7 @@ fn setup_can_explicitly_skip_a_saved_registration_origin() {
 }
 
 #[test]
+#[cfg(unix)]
 fn review_can_cancel_a_checked_install_and_changed_language_without_writing() {
     let root = setup_root();
     let (mut terminal, mut child) = interactive(root.path(), &["claude"]);
@@ -571,6 +595,7 @@ fn review_can_cancel_a_checked_install_and_changed_language_without_writing() {
 }
 
 #[test]
+#[cfg(unix)]
 fn non_interactive_herdr_link_preserves_explicit_enablement_and_converges() {
     let root = setup_root();
     let run = || {
@@ -679,6 +704,7 @@ esac
 }
 
 #[test]
+#[cfg(unix)]
 fn interactive_language_change_preserves_user_settings() {
     let root = setup_root();
     let config = root.path().join("config/azami/config.toml");
@@ -724,6 +750,7 @@ fn interactive_language_change_preserves_user_settings() {
 }
 
 #[test]
+#[cfg(unix)]
 fn explicit_language_and_yes_leave_preferences_unmodified() {
     let root = setup_root();
     let config = root.path().join("config/azami/config.toml");
@@ -750,6 +777,7 @@ fn explicit_language_and_yes_leave_preferences_unmodified() {
 }
 
 #[test]
+#[cfg(unix)]
 fn interactive_language_change_creates_versioned_user_configuration() {
     let root = setup_root();
     let (mut terminal, mut child) = interactive(root.path(), &["claude"]);
@@ -787,6 +815,7 @@ fn hook_write_failure_keeps_the_typed_cause_and_retry_command() {
             .contains("directory"),
         "{failure}"
     );
+    #[cfg(unix)]
     assert!(
         failure["diagnostic"]["message"]
             .as_str()
@@ -794,11 +823,20 @@ fn hook_write_failure_keeps_the_typed_cause_and_retry_command() {
             .contains(".azami-hooks.json.lock"),
         "{failure}"
     );
+    #[cfg(windows)]
+    assert!(
+        failure["diagnostic"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("Permission denied"),
+        "{failure}"
+    );
     assert_eq!(failure["next_command"], "azami hooks install --agent codex");
     assert!(!codex.join("hooks.json").exists());
 }
 
 #[test]
+#[cfg(unix)]
 fn unresponsive_herdr_is_unavailable_and_does_not_block_other_components() {
     let root = setup_root();
     let mut command = env(root.path(), &["claude"]);
@@ -824,6 +862,7 @@ fn unresponsive_herdr_is_unavailable_and_does_not_block_other_components() {
 }
 
 #[test]
+#[cfg(unix)]
 fn interactive_unavailable_hook_keeps_its_reason_and_cannot_be_selected() {
     for (language, cancel, unavailable, reason, skills, hooks, check) in [
         (
@@ -884,6 +923,7 @@ fn interactive_unavailable_hook_keeps_its_reason_and_cannot_be_selected() {
 }
 
 #[test]
+#[cfg(unix)]
 fn herdr_registry_lookup_waits_for_confirmation() {
     let root = setup_root();
     let mut command = env(root.path(), &["claude"]);
@@ -911,6 +951,7 @@ esac
 }
 
 #[test]
+#[cfg(unix)]
 fn invalid_herdr_status_reports_the_read_operation_on_apply() {
     let root = setup_root();
     let mut command = env(root.path(), &["claude"]);
@@ -962,9 +1003,10 @@ fn fresh_home_setup_handles_each_provider_combination() {
         let report = result(&output);
         assert_eq!(
             report["steps"].as_array().unwrap().len(),
-            detected.len() * 2 + 1,
+            detected.len() * 2 + usize::from(cfg!(any(target_os = "macos", target_os = "linux"))),
             "{report}"
         );
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
         assert_eq!(
             report["steps"].as_array().unwrap().last().unwrap()["outcome"],
             "not_applicable"
@@ -995,6 +1037,7 @@ fn fresh_home_setup_handles_each_provider_combination() {
 }
 
 #[test]
+#[cfg(unix)]
 fn narrow_review_shows_controls_and_scrolls_to_settings_in_both_languages() {
     for (language, cancel, apply, settings) in [
         ("en", "Esc Cancel", "Install and save", "(config.toml)"),
@@ -1025,6 +1068,7 @@ fn narrow_review_shows_controls_and_scrolls_to_settings_in_both_languages() {
 }
 
 #[test]
+#[cfg(unix)]
 fn package_upgrade_relinks_the_current_manifest_with_the_previous_enabled_state() {
     let root = setup_root();
     let root_path = root.path();
@@ -1101,23 +1145,27 @@ esac
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 #[tokio::test]
+#[cfg(unix)]
 async fn setup_checks_the_named_main_socket_without_a_socket_override() {
     assert_setup_checks_herdr_socket(None, false).await;
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 #[tokio::test]
+#[cfg(unix)]
 async fn setup_checks_main_after_the_unnamed_listener_stops() {
     assert_setup_checks_herdr_socket(None, true).await;
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 #[tokio::test]
+#[cfg(unix)]
 async fn setup_checks_the_herdr_session_selected_by_the_environment() {
     assert_setup_checks_herdr_socket(Some("work-1"), false).await;
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
+#[cfg(unix)]
 async fn assert_setup_checks_herdr_socket(session: Option<&str>, stale_default: bool) {
     use tokio::{
         io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader},
@@ -1240,6 +1288,7 @@ async fn assert_setup_checks_herdr_socket(session: Option<&str>, stale_default: 
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 #[tokio::test]
+#[cfg(unix)]
 async fn setup_does_not_probe_main_for_an_unavailable_explicit_session() {
     use tokio::{net::UnixListener, process::Command as AsyncCommand};
 
@@ -1274,6 +1323,7 @@ async fn setup_does_not_probe_main_for_an_unavailable_explicit_session() {
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 #[test]
+#[cfg(unix)]
 fn setup_explains_how_to_correct_an_invalid_herdr_session() {
     let root = setup_root();
     let output = env(root.path(), &[])
@@ -1297,6 +1347,7 @@ fn setup_explains_how_to_correct_an_invalid_herdr_session() {
 }
 
 #[test]
+#[cfg(unix)]
 fn damaged_user_config_reports_unavailable_worker_and_preserves_the_file() {
     let root = setup_root();
     let config = root.path().join("config/azami/config.toml");
@@ -1330,6 +1381,7 @@ fn damaged_user_config_reports_unavailable_worker_and_preserves_the_file() {
 }
 
 #[test]
+#[cfg(unix)]
 fn preference_save_failure_is_reported_after_other_installers_finish() {
     let root = setup_root();
     let config = root.path().join("config/azami/config.toml");
@@ -1363,6 +1415,7 @@ fn preference_save_failure_is_reported_after_other_installers_finish() {
 }
 
 #[test]
+#[cfg(unix)]
 fn registration_scope_selection_does_not_write_until_the_origin_is_confirmed() {
     let root = setup_root();
     let mut command = env(root.path(), &["claude"]);
@@ -1388,6 +1441,7 @@ fn registration_scope_selection_does_not_write_until_the_origin_is_confirmed() {
 }
 
 #[test]
+#[cfg(unix)]
 fn review_blocks_enter_after_resize_until_the_contents_and_keys_fit() {
     for (language, cancel, enlarge) in [
         ("en", "Esc Cancel", "Enlarge terminal"),
@@ -1458,6 +1512,7 @@ fn narrowed_skills_do_not_read_the_other_provider_config() {
 }
 
 #[test]
+#[cfg(unix)]
 fn setup_explains_a_receipt_socket_path_that_is_too_long() {
     let root = setup_root();
     let runtime = root.path().join("r".repeat(160));
@@ -1509,6 +1564,7 @@ fn codex_disabled_skill_is_unavailable_in_setup_plan() {
 }
 
 #[test]
+#[cfg(unix)]
 fn pending_combined_takes_precedence_over_a_promoted_client() {
     use azami_config::{
         CredentialKeyring, CredentialStore, CredentialTarget, KeyringError, SecretString,
@@ -1563,6 +1619,7 @@ fn pending_combined_takes_precedence_over_a_promoted_client() {
 }
 
 #[test]
+#[cfg(unix)]
 fn server_choice_reports_worker_bound_to_another_origin() {
     let root = setup_root();
     let mut command = env(root.path(), &["claude"]);
@@ -1593,6 +1650,7 @@ fn server_choice_reports_worker_bound_to_another_origin() {
 }
 
 #[test]
+#[cfg(unix)]
 fn setup_keeps_its_selected_language_for_the_final_error() {
     let root = setup_root();
     let mut command = env(root.path(), &["claude"]);
@@ -1627,6 +1685,7 @@ fn setup_keeps_its_selected_language_for_the_final_error() {
 }
 
 #[test]
+#[cfg(unix)]
 fn interactive_setup_guides_loopback_http_to_legacy_pairing() {
     use std::{io::ErrorKind, net::TcpListener};
 
@@ -1677,6 +1736,7 @@ fn interactive_setup_guides_loopback_http_to_legacy_pairing() {
 }
 
 #[test]
+#[cfg(unix)]
 fn non_interactive_setup_omits_code_commands_for_loopback_http() {
     use std::{io::ErrorKind, net::TcpListener};
 
@@ -1714,6 +1774,7 @@ fn non_interactive_setup_omits_code_commands_for_loopback_http() {
 }
 
 #[test]
+#[cfg(unix)]
 fn registration_explains_why_a_different_origin_is_blocked_without_contacting_it() {
     use std::{io::ErrorKind, net::TcpListener};
 
@@ -1763,6 +1824,7 @@ fn registration_explains_why_a_different_origin_is_blocked_without_contacting_it
 }
 
 #[test]
+#[cfg(unix)]
 fn non_interactive_setup_never_probes_the_registered_server() {
     use azami_config::{
         CredentialScope, CredentialStore, CredentialTarget, OsKeyring, SecretString,
@@ -1798,6 +1860,7 @@ fn non_interactive_setup_never_probes_the_registered_server() {
 }
 
 #[test]
+#[cfg(unix)]
 fn japanese_review_cannot_apply_in_a_one_column_terminal() {
     let root = setup_root();
     let mut command = env(root.path(), &["claude"]);
@@ -1825,6 +1888,7 @@ fn japanese_review_cannot_apply_in_a_one_column_terminal() {
 }
 
 #[test]
+#[cfg(unix)]
 fn setup_without_a_server_guides_only_the_scopes_allowed_by_the_environment() {
     let root = setup_root();
     let output = env(root.path(), &["claude"])
@@ -1848,6 +1912,7 @@ fn setup_without_a_server_guides_only_the_scopes_allowed_by_the_environment() {
 }
 
 #[test]
+#[cfg(unix)]
 fn claude_setup_rejects_an_overlong_receipt_socket_without_changing_hooks() {
     let root = setup_root();
     let mut command = env(root.path(), &["claude"]);

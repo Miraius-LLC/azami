@@ -1,13 +1,17 @@
 //! Disposable PTYs for Worker enrollment checks; no controlling terminal access.
 
+#[cfg(unix)]
 use std::{
     fs::File,
     io::{Read as _, Write as _},
+};
+use std::{
     process::{Child, Output},
     thread,
     time::{Duration, Instant},
 };
 
+#[cfg(unix)]
 use rustix::{
     event::{PollFd, PollFlags, Timespec, poll},
     fs::{Mode, OFlags, fcntl_getfl, fcntl_setfl, open},
@@ -16,6 +20,7 @@ use rustix::{
     termios::{LocalModes, Termios, tcgetattr},
 };
 
+#[cfg(unix)]
 pub struct Terminal {
     pub master: File,
     pub slave: File,
@@ -23,6 +28,7 @@ pub struct Terminal {
     flags: OFlags,
 }
 
+#[cfg(unix)]
 impl Terminal {
     pub fn new() -> Self {
         let master = openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY).unwrap();

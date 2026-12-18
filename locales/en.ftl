@@ -312,6 +312,7 @@ cli-error-trust-export-failed = Set tls_ca to the PEM file containing the CA cer
 cli-error-trust-import-invalid = Read a trust export from the Server administrator and check the file.
 cli-error-trust-save-failed = Check access to the local Worker configuration and import the trust file again.
 cli-error-trust-load-failed = The saved CA could not be loaded. Import a verified trust export for this origin.
+cli-error-local-protected-state-unsupported = This operation requires protected local state. Use a Linux or macOS environment.
 cli-service-worker-trust-imported = Imported the Worker CA for
 cli-error-client-authentication-failed = The Client or Worker credential could not be used.
 cli-error-client-worker-pairing-invalid = Use a new Worker pairing input.

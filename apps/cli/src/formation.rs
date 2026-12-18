@@ -59,12 +59,23 @@ pub fn operator_client<K: CredentialKeyring>(
     formation_client(
         settings,
         |origin| {
+            #[cfg(not(unix))]
+            if stdin.is_some() {
+                provisioned_ca(origin)?;
+            }
             let credential = CredentialTarget::new(origin, CredentialScope::Client)
                 .and_then(|target| {
                     credentials.resolve(&target, stdin, environment_token, interactive)
                 })
-                .map_err(|error| Failure::InvalidConfiguration {
-                    diagnostic: error.to_string(),
+                .map_err(|error| match error {
+                    azami_config::CredentialError::ProtectedStorageUnsupported => {
+                        Failure::LocalProtectedStateUnsupported {
+                            next_command: "azami operator --help",
+                        }
+                    }
+                    error => Failure::InvalidConfiguration {
+                        diagnostic: error.to_string(),
+                    },
                 })?
                 .ok_or(Failure::MissingOperatorCredential)?;
             Ok(Credential::Client(credential.secret))
@@ -112,7 +123,12 @@ pub fn provisioned_ca(origin: &str) -> Result<Option<CaCertificates>, crate::Tru
         return Ok(None);
     };
     load_worker_trust(&path)
-        .map_err(|_| crate::TrustFailure::Load)?
+        .map_err(|error| match error {
+            azami_config::CredentialError::ProtectedStorageUnsupported => {
+                crate::TrustFailure::ProtectedStorageUnsupported
+            }
+            _ => crate::TrustFailure::Load,
+        })?
         .map(|pem| CaCertificates::from_pem(&pem).map_err(|_| crate::TrustFailure::Load))
         .transpose()
 }
