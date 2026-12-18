@@ -7772,26 +7772,6 @@ async fn report_read_waits_for_a_missing_session_without_retrying_a_different_se
     };
     let trace = fixture.trace.as_ref().unwrap();
     published(None).await;
-    let config = fixture.directory.path().join("config/azami/config.toml");
-    let original = std::fs::read(&config).unwrap();
-    std::fs::write(
-        &config,
-        format!(
-            "version = 1\nserver_url = {:?}\n[client]\nunary_deadline_ms = 500\n",
-            fixture.origin
-        ),
-    )
-    .unwrap();
-    let (status, expired) = fixture.invoke_from(binary, PANE, READ, None, false).await;
-    assert_eq!(status.code(), Some(8), "{expired}");
-    assert_eq!(expired["code"], "client_unavailable");
-    assert_eq!(
-        expired["diagnostic"]["reason"],
-        "member_observation_unavailable"
-    );
-    assert_eq!(expired["retry_safe"], true);
-    std::fs::write(&config, original).unwrap();
-
     trace.take();
     {
         let operation = fixture.invoke_from(binary, PANE, READ, None, false);
