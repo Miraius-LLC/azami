@@ -1,4 +1,5 @@
 +++
+[[trials]]
 date = "2026-12-19"
 topic = "check"
 trial_kind = "diagnosis"
@@ -6,9 +7,22 @@ title = "Survey monomorphization in the Azami release binary"
 status = "On hold"
 reason = "The release baseline finds repeated JSON writer symbols and plausible RPC duplication, but does not isolate substantial code that a type-independent split would remove."
 revisit_when = "Profile generic copies and IR in azami-client on the same Linux release entry point, then compare one established candidate with matched A/A and A/B samples."
+anchor = "baseline"
+
+[[trials]]
+date = "2026-12-19"
+topic = "check"
+trial_kind = "size"
+title = "Share type-independent Formation RPC work"
+status = "Adopted"
+reason = "The split reduced the measured ELF by 38,352 bytes and retired instructions by 0.75–0.77% in opposite-order pairs. The client unit tests passed."
+revisit_when = "Repeat the matched release build if the RPC preparation path changes; measure dist or other targets separately before making claims about them."
+anchor = "follow-up-rpc"
 +++
 
 # Survey monomorphization in the Azami release binary
+
+<a id="baseline"></a>
 
 ## Preregistration
 
@@ -37,8 +51,10 @@ CPUs). Cargo and rustc were 1.100.1, with LLVM 23.1.5. The build ran with
 eight Cargo jobs at lower scheduling priority, using cached registry
 dependencies and no compiler wrapper. The host was shared. Pre-build
 one-minute load average was 10.56, with an unrelated CPU-active process
-visible. Wall time describes this build under observed load. The sample
-does not establish controlled repeatability or a build-time improvement.
+visible. A later coordination check identified an overlapping reserved
+measurement on the same host. Wall time describes this build under observed
+load. The sample does not establish controlled repeatability or a build-time
+improvement.
 
 The first two invocations stopped before Cargo ran. The host inventory
 filter did not match localized output, then the mise shim refused the fresh
@@ -131,3 +147,132 @@ handling. Use the same release command, fixed cache state, paired A/A and
 A/B wall times, and ELF bytes. Require a repeatable improvement outside
 A/A variation and preserve deadline, authentication, retry, and
 outcome-unknown tests before adopting a change.
+
+<a id="follow-up-rpc"></a>
+
+## Follow-up preregistration
+
+Test one split of `Client::formation_attempt`. Move concrete transport
+preparation and failure classification out of the typed RPC future. Keep
+the request, response, timeout, retry policy and outcome classification
+behavior. Compare the baseline source at `424b7b5b7e654cd63761bf44b9207d0f4d2c0f32`
+with candidate `64d50cb229ac3074a49c0bac35934448f1ef9ebd` on the same
+Linux host and Rust toolchain.
+
+Warm the dependency target once with the baseline release build. For every
+sample, select its revision in the same checkout, touch only the client
+source entry point, and build the same executable with the same eight jobs,
+release profile, disabled compiler wrappers and reused target directory.
+Exclude the warm-up. Collect A1, A2, B1, B2 and A3 in sequence. A1/A2 estimates
+same-source spread. Compare A2/B1 and B2/A3 as opposite-order pairs. Record
+wall time, user-mode retired instructions, unit timings, ELF size and .text,
+and verify `azami --version`. Use `perf stat -e instructions:u`, which the
+Linux host allows, for each timed build. Record before/after load averages.
+The host was busy during warm-up, so instruction counts and ELF sizes carry
+more weight than wall time when other work changes the load.
+Run the existing azami-client library tests on both revisions after timing.
+Keep each result, including setup failures, and stop on a correctness
+regression. A failed sample is not a timing result.
+
+Accept a smaller .text or a repeatable improvement in retired instructions
+or wall time larger than the measured A/A spread, with passing tests.
+Treat a wall-time difference
+inside the A/A spread as inconclusive and retain the measured size tradeoff.
+If the baseline repetitions do not rebuild the same relevant units, report
+the unit differences and withhold a causal wall-time claim.
+
+The first warm-up was interrupted after an existing shared-host measurement
+reservation came to light. No A/A or A/B sample had started. Resume only
+after the reserved window ends and a fresh load check shows the host is
+available. Rerun the warm-up to completion before timing any sample.
+
+## Follow-up conditions
+
+The reserved window ended before the restart. The host was 99.6% idle in a
+two-second observation immediately before restarting, with no other active
+compiler, test runner or instruction counter. The interrupted warm-up log
+was retained. The replacement warm-up completed in 44.24 s and is outside
+the sample set. The first A1 attempt ended when its SSH session disconnected,
+before it produced a time or counter result. Its logs were retained, and
+the comparison resumed from A1 using a detached job on the same host and
+target directory. The measured build command, excluding timing wrappers, was:
+
+```sh
+cargo build --locked --release --timings -p azami --bin azami -j 8
+```
+
+Each timed build ran at lower priority with the dependency outputs shared
+among samples and the compiler wrappers disabled.
+
+## Follow-up results
+
+All five samples exited 0. Each rebuilt the same four units
+(`azami-client`, `azami-cli`, `azami-worker`, and the `azami` executable).
+The executable reported the expected clean source revision. Each baseline
+binary matched the cold baseline SHA-256, and both candidate binaries
+matched each other. The instruction counter reported 100% running time for
+all five samples.
+
+| Sample | Wall (s) | User-mode retired instructions | ELF bytes | .text bytes |
+| --- | ---: | ---: | ---: | ---: |
+| A1 | 55.47 | 812,543,722,580 | 54,059,112 | 30,504,102 |
+| A2 | 38.52 | 812,599,037,023 | 54,059,112 | 30,504,102 |
+| B1 | 43.06 | 806,539,188,459 | 54,020,760 | 30,455,654 |
+| B2 | 39.52 | 806,658,084,274 | 54,020,760 | 30,455,654 |
+| A3 | 40.31 | 812,890,676,593 | 54,059,112 | 30,504,102 |
+
+The candidate reduced the whole ELF by **38,352 bytes (0.071%)** and
+`.text` by **48,448 bytes (0.159%)**. User-mode retired instructions fell
+**0.746%** for A2/B1 and **0.767%** for B2/A3. The A1/A2 instruction spread
+was **0.0068%**. Wall-time differences were **+4.54 s** and **−0.79 s**,
+both within the **16.95 s** A1/A2 spread and in opposite directions.
+This run does not establish a wall-time improvement. Instruction counts
+measure the matched warm build and its child processes. They do not
+attribute all savings to one function or generalize to the cold build,
+a distinct hardware target, or the `dist` profile.
+
+Both revisions ran the same 66 azami-client library tests. Each had
+**65 passed, 0 failed, 1 ignored** and exit 0. The ignored test is an opt-in
+loopback latency experiment. The passing tests cover authentication,
+deadline propagation, replay, conflict handling and outcome-unknown
+classification.
+
+```sh
+cargo test --locked --release -p azami-client --lib -j 8 -- --test-threads=4
+```
+
+The [paired sample log](azami-formation-rpc-monomorphization-samples.txt)
+includes load, instructions, Cargo unit timings and executable hashes. Its
+SHA-256 is `396ffbe9d1033a13324a24107df8f1dde6bb11a8b5159d85e28312ed5223b3a5`.
+The private maintainer evidence artifact
+`2026-12-19-azami-formation-rpc-monomorphization` retains the Cargo reports,
+perf counters, build and test logs, and both interrupted attempts. The
+SHA-256 of its `SHA256SUMS` manifest is
+`e3eb2e2799ee0f48ef183362d8c130f896aceaf710f9e9f4011080b1c88a3e77`.
+The disposable checkout and target were removed after checking that no
+experiment processes remained and verifying the retained checksums.
+
+## Follow-up decision
+
+Adopt `64d50cb229ac3074a49c0bac35934448f1ef9ebd`. Transport preparation
+and failure classification now use concrete functions in
+`packages/client/src/lib.rs:2611` and `:2810`. The generic wrapper prepares
+the call, awaits the typed response within the same deadline and delegates a
+failure. The classifier accepts a borrowed callback without a new callback
+allocation. The reductions in executable size and retired instructions
+clear the registered criteria, and the existing client tests pass.
+
+- Leave `write_json` alone for this trial. The symbol total includes the
+  distinct typed serializers, and newline handling is small.
+- Leave config `decode` alone. It already delegates location formatting
+  to a concrete function, and deserialization depends on the schema.
+- Leave Worker connection futures alone for this trial. The initial scan
+  cannot separate production inlining from type-specific polling and drain
+  behavior.
+
+## Follow-up revisit conditions
+
+Repeat the paired Linux release build if the RPC preparation contract or
+compiler profile changes. Collect a separate matched baseline before
+making size or performance claims about another architecture or packaged
+profile.
