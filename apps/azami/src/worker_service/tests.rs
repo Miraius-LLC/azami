@@ -156,7 +156,7 @@ fn foreign_edited_and_symlinked_definitions_are_not_adopted() {
 #[tokio::test]
 async fn install_and_status_explain_a_writable_home_before_registering() {
     let (_temporary, paths, _) = fixture();
-    fs::set_permissions(&paths.home, fs::Permissions::from_mode(0o775)).unwrap();
+    fs::set_permissions(&paths.home, fs::Permissions::from_mode(0o770)).unwrap();
     let manager = FakeManager::default();
     for action in [
         WorkerCommand::Install {
@@ -179,12 +179,14 @@ async fn install_and_status_explain_a_writable_home_before_registering() {
             assert_eq!(report.next_commands, ["azami worker status"]);
             assert!(report.message.contains(reason), "{}", report.message);
             assert!(report.message.contains(&*paths.home.to_string_lossy()));
-            assert!(report.message.contains("chmod 0755"));
+            assert!(report.message.contains("chmod go-w"));
+            assert!(!report.message.contains("0755"));
         }
     }
     assert!(!paths.state.exists());
     assert!(!paths.plist.exists());
     assert!(manager.actions.borrow().is_empty());
+    assert_eq!(fs::metadata(&paths.home).unwrap().mode() & 0o777, 0o770);
 }
 
 #[test]

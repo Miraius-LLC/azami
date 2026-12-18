@@ -1801,6 +1801,14 @@ impl Failure {
                 "cli-error-service-directory-writable",
                 vec![("path", MessageValue::Text(path))],
             )),
+            Self::Service(ServiceFailure::DirectoryNotPrivate { path }) => Some((
+                "cli-error-service-directory-not-private",
+                vec![("path", MessageValue::Text(path))],
+            )),
+            Self::Service(ServiceFailure::ConfigurationAncestorUnsafe { path }) => Some((
+                "cli-error-service-configuration-ancestor-unsafe",
+                vec![("path", MessageValue::Text(path))],
+            )),
             Self::RunWrite {
                 error:
                     ClientError::OutcomeUnknown
@@ -2308,6 +2316,10 @@ pub enum ServiceFailure {
     DefinitionConflict,
     #[error("other users can write to the service directory {path}")]
     DirectoryWritable { path: String },
+    #[error("the service directory {path} is not private")]
+    DirectoryNotPrivate { path: String },
+    #[error("the service configuration ancestor {path} is unsafe")]
+    ConfigurationAncestorUnsafe { path: String },
     #[error("service start failed")]
     StartFailed,
     #[error("service stop timed out")]
@@ -2346,6 +2358,8 @@ impl ServiceFailure {
             Self::WorkerPathEmpty => "service_worker_path_empty",
             Self::DefinitionConflict => "service_definition_conflict",
             Self::DirectoryWritable { .. } => "service_directory_writable",
+            Self::DirectoryNotPrivate { .. } => "service_directory_not_private",
+            Self::ConfigurationAncestorUnsafe { .. } => "service_configuration_ancestor_unsafe",
             Self::ExecutableUnavailable { .. } => "service_executable_unavailable",
             Self::StartFailed => "service_start_failed",
             Self::StopTimeout => "service_stop_timeout",

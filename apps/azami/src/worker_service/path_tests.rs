@@ -83,6 +83,61 @@ impl Manager for NoManager {
     }
 }
 
+#[test]
+fn external_configuration_ancestor_owned_by_another_user_requires_admin_or_relocation() {
+    let (_temporary, mut paths, _) = fixture();
+    // Model a different caller without changing ownership or touching system directories.
+    let external = paths.home.join("shared");
+    fs::create_dir(&external).unwrap();
+    fs::set_permissions(&external, fs::Permissions::from_mode(0o770)).unwrap();
+    paths.uid = paths.uid.wrapping_add(1);
+    paths.home = paths.home.join("absent-home");
+    paths.state = paths.home.join("state");
+    paths.plist = external.join("systemd/user/azami-worker.service");
+
+    let error = Failure::Service(validate_paths(&paths).unwrap_err());
+    for (language, administrator) in [
+        (Language::English, "administrator"),
+        (Language::Japanese, "管理者"),
+    ] {
+        let report = error.terminal_report(language);
+        assert_eq!(report.code, "service_configuration_ancestor_unsafe");
+        assert!(report.message.contains(&*external.to_string_lossy()));
+        assert!(report.message.contains(administrator));
+        assert!(report.message.contains("XDG_CONFIG_HOME"));
+        assert!(!report.message.contains("chmod"));
+    }
+    assert_eq!(fs::metadata(&external).unwrap().mode() & 0o777, 0o770);
+}
+
+#[test]
+fn worker_state_directory_requires_owner_only_permissions() {
+    use std::os::unix::fs::DirBuilderExt as _;
+
+    let (_temporary, paths, _) = fixture();
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&paths.state)
+        .unwrap();
+    fs::set_permissions(&paths.state, fs::Permissions::from_mode(0o775)).unwrap();
+
+    let error = Failure::Service(validate_paths(&paths).unwrap_err());
+    for (language, privacy) in [
+        (Language::English, "owner-only"),
+        (Language::Japanese, "所有者専用"),
+    ] {
+        let report = error.terminal_report(language);
+        assert_eq!(report.code, "service_directory_not_private");
+        assert!(report.message.contains(&*paths.state.to_string_lossy()));
+        assert!(report.message.contains(privacy));
+        assert!(report.message.contains("0700"));
+        assert!(!report.message.contains("chmod go-w"));
+    }
+    fs::set_permissions(&paths.state, fs::Permissions::from_mode(0o700)).unwrap();
+    validate_paths(&paths).unwrap();
+}
+
 #[tokio::test]
 async fn repeat_install_preserves_saved_registration_and_process_state() {
     let (_temp, paths, mut plan) = fixture();
