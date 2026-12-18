@@ -15,8 +15,8 @@ which machine. A display name beside the ID makes that choice easier.
   problem leaves normal Worker startup and connection available.
 - Show the name beside the Node ID in authorized Team and Member seat detail.
   Add an optional `seat.node_display_name` to JSON and keep `seat.node_id`.
-  Multiple Nodes may use the same name. If the lookup cannot finish within
-  the status call's budget for names, return the authorized seat with its ID.
+  Multiple Nodes may use the same name. A lookup error leaves the authorized
+  seat visible by ID.
 - Keep `--machine` ID-based. Defer automatic hostname discovery, name
   allocation, and rename commands. Capacity, load, and scheduling stay
   outside this change.

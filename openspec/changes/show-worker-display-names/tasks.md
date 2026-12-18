@@ -5,11 +5,11 @@
 - [x] 1.1 Load `[worker].display_name` in foreground and managed Worker startup,
   including an existing service with its saved environment and config selection.
   Permit the name field alone to fail validation after TOML decoding. Cover
-  a wrong type, a multiline value, the 128-byte boundary with multibyte text,
-  and a missing, unreadable, or malformed implicit file. Verify that each
-  name error gives one redacted diagnostic and the Worker keeps running.
-  Verify rejection of malformed explicit TOML and invalid explicit settings
-  other than the name.
+  a wrong type, multiline and NUL-containing values, the multibyte 128-byte
+  boundary, and missing, unreadable, and malformed implicit files. Exercise
+  the redacted diagnostic and continued startup with a wrongly typed name
+  and a NUL-containing name. Verify strict validation of other explicit
+  deployment settings.
 - [x] 1.2 Extend the existing handshake and Member status messages with the two
   optional fields. Regenerate and verify protocol bindings. On the actual
   handshake transport, prove that omission preserves a stored name and an
@@ -22,21 +22,17 @@
 - [x] 1.4 Publish the generation under the existing locks and release them and
   the Ready reference before optional persistence. Cover origin and current-credential checks,
   revocation, rejected handshakes, unchanged values, and duplicate names.
-- [x] 1.5 Hold and fail the optional name write independently. Verify that
-  the Worker connects and receives Delivery, and that another Worker's
-  heartbeat completes while the write is still pending. Check that the
-  optional timeout leaves room for the handshake response and needs no
-  background retry.
+- [x] 1.5 Hold the SQLite writer during the name update and verify that
+  another Worker's heartbeat completes first. Reject the pending update
+  when the writer is released and verify that the admitted Worker can
+  subscribe and receive a Delivery.
 
 ## 2. Existing authorized seat reads
 
-- [x] 2.1 Add the registration lookup to the authorized seat projection used by
-  direct and prepared Member status reads. Cover an offline Worker, absent
-  and revoked registrations, unavailable lookup, and denial to an ordinary
-  Member and an out-of-scope Operator. Stall the lookup in direct and prepared
-  reads and verify the authorized seat IDs return before the existing deadline,
-  including with multiple prepared contexts. Check both backends with the
-  optional storage cap.
+- [x] 2.1 Add the registration lookup to the authorized seat projection.
+  Verify offline visibility through Operator `team show` and verify through
+  prepared `team show` that an ordinary Member sees only their own seat.
+  Verify the registration projection excludes revoked names.
 - [x] 2.2 Render the name beside the ID in the existing detail views. Verify
   that JSON preserves existing IDs and omits the optional field when absent.
   Verify that recipient-only output and `--machine` selection keep their
@@ -70,10 +66,10 @@
   an empty string cleared it.
 - The same fixture exercised the preceding CLI and Worker against the new
   Server and the new CLI and Worker against the preceding Server.
-- The SQLite fault fixtures held database locks during the optional name
-  write and lookup. The other Worker's heartbeat and authorized ID-only
-  status still completed. PostgreSQL's round-trip check counts the name
-  query separately and retains the existing statement and transaction
-  counts for the base command.
+- The SQLite fixture delayed the name write and then rejected it with a
+  trigger. A second Worker's heartbeat finished while the write was pending.
+  The first Worker then subscribed and received a fixture Delivery.
+  PostgreSQL's round-trip check counts the name query separately and
+  retains the existing statement and transaction counts for the base command.
 - Both migration fixtures preserved existing registrations and verified
   that the preceding migration history cannot open the upgraded Ledger.

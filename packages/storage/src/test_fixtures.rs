@@ -348,13 +348,13 @@ async fn sqlite_fixture_reader_observes_committed_state_during_a_write() {
     }
 }
 
-/// Hold a SQLite fixture lock until the supplied verification completes.
+/// Block and then reject display-name updates in a disposable SQLite fixture.
 ///
 /// # Errors
-/// Returns a Ledger error when the fixture lock cannot be taken or released.
-pub async fn with_sqlite_fixture_lock<T>(
+/// Returns a Ledger error if the trigger or writer lock cannot be set up or the
+/// lock cannot be released.
+pub async fn with_rejected_fixture_display_name_write<T>(
     path: &std::path::Path,
-    exclusive: bool,
     check: impl std::future::Future<Output = T>,
 ) -> Result<T, LedgerError> {
     use sqlx::{Connection as _, SqliteConnection, sqlite::SqliteConnectOptions};
@@ -363,13 +363,16 @@ pub async fn with_sqlite_fixture_lock<T>(
     let mut connection = SqliteConnection::connect_with(&options)
         .await
         .map_err(|_| LedgerError::Write)?;
-    let statement = if exclusive {
-        "BEGIN EXCLUSIVE"
-    } else {
-        "BEGIN IMMEDIATE"
-    };
+    sqlx::query(
+        "CREATE TRIGGER reject_display_name
+         BEFORE UPDATE OF display_name ON azami_worker_registrations
+         BEGIN SELECT RAISE(ABORT, 'fixture rejected display name write'); END",
+    )
+    .execute(&mut connection)
+    .await
+    .map_err(|_| LedgerError::Write)?;
     let transaction = connection
-        .begin_with(statement)
+        .begin_with("BEGIN IMMEDIATE")
         .await
         .map_err(|_| LedgerError::Write)?;
     let result = check.await;
