@@ -109,6 +109,12 @@ substitute for explicit consent.
 - **AND** after submission, setup saves the indicated changes and runs only the checked installers in dependency order, subject to their consent and ownership rules
 - **AND** if the current terminal cannot display review contents and confirmation controls together, Enter SHALL leave the plan unapplied
 
+#### Scenario: The Worker receipt socket path is too long
+
+- **WHEN** applying a hook installer would require a receipt socket path that exceeds the platform limit
+- **THEN** setup reports the path and how to correct the runtime directory, including when only Claude Code is selected
+- **AND** setup preserves the affected hook settings and does not report that hook as ready
+
 #### Scenario: Local prerequisites change before Complete
 
 - **WHEN** a pending enrollment has not started Complete and a local prerequisite blocks its scope
