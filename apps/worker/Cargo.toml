@@ -26,7 +26,7 @@ base64 = "0.23"
 futures-util = { version = "0.3", features = ["sink"] }
 getrandom = "0.4"
 tempfile = "3"
-tokio-tungstenite = { version = "0.29", default-features = false, features = ["handshake"] }
+tokio-tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
 nix = { version = "0.32", features = ["user"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
