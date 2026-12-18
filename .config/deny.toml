@@ -1,5 +1,10 @@
 [advisories]
 unmaintained = "all"
+ignore = [
+    { id = "RUSTSEC-2026-0370", reason = "The Linux Secret Service provider requires zbus 5. RustSec reports an informational unmaintained advisory with no patched version.", expiry = "2027-01-18" },
+    { id = "RUSTSEC-2026-0371", reason = "The Linux Secret Service provider requires zbus 5. RustSec reports an informational unmaintained advisory with no patched version.", expiry = "2027-01-18" },
+    { id = "RUSTSEC-2026-0372", reason = "The Linux Secret Service provider requires zbus 5. RustSec reports an informational unmaintained advisory with no patched version.", expiry = "2027-01-18" },
+]
 
 [licenses]
 allow = ["MIT", "Apache-2.0", "BSD-3-Clause", "Unicode-3.0", "Zlib"]
