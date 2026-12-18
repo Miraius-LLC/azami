@@ -10,6 +10,19 @@ Build and start the CLI on native Windows MSVC. Run the same workspace check ent
 
 The candidate source is prepared and transferred from the authoring checkout. The Windows seat runs verification. Editing, pushing, and repository credentials stay on the authoring side. Linux and macOS remain the release targets. Windows installation, a Windows credential backend, Windows Worker operation, and Windows-specific hooks or tool resolvers are outside this change. The release test fixture migration runs as a separate change and is required before the end-to-end Windows check can pass.
 
+## What native Windows verification adds
+
+Run these cases on native Windows with the MSVC target. Each case exercises an existing workspace entry point at the Windows boundary.
+
+| Boundary | Test and expected result |
+| --- | --- |
+| Paths | Put the existing CLI/RPC fixture configuration and file-backed SQLite Ledger under an absolute Windows temporary path with a drive prefix, spaces, and non-ASCII characters. Pass the path through the normal entry points. Verify the intended configuration loads and a record written to that Ledger can be read after reopening it. |
+| Child processes | Use the existing subprocess fixtures to start the built `azami.exe` and the pinned OpenSpec validator through the workspace check. Exercise an executable or script path with spaces, and verify argument boundaries, separate stdout and stderr, and exit status on success and failure. |
+| Files | Run the real CLI refusal cases against both a fresh profile and a profile seeded with credential, pending, origin, and private CA files. Check that the fresh profile gains no files or directories, existing contents remain byte-for-byte intact, and the fixture records no enrollment mutation. |
+| MSVC linking | Run `cargo build --locked --workspace` with the native MSVC toolchain, start the resulting `azami.exe`, and run the stateless loopback RPC and file-backed SQLite cases from the candidate. This exercises the linked executable and its bundled SQLite path. |
+
+Record the command or test name and result for each row alongside the workspace check results. The Linux and macOS runs continue to supply coverage for their native storage and agent boundaries.
+
 ## Decisions
 
 ### Keep the existing protected-state contract behind a platform boundary
