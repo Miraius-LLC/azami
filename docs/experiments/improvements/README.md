@@ -61,6 +61,8 @@ for the source format.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-18 | check | Compare SSD and APFS RAM-backed SQLite test Ledgers | Declined | RAM shortened the four tests by 4.1% in paired median and increased median end-to-end time from 0.485 s to 2.211 s. | [Record](../check/sqlite-test-ramdisk.md#results) |
+| 2026-12-18 | check | Count SQLite sync work on SSD under production load | Declined | Both SSD passes counted 1,380 fsync calls and zero full or data-only syncs, with aggregate sync shares below 8%. | [Record](../check/sqlite-test-ramdisk.md#ssd-sync-count-follow-up) |
 | 2026-12-16 | storage | Compare PostgreSQL 19 TOAST codecs on ordered Ledger reads | Declined | The bundled LZ4 default cut warm synthetic history execution from 28.745 to 17.547 ms. Keep the upstream default without adding a codec override or rewriting stored Events. | [Record](../storage/postgresql-19-fit.md#ordered-history) |
 | 2026-12-12 | formation | Change the database or Delivery path for v0.0.2 | Declined | The paired results do not establish a user-visible benefit from changing the database or Delivery path for v0.0.2. | [Record](../decisions/retain-v002-database-and-delivery-behavior.md#trial-record) |
 | 2026-12-07 | check | Reuse workspace build outputs through Actions cache | Declined | The observed cache path did not avoid recompilation after a fresh checkout. | [Record](../decisions/reuse-workspace-build-outputs-in-actions.md) |
@@ -182,6 +184,8 @@ No recorded trials.
 
 ## Revisit conditions
 
+- **Compare SSD and APFS RAM-backed SQLite test Ledgers** — Repeat the same test pass if sync becomes a materially larger share or a shared RAM volume can amortize its setup cost within the measured check. ([Record](../check/sqlite-test-ramdisk.md#results))
+- **Count SQLite sync work on SSD under production load** — Reopen if the same SSD pass shows expensive syncs or an aggregate sync share of at least 10%. ([Record](../check/sqlite-test-ramdisk.md#ssd-sync-count-follow-up))
 - **Observe Member reads during a Server replacement** — Repeat with paired Server-only and Worker-only windows and compare effects and Receipts by identity. ([Record](../server/operational-replacement-acceptance.md#results))
 - **Qualify independent Server and managed Worker replacements** — Record two complete passing pairs after the Worker-read fix, including both Receipt boundaries and a verified fallback. ([Record](../server/operational-replacement-acceptance.md#preregistration))
 - **Observe steady-state Member read deadlines** — Run the same three Team Directory probes for two minutes from an authorized coordinator seat outside a replacement window. ([Record](../worker/managed-reconnect-stages.md#steady-state-read-probes))
