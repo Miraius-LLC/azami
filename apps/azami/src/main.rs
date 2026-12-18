@@ -1408,9 +1408,7 @@ async fn run_command(
 
 fn install_hooks(agent: Option<azami_cli::skills::Agent>) -> Result<HookSettingsResult, Failure> {
     #[cfg(unix)]
-    let socket = (agent != Some(azami_cli::skills::Agent::Claude))
-        .then(|| validated_receipt_socket_path(Failure::HookInstallFailed))
-        .transpose()?;
+    let socket = Some(validated_receipt_socket_path(Failure::HookInstallFailed)?);
     #[cfg(not(unix))]
     let socket: Option<PathBuf> = None;
     match agent {
@@ -2444,9 +2442,18 @@ async fn configured_member_seats_with_binding(
 #[cfg(unix)]
 fn validated_receipt_socket_path(resolution_failure: Failure) -> Result<PathBuf, Failure> {
     let path = azami_worker::hook_receipts::socket_path().map_err(|_| resolution_failure)?;
+    validate_receipt_socket_path(path, false).map_err(Failure::Service)
+}
+
+#[cfg(unix)]
+fn validate_receipt_socket_path(
+    path: PathBuf,
+    saved: bool,
+) -> Result<PathBuf, azami_cli::ServiceFailure> {
     std::os::unix::net::SocketAddr::from_pathname(&path).map_err(|_| {
-        Failure::WorkerReceiptSocketPathTooLong {
+        azami_cli::ServiceFailure::ReceiptSocketPathTooLong {
             path: path.to_string_lossy().into_owned(),
+            saved,
         }
     })?;
     Ok(path)

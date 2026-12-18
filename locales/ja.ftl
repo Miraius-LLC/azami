@@ -274,6 +274,7 @@ cli-error-worker-credential-save-failed = サーバーは Node { $node_id } を�
 cli-error-worker-enrollment-origin-save-failed = サーバーは Node { $node_id } を登録し、Worker の資格情報も保存しましたが、この端末でサーバーのアドレスを保存できませんでした。Worker の設定ディレクトリを直し、案内された復旧コマンドを同じサーバーに対して実行してください。
 cli-error-worker-origin-save-failed = Worker の資格は保存されていますが、サーバーのアドレスを保存できませんでした。Worker の設定ディレクトリを直し、同じサーバーを指定して azami worker recover を実行してください。
 cli-error-worker-receipt-socket-path-too-long = Worker の受領ソケットのパスが Unix ソケットの上限を超えています。パスは { $path } です。XDG_RUNTIME_DIR を短くするか、設定を解除して既定の保存先を使ってください。
+cli-error-service-receipt-socket-path-too-long = Worker サービスの保存済み受領ソケットのパスが Unix ソケットの上限を超えています。パスは { $path } です。このシェルの XDG_RUNTIME_DIR を変更しても、保存済み設定はそのままです。azami worker uninstall を実行し、短い XDG_RUNTIME_DIR を指定して azami worker install を実行してください。
 cli-error-output-failed = 結果を書き込めませんでした。再試行する前に、出力先とコマンドの実行結果を確認してください。
 cli-error-recorded-output = 結果を書き込めませんでした。次のコマンドで記録を確認してください。
 cli-error-invalid-team-directory-cursor = このチーム一覧のページトークンは、現在の選択や絞り込み条件では無効です。同じ team list コマンドから --page-token を外して最初のページを取得してください。

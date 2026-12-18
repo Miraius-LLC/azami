@@ -245,7 +245,7 @@ pub(super) async fn start(paths: &Paths, manager: &impl Manager) -> Result<(), E
     if job.is_some() && link_exists(paths)? {
         return Ok(());
     }
-    if receipt_running(&manifest.plan)? {
+    if receipt_running(&checked_service_receipt_socket(&manifest.plan, true)?)? {
         return Err(Error::ForegroundWorker);
     }
     enable(paths)?;
@@ -282,13 +282,14 @@ pub(super) async fn restart(paths: &Paths, manager: &impl Manager) -> Result<(),
         Some(&manifest.plan.executable),
         &manifest.plan.working_directory,
     )?;
-    if job.as_ref().is_none_or(|job| job.pid.is_none()) && receipt_running(&manifest.plan)? {
+    let socket = checked_service_receipt_socket(&manifest.plan, true)?;
+    if job.as_ref().is_none_or(|job| job.pid.is_none()) && receipt_running(&socket)? {
         return Err(Error::ForegroundWorker);
     }
     if job.is_some() {
         stop(paths, manager).await?;
     }
-    if receipt_running(&manifest.plan)? {
+    if receipt_running(&socket)? {
         return Err(Error::ForegroundWorker);
     }
     enable(paths)?;
@@ -483,6 +484,52 @@ mod tests {
             })),
             ..Fake::default()
         }
+    }
+
+    #[tokio::test]
+    async fn systemd_refuses_an_overlong_saved_receipt_socket_before_manager_actions() {
+        let (_temp, paths, mut plan) = fixture();
+        let runtime = paths.home.join("r".repeat(160));
+        plan.environment
+            .insert("XDG_RUNTIME_DIR".into(), string(&runtime).unwrap());
+        let _lock = lock(&paths).unwrap();
+        prepare_files(&paths, &plan).unwrap();
+        let manager = Fake::default();
+
+        let start_error = Failure::Service(start(&paths, &manager).await.unwrap_err());
+        let running = loaded(&paths, &plan);
+        {
+            let mut job = running.job.borrow_mut();
+            let job = job.as_mut().unwrap();
+            job.pid = Some(123);
+            job.state = "running".into();
+        }
+        let restart_error = Failure::Service(restart(&paths, &running).await.unwrap_err());
+        for failure in [start_error, restart_error] {
+            let report = failure.report();
+            assert_eq!(report.code, "worker_receipt_socket_path_too_long");
+            assert_eq!(report.exit_code, 78);
+            assert!(report.message.contains(runtime.to_str().unwrap()));
+            assert!(report.message.contains("saved Worker service"));
+            assert!(report.message.contains("leaves the saved setting in place"));
+            assert!(report.message.contains("shorter XDG_RUNTIME_DIR"));
+            assert!(report.message.contains("azami worker uninstall"));
+            assert!(report.message.contains("azami worker install"));
+            let japanese = failure.terminal_report(Language::Japanese);
+            assert!(japanese.message.contains("保存済み設定はそのまま"));
+            assert!(japanese.message.contains("azami worker uninstall"));
+            assert!(japanese.message.contains("azami worker install"));
+        }
+        assert!(manager.actions.borrow().is_empty());
+        assert!(running.actions.borrow().is_empty());
+        assert_eq!(running.job.borrow().as_ref().unwrap().pid, Some(123));
+        let observed = status(&paths, &running).await.unwrap();
+        assert!(observed.installed && observed.loaded);
+        assert_eq!(observed.state, "running");
+        assert_eq!(observed.pid, Some(123));
+        assert!(observed.managed.is_none());
+        assert!(observed.log_commands[0].starts_with("journalctl --user"));
+        assert!(!runtime.exists());
     }
 
     #[tokio::test]
