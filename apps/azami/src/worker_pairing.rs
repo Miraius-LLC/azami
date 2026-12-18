@@ -391,40 +391,9 @@ pub(crate) async fn terminal_line(
 ) -> Result<zeroize::Zeroizing<String>, Failure> {
     use rustix::{
         fs::{OFlags, fcntl_getfl, fcntl_setfl},
-        termios::{
-            LocalModes, OptionalActions, QueueSelector, Termios, tcflush, tcgetattr, tcsetattr,
-        },
+        termios::{LocalModes, OptionalActions, QueueSelector, tcflush, tcgetattr, tcsetattr},
     };
     use zeroize::Zeroizing;
-
-    struct Restore<'a> {
-        stdin: &'a io::Stdin,
-        termios: Termios,
-        flags: OFlags,
-        restored: bool,
-    }
-    impl Restore<'_> {
-        fn restore(&mut self) -> Result<(), Failure> {
-            // Attempt both restorations even if one fails. Drop retries failures.
-            // Discard any unfinished secret before returning stdin to the shell.
-            let discarded = tcflush(self.stdin, QueueSelector::IFlush);
-            let terminal = tcsetattr(self.stdin, OptionalActions::Now, &self.termios);
-            let flags = fcntl_setfl(self.stdin, self.flags);
-            self.restored = discarded.is_ok() && terminal.is_ok() && flags.is_ok();
-            if self.restored {
-                Ok(())
-            } else {
-                Err(Failure::WorkerInputFailed)
-            }
-        }
-    }
-    impl Drop for Restore<'_> {
-        fn drop(&mut self) {
-            if !self.restored {
-                let _ = self.restore();
-            }
-        }
-    }
 
     // Cancellation receivers were installed before changing echo, so handled
     // signals unwind through the restoration guard. No controlling TTY is opened.
@@ -438,12 +407,21 @@ pub(crate) async fn terminal_line(
     hidden
         .local_modes
         .insert(LocalModes::ICANON | LocalModes::ISIG);
-    let mut restore = Restore {
-        stdin: &stdin,
-        termios: original,
-        flags,
-        restored: false,
+    let restore = || {
+        // Attempt both restorations even if one fails. The guard retries failures.
+        // Discard any unfinished secret before returning stdin to the shell.
+        let discarded = tcflush(&stdin, QueueSelector::IFlush);
+        let terminal = tcsetattr(&stdin, OptionalActions::Now, &original);
+        let flags = fcntl_setfl(&stdin, flags);
+        if discarded.is_ok() && terminal.is_ok() && flags.is_ok() {
+            Ok(())
+        } else {
+            Err(Failure::WorkerInputFailed)
+        }
     };
+    let restore = core::mem::DropGuard::new(restore, |restore| {
+        let _ = restore();
+    });
     tcsetattr(&stdin, OptionalActions::Now, &hidden).map_err(|_| Failure::WorkerInputFailed)?;
     fcntl_setfl(&stdin, flags | OFlags::NONBLOCK).map_err(|_| Failure::WorkerInputFailed)?;
     if let Some(prompt) = prompt {
@@ -470,7 +448,8 @@ pub(crate) async fn terminal_line(
         () = cancellation.cancelled() => Err(Failure::WorkerInputCancelled),
         result = read => result,
     };
-    restore.restore()?;
+    restore()?;
+    let _ = core::mem::DropGuard::dismiss(restore);
     let size = result?;
     let text = std::str::from_utf8(&bytes[..size]).map_err(|_| Failure::WorkerInputFailed)?;
     Ok(Zeroizing::new(

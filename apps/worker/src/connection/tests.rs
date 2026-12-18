@@ -496,13 +496,6 @@ async fn shutdown_keeps_heartbeat_and_drains_the_in_flight_hook_receipt() {
 async fn graceful_shutdown_drains_the_delivery_report_with_its_subscription_live() {
     use std::cell::Cell;
 
-    struct Subscription<'a>(&'a Cell<bool>);
-    impl Drop for Subscription<'_> {
-        fn drop(&mut self) {
-            self.0.set(false);
-        }
-    }
-
     let live = Cell::new(true);
     let result = finish_delivery_interruption(
         Ok(()),
@@ -511,7 +504,7 @@ async fn graceful_shutdown_drains_the_delivery_report_with_its_subscription_live
             assert!(live.get());
             Err(ClientError::OutcomeUnknown)
         },
-        Subscription(&live),
+        core::mem::DropGuard::new(&live, |live| live.set(false)),
     )
     .await;
     assert!(matches!(

@@ -323,8 +323,7 @@ fn picker(popup: &Popup, t: &impl Fn(&str) -> String, height: usize) -> (Vec<Str
     let displayed_path = popup
         .directory
         .as_ref()
-        .and_then(|directory| path.strip_prefix(directory).ok())
-        .unwrap_or(path)
+        .map_or(path, |directory| path.trim_prefix(directory))
         .to_string_lossy();
     let mut lines = vec![
         format!(

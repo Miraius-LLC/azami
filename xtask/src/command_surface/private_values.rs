@@ -108,7 +108,7 @@ fn scan_host(host: &str, found: &mut BTreeSet<&'static str>) {
 
 fn home_path(token: &str) -> bool {
     let token = token.trim_start_matches('[');
-    let path = token.strip_prefix("file://").unwrap_or(token);
+    let path = token.trim_prefix("file://");
     let Some(rest) = path
         .strip_prefix("/Users/")
         .or_else(|| path.strip_prefix("/home/"))

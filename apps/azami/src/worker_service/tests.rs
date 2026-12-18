@@ -356,26 +356,6 @@ fn running_identity_uses_current_process_start_and_never_selected_binary() {
 #[tokio::test]
 #[ignore = "registers a disposable LaunchAgent in the current GUI session"]
 async fn disposable_launchd_lifecycle_and_binary_replacement() {
-    struct Cleanup(Paths);
-    impl Drop for Cleanup {
-        fn drop(&mut self) {
-            let manager = Launchctl;
-            if manager.inspect(&self.0).ok().flatten().is_some() {
-                let _ = manager.action(&["kill".into(), "SIGTERM".into(), self.0.target()]);
-                let until = Instant::now() + Duration::from_secs(5);
-                while manager
-                    .inspect(&self.0)
-                    .ok()
-                    .flatten()
-                    .is_some_and(|job| job.pid.is_some())
-                    && Instant::now() < until
-                {
-                    std::thread::sleep(Duration::from_millis(100));
-                }
-                let _ = manager.action(&["bootout".into(), self.0.target()]);
-            }
-        }
-    }
     let (_temp, mut paths, mut plan) = fixture();
     paths.label = format!("org.azami.test.worker-autostart.{}", std::process::id());
     paths.plist = paths
@@ -387,7 +367,23 @@ async fn disposable_launchd_lifecycle_and_binary_replacement() {
         manager.inspect(&paths).unwrap().is_none(),
         "test label must be unused"
     );
-    let _cleanup = Cleanup(paths.clone());
+    let _cleanup = core::mem::DropGuard::new(paths.clone(), |paths| {
+        let manager = Launchctl;
+        if manager.inspect(&paths).ok().flatten().is_some() {
+            let _ = manager.action(&["kill".into(), "SIGTERM".into(), paths.target()]);
+            let until = Instant::now() + Duration::from_secs(5);
+            while manager
+                .inspect(&paths)
+                .ok()
+                .flatten()
+                .is_some_and(|job| job.pid.is_some())
+                && Instant::now() < until
+            {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            let _ = manager.action(&["bootout".into(), paths.target()]);
+        }
+    });
     let _lock = lock(&paths).unwrap();
     let executable = paths.home.join("fixture-worker");
     let write_fixture = |version: &str| {
@@ -657,29 +653,25 @@ async fn exercise_worker_identity(require_replacement: bool) {
         nix::unistd::Uid::effective().as_raw(),
         format!("org.azami.test.worker-identity.{}", std::process::id()),
     );
-    struct Cleanup(Paths);
-    impl Drop for Cleanup {
-        fn drop(&mut self) {
-            let manager = Launchctl;
-            if manager.inspect(&self.0).ok().flatten().is_some() {
-                let _ = manager.action(&["kill".into(), "SIGTERM".into(), self.0.target()]);
-                let deadline = Instant::now() + STOP_BUDGET;
-                while manager
-                    .inspect(&self.0)
-                    .ok()
-                    .flatten()
-                    .is_some_and(|job| job.pid.is_some())
-                    && Instant::now() < deadline
-                {
-                    std::thread::sleep(Duration::from_millis(100));
-                }
-                let _ = manager.action(&["bootout".into(), self.0.target()]);
-            }
-        }
-    }
     let manager = Launchctl;
     assert!(manager.inspect(&paths).unwrap().is_none());
-    let _cleanup = Cleanup(paths.clone());
+    let _cleanup = core::mem::DropGuard::new(paths.clone(), |paths| {
+        let manager = Launchctl;
+        if manager.inspect(&paths).ok().flatten().is_some() {
+            let _ = manager.action(&["kill".into(), "SIGTERM".into(), paths.target()]);
+            let deadline = Instant::now() + STOP_BUDGET;
+            while manager
+                .inspect(&paths)
+                .ok()
+                .flatten()
+                .is_some_and(|job| job.pid.is_some())
+                && Instant::now() < deadline
+            {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            let _ = manager.action(&["bootout".into(), paths.target()]);
+        }
+    });
     let _lock = lock(&paths).unwrap();
     // Reserve this endpoint without running a server. No request reaches a daily server.
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();

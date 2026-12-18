@@ -186,7 +186,7 @@ fn scan_text(path: &str, text: &str) -> Vec<Finding> {
             continue;
         }
         if line.trim_start().starts_with("```") || line.trim_start().starts_with("~~~") {
-            fenced = !fenced;
+            fenced.toggle();
         }
         let context = !path.ends_with(".md") || fenced || line.trim_start().starts_with('|');
         let mut found = if path.ends_with(".ftl") || path.starts_with("<rendered help ") {
