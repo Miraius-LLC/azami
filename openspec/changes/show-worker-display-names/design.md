@@ -42,36 +42,58 @@ display_name = "build-box"
 
 Restart a foreground Worker with its existing `azami worker start` invocation
 or use `azami worker restart` for an installed service. The managed delivery
-child uses the service's saved config selection or the same default lookup.
-This works for workers originally installed without `--config`, without
-reinstalling the service. Enrollment origin, credential, Node, and seats are
+child uses the service's saved `HOME`, `XDG_CONFIG_HOME` when present, and
+`--config` when selected. Use those values to locate the file when editing an
+installed service's settings. A service originally installed without
+`--config` can use the default file without being reinstalled. Enrollment origin, credential, Node, and seats are
 reused. A new Worker can follow exactly the same steps after enrollment.
 The approval flow, setup prompts, and service definitions need no changes.
 
 The Worker sends an optional string `display_name` in `WorkerHandshake`.
 Absence preserves any saved name, including when an older Worker reconnects.
-An explicit empty string clears it. For a nonempty value, trim surrounding
-spaces and require a nonblank single line of at most 128 UTF-8 bytes, with no
-control characters or line or paragraph separators. A bad name produces a
-local diagnostic without sending the value or interrupting the Worker. The
-Server validates separately and ignores malformed values while proceeding
-with the normal handshake. Render valid names with the CLI's existing
-single-line escaping for user-supplied strings. Duplicate names are allowed,
-and the Node ID stays visible for disambiguation.
+Only the exact empty string clears it. A nonempty value is valid if it is
+a single line of at most 128 UTF-8 bytes. Preserve its contents. The
+Server applies the same rule and treats an invalid value as absent.
+Render names with the existing terminal escaping for user-supplied strings.
+Duplicate names are allowed, and the Node ID stays visible for
+disambiguation.
+
+Decode only the explicit deployment file's `display_name` field as an
+optional raw TOML value so a valid TOML value of the wrong type reaches
+name validation. The rest of the file retains its existing strict decode,
+including TOML syntax, other fields' types and values, and unknown fields.
+The default file is used only as a name source. A missing default file
+means no name. If it cannot be read or parsed, continue startup with no
+name. A read or parse failure in the default file, or a wrong type,
+multiline value, or oversized name from either source, produces one
+redacted diagnostic per startup. Skip the name in the handshake and keep
+running. Never emit the supplied value in that diagnostic.
 
 ### Persist on the accepted handshake
 
-Use the known origin, authenticated Node ID, and the same current, non-revoked
-Worker credential in a conditional update to the registration. Perform it
-only on an accepted Worker handshake, after the existing protocol, heartbeat,
-and admission checks, and before acknowledging it. Use the same change for
-repeated connections. Skip SQL for an absent value and avoid rewriting an
-unchanged name. Recheck the credential in the update predicate so that a
-revocation or credential replacement cannot let an older request rename the
-registration. Use only the existing connection and storage paths. A
-display-name store error is diagnosed without the supplied value and does
-not turn accepted Worker traffic into a failed connection. The next normal
-reconnect can send the setting again.
+Complete the existing handshake admission and publish the new connection
+generation inside the existing admission lock, `create_observations` write
+guard, and Ready reference. Release all three before awaiting any
+display-name SQL. Keep the successfully admitted response ready. If a valid
+name is present, attempt one conditional write within the remaining
+handshake deadline, leaving time to send that response. Return the admitted
+response on storage error, timeout, or insufficient time. Report storage
+errors without the supplied value. A later normal reconnect can send the
+name again. The write adds no retry queue or background task.
+
+Serialize name writes using the database's existing write locks. Acquire
+only the target registration row lock on PostgreSQL or the SQLite writer
+transaction, then check that the published connection generation is still
+current for that Node. Take only a brief registry read for the check and
+release it before awaiting SQL. Perform the conditional update and commit
+while holding the database lock. A write overtaken before the generation
+check is skipped. If the newer connection arrives after the check, its
+write has to follow the older write under the same database lock, so the
+older write cannot overwrite the newer value. Keep the Node ID, request
+origin, current credential digest, and non-revoked state in the update
+predicate. Skip SQL for an absent name and avoid rewriting an unchanged
+name. Use no additional persistent ordering state or application lock that
+an ordinary Worker or status path must take.
 
 Add one nullable `display_name` column to `azami_worker_registrations`.
 At this base the next migrations are SQLite 0019 and PostgreSQL 0015.
@@ -88,12 +110,22 @@ The baseline rows begin unnamed and keep their keys and credentials.
 After the existing status authorization, look up names only for Node IDs in
 the authorized seat bindings. Reuse storage, batch the lookup across the
 visible rows, and read from the registration even if the Worker is offline.
-Unregistered or revoked Nodes, unnamed Nodes, and an unavailable name lookup
-leave the existing ID-only view. Pass the optional value on
-`MemberStatusSeat.node_display_name`. The shared status projection serves
-direct `ReadRunStatus` and status reads prepared by Formation entry, so both
-paths need the field. Do not use the Team directory's
+Share one optional lookup budget across all contexts in a status RPC. Use
+the existing absolute request deadline for direct `ReadRunStatus` and for the
+status reads prepared by Formation entry. Reserve time for existing status
+checks, encoding, and sending the authorized response. If the lookup cannot
+complete with time left for those steps, return the authorized seats with
+their IDs. An unavailable lookup, unnamed Node, and unregistered or revoked
+Node likewise yield the ID-only view. Pass the optional value on
+`MemberStatusSeat.node_display_name`. Do not use the Team directory's
 `coordinator_node_name`.
+
+For the handshake write and status lookup, cap optional storage work at a
+short interval and at no more than half the remaining RPC budget. Use a
+25 ms cap initially and verify it on SQLite and PostgreSQL. Without a
+caller deadline, the same short cap still applies. Include pool, lock,
+and query time in the cap. Finish or cancel the optional work within that
+budget so it cannot inherit the whole RPC deadline.
 
 The detailed views used by `team show`, `member show`, and the detailed
 `member list` path show the label beside the unchanged Node ID and pane ID.
@@ -108,10 +140,19 @@ the shortened seat object is
 
 No label enters authorization, a seat binding, or command resolution.
 Update the English and Japanese help for `worker start`, `worker restart`,
-`team show`, and `member show`. In the configuration guide, show how to set
-or clear the name and explain what an authorized viewer can see. Link to it
-from the macOS and Linux Worker service guides and the Server enrollment
-guide. The CLI conventions document the optional field and the existing ID
+`team show`, and `member show`. Include the following instructions in the
+configuration guide and link to them from the macOS and Linux Worker
+service guides and the Server enrollment guide.
+
+- For an installed service, edit the file selected by its saved
+  `HOME`, `XDG_CONFIG_HOME`, and `--config` settings.
+- Removing the key or the file leaves the saved name on the Server. To
+  clear it, set `display_name = ""`, restart the Worker, and verify the
+  change with `azami team show --team TEAM`.
+- Anyone who can read the seat can see its saved name even when the Worker
+  is offline. Keep secrets and internal machine names out of the setting.
+
+The CLI conventions document the optional field and the existing ID
 selector. Use synthetic values in every public example and fixture.
 
 ### Rollout and rollback
