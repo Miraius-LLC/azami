@@ -1,0 +1,8 @@
+sample	elapsed_s	user_s	system_s	instructions_u	counter_running_pct	elf_bytes	text_bytes	client_total_s	client_codegen_s	load_1m_before	load_1m_after	build_units	sha256
+A1	47.38	233.98	10.66	812709537120	100.00	54059112	30504102	3.7	2.3	2.00	3.69	azami-client,azami-cli,azami-worker,azami	41dcd52c87f9106a4bb24f58efaff8f11dcb31368c1e3934f216502e011ae61e
+A2	44.63	223.32	8.38	812578417485	100.00	54059112	30504102	3.6	2.5	3.69	4.65	azami-client,azami-cli,azami-worker,azami	41dcd52c87f9106a4bb24f58efaff8f11dcb31368c1e3934f216502e011ae61e
+B1	46.57	222.80	7.79	806790385236	100.00	54020760	30455654	3.0	2.0	4.65	5.15	azami-client,azami-cli,azami-worker,azami	77219b9687caec5837366446b3d39e3bc21ca09f9ac9d34daa898354bc95c8a1
+B2	42.42	213.73	7.23	806745382203	100.00	54020760	30455654	3.6	2.2	5.15	5.55	azami-client,azami-cli,azami-worker,azami	77219b9687caec5837366446b3d39e3bc21ca09f9ac9d34daa898354bc95c8a1
+A3	43.16	218.25	6.69	812814989571	100.00	54059112	30504102	4.3	2.6	5.55	5.62	azami-client,azami-cli,azami-worker,azami	41dcd52c87f9106a4bb24f58efaff8f11dcb31368c1e3934f216502e011ae61e
+test-A	elapsed_s=53.63 exit=0	test result: ok. 65 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.18s
+test-B	elapsed_s=11.68 exit=0	test result: ok. 65 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.18s
