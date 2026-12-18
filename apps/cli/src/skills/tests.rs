@@ -959,18 +959,20 @@ fn bundled_commands() -> Vec<Vec<String>> {
     }
     commands
 }
-fn parse_skill_command(args: &[String]) -> bool {
-    use clap::Parser;
-    match crate::Cli::try_parse_from(args) {
-        Ok(_) => true,
-        Err(e) => e.kind() == clap::error::ErrorKind::DisplayHelp,
-    }
-}
 #[test]
 fn all_bundled_commands_parse_after_task_cutover() {
+    use clap::{Parser, error::ErrorKind};
+
     for args in bundled_commands() {
+        let parsed = crate::Cli::try_parse_from(&args);
+        if !cfg!(any(target_os = "macos", target_os = "linux"))
+            && matches!(args.as_slice(), [_, command, action, ..] if command == "member" && action == "restart")
+        {
+            assert_eq!(parsed.err().unwrap().kind(), ErrorKind::InvalidSubcommand);
+            continue;
+        }
         assert!(
-            parse_skill_command(&args),
+            parsed.is_ok() || parsed.is_err_and(|error| error.kind() == ErrorKind::DisplayHelp),
             "bundled command rejected: {args:?}"
         );
     }

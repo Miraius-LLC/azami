@@ -5067,6 +5067,7 @@ pub(super) mod tests {
         );
     }
 
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     pub(crate) fn append_fixture_field(message: &mut Vec<u8>, tag: u8, value: &[u8]) {
         message.push(tag);
         let mut length = value.len();
@@ -5078,6 +5079,7 @@ pub(super) mod tests {
         message.extend(value);
     }
 
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     pub(crate) async fn connect_fixture_worker(
         responses: Vec<(&'static str, &'static str, &'static str, Vec<u8>)>,
     ) -> (ConnectedWorker, tokio::task::JoinHandle<Vec<Vec<u8>>>) {
@@ -5175,6 +5177,7 @@ pub(super) mod tests {
         (worker, server)
     }
 
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     #[tokio::test]
     async fn an_acknowledged_admission_calls_only_the_selected_adapter_once() {
         use std::sync::atomic::AtomicUsize;
@@ -5247,6 +5250,7 @@ pub(super) mod tests {
         server.await.unwrap();
     }
 
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     #[tokio::test]
     async fn capacity_deferral_keeps_the_connection_on_a_delivery_refusal() {
         let (worker, server) = connect_fixture_worker(

@@ -6,6 +6,7 @@ use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, Buf
 enum Reply {
     Reject,
     Session(&'static str),
+    #[cfg_attr(not(any(target_os = "macos", target_os = "linux")), allow(dead_code))]
     Delivery,
     Deny,
 }
@@ -251,6 +252,7 @@ async fn shutdown_during_initial_retry_has_one_stopping_event() {
     server.await.unwrap();
 }
 
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 #[tokio::test]
 async fn stopping_precedes_successful_or_failed_delivery_drain() {
     use WorkerLifecycle::*;
