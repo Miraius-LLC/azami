@@ -176,8 +176,22 @@ After the applicable checks succeed, extract the archive, place `azami` in
 a directory already on your `PATH`, and run `azami --version`.
 
 See [Getting started](getting-started.md#install-azami) for installation
-options. The Homebrew formula uses the published `.tar.xz` archive and
-its SHA-256 for the selected platform.
+options. The Homebrew tap uses the published archive and SHA-256 for the
+selected platform.
+
+### Verify mise installation on Linux
+
+The mise GitHub backend uses the published
+`azami-x86_64-unknown-linux-gnu.tar.xz` from the same GitHub Release.
+It checks the archive digest and verifies GitHub artifact attestations when
+available. Test with mise 2026.12.11 or later and an isolated mise configuration,
+data, cache, and state directory.
+
+Use [the Linux installation command](getting-started.md#use-mise-on-linux)
+with the previous stable version, then repeat it with the exact version
+being verified. Use `mise which azami` to check the selected executable and
+`mise exec -- azami --version` to confirm each version. Verify uninstall when
+introducing the channel or changing how it installs Azami.
 
 ## Switch Homebrew tap authentication to a GitHub App
 

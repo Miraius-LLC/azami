@@ -164,8 +164,17 @@ unless the deployment supplies its own startup CMD.
 
 For a direct installation, back up the old executable before copying the
 new one. For a package-managed installation, use the original installation
-channel. Reopen shells or refresh their command cache as needed and check
-`azami --version` on each host.
+channel unless switching from Linuxbrew to mise as described below. Reopen
+shells or refresh their command cache as needed and check `azami --version`
+on each host.
+
+If you installed Azami through Linuxbrew and are switching to mise, use the
+[mise instructions](../getting-started.md#use-mise-on-linux) to install the same
+Azami version as the staged server. In a new shell, check that
+`command -v azami` points to the mise installation and `azami --version` matches
+the staged build. Start Herdr from that shell, then follow
+[step 5](#5-start-the-server-then-clients) for setup, hooks, and the Worker
+service switch.
 
 Update Formation files from `[assignment_defaults]` to `[task_defaults]`
 and keep their `version = 1`. Keep original files with the old deployment.
