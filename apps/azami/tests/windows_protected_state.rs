@@ -170,6 +170,7 @@ async fn unusable_matching_private_ca_is_not_treated_as_absent() {
     let (exit, report) = diagnostic(explicit()).await;
     assert_eq!(exit, Some(69), "{report}");
     assert_eq!(report["code"], "local_protected_state_unsupported");
+    assert_eq!(report["retry_safe"], false);
     assert!(fs::symlink_metadata(&slot).is_ok());
     fs::remove_dir(&slot).unwrap();
 
@@ -183,6 +184,7 @@ async fn unusable_matching_private_ca_is_not_treated_as_absent() {
     let (exit, report) = diagnostic(explicit()).await;
     assert_eq!(exit, Some(69), "{report}");
     assert_eq!(report["code"], "local_protected_state_unsupported");
+    assert_eq!(report["retry_safe"], false);
     drop(exclusive);
     assert_eq!(fs::read(&slot).unwrap(), b"saved trust");
     assert!(
