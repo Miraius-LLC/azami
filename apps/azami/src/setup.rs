@@ -163,6 +163,7 @@ enum Outcome {
     NotRunning,
     Running,
     Unconfirmed,
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     Deferred,
     Failed,
     Unavailable,
@@ -179,6 +180,7 @@ impl Outcome {
             Self::NotRunning => "not-running",
             Self::Running => "running",
             Self::Unconfirmed => "unconfirmed",
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
             Self::Deferred => "deferred",
             Self::Failed => "failed",
             Self::Unavailable => "unavailable",
@@ -502,7 +504,7 @@ pub(super) async fn run(
     }
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     let mut preference_failure = None;
-    let selected = if yes {
+    let selected: Vec<bool> = if yes {
         if !json {
             show_detection(&report, language);
             eprintln!("{}", setup_message(language, "review-install"));
