@@ -255,10 +255,10 @@ async fn native_worker_trust_permits_connection_attempts_and_refuses_invalid_slo
     let scratch = tempfile::tempdir_in(local_app_data).unwrap();
     let root = scratch.path();
     let target = CredentialTarget::new(&origin, CredentialScope::Worker).unwrap();
+    assert!(OsKeyring.read(&target).unwrap().is_none());
     let credential = DropGuard::new(target, |target| {
         let _ = OsKeyring.forget(&target);
     });
-    assert!(OsKeyring.read(&credential).unwrap().is_none());
     OsKeyring
         .write(&credential, &"fixture-worker-credential".into())
         .unwrap();
