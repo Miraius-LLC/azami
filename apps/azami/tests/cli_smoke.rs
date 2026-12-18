@@ -145,6 +145,7 @@ fn assert_install_skips_disabled_legacy_role_in_workspace(
         error["message"]
             .as_str()
             .unwrap()
+            .replace('\\', "/")
             .contains(".claude/skills/azami-member")
     );
 }
@@ -2042,14 +2043,26 @@ fn config_explain_reports_safe_failures_before_writing_stdout() {
         false,
         "azami config explain",
     );
-    assert!(String::from_utf8_lossy(&human.stderr).contains("~/xdg/azami/config.toml:2:"));
+    assert!(
+        String::from_utf8_lossy(&human.stderr)
+            .replace('\\', "/")
+            .contains("~/xdg/azami/config.toml:2:")
+    );
 
     let json = run(&["--json"]);
     assert_eq!(json.status.code(), Some(78));
     let diagnostic = String::from_utf8(json.stderr).unwrap();
+    let report: serde_json::Value = serde_json::from_str(&diagnostic).unwrap();
+    assert!(
+        report["message"]
+            .as_str()
+            .unwrap()
+            .replace('\\', "/")
+            .contains("~/xdg/azami/config.toml:2:"),
+        "{diagnostic}"
+    );
     for expected in [
         r#""code":"invalid_configuration""#,
-        "~/xdg/azami/config.toml:2:",
         r#""retry_safe":false"#,
         r#""next_commands":["azami config explain"]"#,
         r#""exit_code":78"#,
@@ -2066,8 +2079,13 @@ fn config_explain_reports_safe_failures_before_writing_stdout() {
     assert_eq!(outside_home.status.code(), Some(78));
     let diagnostic = String::from_utf8(outside_home.stderr).unwrap();
     let outside_path = fixture.0.join("xdg/azami/config.toml");
+    let report: serde_json::Value = serde_json::from_str(&diagnostic).unwrap();
     assert!(
-        diagnostic.contains(outside_path.to_str().unwrap()),
+        report["message"]
+            .as_str()
+            .unwrap()
+            .replace('\\', "/")
+            .contains(&outside_path.to_str().unwrap().replace('\\', "/")),
         "{diagnostic}"
     );
 
@@ -2432,6 +2450,11 @@ impl ServerConfigFixture {
             .env("XDG_CONFIG_HOME", self.0.join("xdg"))
             .env("XDG_DATA_HOME", self.0.join("data"))
             .env("AZAMI_DATABASE_URL", "sqlite://:memory:");
+        #[cfg(windows)]
+        if let Some(system_root) = std::env::var_os("SystemRoot") {
+            // Winsock loads its providers relative to this system directory.
+            command.env("SystemRoot", system_root);
+        }
         command
     }
 }
@@ -2704,7 +2727,7 @@ async fn client_entries_send_the_resolved_origin_and_unary_budget() {
             command.args(["team", "close", "--operator", "--team", "fixture-run"]);
             command.env(azami_config::CLIENT_TOKEN_ENV, "fixture-client");
         }
-        let child = tokio::task::spawn_blocking(move || {
+        let mut child = tokio::task::spawn_blocking(move || {
             let mut child = command
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
@@ -2717,7 +2740,7 @@ async fn client_entries_send_the_resolved_origin_and_unary_budget() {
             child.wait_with_output().unwrap()
         });
 
-        timeout(Duration::from_secs(5), async {
+        let exchange = timeout(Duration::from_secs(5), async {
             let (mut stream, _) = listener.accept().await.unwrap();
             let mut lines = BufReader::new(&mut stream).lines();
             let request = lines.next_line().await.unwrap().unwrap();
@@ -2751,9 +2774,12 @@ async fn client_entries_send_the_resolved_origin_and_unary_budget() {
                 )
                 .await
                 .unwrap();
-        })
-        .await
-        .expect("the client should contact the configured endpoint");
+        });
+        tokio::select! {
+            biased;
+            result = exchange => result.expect("the client should contact the configured endpoint"),
+            output = &mut child => panic!("the client exited before the fixture reply: {:?}", output.unwrap()),
+        }
 
         let output = child.await.unwrap();
         assert!(
