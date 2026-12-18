@@ -18,8 +18,8 @@ Expected changes span about 8–14 files, mostly existing test modules and fixtu
 
 ## 3. Run the existing workspace check with Bun
 
-- [ ] 3.1 Point the Rust OpenSpec check at the single Bun TS entry and pass `validate --all --strict` from xtask. Use sh only to exec the shared entry. Verify caller cwd and exact argv passthrough, both CI pin overrides, exact-version reuse, invalid pin 2, missing tools 127, and stdout/stderr and exit propagation through the existing harness. Include an invocation other than `validate --all --strict` so the documented forwarder use stays covered.
-- [ ] 3.2 Complete this stage when both entry points read the same pin and return equivalent results. Keep the existing PostgreSQL preflight and test-selection comparison and the Unix hooks, resolver, and CI paths.
+- [x] 3.1 Point the Rust OpenSpec check at the single Bun TS entry and pass `validate --all --strict` from xtask. Use sh only to exec the shared entry. Verify caller cwd and exact argv passthrough, both CI pin overrides, exact-version reuse, invalid pin 2, missing tools 127, and stdout/stderr and exit propagation through the existing harness. Include an invocation other than `validate --all --strict` so the documented forwarder use stays covered.
+- [x] 3.2 Complete this stage when both entry points read the same pin and return equivalent results. Keep the existing PostgreSQL preflight and test-selection comparison and the Unix hooks, resolver, and CI paths.
 
 Expected changes span about 3–5 files under `xtask` and `.config`. The separate release fixture migration must be available for stage 4 and has its own implementation and review.
 

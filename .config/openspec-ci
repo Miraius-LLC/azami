@@ -1,36 +1,3 @@
 #!/bin/sh
-# Run validation with the OpenSpec version pinned by this repository.
-set -eu
-export OPENSPEC_TELEMETRY=0
-
-if ! command -v bun >/dev/null 2>&1; then
-    printf '%s\n' 'Run mise install and invoke the check through mise exec to use Bun.' >&2
-    exit 127
-fi
-
-config="$(dirname -- "$0")/openspec-ci.json"
-if ! version=$(bun -e '
-    const pin = await Bun.file(process.argv[1]).json();
-    const version = pin?.version;
-    if (typeof version !== "string" || !/^[0-9]+\.[0-9]+\.[0-9]+$/.test(version)) {
-        process.exit(1);
-    }
-    console.log(version);
-' "$config" 2>/dev/null); then
-    printf '%s\n' 'openspec_ci_pin_invalid: Check the version in .config/openspec-ci.json.' >&2
-    exit 2
-fi
-
-if [ "${OPENSPEC_CI:-0}" != 1 ] && [ "${GITHUB_ACTIONS:-false}" != true ] &&
-    command -v openspec >/dev/null 2>&1 &&
-    local_version=$(openspec --version 2>/dev/null) &&
-    [ "$local_version" = "$version" ]; then
-    exec openspec "$@"
-fi
-
-if ! command -v bunx >/dev/null 2>&1; then
-    printf '%s\n' 'Run mise install and invoke the check through mise exec to use bunx.' >&2
-    exit 127
-fi
-
-exec bunx --bun "@fission-ai/openspec@$version" "$@"
+# Keep the standalone entry point for OpenSpec commands in the contribution guide.
+exec bun run "$(dirname -- "$0")/openspec-ci.ts" "$@"

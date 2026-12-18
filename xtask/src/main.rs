@@ -34,8 +34,9 @@ fn workspace_root() -> &'static Path {
 fn validate_openspec() -> bool {
     let root = workspace_root();
     run_openspec_validator(
-        Command::new(root.join(".config/openspec-ci"))
+        Command::new("bun")
             .current_dir(root)
+            .arg(root.join(".config/openspec-ci.ts"))
             .args(["validate", "--all", "--strict"]),
         io::stdout(),
         io::stderr(),
@@ -802,7 +803,6 @@ fn check_skill_revisions(write: bool) -> bool {
 mod tests {
     use super::*;
 
-    #[cfg(unix)]
     #[test]
     fn openspec_output_is_forwarded_without_using_inherited_streams() {
         for exit_code in [0, 7] {
@@ -811,11 +811,11 @@ mod tests {
             let mut stdout = Vec::new();
             let mut stderr = Vec::new();
             let success = run_openspec_validator(
-                Command::new("sh")
+                Command::new("bun")
                     .args([
-                        "-c",
-                        r#"printf 'validations\n'; printf 'diagnostics\n' >&2; exit "$1""#,
-                        "validator",
+                        "-e",
+                        r#"console.log("validations"); console.error("diagnostics"); process.exit(Number(process.argv.at(-1)))"#,
+                        "--",
                         &exit_code.to_string(),
                     ])
                     .stdout(Stdio::from(inherited_stdout.try_clone().unwrap()))
