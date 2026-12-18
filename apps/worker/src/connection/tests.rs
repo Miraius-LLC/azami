@@ -434,16 +434,8 @@ async fn shutdown_keeps_heartbeat_and_drains_the_in_flight_hook_receipt() {
     use tokio::sync::{Notify, oneshot};
 
     for result in [Ok(()), Err(ClientError::OutcomeUnknown)] {
-        // Leave room for the socket name under macOS's longer temporary paths.
-        let root = std::env::temp_dir().join(format!(
-            "azd-{:x}-{:x}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        let path = root.join("hooks/receipt.sock");
+        let root = tempfile::tempdir_in("/tmp").unwrap();
+        let path = root.path().join("hooks/receipt.sock");
         {
             let listener = Listener::bind(&path).unwrap();
             let prompt = DeliveryFrame::new("delivery", &"a".repeat(64))
@@ -493,9 +485,6 @@ async fn shutdown_keeps_heartbeat_and_drains_the_in_flight_hook_receipt() {
                 })
             );
         }
-        std::fs::remove_file(root.join("hooks/receipt.lock")).unwrap();
-        std::fs::remove_dir(root.join("hooks")).unwrap();
-        std::fs::remove_dir(root).unwrap();
     }
 }
 

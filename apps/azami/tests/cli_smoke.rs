@@ -2608,10 +2608,11 @@ fn worker_start_and_join_reject_invalid_timing_before_using_credentials() {
         "worker.toml",
         "[worker]\nreconnect_initial_delay_ms = 2000\nreconnect_max_delay_ms = 100\n",
     );
+    let runtime = tempfile::tempdir_in("/tmp").unwrap();
     for action in [&["start"][..], &["join", "http://127.0.0.1:1"][..]] {
         let output = fixture
             .azami()
-            .env("XDG_RUNTIME_DIR", std::env::temp_dir())
+            .env("XDG_RUNTIME_DIR", runtime.path())
             .args(["--json", "worker", "--config", "worker.toml"])
             .args(action)
             .stdin(std::process::Stdio::null())

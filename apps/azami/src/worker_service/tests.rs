@@ -45,7 +45,7 @@ impl Manager for FakeManager {
 }
 
 pub(super) fn fixture() -> (tempfile::TempDir, Paths, Plan) {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = tempfile::tempdir_in("/tmp").unwrap();
     let home = temp.path().canonicalize().unwrap();
     fs::set_permissions(&home, fs::Permissions::from_mode(0o700)).unwrap();
     let paths = Paths::new(
@@ -530,7 +530,7 @@ async fn install_reports_a_stalled_provider_as_unavailable() {
 async fn provider_verification_rejects_plain_socket_and_accepts_late_same_path_herdr() {
     use tokio::io::AsyncWriteExt;
     use tokio::net::UnixListener;
-    let temp = tempfile::tempdir().unwrap();
+    let temp = tempfile::tempdir_in("/tmp").unwrap();
     let socket = temp.path().join("herdr.sock");
     assert!(!provider_available(&socket).await);
     let listener = UnixListener::bind(&socket).unwrap();
