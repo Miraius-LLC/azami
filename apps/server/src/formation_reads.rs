@@ -152,7 +152,6 @@ async fn read_status(
     crate::member_status::add_worker_display_names(
         &lifecycle,
         std::slice::from_mut(&mut response.body),
-        ctx.deadline(),
     )
     .await;
     Ok(response)

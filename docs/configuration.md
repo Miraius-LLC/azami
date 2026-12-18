@@ -168,8 +168,8 @@ That default file supplies only the display name.
 display_name = "build-box"
 ```
 
-Use a single line of up to 128 UTF-8 bytes. An invalid name is diagnosed and
-the Worker continues running. For an installed Worker, use the service's saved
+Use a single line of up to 128 UTF-8 bytes without a NUL character. The
+Worker reports invalid names and continues running. For an installed Worker, use the service's saved
 `HOME`, `XDG_CONFIG_HOME`, and `--config` selection to find the file, then run
 `azami worker restart`. For a foreground Worker, restart it with the same
 `azami worker start` command and configuration. The Worker keeps its Node ID

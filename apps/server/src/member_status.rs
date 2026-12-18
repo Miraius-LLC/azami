@@ -1,22 +1,12 @@
 //! Wire mapping of an already authorized Member overview.
 
-use std::time::{Duration, Instant};
-
 use azami_application::RunLifecycle;
 use azami_protocol::azami::v1::{self as wire, ReadRunStatusResponse, RunMemberOverview};
 use connectrpc::ConnectError;
 
-pub(crate) fn display_name_budget(deadline: Option<Instant>) -> Duration {
-    let cap = Duration::from_millis(25);
-    deadline.map_or(cap, |deadline| {
-        cap.min(deadline.saturating_duration_since(Instant::now()) / 2)
-    })
-}
-
 pub(crate) async fn add_worker_display_names(
     lifecycle: &RunLifecycle,
     responses: &mut [ReadRunStatusResponse],
-    deadline: Option<Instant>,
 ) {
     let mut nodes: Vec<_> = responses
         .iter()
@@ -29,12 +19,7 @@ pub(crate) async fn add_worker_display_names(
     }
     nodes.sort_unstable();
     nodes.dedup();
-    let budget = display_name_budget(deadline);
-    if budget.is_zero() {
-        return;
-    }
-    let Ok(Ok(names)) = tokio::time::timeout(budget, lifecycle.worker_display_names(&nodes)).await
-    else {
+    let Ok(names) = lifecycle.worker_display_names(&nodes).await else {
         return;
     };
     for response in responses {
@@ -142,10 +127,10 @@ fn report(value: azami_application::StatusReport) -> Result<wire::StatusReport, 
 mod tests {
     use super::*;
     use azami_storage::{MigrationMode, Storage};
-    use std::sync::Arc;
+    use std::{sync::Arc, time::Duration};
 
     #[tokio::test]
-    async fn stalled_display_name_lookup_preserves_every_authorized_context() {
+    async fn display_name_projection_uses_authorized_registrations() {
         let fixture = tempfile::tempdir().unwrap();
         let path = fixture.path().join("names.sqlite");
         let storage = Arc::new(
@@ -200,17 +185,8 @@ mod tests {
             .into(),
             ..Default::default()
         };
-        let mut contexts = [status.clone(), status.clone()];
-        azami_storage::test_fixtures::with_sqlite_fixture_lock(&path, true, async {
-            let deadline = Instant::now() + Duration::from_secs(1);
-            add_worker_display_names(&lifecycle, &mut contexts, Some(deadline)).await;
-            assert!(Instant::now() < deadline);
-            assert_eq!(contexts, [status.clone(), status.clone()]);
-        })
-        .await
-        .unwrap();
         let mut contexts = [status];
-        add_worker_display_names(&lifecycle, &mut contexts, None).await;
+        add_worker_display_names(&lifecycle, &mut contexts).await;
         assert_eq!(
             contexts[0].member_overview.members[0]
                 .seat

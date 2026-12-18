@@ -4172,6 +4172,11 @@ async fn worker_display_name_follows_an_existing_seat() {
     let mut cases = vec![
         (binary, "display_name = 'build-box'", Some("build-box")),
         (binary, "display_name = 42", Some("build-box")),
+        (
+            binary,
+            r#"display_name = "build\u0000box""#,
+            Some("build-box"),
+        ),
         (binary, "", Some("build-box")),
         (binary, "display_name = ''", None),
     ];

@@ -5589,7 +5589,7 @@ async fn verify_shared_commit_recovery(
 }
 
 #[tokio::test]
-async fn blocked_worker_display_name_write_leaves_heartbeat_and_subscription_available() {
+async fn rejected_worker_display_name_write_leaves_heartbeat_and_delivery_available() {
     use azami_protocol::azami::v1::{WorkerHandshake, WorkerHeartbeatRequest};
 
     let directory = tempfile::tempdir().unwrap();
@@ -5637,7 +5637,11 @@ async fn blocked_worker_display_name_write_leaves_heartbeat_and_subscription_ava
     );
     let router = Arc::clone(&transport).router(false);
     let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-    let http = reqwest::Client::builder().no_proxy().build().unwrap();
+    let http = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(3))
+        .build()
+        .unwrap();
     let post = |method: &str, credential: &str| {
         http.post(format!("{origin}/azami.v1.{method}"))
             .bearer_auth(credential)
@@ -5660,56 +5664,78 @@ async fn blocked_worker_display_name_write_leaves_heartbeat_and_subscription_ava
         .into(),
         ..Default::default()
     };
-    let published = azami_storage::test_fixtures::with_sqlite_fixture_lock(&path, false, async {
-        tokio::time::pause();
-        let mut handshake = tokio::spawn(post("HandshakeService/Handshake", "fixture-first-worker")
-            .body(connectrpc::codec::encode_proto(&request).unwrap()).send());
-        // Prevent paused time from auto-advancing while the real socket and DB work run.
-        let before_timeout = tokio::spawn(async { loop { tokio::task::yield_now().await; } });
-        let generation = loop {
-            if let Some(generation) = transport.connections.with_active_projection(
-                "first-node", |generation, _| generation.to_owned(),
-            ) {
-                break generation;
+    let (published, handshake) =
+        azami_storage::test_fixtures::with_rejected_fixture_display_name_write(&path, async {
+            let mut handshake = tokio::spawn(
+                post("HandshakeService/Handshake", "fixture-first-worker")
+                    .body(connectrpc::codec::encode_proto(&request).unwrap())
+                    .send(),
+            );
+            let generation = tokio::time::timeout(Duration::from_secs(2), async {
+                loop {
+                    if let Some(generation) = transport.connections.with_active_projection(
+                        "first-node", |generation, _| generation.to_owned(),
+                    ) {
+                        break generation;
+                    }
+                    assert!(!handshake.is_finished(), "generation publication must precede optional storage");
+                    tokio::task::yield_now().await;
+                }
+            }).await.unwrap();
+            assert!(
+                transport.admission.try_lock().is_ok(),
+                "the published connection must not hold admission while writing its display name",
+            );
+            assert!(transport.connections.create_observations.try_read().is_ok());
+            let heartbeat = post("WorkerService/WorkerHeartbeat", "fixture-second-worker")
+                .body(connectrpc::codec::encode_proto(&WorkerHeartbeatRequest {
+                    connection_generation: "second-generation".into(),
+                    ..Default::default()
+                }).unwrap()).send();
+            tokio::select! {
+                biased;
+                response = &mut handshake => panic!("handshake returned while its write was blocked: {response:?}"),
+                response = heartbeat => {
+                    let response = response.unwrap();
+                    let status = response.status();
+                    assert!(status.is_success(), "{status}: {}", response.text().await.unwrap());
+                },
             }
-            assert!(!handshake.is_finished(), "generation publication must precede optional storage");
-            tokio::task::yield_now().await;
-        };
-        assert!(
-            transport.admission.try_lock().is_ok(),
-            "the published connection must not hold admission while writing its display name",
-        );
-        assert!(transport.connections.create_observations.try_read().is_ok());
-        let heartbeat = post("WorkerService/WorkerHeartbeat", "fixture-second-worker")
-            .body(connectrpc::codec::encode_proto(&WorkerHeartbeatRequest {
-                connection_generation: "second-generation".into(),
-                ..Default::default()
-            }).unwrap()).send();
-        tokio::select! {
-            response = heartbeat => {
-                let response = response.unwrap();
-                let status = response.status();
-                assert!(status.is_success(), "{status}: {}", response.text().await.unwrap());
-            },
-            response = &mut handshake => panic!("handshake returned before heartbeat: {response:?}"),
-        }
-        before_timeout.abort();
-        tokio::time::advance(Duration::from_millis(26)).await;
-        tokio::time::resume();
-        let response = tokio::time::timeout(Duration::from_secs(1), handshake)
+            (generation, handshake)
+        }).await.unwrap();
+    let response = handshake.await.unwrap().unwrap();
+    assert!(response.status().is_success());
+    assert!(
+        storage
+            .worker_display_names(&["first-node".into()])
             .await
-            .expect("handshake returned while the database writer was still held")
             .unwrap()
-            .unwrap();
-        assert!(response.status().is_success());
-        generation
-    }).await.unwrap();
-    let subscription = transport.subscribe_node_deliveries(
-        "first-node",
-        &published,
-        (&origin, digest("fixture-first-worker")),
-        Duration::ZERO,
+            .is_empty()
     );
-    assert!(subscription.is_ok());
+    let mut subscription = transport
+        .subscribe_node_deliveries(
+            "first-node",
+            &published,
+            (&origin, digest("fixture-first-worker")),
+            Duration::ZERO,
+        )
+        .unwrap();
+    let delivery = Delivery {
+        delivery_id: "delivery:fixture".into(),
+        ..Default::default()
+    };
+    assert!(
+        transport
+            .connections
+            .send_test_delivery("first-node", &published, delivery.clone())
+    );
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(2), subscription.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap(),
+        delivery,
+    );
     server.abort();
 }

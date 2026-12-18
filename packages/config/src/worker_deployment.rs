@@ -50,7 +50,7 @@ pub fn worker_lease_timeout(value: Option<NonZeroU64>) -> Duration {
 pub fn valid_worker_display_name(value: &str) -> bool {
     value.len() <= 128
         && !value.contains([
-            '\r', '\n', '\u{000b}', '\u{000c}', '\u{0085}', '\u{2028}', '\u{2029}',
+            '\0', '\r', '\n', '\u{000b}', '\u{000c}', '\u{0085}', '\u{2028}', '\u{2029}',
         ])
 }
 
@@ -203,21 +203,28 @@ mod tests {
         assert!(implicit().is_err());
         std::fs::remove_dir(&path).unwrap();
 
-        for value in ["42", r#""line\nline""#, "'unterminated"] {
+        for value in [
+            "42",
+            r#""line\nline""#,
+            r#""build\u0000box""#,
+            "'unterminated",
+        ] {
             std::fs::write(&path, format!("[worker]\ndisplay_name = {value}\n")).unwrap();
             assert!(implicit().is_err(), "{value}");
         }
-        std::fs::write(
-            &path,
-            "[worker]\ndisplay_name = 42\nheartbeat_interval_ms = 500\n",
-        )
-        .unwrap();
-        let deployment = load_worker_deployment(&path).unwrap();
-        assert_eq!(
-            deployment.resolve().unwrap().heartbeat_interval_ms.get(),
-            500
-        );
-        assert!(worker_display_name(Some(&deployment), Some(root), None).is_err());
+        for invalid in ["42", r#""build\u0000box""#] {
+            std::fs::write(
+                &path,
+                format!("[worker]\ndisplay_name = {invalid}\nheartbeat_interval_ms = 500\n"),
+            )
+            .unwrap();
+            let deployment = load_worker_deployment(&path).unwrap();
+            assert_eq!(
+                deployment.resolve().unwrap().heartbeat_interval_ms.get(),
+                500
+            );
+            assert!(worker_display_name(Some(&deployment), Some(root), None).is_err());
+        }
         std::fs::write(
             &path,
             "[worker]\ndisplay_name = 'build-box'\nheartbeat_interval_ms = 'bad'\n",
@@ -229,6 +236,7 @@ mod tests {
         assert_eq!(implicit().unwrap().as_deref(), Some(""));
         assert!(valid_worker_display_name(&"é".repeat(64)));
         assert!(!valid_worker_display_name(&"é".repeat(65)));
+        assert!(!valid_worker_display_name("build\0box"));
     }
 
     #[test]

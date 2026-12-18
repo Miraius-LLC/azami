@@ -505,7 +505,12 @@ impl WorkerConnections {
 
     // Exercise the underlying stream in tests without an Assignment.
     #[cfg(test)]
-    fn send_test_delivery(&self, node_id: &str, generation: &str, delivery: Delivery) -> bool {
+    pub(super) fn send_test_delivery(
+        &self,
+        node_id: &str,
+        generation: &str,
+        delivery: Delivery,
+    ) -> bool {
         current(&mut self.nodes(), node_id, generation)
             .ok()
             .and_then(|connection| connection.deliveries.as_ref())
