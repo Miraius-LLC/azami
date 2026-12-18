@@ -1503,6 +1503,106 @@ fn failure_exit_status_survives_an_unwritable_stderr() {
 }
 
 #[tokio::test]
+async fn fresh_sqlite_start_applies_complete_schema_after_waiting_for_the_writer() {
+    use azami_storage::{Storage, test_fixtures};
+    use std::{process::Stdio, time::Duration};
+    use tokio::{
+        io::{AsyncReadExt as _, AsyncWriteExt as _},
+        net::TcpStream,
+        process::Command,
+        time::{sleep, timeout},
+    };
+
+    let fixture = ServerConfigFixture::new("fresh-sqlite-startup-lock");
+    let directory = tempfile::tempdir().unwrap();
+    let url = format!(
+        "sqlite://{}?mode=rwc",
+        directory.path().join("fresh.sqlite").display()
+    );
+    let blocker = Storage::connect(&url).await.unwrap();
+    let listeners = support::ServerListeners::reserve();
+    let health = listeners.health_address();
+    fixture.write(
+        "server.toml",
+        &format!(
+            "listen = '{}'\nhealth_port = {}\n",
+            listeners.api_address(),
+            health.port(),
+        ),
+    );
+    drop(listeners);
+    let probe = || async {
+        let mut stream = TcpStream::connect(health).await?;
+        stream
+            .write_all(b"GET /readyz HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+            .await?;
+        let mut response = String::new();
+        stream.read_to_string(&mut response).await?;
+        Ok::<_, std::io::Error>(response)
+    };
+    let mut child = test_fixtures::with_fixture_writer_lock(&blocker, async {
+        let mut child = Command::from(fixture.azami())
+            .env("AZAMI_DATABASE_URL", &url)
+            .args(["--json", "server", "--config", "server.toml", "start"])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        timeout(Duration::from_secs(8), async {
+            loop {
+                if let Ok(response) = probe().await {
+                    assert!(response.starts_with("HTTP/1.1 503"), "{response}");
+                    assert!(response.contains("azami-readiness: starting"), "{response}");
+                    break;
+                }
+                assert!(
+                    child.try_wait().unwrap().is_none(),
+                    "Server exited before reporting startup"
+                );
+                sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("Server did not report startup with the writer lock held");
+        // The old plan left 100 ms before its summed bound no longer fit.
+        sleep(Duration::from_millis(500)).await;
+        child
+    })
+    .await
+    .unwrap();
+
+    let ready = timeout(Duration::from_secs(8), async {
+        loop {
+            if child.try_wait().unwrap().is_some() {
+                return false;
+            }
+            if probe()
+                .await
+                .is_ok_and(|response| response.starts_with("HTTP/1.1 200"))
+            {
+                return true;
+            }
+            sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("Server did not become ready after the writer lock was released");
+    if !ready {
+        let output = child.wait_with_output().await.unwrap();
+        panic!(
+            "Server refused fresh SQLite startup: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    assert!(
+        test_fixtures::sqlite_fixture_initialized(&blocker)
+            .await
+            .unwrap()
+    );
+}
+
+#[tokio::test]
 async fn renewal_expiry_keeps_typed_exit_when_reader_retirement_fails() {
     use std::{process::Stdio, time::Duration};
     use tokio::{process::Command, time::timeout};

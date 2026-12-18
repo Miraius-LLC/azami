@@ -30,7 +30,16 @@ recovery.
 
 #### Scenario: A permitted migration plan exceeds the remaining startup time
 
-- **WHEN** the upper time bound of an otherwise permitted migration plan exceeds the remaining startup time
+- **WHEN** the upper time bound of an otherwise permitted PostgreSQL or existing SQLite migration plan exceeds the remaining startup time
 - **THEN** the Server reports `ledger_migration_timeout` with exit status 1 and stays unready
 - **AND** the diagnostic identifies the plan's time bound and reports the JSON cause `startup_budget_insufficient`
 - **AND** the original startup command is offered as retry-safe when it can be represented safely
+
+#### Scenario: Initialize a fresh SQLite Ledger within the startup deadline
+
+- **WHEN** SQLite startup finds no migration history, compatibility metadata, or other user schema object in the transaction opened by `BEGIN IMMEDIATE`
+- **THEN** it skips the combined plan estimate and uses the same deadline for the lock, inspection, and SQL
+- **AND** migration policy, transaction support, history checksums, and compatibility generation remain checked
+- **AND** if the deadline expires before commit begins, startup awaits rollback and remains unready
+- **AND** once commit or rollback starts, startup awaits its result outside the deadline
+- **AND** PostgreSQL, existing Ledgers, and explicit migrations retain their existing admission rules

@@ -4,6 +4,8 @@
 
 ## Unreleased
 
+- **Initialize empty SQLite Ledgers within the startup deadline.** Server startup uses the time left after the write lock is acquired to initialize a verified empty Ledger.
+
 - **See Member seats first in `team show`.** The terminal view lists Member seats before Receipt history, so long-running Teams show who sits where without scrolling. JSON output is unchanged.
 - **Get the right next step for an untrusted Worker config directory.** The systemd external-ancestor diagnostic tells you to ask an administrator when the unit is already registered, and to choose a trusted `XDG_CONFIG_HOME` before registering.
 

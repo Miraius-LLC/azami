@@ -191,7 +191,7 @@ pub(super) use ledger_cases;
 
 /// Exercise a replacement against the same ledger and a contended database.
 macro_rules! additive_startup_cases {
-    ($pool:expr, $migrations:expr, $run:path, $begin:literal, $hold:literal) => {{
+    ($pool:expr, $migrations:expr, $run:path, $begin:literal, $hold:literal, $check_fresh:literal) => {{
         use crate::MigrationFailure;
         use sqlx::migrate::{Migration, MigrationType, Migrator};
         use std::time::Duration;
@@ -223,17 +223,17 @@ macro_rules! additive_startup_cases {
             ..Migrator::DEFAULT
         };
         let startup = || Some(Instant::now() + Duration::from_secs(10));
-        let insufficient_budget = $run(
-            pool,
-            &old,
-            Some(Instant::now() + Duration::from_millis(500)),
-        )
-        .await
-        .expect_err("the migration cannot fit in the remaining startup time");
-        assert_eq!(
-            insufficient_budget,
-            MigrationFailure::StartupBudgetInsufficient,
-        );
+        if $check_fresh {
+            assert_eq!(
+                $run(
+                    pool,
+                    &old,
+                    Some(Instant::now() + Duration::from_millis(500))
+                )
+                .await,
+                Err(MigrationFailure::StartupBudgetInsufficient)
+            );
+        }
         $run(pool, &old, startup()).await.unwrap();
         sqlx::query("CREATE TABLE azami_old (id BIGINT)")
             .execute(pool)
@@ -243,6 +243,49 @@ macro_rules! additive_startup_cases {
             .execute(pool)
             .await
             .unwrap();
+
+        let history = "SELECT version, checksum, success FROM _sqlx_migrations ORDER BY version";
+        let metadata = "SELECT singleton, minimum_generation FROM azami_ledger_compatibility";
+        let before_history: Vec<(i64, Vec<u8>, bool)> =
+            sqlx::query_as(history).fetch_all(pool).await.unwrap();
+        let before_metadata: Vec<(i64, i64)> =
+            sqlx::query_as(metadata).fetch_all(pool).await.unwrap();
+        assert_eq!(
+            $run(
+                pool,
+                &new,
+                Some(Instant::now() + Duration::from_millis(500))
+            )
+            .await,
+            Err(MigrationFailure::StartupBudgetInsufficient)
+        );
+        assert_eq!(
+            sqlx::query_as::<_, (i64, Vec<u8>, bool)>(history)
+                .fetch_all(pool)
+                .await
+                .unwrap(),
+            before_history
+        );
+        assert_eq!(
+            sqlx::query_as::<_, (i64, i64)>(metadata)
+                .fetch_all(pool)
+                .await
+                .unwrap(),
+            before_metadata
+        );
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>("SELECT id FROM azami_old")
+                .fetch_all(pool)
+                .await
+                .unwrap(),
+            [42]
+        );
+        assert!(
+            sqlx::query("SELECT id FROM azami_extra")
+                .fetch_optional(pool)
+                .await
+                .is_err()
+        );
 
         let mut blocker = pool.begin_with($begin).await.unwrap();
         sqlx::query($hold).execute(&mut *blocker).await.unwrap();
