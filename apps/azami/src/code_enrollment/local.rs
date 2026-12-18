@@ -18,7 +18,7 @@ use super::{LocalError, Pending, Result, Scopes, local_scope};
 
 pub(super) struct Paths {
     pub(super) config: PathBuf,
-    pub(super) worker: PathBuf,
+    pub(super) worker: Option<PathBuf>,
     pub(super) environment: Environment,
     pub(super) budget: u64,
     pub(super) token: Option<OsString>,
@@ -37,9 +37,9 @@ impl Paths {
         let settings = resolve(local.inputs(), &environment, &Invocation::default())
             .map_err(|_| LocalError::Origin)?;
         #[cfg(windows)]
-        let worker = crate::worker_origin_path(None, None).ok_or(LocalError::Store)?;
+        let worker = crate::worker_origin_path(None, None);
         #[cfg(not(windows))]
-        let worker = config.with_file_name("worker-origin");
+        let worker = Some(config.with_file_name("worker-origin"));
         Ok(Self {
             worker,
             config,
@@ -47,6 +47,12 @@ impl Paths {
             budget: settings.non_replayable_unary_deadline_ms().get(),
             token: std::env::var_os(CLIENT_TOKEN_ENV),
         })
+    }
+
+    pub(super) fn worker(&self) -> Result<&Path> {
+        self.worker
+            .as_deref()
+            .ok_or_else(|| LocalError::Store.into())
     }
 
     pub(super) fn configured(&self) -> Result<Option<String>> {
@@ -85,7 +91,7 @@ impl Paths {
         if !scopes.worker() {
             return Ok(());
         }
-        match load_worker_origin(&self.worker) {
+        match load_worker_origin(self.worker()?) {
             Ok(saved) if saved != origin => Err(LocalError::WorkerOrigin.into()),
             Ok(_) => Ok(()),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
@@ -166,7 +172,7 @@ impl<K: CredentialKeyring> LocalStores<'_, K> {
             let scope = local_scope(scope);
             if !self.selects(scope, &secret)? {
                 let target = CredentialTarget::new(self.origin, scope)?;
-                self.store.check_enrollment_promotion(&target, &secret)?;
+                self.check_promotion(&target, &secret, scope)?;
             }
         }
         if self.check_origin()? != configured {
@@ -174,6 +180,17 @@ impl<K: CredentialKeyring> LocalStores<'_, K> {
         }
         origins.check_current()?;
         self.check_worker_origin()
+    }
+
+    fn check_promotion(
+        &self,
+        target: &CredentialTarget,
+        secret: &secrecy::SecretString,
+        scope: CredentialScope,
+    ) -> Result<()> {
+        self.store
+            .check_enrollment_promotion(target, secret)
+            .map_err(|error| enrollment_save_error(error, scope))
     }
 
     fn selects(&self, scope: CredentialScope, secret: &secrecy::SecretString) -> Result<bool> {
@@ -198,13 +215,16 @@ impl<K: CredentialKeyring> LocalStores<'_, K> {
         origins.check_current()?;
         if !self.selects(scope, &secret)? {
             let target = CredentialTarget::new(self.origin, scope)?;
-            self.store.check_enrollment_promotion(&target, &secret)?;
+            #[cfg(not(windows))]
+            self.check_promotion(&target, &secret, scope)?;
             match scope {
                 CredentialScope::Client => {
                     self.store.save_client(self.origin, secret.clone())?;
                 }
                 CredentialScope::Worker => {
-                    self.store.save_enrollment(&target, Ok(secret.clone()))?;
+                    self.store
+                        .save_enrollment(&target, Ok(secret.clone()))
+                        .map_err(|error| enrollment_save_error(error, scope))?;
                 }
             }
             if !self.selects(scope, &secret)? {
@@ -216,12 +236,23 @@ impl<K: CredentialKeyring> LocalStores<'_, K> {
         }
         origins.publish()?;
         let configured = self.paths.check_scope_origin(Some(self.origin), scopes)?;
+        #[cfg(windows)]
+        if scope == CredentialScope::Worker {
+            let saved = load_worker_origin(self.paths.worker()?).map_err(|_| LocalError::Store)?;
+            if !self.selects(scope, &secret)? {
+                return Err(LocalError::Store.into());
+            }
+            if saved != self.origin {
+                return Err(LocalError::Origin.into());
+            }
+            return Ok(());
+        }
         let effective = match scope {
             CredentialScope::Client => configured,
             CredentialScope::Worker => match configured {
                 Some(origin) => Some(origin),
                 None => {
-                    Some(load_worker_origin(&self.paths.worker).map_err(|_| LocalError::Store)?)
+                    Some(load_worker_origin(self.paths.worker()?).map_err(|_| LocalError::Store)?)
                 }
             },
         };
@@ -230,6 +261,22 @@ impl<K: CredentialKeyring> LocalStores<'_, K> {
         }
         Ok(())
     }
+}
+
+fn enrollment_save_error(
+    error: azami_config::CredentialError,
+    scope: CredentialScope,
+) -> super::Error {
+    if cfg!(windows)
+        && scope == CredentialScope::Worker
+        && matches!(
+            error,
+            azami_config::CredentialError::Keyring(azami_config::KeyringError::WriteUnconfirmed)
+        )
+    {
+        return LocalError::WorkerCredentialSave.into();
+    }
+    error.into()
 }
 
 fn trusted_client(origin: &str, budget: u64, credential: Credential) -> Result<Client> {
@@ -301,15 +348,16 @@ impl OriginSave {
             None
         };
         let worker = if scopes.worker() {
+            let worker = paths.worker()?;
             #[cfg(windows)]
-            azami_config::prepare_worker_origin(&paths.worker)?;
+            azami_config::prepare_worker_origin(worker)?;
             #[cfg(not(windows))]
             {
-                let parent = paths.worker.parent().ok_or(LocalError::Store)?;
+                let parent = worker.parent().ok_or(LocalError::Store)?;
                 std::fs::create_dir_all(parent).map_err(|_| LocalError::Store)?;
                 tempfile::NamedTempFile::new_in(parent).map_err(|_| LocalError::Store)?;
             }
-            Some((paths.worker.clone(), origin.to_owned()))
+            Some((worker.to_owned(), origin.to_owned()))
         } else {
             None
         };

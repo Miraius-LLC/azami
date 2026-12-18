@@ -193,7 +193,7 @@ pub(crate) async fn register(
         };
         let _worker_lock = if scopes.worker() {
             Some(
-                crate::worker_pairing::lock_enrollment(&paths.worker).map_err(|failure| {
+                crate::worker_pairing::lock_enrollment(paths.worker()?).map_err(|failure| {
                     if matches!(failure, Failure::WorkerEnrollmentBusy) {
                         LocalError::Busy
                     } else {
@@ -245,7 +245,9 @@ pub(crate) async fn register(
     };
     run.await.map_err(|error: Error| {
         let next = if matches!(error, Error::Registry(CodeEnrollmentError::Unsupported)) {
-            if scopes == Scopes::Worker {
+            if scopes == Scopes::Worker && cfg!(windows) {
+                "azami --version".to_owned()
+            } else if scopes == Scopes::Worker {
                 origin_hint.map_or_else(
                     || "azami worker join --help".into(),
                     |origin| format!("azami worker join {}", azami_cli::quote_shell_word(&origin)),
@@ -257,10 +259,14 @@ pub(crate) async fn register(
             origin_hint.map_or_else(
                 || "azami worker join --help".into(),
                 |origin| {
-                    format!(
-                        "azami worker join {} --replace",
-                        azami_cli::quote_shell_word(&origin)
-                    )
+                    if cfg!(windows) {
+                        Scopes::Worker.command(&origin, true)
+                    } else {
+                        format!(
+                            "azami worker join {} --replace",
+                            azami_cli::quote_shell_word(&origin)
+                        )
+                    }
                 },
             )
         } else {

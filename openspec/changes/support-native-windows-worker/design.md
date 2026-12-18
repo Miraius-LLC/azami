@@ -60,15 +60,32 @@ shared roots when the contract cannot be verified.
 Reuse the current formats and validate origin, scope and state before use.
 
 For file replacement, write a protected temporary regular file in the same
-directory, flush it, then replace the destination atomically by a supported
-Windows operation. Verify the parent and target on the handles used for
-mutation and retain the prior complete state on a failed replacement. Use
-existing exclusive-writer rules. Keep interrupted enrollment recoverable
-across both stores. Retain the protected pending record until the final
-bearer and associated origin metadata can be reopened, and use the existing
-recovery flow on a partial commit. A corrupt or inaccessible protected store
-reports a typed failure with a recovery action. There is no unprotected file
-fallback.
+directory, flush it, then publish with Windows' same-volume replace operation.
+Hold verified directory handles from the volume root to the destination,
+with directory-list access and without delete sharing, through each
+mutation. Verify the profile boundary and the owner/System DACL on every
+protected directory and regular file. Reject reparse points. The enrollment
+and recovery lock serializes origin changes, the pending-slot lock
+serializes its replacement and removal, and CA imports share a writer lock
+in the trust directory. The checked directory remains pinned after closing
+the validated destination file handle, which Windows requires before
+replacement. The protected directory's DACL denies other accounts the
+rights to substitute either name. This preserves the namespace against
+unrelated unprivileged accounts and concurrent Azami writers. The same
+account, SYSTEM and local administrators remain trusted. Readers can
+open the prior or newly published regular file, and a failed replacement
+retains the prior file.
+
+Check Credential Manager before Complete. An existing entry must accept its
+current bearer and return it through normal selection. The pending-scoped
+entry must accept the candidate and return it through the same route, and its
+probe is then removed. Keep the protected pending record if any check fails.
+After Complete, verify the activated bearer against the Server and promote it.
+Reopen the saved Worker origin and select the final bearer before clearing
+pending, including when a configuration file or environment already
+supplies the same origin. A partial local commit uses the same Node and
+candidate when resumed. A corrupt or inaccessible store reports a typed
+failure with a recovery action. There is no unprotected file fallback.
 
 ### 2. Complete work from a seated CLI
 
@@ -146,9 +163,18 @@ Mixed-version acceptance does not qualify a cross-cutover deployment.
 | Combination in the normal compatibility window | Required behavior |
 | --- | --- |
 | Windows code join or resume against a Server | Require `auth.code-enrollment` over HTTPS and `worker.enrollment-inspection` to verify the Worker enrollment before local promotion. If either is missing, stop after non-mutating capability discovery, before Start, Resume, Complete or persisting a new pending attempt. Preserve the existing pending record, saved origin and credentials. Return `code_enrollment_unsupported` for missing code enrollment and `client_protocol_incompatible` for missing inspection (both exit 13, `retry_safe: false`). |
-| Windows foreground Worker and seated CLI against a Server | Require `worker.connection-generation` and `worker.observations` for Worker readiness. Require `auth.member-credential` and `formation.shared-entry-v1` for the Member flow, plus `worker.member_identity` when using Member discovery. If the required feature is absent, return `client_protocol_incompatible` (13, `retry_safe: false`) for that operation. Check support with non-mutating negotiation before opening a Worker generation. No generation, observation or Delivery subscription is started on an unsupported Worker path. No Member preparation, command execution, or mutation is dispatched for an unsupported Member operation. Use only a non-mutating handshake or discovery to establish support. No fallback to legacy pairing, Operator authority, or a legacy mutation path. |
+| Stage 1 Windows foreground Worker against a Server | Require `worker.connection-generation` before opening a generation. Maintain its heartbeat without advertising observation, delivery, input or Receipt capabilities. An incompatible Server returns `client_protocol_incompatible` (13, `retry_safe: false`) before opening the generation. |
+| Stage 2 Windows Worker and seated CLI against a Server | Require `worker.connection-generation` and `worker.observations` for Worker readiness. Require `auth.member-credential` and `formation.shared-entry-v1` for the Member flow, plus `worker.member_identity` when using Member discovery. If the required feature is absent, return `client_protocol_incompatible` (13, `retry_safe: false`) for that operation. Check support with non-mutating negotiation before opening a Worker generation. No generation, observation or Delivery subscription is started on an unsupported Worker path. No Member preparation, command execution, or mutation is dispatched for an unsupported Member operation. Use only a non-mutating handshake or discovery to establish support. No fallback to legacy pairing, Operator authority, or a legacy mutation path. |
 | Older Windows CLI with a compatible Server | It retains its early protected-state refusals. Upgrading the Server alone cannot enable Windows join or seated commands in that CLI. No migration of local credentials is triggered by a rejected command. |
 | Older coordinator with a compatible Server and manual Windows Worker | If it supports the existing seating, Task and Report operations, it can seat the Member, create the Task, then read the Result and close it. It may show generic unavailability for automatic Delivery. It must not require a Receipt for manual completion. Document the manual path. If its required RPC or capability is absent, use the existing compatibility failure before mutation and use a compatible coordinator. |
+
+The client repeats capability discovery before each enrollment RPC. If a
+later peer drops support, stop before the affected RPC and retain all
+recovery state already written. If Complete may have run, keep its marker,
+candidate and Node evidence until the attempt can be resumed or the
+activated bearer verified. If the bearer was already verified and saved,
+retain that state until a retry confirms both stores. An initial capability
+refusal still leaves existing local state untouched.
 
 ### 3. Publish the manual workflow through WinGet
 

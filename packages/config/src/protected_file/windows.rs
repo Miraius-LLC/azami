@@ -19,6 +19,7 @@ use crate::CredentialError;
 const OPEN_REPARSE_POINT: u32 = 0x0020_0000;
 const BACKUP_SEMANTICS: u32 = 0x0200_0000;
 const REPARSE_POINT: u32 = 0x400;
+const LIST_DIRECTORY: u32 = 1;
 const READ_CONTROL: u32 = 0x0002_0000;
 const WRITE_DAC: u32 = 0x0004_0000;
 const SHARE_READ_WRITE: u32 = 3;
@@ -51,7 +52,7 @@ fn checked_type(file: &File, directory: bool) -> Result<(), CredentialError> {
 fn directory_options(write_acl: bool) -> OpenOptions {
     let mut options = OpenOptions::new();
     options
-        .access_mode(READ_CONTROL | if write_acl { WRITE_DAC } else { 0 })
+        .access_mode(LIST_DIRECTORY | READ_CONTROL | if write_acl { WRITE_DAC } else { 0 })
         .custom_flags(OPEN_REPARSE_POINT | BACKUP_SEMANTICS)
         .share_mode(SHARE_READ_WRITE);
     options
@@ -298,6 +299,8 @@ pub(crate) fn write_file(
     contents: &[u8],
 ) -> Result<(), CredentialError> {
     let destination = root.entry(name)?;
+    // The pinned, owner/System-only parent and the caller's writer lock
+    // keep this name stable against other accounts and cooperating writers.
     // Validate an existing entry before replacing it. MoveFileEx cannot
     // replace a destination while our own validation handle is open.
     drop(open_file(root, name)?);
