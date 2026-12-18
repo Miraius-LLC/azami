@@ -798,7 +798,7 @@ fn interactive_language_change_creates_versioned_user_configuration() {
 fn hook_write_failure_keeps_the_typed_cause_and_retry_command() {
     let root = setup_root();
     let mut command = env(root.path(), &["codex"]);
-    let codex = root.path().join("home/.codex");
+    let codex = root.path().join("home").join(".codex");
     fs::create_dir_all(codex.join(".azami-hooks.json.lock")).unwrap();
     let report = failed_setup(&command.args(["setup", "--yes", "--json"]).output().unwrap());
     assert_eq!(report["steps"][0]["outcome"], "ready", "{report}");

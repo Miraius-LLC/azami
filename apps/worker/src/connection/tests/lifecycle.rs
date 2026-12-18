@@ -6,7 +6,13 @@ use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, Buf
 enum Reply {
     Reject,
     Session(&'static str),
+    #[cfg_attr(not(any(target_os = "macos", target_os = "linux")), allow(dead_code))]
     Delivery,
+    Receipt {
+        stop: Arc<Notify>,
+        stopping: Arc<Notify>,
+        succeeds: bool,
+    },
     Deny,
 }
 
@@ -26,7 +32,8 @@ async fn fixture(script: Vec<Reply>) -> (Client, tokio::task::JoinHandle<()>) {
     .with_delivery_offers();
     let server = tokio::spawn(async move {
         for reply in script {
-            let hold = matches!(reply, Reply::Delivery);
+            let mut subscription = None;
+            let hold = matches!(reply, Reply::Delivery | Reply::Receipt { .. });
             let mut replies = Vec::new();
             match reply {
                 Reply::Reject => replies.push((
@@ -41,7 +48,7 @@ async fn fixture(script: Vec<Reply>) -> (Client, tokio::task::JoinHandle<()>) {
                     "application/json",
                     br#"{"code":"unauthenticated"}"#.to_vec(),
                 )),
-                Reply::Session(_) | Reply::Delivery => {
+                Reply::Session(_) | Reply::Delivery | Reply::Receipt { .. } => {
                     let node = match reply {
                         Reply::Session(node) => node,
                         _ => "node",
@@ -67,7 +74,7 @@ async fn fixture(script: Vec<Reply>) -> (Client, tokio::task::JoinHandle<()>) {
                         "application/proto",
                         handshake,
                     ));
-                    let body = if hold {
+                    let body = if matches!(reply, Reply::Delivery) {
                         let mut malformed = vec![56, 1];
                         field(&mut malformed, 10, b"malformed-delivery");
                         let mut delivery = vec![56, 1];
@@ -86,6 +93,8 @@ async fn fixture(script: Vec<Reply>) -> (Client, tokio::task::JoinHandle<()>) {
                             frames.extend(offer);
                         }
                         frames
+                    } else if hold {
+                        Vec::new()
                     } else {
                         vec![2, 0, 0, 0, 2, b'{', b'}']
                     };
@@ -95,6 +104,23 @@ async fn fixture(script: Vec<Reply>) -> (Client, tokio::task::JoinHandle<()>) {
                         "application/connect+proto",
                         body,
                     ));
+                    if let Reply::Receipt { succeeds, .. } = reply {
+                        let (status, content_type, body) = if succeeds {
+                            ("200 OK", "application/proto", b"\x0a\x08recorded".to_vec())
+                        } else {
+                            (
+                                "401 Unauthorized",
+                                "application/json",
+                                br#"{"code":"unauthenticated"}"#.to_vec(),
+                            )
+                        };
+                        replies.push((
+                            "WorkerService/RecordDeliveryReceipt",
+                            status,
+                            content_type,
+                            body,
+                        ));
+                    }
                 }
             }
             for (path, status, content_type, body) in replies {
@@ -119,14 +145,30 @@ async fn fixture(script: Vec<Reply>) -> (Client, tokio::task::JoinHandle<()>) {
                 request.read_exact(&mut vec![0; length]).await.unwrap();
                 let mut stream = request.into_inner();
                 if hold && path.ends_with("SubscribeDeliveries") {
-                    stream.write_all(format!("HTTP/1.1 {status}\r\ncontent-type: {content_type}\r\ntransfer-encoding: chunked\r\nconnection: close\r\n\r\n{:x}\r\n", body.len()).as_bytes()).await.unwrap();
-                    stream.write_all(&body).await.unwrap();
-                    stream.write_all(b"\r\n").await.unwrap();
-                    let _ = stream.read(&mut [0u8; 1]).await;
+                    stream.write_all(format!("HTTP/1.1 {status}\r\ncontent-type: {content_type}\r\ntransfer-encoding: chunked\r\nconnection: close\r\n\r\n").as_bytes()).await.unwrap();
+                    if !body.is_empty() {
+                        stream
+                            .write_all(format!("{:x}\r\n", body.len()).as_bytes())
+                            .await
+                            .unwrap();
+                        stream.write_all(&body).await.unwrap();
+                        stream.write_all(b"\r\n").await.unwrap();
+                    }
+                    subscription = Some(stream);
                 } else {
+                    if let Reply::Receipt { stop, stopping, .. } = &reply
+                        && path.ends_with("RecordDeliveryReceipt")
+                    {
+                        // Keep this RPC in flight until the lifecycle observer sees Stopping.
+                        stop.notify_one();
+                        stopping.notified().await;
+                    }
                     stream.write_all(format!("HTTP/1.1 {status}\r\ncontent-type: {content_type}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n", body.len()).as_bytes()).await.unwrap();
                     stream.write_all(&body).await.unwrap();
                 }
+            }
+            if let Some(mut stream) = subscription {
+                let _ = stream.read(&mut [0u8; 1]).await;
             }
         }
     });
@@ -251,6 +293,70 @@ async fn shutdown_during_initial_retry_has_one_stopping_event() {
     server.await.unwrap();
 }
 
+#[tokio::test]
+async fn stopping_precedes_successful_or_failed_receipt_drain() {
+    use WorkerLifecycle::*;
+    use azami_client::{DeliveryReceipt, ReceiptSource, ReceiptStage};
+
+    for succeeds in [true, false] {
+        let stop = Arc::new(Notify::new());
+        let stopping = Arc::new(Notify::new());
+        let (client, server) = fixture(vec![Reply::Receipt {
+            stop: Arc::clone(&stop),
+            stopping: Arc::clone(&stopping),
+            succeeds,
+        }])
+        .await;
+        let events = Mutex::new(Vec::new());
+        let mut receipt = Some(RecordDeliveryReceiptRequest {
+            command_id: "hook-turn-started:fixture-delivery".into(),
+            receipt: DeliveryReceipt {
+                delivery_id: "fixture-delivery".into(),
+                stage: ReceiptStage::TurnStarted.into(),
+                source: ReceiptSource::AgentHook.into(),
+                ..Default::default()
+            }
+            .into(),
+            ..Default::default()
+        });
+        let run = run_connection_with_worker_and_receipts_observed(
+            &client,
+            immediate_timing(),
+            None,
+            (stop.notified(), |event| {
+                events.lock().unwrap().push(event);
+                if event == Stopping {
+                    stopping.notify_one();
+                }
+            }),
+            async |_, _, _| panic!("no deliveries"),
+            async || match receipt.take() {
+                Some(receipt) => Ok(receipt),
+                None => pending().await,
+            },
+        );
+        let (result, ()) = tokio::time::timeout(Duration::from_secs(3), async {
+            tokio::join!(run, async { server.await.unwrap() })
+        })
+        .await
+        .unwrap();
+        if succeeds {
+            assert_eq!(result, Ok(()));
+            assert_eq!(
+                *events.lock().unwrap(),
+                [Subscribed, Connected, Stopping, ReceiptRecorded]
+            );
+        } else {
+            assert_eq!(result, Err(ClientError::RemoteAuthenticationRejected));
+            assert_eq!(
+                *events.lock().unwrap(),
+                [Subscribed, Connected, Stopping, Failed]
+            );
+        }
+    }
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 #[tokio::test]
 async fn stopping_precedes_successful_or_failed_delivery_drain() {
     use WorkerLifecycle::*;

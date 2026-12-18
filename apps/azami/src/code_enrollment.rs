@@ -494,6 +494,7 @@ impl Pending {
 
 /// Read the same local origin and scope constraints used when starting or
 /// resuming registration, without taking a lock or contacting the Server.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 pub(super) fn check_setup_registration(
     origin: Option<&str>,
     scopes: Scopes,
@@ -505,6 +506,7 @@ pub(super) fn check_setup_registration(
     check().map_err(setup_registration_failure)
 }
 
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 fn setup_registration_failure(error: Error) -> Failure {
     let next = match error {
         Error::Local(LocalError::Origin) => "azami config explain",
@@ -514,6 +516,7 @@ fn setup_registration_failure(error: Error) -> Failure {
     error.failure(next.into())
 }
 
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 pub(super) struct SetupResume {
     pub(super) scopes: Scopes,
     pub(super) replace: bool,
@@ -521,6 +524,7 @@ pub(super) struct SetupResume {
     pub(super) diagnostics: Vec<Failure>,
 }
 
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 pub(super) fn pending_setup(origin: &str) -> std::result::Result<Option<SetupResume>, Failure> {
     let inspect = || -> Result<_> {
         let record = CredentialStore::from_environment().pending_enrollment(origin)?;

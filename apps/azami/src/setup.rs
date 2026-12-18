@@ -159,10 +159,15 @@ enum Outcome {
     Disabled,
     Preserved,
     NotApplicable,
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     LeftStopped,
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     NotRunning,
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     Running,
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     Unconfirmed,
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     Deferred,
     Failed,
     Unavailable,
@@ -175,10 +180,15 @@ impl Outcome {
             Self::Disabled => "disabled",
             Self::Preserved => "preserved",
             Self::NotApplicable => "not-applicable",
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
             Self::LeftStopped => "left-stopped",
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
             Self::NotRunning => "not-running",
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
             Self::Running => "running",
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
             Self::Unconfirmed => "unconfirmed",
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
             Self::Deferred => "deferred",
             Self::Failed => "failed",
             Self::Unavailable => "unavailable",
@@ -502,7 +512,7 @@ pub(super) async fn run(
     }
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     let mut preference_failure = None;
-    let selected = if yes {
+    let selected: Vec<bool> = if yes {
         if !json {
             show_detection(&report, language);
             eprintln!("{}", setup_message(language, "review-install"));

@@ -3432,7 +3432,15 @@ async fn a_reader_without_input_support_rejects_admission_after_binding() {
         .begin_delivery_input("delivery", "session", &bound)
         .await
         .unwrap_err();
-    assert_eq!(rejected.code(), "ledger_event_kind_unavailable");
+    let input_supported = cfg!(any(target_os = "macos", target_os = "linux"));
+    assert_eq!(
+        rejected.code(),
+        if input_supported {
+            "ledger_event_kind_unavailable"
+        } else {
+            "client_protocol_incompatible"
+        }
+    );
     assert!(!rejected.retry_safe());
     let advertised = advertised.lock().unwrap();
     assert!(
@@ -3440,10 +3448,11 @@ async fn a_reader_without_input_support_rejects_admission_after_binding() {
             .iter()
             .any(|cap| cap == WORKER_DELIVERY_INPUT_CAPABILITY)
     );
-    assert!(
+    assert_eq!(
         advertised[1]
             .iter()
-            .any(|cap| cap == WORKER_DELIVERY_INPUT_CAPABILITY)
+            .any(|cap| cap == WORKER_DELIVERY_INPUT_CAPABILITY),
+        input_supported
     );
     server.abort();
 }

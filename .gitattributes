@@ -1,0 +1,2 @@
+# Keep checked-out text consistent with the repository line-ending policy.
+* text=auto eol=lf
