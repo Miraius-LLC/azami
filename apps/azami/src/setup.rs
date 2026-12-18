@@ -717,7 +717,8 @@ pub(super) async fn run(
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     if let Err(error) = registration_result {
         if failure.is_some() || preference_failure.is_some() {
-            eprintln!("{}", error.terminal_report(language));
+            // Keep the original installation failure if the terminal is gone.
+            let _ = writeln!(io::stderr().lock(), "{}", error.terminal_report(language));
         } else {
             return Err(error);
         }
@@ -725,11 +726,10 @@ pub(super) async fn run(
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     if let Some(error) = preference_failure {
         let mut output = io::stdout().lock();
-        // Keep the localized preference failure with the installer results if
-        // a component failure also needs to be returned.
+        // Preserve the earlier failure if the terminal cannot show these results.
         let diagnostic = error.terminal_report(language);
-        writeln!(output, "{diagnostic}").map_err(Failure::OutputFailed)?;
-        writeln!(output, "exit_code: {}", diagnostic.exit_code).map_err(Failure::OutputFailed)?;
+        let _ = writeln!(output, "{diagnostic}")
+            .and_then(|()| writeln!(output, "exit_code: {}", diagnostic.exit_code));
         return Err(failure.unwrap_or(error));
     }
     failure.map_or(Ok(()), Err)

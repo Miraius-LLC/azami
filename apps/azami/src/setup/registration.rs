@@ -1,6 +1,7 @@
 //! Offer the standalone enrollment flow after the setup plan has run.
 
 use std::{
+    fmt,
     io::{self, Write as _},
     path::PathBuf,
 };
@@ -128,7 +129,7 @@ impl Registration {
 
     pub(super) async fn offer(default: Option<&str>, language: Language) -> Result<Offer, Failure> {
         let text = |key| setup_message(language, key);
-        eprintln!("\n{}", text("registration-title"));
+        write_terminal(format_args!("\n{}\n", text("registration-title")))?;
         let origin_prompt = match default {
             Some(origin) => format!("{} [{origin}]", text("register-origin")),
             None => text("register-origin-empty"),
@@ -141,7 +142,7 @@ impl Registration {
             let Some(origin) = default else {
                 let plan = Self::without_origin();
                 for error in &plan.diagnostics {
-                    eprintln!("{}", error.terminal_report(language));
+                    write_terminal(format_args!("{}\n", error.terminal_report(language)))?;
                 }
                 return Ok(Offer::Commands(plan.commands(None)));
             };
@@ -157,13 +158,13 @@ impl Registration {
             .then(|| plan.diagnostics.pop())
             .flatten();
         for error in &plan.diagnostics {
-            eprintln!("{}", error.terminal_report(language));
+            write_terminal(format_args!("{}\n", error.terminal_report(language)))?;
         }
         if let Some(error) = blocking {
             return Err(error);
         }
         if plan.choices.is_empty() {
-            eprintln!("{}", text("register-complete"));
+            write_terminal(format_args!("{}\n", text("register-complete")))?;
             return Ok(Offer::Skipped);
         }
         for (index, choice) in plan.choices.iter().enumerate() {
@@ -176,7 +177,7 @@ impl Registration {
             if choice.resume {
                 label = format!("{} · {label}", text("register-resuming"));
             }
-            eprintln!("  {}. {label}", index + 1);
+            write_terminal(format_args!("  {}. {label}\n", index + 1))?;
         }
         let choice = loop {
             let input = prompt(&text("register-choice"))?;
@@ -191,19 +192,19 @@ impl Registration {
             {
                 break *choice;
             }
-            eprintln!("{}", text("register-invalid-choice"));
+            write_terminal(format_args!("{}\n", text("register-invalid-choice")))?;
         };
         let command = choice.scope.command(&origin, choice.replace);
         let result = tokio::select! {
             result = code_enrollment::register(&origin, choice.scope, choice.replace, false, language) => result,
             signal = tokio::signal::ctrl_c() => {
                 signal.map_err(Failure::OutputFailed)?;
-                eprintln!("{}", text("register-interrupted"));
+                write_terminal(format_args!("{}\n", text("register-interrupted")))?;
                 return Ok(Offer::Commands(vec![command]));
             }
         };
         if let Err(error) = result {
-            eprintln!("{}: {command}", text("register-resume"));
+            write_terminal(format_args!("{}: {command}\n", text("register-resume")))?;
             return Err(error);
         }
         Ok(Offer::Registered(choice.scope))
@@ -316,12 +317,16 @@ pub(super) fn blocks_registration(error: &Failure) -> bool {
     )
 }
 
-fn prompt(label: &str) -> Result<String, Failure> {
+fn write_terminal(text: fmt::Arguments<'_>) -> Result<(), Failure> {
     let mut output = io::stderr().lock();
-    write!(output, "{label} ")
+    output
+        .write_fmt(text)
         .and_then(|()| output.flush())
-        .map_err(Failure::OutputFailed)?;
-    drop(output);
+        .map_err(super::input_failure)
+}
+
+fn prompt(label: &str) -> Result<String, Failure> {
+    write_terminal(format_args!("{label} "))?;
     let mut line = String::new();
     io::stdin()
         .read_line(&mut line)

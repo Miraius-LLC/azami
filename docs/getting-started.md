@@ -52,6 +52,11 @@ Use the standalone command for the same role to start or resume a request.
 With `azami setup --yes`, setup prints these commands instead of starting
 registration.
 
+If input ends during setup, the command stops with a nonzero exit status.
+At a registration prompt, press Ctrl+D on an empty input line to stop.
+Components already installed remain in place. If a component installation
+or preference save already failed, setup returns that failure's exit status.
+
 | Registration | Request command |
 | --- | --- |
 | Worker | `azami worker join https://server.example:8443 --code` |
