@@ -396,7 +396,7 @@ fn setup_handles_a_shared_pty_disconnect_during_registration_inspection() {
         fs::create_dir_all(&config).unwrap();
         fs::write(
             config.join("config.toml"),
-            "version = 1\n[client]\nunary_deadline_ms = 2000\n",
+            "version = 1\n[client]\nunary_deadline_ms = 30000\n",
         )
         .unwrap();
         let settings = root.path().join("home/.codex/hooks.json");
@@ -430,12 +430,17 @@ fn setup_handles_a_shared_pty_disconnect_during_registration_inspection() {
             let _ = child.wait();
             panic!("setup did not inspect the confirmed server");
         }
-        let (connection, _) = listener.accept().unwrap();
+        let (mut connection, _) = listener.accept().unwrap();
         drop(terminal);
-        drop(connection);
         drop(listener);
+        // A fatal TLS handshake alert ends inspection without retrying a
+        // connection loss. Keep the socket open until the child reads it.
+        connection
+            .write_all(b"\x15\x03\x03\x00\x02\x02\x28")
+            .unwrap();
 
         let result = pairing_terminal::finish(child);
+        drop(connection);
         // The diagnostic cannot be read back through a disconnected PTY.
         assert_eq!(result.status.code(), Some(exit_code), "{result:?}");
         assert!(
