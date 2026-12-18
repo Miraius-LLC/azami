@@ -8,8 +8,8 @@ implementations at their current boundaries. A native Herdr trial verified
 three explicit inputs against Codex prompt hooks. The replacement Codex
 process kept the same pane and terminal IDs and had a new PID and session.
 A second pane kept its own process and session. The trial compared the hook's
-process ancestry, session payload and local transcript. It did not cover the
-Azami Receipt path. A Herdr pipe probe matched the server PID and found DACL
+process ancestry, session payload and local transcript. Herdr `pane.get`
+exposed no Codex session ID in that trial. The Azami Receipt path was untested. A Herdr pipe probe matched the server PID and found DACL
 entries for the launch account and LocalSystem, with a high integrity label
 in the elevated trial. Standard-user tests remain necessary.
 
@@ -32,7 +32,18 @@ Use the existing `azami worker join <HTTPS-origin> --code` and
 `azami worker start` entry points. An Operator uses the existing approval path
 on a supported client. Use hidden console input and restore echo on completion,
 cancel, or error. Preserve ordinary TLS name validation and the existing
-exact-origin private CA flow.
+exact-origin private CA flow. Enable only the approved-code Worker path,
+its existing recovery, protected Worker trust import and loading, foreground
+start, and the authorized Member commands in stage 2. Preserve the early
+`local_protected_state_unsupported` (69, `retry_safe: false`) for saved
+Operator operations, Operator or combined enrollment, approval operations
+requiring protected local state, legacy Worker pairing, and other unsupported
+protected operations. Preserve parser errors and the existing explicit
+Operator flow over public roots. In the supported Worker path, a broken,
+unreadable, or invalid matching CA slot is a typed trust failure before
+connection. Public roots are allowed only after establishing absence of the
+matching slot. The unsupported Operator private-trust path retains its early
+typed refusal for any matching slot it cannot use.
 
 Place the final Worker bearer in Credential Manager using an Azami Worker
 entry keyed by the canonical origin and the existing credential scope. It
@@ -60,13 +71,38 @@ input.
 
 ### 2. Complete work from a seated CLI
 
+#### Prove live identity before enabling Member commands
+
+Run a read-only Azami feasibility check in a standard Windows 11 x64 logon
+with a disposable native Herdr and Codex profile. Observe two live panes and
+exercise session transitions directly in Codex. The observer must issue no
+seat claim, permit, provider input or Task RPC. Record the source and
+lifetime of the live identity, how it is bound to pane, terminal, process
+creation time and same logon, and what event invalidates it. Prefer an
+existing live provider signal. If a hook is needed, use the smallest
+Codex identity-only hook supported by the provider's normal review and
+approval flow. Show the user the hook and request approval in Codex.
+Emit only the session and attachment data needed for the observation.
+A hook report is useful only if the live source confirms it is still
+current. Missing approval or missing or ambiguous evidence leaves the seat
+unavailable. The manual workflow does not install a Delivery Receipt hook.
+
+Prove the old identity is withdrawn when the same PID changes from thread
+A to B, a delayed A signal arrives after B, another pane presents a separate
+identity, or the same account signs out and logs in again. Observe both the
+new binding and rejection of the old binding before any state-changing
+operation. If the available signal cannot prove those cases, stop stage 2
+and record the missing upstream evidence.
+
 Use native Herdr's existing JSONL named pipe and the current provider
 observation boundary. Obtain the endpoint from configuration or the intended
 Herdr session and treat environment identifiers as selectors. Use a local
 pipe, the OS-reported server PID, process creation time and logon identity to
 pin the live Herdr endpoint. Refuse a different logon, including a second
 logon of the same account. Herdr's account DACL alone is insufficient for
-this check. For any Azami-owned pipe, use a logon-SID access check, reject
+this check. Same-logon verification prevents mixing live observations and
+endpoints across logons. It does not isolate the saved bearer between logons of
+the same Windows account. For any Azami-owned pipe, use a logon-SID access check, reject
 remote clients, and verify OS-reported peer identity before admitting work.
 Reuse the existing local IPC boundary. The manual path reads Herdr directly
 and adds no local broker. [Microsoft named pipe access rules](https://learn.microsoft.com/en-us/windows/win32/ipc/named-pipe-security-and-access-rights)
@@ -86,46 +122,73 @@ and retain existing single-use Member preparation, server generation,
 placement, and authorization checks. ADR 0003 continues to trust the
 enrolled OS account. There is no cross-agent isolation within that account.
 
-Negotiate the existing observation and Member capabilities, and leave
-automatic Delivery input off. A compatible peer can offer work under existing
-protocol behavior. Use the existing unavailable/deferred path when an offer
-arrives without an input route. Keep the Task available to the authorized
-Member via `azami task list`, accept an ordinary Result through
-`azami task write TASK_ID --kind result`, and let the coordinator read and
-close it. Show the manual path and the absence of a Delivery Receipt
-explicitly.
-No hook is installed for this workflow. Keep normal foreground shutdown and
-reconnect behavior.
+The manual Worker advertises only `worker.connection-generation` and
+`worker.observations` for its connection and observation. It does not
+advertise `worker.delivery-offers`, `worker.delivery-input`,
+`worker.delivery-receipts`, or other automatic-Delivery capabilities. Server
+advertisements alone do not enable an offer stream or Receipt forwarding.
+The Server returns `WorkerIncompatible` before reserving an offer and
+records the existing deferred Delivery outcome (`worker_incompatible`
+detail where the CLI supports it). Task creation still succeeds. No offer,
+input permit, input, or Receipt is emitted for that manual delivery. Keep
+ordinary foreground shutdown and reconnect behavior. The Member uses
+`azami task list` and `azami task write TASK_ID --kind result` and the
+coordinator uses the existing report read and Task close commands.
+
+#### Compatibility window
+
+These are checks within the supported protocol and Ledger compatibility
+window. The v0.0.3 cutover from v0.0.2 uses a fresh Ledger and matching
+Server, Worker and CLI builds under [ADR 0013](../../../docs/adr/0013-fresh-ledger-release-cutover.md).
+Mixed-version acceptance does not qualify a cross-cutover deployment.
+
+| Combination in the normal compatibility window | Required behavior |
+| --- | --- |
+| Windows code join or resume against a Server | Require `auth.code-enrollment` over HTTPS. If absent, return `code_enrollment_unsupported` (13, `retry_safe: false`) after capability discovery and before enrollment RPCs or changes to pending state, saved origin or credentials. Preserve any existing attempt. |
+| Windows foreground Worker and seated CLI against a Server | Require `worker.connection-generation` and `worker.observations` for Worker readiness. Require `auth.member-credential` and `formation.shared-entry-v1` for the Member flow, plus `worker.member_identity` when using Member discovery. If the required feature is absent, return `client_protocol_incompatible` (13, `retry_safe: false`) for that operation. Check support with non-mutating negotiation before opening a Worker generation. No generation, observation or Delivery subscription is started on an unsupported Worker path. No Member preparation, command execution, or mutation is dispatched for an unsupported Member operation. Use only a non-mutating handshake or discovery to establish support. No fallback to legacy pairing, Operator authority, or a legacy mutation path. |
+| Older Windows CLI with a compatible Server | It retains its early protected-state refusals. Upgrading the Server alone cannot enable Windows join or seated commands in that CLI. No migration of local credentials is triggered by a rejected command. |
+| Older coordinator with a compatible Server and manual Windows Worker | If it supports the existing seating, Task and Report operations, it can seat the Member, create the Task, then read the Result and close it. It may show generic unavailability for automatic Delivery. It must not require a Receipt for manual completion. Document the manual path. If its required RPC or capability is absent, use the existing compatibility failure before mutation and use a compatible coordinator. |
 
 ### 3. Publish the manual workflow through WinGet
 
-Add the `x86_64-pc-windows-msvc` ZIP, SHA-256 sidecar and build provenance to the
-same versioned GitHub Release as the two existing archives. Keep the Windows
-candidate build and native acceptance tied to the release source revision.
-Use the existing release workflow, candidate checks, and artifact allowlist.
-The initial WinGet manifest should reference the final ZIP URL and hash and
-use the ZIP's actual executable path with `InstallerType: zip`,
-`NestedInstallerType: portable`, x64 and the `azami` command alias. Validate
-the local manifest before submitting it to the community catalog. Herdr and
-Codex remain separate prerequisites. [WinGet manifest documentation](https://learn.microsoft.com/en-us/windows/package-manager/package/manifest)
+Add the `x86_64-pc-windows-msvc` ZIP, SHA-256 sidecar and build provenance
+to the same versioned GitHub Release as the existing macOS and Linux archives.
+Extend the existing candidate checks and artifact allowlist. Before either
+an RC or a stable tag, retain the full candidate SHA, Windows build and
+exact ZIP, checksum, provenance, local manifest, and native verification
+results. Run local-manifest install and upgrade from the preceding supported
+package or a qualified test baseline on a standard Windows account. Exercise
+the installed binary and record the result against the final ZIP digest.
+Use the actual nested executable path, x64, user scope and the `azami`
+portable alias. Herdr and Codex remain separate prerequisites.
+[Release candidate evidence](../../../docs/release-candidates.md)
+[WinGet manifest documentation](https://learn.microsoft.com/en-us/windows/package-manager/package/manifest)
 
-Use the portable package's current catalog requirements and a standard-user
-clean install, upgrade, and execution test to decide whether Authenticode is
-a first-release condition. If a catalog rule or verified default install or
-execution blocker requires it, sign and timestamp the executable before
-packaging and hash the final ZIP. Record the observed policy and test outcome.
-Do not ask users to lower their OS settings. SHA-256 and build provenance have
-independent verification roles.
+Record the Authenticode decision before tagging using current catalog
+requirements and verified standard-user installation and execution.
+If signing is required, sign and timestamp the executable first, form the
+final ZIP, and generate the checksum and provenance from those final bytes.
+Rerun the local-manifest checks against that ZIP. Keep candidate evidence
+with the exact SHA and publish the same verified Windows bytes for that
+version. Changes to the package require fresh evidence before publication.
+Stable candidates repeat the pre-tag checks and do not reuse or relabel RC
+binaries. Default operating-system settings must remain in force.
 
-Homebrew uses the existing Apple silicon archive and tap. Move the formula
-and first-use docs to macOS, with an upgrade note for prior Linux Homebrew
-users. On Linux use the existing x64 glibc archive with the explicit GitHub
-backend, `mise use -g github:Miraius-LLC/azami`. There is no registry entry to
-maintain. The asset name `azami-x86_64-unknown-linux-gnu.tar.xz` identifies the
-target and archive format. Keep one runnable `azami` executable discoverable
-after unpacking and verify automatic selection against real release assets.
-The common tag versions the asset URLs. Homebrew and WinGet update after
-the assets are public. [mise GitHub backend](https://mise.jdx.dev/dev-tools/backends/github.html)
+After the stable assets are public, submit the WinGet manifest with the
+published ZIP URL and matching digest. Catalog delay or rejection leaves
+WinGet pending or blocked. Homebrew publication and mise availability proceed
+through their existing rules without waiting for the catalog. A rejected
+manifest does not justify replacing the immutable archive.
+
+Homebrew remains the documented macOS entry. Keep the existing tap and
+Linuxbrew formula behavior during this change. Its removal has no dependency
+on the Windows rollout. The documented Linux entry uses the existing x64
+glibc archive with the explicit GitHub backend, such as
+`mise use -g github:Miraius-LLC/azami`. Follow normal mise activation or use
+`mise exec`. Verify executable resolution from a new shell and from Herdr
+under the same mise environment. The asset name
+`azami-x86_64-unknown-linux-gnu.tar.xz` identifies the target and archive
+format. [mise GitHub backend](https://mise.jdx.dev/dev-tools/backends/github.html)
 
 Once the Windows Receipt hook exists, install its command via a stable
 WinGet-managed alias or a stable resolver for that alias in the same user
@@ -165,7 +228,10 @@ route. [Herdr socket API](https://herdr.dev/tui/docs/socket-api/)
 Keep the existing binding and one-time input permit and recheck the target
 before the side effect. Use a suspend-inclusive monotonic source such as
 the biased Windows interrupt-time clock for that lease only. Missing clock
-evidence or an expired lease prevents input. When the route proves that no
+evidence or an expired lease prevents input. Pause after the Server accepts
+admission and before provider input, suspend beyond expiry, then resume and
+release the paused attempt. Require zero provider inputs and no Receipt
+for that attempt. When the route proves that no
 input occurred, apply existing deferred recovery. On interruption after
 possible input, retain the indeterminate outcome and wait for Receipt or
 reconciliation. Do not retry the same input or fall back to another route.
@@ -194,15 +260,16 @@ release must rerun the WinGet upgrade check with an already-installed hook.
 ## Stage acceptance and size
 
 Estimates count distinct Azami implementation, configuration, test and docs
-files first touched at each stage. Reused files are counted in their first
+files first touched at each stage. They are provisional until the live
+identity feasibility check passes. Reused files are counted in their first
 stage. External WinGet manifest and upstream provider changes are separate.
 
 | Stage | Acceptance | Files |
 | --- | --- | --- |
 | 1. Enrollment and foreground restart | On native Windows 11 x64 as a standard user, enroll with an approved code using normal HTTPS and an exact-origin private CA. Interrupt at pending and final persistence boundaries, resume, and restart after sign-out with the same Node. Wrong origin, unauthorized file access, and invalid CA fail while preserving usable state. | 11–16 |
-| 2. Seated manual work | An authorized Codex Member reads the Task list, writes a Result, and the coordinator reads and closes it. A second pane, replacement session, stale observation, different logon, and failed TLS cannot inherit authority. Negotiation advertises no automatic input, assigns no Receipt to manual work, and leaves existing macOS/Linux delivery functioning. | 12–18 |
-| 3. WinGet and common release | Verify install, upgrade and uninstall under a standard account, then repeat enrollment, saved-state restart and the manual workflow with an installed build. Verify the macOS Homebrew and Linux mise archives from the same release tag. | 9–14 |
-| 4. Conditional automatic input | On the verified route, one Task reaches the intended live session and produces one correlated Receipt. Prove no input for a changed pane, replaced process or in-process thread change at commit, or expired permit after sleep. Verify hold on uncertain input, queue resume and deduplication after restart, and the existing hook across WinGet upgrade. | 11–17 |
+| 2. Seated manual work | After the read-only gate passes, start with an empty Windows profile and enroll. A coordinator on a separate terminal seats the Member and creates a Task. The Member lists it and writes a Result, then the coordinator reads it and closes the Task. Verify no reservation, input or Receipt, plus the same-PID switch, delayed evidence, second pane and new logon negatives. | 12–18 |
+| 3. WinGet and common release | Before tagging, qualify the final Windows ZIP and local manifest with exact-SHA standard-user install and upgrade evidence and a signing decision. Repeat the manual workflow with the installed build. Verify Homebrew and mise against the same Release, independently of WinGet catalog status. | 9–14 |
+| 4. Conditional automatic input | On the verified route, one Task reaches the intended live session and produces one correlated Receipt. Prove no input for a changed pane, replaced process or in-process thread change at commit, or after admission followed by suspend through lease expiry and resume. Verify hold on uncertain input, queue resume and deduplication after restart, and the existing hook across WinGet upgrade. | 11–17 |
 
 The manual WinGet release is approximately **32–48 files**. Automatic input
 adds **11–17**, for **43–65 files** in Azami. Upstream changes, the catalog

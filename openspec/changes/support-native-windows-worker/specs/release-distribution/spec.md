@@ -24,7 +24,7 @@ omit shell installer assets.
 
 - **WHEN** a user follows the installation instructions for a supported operating system
 - **THEN** the package manager selects the platform's archive from the common release
-- **AND** the user can invoke `azami` without editing shell startup files
+- **AND** the user can invoke `azami` after the package manager’s documented shell setup, including normal mise activation where used
 
 #### Scenario: Install a downloaded binary
 
@@ -51,20 +51,21 @@ workflow, and version tag against a downloaded archive.
 
 ### Requirement: Distribute public release archives through Homebrew
 
-The Homebrew formula SHALL install the Apple silicon macOS public Azami
-GitHub Release archive over HTTPS and verify its SHA-256 checksum. The
-release documentation SHALL provide a transition to mise for Linux users
-of the earlier formula.
+The Homebrew formula SHALL install the matching public Azami GitHub Release
+archive over HTTPS and verify its SHA-256 checksum. Retain Apple silicon
+macOS and x86-64 Linux formula support in this change. The documentation
+SHALL present Homebrew as the macOS entry and mise as the default Linux
+entry. Timing of Linuxbrew removal is independent of Windows distribution.
 
 #### Scenario: Publish the formula after a stable release
 
-- **WHEN** the stable Azami tag matches the workspace manifests and lockfile and the public release has published the required artifacts
-- **AND** the macOS SHA-256 file is publicly downloadable and matches the published asset digest
-- **THEN** the release workflow updates the public tap with the versioned macOS archive URL and matching checksum using a credential scoped to the tap
+- **WHEN** the stable Azami tag matches the workspace manifests and lockfile and the public release has published the required Homebrew archives
+- **AND** the corresponding SHA-256 files are publicly downloadable and match the published asset digests
+- **THEN** the release workflow updates the public tap with the versioned archive URLs and matching checksums using a credential scoped to the tap
 
 #### Scenario: Keep the existing formula when publication is ineligible
 
-- **WHEN** the source repository or tap is private, the release is a draft or prerelease, or an expected asset or checksum is missing or invalid
+- **WHEN** the source repository or tap is private, the release is a draft or prerelease, or a required Homebrew asset or checksum is missing or invalid
 - **THEN** the publishing workflow leaves the tap unchanged
 
 #### Scenario: Migrate the provisional source formula
@@ -75,7 +76,7 @@ of the earlier formula.
 
 #### Scenario: Install or upgrade anonymously
 
-- **WHEN** a user installs or upgrades from the public tap on Apple silicon macOS
+- **WHEN** a user installs or upgrades from the public tap on a supported platform
 - **THEN** Homebrew verifies the archive with the checksum in the formula
 - **AND** the installation needs neither repository credentials nor a Rust toolchain
 
@@ -86,13 +87,21 @@ of the earlier formula.
 The supported Windows entry SHALL be a user-scope WinGet portable package
 that references the published x64 ZIP and its SHA-256 hash. Upgrading the
 package SHALL preserve stored enrollment and, once automatic input is
-available, keep the installed Receipt hook operational.
+available, keep the installed Receipt hook operational. The final ZIP SHALL
+be qualified under the pre-tag exact-SHA evidence contract. WinGet catalog
+delay or rejection SHALL NOT gate Homebrew or mise.
 
 #### Scenario: Install and upgrade the portable package
 
 - **WHEN** a standard Windows user installs or upgrades Azami through WinGet
 - **THEN** the `azami` command runs the selected release
 - **AND** an existing enrollment remains usable and any installed Windows Receipt hook can invoke Azami after the upgrade
+
+#### Scenario: The WinGet catalog is pending or refuses the manifest
+
+- **WHEN** the stable release assets are public and the WinGet catalog has not accepted the manifest
+- **THEN** the Windows package channel remains pending or blocked
+- **AND** the verified Homebrew and mise channels proceed under their existing rules
 
 ### Requirement: Distribute the public Linux archive through mise
 

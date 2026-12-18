@@ -29,8 +29,12 @@ while the automatic input route is still being verified.
 
 ### Modified Capabilities
 
-- `release-distribution` — Add the Windows ZIP and define the package
-  manager entry for each supported operating system.
+- `cli-failures` — Enable the manual Windows Worker protected-state paths
+  while preserving early refusal for unsupported protected operations.
+- `develop-ci` — Qualify the Windows release target with pre-tag exact-SHA
+  evidence while preserving the shared native checks.
+- `release-distribution` — Add the Windows ZIP, qualify WinGet independently,
+  and document each operating system's default package manager.
 
 ## Impact
 
