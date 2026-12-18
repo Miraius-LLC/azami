@@ -176,7 +176,8 @@ After the applicable checks succeed, extract the archive, place `azami` in
 a directory already on your `PATH`, and run `azami --version`.
 
 See [Getting started](getting-started.md#install-azami) for installation
-options. Homebrew uses the published macOS archive and its SHA-256.
+options. The Homebrew tap uses the published archive and SHA-256 for the
+selected platform.
 
 ### Verify mise installation on Linux
 
@@ -189,10 +190,8 @@ data, cache, and state directory.
 Use [the Linux installation command](getting-started.md#use-mise-on-linux)
 with the previous stable version, then repeat it with the exact version
 being verified. Use `mise which azami` to check the selected executable and
-`mise exec -- azami --version` to confirm each version. To verify removal,
-run `mise unuse --global github:Miraius-LLC/azami` and
-`mise uninstall github:Miraius-LLC/azami@<version>` for each installed version,
-then check that `mise which azami` no longer resolves it.
+`mise exec -- azami --version` to confirm each version. Verify uninstall when
+introducing the channel or changing how it installs Azami.
 
 ## Switch Homebrew tap authentication to a GitHub App
 
