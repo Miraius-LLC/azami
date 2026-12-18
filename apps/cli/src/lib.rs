@@ -78,6 +78,7 @@ pub fn quote_shell_word(value: &str) -> String {
 }
 
 #[derive(Parser)]
+#[cfg_attr(windows, command(bin_name = "azami"))]
 #[command(
     name = "azami",
     disable_help_subcommand = true,
