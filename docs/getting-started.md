@@ -258,8 +258,20 @@ deployment:
 
 ```sh
 mise use --global github:Miraius-LLC/azami@0.0.2
-mise exec -- azami --version
+```
+
+Open a new shell and check that it resolves the mise-installed executable
+and the version you selected:
+
+```sh
+command -v azami
+azami --version
 ```
 
 Run Herdr from a shell with the same mise configuration so that its panes and
-hooks can find `azami`.
+hooks can find `azami`. To update, run
+`mise use --global github:Miraius-LLC/azami@<version>` with the new version,
+then check the path and version again.
+
+This installation path was verified on x86-64 GNU Linux with mise 2026.12.11.
+Published archives include GitHub artifact attestations starting with v0.0.2.
