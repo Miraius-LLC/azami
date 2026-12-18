@@ -233,7 +233,7 @@ session binding in the announcement.
 
 - **WHEN** several recipient seats have the same Node, pane, and session binding at Submit
 - **THEN** the first seat in Team ID order with available notice capacity gets the notice
-- **AND** a seat that cannot obtain capacity retains the capacity-skipped outcome, and the Server tries the next seat for that binding
+- **AND** a seat that cannot obtain capacity retains the `skipped_capacity` notice state, and the Server tries the next seat for that binding
 - **AND** once a notice is registered, subsequent seats on that binding have state `not_registered`, and the CLI explains that their recorded Messages can be read in their Teams
 - **AND** a distinct binding is eligible for its own notice, even if it differs only by pane
 - **AND** Command ID lookup returns the original recipients and their notice states without registering more notices
