@@ -1,12 +1,14 @@
 //! Worker registration commands with cancellable hidden terminal input.
 
 use std::{
-    fs::{self, File, OpenOptions},
+    fs::File,
     future::Future,
     io::{self, IsTerminal as _, Write as _},
     path::Path,
 };
 
+#[cfg(not(windows))]
+use std::fs::{self, OpenOptions};
 #[cfg(unix)]
 use std::os::unix::fs::OpenOptionsExt as _;
 
@@ -116,6 +118,15 @@ async fn request_pairing(
         })
 }
 
+#[cfg(windows)]
+pub(crate) fn lock_enrollment(origin_path: &Path) -> Result<File, Failure> {
+    azami_config::lock_worker_origin(origin_path).map_err(|error| match error {
+        azami_config::CredentialError::EnrollmentBusy => Failure::WorkerEnrollmentBusy,
+        _ => Failure::WorkerCredentialStore,
+    })
+}
+
+#[cfg(not(windows))]
 pub(crate) fn lock_enrollment(origin_path: &Path) -> Result<File, Failure> {
     let directory = origin_path.parent().ok_or(Failure::WorkerCredentialStore)?;
     fs::create_dir_all(directory).map_err(|_| Failure::WorkerCredentialStore)?;

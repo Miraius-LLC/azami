@@ -36,8 +36,12 @@ impl Paths {
         .map_err(|_| LocalError::Origin)?;
         let settings = resolve(local.inputs(), &environment, &Invocation::default())
             .map_err(|_| LocalError::Origin)?;
+        #[cfg(windows)]
+        let worker = crate::worker_origin_path(None, None).ok_or(LocalError::Store)?;
+        #[cfg(not(windows))]
+        let worker = config.with_file_name("worker-origin");
         Ok(Self {
-            worker: config.with_file_name("worker-origin"),
+            worker,
             config,
             environment,
             budget: settings.non_replayable_unary_deadline_ms().get(),
@@ -229,8 +233,14 @@ impl<K: CredentialKeyring> LocalStores<'_, K> {
 }
 
 fn trusted_client(origin: &str, budget: u64, credential: Credential) -> Result<Client> {
+    let worker = matches!(credential, Credential::Worker(_));
     let client = Client::new(origin, budget, credential)?;
-    match crate::worker_trust::load(origin)? {
+    let trust = if worker {
+        crate::worker_trust::load_for_worker(origin)
+    } else {
+        crate::worker_trust::load(origin)
+    }?;
+    match trust {
         Some(ca) => Ok(client.with_private_ca(ca)?),
         None => Ok(client),
     }
@@ -291,9 +301,14 @@ impl OriginSave {
             None
         };
         let worker = if scopes.worker() {
-            let parent = paths.worker.parent().ok_or(LocalError::Store)?;
-            std::fs::create_dir_all(parent).map_err(|_| LocalError::Store)?;
-            tempfile::NamedTempFile::new_in(parent).map_err(|_| LocalError::Store)?;
+            #[cfg(windows)]
+            azami_config::prepare_worker_origin(&paths.worker)?;
+            #[cfg(not(windows))]
+            {
+                let parent = paths.worker.parent().ok_or(LocalError::Store)?;
+                std::fs::create_dir_all(parent).map_err(|_| LocalError::Store)?;
+                tempfile::NamedTempFile::new_in(parent).map_err(|_| LocalError::Store)?;
+            }
             Some((paths.worker.clone(), origin.to_owned()))
         } else {
             None

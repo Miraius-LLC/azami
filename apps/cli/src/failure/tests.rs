@@ -316,8 +316,16 @@ fn readiness_report_and_worker_store_diagnostics_preserve_their_outputs() {
             false,
             "azami worker join --help",
             78,
-            "The Worker credential store could not be accessed. Check the Worker account's HOME or XDG_DATA_HOME and ensure that the credential file and directory are owner-only.",
-            "Worker の資格情報の保存先にアクセスできませんでした。Worker の実行ユーザーの HOME または XDG_DATA_HOME を確認し、資格ファイルと保存先を所有者だけがアクセスできる状態にしてください。",
+            if cfg!(windows) {
+                "The Worker credential store could not be accessed. Use the Windows account that enrolled the Worker, and check access to Windows Credential Manager and the protected directory under LOCALAPPDATA."
+            } else {
+                "The Worker credential store could not be accessed. Check the Worker account's HOME or XDG_DATA_HOME and ensure that the credential file and directory are owner-only."
+            },
+            if cfg!(windows) {
+                "Worker の資格情報の保存先にアクセスできませんでした。登録に使った Windows アカウントで Worker を実行し、Windows 資格情報マネージャーと LOCALAPPDATA 配下の保護されたディレクトリへのアクセスを確認してください。"
+            } else {
+                "Worker の資格情報の保存先にアクセスできませんでした。Worker の実行ユーザーの HOME または XDG_DATA_HOME を確認し、資格ファイルと保存先を所有者だけがアクセスできる状態にしてください。"
+            },
         ),
     ] {
         for (language, message) in [(Language::English, english), (Language::Japanese, japanese)] {
@@ -729,11 +737,14 @@ fn catalogs_require_the_messages_used_by_cli_failures() {
     check_catalogs(english, japanese, &required).unwrap();
 
     // Removing both translations preserves catalog parity but breaks the diagnostic.
+    let worker_credential_store = Failure::WorkerCredentialStore;
+    let worker_credential_store_key =
+        worker_credential_store.message_key(worker_credential_store.report().code);
     for key in [
         "cli-error-readiness-starting",
         "cli-error-ledger-reader-registration-timeout",
         "cli-error-report-input",
-        "cli-error-worker-credential-store",
+        worker_credential_store_key.as_str(),
         "cli-error-run-write-outcome-unknown",
         "cli-error-seating-plan-conflict",
     ] {

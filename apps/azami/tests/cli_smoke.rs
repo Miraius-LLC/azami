@@ -1056,7 +1056,7 @@ fn executable_rejects_missing_repeated_and_misplaced_language_flags() {
 #[test]
 fn json_diagnostics_remain_english_across_display_languages() {
     let fixture = ServerConfigFixture::new("json-diagnostics");
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     let (status, code, english, japanese, next) = (
         12,
         "client_authentication_failed",
@@ -1064,7 +1064,7 @@ fn json_diagnostics_remain_english_across_display_languages() {
         "起動に使える保存済みの Worker 登録がありません。",
         "azami worker join --help",
     );
-    #[cfg(not(unix))]
+    #[cfg(not(any(unix, windows)))]
     let (status, code, english, japanese, next) = (
         69,
         "local_protected_state_unsupported",
@@ -1099,7 +1099,7 @@ fn json_diagnostics_remain_english_across_display_languages() {
     assert!(terminal.contains(english), "{terminal}");
     let terminal = run("ja", false);
     assert!(terminal.contains(japanese), "{terminal}");
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     assert!(
         terminal.contains("登録を承認できる Operator に承認を依頼してください"),
         "{terminal}"
@@ -1146,7 +1146,7 @@ fn json_position_preserves_classification_and_tracks_unknown_input_position() {
         diagnostic
     };
 
-    let worker_start_exit = if cfg!(unix) { 12 } else { 69 };
+    let worker_start_exit = if cfg!(any(unix, windows)) { 12 } else { 69 };
     assert_eq!(
         run(&["--json", "worker", "start"], worker_start_exit),
         run(&["worker", "start", "--json"], worker_start_exit)
@@ -1456,13 +1456,13 @@ fn executable_reports_argument_and_worker_authentication_failures() {
         ),
         (
             &["worker", "start"][..],
-            if cfg!(unix) { 12 } else { 69 },
-            if cfg!(unix) {
+            if cfg!(any(unix, windows)) { 12 } else { 69 },
+            if cfg!(any(unix, windows)) {
                 "client_authentication_failed"
             } else {
                 "local_protected_state_unsupported"
             },
-            if cfg!(unix) {
+            if cfg!(any(unix, windows)) {
                 "azami worker join --help"
             } else {
                 "azami worker start --help"
@@ -2457,6 +2457,8 @@ impl ServerConfigFixture {
             // Winsock loads its providers relative to this system directory.
             command.env("SystemRoot", system_root);
         }
+        #[cfg(windows)]
+        command.env("LOCALAPPDATA", self.0.join("local"));
         command
     }
 }

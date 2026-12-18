@@ -14,6 +14,8 @@ mod observations;
 pub mod receipt_host;
 
 pub use catalog::product_catalog;
+#[cfg(windows)]
+pub use connection::run_foreground_worker;
 pub use connection::{
     WorkerLifecycle, run_connection, run_connection_with_host, run_connection_with_input_gate,
     run_connection_with_input_gate_and_receipts, run_connection_with_worker_and_receipts,

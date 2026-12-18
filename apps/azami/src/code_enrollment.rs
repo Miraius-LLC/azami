@@ -132,9 +132,16 @@ pub(crate) fn lock_operator_store(
         .map_err(|error| Error::from(error).failure(next.to_owned()))
 }
 
-fn registry_client(server: &str, budget: u64) -> Result<CodeEnrollmentClient> {
+fn registry_client(server: &str, budget: u64, worker_only: bool) -> Result<CodeEnrollmentClient> {
     let client = CodeEnrollmentClient::new(server, budget)?;
-    match crate::worker_trust::load(client.origin())? {
+    let (client, ca) = if cfg!(windows) && worker_only {
+        let ca = crate::worker_trust::load_for_worker(client.origin())?;
+        (client.with_worker_inspection(), ca)
+    } else {
+        let ca = crate::worker_trust::load(client.origin())?;
+        (client, ca)
+    };
+    match ca {
         Some(ca) => Ok(client.with_private_ca(ca)?),
         None => Ok(client),
     }
@@ -152,11 +159,13 @@ pub(crate) async fn register(
     json: bool,
     language: Language,
 ) -> std::result::Result<(), Failure> {
-    Failure::require_local_protected_state(if scopes == Scopes::Worker {
-        "azami worker join --help"
-    } else {
-        "azami login --help"
-    })?;
+    if !cfg!(windows) || scopes != Scopes::Worker {
+        Failure::require_local_protected_state(if scopes == Scopes::Worker {
+            "azami worker join --help"
+        } else {
+            "azami login --help"
+        })?;
+    }
     let origin_hint = canonical_hint(server);
     let next = origin_hint.as_deref().map_or_else(
         || {
@@ -171,7 +180,9 @@ pub(crate) async fn register(
     let run = async {
         require_terminal(json)?;
         let paths = Paths::capture()?;
-        let client = registry_client(server, paths.budget)?;
+        let client = registry_client(server, paths.budget, scopes == Scopes::Worker)?;
+        #[cfg(windows)]
+        client.check_capabilities().await?;
         let origin = client.origin();
         let store = CredentialStore::from_environment();
         let local = LocalStores {
@@ -292,7 +303,7 @@ pub(crate) async fn approve(
         let paths = Paths::capture()?;
         let configured = paths.configured()?;
         let origin = server.or(configured.as_deref()).ok_or(LocalError::Origin)?;
-        let client = registry_client(origin, paths.budget)?;
+        let client = registry_client(origin, paths.budget, false)?;
         let store = CredentialStore::from_environment();
         let target = CredentialTarget::new(client.origin(), CredentialScope::Client)?;
         let operator = store

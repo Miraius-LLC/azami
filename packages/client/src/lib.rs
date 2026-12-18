@@ -1877,6 +1877,27 @@ impl Client {
             .await
     }
 
+    /// Open only the generation needed for a foreground Worker without local delivery.
+    #[cfg(windows)]
+    pub async fn connect_foreground_worker(
+        &self,
+        report: WorkerHandshake,
+    ) -> Result<ConnectedWorker, ClientError> {
+        let deadline = deadline_after(self.unary_budget)?;
+        let (transport, config, bearer) = self.prepare()?;
+        let handshake = HandshakeServiceClient::new(transport, config);
+        self.negotiate(
+            &handshake,
+            &bearer,
+            deadline,
+            Some(WORKER_CONNECTION_CAPABILITY),
+            None,
+            &[ENROLLMENT_CAPABILITY],
+        )
+        .await?;
+        self.connect_worker_with_capabilities(report, &[]).await
+    }
+
     /// Negotiate a Worker generation with optional observation reporting.
     pub async fn connect_observing_worker(
         &self,
