@@ -2149,8 +2149,8 @@ async fn check_message_send(database: Option<&str>) {
             assert_eq!(paths, [PREPARE_ENTRY, PREPARE_ENTRY, EXECUTE_ENTRY]);
         }
         if label == "submit-committed" {
-            // Look up the committed receipt after losing Submit's response.
-            // The second execution is the lookup, with no fresh send.
+            // After losing Submit's response, check the RPC order and
+            // verify that the result carries the recorded Command ID.
             assert_eq!(
                 paths,
                 [PREPARE_ENTRY, EXECUTE_ENTRY, PREPARE_ENTRY, EXECUTE_ENTRY]
