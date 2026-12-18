@@ -76,6 +76,31 @@ available for this task, and the task calls `mise run check:shared` with the cac
 enabled. The standard setup and pre-push hook work without sccache.
 See [Releasing](release.md) for the maintainer release workflow.
 
+## Verify on native Windows
+
+Use the pinned MSVC Rust toolchain with rustfmt and Clippy, Visual Studio
+Build Tools with the C++ workload and Windows SDK, Git for Windows, mise,
+and `jq`. In the check session, put Git for Windows' `usr\bin` on PATH so
+the release fixtures can find `sh` and `sha256sum`. From a local checkout
+that includes Git history, run:
+
+```powershell
+mise install
+mise exec -- cargo xtask check
+```
+
+The native Windows check covers CLI arguments and diagnostics, loopback
+RPCs, SQLite, and shared Worker protocol behavior. It exercises a child
+Server reopening a SQLite Ledger at an absolute path with spaces and
+non-ASCII characters. It verifies that operations requiring protected
+local state return `local_protected_state_unsupported` (exit 69) before
+reading input, writing local state, or connecting.
+
+Run the [PostgreSQL 19 checks](#continuous-integration) on Linux or macOS.
+Native seat IPC, PTY, POSIX permissions, and service management keep their
+supported-platform fixtures. Release distribution and managed Worker
+operation remain supported on Linux and macOS.
+
 ## Identify a development build
 
 `cargo build --locked --package azami` embeds the source commit and the
