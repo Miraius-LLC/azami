@@ -405,6 +405,15 @@ const SERVICE_MANAGER: Option<&str> = if cfg!(target_os = "macos") {
     None
 };
 
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn input_failure(error: io::Error) -> Failure {
+    if error.kind() == io::ErrorKind::UnexpectedEof || terminal::input_closed().unwrap_or(false) {
+        Failure::SetupInputClosed
+    } else {
+        Failure::OutputFailed(error)
+    }
+}
+
 pub(super) async fn run(
     yes: bool,
     agent: Option<Agent>,
@@ -512,7 +521,7 @@ pub(super) async fn run(
                 Vec::new()
             } else {
                 let Some(selected) = terminal::select(&report.steps, &mut preferences, language)
-                    .map_err(Failure::OutputFailed)?
+                    .map_err(input_failure)?
                 else {
                     return Ok(());
                 };

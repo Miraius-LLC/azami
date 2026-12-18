@@ -6,6 +6,7 @@ mod pairing_terminal;
 
 use std::{
     fs,
+    io::Write as _,
     os::unix::fs::PermissionsExt as _,
     path::{Path, PathBuf},
     process::{Command, Output, Stdio},
@@ -78,6 +79,45 @@ fn no_tty_or_ci_creates_nothing_without_yes() {
         assert!(!root.path().join("home/.claude").exists());
         assert!(output.stdout.is_empty());
     }
+}
+
+#[test]
+fn setup_rejects_closed_stdin_and_pipes_without_installing() {
+    let root = tempfile::tempdir().unwrap();
+    let (reader, writer) = rustix::pipe::pipe().unwrap();
+    let mut writer = fs::File::from(writer);
+    writer.write_all(b"partial input").unwrap();
+    let pipe = env(root.path(), &["claude"])
+        .args(["setup", "--agent", "claude", "--json"])
+        .stdin(fs::File::from(reader))
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    drop(writer);
+    let pipe = pairing_terminal::finish(pipe);
+    let mut no_stdin = setup_env(Command::new("/bin/sh"), root.path(), &["claude"]);
+    let closed_fd = no_stdin
+        .args([
+            "-c",
+            "exec 0<&-; exec \"$@\"",
+            "setup-without-stdin",
+            env!("CARGO_BIN_EXE_azami"),
+            "setup",
+            "--agent",
+            "claude",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    for output in [pipe, closed_fd] {
+        assert_eq!(output.status.code(), Some(2), "{output:?}");
+        assert!(output.stdout.is_empty(), "{output:?}");
+        let diagnostic: Value = serde_json::from_slice(&output.stderr).unwrap();
+        assert_eq!(diagnostic["code"], "setup_terminal_required");
+        assert_eq!(diagnostic["next_commands"][0], "azami setup --yes");
+    }
+    assert!(!root.path().join("home/.claude").exists());
 }
 
 #[test]
@@ -302,6 +342,117 @@ fn interactive_setup_cancels_without_writing() {
     assert!(!root.path().join("config/azami/config.toml").exists());
     assert!(!root.path().join("home/.claude").exists());
     assert!(!root.path().join("home/.codex").exists());
+}
+
+#[test]
+fn setup_stops_if_the_input_terminal_disconnects_on_the_checklist_or_review() {
+    for review_open in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        let mut input = pairing_terminal::Terminal::new();
+        let mut output = pairing_terminal::Terminal::new();
+        // Keep the prompt output observable after the input PTY goes away.
+        rustix::termios::tcsetwinsize(
+            &output.slave,
+            rustix::termios::Winsize {
+                ws_row: 24,
+                ws_col: 92,
+                ws_xpixel: 0,
+                ws_ypixel: 0,
+            },
+        )
+        .unwrap();
+        let mut child = env(root.path(), &["claude"])
+            .args(["--lang", "en", "setup", "--agent", "claude"])
+            .stdin(input.slave.try_clone().unwrap())
+            .stderr(output.slave.try_clone().unwrap())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        output.wait_output(&mut child, "Enter Review");
+        if review_open {
+            input.send(b"\r");
+            wait_review(&mut output, &mut child, "en");
+        }
+        drop(input);
+        let result = pairing_terminal::finish(child);
+        let diagnostic = output.output();
+        assert_eq!(result.status.code(), Some(2), "{diagnostic}");
+        assert!(diagnostic.contains("setup_input_closed"), "{diagnostic}");
+        assert!(diagnostic.contains("next: azami setup"), "{diagnostic}");
+        assert!(result.stdout.is_empty(), "{result:?}");
+        assert!(!root.path().join("home/.claude").exists());
+    }
+}
+
+#[test]
+fn setup_stops_on_eof_at_each_input_prompt() {
+    for (stage, marker) in [
+        ("checklist", "Esc Cancel"),
+        ("review", "Enter Install and save"),
+        ("origin", "Server HTTPS URL"),
+        ("role", "Choose a number to continue"),
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let (mut terminal, mut child) = spawn_setup(
+            env(root.path(), &["claude"]).args(["--lang", "en", "setup", "--agent", "claude"]),
+        );
+        terminal.wait_output(&mut child, "Esc Cancel");
+        if stage != "checklist" {
+            review(&mut terminal, &mut child, "en");
+        }
+        if matches!(stage, "origin" | "role") {
+            terminal.send(b"\r");
+            terminal.wait_output(&mut child, "Server HTTPS URL");
+        }
+        if stage == "role" {
+            terminal.send(b"https://127.0.0.1:1\r");
+            terminal.wait_output(&mut child, marker);
+            // In canonical mode the first Ctrl-D releases this partial line.
+            // The second ends input without confirming the role.
+            terminal.send(b"2\x04");
+            std::thread::sleep(std::time::Duration::from_millis(30));
+        }
+        terminal.send(b"\x04");
+        let result = pairing_terminal::finish(child);
+        terminal.assert_modes_restored();
+        let diagnostic = terminal.output();
+        assert_eq!(result.status.code(), Some(2), "{stage}: {diagnostic}");
+        assert!(
+            diagnostic.contains("setup_input_closed"),
+            "{stage}: {diagnostic}"
+        );
+        assert!(
+            diagnostic.contains("next: azami setup"),
+            "{stage}: {diagnostic}"
+        );
+        assert_eq!(
+            root.path().join("home/.claude/settings.json").exists(),
+            matches!(stage, "origin" | "role"),
+            "{stage}",
+        );
+        assert!(!root.path().join("config/azami/worker-origin").exists());
+        assert!(!root.path().join("data/azami/credentials").exists());
+    }
+}
+
+#[test]
+fn setup_can_explicitly_skip_a_saved_registration_origin() {
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path().join("config/azami");
+    fs::create_dir_all(&home).unwrap();
+    let path = home.join("worker-origin");
+    azami_config::save_worker_origin(&path, "http://127.0.0.1:1").unwrap();
+    let (mut terminal, mut child) = spawn_setup(
+        env(root.path(), &["claude"]).args(["--lang", "en", "setup", "--agent", "claude"]),
+    );
+    terminal.wait_output(&mut child, "Esc Cancel");
+    review(&mut terminal, &mut child, "en");
+    terminal.send(b"\r");
+    terminal.wait_output(&mut child, "type - to skip");
+    terminal.send(b"-\r");
+    let result = pairing_terminal::finish(child);
+    assert!(result.status.success(), "{result:?}");
+    assert_eq!(fs::read_to_string(path).unwrap(), "http://127.0.0.1:1\n");
 }
 
 #[test]
