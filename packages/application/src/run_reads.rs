@@ -274,6 +274,17 @@ pub enum ReadRunError {
 }
 
 impl RunLifecycle {
+    /// Look up display names for seat bindings already authorized by a status read.
+    ///
+    /// # Errors
+    /// Returns an error if registrations cannot be read.
+    pub async fn worker_display_names(
+        &self,
+        nodes: &[String],
+    ) -> Result<std::collections::HashMap<String, String>, azami_storage::WorkerRegistryError> {
+        self.storage.worker_display_names(nodes).await
+    }
+
     /// Authorize and read current status from a single ledger snapshot.
     ///
     /// # Errors

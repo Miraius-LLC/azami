@@ -4,6 +4,8 @@
 
 ## Unreleased
 
+- **See which machine a Member is on.** Set a Worker display name and restart its existing registration. Authorized seat details in `team show` and `member show` show the name beside the Node ID.
+
 - **Set up a machine interactively**: `azami setup` detects Claude Code, Codex, Herdr, and the Worker service, and shows one checklist with everything checked. It writes nothing until you confirm the review screen. Choose the display language on the first screen and save it to your user configuration. Use `--yes` for unattended setup of the local plan and `--agent` to limit setup to one provider. Each failed part reports what it tried, why it failed, and the command to retry it.
 - **Stop setup when input closes.** `azami setup` stops with `setup_input_closed` (exit 2) if input ends or the terminal disconnects, and keeps the exit status of any earlier setup failure. At the Server URL or role prompt, press Ctrl+D on an empty line to cancel.
 - **Register with a live approval code**: `azami login SERVER`, `azami worker join SERVER --code`, and `azami approve SERVER` register an Operator or a Worker over verified HTTPS. `azami login SERVER --with-worker` registers both with one approval. Only the requesting terminal shows the matching phrase, and the approver types it. Interrupted registration resumes from the original command. See [getting started](docs/getting-started.md#register-with-a-live-approval-code). Run `azami server migrate` with the server's database settings before starting this version against an existing database.

@@ -347,3 +347,38 @@ async fn sqlite_fixture_reader_observes_committed_state_during_a_write() {
         );
     }
 }
+
+/// Block and then reject display-name updates in a disposable SQLite fixture.
+///
+/// # Errors
+/// Returns a Ledger error if the trigger or writer lock cannot be set up or the
+/// lock cannot be released.
+pub async fn with_rejected_fixture_display_name_write<T>(
+    path: &std::path::Path,
+    check: impl std::future::Future<Output = T>,
+) -> Result<T, LedgerError> {
+    use sqlx::{Connection as _, SqliteConnection, sqlite::SqliteConnectOptions};
+
+    let options = SqliteConnectOptions::new().filename(path);
+    let mut connection = SqliteConnection::connect_with(&options)
+        .await
+        .map_err(|_| LedgerError::Write)?;
+    sqlx::query(
+        "CREATE TRIGGER reject_display_name
+         BEFORE UPDATE OF display_name ON azami_worker_registrations
+         BEGIN SELECT RAISE(ABORT, 'fixture rejected display name write'); END",
+    )
+    .execute(&mut connection)
+    .await
+    .map_err(|_| LedgerError::Write)?;
+    let transaction = connection
+        .begin_with("BEGIN IMMEDIATE")
+        .await
+        .map_err(|_| LedgerError::Write)?;
+    let result = check.await;
+    transaction
+        .rollback()
+        .await
+        .map_err(|_| LedgerError::Write)?;
+    Ok(result)
+}

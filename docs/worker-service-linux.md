@@ -91,6 +91,8 @@ The managed host keeps its receipt listener open until its delivery child
 exits, including when a service stop request times out.
 A manually running Worker is not stopped or duplicated.
 
+To label the current registration, see [Set a Worker display name](configuration.md#set-a-worker-display-name).
+
 ## Failures and logs
 
 Both streams go to journal from process creation, including errors before

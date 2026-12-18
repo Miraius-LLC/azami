@@ -1,7 +1,37 @@
 //! Wire mapping of an already authorized Member overview.
 
-use azami_protocol::azami::v1::{self as wire, RunMemberOverview};
+use azami_application::RunLifecycle;
+use azami_protocol::azami::v1::{self as wire, ReadRunStatusResponse, RunMemberOverview};
 use connectrpc::ConnectError;
+
+pub(crate) async fn add_worker_display_names(
+    lifecycle: &RunLifecycle,
+    responses: &mut [ReadRunStatusResponse],
+) {
+    let mut nodes: Vec<_> = responses
+        .iter()
+        .filter_map(|response| response.member_overview.as_option())
+        .flat_map(|overview| &overview.members)
+        .filter_map(|member| member.seat.as_option().map(|seat| seat.node_id.clone()))
+        .collect();
+    if nodes.is_empty() {
+        return;
+    }
+    nodes.sort_unstable();
+    nodes.dedup();
+    let Ok(names) = lifecycle.worker_display_names(&nodes).await else {
+        return;
+    };
+    for response in responses {
+        if let Some(overview) = response.member_overview.as_option_mut() {
+            for member in &mut overview.members {
+                if let Some(seat) = member.seat.as_option_mut() {
+                    seat.node_display_name = names.get(&seat.node_id).cloned();
+                }
+            }
+        }
+    }
+}
 
 pub(crate) fn wire_overview(
     overview: azami_application::MemberOverview,
@@ -91,4 +121,92 @@ fn report(value: azami_application::StatusReport) -> Result<wire::StatusReport, 
         occurred_at_unix_ms: value.occurred_at,
         ..Default::default()
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use azami_storage::{MigrationMode, Storage};
+    use std::{sync::Arc, time::Duration};
+
+    #[tokio::test]
+    async fn display_name_projection_uses_authorized_registrations() {
+        let fixture = tempfile::tempdir().unwrap();
+        let path = fixture.path().join("names.sqlite");
+        let storage = Arc::new(
+            Storage::open_ledger(
+                &format!("sqlite://{}?mode=rwc", path.display()),
+                MigrationMode::Explicit,
+            )
+            .await
+            .unwrap(),
+        );
+        let origin = "https://server.example";
+        let node = "fixture-node".to_owned();
+        let second = "fixture-second-node".to_owned();
+        for (id, pairing, digest) in [(&node, [91; 32], [92; 32]), (&second, [94; 32], [95; 32])] {
+            assert!(
+                storage
+                    .create_worker_pairing(id, origin, &pairing, Duration::from_secs(60))
+                    .await
+                    .unwrap()
+            );
+            storage
+                .redeem_worker_pairing(origin, &pairing, &digest)
+                .await
+                .unwrap();
+            storage
+                .set_worker_display_name(id, origin, &digest, Some("build-box"))
+                .await
+                .unwrap();
+        }
+        for (wrong_origin, wrong_digest) in
+            [(origin, [93; 32]), ("https://other.example", [92; 32])]
+        {
+            storage
+                .set_worker_display_name(&node, wrong_origin, &wrong_digest, Some("unrelated"))
+                .await
+                .unwrap();
+        }
+        let lifecycle = RunLifecycle::new(Arc::clone(&storage));
+        let status = ReadRunStatusResponse {
+            member_overview: RunMemberOverview {
+                members: vec![wire::RunMemberStatus {
+                    seat: wire::MemberStatusSeat {
+                        node_id: node.clone(),
+                        pane_id: "fixture-pane".into(),
+                        ..Default::default()
+                    }
+                    .into(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }
+            .into(),
+            ..Default::default()
+        };
+        let mut contexts = [status];
+        add_worker_display_names(&lifecycle, &mut contexts).await;
+        assert_eq!(
+            contexts[0].member_overview.members[0]
+                .seat
+                .node_display_name
+                .as_deref(),
+            Some("build-box")
+        );
+        let both = storage
+            .worker_display_names(&[node.clone(), second])
+            .await
+            .unwrap();
+        assert_eq!(both.len(), 2);
+        assert!(both.values().all(|name| name == "build-box"));
+        storage.revoke_worker_registration(&node).await.unwrap();
+        assert!(
+            storage
+                .worker_display_names(&[node])
+                .await
+                .unwrap()
+                .is_empty()
+        );
+    }
 }
