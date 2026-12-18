@@ -96,15 +96,23 @@ fn external_configuration_ancestor_owned_by_another_user_requires_admin_or_reloc
     paths.plist = external.join("systemd/user/azami-worker.service");
 
     let error = Failure::Service(validate_paths(&paths).unwrap_err());
-    for (language, administrator) in [
-        (Language::English, "administrator"),
-        (Language::Japanese, "管理者"),
+    for (language, existing_unit, new_unit) in [
+        (
+            Language::English,
+            "If the Worker unit is already registered, ask the administrator to check the existing path.",
+            "If no unit is registered, set XDG_CONFIG_HOME",
+        ),
+        (
+            Language::Japanese,
+            "Worker のユニットが登録済みなら、既存のパスを管理者に確認してもらってください。",
+            "ユニットが未登録なら、自分が所有する信頼できるディレクトリを絶対パスで XDG_CONFIG_HOME に指定してください。",
+        ),
     ] {
         let report = error.terminal_report(language);
         assert_eq!(report.code, "service_configuration_ancestor_unsafe");
         assert!(report.message.contains(&*external.to_string_lossy()));
-        assert!(report.message.contains(administrator));
-        assert!(report.message.contains("XDG_CONFIG_HOME"));
+        assert!(report.message.contains(existing_unit));
+        assert!(report.message.contains(new_unit));
         assert!(!report.message.contains("chmod"));
     }
     assert_eq!(fs::metadata(&external).unwrap().mode() & 0o777, 0o770);

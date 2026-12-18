@@ -1146,15 +1146,22 @@ fn render_status(
         .unwrap_or(command);
         writeln!(output, "{message}").map_err(Failure::OutputFailed)?;
     }
-    for receipt in &status.delivery_receipts {
-        receipt.write(&mut output, language)?;
-    }
     let width = std::env::var("COLUMNS")
         .ok()
         .and_then(|v| v.parse::<usize>().ok())
         .filter(|v| *v >= 2)
         .unwrap_or(80);
-    crate::run_member_status::write(&status.member_overview, context, output, language, width)
+    crate::run_member_status::write(
+        &status.member_overview,
+        context,
+        &mut output,
+        language,
+        width,
+    )?;
+    for receipt in &status.delivery_receipts {
+        receipt.write(&mut output, language)?;
+    }
+    Ok(())
 }
 
 /// Select the logical Member context that the Worker must verify.
@@ -5042,6 +5049,51 @@ mod legacy_status_compatibility {
             report["result"]["delivery_recovery"][0]["state"],
             "recovered"
         );
+    }
+
+    #[test]
+    fn terminal_team_status_places_seats_before_receipt_history() {
+        let response = azami_client::ReadRunStatusResponse {
+            run_id: "run:fixture".into(),
+            member_overview: Some(azami_client::RunMemberOverview {
+                scope: "run".into(),
+                members: vec![azami_client::RunMemberStatus {
+                    member_id: "member-fixture".into(),
+                    seat: Some(azami_client::MemberStatusSeat {
+                        node_id: "fixture-node".into(),
+                        pane_id: "fixture-pane".into(),
+                        ..Default::default()
+                    })
+                    .into(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            })
+            .into(),
+            delivery_receipts: ["event:first-receipt", "event:last-receipt"]
+                .into_iter()
+                .map(|id| DeliveryReceipt {
+                    event_id: id.into(),
+                    delivery_id: "delivery:fixture".into(),
+                    stage: ReceiptStage::Received.into(),
+                    source: ReceiptSource::Worker.into(),
+                    ..Default::default()
+                })
+                .collect(),
+            ..Default::default()
+        };
+        let context = crate::run_member_status::Context {
+            run: "run:fixture",
+            member: None,
+            origin: "http://127.0.0.1:9999",
+        };
+        let mut output = Vec::new();
+        render_status(response, &context, &mut output, false, Language::English).unwrap();
+        let output = String::from_utf8(output).unwrap();
+        let seat = output.find("fixture-node / fixture-pane").unwrap();
+        let first = output.find("event:first-receipt").unwrap();
+        let last = output.find("event:last-receipt").unwrap();
+        assert!(seat < first && first < last, "{output}");
     }
 
     #[test]
