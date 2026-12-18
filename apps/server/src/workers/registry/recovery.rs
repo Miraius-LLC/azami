@@ -3,6 +3,7 @@ use super::*;
 use azami_formation::DeliveryRecoveryOutcome;
 use azami_protocol::{WORKER_DELIVERY_RECOVERY_CAPABILITY, azami::v1::DeliveryAction};
 use azami_storage::DeliveryRecoveryCandidate;
+use core::mem::DropGuard;
 
 #[derive(Clone)]
 pub(super) struct RecoveryCheck {
@@ -13,23 +14,6 @@ pub(super) struct RecoveryCheck {
     pub deadline: Instant,
     pub result: Option<Option<Delivery>>,
     pub processing: bool,
-}
-
-// An interrupted transaction may have committed without returning its result.
-// Retire that generation so durable fenced reoffer owns the uncertain reservation.
-struct RecoveryCompletion<'a> {
-    connections: &'a WorkerConnections,
-    node: &'a str,
-    generation: &'a str,
-    finished: bool,
-}
-
-impl Drop for RecoveryCompletion<'_> {
-    fn drop(&mut self) {
-        if !self.finished {
-            self.connections.disconnect(self.node, self.generation);
-        }
-    }
 }
 
 #[derive(Default)]
@@ -120,12 +104,9 @@ impl WorkerConnections {
             check.processing = true;
             check.clone()
         };
-        let mut completion = RecoveryCompletion {
-            connections: self,
-            node,
-            generation,
-            finished: false,
-        };
+        // An interrupted transaction may have committed without returning its result.
+        // Retire that generation so durable fenced reoffer owns the uncertain reservation.
+        let completion = DropGuard::new((), |()| self.disconnect(node, generation));
         let confirm = || {
             (self
                 .recovery_binding(&check.candidate.destination, generation)
@@ -187,7 +168,7 @@ impl WorkerConnections {
             current.result = Some(offer);
             current.processing = false;
         }
-        completion.finished = true;
+        DropGuard::dismiss(completion);
         Ok(())
     }
 }
@@ -312,11 +293,7 @@ impl DeliveryRecovery {
 }
 
 fn recovery_offer(candidate: &DeliveryRecoveryCandidate) -> Delivery {
-    let command = candidate
-        .root
-        .0
-        .strip_prefix("delivery:")
-        .unwrap_or(&candidate.root.0);
+    let command = candidate.root.0.trim_prefix("delivery:");
     let mut offer = crate::run_commands::task_offer(
         &candidate.run,
         command,
