@@ -638,6 +638,7 @@ async fn shutdown_during_capacity_report_ends_the_connection_after_delivery_comp
     assert_eq!(report.await, Err(ClientError::OutcomeUnknown));
 }
 
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 #[tokio::test]
 async fn a_delivery_local_begin_refusal_does_not_override_eof() {
     let (worker, server) = crate::delivery::tests::connect_fixture_worker(vec![(

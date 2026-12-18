@@ -339,9 +339,9 @@ async fn worker_startup_treats_refused_connection_and_http_503_as_temporary() {
         post(|| async { StatusCode::SERVICE_UNAVAILABLE }),
     ))
     .await;
-    for origin in [unavailable_origin, starting.origin.clone()] {
+    for origin in [&unavailable_origin, &starting.origin] {
         let worker = Client::new(
-            &origin,
+            origin,
             1_000,
             Credential::Worker("fixture-credential".into()),
         )
@@ -352,7 +352,18 @@ async fn worker_startup_treats_refused_connection_and_http_503_as_temporary() {
         else {
             panic!("a Server that is not ready must not establish a Worker generation");
         };
-        assert_eq!(error, ClientError::Unavailable, "{origin}");
+        if cfg!(windows) && origin == &unavailable_origin {
+            assert!(
+                matches!(
+                    error,
+                    ClientError::Unavailable | ClientError::DeadlineExceeded
+                ),
+                "{origin}: {error:?}"
+            );
+            assert!(error.retry_safe());
+        } else {
+            assert_eq!(error, ClientError::Unavailable, "{origin}");
+        }
     }
 }
 

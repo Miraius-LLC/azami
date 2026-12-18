@@ -948,9 +948,11 @@ mod tests {
         let canonical = executable.canonicalize().unwrap();
         let command = receipt_hook_command(&executable).unwrap();
         let legacy = command.strip_suffix(OWNERSHIP_MARKER).unwrap();
+        let proxy = receipt_hook_command(&directory.path().join("receipt-proxy")).unwrap();
+        let other = receipt_hook_command(&directory.path().join("azami")).unwrap();
         let unrelated = [
-            "'/usr/local/bin/receipt-proxy' hook-receipt >/dev/null 2>&1 || :",
-            "'/usr/local/bin/azami' hook-receipt >/dev/null 2>&1 || :",
+            proxy.strip_suffix(OWNERSHIP_MARKER).unwrap(),
+            other.strip_suffix(OWNERSHIP_MARKER).unwrap(),
             "my-audit hook-receipt --source azami",
         ];
         let settings = |commands: &[&str]| {
@@ -1139,10 +1141,12 @@ exit 0
 
     #[test]
     fn routed_codex_command_requires_the_ownership_marker_and_exact_arguments() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
         let command = codex_hook_command(
-            Path::new("/opt/Azami's binary"),
-            Path::new("/run/Worker's socket/receipt.sock"),
-            Path::new("/home/user/Codex's config"),
+            &root.join("Azami's binary"),
+            &root.join("Worker's socket").join("receipt.sock"),
+            &root.join("Codex's config"),
         )
         .unwrap();
 
@@ -1152,8 +1156,8 @@ exit 0
         );
         for edited in [
             command.strip_suffix(OWNERSHIP_MARKER).unwrap().to_owned(),
-            command.replace("/home/user/", "/other/user/"),
-            command.replace("/opt/Azami", "/opt/wrapper"),
+            command.replace("config", "other"),
+            command.replace("binary", "wrapper"),
         ] {
             assert_eq!(
                 hook_ownership(&edited, &command, None, &[]).unwrap(),
