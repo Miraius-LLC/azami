@@ -245,7 +245,7 @@ pub(super) async fn start(paths: &Paths, manager: &impl Manager) -> Result<(), E
     if job.is_some() && link_exists(paths)? {
         return Ok(());
     }
-    if receipt_running(&manifest.plan)? {
+    if receipt_running(&saved_receipt_socket(&manifest.plan)?)? {
         return Err(Error::ForegroundWorker);
     }
     enable(paths)?;
@@ -282,13 +282,14 @@ pub(super) async fn restart(paths: &Paths, manager: &impl Manager) -> Result<(),
         Some(&manifest.plan.executable),
         &manifest.plan.working_directory,
     )?;
-    if job.as_ref().is_none_or(|job| job.pid.is_none()) && receipt_running(&manifest.plan)? {
+    let socket = saved_receipt_socket(&manifest.plan)?;
+    if job.as_ref().is_none_or(|job| job.pid.is_none()) && receipt_running(&socket)? {
         return Err(Error::ForegroundWorker);
     }
     if job.is_some() {
         stop(paths, manager).await?;
     }
-    if receipt_running(&manifest.plan)? {
+    if receipt_running(&socket)? {
         return Err(Error::ForegroundWorker);
     }
     enable(paths)?;
@@ -480,6 +481,33 @@ mod tests {
             })),
             ..Fake::default()
         }
+    }
+
+    #[tokio::test]
+    async fn systemd_refuses_an_overlong_saved_receipt_socket_before_manager_actions() {
+        let (_temp, paths, mut plan) = fixture();
+        let runtime = paths.home.join("r".repeat(160));
+        plan.environment
+            .insert("XDG_RUNTIME_DIR".into(), string(&runtime).unwrap());
+        let _lock = lock(&paths).unwrap();
+        prepare_files(&paths, &plan).unwrap();
+        let manager = Fake::default();
+
+        let start_error = Failure::Service(start(&paths, &manager).await.unwrap_err());
+        let running = loaded(&paths, &plan);
+        running.job.borrow_mut().as_mut().unwrap().pid = Some(123);
+        let restart_error = Failure::Service(restart(&paths, &running).await.unwrap_err());
+        for failure in [start_error, restart_error] {
+            let report = failure.report();
+            assert_eq!(report.code, "worker_receipt_socket_path_too_long");
+            assert_eq!(report.exit_code, 78);
+            assert!(report.message.contains(runtime.to_str().unwrap()));
+            assert!(report.message.contains("shorter XDG_RUNTIME_DIR"));
+        }
+        assert!(manager.actions.borrow().is_empty());
+        assert!(running.actions.borrow().is_empty());
+        assert_eq!(running.job.borrow().as_ref().unwrap().pid, Some(123));
+        assert!(!runtime.exists());
     }
 
     #[tokio::test]

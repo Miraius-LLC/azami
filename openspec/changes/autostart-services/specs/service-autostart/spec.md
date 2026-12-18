@@ -69,6 +69,12 @@ Service launch SHALL use the explicitly selected absolute executable entry witho
 - **THEN** status does not label that process with the new file's version
 - **AND** restart verifies the old process exited before starting the selected build
 
+#### Scenario: Reject an oversized saved receipt socket path
+
+- **WHEN** the saved Worker runtime directory produces a receipt socket path that exceeds the platform limit
+- **THEN** starting or restarting the managed Worker reports the path and how to correct the runtime directory
+- **AND** restart refuses before stopping the current process
+
 ### Requirement: Keep Worker setup separate
 
 Worker installation SHALL reuse existing enrollment, protected credential storage and explicitly configured provider/runtime paths without installing hooks, starting providers or discovering credentials from arbitrary shell environments. User startup SHALL require no manual environment exports after setup.

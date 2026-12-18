@@ -562,15 +562,15 @@ fn load_host_plan(paths: &Paths) -> Result<crate::managed_worker::HostPlan, Erro
 }
 
 fn saved_receipt_socket(plan: &Plan) -> Result<PathBuf, Error> {
-    azami_worker::hook_receipts::socket_path_for_runtime(
+    let path = azami_worker::hook_receipts::socket_path_for_runtime(
         plan.environment.get("XDG_RUNTIME_DIR").map(Path::new),
     )
-    .map_err(|_| Error::ConfigurationInvalid)
+    .map_err(|_| Error::ConfigurationInvalid)?;
+    crate::validate_receipt_socket_path(path)
 }
 
-fn receipt_running(plan: &Plan) -> Result<bool, Error> {
-    azami_worker::hook_receipts::worker_running(&saved_receipt_socket(plan)?)
-        .map_err(|_| Error::DefinitionConflict)
+fn receipt_running(socket: &Path) -> Result<bool, Error> {
+    azami_worker::hook_receipts::worker_running(socket).map_err(|_| Error::DefinitionConflict)
 }
 
 fn prepare_logs(paths: &Paths) -> Result<(), Error> {
@@ -695,10 +695,10 @@ async fn start(paths: &Paths, manager: &impl Manager) -> Result<(), Error> {
     if job.is_some() {
         return Ok(());
     }
-    prepare_logs(paths)?;
-    if receipt_running(&manifest.plan)? {
+    if receipt_running(&saved_receipt_socket(&manifest.plan)?)? {
         return Err(Error::ForegroundWorker);
     }
+    prepare_logs(paths)?;
     if manager.enabled(paths)? == Some(false) {
         manager.action(&["enable".into(), paths.target()])?;
     }
@@ -734,12 +734,13 @@ async fn restart(paths: &Paths, manager: &impl Manager) -> Result<(), Error> {
         return Err(Error::ConfigurationInvalid);
     }
     executable_entry(Some(&saved.plan.executable), &saved.plan.working_directory)?;
-    if job.is_none() && receipt_running(&saved.plan)? {
+    let socket = saved_receipt_socket(&saved.plan)?;
+    if job.is_none() && receipt_running(&socket)? {
         return Err(Error::ForegroundWorker);
     }
     prepare_logs(paths)?;
     stop_process(paths, manager, STOP_BUDGET).await?;
-    if receipt_running(&saved.plan)? {
+    if receipt_running(&socket)? {
         return Err(Error::ForegroundWorker);
     }
     if manager.inspect(paths)?.is_some() {
@@ -1544,7 +1545,8 @@ async fn apply_action(
             // A complete owned registration can be intentionally stopped or unloaded.
             // Start only for initial or incomplete registration, never for convergence.
             if saved.is_none() || !has_definition {
-                if job.is_none() && receipt_running(&plan).map_err(Failure::Service)? {
+                let socket = saved_receipt_socket(&plan).map_err(Failure::Service)?;
+                if job.is_none() && receipt_running(&socket).map_err(Failure::Service)? {
                     return Err(Failure::Service(Error::ForegroundWorker));
                 }
                 let invoking_pane = std::env::var("HERDR_PANE_ID").ok();

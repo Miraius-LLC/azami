@@ -1095,3 +1095,29 @@ async fn worker_install_renders_the_outcome_in_each_language() {
         }
     }
 }
+
+#[tokio::test]
+async fn launchd_refuses_an_overlong_saved_receipt_socket_before_manager_actions() {
+    let (_temp, paths, mut plan) = fixture();
+    plan.executable = "/bin/sh".into();
+    let runtime = paths.home.join("r".repeat(160));
+    plan.environment
+        .insert("XDG_RUNTIME_DIR".into(), string(&runtime).unwrap());
+    let _lock = lock(&paths).unwrap();
+    prepare_files(&paths, &plan).unwrap();
+    let manager = FakeManager::default();
+
+    let start_error = Failure::Service(start(&paths, &manager).await.unwrap_err());
+    register(&paths, &plan, &manager);
+    let restart_error = Failure::Service(restart(&paths, &manager).await.unwrap_err());
+    for failure in [start_error, restart_error] {
+        let report = failure.report();
+        assert_eq!(report.code, "worker_receipt_socket_path_too_long");
+        assert_eq!(report.exit_code, 78);
+        assert!(report.message.contains(runtime.to_str().unwrap()));
+        assert!(report.message.contains("shorter XDG_RUNTIME_DIR"));
+    }
+    assert!(manager.actions.borrow().is_empty());
+    assert_eq!(manager.job.borrow().as_ref().unwrap().pid, Some(12345));
+    assert!(!runtime.exists());
+}

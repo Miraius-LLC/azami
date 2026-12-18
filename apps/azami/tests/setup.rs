@@ -1809,3 +1809,34 @@ fn setup_without_a_server_guides_only_the_scopes_allowed_by_the_environment() {
             .contains("Unset AZAMI_TOKEN")
     );
 }
+
+#[test]
+fn claude_setup_rejects_an_overlong_receipt_socket_without_changing_hooks() {
+    let root = tempfile::tempdir_in("/tmp").unwrap();
+    let mut command = env(root.path(), &["claude"]);
+    let settings = root.path().join("home/.claude/settings.json");
+    fs::create_dir_all(settings.parent().unwrap()).unwrap();
+    let original = "{ \"hooks\": {} }";
+    fs::write(&settings, original).unwrap();
+    let runtime = root.path().join("r".repeat(160));
+    let output = command
+        .env("XDG_RUNTIME_DIR", &runtime)
+        .args(["setup", "--yes", "--agent", "claude", "--json"])
+        .output()
+        .unwrap();
+
+    let report = failed_setup(&output);
+    let hook = &report["steps"][1];
+    assert_eq!(hook["component"], "hooks");
+    assert_eq!(hook["outcome"], "failed");
+    let diagnostic = &hook["diagnostic"];
+    assert_eq!(diagnostic["code"], "worker_receipt_socket_path_too_long");
+    assert_eq!(diagnostic["exit_code"], 78);
+    assert_eq!(diagnostic["retry_safe"], false);
+    let message = diagnostic["message"].as_str().unwrap();
+    let socket = runtime.join("azami-hooks/receipt.sock");
+    assert!(message.contains(socket.to_str().unwrap()), "{message}");
+    assert!(message.contains("shorter XDG_RUNTIME_DIR"), "{message}");
+    assert_eq!(fs::read_to_string(settings).unwrap(), original);
+    assert!(!runtime.exists());
+}
