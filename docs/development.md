@@ -266,6 +266,16 @@ and allows automatic merging of eligible patch and minor updates after
 CI passes. Major updates and Rust toolchain updates require manual approval
 and merging.
 
+Cargo waits three days before resolving newly published registry versions.
+Versions already in `Cargo.lock` stay eligible, and `cargo install` ignores
+the wait. For an urgent fix, override the wait for one targeted update. Use
+the same override if raising a dependency's minimum version makes Cargo
+report that the required release is too new:
+
+```sh
+CARGO_RESOLVER_INCOMPATIBLE_PUBLISH_AGE=allow cargo update -p CRATE --precise VERSION
+```
+
 For OpenSpec archive preparation, check that the target base
 specification exists for each modified or removed requirement. Strict
 validation of pending changes and eligibility to archive a dependent
