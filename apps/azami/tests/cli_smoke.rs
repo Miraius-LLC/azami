@@ -6349,6 +6349,7 @@ mod worker_connection {
 
     // Read-only operations and follow-on creation cannot mutate source Run facts.
     // Existing cancellation notices may independently progress on the Worker stream.
+    #[cfg(unix)]
     fn assert_only_existing_notice_progress(
         before: &[azami_storage::LedgerEvent],
         after: &[azami_storage::LedgerEvent],
