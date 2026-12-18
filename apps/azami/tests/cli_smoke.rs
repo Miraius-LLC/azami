@@ -5742,6 +5742,7 @@ mod worker_connection {
         command: String,
         rpcs: usize,
         decoded_rows: u64,
+        worker_name_lookups: usize,
         entry: SqlPhaseCounts,
         body: SqlPhaseCounts,
     }
@@ -5771,6 +5772,7 @@ mod worker_connection {
                 command: command.into(),
                 rpcs: 0,
                 decoded_rows: 0,
+                worker_name_lookups: 0,
                 entry: SqlPhaseCounts::default(),
                 body: SqlPhaseCounts::default(),
             });
@@ -5818,7 +5820,16 @@ mod worker_connection {
                     "{command}: {entry} entry + {body} body; BEGIN/statement/COMMIT = [{actual_commits}, {actual_statements}, {actual_commits}]"
                 );
                 assert_eq!(entry + body, actual_statements + 2 * actual_commits);
-                actual.push((count.command.as_str(), actual_statements, actual_commits));
+                let name_lookups = usize::from(matches!(
+                    command,
+                    "member show" | "team show" | "team show --operator"
+                ));
+                assert_eq!(count.worker_name_lookups, name_lookups, "{command}");
+                actual.push((
+                    count.command.as_str(),
+                    actual_statements - name_lookups,
+                    actual_commits,
+                ));
             }
             assert_eq!(actual, budgets);
         }
@@ -5883,6 +5894,9 @@ mod worker_connection {
                 if fields.history_range {
                     command.decoded_rows += fields.rows;
                 }
+                if fields.worker_name_lookup {
+                    command.worker_name_lookups += 1;
+                }
                 let counts = if request_entry || member_auth {
                     &mut command.entry
                 } else {
@@ -5917,6 +5931,7 @@ mod worker_connection {
         statement: Option<Statement>,
         rows: u64,
         history_range: bool,
+        worker_name_lookup: bool,
     }
 
     #[cfg(unix)]
@@ -5939,6 +5954,9 @@ mod worker_connection {
 
         fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
             if field.name() == "db.statement" {
+                self.worker_name_lookup = value
+                    .trim_start()
+                    .starts_with("SELECT node_id, display_name FROM azami_worker_registrations");
                 self.history_range = value.contains("FROM azami_ledger_events")
                     && value.contains("AND sequence >= $2 AND sequence <= $3");
             }

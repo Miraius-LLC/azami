@@ -347,3 +347,35 @@ async fn sqlite_fixture_reader_observes_committed_state_during_a_write() {
         );
     }
 }
+
+/// Hold a SQLite fixture lock until the supplied verification completes.
+///
+/// # Errors
+/// Returns a Ledger error when the fixture lock cannot be taken or released.
+pub async fn with_sqlite_fixture_lock<T>(
+    path: &std::path::Path,
+    exclusive: bool,
+    check: impl std::future::Future<Output = T>,
+) -> Result<T, LedgerError> {
+    use sqlx::{Connection as _, SqliteConnection, sqlite::SqliteConnectOptions};
+
+    let options = SqliteConnectOptions::new().filename(path);
+    let mut connection = SqliteConnection::connect_with(&options)
+        .await
+        .map_err(|_| LedgerError::Write)?;
+    let statement = if exclusive {
+        "BEGIN EXCLUSIVE"
+    } else {
+        "BEGIN IMMEDIATE"
+    };
+    let transaction = connection
+        .begin_with(statement)
+        .await
+        .map_err(|_| LedgerError::Write)?;
+    let result = check.await;
+    transaction
+        .rollback()
+        .await
+        .map_err(|_| LedgerError::Write)?;
+    Ok(result)
+}

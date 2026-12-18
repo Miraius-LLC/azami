@@ -742,6 +742,31 @@ impl HandshakeService for WorkerTransport {
                 worker.resources.into_option().unwrap_or_default(),
                 offered.capabilities,
             );
+            drop(_ready);
+            drop(_observations);
+            drop(_admission);
+
+            if let Some(name) = worker
+                .display_name
+                .filter(|name| azami_config::valid_worker_display_name(name))
+            {
+                let budget = crate::member_status::display_name_budget(ctx.deadline());
+                if !budget.is_zero() {
+                    let result = tokio::time::timeout(
+                        budget,
+                        self.storage.set_worker_display_name(
+                            &node_id,
+                            origin,
+                            &credential,
+                            (!name.is_empty()).then_some(name.as_str()),
+                        ),
+                    )
+                    .await;
+                    if !matches!(result, Ok(Ok(()))) {
+                        tracing::warn!(event = "worker_display_name_write_unavailable");
+                    }
+                }
+            }
             response.worker = WorkerConnection {
                 node_id,
                 generation,

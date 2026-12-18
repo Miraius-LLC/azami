@@ -283,6 +283,13 @@ IDs, including historical prefixes. Refresh installed skills and correct
 stale agent instructions without resending Deliveries. Resolve any failed
 checks before resuming agents. Use a rollback build that can reopen the resulting Ledger.
 
+When an older Worker build must use an explicit Worker deployment file,
+remove `[worker].display_name` from that file before starting the build.
+Older Workers ignore the default name file and preserve any name already
+stored by the Server. An older Server cannot open a Ledger migrated by a
+build with a newer migration history. Use the verified compatible Ledger
+during rollback.
+
 ## Roll back deliberately
 
 Pause commands and settle any uncertain operations with their originating

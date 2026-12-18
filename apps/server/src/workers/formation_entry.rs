@@ -1351,7 +1351,11 @@ impl WorkerTransport {
                     self.execute_prepared_message(command, &pending, token)
                         .await?,
                 )),
-                _ => return self.execute_prepared_read(command, pending, token).await,
+                _ => {
+                    return self
+                        .execute_prepared_read(command, pending, token, ctx.deadline())
+                        .await;
+                }
             }
         };
         Ok(Response::new(ExecuteFormationEntryResponse {
@@ -1906,6 +1910,7 @@ impl WorkerTransport {
         command: WireCommand,
         pending: PreparedEntry,
         token: &str,
+        deadline: Option<std::time::Instant>,
     ) -> Result<Response<ExecuteFormationEntryResponse>, ConnectError> {
         use crate::formation_reads::{
             read_inbox_with_entry, read_status_with_entry, report_page_position,
@@ -2058,6 +2063,12 @@ impl WorkerTransport {
                     let response = self.finish_prepared_attempt(&pending, token, response)?;
                     contexts.push(response.body);
                 }
+                crate::member_status::add_worker_display_names(
+                    &self.lifecycle,
+                    &mut contexts,
+                    deadline,
+                )
+                .await;
                 live().map_err(prepared_observation_error)?;
                 WireResult::Statuses(Box::new(FormationEntryStatuses {
                     contexts,
@@ -3041,6 +3052,7 @@ mod tests {
                 list_command(String::new()),
                 implicit,
                 implicit_proof.expose_secret(),
+                None,
             )
             .await
             .expect_err("the new Team changed the complete placement set");
@@ -3053,6 +3065,7 @@ mod tests {
                 list_command(lead.0.clone()),
                 scoped,
                 scoped_proof.expose_secret(),
+                None,
             )
             .await
             .unwrap();
@@ -3072,12 +3085,18 @@ mod tests {
                 }),
                 pending.clone(),
                 proof.expose_secret(),
+                None,
             )
             .await
             .expect_err("an obsolete cursor must be rejected");
         assert_eq!(invalid.message.as_deref(), Some("invalid_task_list_cursor"));
         let reused = transport
-            .execute_prepared_read(list_command(lead.0.clone()), pending, proof.expose_secret())
+            .execute_prepared_read(
+                list_command(lead.0.clone()),
+                pending,
+                proof.expose_secret(),
+                None,
+            )
             .await
             .expect_err("the failed read must spend the proof");
         assert_eq!(
@@ -3297,7 +3316,7 @@ mod tests {
             ),
         ] {
             let denied = transport
-                .execute_prepared_read(command, pending, proof.expose_secret())
+                .execute_prepared_read(command, pending, proof.expose_secret(), None)
                 .await
                 .expect_err("a revocation on another Server must reject the proof");
             assert_eq!(

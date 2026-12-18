@@ -25,15 +25,6 @@ The [release roadmap](docs/roadmap/v0-0-3.md) gives the scope and order.
    people use the Azami workflow without workarounds and record the outcome.
    Record any issue that prevented completing the day.
 
-### Before release
-
-- [ ] Show the Worker's optional display name on authorized Member seats.
-  Close after an already seated Worker publishes a name with its existing
-  credential and the coordinator can see the name and unchanged Node ID
-  before assigning a Task. Verify ID-only behavior with older peers and
-  migrations on both backends in the
-  [display-name change](openspec/changes/show-worker-display-names/tasks.md).
-
 ## Later releases
 
 - [ ] Record live acceptance for `azami setup` and approval-code registration

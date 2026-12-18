@@ -662,6 +662,11 @@ same-Team only. `member show coordinator` reads the current seat.
 From a seated pane, `member list --team TEAM` lists Message recipient IDs in
 that active Team. It includes no seat details or Task information.
 
+Authorized seat details show any configured Worker display name beside the
+Node ID. In JSON, `seat.node_id` stays the same and `seat.node_display_name`
+appears when a name is available. Duplicate names are allowed, and
+`--machine` still takes a Node ID. See [Worker display name configuration](../configuration.md#set-a-worker-display-name).
+
 A coordinator can use `azami team list` from their verified seat to record
 another Team's immutable ID. The listed coordinator Node ID identifies a
 machine. For future communication, a Team ID is an unambiguous destination,

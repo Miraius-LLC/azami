@@ -68,6 +68,7 @@ deployment-only. Deployment-only keys need no separate lock entry.
 | Key | Type | Provisional default | Allowed sources | Lockable | Owner |
 | --- | --- | --- | --- | --- | --- |
 | `worker.provider_socket` | Local socket path | Provider discovery | Worker deployment file, `AZAMI_WORKER_PROVIDER_SOCKET`, typed invocation `worker.provider_socket` | No | Worker provider |
+| `worker.display_name` | Optional single-line label | Authorized Member seat display | Worker deployment file or implicit `azami/worker.toml` | No | Worker handshake |
 | `worker.heartbeat_interval_ms` | Positive integer, milliseconds | 5,000 | Worker deployment settings only | No | Worker transport |
 | `server.worker_lease_timeout_ms` | Positive integer, milliseconds | 20,000 | Server deployment settings only | No | Server liveness |
 | `worker.reconnect_initial_delay_ms` | Positive integer, milliseconds | 100 | Worker deployment settings only | No | Worker transport |
