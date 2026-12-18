@@ -242,31 +242,11 @@ async fn unusable_matching_private_ca_is_not_treated_as_absent() {
     );
 }
 
-struct WorkerCredential(azami_config::CredentialTarget);
-
-impl WorkerCredential {
-    fn save(origin: &str) -> Self {
-        use azami_config::{CredentialKeyring as _, CredentialScope, CredentialTarget, OsKeyring};
-
-        let target = Self(CredentialTarget::new(origin, CredentialScope::Worker).unwrap());
-        assert!(OsKeyring.read(&target.0).unwrap().is_none());
-        OsKeyring
-            .write(&target.0, &"fixture-worker-credential".into())
-            .unwrap();
-        assert!(OsKeyring.read(&target.0).unwrap().is_some());
-        target
-    }
-}
-
-impl Drop for WorkerCredential {
-    fn drop(&mut self) {
-        use azami_config::CredentialKeyring as _;
-        let _ = azami_config::OsKeyring.forget(&self.0);
-    }
-}
-
 #[tokio::test]
 async fn native_worker_trust_permits_connection_attempts_and_refuses_invalid_slots() {
+    use azami_config::{CredentialKeyring as _, CredentialScope, CredentialTarget, OsKeyring};
+    use core::mem::DropGuard;
+
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let origin = format!("https://{}", listener.local_addr().unwrap());
     // TEMP can deliberately grant other accounts write access. Use the
@@ -274,7 +254,15 @@ async fn native_worker_trust_permits_connection_attempts_and_refuses_invalid_slo
     let local_app_data = std::env::var_os("LOCALAPPDATA").expect("Windows profile directory");
     let scratch = tempfile::tempdir_in(local_app_data).unwrap();
     let root = scratch.path();
-    let _credential = WorkerCredential::save(&origin);
+    let target = CredentialTarget::new(&origin, CredentialScope::Worker).unwrap();
+    let credential = DropGuard::new(target, |target| {
+        let _ = OsKeyring.forget(&target);
+    });
+    assert!(OsKeyring.read(&credential).unwrap().is_none());
+    OsKeyring
+        .write(&credential, &"fixture-worker-credential".into())
+        .unwrap();
+    assert!(OsKeyring.read(&credential).unwrap().is_some());
     let mut parameters = rcgen::CertificateParams::default();
     parameters.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
     let key = rcgen::KeyPair::generate().unwrap();

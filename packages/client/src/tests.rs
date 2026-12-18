@@ -1985,14 +1985,12 @@ async fn discovery_reads_complete_results_and_rejects_missing_revision() {
                     assert_eq!(request.pane_id, "pane");
                     assert_eq!(request.session_id, "session");
                     protobuf(&DiscoverMemberSeatsResponse {
-                        seats: (0..3)
-                            .map(|index| DiscoveredMemberSeat {
-                                run_id: format!("run-{index}"),
-                                member_id: "member".into(),
-                                role: "lead".into(),
-                                ..Default::default()
-                            })
-                            .collect(),
+                        seats: Vec::from_fn(3, |index| DiscoveredMemberSeat {
+                            run_id: format!("run-{index}"),
+                            member_id: "member".into(),
+                            role: "lead".into(),
+                            ..Default::default()
+                        }),
                         connection_generation: "generation".into(),
                         binding_revision: if valid {
                             "revision".into()
