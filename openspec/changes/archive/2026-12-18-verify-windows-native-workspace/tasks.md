@@ -33,6 +33,8 @@ Expected changes span about 1–2 documentation and evidence files. No Windows r
 
 ## Verification
 
+### Native Windows
+
 Both workspace checks ran from local Git checkouts on native Windows with
 Rust 1.100.1. The host and target were `x86_64-pc-windows-msvc`, and
 `azami.exe --version` reported the matching commit and a clean build.
@@ -48,28 +50,41 @@ Rust 1.100.1. The host and target were `x86_64-pc-windows-msvc`, and
 - **Paths, child process, RPC, stderr, and exit** —
   `worker_connection::operator_cli_and_pairing_rpc_reopen_a_ledger_at_a_native_path`
   passed in both workspace checks.
-- **Protected files and diagnostics** — The targeted Windows run passed
+- **Protected files and diagnostics** — A targeted run based on
+  `4a57e906` with the CA acceptance test applied passed
   `protected_commands_refuse_before_reading_input_or_connecting`,
   `explicit_operator_preserves_matching_private_trust_and_missing_token_diagnostics`,
   `unusable_matching_private_ca_is_not_treated_as_absent`, and
   `worker_deployment::trust_absence_requires_a_missing_entry_under_a_directory`.
-  The new test ran against `4a57e906` with the acceptance test applied.
+  A separate targeted run based on `4a57e906` with the Windows test
+  changes from `d13ed084` applied passed
+  `unusable_matching_private_ca_is_not_treated_as_absent` (exit 0).
+  It checked `retry_safe: false` for both the broken reference and the
+  unreadable file.
 - **Shared shutdown ordering** —
   `connection::tests::lifecycle::stopping_precedes_successful_or_failed_receipt_drain`
   appeared in the Windows inventory and passed at `4a57e906`.
-- **Supported platforms** — Workspace Nextest at `4a57e906` passed 1,344
-  tests on macOS (75 skipped) and 1,306 on Linux (72 skipped).
-  Comparing the `ci` profile from `4cd23761` to `4a57e906` showed nine
-  additions and one removed test name on each platform. The old
-  `a_delivery_local_begin_refusal_does_not_override_eof` case is covered by
-  `a_delivery_local_refusal_does_not_override_eof` and
-  `begin_delivery_input_returns_a_typed_destination_refusal`.
-  The same-candidate inventory contained 1,419 names on macOS, 1,378 on
-  Linux, and 943 on Windows. The targeted run separately collected the
-  added Windows-only CA test. The review evidence maps the OS-specific
-  omissions, including native seats, permissions, storage, process
-  handling, and service management.
-- **PostgreSQL selection** — The 58 ignored PostgreSQL cases on Linux and
-  macOS retained the same names and selection. Target preflight and the
-  separate database assignments stayed in place. These runs used the
-  regular workspace profile.
+
+### Supported platforms
+
+Workspace Nextest at `4a57e906` passed 1,344 tests on macOS (75 skipped)
+and 1,306 on Linux (72 skipped). Comparing the `ci` profile from
+`4cd23761` to `4a57e906` showed nine additions and one removed test name
+on each platform. The old `a_delivery_local_begin_refusal_does_not_override_eof`
+case is covered by `a_delivery_local_refusal_does_not_override_eof` and
+`begin_delivery_input_returns_a_typed_destination_refusal`. The
+same-candidate inventory contained 1,419 names on macOS, 1,378 on Linux,
+and 943 on Windows. The targeted run separately collected the added
+Windows-only CA test. The review evidence maps omissions for native seats,
+permissions, storage, process handling, and service management.
+
+The PostgreSQL name filter matched 59 tests on Linux and macOS.
+`postgres_ledger_connection_refusal_is_retry_safe` passed in the regular
+suite, and the 58 ignored cases passed in the PostgreSQL suite after xtask
+verified the selection against Nextest's inventory. Both runs used
+PostgreSQL 19.0 with 22 disposable databases each and SCRAM authentication.
+
+| Platform | Revision | Command | Target preflight | Regular suite | PostgreSQL suite | Exit |
+| --- | --- | --- | --- | --- | --- | --- |
+| macOS | `d13ed084` | `mise exec -- cargo xtask check --postgres` | 1 passed | 1,344 passed, 75 skipped | 58 passed | 0 |
+| Linux | `d13ed084` | `mise exec -- cargo xtask check --postgres` | 1 passed | 1,306 passed, 72 skipped | 58 passed | 0 |
