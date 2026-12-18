@@ -78,6 +78,7 @@ class Candidate {
   run(script: string, args: string[], env: Record<string, string> = {}) {
     // Source the actual release entry point with the original arguments. Keep
     // the fake commands local to this shell and launch Bun explicitly.
+    // A child sh or explicit command gh would bypass these functions and run the real command.
     const wrapper = [
       'gh() { "$FIXTURE_BUN" "$FIXTURE_COMMAND" gh "$@"; }',
       'git() { "$FIXTURE_BUN" "$FIXTURE_COMMAND" git "$@"; }',
@@ -190,7 +191,7 @@ test("metadata and checksum fail before writes", () => {
   fixture.updateState({ release, calls: [] });
   writeFileSync(join(fixture.assets, "azami-" + targets[0] + ".tar.xz"), "corrupt");
   expectStatus(fixture.publish(), false);
-  expect(fixture.writes()).toEqual([]);
+  expect(fixture.state().calls).toEqual([]);
 });
 
 test("stable plan and channel configuration", () => {
