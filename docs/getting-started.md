@@ -245,7 +245,21 @@ including the one that launches Herdr. Compare the full commit shown by
 
 ### Use Homebrew
 
-On Apple silicon macOS or x86-64 Linux, install with
-`brew install miraius-llc/tap/azami`. You can also use a verified
-[release archive](release.md#release-assets). Check the installed version
-with `azami --version` and use the guide for that version.
+On Apple silicon macOS, install with `brew install miraius-llc/tap/azami`.
+Check the installed version with `azami --version`.
+
+### Use mise on Linux
+
+On x86-64 GNU Linux, install [mise](https://mise.jdx.dev/installing-mise.html)
+2026.12.11 or later and
+[activate it in your shell](https://mise.jdx.dev/getting-started.html#activate-mise).
+Replace the example version with the published Azami version used by your
+deployment:
+
+```sh
+mise use --global github:Miraius-LLC/azami@0.0.2
+mise exec -- azami --version
+```
+
+Run Herdr from a shell with the same mise configuration so that its panes and
+hooks can find `azami`.
