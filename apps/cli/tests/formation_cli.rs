@@ -2,9 +2,11 @@ use std::{cell::Cell, ffi::OsString};
 
 use azami_cli::{Failure, RunSubcommand, operator_client, write_run_end_result};
 use azami_client::ClientError;
+#[cfg(unix)]
+use azami_config::CredentialScope;
 use azami_config::{
-    CredentialKeyring, CredentialScope, CredentialStore, CredentialTarget, Environment, Invocation,
-    KeyringError, ResolveInputs, SecretString, resolve,
+    CredentialKeyring, CredentialStore, CredentialTarget, Environment, Invocation, KeyringError,
+    ResolveInputs, SecretString, resolve,
 };
 use azami_i18n::Language;
 
@@ -61,17 +63,21 @@ fn uses_the_enrolled_client_for_the_resolved_origin_only() {
     };
     let settings = resolve(ResolveInputs::default(), &environment, &invocation).unwrap();
 
-    let other =
-        CredentialTarget::new("https://other.example.test", CredentialScope::Client).unwrap();
-    let worker =
-        CredentialTarget::new("https://operator.example.test", CredentialScope::Worker).unwrap();
-    for target in [&other, &worker] {
-        store
-            .save_enrollment(target, Ok(SecretString::from("fixture-other")))
-            .unwrap();
+    #[cfg(unix)]
+    {
+        let other =
+            CredentialTarget::new("https://other.example.test", CredentialScope::Client).unwrap();
+        let worker =
+            CredentialTarget::new("https://operator.example.test", CredentialScope::Worker)
+                .unwrap();
+        for target in [&other, &worker] {
+            store
+                .save_enrollment(target, Ok(SecretString::from("fixture-other")))
+                .unwrap();
+        }
     }
 
-    let failure = operator_client(&settings, &store, None, None, true)
+    let failure = operator_client(&settings, &store, None, None, cfg!(unix))
         .err()
         .unwrap();
     let failure = failure.report();
@@ -83,12 +89,27 @@ fn uses_the_enrolled_client_for_the_resolved_origin_only() {
     );
     assert!(failure.message.contains("Member seat"));
 
-    let target =
-        CredentialTarget::new("https://operator.example.test", CredentialScope::Client).unwrap();
-    store
-        .save_enrollment(&target, Ok(SecretString::from("fixture-operator")))
-        .unwrap();
-    assert!(operator_client(&settings, &store, None, None, true).is_ok());
+    #[cfg(unix)]
+    {
+        let target =
+            CredentialTarget::new("https://operator.example.test", CredentialScope::Client)
+                .unwrap();
+        store
+            .save_enrollment(&target, Ok(SecretString::from("fixture-operator")))
+            .unwrap();
+        assert!(operator_client(&settings, &store, None, None, true).is_ok());
+    }
+    #[cfg(not(unix))]
+    {
+        let failure = operator_client(&settings, &store, None, None, true)
+            .err()
+            .unwrap()
+            .report();
+        assert_eq!(failure.code, "local_protected_state_unsupported");
+        assert_eq!(failure.exit_code, 69);
+        assert!(!failure.retry_safe);
+        assert!(!directory.path().join("credentials").exists());
+    }
 }
 
 #[test]

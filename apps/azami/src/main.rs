@@ -3195,6 +3195,9 @@ fn log_server_failure(
             Some(listener) => Failure::ServerListener {
                 log_code: listener.code(),
             },
+            None if error.kind() == io::ErrorKind::AddrInUse => Failure::ServerListener {
+                log_code: "listener_address_in_use",
+            },
             None => Failure::ServerFailed,
         }
     };
