@@ -1166,6 +1166,24 @@ fn task_close_with_a_result_explains_the_active_input_lease_in_both_languages() 
 }
 
 #[test]
+fn task_report_read_observation_timeout_keeps_the_retry_diagnostic() {
+    let failure = crate::formation::TaskReportsArgs::read_failure(
+        &Default::default(),
+        ClientError::MemberBinding(MemberBindingFailure::ObservationUnavailable),
+    );
+    let mut output = Vec::new();
+    crate::write_json(&mut output, &failure.report()).unwrap();
+    let report: serde_json::Value = serde_json::from_slice(&output).unwrap();
+    assert_eq!(report["code"], "client_unavailable");
+    assert_eq!(report["exit_code"], 8);
+    assert_eq!(
+        report["diagnostic"]["reason"],
+        "member_observation_unavailable"
+    );
+    assert_eq!(report["retry_safe"], true);
+}
+
+#[test]
 fn exhausted_reader_wait_keeps_readiness_guidance_when_seat_preparation_has_no_retry_command() {
     let failure = Failure::MemberConnection(ClientError::LedgerReaderDeadlineExceeded);
     let report = failure.report();
