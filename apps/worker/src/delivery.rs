@@ -5263,7 +5263,12 @@ pub(super) mod tests {
         let (worker, server) = connect_fixture_worker(
             std::iter::once(ack())
                 .chain(
-                    ["run_ended", "worker_delivery_connection_expired"].map(|code| {
+                    [
+                        "run_ended",
+                        "worker_delivery_connection_expired",
+                        "ledger_event_kind_unavailable",
+                    ]
+                    .map(|code| {
                         let body =
                             format!(r#"{{"code":"failed_precondition","message":"{code}"}}"#);
                         (
@@ -5290,8 +5295,9 @@ pub(super) mod tests {
         let expired = defer_capacity_offer(&worker, offer()).await.unwrap_err();
         assert_eq!(expired.code(), "worker_delivery_connection_expired");
         assert_eq!(defer_capacity_offer(&worker, offer()).await, Ok(()));
+        assert_eq!(defer_capacity_offer(&worker, offer()).await, Ok(()));
         let requests = server.await.unwrap();
-        assert_eq!(requests.len(), 4);
+        assert_eq!(requests.len(), 5);
         assert!(requests.iter().all(|request| request == &requests[0]));
     }
 
