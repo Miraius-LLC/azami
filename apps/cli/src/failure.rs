@@ -1604,6 +1604,22 @@ impl Failure {
                 approving: true,
                 ..
             } => "cli-error-code-enrollment-approval-authority-rejected".to_owned(),
+            #[cfg(windows)]
+            Self::Enrollment {
+                error: EnrollmentFailure::HttpsRequired,
+                ..
+            } => "cli-error-enrollment-https-required-windows".to_owned(),
+            #[cfg(windows)]
+            Self::CodeEnrollment {
+                error: CodeEnrollmentError::Unsupported,
+                approving: false,
+                ..
+            } => "cli-error-code-enrollment-unsupported-windows".to_owned(),
+            #[cfg(windows)]
+            Self::Enrollment {
+                error: EnrollmentFailure::WorkerOrigin,
+                ..
+            } => "cli-error-enrollment-worker-origin-changed-windows".to_owned(),
             Self::MissingOperatorCredential => "cli-repair-local-credential".to_owned(),
             Self::MessageLookupWithWriteInput => "cli-message-lookup-with-write-input".to_owned(),
             Self::InvalidTeamSelector { .. } => "cli-error-invalid-team-selector".to_owned(),
@@ -1692,8 +1708,21 @@ impl Failure {
             } if matches!(code, "target_session_ineligible" | "seat_binding_changed") => {
                 "cli-error-member-rebind-ineligible".to_owned()
             }
+            #[cfg(windows)]
+            Self::WorkerCredentialStore => "cli-error-worker-credential-store-windows".to_owned(),
+            #[cfg(windows)]
+            Self::WorkerEnrollmentMissing => {
+                "cli-error-worker-enrollment-missing-windows".to_owned()
+            }
+            #[cfg(windows)]
+            Self::WorkerSavedCredentialRejected => {
+                "cli-error-worker-saved-credential-rejected-windows".to_owned()
+            }
+            #[cfg(not(windows))]
             Self::WorkerCredentialStore => "cli-error-worker-credential-store".to_owned(),
+            #[cfg(not(windows))]
             Self::WorkerEnrollmentMissing => "cli-error-worker-enrollment-missing".to_owned(),
+            #[cfg(not(windows))]
             Self::WorkerSavedCredentialRejected => {
                 "cli-error-worker-saved-credential-rejected".to_owned()
             }
@@ -2438,6 +2467,8 @@ pub enum EnrollmentFailure {
     Override,
     #[error("The registration could not be saved or selected.")]
     Store,
+    #[error("Could not confirm the Worker credential in Credential Manager.")]
+    WorkerCredentialSave,
     #[error("The local credential slot is busy.")]
     Busy,
     #[error("The pending registration requests different scopes.")]
@@ -2464,6 +2495,9 @@ impl EnrollmentFailure {
             Self::HttpsRequired => ("enrollment_https_required", false, 2),
             Self::Override => ("enrollment_credential_override", false, 2),
             Self::Store => ("enrollment_store_unconfirmed", true, 5),
+            Self::WorkerCredentialSave => {
+                ("enrollment_worker_credential_save_unconfirmed", true, 5)
+            }
             Self::Busy => ("enrollment_slot_busy", true, 5),
             Self::PendingScope => ("enrollment_pending_scope", false, 5),
             Self::Replacement => ("enrollment_worker_replacement_required", false, 5),
