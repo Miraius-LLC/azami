@@ -364,6 +364,9 @@ cli-error-service-worker-path-empty = The invoking PATH contains no usable absol
 cli-error-service-configuration-invalid = The service configuration is invalid. Check absolute executable, configuration, and runtime paths.
 
 cli-error-service-definition-conflict = The service files or loaded job do not match the owned definition. Inspect them before making changes. If this service was installed with an older Worker start command, run azami worker uninstall with the old executable, then azami worker install with the new one. Do not edit the owned files to bypass this check.
+cli-error-service-directory-writable = Other users can write to { $path }. Use chmod go-w on this directory before retrying.
+cli-error-service-directory-not-private = The Worker state directory { $path } needs owner-only access. Set this directory to mode 0700 before retrying.
+cli-error-service-configuration-ancestor-unsafe = Azami cannot trust the configuration directory ancestor { $path }. Ask the administrator to check it, or set XDG_CONFIG_HOME to a trusted absolute directory you own.
 
 cli-error-service-start-failed = The service did not start. Inspect its status and retained logs before retrying.
 
@@ -494,6 +497,7 @@ cli-service-linger = Optional startup without login (changes account-wide linger
 cli-service-linux-login = Starts with the user manager; existing linger can allow startup without login. Does not respawn after a crash.
 cli-error-task-wait-timeout = No matching report was observed before the deadline.
 cli-task-wait-timeout-empty = The deadline passed. The last check found no readable open Tasks.
+cli-task-wait-position-unsaved = Could not save the Report position. Continue with the displayed --after cursor, or set XDG_STATE_HOME to a safe absolute path outside HOME for automatic continuation.
 cli-task-wait-timeout-open = The last check found open Tasks. No matching Report arrived before the timeout.
 cli-task-wait-timeout-unchecked = The deadline passed before the open Tasks could be checked.
 cli-task-wait-coordinator = Waiting without Task IDs requires the current coordinator seat. To wait from this seat, name a Task whose Reports you can read.

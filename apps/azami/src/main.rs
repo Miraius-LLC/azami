@@ -728,12 +728,11 @@ async fn run_with_context(
             match preparation {
                 Some((actor, ReportWaitStart::Match(report))) => {
                     args.actor = actor;
-                    let pending = checkpoint.and_then(|checkpoint| checkpoint.publish(&report));
-                    open_wait_checkpoint::check_stdout(pending.as_ref())
-                        .map_err(Failure::OutputFailed)?;
+                    let pending = open_wait_checkpoint::update(checkpoint, &report);
+                    open_wait_checkpoint::check_stdout(&pending).map_err(Failure::OutputFailed)?;
                     let mut output = io::stdout().lock();
                     args.write_open_match(*report, &mut output, json, language)?;
-                    return open_wait_checkpoint::finish(output, pending)
+                    return open_wait_checkpoint::finish(output, pending, language)
                         .map_err(Failure::OutputFailed);
                 }
                 Some((actor, ReportWaitStart::Reader(reader, open))) => {
@@ -930,8 +929,7 @@ async fn run_with_context(
             }
         };
         result.map_err(&classify)?;
-        open_wait_checkpoint::check_stdout(output.checkpoint.as_ref())
-            .map_err(Failure::OutputFailed)?;
+        open_wait_checkpoint::check_stdout(&output.checkpoint).map_err(Failure::OutputFailed)?;
         let mut stdout = io::stdout().lock();
         return publish_selected_output(
             &mut stdout,
@@ -942,7 +940,7 @@ async fn run_with_context(
             json,
         )
         .and_then(|()| {
-            open_wait_checkpoint::finish(stdout, output.checkpoint.take())
+            open_wait_checkpoint::finish(stdout, output.checkpoint.take(), language)
                 .map_err(Failure::OutputFailed)
         })
         .map_err(|error| match &output.recorded {
@@ -951,20 +949,19 @@ async fn run_with_context(
         });
     }
     result?;
-    open_wait_checkpoint::check_stdout(output.checkpoint.as_ref())
-        .map_err(Failure::OutputFailed)?;
+    open_wait_checkpoint::check_stdout(&output.checkpoint).map_err(Failure::OutputFailed)?;
     let mut stdout = io::stdout().lock();
     stdout
         .write_all(&output.bytes)
         .map_err(Failure::OutputFailed)?;
-    open_wait_checkpoint::finish(stdout, output.checkpoint).map_err(Failure::OutputFailed)
+    open_wait_checkpoint::finish(stdout, output.checkpoint, language).map_err(Failure::OutputFailed)
 }
 
 #[derive(Default)]
 struct CommandOutput {
     bytes: Vec<u8>,
     recorded: Option<azami_cli::RecordedWrite>,
-    checkpoint: Option<open_wait_checkpoint::PendingCheckpoint>,
+    checkpoint: open_wait_checkpoint::CheckpointUpdate,
 }
 
 fn publish_selected_output(
@@ -3598,7 +3595,7 @@ struct TaskWaitPreparation {
     deadline: tokio::time::Instant,
     reader: Option<TaskWaitReader>,
     open: Option<bool>,
-    checkpoint: Option<open_wait_checkpoint::Checkpoint>,
+    checkpoint: Option<io::Result<open_wait_checkpoint::Checkpoint>>,
 }
 
 async fn run_task_wait(
@@ -3606,7 +3603,7 @@ async fn run_task_wait(
     json: bool,
     language: azami_cli::Language,
     output: &mut Vec<u8>,
-    pending: &mut Option<open_wait_checkpoint::PendingCheckpoint>,
+    pending: &mut open_wait_checkpoint::CheckpointUpdate,
     mut binding: Option<MemberConnectionBinding>,
     preparation: TaskWaitPreparation,
 ) -> Result<(), Failure> {
@@ -3727,7 +3724,7 @@ async fn run_task_wait(
             hold_ms: azami_client::formation_entry::WAIT_HOLD_MS,
             ..Default::default()
         };
-        if let Some(checkpoint) = &checkpoint {
+        if let Some(Ok(checkpoint)) = &checkpoint {
             checkpoint.apply(&mut request);
         }
         let request = ReadCommand::from(request);
@@ -3757,7 +3754,7 @@ async fn run_task_wait(
             }
             other => args.open_wait_failure(other),
         })?;
-        *pending = checkpoint.and_then(|checkpoint| checkpoint.publish(&reply));
+        *pending = open_wait_checkpoint::update(checkpoint, &reply);
         return args.write_open_match(*reply, output, json, language);
     }
     let mut state = azami_cli::task_wait::TaskWaitState::new(args)?;

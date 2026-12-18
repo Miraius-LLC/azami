@@ -1340,7 +1340,7 @@ pub(super) async fn wait_reader(
     binding: &mut Option<MemberConnectionBinding>,
     expected_placement: Option<&str>,
     wait_deadline: Instant,
-    checkpoint: &mut Option<super::open_wait_checkpoint::Checkpoint>,
+    checkpoint: &mut Option<std::io::Result<super::open_wait_checkpoint::Checkpoint>>,
 ) -> Result<Option<(MemberArgs, azami_client::formation_entry::ReportWaitStart)>, Failure> {
     let open = args.tasks.is_empty();
     let first = open && expected_placement.is_none();
@@ -1418,7 +1418,7 @@ pub(super) async fn wait_reader(
                         args.progress,
                     );
                 }
-                if let Some(checkpoint) = checkpoint {
+                if let Some(Ok(checkpoint)) = checkpoint {
                     checkpoint.apply(&mut request);
                 }
                 Some(request)
