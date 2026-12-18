@@ -4229,6 +4229,7 @@ async fn wait_report_step<T>(
     .await
 }
 
+#[cfg(any(test, unix))]
 fn task_wait_preparation_failure(error: Failure, wait_deadline: tokio::time::Instant) -> Failure {
     let limited_by_wait = match &error {
         Failure::MemberPreparationTimedOut { deadline }

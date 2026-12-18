@@ -80,6 +80,7 @@ impl Checkpoint {
         );
     }
 
+    #[cfg(unix)]
     fn publish(self, response: &OpenTaskWait) -> Option<PendingCheckpoint> {
         let sequence = i64::try_from(response.report.as_option()?.sequence).ok()?;
         let history_proof = response.history_proof.as_slice().try_into().ok()?;
@@ -93,10 +94,14 @@ impl Checkpoint {
     }
 }
 
+#[cfg(unix)]
 pub(crate) struct PendingCheckpoint {
     checkpoint: Checkpoint,
     position: Position,
 }
+
+#[cfg(not(unix))]
+pub(crate) type PendingCheckpoint = std::convert::Infallible;
 
 pub(crate) type CheckpointUpdate = Option<io::Result<PendingCheckpoint>>;
 
@@ -105,7 +110,13 @@ pub(crate) fn update(
     response: &OpenTaskWait,
 ) -> CheckpointUpdate {
     match checkpoint? {
+        #[cfg(unix)]
         Ok(checkpoint) => checkpoint.publish(response).map(Ok),
+        #[cfg(not(unix))]
+        Ok(_) => {
+            let _ = response;
+            None
+        }
         Err(error) => Some(Err(error)),
     }
 }
