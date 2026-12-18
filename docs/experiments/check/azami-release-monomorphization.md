@@ -14,9 +14,9 @@ date = "2026-12-19"
 topic = "check"
 trial_kind = "size"
 title = "Share type-independent Formation RPC work"
-status = "Adopted"
-reason = "The split reduced the measured ELF by 38,352 bytes and retired instructions by 0.75–0.77% in opposite-order pairs. The client unit tests passed."
-revisit_when = "Repeat the matched release build if the RPC preparation path changes; measure dist or other targets separately before making claims about them."
+status = "On hold"
+reason = "The paired builds overlapped a separate reserved measurement. Retain the candidate and observations pending a rerun through the shared host's exclusive build queue."
+revisit_when = "After the other measurement ends, rerun matched A/A and A/B builds through the shared host's exclusive build queue."
 anchor = "follow-up-rpc"
 +++
 
@@ -188,14 +188,15 @@ available. Rerun the warm-up to completion before timing any sample.
 
 ## Follow-up conditions
 
-The reserved window ended before the restart. The host was 99.6% idle in a
-two-second observation immediately before restarting, with no other active
-compiler, test runner or instruction counter. The interrupted warm-up log
-was retained. The replacement warm-up completed in 44.24 s and is outside
-the sample set. The first A1 attempt ended when its SSH session disconnected,
-before it produced a time or counter result. Its logs were retained, and
-the comparison resumed from A1 using a detached job on the same host and
-target directory. The measured build command, excluding timing wrappers, was:
+The host was 99.6% idle in a two-second observation immediately before
+restarting. A later coordination notice confirmed another reserved
+measurement began during this run. The coordinator stopped the first A1
+attempt before it produced a time or counter result. The disconnect was
+the visible symptom. Its logs were retained, then the comparison restarted
+from A1 outside the exclusive build queue and overlapped the reserved
+measurement. The interrupted warm-up log was also retained. The replacement
+warm-up completed in 44.24 s and is outside the sample set. The measured
+build command, excluding timing wrappers, was:
 
 ```sh
 cargo build --locked --release --timings -p azami --bin azami -j 8
@@ -254,13 +255,17 @@ experiment processes remained and verifying the retained checksums.
 
 ## Follow-up decision
 
-Adopt `64d50cb229ac3074a49c0bac35934448f1ef9ebd`. Transport preparation
+Hold candidate `64d50cb229ac3074a49c0bac35934448f1ef9ebd` for a queued rerun.
+Transport preparation
 and failure classification now use concrete functions in
 `packages/client/src/lib.rs:2611` and `:2810`. The generic wrapper prepares
 the call, awaits the typed response within the same deadline and delegates a
 failure. The classifier accepts a borrowed callback without a new callback
-allocation. The reductions in executable size and retired instructions
-clear the registered criteria, and the existing client tests pass.
+allocation. The first decision was to adopt based on the smaller executable,
+fewer retired instructions and passing client tests. The later overlap
+notice supersedes that decision. The sizes and test outcomes remain
+observations from this run. Its timing and counter readings are retained for
+traceability pending a comparable run through the exclusive queue.
 
 - Leave `write_json` alone for this trial. The symbol total includes the
   distinct typed serializers, and newline handling is small.
@@ -272,7 +277,8 @@ clear the registered criteria, and the existing client tests pass.
 
 ## Follow-up revisit conditions
 
-Repeat the paired Linux release build if the RPC preparation contract or
-compiler profile changes. Collect a separate matched baseline before
-making size or performance claims about another architecture or packaged
-profile.
+After the other measurement ends, check the host immediately before running
+and use `run-heavy-check` for the paired Linux release build. Repeat the
+existing client tests in the same queued workload. Collect a separate
+matched baseline before making size or performance claims about another
+architecture or packaged profile.
