@@ -363,7 +363,9 @@ cli-error-service-worker-path-empty = この端末の PATH には利用できる
 cli-error-service-configuration-invalid = サービスの設定が正しくありません。実行ファイル、設定、実行時ファイルの絶対パスを確認してください。
 
 cli-error-service-definition-conflict = サービスのファイルまたは登録内容が所有記録と一致しません。変更する前に確認してください。旧起動コマンドで登録した場合は、旧版で azami worker uninstall、新版で azami worker install を実行してください。この確認を避けるために登録ファイルを編集しないでください。
-cli-error-service-directory-writable = 他のユーザーが { $path } に書き込めます。このディレクトリのグループとその他の書き込み権限を外してから再実行してください。自分の HOME なら chmod 0755 または chmod 0700 で変更できます。
+cli-error-service-directory-writable = 他のユーザーが { $path } に書き込めます。このディレクトリに chmod go-w を使い、グループとその他の書き込み権限を外してから再実行してください。
+cli-error-service-directory-not-private = Worker の状態ディレクトリ { $path } には所有者専用の権限が必要です。このディレクトリを 0700 に変更してから再実行してください。
+cli-error-service-configuration-ancestor-unsafe = 設定ディレクトリの上位にある { $path } を信頼できません。管理者に確認を依頼するか、自分が所有する信頼できるディレクトリを絶対パスで XDG_CONFIG_HOME に指定してください。
 
 cli-error-service-start-failed = サービスが起動しませんでした。再実行する前に状態と保存されたログを確認してください。
 

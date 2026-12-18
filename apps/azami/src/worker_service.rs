@@ -291,13 +291,17 @@ fn safe_path(path: &Path, uid: u32, directory: bool, private: bool) -> Result<bo
     {
         return Err(Error::DefinitionConflict);
     }
-    if directory && !private && metadata.mode() & 0o022 != 0 {
-        return Err(Error::DirectoryWritable {
-            path: format!("{path:?}"),
-        });
-    }
     if metadata.mode() & if private { 0o077 } else { 0o022 } != 0 {
-        return Err(Error::DefinitionConflict);
+        return Err(if directory {
+            let path = format!("{path:?}");
+            if private {
+                Error::DirectoryNotPrivate { path }
+            } else {
+                Error::DirectoryWritable { path }
+            }
+        } else {
+            Error::DefinitionConflict
+        });
     }
     Ok(true)
 }
@@ -488,10 +492,20 @@ fn validate_paths(paths: &Paths) -> Result<(), Error> {
                 }
                 if let Ok(metadata) = fs::symlink_metadata(ancestor) {
                     let owner = metadata.uid();
+                    let unsafe_ancestor = || Error::ConfigurationAncestorUnsafe {
+                        path: format!("{ancestor:?}"),
+                    };
                     if owner != paths.uid && owner != 0 {
-                        return Err(Error::DefinitionConflict);
+                        return Err(unsafe_ancestor());
                     }
-                    safe_path(ancestor, owner, true, false)?;
+                    safe_path(ancestor, owner, true, false).map_err(|error| match error {
+                        Error::DefinitionConflict | Error::DirectoryWritable { .. }
+                            if owner != paths.uid =>
+                        {
+                            unsafe_ancestor()
+                        }
+                        other => other,
+                    })?;
                 }
                 continue;
             }
