@@ -408,7 +408,10 @@ mod tests {
     use std::cell::{Cell, RefCell};
 
     fn fixture() -> (tempfile::TempDir, Paths, Plan) {
-        let temp = tempfile::tempdir().unwrap();
+        let temp = tempfile::Builder::new()
+            .permissions(fs::Permissions::from_mode(0o700))
+            .tempdir()
+            .unwrap();
         let home = fs::canonicalize(temp.path()).unwrap();
         let paths = Paths::linux(home.clone(), nix::unistd::Uid::effective().as_raw());
         let plan = Plan {

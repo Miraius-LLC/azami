@@ -8,6 +8,14 @@ use std::{
 
 const KEY: &str = "wait";
 
+fn private_fixture() -> tempfile::TempDir {
+    // Checkpoints reject writable ancestors, including an arbitrary TMPDIR.
+    tempfile::Builder::new()
+        .permissions(Permissions::from_mode(0o700))
+        .tempdir_in("/tmp")
+        .unwrap()
+}
+
 fn state_home(fixture: &tempfile::TempDir) -> PathBuf {
     fixture.path().canonicalize().unwrap().join("state")
 }
@@ -42,7 +50,7 @@ fn flush_failure_keeps_the_previous_position_and_concurrent_updates_are_preserve
         }
     }
 
-    let fixture = tempfile::tempdir().unwrap();
+    let fixture = private_fixture();
     let state_home = state_home(&fixture);
     finish(Vec::new(), Some(pending(&state_home, 1))).unwrap();
     assert!(finish(Unflushable, Some(pending(&state_home, 2))).is_err());
@@ -56,7 +64,7 @@ fn flush_failure_keeps_the_previous_position_and_concurrent_updates_are_preserve
 
 #[test]
 fn rejects_symlinked_or_writable_ancestors_and_non_private_files() {
-    let fixture = tempfile::tempdir().unwrap();
+    let fixture = private_fixture();
     let state_home = state_home(&fixture);
     pending(&state_home, 1).save().unwrap();
     let alias = state_home.with_extension("alias");
@@ -85,7 +93,7 @@ fn rejects_symlinked_or_writable_ancestors_and_non_private_files() {
 
 #[test]
 fn refuses_fifo_lock_on_load_and_save() {
-    let fixture = tempfile::tempdir().unwrap();
+    let fixture = private_fixture();
     let state_home = state_home(&fixture);
     let pending = pending(&state_home, 1);
     let lock = state_home.join("azami/open-task-wait/wait.lock");
