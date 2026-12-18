@@ -2,8 +2,8 @@
 
 ### Requirement: Refuse unavailable local protected state on Windows
 
-Windows invocations outside the supported manual Worker protected-state path
-SHALL report `local_protected_state_unsupported`, exit 69, and
+On Windows, a valid invocation requiring protected local state outside the
+supported manual Worker path SHALL report `local_protected_state_unsupported`, exit 69, and
 `retry_safe: false` in terminal and JSON. Refusal SHALL preserve existing
 state and precede terminal checks, input, backend access, locks, file
 changes, RPCs and credential fallback once the unsupported operation is
