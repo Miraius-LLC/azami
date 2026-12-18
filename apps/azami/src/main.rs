@@ -4350,7 +4350,7 @@ mod task_wait_deadline_tests {
                     run: "run:test".into(),
                     as_member: "lead".into(),
                 },
-                tasks: (0..count).map(|i| format!("task:{i}")).collect(),
+                tasks: Vec::from_fn(count, |i| format!("task:{i}")),
                 timeout: 26,
                 progress: false,
                 after: None,
@@ -4459,7 +4459,7 @@ mod task_wait_deadline_tests {
                 run: "run:test".into(),
                 as_member: "lead".into(),
             },
-            tasks: (0..8).map(|i| format!("task:{i}")).collect(),
+            tasks: Vec::from_fn(8, |i| format!("task:{i}")),
             timeout: 30,
             progress: false,
             after: Some(

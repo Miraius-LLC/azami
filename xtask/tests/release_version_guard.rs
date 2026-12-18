@@ -272,7 +272,7 @@ mod unix {
         script
             .lines()
             .take_while(|line| line.is_empty() || line.starts_with("          "))
-            .map(|line| line.strip_prefix("          ").unwrap_or(line))
+            .map(|line| line.trim_prefix("          "))
             .collect::<Vec<_>>()
             .join("\n")
     }

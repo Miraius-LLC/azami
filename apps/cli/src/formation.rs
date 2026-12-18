@@ -1422,7 +1422,7 @@ impl ReportArgs {
         if let Failure::SelectedActor { mode, error } = failure {
             return Failure::SelectedActor {
                 mode,
-                error: Box::new(self.selection_failure(*error)),
+                error: Box::map(error, |error| self.selection_failure(error)),
             };
         }
         let error = match &failure {
