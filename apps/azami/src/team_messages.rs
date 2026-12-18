@@ -1,22 +1,30 @@
 //! Local stdin, seat selection and presentation for Message commands.
 
 use azami_cli::team_messages::{MESSAGE_BODY_LIMIT, MessageBodyError};
-use azami_cli::team_messages::{
-    MessageCommand, MessageFailure, escape_body, message_failure, render,
-};
+use azami_cli::team_messages::{MessageCommand, message_failure};
+#[cfg(any(test, unix))]
+use azami_cli::team_messages::{MessageFailure, escape_body, render};
+use azami_client::team_messages::MessageCallError;
+#[cfg(any(test, unix))]
 use azami_client::team_messages::{
-    CoordinatorAnnouncementReceipt, LookupTeamMessage, MessageCallError, PrepareTeamMessage,
-    ReadTeamMessage, TeamMessageRequest, prepare_team_message::Destination,
-    team_message_request::Action, team_message_response::Result as WireResult,
+    CoordinatorAnnouncementReceipt, TeamMessagePage, TeamMessageReceipt,
 };
-use azami_client::team_messages::{TeamMessagePage, TeamMessageReceipt};
+#[cfg(unix)]
+use azami_client::team_messages::{
+    LookupTeamMessage, PrepareTeamMessage, ReadTeamMessage, TeamMessageRequest,
+    prepare_team_message::Destination, team_message_request::Action,
+    team_message_response::Result as WireResult,
+};
+#[cfg(any(test, unix))]
 use serde_json::{Value, json};
+#[cfg(unix)]
 use sha2::{Digest as _, Sha256};
 use std::io::{IsTerminal as _, Read as _};
 
 use super::*;
 
 const WRITE_HELP: &str = "azami message write --help";
+#[cfg(any(test, unix))]
 const READ_HELP: &str = "azami message read --help";
 
 pub(super) async fn run(
@@ -360,6 +368,7 @@ async fn shared_read(
     Ok((actor, result))
 }
 
+#[cfg(unix)]
 fn message_seat_failure(error: Failure) -> Failure {
     match error {
         Failure::MemberConnection(ClientError::MemberBinding(
@@ -391,6 +400,7 @@ fn announcement_lookup_id<'a>(
         .ok_or_else(|| message_failure(ClientError::ProtocolIncompatible.into(), WRITE_HELP))
 }
 
+#[cfg(any(test, unix))]
 fn lookup_command(team: &str, command: &str) -> String {
     format!(
         "azami message write --team={} -c {} </dev/null",
@@ -399,6 +409,7 @@ fn lookup_command(team: &str, command: &str) -> String {
     )
 }
 
+#[cfg(any(test, unix))]
 fn write_failure(
     error: MessageCallError,
     inspect: &str,
@@ -430,6 +441,7 @@ fn write_failure(
     })
 }
 
+#[cfg(unix)]
 fn lookup_failure(error: MessageCallError, command: &str) -> Failure {
     let next = match error {
         MessageCallError::Pending { .. }
@@ -500,6 +512,7 @@ fn read_body(input: impl io::Read) -> Result<String, Failure> {
     Ok(body)
 }
 
+#[cfg(any(test, unix))]
 fn message_metadata_json(receipt: &TeamMessageReceipt) -> Value {
     let mut result = json!({
         "message_id": receipt.message_id,
@@ -517,6 +530,7 @@ fn message_metadata_json(receipt: &TeamMessageReceipt) -> Value {
     result
 }
 
+#[cfg(any(test, unix))]
 fn notice_label(state: &str, reason: Option<&str>, short: bool) -> String {
     let state = match state {
         "pending" => "pending",
@@ -545,6 +559,7 @@ fn notice_label(state: &str, reason: Option<&str>, short: bool) -> String {
     }
 }
 
+#[cfg(any(test, unix))]
 fn notice_status(state: &str) -> &'static str {
     match state {
         "received" | "turn_started" => "delivered",
@@ -557,10 +572,12 @@ fn notice_status(state: &str) -> &'static str {
     }
 }
 
+#[cfg(any(test, unix))]
 fn notice_needs_follow_up(state: &str) -> bool {
     matches!(notice_status(state), "held" | "not_delivered" | "unknown")
 }
 
+#[cfg(any(test, unix))]
 fn add_notice_json(result: &mut Value, state: &str, reason: Option<&str>) {
     result["notice_state"] = json!(state);
     if let Some(reason) = reason {
@@ -569,6 +586,7 @@ fn add_notice_json(result: &mut Value, state: &str, reason: Option<&str>) {
     result["notice_status"] = json!(notice_status(state));
 }
 
+#[cfg(unix)]
 fn write_announcement(
     receipt: &CoordinatorAnnouncementReceipt,
     json: bool,
@@ -585,6 +603,7 @@ fn write_announcement(
         })
 }
 
+#[cfg(any(test, unix))]
 fn render_announcement(
     mut output: impl Write,
     receipt: &CoordinatorAnnouncementReceipt,
@@ -666,6 +685,7 @@ fn render_announcement(
     Ok(())
 }
 
+#[cfg(unix)]
 fn write_receipt(
     receipt: &TeamMessageReceipt,
     json: bool,
@@ -734,6 +754,7 @@ fn write_receipt(
         })
 }
 
+#[cfg(any(test, unix))]
 fn write_page(
     mut output: impl Write,
     page: &TeamMessagePage,

@@ -8,9 +8,9 @@ use std::{
 };
 
 use azami_application::{InitialSeating, RunCommand, RunLifecycle, RunPrincipal, SeatingCommand};
-use azami_client::{
-    Client, ClientError, ConnectedWorker, Credential, MemberBindingFailure, WorkerHandshake,
-};
+#[cfg(unix)]
+use azami_client::MemberBindingFailure;
+use azami_client::{Client, ClientError, ConnectedWorker, Credential, WorkerHandshake};
 #[cfg(unix)]
 use azami_config::{CredentialScope, CredentialStore, CredentialTarget, OsKeyring};
 use azami_formation::{
@@ -147,19 +147,34 @@ async fn worker_cutover_proceeds_with_only_closed_task_reservations() {
             .is_none()
     );
 
-    worker
-        .retire_delivery_generation("activation", WorkerRetirementAction::Pause)
-        .await
-        .unwrap();
+    #[cfg(unix)]
+    {
+        worker
+            .retire_delivery_generation("activation", WorkerRetirementAction::Pause)
+            .await
+            .unwrap();
+        assert_eq!(
+            worker
+                .retire_delivery_generation("activation", WorkerRetirementAction::Seal)
+                .await,
+            Err(ClientError::WorkerRetirement(
+                WorkerRetirementRefusal::PendingEvidence
+            )),
+            "the open Task's pending reservation must still block retirement"
+        );
+    }
+    #[cfg(not(unix))]
     assert_eq!(
         worker
-            .retire_delivery_generation("activation", WorkerRetirementAction::Seal)
+            .retire_delivery_generation("activation", WorkerRetirementAction::Pause)
             .await,
         Err(ClientError::WorkerRetirement(
-            WorkerRetirementRefusal::PendingEvidence
-        )),
-        "the open Task's pending reservation must still block retirement"
+            WorkerRetirementRefusal::Unsupported
+        ))
     );
+    let retirement_ready =
+        || storage.delivery_retirement_ready(&node, worker.generation(), || Ok(()));
+    assert!(!retirement_ready().await.unwrap());
 
     let principal = RunPrincipal::Member {
         placement_event: None,
@@ -203,7 +218,9 @@ async fn worker_cutover_proceeds_with_only_closed_task_reservations() {
     assert!(closed.projection.task(&task).unwrap().is_closed());
     assert!(closed.projection.delivery_is_pending(&delivery));
     let before_cutover = storage.read_run_events(&run).await.unwrap();
+    assert!(retirement_ready().await.unwrap());
 
+    #[cfg(unix)]
     worker
         .retire_delivery_generation("activation", WorkerRetirementAction::Seal)
         .await
@@ -1439,6 +1456,7 @@ fn managed_worker_probe_advertises_v1_to_an_old_host() {
     }
 }
 
+#[cfg(unix)]
 fn receipt_server_binary() -> &'static Path {
     Path::new(env!("CARGO_BIN_EXE_azami"))
 }

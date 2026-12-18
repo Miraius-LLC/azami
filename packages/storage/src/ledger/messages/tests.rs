@@ -200,18 +200,30 @@ async fn send(storage: &Storage, seat: &Seat, route: MessageRoute, body: &str) -
         .receipt
 }
 
-#[tokio::test]
-async fn sqlite_message_storage_contract() {
-    let dir = tempfile::tempdir().unwrap();
-    let storage = Storage::connect(&format!(
-        "sqlite://{}?mode=rwc",
-        dir.path().join("message.sqlite").display()
-    ))
-    .await
-    .unwrap();
-    // The shared contract holds several large ledger futures across polls.
-    // Keep its state out of the enclosing test's stack frame.
-    Box::pin(contract(storage)).await;
+#[test]
+fn sqlite_message_storage_contract() {
+    // The debug build polls several nested ledger futures on this test thread.
+    std::thread::Builder::new()
+        .stack_size(8 * 1024 * 1024)
+        .spawn(|| {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(async {
+                    let dir = tempfile::tempdir().unwrap();
+                    let storage = Storage::connect(&format!(
+                        "sqlite://{}?mode=rwc",
+                        dir.path().join("message.sqlite").display()
+                    ))
+                    .await
+                    .unwrap();
+                    Box::pin(contract(storage)).await;
+                });
+        })
+        .unwrap()
+        .join()
+        .unwrap();
 }
 
 #[tokio::test]

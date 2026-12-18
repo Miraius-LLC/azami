@@ -452,23 +452,34 @@ pub fn publish_user_config_if_current(
     original: Option<&str>,
     publish: impl FnOnce() -> io::Result<()>,
 ) -> io::Result<()> {
-    let parent = path
-        .parent()
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "Invalid configuration path"))?;
-    let directory = fs::File::open(parent)?;
-    directory.lock()?;
-    let current = match fs::read_to_string(path) {
-        Ok(contents) => Some(contents),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
-        Err(error) => return Err(error),
-    };
-    if current.as_deref() != original {
-        return Err(io::Error::new(
-            io::ErrorKind::WouldBlock,
-            "User configuration changed while preparing the update. Review it and retry.",
-        ));
+    #[cfg(not(unix))]
+    {
+        let _ = (path, original, publish);
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "Publishing staged configuration requires directory locking.",
+        ))
     }
-    publish()
+    #[cfg(unix)]
+    {
+        let parent = path.parent().ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidInput, "Invalid configuration path")
+        })?;
+        let directory = fs::File::open(parent)?;
+        directory.lock()?;
+        let current = match fs::read_to_string(path) {
+            Ok(contents) => Some(contents),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+            Err(error) => return Err(error),
+        };
+        if current.as_deref() != original {
+            return Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "User configuration changed while preparing the update. Review it and retry.",
+            ));
+        }
+        publish()
+    }
 }
 
 /// Load the policy relative to a Git root already identified by the host.

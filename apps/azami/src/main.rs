@@ -648,6 +648,7 @@ async fn run_with_context(
     worker_output: &mut worker_output::WorkerOutput,
 ) -> Result<(), Failure> {
     let mut binding = None;
+    #[cfg(unix)]
     let mut report_input = None;
     #[cfg(unix)]
     if let Command::Member(azami_cli::member_current::MemberCommand::Rebind(args)) = &command {
@@ -759,7 +760,10 @@ async fn run_with_context(
             }
         };
         #[cfg(not(unix))]
-        let (reader, open) = (None, None);
+        let (reader, open) = {
+            let _ = args;
+            (None, None)
+        };
         Some(TaskWaitPreparation {
             deadline,
             reader,
@@ -917,6 +921,7 @@ async fn run_with_context(
         language_option,
         FormationDispatch {
             binding,
+            #[cfg(unix)]
             report_input,
             wait,
         },
@@ -1022,6 +1027,7 @@ fn publish_selected_output(
 
 struct FormationDispatch {
     binding: Option<MemberConnectionBinding>,
+    #[cfg(unix)]
     report_input: Option<String>,
     wait: Option<TaskWaitPreparation>,
 }
@@ -1042,6 +1048,7 @@ async fn run_command(
     } = output;
     let FormationDispatch {
         mut binding,
+        #[cfg(unix)]
         report_input,
         wait,
     } = formation;
@@ -1795,7 +1802,6 @@ async fn write_pane_contexts(
     json: bool,
     language: Language,
 ) -> Result<(), Failure> {
-    let mut contexts = Vec::new();
     let mut terminal = Vec::new();
     if operator {
         let client = configured_operator_client().map_err(|error| Failure::SelectedActor {
@@ -1825,6 +1831,7 @@ async fn write_pane_contexts(
         };
         #[cfg(unix)]
         {
+            let mut contexts = Vec::new();
             let prepared = formation_entry::contexts(
                 None,
                 azami_client::formation_entry::Intent::PaneList,
@@ -1842,16 +1849,16 @@ async fn write_pane_contexts(
                     .map_err(|error| error.for_member(&actor))?;
                 append_scoped_context(&actor, bytes, json, &mut contexts, &mut terminal)?;
             }
+            if json {
+                return serde_json::to_writer(
+                    output,
+                    &serde_json::json!({"result":{"contexts":contexts}}),
+                )
+                .map_err(|error| Failure::OutputFailed(io::Error::other(error)));
+            }
         }
         #[cfg(not(unix))]
         return Err(classify(unsupported_seated_list()));
-        if json {
-            return serde_json::to_writer(
-                output,
-                &serde_json::json!({"result":{"contexts":contexts}}),
-            )
-            .map_err(|error| Failure::OutputFailed(io::Error::other(error)));
-        }
     }
     output.write_all(&terminal).map_err(Failure::OutputFailed)
 }
@@ -3960,6 +3967,8 @@ impl TaskWaitChannel {
             execute_formation_entry_request::Command,
             execute_formation_entry_response::Result as Reply,
         };
+        #[cfg(not(unix))]
+        let _ = deadline;
         match self {
             #[cfg(unix)]
             Self::Prepared(reader) => reader.read_wait(command, deadline).await,
@@ -4220,6 +4229,7 @@ async fn wait_report_step<T>(
     .await
 }
 
+#[cfg(any(test, unix))]
 fn task_wait_preparation_failure(error: Failure, wait_deadline: tokio::time::Instant) -> Failure {
     let limited_by_wait = match &error {
         Failure::MemberPreparationTimedOut { deadline }

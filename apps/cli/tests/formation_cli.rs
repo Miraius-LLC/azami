@@ -103,8 +103,8 @@ fn uses_the_enrolled_client_for_the_resolved_origin_only() {
     {
         let failure = operator_client(&settings, &store, None, None, true)
             .err()
-            .unwrap()
-            .report();
+            .unwrap();
+        let failure = failure.report();
         assert_eq!(failure.code, "local_protected_state_unsupported");
         assert_eq!(failure.exit_code, 69);
         assert!(!failure.retry_safe);

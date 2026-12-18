@@ -638,8 +638,9 @@ async fn shutdown_during_capacity_report_ends_the_connection_after_delivery_comp
     assert_eq!(report.await, Err(ClientError::OutcomeUnknown));
 }
 
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 #[tokio::test]
-async fn a_delivery_local_begin_refusal_does_not_override_eof() {
+async fn begin_delivery_input_returns_a_typed_destination_refusal() {
     let (worker, server) = crate::delivery::tests::connect_fixture_worker(vec![(
         "/azami.v1.WorkerService/BeginDeliveryInput",
         "400 Bad Request",
@@ -652,6 +653,31 @@ async fn a_delivery_local_begin_refusal_does_not_override_eof() {
         .await
         .unwrap_err();
     assert!(delivery_refused(&refusal));
+    assert_eq!(refusal.code(), "delivery_destination_changed");
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn a_delivery_local_refusal_does_not_override_eof() {
+    // Obtain the same typed rejection over the portable pre-admission RPC.
+    let (worker, server) = crate::delivery::tests::connect_fixture_worker(vec![(
+        "/azami.v1.WorkerService/ReportDeliveryDeferral",
+        "400 Bad Request",
+        "application/json",
+        br#"{"code":"failed_precondition","message":"delivery_destination_changed"}"#.to_vec(),
+    )])
+    .await;
+    let refusal = worker
+        .report_delivery_deferral(azami_client::ReportDeliveryDeferralRequest {
+            command_id: "worker-deferred:delivery".into(),
+            delivery_id: "delivery".into(),
+            reason: azami_client::DeliveryDeferralReason::WorkerAtCapacity.into(),
+            ..Default::default()
+        })
+        .await
+        .unwrap_err();
+    assert!(delivery_refused(&refusal));
+    assert_eq!(refusal.code(), "delivery_destination_changed");
     let result = interrupted_delivery_result(Err(ClientError::Unavailable), Err(refusal));
     assert_eq!(result, Err(ClientError::Unavailable));
     server.await.unwrap();

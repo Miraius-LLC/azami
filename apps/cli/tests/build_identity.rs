@@ -135,7 +135,7 @@ fn main() {
             "{}",
             String::from_utf8_lossy(&output.stderr)
         );
-        let fresh = String::from_utf8(output.stdout)
+        let artifact = String::from_utf8(output.stdout)
             .unwrap()
             .lines()
             .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
@@ -143,12 +143,10 @@ fn main() {
                 value["reason"] == "compiler-artifact"
                     && value["target"]["name"] == "identity-fixture"
             })
-            .unwrap()["fresh"]
-            .as_bool()
             .unwrap();
-        let output = isolated_command(root.join("target/debug/identity-fixture"))
-            .output()
-            .unwrap();
+        let fresh = artifact["fresh"].as_bool().unwrap();
+        let executable = artifact["executable"].as_str().unwrap();
+        let output = isolated_command(executable).output().unwrap();
         (fresh, String::from_utf8(output.stdout).unwrap())
     };
     assert!(
