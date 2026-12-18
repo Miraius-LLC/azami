@@ -3,6 +3,7 @@
 use std::{
     collections::VecDeque,
     net::{SocketAddr, TcpListener},
+    os::unix::fs::{DirBuilderExt as _, PermissionsExt as _},
     path::{Path, PathBuf},
     process::{ExitStatus, Stdio},
     sync::{Arc, Mutex},
@@ -62,13 +63,20 @@ impl Fixture {
         traced: bool,
         reader_lifetime_ms: Option<u64>,
     ) -> Self {
-        let directory = tempfile::tempdir_in("/tmp").unwrap();
+        // Task wait checks the permissions of every checkpoint ancestor.
+        let directory = tempfile::Builder::new()
+            .permissions(std::fs::Permissions::from_mode(0o700))
+            .tempdir_in("/tmp")
+            .unwrap();
         let api = TcpListener::bind("127.0.0.1:0").unwrap();
         let health = TcpListener::bind("127.0.0.1:0").unwrap();
         let (address, health_address) = (api.local_addr().unwrap(), health.local_addr().unwrap());
         let path = directory.path();
         std::fs::create_dir_all(path.join("config/azami")).unwrap();
-        std::fs::create_dir_all(path.join("home")).unwrap();
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(path.join("home"))
+            .unwrap();
         std::fs::create_dir_all(path.join("runtime")).unwrap();
         let configuration = path.join("server.toml");
         let database = path.join("fixture.sqlite");
@@ -6901,7 +6909,12 @@ fn managed_fixture_socket_name(_config: &Path, pid: u32) -> PathBuf {
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 async fn managed_fixture_child(fixture: &Fixture, session: &str) -> ManagedFixtureChild {
     let config = fixture.directory.path().join("claude");
-    std::fs::create_dir_all(config.join("sessions")).unwrap();
+    // Keep Claude's registration records inside a private sessions directory.
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(config.join("sessions"))
+        .unwrap();
     let mut process = fixture_command(fixture.directory.path(), &std::env::current_exe().unwrap())
         .args(["--exact", "managed_claude_native_peer_entry"])
         .env("CLAUDE_CONFIG_DIR", &config)
@@ -6929,8 +6942,6 @@ async fn managed_fixture_child(fixture: &Fixture, session: &str) -> ManagedFixtu
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 #[tokio::test]
 async fn managed_claude_native_peer_entry() {
-    use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
-
     let Ok(session) = std::env::var("AZAMI_FIXTURE_NATIVE_SESSION") else {
         return;
     };

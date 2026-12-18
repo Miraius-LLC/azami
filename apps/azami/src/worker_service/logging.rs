@@ -322,7 +322,10 @@ mod tests {
 
     #[test]
     fn subprocess_preserves_early_failure_and_final_lines() {
-        let home = tempfile::tempdir().unwrap();
+        let home = tempfile::Builder::new()
+            .permissions(fs::Permissions::from_mode(0o700))
+            .tempdir()
+            .unwrap();
         let paths = Paths::new(
             home.path().to_owned(),
             nix::unistd::Uid::effective().as_raw(),
