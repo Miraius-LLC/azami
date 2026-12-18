@@ -114,12 +114,8 @@ pub fn member_client(
 /// Resolve the protected trust anchors for this exact HTTPS origin.
 pub fn provisioned_ca(origin: &str) -> Result<Option<CaCertificates>, crate::TrustFailure> {
     let xdg = std::env::var_os("XDG_CONFIG_HOME");
-    let home = std::env::var_os("HOME");
-    let path = worker_trust_path(
-        xdg.as_deref().map(Path::new),
-        home.as_deref().map(Path::new),
-        origin,
-    );
+    let home = azami_config::user_home_from(|key| std::env::var_os(key));
+    let path = worker_trust_path(xdg.as_deref().map(Path::new), home.as_deref(), origin);
     #[cfg(windows)]
     {
         for slot in path

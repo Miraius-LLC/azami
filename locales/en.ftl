@@ -1229,6 +1229,7 @@ cli-error-enrollment-slot-busy = Wait for the other registration using this loca
 cli-error-enrollment-pending-scope = Resume the registration with the original scopes and replacement option.
 cli-error-enrollment-worker-replacement-required = Review the existing Worker registration. Use --replace to keep its Node and replace its credential.
 cli-error-enrollment-worker-origin-changed = The saved Worker belongs to another Server. To replace that registration, use legacy Worker join with --replace and a pairing input.
+cli-error-enrollment-worker-origin-changed-windows = The saved Worker belongs to another Server. Set the configured Server URL to the original registration origin, or clear the Server URL overrides to use the saved origin. Then start the Worker.
 cli-error-enrollment-worker-identity-unconfirmed = Verify the existing Worker enrollment before replacing its credential.
 cli-error-enrollment-inactive = The Server did not activate this registration.
 cli-error-enrollment-code-expired = The approval code expired. To request a new code, repeat the registration command.

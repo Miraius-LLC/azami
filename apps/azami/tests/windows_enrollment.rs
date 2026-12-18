@@ -382,9 +382,17 @@ async fn missing_each_enrollment_capability_preserves_windows_cli_state() {
             .lock()
             .unwrap()
             .retain(|&id| id != capability);
+        let target = fixture.target();
+        assert!(OsKeyring.read(&target).unwrap().is_none());
         for seeded in [false, true] {
             if seeded {
                 fixture.seed(BEARER).await;
+                fs::write(
+                    fixture.peer.worker_dir.join("worker-origin"),
+                    &fixture.peer.origin,
+                )
+                .unwrap();
+                OsKeyring.write(&target, &OLD.into()).unwrap();
             }
             let before = snapshot(&fixture.peer.worker_dir);
             let held_pending_lock = seeded.then(|| {
@@ -417,9 +425,41 @@ async fn missing_each_enrollment_capability_preserves_windows_cli_state() {
             );
             fixture.peer.calls.lock().unwrap().clear();
             assert_eq!(snapshot(&fixture.peer.worker_dir), before);
-            assert!(OsKeyring.read(&fixture.target()).unwrap().is_none());
+            let saved = OsKeyring.read(&target).unwrap();
+            assert_eq!(
+                saved.as_ref().map(|secret| secret.expose_secret()),
+                seeded.then_some(OLD)
+            );
         }
     }
+}
+
+#[tokio::test]
+async fn windows_origin_mismatch_guides_the_worker_back_to_its_saved_origin() {
+    let fixture = Fixture::new(None, false).await;
+    let saved = fixture.peer.worker_dir.join("worker-origin");
+    let saved_origin = "https://original.example.test";
+    fs::write(&saved, saved_origin).unwrap();
+    let (exit, diagnostic) = fixture.join().await;
+    assert_eq!(exit.code(), Some(5), "{diagnostic}");
+    assert!(
+        diagnostic.starts_with("enrollment_worker_origin_changed:"),
+        "{diagnostic}"
+    );
+    assert!(diagnostic.contains("registration origin"), "{diagnostic}");
+    assert!(
+        diagnostic.contains("next: azami worker start"),
+        "{diagnostic}"
+    );
+    assert!(
+        !diagnostic.contains("--replace") && !diagnostic.contains("legacy"),
+        "{diagnostic}"
+    );
+    assert_eq!(fs::read_to_string(saved).unwrap(), saved_origin);
+    assert_eq!(
+        *fixture.peer.calls.lock().unwrap(),
+        [HANDSHAKE_SERVICE_HANDSHAKE_SPEC.procedure]
+    );
 }
 
 #[tokio::test]

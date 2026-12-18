@@ -256,19 +256,19 @@ pub(crate) async fn register(
                 "azami operator save --help".to_owned()
             }
         } else if matches!(error, Error::Local(LocalError::WorkerOrigin)) {
-            origin_hint.map_or_else(
-                || "azami worker join --help".into(),
-                |origin| {
-                    if cfg!(windows) {
-                        Scopes::Worker.command(&origin, true)
-                    } else {
+            if cfg!(windows) {
+                "azami worker start".to_owned()
+            } else {
+                origin_hint.map_or_else(
+                    || "azami worker join --help".into(),
+                    |origin| {
                         format!(
                             "azami worker join {} --replace",
                             azami_cli::quote_shell_word(&origin)
                         )
-                    }
-                },
-            )
+                    },
+                )
+            }
         } else {
             next
         };

@@ -151,6 +151,37 @@ async fn explicit_operator_preserves_matching_private_trust_and_missing_token_di
 }
 
 #[tokio::test]
+async fn explicit_operator_checks_the_ca_at_the_userprofile_config_root() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("https://{}", listener.local_addr().unwrap());
+    let scratch = tempfile::tempdir().unwrap();
+    let root = scratch.path();
+    let config = azami_config::user_config_path(None, Some(root)).unwrap();
+    let slot = azami_config::worker_trust_path(None, Some(root), &origin).unwrap();
+    fs::create_dir_all(slot.parent().unwrap()).unwrap();
+    fs::write(config, format!("version = 1\nserver_url = {origin:?}\n")).unwrap();
+    fs::write(&slot, b"saved trust").unwrap();
+
+    let mut explicit = command(root, &origin);
+    explicit
+        .env_remove("HOME")
+        .env_remove("XDG_CONFIG_HOME")
+        .env_remove("AZAMI_SERVER_URL")
+        .env("USERPROFILE", root)
+        .env("AZAMI_TOKEN", "fixture-operator")
+        .args(["team", "list", "--operator"]);
+    let (exit, report) = diagnostic(explicit).await;
+    assert_eq!(exit, Some(69), "{report}");
+    assert_eq!(report["code"], "local_protected_state_unsupported");
+    assert!(
+        timeout(Duration::from_millis(50), listener.accept())
+            .await
+            .is_err()
+    );
+    assert_eq!(fs::read(slot).unwrap(), b"saved trust");
+}
+
+#[tokio::test]
 async fn unusable_matching_private_ca_is_not_treated_as_absent() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let origin = format!("https://{}", listener.local_addr().unwrap());
