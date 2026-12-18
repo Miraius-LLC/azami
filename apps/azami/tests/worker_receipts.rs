@@ -8,9 +8,9 @@ use std::{
 };
 
 use azami_application::{InitialSeating, RunCommand, RunLifecycle, RunPrincipal, SeatingCommand};
-use azami_client::{
-    Client, ClientError, ConnectedWorker, Credential, MemberBindingFailure, WorkerHandshake,
-};
+#[cfg(unix)]
+use azami_client::MemberBindingFailure;
+use azami_client::{Client, ClientError, ConnectedWorker, Credential, WorkerHandshake};
 #[cfg(unix)]
 use azami_config::{CredentialScope, CredentialStore, CredentialTarget, OsKeyring};
 use azami_formation::{
@@ -1439,6 +1439,7 @@ fn managed_worker_probe_advertises_v1_to_an_old_host() {
     }
 }
 
+#[cfg(unix)]
 fn receipt_server_binary() -> &'static Path {
     Path::new(env!("CARGO_BIN_EXE_azami"))
 }
