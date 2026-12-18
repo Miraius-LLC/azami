@@ -22,6 +22,7 @@ fn client(server: &TestServer) -> CodeEnrollmentClient {
         config: ClientConfig::new(server.origin.parse().unwrap()),
         transport: OriginTransport::new(None).unwrap(),
         budget: Duration::from_secs(5),
+        worker_inspection_required: false,
     }
 }
 
@@ -87,6 +88,51 @@ async fn legacy_capability_does_not_authorize_short_code_or_legacy_redemption() 
         .unwrap_err();
     assert_eq!(failure, CodeEnrollmentError::Unsupported);
     assert!(!failure.retry_safe());
+}
+
+#[tokio::test]
+async fn worker_enrollment_requires_inspection_before_dispatch() {
+    async fn unexpected() -> &'static str {
+        panic!("missing Worker inspection must stop before enrollment RPCs")
+    }
+    let router = handshake(CODE_ENROLLMENT_CAPABILITY)
+        .route(
+            CODE_ENROLLMENT_SERVICE_START_SPEC.procedure,
+            post(unexpected),
+        )
+        .route(
+            CODE_ENROLLMENT_SERVICE_COMPLETE_SPEC.procedure,
+            post(unexpected),
+        )
+        .route(
+            azami_protocol::azami::v1::CODE_ENROLLMENT_SERVICE_RESUME_SPEC.procedure,
+            post(unexpected),
+        );
+    let server = TestServer::start(router).await;
+    let client = client(&server).with_worker_inspection();
+    let expected = CodeEnrollmentError::Connection(ClientError::ProtocolIncompatible);
+    assert_eq!(client.check_capabilities().await.unwrap_err(), expected);
+    assert_eq!(
+        client
+            .start(StartCodeEnrollmentRequest::default(), None)
+            .await
+            .unwrap_err(),
+        expected
+    );
+    assert_eq!(
+        client
+            .resume(CodeEnrollmentProofRequest::default())
+            .await
+            .unwrap_err(),
+        expected
+    );
+    assert_eq!(
+        client
+            .complete(CompleteCodeEnrollmentRequest::default())
+            .await
+            .unwrap_err(),
+        expected
+    );
 }
 
 #[tokio::test]

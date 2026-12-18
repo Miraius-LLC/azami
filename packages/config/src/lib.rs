@@ -4,7 +4,10 @@ mod credentials;
 mod explain;
 #[cfg(unix)]
 mod protected_file;
-#[cfg(not(unix))]
+#[cfg(windows)]
+#[path = "protected_file/windows.rs"]
+mod protected_file;
+#[cfg(not(any(unix, windows)))]
 #[path = "protected_file/unsupported.rs"]
 mod protected_file;
 mod resolve;
@@ -14,6 +17,7 @@ mod worker_deployment;
 
 use std::{
     error::Error,
+    ffi::OsString,
     fmt, fs, io,
     num::NonZeroU16,
     path::{Path, PathBuf},
@@ -48,6 +52,12 @@ pub use worker_deployment::{
     WorkerDeployment, WorkerTiming, canonical_worker_origin, load_worker_origin, load_worker_trust,
     save_worker_origin, save_worker_trust, valid_worker_display_name, worker_display_name,
     worker_lease_timeout, worker_trust_path,
+};
+
+#[cfg(windows)]
+pub use worker_deployment::{
+    confirm_worker_trust_absent, lock_worker_origin, prepare_worker_origin,
+    windows_worker_state_directory, windows_worker_trust_path,
 };
 
 const SCHEMA_VERSION: i64 = 1;
@@ -140,6 +150,19 @@ impl fmt::Display for ConfigError {
 }
 
 impl Error for ConfigError {}
+
+/// Read the home directory used for both user settings and exact-origin trust.
+pub fn user_home_from(mut read: impl FnMut(&str) -> Option<OsString>) -> Option<PathBuf> {
+    read("HOME")
+        .or_else(|| {
+            if cfg!(windows) {
+                read("USERPROFILE")
+            } else {
+                None
+            }
+        })
+        .map(PathBuf::from)
+}
 
 /// Select the user file using the same XDG rules on Linux and macOS.
 /// The host supplies XDG_CONFIG_HOME and the user's home directory.
