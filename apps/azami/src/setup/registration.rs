@@ -133,9 +133,10 @@ impl Registration {
             Some(origin) => format!("{} [{origin}]", text("register-origin")),
             None => text("register-origin-empty"),
         };
-        let Some(input) = prompt(&origin_prompt)? else {
+        let input = prompt(&origin_prompt)?;
+        if input == "-" {
             return Ok(Offer::Skipped);
-        };
+        }
         let origin = if input.is_empty() {
             let Some(origin) = default else {
                 let plan = Self::without_origin();
@@ -178,9 +179,7 @@ impl Registration {
             eprintln!("  {}. {label}", index + 1);
         }
         let choice = loop {
-            let Some(input) = prompt(&text("register-choice"))? else {
-                return Ok(Offer::Commands(plan.commands(Some(&origin))));
-            };
+            let input = prompt(&text("register-choice"))?;
             if input.is_empty() {
                 return Ok(Offer::Commands(plan.commands(Some(&origin))));
             }
@@ -317,15 +316,18 @@ pub(super) fn blocks_registration(error: &Failure) -> bool {
     )
 }
 
-fn prompt(label: &str) -> Result<Option<String>, Failure> {
+fn prompt(label: &str) -> Result<String, Failure> {
     let mut output = io::stderr().lock();
     write!(output, "{label} ")
         .and_then(|()| output.flush())
         .map_err(Failure::OutputFailed)?;
     drop(output);
     let mut line = String::new();
-    let read = io::stdin()
+    io::stdin()
         .read_line(&mut line)
-        .map_err(Failure::OutputFailed)?;
-    Ok((read != 0).then(|| line.trim().to_owned()))
+        .map_err(super::input_failure)?;
+    if !line.ends_with('\n') {
+        return Err(Failure::SetupInputClosed);
+    }
+    Ok(line.trim().to_owned())
 }

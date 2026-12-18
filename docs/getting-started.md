@@ -110,10 +110,9 @@ azami setup
 ```
 
 Select the Codex skills and receipt hooks and the Herdr plugin. Leave the
-Worker service unselected for this trial. At the Server URL prompt, keep
-the input line empty and press Ctrl+D to skip registration. Pressing Enter
-would accept the saved loopback URL. Start the Worker in this terminal and
-leave it running.
+Worker service unselected for this trial. At the Server URL prompt, type
+`-` and press Enter to skip registration. Start the Worker in this
+terminal and leave it running.
 
 ```sh
 herdr_socket=$(herdr status server --json | jq -er 'select(.running) | .socket') &&

@@ -132,6 +132,14 @@ substitute for explicit consent.
 - **WHEN** the person presses Esc or Ctrl-C on the checklist or review
 - **THEN** setup exits without writing configuration or invoking installers
 
+#### Scenario: Input ends during interactive setup
+
+- **WHEN** the input terminal disconnects or the person sends end-of-input on the checklist, review, Server URL prompt, or registration role prompt
+- **THEN** setup exits with a nonzero status and explains how to restart from a terminal
+- **AND** an incomplete line does not confirm a Server or select a role
+- **AND** setup applies nothing before confirmation and preserves components already installed after confirmation
+- **AND** the person can still explicitly skip optional registration
+
 #### Scenario: No terminal and no consent flag
 
 - **WHEN** setup cannot use a terminal for input and prompts and neither `--yes` nor `-y` is supplied, including when `CI` is set or `--json` is requested

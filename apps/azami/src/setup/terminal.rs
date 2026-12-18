@@ -1,4 +1,7 @@
-use std::io::{self, IsTerminal as _, Write};
+use std::{
+    io::{self, IsTerminal as _, Write},
+    time::Duration,
+};
 
 use azami_cli::{Language, setup_message, skills::Agent};
 use crossterm::{
@@ -8,6 +11,7 @@ use crossterm::{
     style::{Attribute, Print, SetAttribute},
     terminal::{Clear, ClearType},
 };
+use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use unicode_width::UnicodeWidthChar;
 
 use super::{
@@ -189,7 +193,7 @@ pub(super) fn select(
         }
         draw_footer(out, height, &controls)?;
         out.flush()?;
-        if let Event::Key(key) = event::read()?
+        if let Event::Key(key) = read_event()?
             && key.kind != KeyEventKind::Release
         {
             if cancelled(key.code, key.modifiers) {
@@ -226,6 +230,38 @@ pub(super) fn select(
                 _ => {}
             }
         }
+    }
+}
+
+pub(super) fn input_closed() -> io::Result<bool> {
+    let input = io::stdin();
+    // Darwin only reports a PTY hangup when polled for input.
+    let mut fds = [PollFd::new(&input, PollFlags::IN)];
+    poll(&mut fds, Some(&Timespec::default()))?;
+    Ok(fds[0]
+        .revents()
+        .intersects(PollFlags::HUP | PollFlags::ERR | PollFlags::NVAL))
+}
+
+fn read_event() -> io::Result<Event> {
+    loop {
+        if input_closed()? {
+            return Err(io::ErrorKind::UnexpectedEof.into());
+        }
+        // Crossterm does not report a disconnected PTY as a key event.
+        // Its poll-based backend honors the timeout even after the PTY closes.
+        if !event::poll(Duration::from_millis(250))? {
+            continue;
+        }
+        let event = event::read()?;
+        if matches!(event, Event::Key(key)
+            if key.code == KeyCode::Char('d')
+                && key.modifiers.contains(KeyModifiers::CONTROL)
+                && key.kind != KeyEventKind::Release)
+        {
+            return Err(io::ErrorKind::UnexpectedEof.into());
+        }
+        return Ok(event);
     }
 }
 
@@ -325,7 +361,7 @@ fn review(
             }
         }
         output.flush()?;
-        if let Event::Key(key) = event::read()?
+        if let Event::Key(key) = read_event()?
             && key.kind != KeyEventKind::Release
         {
             if cancelled(key.code, key.modifiers) {

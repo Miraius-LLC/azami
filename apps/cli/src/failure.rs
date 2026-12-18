@@ -420,6 +420,8 @@ pub enum Failure {
     },
     #[error("Setup requires a terminal or explicit --yes.")]
     SetupTerminalRequired,
+    #[error("Setup input ended before the prompt was answered.")]
+    SetupInputClosed,
     #[error("The selected agent was not detected.")]
     SetupAgentUnavailable,
     #[error("Herdr could not configure the Azami plugin.")]
@@ -1196,6 +1198,7 @@ impl Failure {
             Self::SetupTerminalRequired => {
                 ("setup_terminal_required", false, "azami setup --yes", 2)
             }
+            Self::SetupInputClosed => ("setup_input_closed", false, "azami setup", 2),
             Self::SetupAgentUnavailable => {
                 ("setup_agent_unavailable", false, "azami setup --help", 2)
             }
