@@ -39,6 +39,8 @@ fn saved_sequence(state_home: &Path) -> Option<i64> {
 
 #[test]
 fn flush_failure_keeps_the_previous_position_and_concurrent_updates_are_preserved() {
+    use azami_cli::Language::English;
+
     struct Unflushable;
     impl io::Write for Unflushable {
         fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
@@ -52,13 +54,13 @@ fn flush_failure_keeps_the_previous_position_and_concurrent_updates_are_preserve
 
     let fixture = private_fixture();
     let state_home = state_home(&fixture);
-    finish(Vec::new(), Some(pending(&state_home, 1))).unwrap();
-    assert!(finish(Unflushable, Some(pending(&state_home, 2))).is_err());
+    finish(Vec::new(), Some(Ok(pending(&state_home, 1))), English).unwrap();
+    assert!(finish(Unflushable, Some(Ok(pending(&state_home, 2))), English).is_err());
     assert_eq!(saved_sequence(&state_home), Some(1));
 
     let concurrent = pending(&state_home, 2);
-    finish(Vec::new(), Some(pending(&state_home, 3))).unwrap();
-    finish(Vec::new(), Some(concurrent)).unwrap();
+    finish(Vec::new(), Some(Ok(pending(&state_home, 3))), English).unwrap();
+    finish(Vec::new(), Some(Ok(concurrent)), English).unwrap();
     assert_eq!(saved_sequence(&state_home), Some(3));
 }
 

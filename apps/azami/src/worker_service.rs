@@ -288,8 +288,15 @@ fn safe_path(path: &Path, uid: u32, directory: bool, private: bool) -> Result<bo
         || metadata.is_dir() != directory
         || (!directory && (!metadata.is_file() || metadata.nlink() != 1))
         || metadata.uid() != uid
-        || metadata.mode() & if private { 0o077 } else { 0o022 } != 0
     {
+        return Err(Error::DefinitionConflict);
+    }
+    if directory && !private && metadata.mode() & 0o022 != 0 {
+        return Err(Error::DirectoryWritable {
+            path: format!("{path:?}"),
+        });
+    }
+    if metadata.mode() & if private { 0o077 } else { 0o022 } != 0 {
         return Err(Error::DefinitionConflict);
     }
     Ok(true)

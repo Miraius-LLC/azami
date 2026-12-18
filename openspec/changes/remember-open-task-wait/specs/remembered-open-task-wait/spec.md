@@ -36,6 +36,11 @@ Explicit Task targets and explicit continuation cursors SHALL remain independent
 - **THEN** the CLI SHALL ignore the local position
 - **AND** a returned Report SHALL include a continuation command with an explicit cursor that remains usable if saving fails
 
+#### Scenario: A printed Report's position cannot be saved
+- **WHEN** an all-open wait without an explicit cursor successfully prints a Report but cannot open or save the local checkpoint
+- **THEN** the CLI SHALL print one line on stderr explaining how to continue with the explicit cursor and select a safe absolute state directory via `XDG_STATE_HOME`
+- **AND** the successful Report output and its exit status SHALL be preserved
+
 #### Scenario: The coordinator starts another conversation
 - **WHEN** a new conversation has a new placement
 - **THEN** help and the coordinator skill SHALL explain that wait starts from the beginning and give the replay command for a conversation that keeps its placement

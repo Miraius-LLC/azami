@@ -1797,6 +1797,10 @@ impl Failure {
                 "cli-error-service-recovery-required",
                 vec![("path", MessageValue::Text(path))],
             )),
+            Self::Service(ServiceFailure::DirectoryWritable { path }) => Some((
+                "cli-error-service-directory-writable",
+                vec![("path", MessageValue::Text(path))],
+            )),
             Self::RunWrite {
                 error:
                     ClientError::OutcomeUnknown
@@ -2302,6 +2306,8 @@ pub enum ServiceFailure {
     ExecutableUnavailable { path: String },
     #[error("service definition conflict")]
     DefinitionConflict,
+    #[error("other users can write to the service directory {path}")]
+    DirectoryWritable { path: String },
     #[error("service start failed")]
     StartFailed,
     #[error("service stop timed out")]
@@ -2339,6 +2345,7 @@ impl ServiceFailure {
             Self::ConfigurationInvalid => "service_configuration_invalid",
             Self::WorkerPathEmpty => "service_worker_path_empty",
             Self::DefinitionConflict => "service_definition_conflict",
+            Self::DirectoryWritable { .. } => "service_directory_writable",
             Self::ExecutableUnavailable { .. } => "service_executable_unavailable",
             Self::StartFailed => "service_start_failed",
             Self::StopTimeout => "service_stop_timeout",

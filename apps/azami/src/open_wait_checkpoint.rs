@@ -39,7 +39,7 @@ impl Checkpoint {
         actor: &MemberArgs,
         placement: &str,
         progress: bool,
-    ) -> Option<Self> {
+    ) -> Option<io::Result<Self>> {
         let directory = crate::private_state::state_home()?;
         if placement.is_empty() {
             return None;
@@ -51,7 +51,7 @@ impl Checkpoint {
             .iter()
             .map(|byte| format!("{byte:02x}"))
             .collect();
-        Self::open(&directory, key).ok()
+        Some(Self::open(&directory, key))
     }
 
     #[cfg(unix)]
@@ -80,7 +80,7 @@ impl Checkpoint {
         );
     }
 
-    pub(crate) fn publish(self, response: &OpenTaskWait) -> Option<PendingCheckpoint> {
+    fn publish(self, response: &OpenTaskWait) -> Option<PendingCheckpoint> {
         let sequence = i64::try_from(response.report.as_option()?.sequence).ok()?;
         let history_proof = response.history_proof.as_slice().try_into().ok()?;
         Some(PendingCheckpoint {
@@ -98,7 +98,19 @@ pub(crate) struct PendingCheckpoint {
     position: Position,
 }
 
-pub(crate) fn check_stdout(pending: Option<&PendingCheckpoint>) -> io::Result<()> {
+pub(crate) type CheckpointUpdate = Option<io::Result<PendingCheckpoint>>;
+
+pub(crate) fn update(
+    checkpoint: Option<io::Result<Checkpoint>>,
+    response: &OpenTaskWait,
+) -> CheckpointUpdate {
+    match checkpoint? {
+        Ok(checkpoint) => checkpoint.publish(response).map(Ok),
+        Err(error) => Some(Err(error)),
+    }
+}
+
+pub(crate) fn check_stdout(pending: &CheckpointUpdate) -> io::Result<()> {
     #[cfg(unix)]
     if pending.is_some() {
         writable_stdout()?;
@@ -169,12 +181,23 @@ fn read_position(directory: &OwnedFd, name: &str) -> io::Result<Option<Position>
         .filter(|position| position.sequence > 0))
 }
 
-pub(crate) fn finish(mut output: impl Write, pending: Option<PendingCheckpoint>) -> io::Result<()> {
+pub(crate) fn finish(
+    mut output: impl Write,
+    pending: CheckpointUpdate,
+    language: azami_cli::Language,
+) -> io::Result<()> {
     if let Some(pending) = pending {
         output.flush()?;
         // The output already carries an explicit continuation if this save fails.
         #[cfg(unix)]
-        let _ = pending.save();
+        if pending.and_then(PendingCheckpoint::save).is_err()
+            && let Ok(message) = azami_cli::product_catalog(language)
+                .and_then(|catalog| catalog.render("cli-task-wait-position-unsaved", &[]))
+        {
+            let _ = writeln!(io::stderr().lock(), "{message}");
+        }
+        #[cfg(not(unix))]
+        let _ = language;
         #[cfg(not(unix))]
         let _ = pending;
     }
