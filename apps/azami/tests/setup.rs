@@ -16,7 +16,10 @@ use serde_json::Value;
 
 fn setup_root() -> tempfile::TempDir {
     // setup_env puts the receipt socket's runtime directory under this root.
-    tempfile::tempdir_in("/tmp").unwrap()
+    tempfile::Builder::new()
+        .permissions(fs::Permissions::from_mode(0o700))
+        .tempdir_in("/tmp")
+        .unwrap()
 }
 
 fn env(root: &Path, agents: &[&str]) -> Command {

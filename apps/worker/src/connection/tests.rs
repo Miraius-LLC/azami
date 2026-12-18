@@ -431,10 +431,14 @@ async fn losing_heartbeat_during_shutdown_still_waits_for_started_reports() {
 async fn shutdown_keeps_heartbeat_and_drains_the_in_flight_hook_receipt() {
     use crate::hook_receipts::{Listener, forward};
     use azami_message::DeliveryFrame;
+    use std::os::unix::fs::PermissionsExt as _;
     use tokio::sync::{Notify, oneshot};
 
     for result in [Ok(()), Err(ClientError::OutcomeUnknown)] {
-        let root = tempfile::tempdir_in("/tmp").unwrap();
+        let root = tempfile::Builder::new()
+            .permissions(std::fs::Permissions::from_mode(0o700))
+            .tempdir_in("/tmp")
+            .unwrap();
         let path = root.path().join("hooks/receipt.sock");
         {
             let listener = Listener::bind(&path).unwrap();
