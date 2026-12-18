@@ -233,6 +233,8 @@ pub fn save_worker_trust(path: &std::path::Path, pem: &[u8]) -> Result<(), crate
     let (directory, name) = trust_slot(path)?;
     let root = crate::protected_file::open_directory(directory, true)?
         .ok_or(crate::CredentialError::MissingDirectory)?;
+    #[cfg(windows)]
+    let _writer = crate::protected_file::lock_file(&root, "trust.lock")?;
     crate::protected_file::write_file(&root, name, pem)
 }
 

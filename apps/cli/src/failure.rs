@@ -1604,6 +1604,17 @@ impl Failure {
                 approving: true,
                 ..
             } => "cli-error-code-enrollment-approval-authority-rejected".to_owned(),
+            #[cfg(windows)]
+            Self::Enrollment {
+                error: EnrollmentFailure::HttpsRequired,
+                ..
+            } => "cli-error-enrollment-https-required-windows".to_owned(),
+            #[cfg(windows)]
+            Self::CodeEnrollment {
+                error: CodeEnrollmentError::Unsupported,
+                approving: false,
+                ..
+            } => "cli-error-code-enrollment-unsupported-windows".to_owned(),
             Self::MissingOperatorCredential => "cli-repair-local-credential".to_owned(),
             Self::MessageLookupWithWriteInput => "cli-message-lookup-with-write-input".to_owned(),
             Self::InvalidTeamSelector { .. } => "cli-error-invalid-team-selector".to_owned(),
@@ -2451,6 +2462,8 @@ pub enum EnrollmentFailure {
     Override,
     #[error("The registration could not be saved or selected.")]
     Store,
+    #[error("Could not confirm the Worker credential in Credential Manager.")]
+    WorkerCredentialSave,
     #[error("The local credential slot is busy.")]
     Busy,
     #[error("The pending registration requests different scopes.")]
@@ -2477,6 +2490,9 @@ impl EnrollmentFailure {
             Self::HttpsRequired => ("enrollment_https_required", false, 2),
             Self::Override => ("enrollment_credential_override", false, 2),
             Self::Store => ("enrollment_store_unconfirmed", true, 5),
+            Self::WorkerCredentialSave => {
+                ("enrollment_worker_credential_save_unconfirmed", true, 5)
+            }
             Self::Busy => ("enrollment_slot_busy", true, 5),
             Self::PendingScope => ("enrollment_pending_scope", false, 5),
             Self::Replacement => ("enrollment_worker_replacement_required", false, 5),

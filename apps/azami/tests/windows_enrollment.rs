@@ -1,0 +1,515 @@
+#![cfg(windows)]
+
+use std::{
+    collections::BTreeMap,
+    fs::{self, OpenOptions},
+    net::TcpListener,
+    os::windows::fs::OpenOptionsExt as _,
+    path::{Path, PathBuf},
+    process::{ExitStatus, Stdio},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
+    time::Duration,
+};
+
+use axum::{
+    Router,
+    body::{Body, Bytes},
+    extract::State,
+    http::{HeaderMap, Response, Uri, header},
+};
+use axum_server::tls_rustls::RustlsConfig;
+use azami_config::{
+    CredentialKeyring, CredentialScope, CredentialStore, CredentialTarget, OsKeyring,
+};
+use azami_protocol::{
+    CODE_ENROLLMENT_CAPABILITY, WORKER_ENROLLMENT_INSPECTION_CAPABILITY,
+    azami::v1::{
+        CODE_ENROLLMENT_SERVICE_COMPLETE_SPEC, CODE_ENROLLMENT_SERVICE_RESUME_SPEC,
+        CodeEnrollmentAttempt, CodeEnrollmentEffect, CodeEnrollmentResponse,
+        CompleteCodeEnrollmentRequest, EnrollmentScope, HANDSHAKE_SERVICE_HANDSHAKE_SPEC,
+        HandshakeResponse, InspectWorkerEnrollmentResponse, PeerCompatibility,
+        WORKER_SERVICE_INSPECT_WORKER_ENROLLMENT_SPEC,
+        code_enrollment_attempt::State as CodeEnrollmentState, code_enrollment_response,
+        handshake_response,
+    },
+};
+use buffa::Message;
+use secrecy::ExposeSecret as _;
+use tokio::{
+    io::AsyncReadExt as _, net::windows::named_pipe::ServerOptions, process::Command, time::timeout,
+};
+
+const NODE: &str = "node:0123456789abcdef";
+const BEARER: &str = "fixture-new-worker-bearer";
+const OLD: &str = "fixture-old-worker-bearer";
+const PROFILE_PATH: &str = "azami\\worker";
+const TIMEOUT: Duration = Duration::from_secs(15);
+
+#[derive(Clone, Copy)]
+enum AfterComplete {
+    WithdrawInspection,
+    PreventOriginWrite,
+}
+
+struct Peer {
+    origin: String,
+    worker_dir: PathBuf,
+    capabilities: Mutex<Vec<&'static str>>,
+    calls: Mutex<Vec<String>>,
+    completed: AtomicUsize,
+    after_complete: Option<AfterComplete>,
+    replace: bool,
+}
+
+fn protobuf(value: &impl Message) -> Response<Body> {
+    Response::builder()
+        .header(header::CONTENT_TYPE, "application/proto")
+        .body(Body::from(value.encode_to_vec()))
+        .unwrap()
+}
+
+async fn rpc(
+    State(peer): State<Arc<Peer>>,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response<Body> {
+    let procedure = uri.path();
+    peer.calls.lock().unwrap().push(procedure.to_owned());
+    if procedure == HANDSHAKE_SERVICE_HANDSHAKE_SPEC.procedure {
+        return protobuf(&HandshakeResponse {
+            peer: PeerCompatibility {
+                version: 1,
+                minimum_supported_version: 1,
+                capabilities: peer
+                    .capabilities
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .copied()
+                    .map(str::to_owned)
+                    .collect(),
+                ..Default::default()
+            }
+            .into(),
+            outcome: Some(handshake_response::Outcome::NegotiatedVersion(1)),
+            ..Default::default()
+        });
+    }
+    if procedure == WORKER_SERVICE_INSPECT_WORKER_ENROLLMENT_SPEC.procedure {
+        assert_eq!(headers[header::AUTHORIZATION], format!("Bearer {BEARER}"));
+        return protobuf(&InspectWorkerEnrollmentResponse {
+            node_id: NODE.into(),
+            ..Default::default()
+        });
+    }
+    if procedure == CODE_ENROLLMENT_SERVICE_COMPLETE_SPEC.procedure {
+        let request = CompleteCodeEnrollmentRequest::decode_from_slice(&body).unwrap();
+        assert_eq!(request.candidates[0].bearer.as_slice(), BEARER.as_bytes());
+        assert_eq!(peer.completed.fetch_add(1, Ordering::SeqCst), 0);
+        match peer.after_complete {
+            Some(AfterComplete::WithdrawInspection) => peer
+                .capabilities
+                .lock()
+                .unwrap()
+                .retain(|&id| id != WORKER_ENROLLMENT_INSPECTION_CAPABILITY),
+            Some(AfterComplete::PreventOriginWrite) | None => {}
+        }
+    } else {
+        assert_eq!(procedure, CODE_ENROLLMENT_SERVICE_RESUME_SPEC.procedure);
+    }
+    let state = if peer.completed.load(Ordering::SeqCst) == 0 {
+        CodeEnrollmentState::Approved
+    } else {
+        CodeEnrollmentState::Active
+    };
+    protobuf(&CodeEnrollmentResponse {
+        outcome: Some(code_enrollment_response::Outcome::Attempt(Box::new(
+            CodeEnrollmentAttempt {
+                attempt_id: "fixture-attempt".into(),
+                origin: peer.origin.clone(),
+                state: state.into(),
+                expires_at_unix_ms: 9_999_999_999_999,
+                effects: vec![CodeEnrollmentEffect {
+                    scope: EnrollmentScope::Worker.into(),
+                    node_id: Some(NODE.into()),
+                    credential_id: Some("fixture-worker-credential".into()),
+                    replaces_existing_node: peer.replace,
+                    ..Default::default()
+                }],
+                ..Default::default()
+            },
+        ))),
+        ..Default::default()
+    })
+}
+
+fn set_read_only(path: &Path, read_only: bool) {
+    let mut permissions = fs::metadata(path).unwrap().permissions();
+    permissions.set_readonly(read_only);
+    fs::set_permissions(path, permissions).unwrap();
+}
+
+struct Fixture {
+    peer: Arc<Peer>,
+    profile: tempfile::TempDir,
+    server: tokio::task::JoinHandle<std::io::Result<()>>,
+}
+
+impl Fixture {
+    async fn new(after_complete: Option<AfterComplete>, replace: bool) -> Self {
+        let profile = tempfile::tempdir_in(std::env::var_os("LOCALAPPDATA").unwrap()).unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let peer = Arc::new(Peer {
+            origin: format!("https://{}", listener.local_addr().unwrap()),
+            worker_dir: profile.path().join(PROFILE_PATH),
+            capabilities: Mutex::new(vec![
+                CODE_ENROLLMENT_CAPABILITY,
+                WORKER_ENROLLMENT_INSPECTION_CAPABILITY,
+            ]),
+            calls: Mutex::new(Vec::new()),
+            completed: AtomicUsize::new(0),
+            after_complete,
+            replace,
+        });
+        let mut ca = rcgen::CertificateParams::default();
+        ca.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+        let ca_key = rcgen::KeyPair::generate().unwrap();
+        let ca_pem = ca.self_signed(&ca_key).unwrap().pem();
+        let issuer = rcgen::Issuer::new(ca, ca_key);
+        let leaf = rcgen::CertificateParams::new(vec!["127.0.0.1".into()]).unwrap();
+        let key = rcgen::KeyPair::generate().unwrap();
+        let leaf = leaf.signed_by(&key, &issuer).unwrap();
+        let tls = RustlsConfig::from_pem(leaf.pem().into_bytes(), key.serialize_pem().into_bytes())
+            .await
+            .unwrap();
+        let server = axum_server::from_tcp_rustls(listener, tls).unwrap();
+        let router = Router::new().fallback(rpc).with_state(Arc::clone(&peer));
+        let server = tokio::spawn(server.serve(router.into_make_service()));
+        let fixture = Self {
+            peer,
+            profile,
+            server,
+        };
+        let bundle = fixture.profile.path().join("trust.json");
+        fs::write(
+            &bundle,
+            serde_json::json!({"result":{"origin":fixture.peer.origin,"ca_pem":ca_pem}})
+                .to_string(),
+        )
+        .unwrap();
+        let imported = fixture
+            .command()
+            .args(["worker", "trust-import"])
+            .arg(bundle)
+            .output()
+            .await
+            .unwrap();
+        assert!(imported.status.success(), "{imported:?}");
+        fixture
+    }
+
+    fn command(&self) -> Command {
+        let root = self.profile.path();
+        let mut command = Command::new(env!("CARGO_BIN_EXE_azami"));
+        command
+            .env("LOCALAPPDATA", root)
+            // A matching explicit origin must not mask a missing saved origin on resume.
+            .env("AZAMI_SERVER_URL", &self.peer.origin)
+            .env("XDG_CONFIG_HOME", root.join("config"))
+            .env_remove("AZAMI_TOKEN")
+            .current_dir(root)
+            .args(["--lang", "en"])
+            .kill_on_drop(true);
+        command
+    }
+
+    fn target(&self) -> CredentialTarget {
+        CredentialTarget::new(&self.peer.origin, CredentialScope::Worker).unwrap()
+    }
+
+    async fn seed(&self, bearer: &str) {
+        let output = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "seed_pending_in_child"])
+            .env("LOCALAPPDATA", self.profile.path())
+            .env("AZAMI_TEST_ENROLLMENT_ORIGIN", &self.peer.origin)
+            .env("AZAMI_TEST_ENROLLMENT_BEARER", bearer)
+            .env(
+                "AZAMI_TEST_ENROLLMENT_REPLACE",
+                if self.peer.replace { "1" } else { "0" },
+            )
+            .output()
+            .await
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(snapshot(&self.peer.worker_dir.join("credentials")).len(), 2);
+    }
+
+    async fn join(&self) -> (ExitStatus, String) {
+        static PIPE: AtomicUsize = AtomicUsize::new(0);
+        let suffix = PIPE.fetch_add(1, Ordering::Relaxed);
+        // Rust recognizes MSYS PTY handles on Windows. These local pipes exercise its
+        // actual CLI terminal gate without loading a terminal emulator or sending input.
+        let name = |side| {
+            format!(
+                r"\\.\pipe\msys-azami-{}-{suffix}-pty-{side}",
+                std::process::id()
+            )
+        };
+        let input_name = name("input");
+        let output_name = name("output");
+        let _input = ServerOptions::new()
+            .reject_remote_clients(true)
+            .access_inbound(false)
+            .create(&input_name)
+            .unwrap();
+        let mut output = ServerOptions::new()
+            .reject_remote_clients(true)
+            .access_outbound(false)
+            .create(&output_name)
+            .unwrap();
+        let child_input = OpenOptions::new().read(true).open(input_name).unwrap();
+        let child_output = OpenOptions::new().write(true).open(output_name).unwrap();
+        output.connect().await.unwrap();
+        let mut command = self.command();
+        command
+            .args(["worker", "join", &self.peer.origin, "--code"])
+            .stdin(Stdio::from(child_input))
+            .stderr(Stdio::from(child_output))
+            .stdout(Stdio::null());
+        if self.peer.replace {
+            command.arg("--replace");
+        }
+        let mut child = command.spawn().unwrap();
+        drop(command);
+        timeout(TIMEOUT, async {
+            let mut error = String::new();
+            let (_, status) =
+                tokio::try_join!(output.read_to_string(&mut error), child.wait()).unwrap();
+            (status, error)
+        })
+        .await
+        .expect("Worker registration did not finish")
+    }
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        self.server.abort();
+        OsKeyring.forget(&self.target()).unwrap();
+        if matches!(
+            self.peer.after_complete,
+            Some(AfterComplete::PreventOriginWrite)
+        ) {
+            let path = self.peer.worker_dir.join("worker-origin");
+            if path.exists() {
+                set_read_only(&path, false);
+            }
+        }
+    }
+}
+
+#[test]
+fn seed_pending_in_child() {
+    let Ok(origin) = std::env::var("AZAMI_TEST_ENROLLMENT_ORIGIN") else {
+        return;
+    };
+    let bearer = std::env::var("AZAMI_TEST_ENROLLMENT_BEARER").unwrap();
+    let replace = std::env::var("AZAMI_TEST_ENROLLMENT_REPLACE").unwrap() == "1";
+    let slot = CredentialStore::from_environment()
+        .lock_pending_enrollment(&origin)
+        .unwrap();
+    let pending = serde_json::json!({
+        "scopes":"Worker",
+        "replace":replace,
+        "start_id":"fixture-start",
+        "proof":vec![7;32],
+        "worker":bearer,
+        "replace_node":replace.then_some(NODE),
+        "attempt_id":"fixture-attempt",
+        "effects":[{"worker":true,"node_id":NODE,"credential_id":"fixture-worker-credential"}],
+        "complete_started":false,
+        "active":false
+    });
+    slot.save(&pending.to_string().into()).unwrap();
+    let profile = PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap());
+    let worker = profile.join(PROFILE_PATH);
+    // Held directory handles and the origin-scoped writer lock are independent.
+    assert!(fs::rename(&worker, worker.with_file_name("replaced-worker")).is_err());
+    assert!(matches!(
+        CredentialStore::from_environment().lock_pending_enrollment(&origin),
+        Err(azami_config::CredentialError::EnrollmentBusy)
+    ));
+}
+
+fn snapshot(directory: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+    let mut result = BTreeMap::new();
+    for entry in fs::read_dir(directory).unwrap() {
+        let entry = entry.unwrap();
+        if entry.file_type().unwrap().is_dir() {
+            result.insert(PathBuf::from(entry.file_name()), Vec::new());
+            result.extend(
+                snapshot(&entry.path()).into_iter().map(|(path, contents)| {
+                    (PathBuf::from(entry.file_name()).join(path), contents)
+                }),
+            );
+        } else {
+            result.insert(
+                PathBuf::from(entry.file_name()),
+                fs::read(entry.path()).unwrap(),
+            );
+        }
+    }
+    result
+}
+
+#[tokio::test]
+async fn missing_each_enrollment_capability_preserves_windows_cli_state() {
+    for (capability, code) in [
+        (CODE_ENROLLMENT_CAPABILITY, "code_enrollment_unsupported"),
+        (
+            WORKER_ENROLLMENT_INSPECTION_CAPABILITY,
+            "client_protocol_incompatible",
+        ),
+    ] {
+        let fixture = Fixture::new(None, false).await;
+        fixture
+            .peer
+            .capabilities
+            .lock()
+            .unwrap()
+            .retain(|&id| id != capability);
+        for seeded in [false, true] {
+            if seeded {
+                fixture.seed(BEARER).await;
+            }
+            let before = snapshot(&fixture.peer.worker_dir);
+            let held_pending_lock = seeded.then(|| {
+                let credentials = fixture.peer.worker_dir.join("credentials");
+                let (lock, _) = snapshot(&credentials)
+                    .into_iter()
+                    .find(|(path, _)| {
+                        path.extension()
+                            .is_some_and(|extension| extension == "lock")
+                    })
+                    .expect("seeded pending slot owns a lock");
+                let file = OpenOptions::new()
+                    .read(true)
+                    .write(true)
+                    .open(credentials.join(lock))
+                    .unwrap();
+                file.try_lock().unwrap();
+                file
+            });
+            let (exit, diagnostic) = fixture.join().await;
+            drop(held_pending_lock);
+            assert_eq!(exit.code(), Some(13), "{diagnostic}");
+            assert!(
+                diagnostic.starts_with(code) && diagnostic.contains("retry_safe: false"),
+                "{diagnostic}"
+            );
+            assert_eq!(
+                *fixture.peer.calls.lock().unwrap(),
+                [HANDSHAKE_SERVICE_HANDSHAKE_SPEC.procedure]
+            );
+            fixture.peer.calls.lock().unwrap().clear();
+            assert_eq!(snapshot(&fixture.peer.worker_dir), before);
+            assert!(OsKeyring.read(&fixture.target()).unwrap().is_none());
+        }
+    }
+}
+
+#[tokio::test]
+async fn replacement_that_cannot_stage_in_credential_manager_keeps_the_old_bearer() {
+    let fixture = Fixture::new(None, true).await;
+    let target = fixture.target();
+    OsKeyring.write(&target, &OLD.into()).unwrap();
+    // Exceed the native credential blob limit while retaining a valid Azami token.
+    fixture.seed(&"x".repeat(4_000)).await;
+    let (exit, diagnostic) = fixture.join().await;
+    assert_eq!(exit.code(), Some(5), "{diagnostic}");
+    assert!(
+        diagnostic.starts_with("enrollment_worker_credential_save_unconfirmed"),
+        "{diagnostic}"
+    );
+    assert_eq!(fixture.peer.completed.load(Ordering::SeqCst), 0);
+    assert_eq!(
+        OsKeyring.read(&target).unwrap().unwrap().expose_secret(),
+        OLD
+    );
+    let pending = snapshot(&fixture.peer.worker_dir.join("credentials"));
+    assert_eq!(pending.len(), 2);
+    let record = pending.values().find(|bytes| !bytes.is_empty()).unwrap();
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(record).unwrap()["complete_started"],
+        false
+    );
+}
+
+#[tokio::test]
+async fn windows_cli_resumes_the_same_node_across_both_commit_boundaries() {
+    for after in [
+        AfterComplete::WithdrawInspection,
+        AfterComplete::PreventOriginWrite,
+    ] {
+        let fixture = Fixture::new(Some(after), false).await;
+        let target = fixture.target();
+        let origin_file = fixture.peer.worker_dir.join("worker-origin");
+        fixture.seed(BEARER).await;
+        let previous_origin = format!("{}\n\n", fixture.peer.origin);
+        if matches!(after, AfterComplete::PreventOriginWrite) {
+            // The old origin is readable during preflight. Windows refuses
+            // atomic replacement of a read-only destination after bearer save.
+            fs::write(&origin_file, &previous_origin).unwrap();
+            set_read_only(&origin_file, true);
+        }
+        let (exit, diagnostic) = fixture.join().await;
+        assert!(!exit.success(), "{diagnostic}");
+        assert_eq!(fixture.peer.completed.load(Ordering::SeqCst), 1);
+        let published = OsKeyring.read(&target).unwrap();
+        let pending = snapshot(&fixture.peer.worker_dir.join("credentials"));
+        let record = pending.values().find(|bytes| !bytes.is_empty()).unwrap();
+        let record: serde_json::Value = serde_json::from_slice(record).unwrap();
+        assert_eq!(record["complete_started"], true);
+        match after {
+            AfterComplete::WithdrawInspection => {
+                assert!(published.is_none());
+                assert!(!origin_file.exists());
+                assert_eq!(record["active"], false);
+                fixture
+                    .peer
+                    .capabilities
+                    .lock()
+                    .unwrap()
+                    .push(WORKER_ENROLLMENT_INSPECTION_CAPABILITY);
+            }
+            AfterComplete::PreventOriginWrite => {
+                assert_eq!(published.unwrap().expose_secret(), BEARER);
+                assert_eq!(record["active"], true);
+                assert_eq!(fs::read_to_string(&origin_file).unwrap(), previous_origin);
+                set_read_only(&origin_file, false);
+            }
+        }
+        let (exit, diagnostic) = fixture.join().await;
+        assert!(exit.success(), "{diagnostic}");
+        assert!(diagnostic.contains(NODE), "{diagnostic}");
+        assert_eq!(fixture.peer.completed.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            OsKeyring.read(&target).unwrap().unwrap().expose_secret(),
+            BEARER
+        );
+        assert_eq!(
+            fs::read_to_string(&origin_file).unwrap(),
+            format!("{}\n", fixture.peer.origin)
+        );
+        assert!(
+            snapshot(&fixture.peer.worker_dir.join("credentials"))
+                .values()
+                .all(Vec::is_empty)
+        );
+    }
+}

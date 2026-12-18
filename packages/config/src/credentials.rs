@@ -635,7 +635,7 @@ impl<K: CredentialKeyring> CredentialStore<K> {
     }
 
     /// Resolve a Client invocation. Supplying a reader explicitly requests stdin.
-    /// Workers ignore Client inputs and always read their own protected file.
+    /// Workers ignore Client inputs and read their own platform credential store.
     pub fn resolve(
         &self,
         target: &CredentialTarget,
@@ -768,9 +768,59 @@ impl<K: CredentialKeyring> CredentialStore<K> {
     ) -> Result<(), CredentialError> {
         validate(secret)?;
         #[cfg(windows)]
-        if target.scope == CredentialScope::Client {
-            return Err(CredentialError::ProtectedStorageUnsupported);
+        {
+            if target.scope == CredentialScope::Client {
+                return Err(CredentialError::ProtectedStorageUnsupported);
+            }
+            if let Some(existing) = self.keyring.read(target)? {
+                // A replacement must also be able to update the active entry,
+                // while the Server still recognizes the existing bearer.
+                self.keyring.write(target, &existing)?;
+                self.confirm_worker_keyring(target, &existing)?;
+            }
+            let staged = CredentialTarget {
+                pending: true,
+                origin: target.origin.clone(),
+                scope: target.scope,
+            };
+            let selected = self
+                .keyring
+                .write(&staged, secret)
+                .map_err(CredentialError::from)
+                .and_then(|()| self.confirm_worker_keyring(&staged, secret));
+            let removed = self.keyring.forget(&staged);
+            selected?;
+            removed.map_err(Into::into)
         }
+        #[cfg(not(windows))]
+        self.check_file_enrollment_promotion(target, secret)
+    }
+
+    #[cfg(windows)]
+    fn confirm_worker_keyring(
+        &self,
+        target: &CredentialTarget,
+        expected: &SecretString,
+    ) -> Result<(), CredentialError> {
+        if self
+            .resolve(target, None, None, true)?
+            .is_some_and(|value| {
+                value.source == CredentialSource::Keyring
+                    && value.secret.expose_secret() == expected.expose_secret()
+            })
+        {
+            Ok(())
+        } else {
+            Err(CredentialError::EnrollmentShadowed)
+        }
+    }
+
+    #[cfg(not(windows))]
+    fn check_file_enrollment_promotion(
+        &self,
+        target: &CredentialTarget,
+        secret: &SecretString,
+    ) -> Result<(), CredentialError> {
         let root = self
             .open_directory(true)?
             .ok_or(CredentialError::MissingDirectory)?;

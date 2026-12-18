@@ -99,6 +99,26 @@ async fn protected_commands_refuse_before_reading_input_or_connecting() {
 }
 
 #[tokio::test]
+async fn explicit_operator_approval_does_not_require_worker_local_app_data() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("https://{}", listener.local_addr().unwrap());
+    let scratch = tempfile::tempdir().unwrap();
+    let mut explicit = command(scratch.path(), &origin);
+    explicit
+        .env_remove("LOCALAPPDATA")
+        .env("AZAMI_TOKEN", "fixture-operator")
+        .args(["approve", &origin]);
+    let (exit, report) = diagnostic(explicit).await;
+    assert_eq!(exit, Some(2), "{report}");
+    assert_eq!(report["code"], "enrollment_terminal_required");
+    assert!(
+        timeout(Duration::from_millis(50), listener.accept())
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
 async fn explicit_operator_preserves_matching_private_trust_and_missing_token_diagnostics() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let origin = format!("https://{}", listener.local_addr().unwrap());
@@ -215,7 +235,7 @@ impl Drop for WorkerCredential {
 }
 
 #[tokio::test]
-async fn native_worker_trust_loads_a_valid_private_ca_and_refuses_invalid_slots() {
+async fn native_worker_trust_permits_connection_attempts_and_refuses_invalid_slots() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let origin = format!("https://{}", listener.local_addr().unwrap());
     // TEMP can deliberately grant other accounts write access. Use the
@@ -288,7 +308,14 @@ async fn native_worker_trust_loads_a_valid_private_ca_and_refuses_invalid_slots(
     assert_eq!(report["code"], "trust_save_failed");
     drop(exclusive);
     assert_eq!(fs::read_to_string(&path).unwrap(), pem);
-    assert_eq!(fs::read_dir(&directory).unwrap().count(), 1);
+    let mut entries = fs::read_dir(&directory)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect::<Vec<_>>();
+    entries.sort_unstable();
+    let mut expected = vec![path.file_name().unwrap().to_owned(), "trust.lock".into()];
+    expected.sort_unstable();
+    assert_eq!(entries, expected);
     fs::remove_file(&path).unwrap();
 
     let retired = root.join("retired-ca");
