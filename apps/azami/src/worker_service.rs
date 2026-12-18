@@ -562,11 +562,14 @@ fn load_host_plan(paths: &Paths) -> Result<crate::managed_worker::HostPlan, Erro
 }
 
 fn saved_receipt_socket(plan: &Plan) -> Result<PathBuf, Error> {
-    let path = azami_worker::hook_receipts::socket_path_for_runtime(
+    azami_worker::hook_receipts::socket_path_for_runtime(
         plan.environment.get("XDG_RUNTIME_DIR").map(Path::new),
     )
-    .map_err(|_| Error::ConfigurationInvalid)?;
-    crate::validate_receipt_socket_path(path)
+    .map_err(|_| Error::ConfigurationInvalid)
+}
+
+fn checked_service_receipt_socket(plan: &Plan, saved: bool) -> Result<PathBuf, Error> {
+    crate::validate_receipt_socket_path(saved_receipt_socket(plan)?, saved)
 }
 
 fn receipt_running(socket: &Path) -> Result<bool, Error> {
@@ -695,7 +698,7 @@ async fn start(paths: &Paths, manager: &impl Manager) -> Result<(), Error> {
     if job.is_some() {
         return Ok(());
     }
-    if receipt_running(&saved_receipt_socket(&manifest.plan)?)? {
+    if receipt_running(&checked_service_receipt_socket(&manifest.plan, true)?)? {
         return Err(Error::ForegroundWorker);
     }
     prepare_logs(paths)?;
@@ -734,7 +737,7 @@ async fn restart(paths: &Paths, manager: &impl Manager) -> Result<(), Error> {
         return Err(Error::ConfigurationInvalid);
     }
     executable_entry(Some(&saved.plan.executable), &saved.plan.working_directory)?;
-    let socket = saved_receipt_socket(&saved.plan)?;
+    let socket = checked_service_receipt_socket(&saved.plan, true)?;
     if job.is_none() && receipt_running(&socket)? {
         return Err(Error::ForegroundWorker);
     }
@@ -1545,7 +1548,8 @@ async fn apply_action(
             // A complete owned registration can be intentionally stopped or unloaded.
             // Start only for initial or incomplete registration, never for convergence.
             if saved.is_none() || !has_definition {
-                let socket = saved_receipt_socket(&plan).map_err(Failure::Service)?;
+                let socket = checked_service_receipt_socket(&plan, saved.is_some())
+                    .map_err(Failure::Service)?;
                 if job.is_none() && receipt_running(&socket).map_err(Failure::Service)? {
                     return Err(Failure::Service(Error::ForegroundWorker));
                 }
@@ -1588,7 +1592,8 @@ async fn apply_action(
                 start(paths, manager).await.map_err(Failure::Service)?;
             } else {
                 let outcome = if let Some(pid) = job.as_ref().and_then(|job| job.pid) {
-                    let socket = saved_receipt_socket(&plan).map_err(Failure::Service)?;
+                    let socket =
+                        checked_service_receipt_socket(&plan, true).map_err(Failure::Service)?;
                     crate::managed_worker::install(&socket, pid, &plan.executable)
                         .await
                         .map_err(|error| {
