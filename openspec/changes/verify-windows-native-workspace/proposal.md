@@ -2,7 +2,7 @@
 
 ## Why
 
-Native Windows verification catches path handling, child process, filesystem, and MSVC linking differences that Linux and macOS checks cannot exercise. A Windows machine also adds capacity for running the shared CLI, RPC, and Ledger checks.
+Run the existing CLI, RPC, and Ledger contracts on native Windows to detect path, child process, filesystem, and MSVC linking differences that Linux and macOS cannot exercise. The Windows machine also adds capacity for the workspace checks.
 
 ## What Changes
 
