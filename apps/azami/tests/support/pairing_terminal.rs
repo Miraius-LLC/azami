@@ -3,10 +3,14 @@
 use std::{
     fs::File,
     io::{Read as _, Write as _},
-    process::{Child, Output},
+    process::Child,
     thread,
     time::{Duration, Instant},
 };
+
+#[path = "child.rs"]
+mod child;
+pub use child::finish;
 
 use rustix::{
     event::{PollFd, PollFlags, Timespec, poll},
@@ -135,17 +139,4 @@ impl Terminal {
         assert_eq!(restored.output_modes, self.original.output_modes);
         assert_eq!(restored.control_modes, self.original.control_modes);
     }
-}
-
-pub fn finish(mut child: Child) -> Output {
-    let until = Instant::now() + Duration::from_secs(10);
-    while child.try_wait().unwrap().is_none() {
-        if Instant::now() >= until {
-            let _ = child.kill();
-            let _ = child.wait();
-            panic!("CLI did not finish after first-line input or cancellation");
-        }
-        thread::sleep(Duration::from_millis(10));
-    }
-    child.wait_with_output().unwrap()
 }

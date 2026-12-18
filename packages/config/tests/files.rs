@@ -7,17 +7,18 @@ use tempfile::tempdir;
 
 #[test]
 fn discovers_user_settings_with_absolute_xdg_and_home_fallback() {
-    let home = Path::new("/home/alex");
-    let xdg = Path::new("/settings");
+    let root = tempdir().unwrap();
+    let home = root.path().join("home");
+    let xdg = root.path().join("settings");
     let relative = Path::new("relative");
 
     assert_eq!(
-        user_config_path(Some(xdg), None).unwrap(),
+        user_config_path(Some(&xdg), None).unwrap(),
         xdg.join("azami/config.toml"),
     );
     for xdg in [None, Some(Path::new("")), Some(relative)] {
         assert_eq!(
-            user_config_path(xdg, Some(home)).unwrap(),
+            user_config_path(xdg, Some(&home)).unwrap(),
             home.join(".config/azami/config.toml"),
         );
     }

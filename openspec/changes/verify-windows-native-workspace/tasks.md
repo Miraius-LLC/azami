@@ -10,7 +10,7 @@ Expected changes span about 8–12 implementation and test files around `package
 
 ## 2. Keep shared tests in the Windows inventory
 
-- [ ] 2.1 Separate native fixtures from portable assertions in the CLI, shared-entry, Worker/receipt, and protected-storage tests. Reuse the RPC proxy, Server, and `WorkerHost` fakes. Use system temporary roots and portable child fixtures where the contract has no Unix dependency.
+- [x] 2.1 Separate native fixtures from portable assertions in the CLI, shared-entry, Worker/receipt, and protected-storage tests. Reuse the RPC proxy, Server, and `WorkerHost` fakes. Use system temporary roots and portable child fixtures where the contract has no Unix dependency.
 - [ ] 2.2 Exercise CLI argument, diagnostic and stateless RPC paths and shared Ledger cases on native Windows. Use the representative SQLite reopen and real `azami.exe` subprocess case in the design, including one path argument, the fixture RPC, stderr, and exit status. Keep real Unix socket, PTY, signal, UID/mode, socket-length, and service-manager assertions on supported platforms.
 - [ ] 2.3 Complete this stage when each shared scenario from a factored test remains present in the native inventory, SQLite and PostgreSQL exercise shared Ledger behavior, and the supported-OS tests retain their original native assertions. Verify that renamed or moved PostgreSQL tests still match the existing selector and that dedicated cases retain isolated database targets.
 
