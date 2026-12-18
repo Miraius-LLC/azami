@@ -6,10 +6,10 @@ Run the existing CLI, RPC, and Ledger contracts on native Windows to detect path
 
 ## What Changes
 
-- Build the workspace with native Windows MSVC and run the shared checks against SQLite and disposable PostgreSQL 19.
+- Build the workspace with native Windows MSVC and run the shared CLI, RPC, and SQLite checks. Run the existing disposable PostgreSQL 19 checks on Linux and macOS.
 - Give operations that require local protected state a typed Windows refusal before they change local state or begin enrollment. Keep explicit invocation credentials usable on paths that need no protected state.
 - Run shared contract tests on Windows and keep OS-specific tests on the platforms that implement those boundaries.
-- Use the same pinned OpenSpec validator and PostgreSQL preflight on Windows. Record the results and the OS-specific cases in the development verification evidence.
+- Use the same pinned OpenSpec validator on Windows. Keep the existing PostgreSQL preflight and record the OS-specific cases in the development verification evidence.
 - Keep the release and installation platforms at Linux and macOS. Windows Worker operation and the separate release fixture migration are outside this change.
 
 ## Capabilities
