@@ -11,8 +11,8 @@ guarantees.
 On Windows 11 x64 under a standard user account, Azami SHALL support
 approved-code enrollment over HTTPS and foreground Worker restart. It SHALL
 store the Worker bearer in Windows Credential Manager under its origin and
-Worker scope. Pending enrollment state, private CA material, and later Receipt
-queue files SHALL use protected LocalAppData storage. Updates of protected
+Worker scope. Pending enrollment state and private CA material SHALL use
+protected LocalAppData storage. Updates of protected
 files SHALL preserve a complete recoverable state if interrupted.
 
 #### Scenario: Reopen a saved enrollment
@@ -40,6 +40,12 @@ provider session and use the existing current-seat authorization flow.
 - **THEN** the Member can list that Task and write a Result, and the coordinator can read the Result and close the Task
 - **AND** automatic Delivery is deferred as Worker-incompatible without reserving an offer, issuing an input permit, sending input, or recording a Receipt
 
+#### Scenario: Enrollment capability is missing
+
+- **WHEN** the Server lacks either `auth.code-enrollment` or `worker.enrollment-inspection`
+- **THEN** Windows Worker code enrollment refuses before Start, Resume, Complete, or persisting a new pending attempt
+- **AND** any existing pending record stays intact
+
 #### Scenario: A compatible-version peer lacks a required capability
 
 - **WHEN** an approved-code Worker enrollment or manual seat operation finds the required capability missing
@@ -48,7 +54,7 @@ provider session and use the existing current-seat authorization flow.
 
 #### Scenario: Refuse stale or out-of-scope seat evidence
 
-- **WHEN** the endpoint belongs to another logon, or the pane, process, session or seat no longer matches the current verified binding
+- **WHEN** a live endpoint belongs to another logon of the same account or another user, or the pane, process, session or seat no longer matches the current verified binding
 - **THEN** Azami denies the command before the requested effect
 - **AND** the caller receives guidance about the unavailable or rejected binding
 
@@ -70,28 +76,3 @@ Manual Task work SHALL remain available without a Delivery Receipt.
 
 - **WHEN** the connected Worker advertises only the manual Worker capabilities
 - **THEN** the Server retains the Task and defers automatic Delivery with the existing Worker incompatibility reason
-
-### Requirement: Gate Windows automatic input on a verified session
-
-Azami SHALL advertise automatic input on Windows only when the available
-route can reject a changed live process or provider session before it applies
-input. It SHALL require an unexpired single-use permit that counts time
-spent suspended and correlate the existing Receipt with the admitted
-Delivery and live provider session.
-
-#### Scenario: Complete one automatic Delivery
-
-- **WHEN** the verified route is available and the authorized Delivery reaches its intended provider session
-- **THEN** the matching provider event produces one correlated Receipt
-- **AND** queued or repeated Receipt submission across a disconnect or restart preserves one recorded Receipt for the event
-
-#### Scenario: Reject a changed target before input
-
-- **WHEN** a target process or its session changes at input, or the Worker suspends after admission and resumes after its permit expired
-- **THEN** the old and replacement sessions receive zero input for that attempt and no Receipt is recorded
-
-#### Scenario: Hold an outcome that may have applied input
-
-- **WHEN** the Worker loses confirmation and cannot determine whether input occurred
-- **THEN** the Delivery remains indeterminate pending Receipt or reconciliation
-- **AND** the Worker does not resend the input or switch to another route

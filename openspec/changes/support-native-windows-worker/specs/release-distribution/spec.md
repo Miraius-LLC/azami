@@ -34,20 +34,32 @@ omit shell installer assets.
 
 ### Requirement: Attest public release archives
 
-The release workflow SHALL publish GitHub build provenance for all Azami
-archives on public release tag builds. Pull request runs SHALL skip attestation.
-The release guide SHALL show how to verify the expected repository, release
-workflow, and version tag against a downloaded archive.
+The release workflow SHALL attest macOS and Linux archives on public tag
+builds. The authorized platform-check candidate build SHALL attest the final
+Windows ZIP before tagging. The tag workflow SHALL verify and publish the
+approved ZIP unchanged. Pull request runs SHALL skip attestation.
 
 #### Scenario: Verify a public release archive
 
 - **WHEN** the user downloads an archive from a versioned public release
-- **THEN** the documented GitHub CLI command verifies its build provenance against the expected repository, workflow, and version tag
+- **THEN** the documented GitHub CLI command verifies the repository and signer workflow for that archive
+- **AND** verification uses the source tag ref for macOS and Linux, or the commit resolved from the release tag for the Windows candidate build
 
 #### Scenario: Plan a release from a pull request
 
 - **WHEN** a pull request triggers the release workflow
 - **THEN** the workflow does not publish artifact attestations
+
+#### Scenario: Publish the pre-tag Windows candidate
+
+- **WHEN** the tag identifies the approved Windows candidate run and final ZIP digest
+- **THEN** the tag workflow verifies the run, exact tag commit, intended version, ZIP checksum and candidate build attestation before publication
+- **AND** it publishes those same Windows bytes without rebuilding or replacing their build provenance
+
+#### Scenario: Reject a mismatched Windows package
+
+- **WHEN** the selected run, commit, version, ZIP bytes, or candidate provenance is missing or does not match the approved evidence
+- **THEN** the release workflow stops before publication
 
 ### Requirement: Distribute public release archives through Homebrew
 
@@ -86,8 +98,7 @@ entry. Timing of Linuxbrew removal is independent of Windows distribution.
 
 The supported Windows entry SHALL be a user-scope WinGet portable package
 that references the published x64 ZIP and its SHA-256 hash. Upgrading the
-package SHALL preserve stored enrollment and, once automatic input is
-available, keep the installed Receipt hook operational. The final ZIP SHALL
+package SHALL preserve stored enrollment. The final ZIP SHALL
 be qualified under the pre-tag exact-SHA evidence contract. WinGet catalog
 delay or rejection SHALL NOT gate Homebrew or mise.
 
@@ -95,7 +106,7 @@ delay or rejection SHALL NOT gate Homebrew or mise.
 
 - **WHEN** a standard Windows user installs or upgrades Azami through WinGet
 - **THEN** the `azami` command runs the selected release
-- **AND** an existing enrollment remains usable and any installed Windows Receipt hook can invoke Azami after the upgrade
+- **AND** an existing enrollment remains usable after the upgrade
 
 #### Scenario: The WinGet catalog is pending or refuses the manifest
 

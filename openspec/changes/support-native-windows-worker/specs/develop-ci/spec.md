@@ -24,5 +24,5 @@ tagging.
 #### Scenario: Qualify the Windows package before tagging
 
 - **WHEN** an RC or stable candidate includes native Windows Worker distribution
-- **THEN** the exact-SHA evidence before tagging identifies the final ZIP and its checksum and provenance, records the Authenticode decision, and shows local-manifest install and upgrade under a standard Windows account
+- **THEN** the exact-SHA evidence before tagging identifies the final ZIP and its checksum and provenance, records the Authenticode decision and the successful candidate workflow run, and shows local-manifest install and upgrade of the retained ZIP under a standard Windows account
 - **AND** when signing is required the checksum and provenance cover the final ZIP containing the signed executable
