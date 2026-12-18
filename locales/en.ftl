@@ -274,6 +274,7 @@ cli-error-worker-credential-save-failed = The server enrolled Node { $node_id },
 cli-error-worker-enrollment-origin-save-failed = The server enrolled Node { $node_id } and its Worker credential was saved, but this machine could not save its server origin. Fix the Worker configuration directory and use the recovery command for the same server.
 cli-error-worker-origin-save-failed = The Worker credential is saved, but its server origin could not be saved. Fix the Worker configuration directory and run azami worker recover with the same server.
 cli-error-worker-receipt-socket-path-too-long = The Worker receipt socket path exceeds the Unix socket limit: { $path }. Use a shorter XDG_RUNTIME_DIR or unset it to use the default.
+cli-error-service-receipt-socket-path-too-long = The saved Worker service receipt socket path exceeds the Unix socket limit: { $path }. Changing XDG_RUNTIME_DIR in this shell leaves the saved setting in place. Run azami worker uninstall, then run azami worker install with a shorter XDG_RUNTIME_DIR.
 cli-error-output-failed = The result could not be written. Check the output destination and inspect the command's effects before retrying.
 cli-error-recorded-output = Result output failed. Use the command below to inspect the recorded change.
 cli-error-invalid-team-directory-cursor = This Team page token is invalid for the current selection or filters. Repeat the same team list command without --page-token to start from the first page.

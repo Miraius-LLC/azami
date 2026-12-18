@@ -1121,9 +1121,23 @@ async fn launchd_refuses_an_overlong_saved_receipt_socket_before_manager_actions
         assert_eq!(report.code, "worker_receipt_socket_path_too_long");
         assert_eq!(report.exit_code, 78);
         assert!(report.message.contains(runtime.to_str().unwrap()));
+        assert!(report.message.contains("saved Worker service"));
+        assert!(report.message.contains("leaves the saved setting in place"));
         assert!(report.message.contains("shorter XDG_RUNTIME_DIR"));
+        assert!(report.message.contains("azami worker uninstall"));
+        assert!(report.message.contains("azami worker install"));
+        let japanese = failure.terminal_report(Language::Japanese);
+        assert!(japanese.message.contains("保存済み設定はそのまま"));
+        assert!(japanese.message.contains("azami worker uninstall"));
+        assert!(japanese.message.contains("azami worker install"));
     }
     assert!(manager.actions.borrow().is_empty());
     assert_eq!(manager.job.borrow().as_ref().unwrap().pid, Some(12345));
+    let observed = status(&paths, &manager).await.unwrap();
+    assert!(observed.installed && observed.loaded);
+    assert_eq!(observed.state, "running");
+    assert_eq!(observed.pid, Some(12345));
+    assert!(observed.managed.is_none());
+    assert!(observed.log_commands[0].starts_with("tail -n 100"));
     assert!(!runtime.exists());
 }

@@ -1821,8 +1821,12 @@ impl Failure {
                 "cli-error-worker-enrollment-origin-save-failed",
                 vec![("node_id", MessageValue::Text(node_id))],
             )),
-            Self::Service(ServiceFailure::ReceiptSocketPathTooLong { path }) => Some((
-                "cli-error-worker-receipt-socket-path-too-long",
+            Self::Service(ServiceFailure::ReceiptSocketPathTooLong { path, saved }) => Some((
+                if *saved {
+                    "cli-error-service-receipt-socket-path-too-long"
+                } else {
+                    "cli-error-worker-receipt-socket-path-too-long"
+                },
                 vec![("path", MessageValue::Text(path))],
             )),
             _ => None,
@@ -2295,7 +2299,7 @@ pub enum ServiceFailure {
     #[error("saved service executable is unavailable at {path}")]
     ExecutableUnavailable { path: String },
     #[error("Worker receipt socket path exceeds the Unix socket limit: {path}")]
-    ReceiptSocketPathTooLong { path: String },
+    ReceiptSocketPathTooLong { path: String, saved: bool },
     #[error("service definition conflict")]
     DefinitionConflict,
     #[error("service start failed")]

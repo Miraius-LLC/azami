@@ -1849,7 +1849,7 @@ fn setup_without_a_server_guides_only_the_scopes_allowed_by_the_environment() {
 
 #[test]
 fn claude_setup_rejects_an_overlong_receipt_socket_without_changing_hooks() {
-    let root = tempfile::tempdir_in("/tmp").unwrap();
+    let root = setup_root();
     let mut command = env(root.path(), &["claude"]);
     let settings = root.path().join("home/.claude/settings.json");
     fs::create_dir_all(settings.parent().unwrap()).unwrap();
@@ -1863,7 +1863,16 @@ fn claude_setup_rejects_an_overlong_receipt_socket_without_changing_hooks() {
         .unwrap();
 
     let report = failed_setup(&output);
-    let hook = &report["steps"][1];
+    let steps = report["steps"].as_array().unwrap();
+    assert_eq!(steps.len(), 2, "{report}");
+    assert_eq!(steps[0]["component"], "skills");
+    assert_eq!(steps[0]["outcome"], "ready");
+    assert!(
+        root.path()
+            .join("home/.claude/skills/azami-member/SKILL.md")
+            .is_file()
+    );
+    let hook = &steps[1];
     assert_eq!(hook["component"], "hooks");
     assert_eq!(hook["outcome"], "failed");
     let diagnostic = &hook["diagnostic"];
