@@ -8,11 +8,6 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use rustix::{
-    fd::OwnedFd,
-    fs::{self as unix, AtFlags},
-    io::Errno,
-};
 use secrecy::zeroize::Zeroizing;
 pub use secrecy::{ExposeSecret, SecretString};
 use serde::Serialize;
@@ -25,6 +20,7 @@ use crate::{protected_file, schema::parse_origin};
 /// The explicit Client credential input.
 pub const CLIENT_TOKEN_ENV: &str = "AZAMI_TOKEN";
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 const KEYRING_SERVICE: &str = "azami";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -260,6 +256,7 @@ pub trait CredentialKeyring {
 #[derive(Default)]
 pub struct OsKeyring;
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 impl OsKeyring {
     fn entry(target: &CredentialTarget) -> Result<keyring::Entry, KeyringError> {
         #[cfg(target_os = "linux")]
@@ -274,6 +271,7 @@ impl OsKeyring {
     }
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 impl CredentialKeyring for OsKeyring {
     fn read(&self, target: &CredentialTarget) -> Result<Option<SecretString>, KeyringError> {
         match Self::entry(target)?.get_password() {
@@ -307,6 +305,18 @@ impl CredentialKeyring for OsKeyring {
     }
 }
 
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+impl CredentialKeyring for OsKeyring {
+    fn read(&self, _: &CredentialTarget) -> Result<Option<SecretString>, KeyringError> {
+        Err(KeyringError::Failed)
+    }
+
+    fn write(&self, _: &CredentialTarget, _: &SecretString) -> Result<(), KeyringError> {
+        Err(KeyringError::Failed)
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn keyring_access_error(error: keyring::Error) -> KeyringError {
     match error {
         // A host may have a session bus but no accessible Secret Service.
@@ -368,7 +378,7 @@ fn mac_keychain_write_error(stage: MacKeychainStage, status: i32) -> KeyringErro
     }
 }
 
-#[cfg(any(not(target_os = "macos"), test))]
+#[cfg(any(target_os = "linux", all(test, target_os = "macos")))]
 fn keyring_write_error(error: keyring::Error) -> KeyringError {
     match error {
         // An error from the native write may arrive after the store applied it.
@@ -457,7 +467,7 @@ fn macos_save_updates_only_the_selected_item_in_temporary_keychains() {
     result.expect("save and replace only the selected temporary item");
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
 mod keyring_error_tests {
     use super::*;
 
@@ -490,6 +500,8 @@ mod keyring_error_tests {
 
 #[derive(Debug, Error)]
 pub enum CredentialError {
+    #[error("Protected local state is unavailable on this platform.")]
+    ProtectedStorageUnsupported,
     #[error("Set an HTTPS origin or an HTTP origin with a loopback IP literal.")]
     InvalidOrigin,
     #[error("Use a nonempty credential without whitespace or control characters.")]
@@ -514,6 +526,18 @@ pub enum CredentialError {
     Keyring(#[from] KeyringError),
     #[error(transparent)]
     EnrollmentRejected(#[from] EnrollmentRejected),
+}
+
+/// Check support before requesting input or accessing the protected store.
+///
+/// # Errors
+/// Returns the platform refusal if protected storage is unavailable.
+pub fn require_protected_storage() -> Result<(), CredentialError> {
+    if cfg!(unix) {
+        Ok(())
+    } else {
+        Err(CredentialError::ProtectedStorageUnsupported)
+    }
 }
 
 /// Enrollment supplies a credential only after the server accepts it.
@@ -584,6 +608,7 @@ impl<K: CredentialKeyring> CredentialStore<K> {
             if !interactive {
                 return Ok(None);
             }
+            require_protected_storage()?;
             match self.keyring.read(target) {
                 Ok(Some(secret)) => return resolved(secret, CredentialSource::Keyring).map(Some),
                 Ok(None) | Err(KeyringError::Unavailable) => {}
@@ -594,10 +619,9 @@ impl<K: CredentialKeyring> CredentialStore<K> {
         let Some(root) = self.open_directory(false)? else {
             return Ok(None);
         };
-        let Some(file) = protected_file::open_file(&root, &target.filename())? else {
+        let Some(mut file) = protected_file::open_file(&root, &target.filename())? else {
             return Ok(None);
         };
-        let mut file = File::from(file);
         let mut value = Zeroizing::new(String::new());
         file.read_to_string(&mut value)
             .map_err(|_| CredentialError::FileOperation)?;
@@ -757,6 +781,7 @@ impl<K: CredentialKeyring> CredentialStore<K> {
 
     /// Forget both stored forms of the Client credential without reading its value.
     pub fn forget_client(&self, origin: &str) -> Result<CredentialRemoval, CredentialError> {
+        require_protected_storage()?;
         let target = CredentialTarget::new(origin, CredentialScope::Client)?;
         let keyring = self.keyring.forget(&target);
         let protected_file = self
@@ -792,10 +817,8 @@ impl<K: CredentialKeyring> CredentialStore<K> {
                 return Ok(RemovalStatus::Unconfirmed);
             }
         }
-        match unix::unlinkat(&root, name.as_str(), AtFlags::empty()) {
-            Ok(()) | Err(Errno::NOENT) => Ok(RemovalStatus::Cleared),
-            Err(_) => Err(CredentialError::FileOperation),
-        }
+        protected_file::remove_file(&root, &name)?;
+        Ok(RemovalStatus::Cleared)
     }
 
     fn save(
@@ -803,6 +826,7 @@ impl<K: CredentialKeyring> CredentialStore<K> {
         target: &CredentialTarget,
         secret: &SecretString,
     ) -> Result<CredentialSource, CredentialError> {
+        require_protected_storage()?;
         validate(secret)?;
         if target.scope == CredentialScope::Client {
             match self.keyring.write(target, secret) {
@@ -819,7 +843,11 @@ impl<K: CredentialKeyring> CredentialStore<K> {
         Ok(CredentialSource::ProtectedFile)
     }
 
-    fn open_directory(&self, create: bool) -> Result<Option<OwnedFd>, CredentialError> {
+    fn open_directory(
+        &self,
+        create: bool,
+    ) -> Result<Option<protected_file::Directory>, CredentialError> {
+        require_protected_storage()?;
         self.directory.as_deref().map_or(Ok(None), |path| {
             protected_file::open_directory(path, create)
         })
@@ -828,7 +856,7 @@ impl<K: CredentialKeyring> CredentialStore<K> {
 
 /// Owner-only registration state serialized with the existing credential file primitive.
 pub struct PendingEnrollmentSlot {
-    root: OwnedFd,
+    root: protected_file::Directory,
     name: String,
     _lock: File,
 }
@@ -843,18 +871,23 @@ impl PendingEnrollmentSlot {
     }
 
     pub fn clear(&self) -> Result<(), CredentialError> {
-        unix::unlinkat(&self.root, self.name.as_str(), AtFlags::empty())
-            .map_err(|_| CredentialError::FileOperation)
+        if protected_file::remove_file(&self.root, &self.name)? {
+            Ok(())
+        } else {
+            Err(CredentialError::FileOperation)
+        }
     }
 }
 
-fn read_pending(root: &OwnedFd, name: &str) -> Result<Option<SecretString>, CredentialError> {
-    let Some(file) = protected_file::open_file(root, name)? else {
+fn read_pending(
+    root: &protected_file::Directory,
+    name: &str,
+) -> Result<Option<SecretString>, CredentialError> {
+    let Some(mut file) = protected_file::open_file(root, name)? else {
         return Ok(None);
     };
     let mut value = Zeroizing::new(String::new());
-    File::from(file)
-        .read_to_string(&mut value)
+    file.read_to_string(&mut value)
         .map_err(|_| CredentialError::FileOperation)?;
     Ok(Some(value.as_str().into()))
 }

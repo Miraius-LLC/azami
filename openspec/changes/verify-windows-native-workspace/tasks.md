@@ -2,8 +2,8 @@
 
 ## 1. Isolate Unix protected storage and refuse unsupported operations
 
-- [ ] 1.1 Confine Unix handles, dependencies, and file operations to the existing storage boundary. At config entry points, return the typed refusal before protected backend access, including Keyring read/write fallback and direct Worker file access.
-- [ ] 1.2 Apply the refusal after Clap parsing and before terminal checks, input, locks, or any RPC on reachable protected operations. Preserve the type through Operator credential resolution and private CA lookup. Keep explicit credential precedence, the noninteractive missing diagnosis, and the existing setup routing. Route both output modes through one failure classification and add its row to the `docs/conventions/cli.md` failure table.
+- [x] 1.1 Confine Unix handles, dependencies, and file operations to the existing storage boundary. At config entry points, return the typed refusal before protected backend access, including Keyring read/write fallback and direct Worker file access.
+- [x] 1.2 Apply the refusal after Clap parsing and before terminal checks, input, locks, or any RPC on reachable protected operations. Preserve the type through Operator credential resolution and private CA lookup. Keep explicit credential precedence, the noninteractive missing diagnosis, and the existing setup routing. Route both output modes through one failure classification and add its row to the `docs/conventions/cli.md` failure table.
 - [ ] 1.3 Complete this stage when the workspace builds with MSVC and the CLI starts. Use a recording Server stub and both clean and seeded profiles. Verify Clap still rejects malformed arguments first, a valid protected operation fails before reading stdin or opening a connection, and no local state changes. Cover absent, present, broken, and unreadable matching CA slots and both explicit and missing noninteractive credential paths. Retain Linux/macOS storage and enrollment assertions.
 
 Expected changes span about 8–12 implementation and test files around `packages/config`, `apps/cli/src/{formation,failure*}`, and `apps/azami/src/{main,code_enrollment,setup,worker_trust}`.

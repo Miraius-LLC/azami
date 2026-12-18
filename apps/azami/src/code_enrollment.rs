@@ -61,6 +61,8 @@ impl Scopes {
 
 #[derive(Debug, thiserror::Error)]
 enum Error {
+    #[error("protected local state is unavailable on this platform")]
+    ProtectedStorageUnsupported,
     #[error(transparent)]
     Local(#[from] LocalError),
     #[error(transparent)]
@@ -80,6 +82,7 @@ impl From<ClientError> for Error {
 impl From<CredentialError> for Error {
     fn from(error: CredentialError) -> Self {
         match error {
+            CredentialError::ProtectedStorageUnsupported => Self::ProtectedStorageUnsupported,
             CredentialError::EnrollmentBusy => LocalError::Busy.into(),
             CredentialError::Keyring(
                 KeyringError::MacWrite { .. } | KeyringError::WriteUnconfirmed,
@@ -92,6 +95,9 @@ impl From<CredentialError> for Error {
 impl Error {
     fn failure(self, next: String) -> Failure {
         match self {
+            Self::ProtectedStorageUnsupported => Failure::LocalProtectedStateUnsupported {
+                next_command: "azami login --help",
+            },
             Self::Local(error) => Failure::Enrollment { error, next },
             Self::CredentialSave(error) => Failure::OperatorCredentialSave {
                 error,
@@ -146,6 +152,11 @@ pub(crate) async fn register(
     json: bool,
     language: Language,
 ) -> std::result::Result<(), Failure> {
+    Failure::require_local_protected_state(if scopes == Scopes::Worker {
+        "azami worker join --help"
+    } else {
+        "azami login --help"
+    })?;
     let origin_hint = canonical_hint(server);
     let next = origin_hint.as_deref().map_or_else(
         || {
@@ -253,6 +264,20 @@ pub(crate) async fn approve(
     json: bool,
     language: Language,
 ) -> std::result::Result<(), Failure> {
+    #[cfg(not(unix))]
+    {
+        if std::env::var_os(azami_config::CLIENT_TOKEN_ENV).is_none() {
+            Failure::require_local_protected_state("azami approve --help")?;
+        }
+        let paths =
+            Paths::capture().map_err(|error| error.failure("azami approve --help".into()))?;
+        let configured = paths
+            .configured()
+            .map_err(|error| error.failure("azami approve --help".into()))?;
+        if let Some(origin) = server.or(configured.as_deref()) {
+            crate::worker_trust::load(origin)?;
+        }
+    }
     let next = server.map_or_else(
         || "azami approve".to_owned(),
         |server| {
