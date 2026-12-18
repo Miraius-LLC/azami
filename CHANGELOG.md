@@ -5,6 +5,7 @@
 ## Unreleased
 
 - **Set up a machine interactively**: `azami setup` detects Claude Code, Codex, Herdr, and the Worker service, and shows one checklist with everything checked. It writes nothing until you confirm the review screen. Choose the display language on the first screen and save it to your user configuration. Use `--yes` for unattended setup of the local plan and `--agent` to limit setup to one provider. Each failed part reports what it tried, why it failed, and the command to retry it.
+- **Stop setup when input closes.** `azami setup` stops with `setup_input_closed` (exit 2) if input ends or the terminal disconnects, and keeps the exit status of any earlier setup failure. At the Server URL or role prompt, press Ctrl+D on an empty line to cancel.
 - **Register with a live approval code**: `azami login SERVER`, `azami worker join SERVER --code`, and `azami approve SERVER` register an Operator or a Worker over verified HTTPS. `azami login SERVER --with-worker` registers both with one approval. Only the requesting terminal shows the matching phrase, and the approver types it. Interrupted registration resumes from the original command. See [getting started](docs/getting-started.md#register-with-a-live-approval-code). Run `azami server migrate` with the server's database settings before starting this version against an existing database.
 - **Continue from setup into registration**: Interactive setup offers registration for the roles that are not yet registered on the chosen Server and shows why a role cannot be registered.
 - **Select the Herdr session during setup**: Setup and the Worker honor `HERDR_SESSION` and can use Herdr 0.9.5's named `main` session when the unnamed socket is unavailable.
@@ -12,8 +13,10 @@
 - **Trust a private CA for one Server**: `azami server trust-export SERVER` writes the public CA certificate and the Server origin. `azami worker trust-import FILE` stores it with the same protection as credentials. Pairing, joining, recovery, registration, and ordinary commands use it for that origin only.
 - **See the Azami logo**: Interactive setup and the Herdr picker show the thistle mark in the brand colors, falling back to one line in narrow terminals and plain text without color support.
 - **Install receipt hooks for one agent**: `azami hooks install --agent claude|codex` installs only the selected agent's hooks.
+- **Identify overlong Worker receipt socket paths.** Claude Code-only setup and attempts to start, restart, or enable a managed Worker report `worker_receipt_socket_path_too_long` with the path and how to shorten it. `worker status` still shows the service state.
 - **Retry after a Delivery input lease refusal**: `delivery_input_lease_active` is retry-safe and reports about how many seconds to wait before running the same command again.
 - **Keep Task wait timeouts accurate**: `task wait` reports `task_wait_timeout` only when its own deadline ends, and keeps `client_deadline_exceeded` for earlier preparation or server deadlines.
+- **Tell you when Task wait cannot save your place.** `task wait` prints one notice on stderr if it cannot save the Report position, and you can resume with the displayed `--after` cursor.
 
 - **Confirm seat recovery with eight digits**: Rebind previews show a reference valid for five minutes. After a Server replacement, the same reference works once the Worker verifies the same session again.
 
@@ -21,6 +24,7 @@
 - **Use eight-digit Message and Task references**: From a verified seat, read a private Message or read, wait for, or report on a Task with a unique short ID. Native notices and Task Delivery instructions use short commands when the recipient Team and reference are unambiguous. Full IDs continue to work. Run `azami server migrate` with the server's database settings before starting this version against an existing database.
 - **Keep native delivery notices short**: Claude Code Message notices show the sender and a read command. Verified Codex input can include Message bodies up to 2 KiB. Both abbreviate long generated sender IDs in the notice. Message and Task notices use compact Delivery markers.
 - **Keep Task Report reads working through Worker reconnection**: `task read` and `task wait` recover a temporarily missing session observation for the same authorized seat within the original deadline. Task creation, closure, cancellation, and Message submission refused before recording can be retried when the observation returns. A different session still requires checking the seat.
+- **Keep the reason a Team command was waiting.** When preparation reaches its original deadline while waiting for the Worker to see your session, the command still reports that observation is unavailable and keeps `retry_safe: true` in JSON.
 
 - **Save the Operator token once**: Run `azami operator save` from a terminal to store the Operator token for the configured server, and `azami operator forget` to remove it. Saved tokens are used only when the command runs from a terminal. An explicit `AZAMI_TOKEN` still takes precedence. See [configuration](docs/configuration.md).
 - **Rebind a Member to its new conversation**: `member rebind MEMBER [TARGET]` keeps the same Member, Role, and Tasks when its agent conversation changed in the same pane. Without a target it lists verified candidates.
@@ -117,6 +121,7 @@
 - **Update the Worker and hooks by rerunning their installers**: `worker install` reports whether the build changed, stayed the same, could not be confirmed, or was left stopped. `hooks install` updates verified hooks and preserves local settings.
 - **Unblock managed Worker replacement**: An unused Delivery reservation for a closed Task no longer blocks switching the Worker build.
 - **Worker login services**: Manage a macOS LaunchAgent or Linux user service with verified Herdr selection, retained private logs, preserved installer PATH and Codex route repair guidance.
+- **Explain unsafe Worker directory permissions.** When a service directory is writable by other users, Worker state is accessible to others, or a parent of the configuration directory is unsafe, Azami identifies the path and explains how to fix it (`service_directory_writable`, `service_directory_not_private`, or `service_configuration_ancestor_unsafe`).
 - **Wait for Task reports**: Add bounded `task wait` with optional progress wake-up and resumable per-Task observation. Continue from the latest fully read page and retain idle backoff when no new reports arrive.
 - **Preserve old agent skills**: Updates and uninstall keep whole directories in timestamped backups and protect edited or foreign skills.
 - **Update saved Client credentials to keyring 4**: Follow the [v0.0.3 upgrade guide](docs/operations/upgrade-v0-0-3.md) to set up the new Operator token and enroll Workers.
