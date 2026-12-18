@@ -33,20 +33,43 @@ Azami SHALL support manual Task listing and Result writing from an authorized
 Codex session in native Herdr. Local IPC SHALL use a verified local endpoint
 in the same Windows logon. Azami SHALL verify the live pane, process and
 provider session and use the existing current-seat authorization flow.
-A manual-only Worker SHALL withhold automatic input and SHALL NOT record a
-Delivery Receipt for manual completion.
 
 #### Scenario: Complete a Task manually
 
-- **WHEN** an authorized Windows Member reads an assigned Task and writes a Result through the existing commands
-- **THEN** the coordinator can read that Result and close the Task
-- **AND** the documented workflow treats the Result as the outcome of manual work and displays no Delivery Receipt
+- **WHEN** a standard Windows user enrolls from an empty profile and a coordinator in a separate terminal seats that Member and creates a Task
+- **THEN** the Member can list that Task and write a Result, and the coordinator can read the Result and close the Task
+- **AND** automatic Delivery is deferred as Worker-incompatible without reserving an offer, issuing an input permit, sending input, or recording a Receipt
+
+#### Scenario: A compatible-version peer lacks a required capability
+
+- **WHEN** an approved-code Worker enrollment or manual seat operation finds the required capability missing
+- **THEN** the CLI returns the existing typed refusal for the affected operation, with exit 13 and `retry_safe: false`
+- **AND** the client makes no protected-state change or enrollment, observation, or Member command dispatch for the refused operation after capability discovery
 
 #### Scenario: Refuse stale or out-of-scope seat evidence
 
 - **WHEN** the endpoint belongs to another logon, or the pane, process, session or seat no longer matches the current verified binding
 - **THEN** Azami denies the command before the requested effect
 - **AND** the caller receives guidance about the unavailable or rejected binding
+
+#### Scenario: Reject a live identity that has been replaced
+
+- **WHEN** Codex changes threads without changing PID, an old signal is replayed, an observation belongs to the adjacent pane, or the same account starts a new logon
+- **THEN** the existing seat cannot inherit those observations as fresh evidence for its old session
+
+### Requirement: Negotiate only manual Windows Worker capabilities
+
+For observation, a manual-only Worker SHALL advertise
+`worker.connection-generation` and `worker.observations` only. It SHALL omit
+`worker.delivery-offers`, `worker.delivery-input`,
+`worker.delivery-receipts`, and other automatic-Delivery capabilities.
+The Server SHALL defer automatic Delivery before offer reservation.
+Manual Task work SHALL remain available without a Delivery Receipt.
+
+#### Scenario: The coordinator creates a Task for a manual Worker
+
+- **WHEN** the connected Worker advertises only the manual Worker capabilities
+- **THEN** the Server retains the Task and defers automatic Delivery with the existing Worker incompatibility reason
 
 ### Requirement: Gate Windows automatic input on a verified session
 
@@ -64,8 +87,8 @@ Delivery and live provider session.
 
 #### Scenario: Reject a changed target before input
 
-- **WHEN** a target process or its session changes at input, or the permit expires during suspend
-- **THEN** the stale input has no effect on the old or replacement session
+- **WHEN** a target process or its session changes at input, or the Worker suspends after admission and resumes after its permit expired
+- **THEN** the old and replacement sessions receive zero input for that attempt and no Receipt is recorded
 
 #### Scenario: Hold an outcome that may have applied input
 

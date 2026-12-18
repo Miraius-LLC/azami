@@ -21,14 +21,18 @@ the observed process and provider session.
 Ship the manual workflow first for Windows 11 x64, a standard local user,
 native Herdr, one provider (Codex), and a foreground Worker. Reuse approved-code
 enrollment and the existing Member preparation and execution flow. Keep
-automatic input and Delivery Receipts unavailable on this path. The coordinator
+automatic input and Delivery Receipts unavailable on this path. The Worker
+advertises connection generation and observations. The Server defers automatic
+delivery before reserving an offer. The coordinator
 can close a Task after reading the Result written by the authorized Member.
 
 Keep the Worker bearer in Windows Credential Manager and use an owner-protected
 LocalAppData directory for restartable local state. Scope the bearer to the
 existing Worker origin and role. Bind local IPC to the same Windows logon,
 verify the live provider endpoint and seat, and keep the server's placement
-and generation checks. Preserve the OS-user trust boundary from
+and generation checks. The logon check guards observation identity. The
+bearer stays scoped to the OS account and origin across logons. Preserve
+the OS-user trust boundary from
 [ADR 0003](0003-protocol-transport-and-auth.md). Processes run by one account
 remain within that account's trust boundary.
 
@@ -40,15 +44,19 @@ alternative. Reuse the existing Delivery permit, recovery, and Receipt
 semantics. Hold uncertain outcomes for reconciliation.
 
 Use the same release tag and source revision for the existing macOS and Linux
-archives and the Windows x64 ZIP. The documented installation entry is Homebrew
-on macOS, WinGet on Windows, and mise on Linux.
+archives and the Windows x64 ZIP. Qualify the final Windows package
+with standard-user exact-SHA evidence before tagging. WinGet catalog review
+runs independently of Homebrew and mise. The documented default is Homebrew
+on macOS, WinGet on Windows, and mise on Linux. Existing Linuxbrew tap support
+is retained.
 
 ## Consequences
 
 The manual workflow can ship before upstream input work completes. It uses the
 current RPC, authorization and Ledger contracts. Standard-user validation on
 Windows is required because the initial pipe trial ran from an elevated SSH
-context. Managed process lifecycle and additional platforms remain follow-up
+context. The live provider identity must survive the read-only feasibility
+check before seating and manual commands are enabled. Managed process lifecycle and additional platforms remain follow-up
 work.
 
 See the [implementation design](../../openspec/changes/support-native-windows-worker/design.md)
