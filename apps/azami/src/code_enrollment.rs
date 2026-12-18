@@ -864,7 +864,7 @@ impl Pending {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 fn state_of(attempt: &CodeEnrollmentAttempt, expected: State) -> bool {
     attempt.state.as_known() == Some(expected)
 }
