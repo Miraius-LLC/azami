@@ -965,6 +965,7 @@ fn all_bundled_commands_parse_after_task_cutover() {
 
     for args in bundled_commands() {
         let parsed = crate::Cli::try_parse_from(&args);
+        // These bundled examples name native Unix integration entry points.
         if !cfg!(any(target_os = "macos", target_os = "linux"))
             && matches!(
                 args.as_slice(),

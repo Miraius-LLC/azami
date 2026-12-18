@@ -5175,6 +5175,8 @@ pub(super) mod tests {
         (worker, server)
     }
 
+    // Obtaining a real Begin permit requires the native suspend-aware clock,
+    // even though the selected adapter itself is a fake.
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     #[tokio::test]
     async fn an_acknowledged_admission_calls_only_the_selected_adapter_once() {
@@ -5248,27 +5250,32 @@ pub(super) mod tests {
         server.await.unwrap();
     }
 
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
     #[tokio::test]
     async fn capacity_deferral_keeps_the_connection_on_a_delivery_refusal() {
+        let ack = || {
+            (
+                "/azami.v1.WorkerService/ReportDeliveryDeferral",
+                "200 OK",
+                "application/proto",
+                b"\x0a\x08deferred".to_vec(),
+            )
+        };
         let (worker, server) = connect_fixture_worker(
-            [
-                "run_ended",
-                "delivery_outcome_recorded",
-                "worker_delivery_connection_expired",
-                "ledger_event_kind_unavailable",
-            ]
-            .into_iter()
-            .map(|code| {
-                let body = format!(r#"{{"code":"failed_precondition","message":"{code}"}}"#);
-                (
-                    "/azami.v1.WorkerService/ReportDeliveryDeferral",
-                    "400 Bad Request",
-                    "application/json",
-                    body.into_bytes(),
+            std::iter::once(ack())
+                .chain(
+                    ["run_ended", "worker_delivery_connection_expired"].map(|code| {
+                        let body =
+                            format!(r#"{{"code":"failed_precondition","message":"{code}"}}"#);
+                        (
+                            "/azami.v1.WorkerService/ReportDeliveryDeferral",
+                            "400 Bad Request",
+                            "application/json",
+                            body.into_bytes(),
+                        )
+                    }),
                 )
-            })
-            .collect(),
+                .chain(std::iter::once(ack()))
+                .collect(),
         )
         .await;
         let offer = || Delivery {
@@ -5279,6 +5286,27 @@ pub(super) mod tests {
         };
 
         assert_eq!(defer_capacity_offer(&worker, offer()).await, Ok(()));
+        assert_eq!(defer_capacity_offer(&worker, offer()).await, Ok(()));
+        let expired = defer_capacity_offer(&worker, offer()).await.unwrap_err();
+        assert_eq!(expired.code(), "worker_delivery_connection_expired");
+        assert_eq!(defer_capacity_offer(&worker, offer()).await, Ok(()));
+        let requests = server.await.unwrap();
+        assert_eq!(requests.len(), 4);
+        assert!(requests.iter().all(|request| request == &requests[0]));
+    }
+
+    // Confirmed non-submission requires the input capability, unlike a
+    // capacity report made before admission.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[tokio::test]
+    async fn delivery_local_non_submission_refusal_keeps_the_connection() {
+        let (worker, server) = connect_fixture_worker(vec![(
+            "/azami.v1.WorkerService/ReportDeliveryDeferral",
+            "400 Bad Request",
+            "application/json",
+            br#"{"code":"failed_precondition","message":"delivery_outcome_recorded"}"#.to_vec(),
+        )])
+        .await;
         let deadline = DeliveryDisposition::Deferred {
             route: NativeRoute::SessionQueue,
             reason: DeferralReason::DeadlineExpired,
@@ -5286,30 +5314,39 @@ pub(super) mod tests {
             admission_event_id: None,
         };
         assert_eq!(deadline.persist_deferral(&worker).await, Ok(None));
-        let expired = defer_capacity_offer(&worker, offer()).await.unwrap_err();
-        assert_eq!(expired.code(), "worker_delivery_connection_expired");
-        assert_eq!(defer_capacity_offer(&worker, offer()).await, Ok(()));
         server.await.unwrap();
     }
 
     #[tokio::test]
     async fn rejected_admission_never_calls_the_selected_route() {
         let gate = handoff_gate();
+        let target = TargetId("pane".into());
+        let session = SessionId("session".into());
+        let submission = || Submission {
+            target: &target,
+            expected_session: &session,
+            text: "text",
+            deadline: Instant::now() + Duration::from_secs(5),
+        };
         let result = route_delivery(
             &gate,
             &NoInput,
             NativeRoute::SessionQueue,
-            Submission {
-                target: &TargetId("pane".into()),
-                expected_session: &SessionId("session".into()),
-                text: "text",
-                deadline: Instant::now() + Duration::from_secs(5),
-            },
+            submission(),
             std::future::ready(Err(ClientError::ProtocolIncompatible)),
         )
         .await;
 
         assert_eq!(result, Err(ClientError::ProtocolIncompatible));
+        let retry = route_delivery(
+            &gate,
+            &NoInput,
+            NativeRoute::SessionSocket,
+            submission(),
+            async { panic!("a consumed admission cannot try a different adapter") },
+        )
+        .await;
+        assert_eq!(retry, Ok(None));
     }
 
     #[test]
