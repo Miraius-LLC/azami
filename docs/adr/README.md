@@ -15,3 +15,4 @@
 - [0013 — Fresh Ledger for the v0.0.3 cutover](0013-fresh-ledger-release-cutover.md)
 - [0014 — Keep checks and shipping outside Azami core](0014-keep-checks-and-shipping-outside-core.md)
 - [0015 — Own managed agent processes in Azami (proposed)](0015-own-managed-agent-processes.md)
+- [0016 — Native Windows Worker (proposed)](0016-native-windows-worker.md)
