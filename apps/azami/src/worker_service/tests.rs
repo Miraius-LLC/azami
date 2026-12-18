@@ -648,10 +648,10 @@ async fn exercise_worker_identity(require_replacement: bool) {
     assert!(original.is_absolute() && replacement.is_absolute());
     let temp = tempfile::Builder::new()
         .prefix("azami-worker-test-")
+        .permissions(fs::Permissions::from_mode(0o700))
         .tempdir_in("/tmp")
         .unwrap();
     let home = temp.path().canonicalize().unwrap();
-    fs::set_permissions(&home, fs::Permissions::from_mode(0o700)).unwrap();
     let paths = Paths::new(
         home.clone(),
         nix::unistd::Uid::effective().as_raw(),

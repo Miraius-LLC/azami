@@ -409,9 +409,10 @@ mod tests {
     use std::cell::{Cell, RefCell};
 
     fn fixture() -> (tempfile::TempDir, Paths, Plan) {
+        // The saved runtime directory needs to fit a Unix receipt socket path.
         let temp = tempfile::Builder::new()
             .permissions(fs::Permissions::from_mode(0o700))
-            .tempdir()
+            .tempdir_in("/tmp")
             .unwrap();
         let home = fs::canonicalize(temp.path()).unwrap();
         let paths = Paths::linux(home.clone(), nix::unistd::Uid::effective().as_raw());
@@ -782,10 +783,8 @@ mod tests {
         prepare_files(&paths, &plan).unwrap();
         let manager = loaded(&paths, &plan);
         manager.fail_start.set(true);
-        assert!(matches!(
-            start(&paths, &manager).await,
-            Err(Error::StartFailed)
-        ));
+        let result = start(&paths, &manager).await;
+        assert!(matches!(result, Err(Error::StartFailed)), "{result:?}");
         assert!(paths.plist.exists() && paths.manifest().exists());
         let observed = status(&paths, &manager).await.unwrap();
         assert_eq!(observed.manager, "systemd");
