@@ -3315,6 +3315,56 @@ mod worker_connection {
         }
     }
 
+    #[tokio::test]
+    async fn operator_cli_and_pairing_rpc_reopen_a_ledger_at_a_native_path() {
+        let fixture = ServerFixture::new("Ledger path 日本語");
+        let server = fixture.start().await;
+        let operator =
+            Client::new(&fixture.origin, 4_000, Credential::Client(OPERATOR.into())).unwrap();
+        let pairing = operator.grant_worker_pairing().await.unwrap();
+        server.abort();
+        assert!(server.await.unwrap_err().is_cancelled());
+        let server = fixture.start().await;
+
+        let ready = tokio::process::Command::from(fixture.directory.azami())
+            .env_remove("AZAMI_DATABASE_URL")
+            .args(["--json", "server", "--config"])
+            .arg(&fixture.config)
+            .arg("check-ready")
+            .output()
+            .await
+            .unwrap();
+        assert!(ready.status.success(), "{ready:?}");
+
+        // The original pairing can only be redeemed if the reopened Ledger
+        // still contains the record written before restarting the Server.
+        Client::enroll_worker(&fixture.origin, 4_000, pairing.pairing_input)
+            .await
+            .unwrap();
+        let list = |token: &str| {
+            let mut process = tokio::process::Command::from(fixture.directory.azami());
+            process
+                .env("AZAMI_SERVER_URL", &fixture.origin)
+                .env("AZAMI_TOKEN", token)
+                .args(["--json", "team", "list", "--operator"])
+                .kill_on_drop(true);
+            process
+        };
+        let allowed = list(OPERATOR).output().await.unwrap();
+        assert!(allowed.status.success(), "{allowed:?}");
+        assert!(
+            serde_json::from_slice::<serde_json::Value>(&allowed.stdout).unwrap()["result"]
+                .is_object()
+        );
+        let refused = list("unknown-fixture-token").output().await.unwrap();
+        assert_eq!(refused.status.code(), Some(12), "{refused:?}");
+        assert!(refused.stdout.is_empty());
+        let diagnostic: serde_json::Value = serde_json::from_slice(&refused.stderr).unwrap();
+        assert_eq!(diagnostic["code"], "client_authentication_failed");
+        server.abort();
+        assert!(server.await.unwrap_err().is_cancelled());
+    }
+
     #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn operator_save_and_forget_use_the_disposable_headless_store() {

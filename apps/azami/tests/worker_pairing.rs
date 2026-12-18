@@ -1,8 +1,13 @@
-#![cfg(unix)]
-
+#[cfg(not(unix))]
+#[path = "support/child.rs"]
+mod child;
+#[cfg(unix)]
 #[path = "support/pairing_terminal.rs"]
 mod pairing_terminal;
 
+#[cfg(not(unix))]
+use child::finish;
+#[cfg(unix)]
 use pairing_terminal::{Terminal, finish};
 use std::{
     io::Write as _,
@@ -25,6 +30,7 @@ fn command(root: &std::path::Path, language: &str) -> Command {
 }
 
 #[test]
+#[cfg(unix)]
 fn terminal_join_hides_input_and_restores_after_rejection_eof_and_cancellation() {
     use rustix::process::{Pid, Signal, kill_process};
     for language in ["en", "ja"] {
@@ -82,6 +88,7 @@ fn terminal_join_hides_input_and_restores_after_rejection_eof_and_cancellation()
 }
 
 #[test]
+#[cfg(unix)]
 fn terminal_json_suppresses_prompt_and_restores_after_input() {
     let root = tempfile::tempdir().unwrap();
     let mut terminal = Terminal::new();
@@ -106,6 +113,7 @@ fn terminal_json_suppresses_prompt_and_restores_after_input() {
 }
 
 #[test]
+#[cfg(unix)]
 fn join_keeps_unverified_previous_origin_and_serializes_local_changes() {
     let root = tempfile::tempdir().unwrap();
     let saved_origin = "http://127.0.0.1:1";
@@ -174,6 +182,7 @@ fn join_keeps_unverified_previous_origin_and_serializes_local_changes() {
 }
 
 #[test]
+#[cfg(unix)]
 fn pipe_reads_first_line_while_writer_remains_open_without_prompt() {
     let root = tempfile::tempdir().unwrap();
     let mut command = command(root.path(), "en");
@@ -195,6 +204,7 @@ fn pipe_reads_first_line_while_writer_remains_open_without_prompt() {
 }
 
 #[test]
+#[cfg(unix)]
 fn terminal_pairing_reports_empty_operator_input_without_requesting_a_secret() {
     let root = tempfile::tempdir().unwrap();
     let mut terminal = Terminal::new();
@@ -225,11 +235,12 @@ fn pairing_rejects_json_and_redirected_stdout_before_reading_operator_input() {
     for json in [true, false] {
         let root = tempfile::tempdir().unwrap();
         let mut command = command(root.path(), "en");
+        #[cfg(unix)]
         let mut terminal = Terminal::new();
         if json {
-            command
-                .arg("--json")
-                .stdout(terminal.slave.try_clone().unwrap());
+            command.arg("--json");
+            #[cfg(unix)]
+            command.stdout(terminal.slave.try_clone().unwrap());
         }
         let mut child = command
             .args(["worker", "pairing", "http://127.0.0.1:1"])
@@ -241,6 +252,7 @@ fn pairing_rejects_json_and_redirected_stdout_before_reading_operator_input() {
         drop(writer);
         assert_eq!(output.status.code(), Some(2));
         assert!(output.stdout.is_empty());
+        #[cfg(unix)]
         assert!(terminal.output().is_empty());
         let stderr = String::from_utf8(output.stderr).unwrap();
         assert!(stderr.contains("needs terminal standard output"));
@@ -322,6 +334,7 @@ fn revoke_distinguishes_local_input_problems_before_contacting_the_server() {
 }
 
 #[test]
+#[cfg(unix)]
 fn terminal_prompt_write_failure_restores_echo_without_enrollment() {
     let root = tempfile::tempdir().unwrap();
     let terminal = Terminal::new();
@@ -342,6 +355,7 @@ fn terminal_prompt_write_failure_restores_echo_without_enrollment() {
 }
 
 #[test]
+#[cfg(unix)]
 fn terminal_join_cancels_while_enrollment_response_is_pending() {
     use rustix::process::{Pid, Signal, kill_process};
     use std::{
@@ -403,6 +417,7 @@ fn terminal_join_cancels_while_enrollment_response_is_pending() {
 }
 
 #[test]
+#[cfg(unix)]
 fn terminal_join_restores_input_after_termination_and_hangup_signals() {
     use rustix::process::{Pid, Signal, kill_process};
     for signal in [Signal::TERM, Signal::HUP, Signal::QUIT] {
@@ -429,6 +444,7 @@ fn terminal_join_restores_input_after_termination_and_hangup_signals() {
 }
 
 #[test]
+#[cfg(unix)]
 fn terminal_join_handles_disappearing_terminal_without_enrollment() {
     let root = tempfile::tempdir().unwrap();
     let terminal = Terminal::new();
@@ -459,6 +475,7 @@ fn terminal_join_handles_disappearing_terminal_without_enrollment() {
 }
 
 #[test]
+#[cfg(unix)]
 fn terminal_pairing_treats_suspend_as_hidden_input_cancellation() {
     use rustix::process::{Pid, Signal, kill_process};
 
@@ -494,6 +511,7 @@ fn terminal_pairing_treats_suspend_as_hidden_input_cancellation() {
 }
 
 #[tokio::test]
+#[cfg(unix)]
 async fn terminal_pairing_interrupted_after_request_explains_unseen_input() {
     use rustix::process::{Pid, Signal, kill_process};
     use std::time::Duration;

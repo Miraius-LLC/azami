@@ -27,11 +27,13 @@ use std::{
     process::ExitCode,
 };
 
+#[cfg(any(unix, test))]
+use azami_cli::member_client;
 use azami_cli::{
     Command, ConfigCommand, Failure, HookSettingsResult, Language, LocalConfig, MemberArgs,
     OperatorCommand, OperatorRead, ServerCommand, SuccessReport, TaskCommand, WorkerCommand,
-    explain_config, member_client, operator_client, quote_shell_word, write_json,
-    write_member_status, write_run_status,
+    explain_config, operator_client, quote_shell_word, write_json, write_member_status,
+    write_run_status,
 };
 use azami_client::{Client, ClientError, Credential, MemberBindingFailure};
 use azami_config::{
@@ -40,6 +42,7 @@ use azami_config::{
     WORKER_PROVIDER_SOCKET_ENV, WorkerDeployment, load_worker_deployment, load_worker_origin,
     resolve, resolve_worker, save_worker_origin, user_config_path,
 };
+#[cfg(any(unix, test))]
 use azami_plugin::{SessionId, TargetId, WorkerHost};
 use azami_server::{
     LedgerReaderRegistrationTimeout, ListenerConfigError, MigrationRemediation, ReadinessError,
@@ -2950,6 +2953,7 @@ fn hook_accept_errors_distinguish_retryable_and_fatal_failures() {
 /// # Errors
 ///
 /// Returns a configuration, Worker enrollment, or Member exchange failure.
+#[cfg(any(unix, test))]
 async fn formation_member_client(
     settings: &ResolvedSettings<'_>,
     host: &dyn WorkerHost,
@@ -3001,7 +3005,7 @@ async fn formation_member_client(
     member_client(settings, Ok(credential))
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, test))]
 fn member_phase_deadline(settings: &ResolvedSettings<'_>) -> Result<tokio::time::Instant, Failure> {
     let budget =
         std::time::Duration::from_millis(settings.non_replayable_unary_deadline_ms().get());
