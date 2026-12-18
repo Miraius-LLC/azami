@@ -1,6 +1,6 @@
 #![cfg(windows)]
 
-use std::{fs, path::Path, process::Stdio, time::Duration};
+use std::{fs, os::windows::fs::OpenOptionsExt as _, path::Path, process::Stdio, time::Duration};
 
 use serde_json::Value;
 use tokio::{net::TcpListener, process::Command, time::timeout};
@@ -126,6 +126,67 @@ async fn explicit_operator_preserves_matching_private_trust_and_missing_token_di
     assert_eq!(exit, Some(69), "{report}");
     assert_eq!(report["code"], "local_protected_state_unsupported");
     assert_eq!(fs::read(slot).unwrap(), b"saved trust");
+    assert!(
+        timeout(Duration::from_millis(50), listener.accept())
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn unusable_matching_private_ca_is_not_treated_as_absent() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("https://{}", listener.local_addr().unwrap());
+    let scratch = tempfile::tempdir().unwrap();
+    let root = scratch.path();
+    let slot = azami_config::worker_trust_path(Some(&root.join("config")), None, &origin).unwrap();
+    fs::create_dir_all(slot.parent().unwrap()).unwrap();
+
+    let retired = root.join("retired trust");
+    fs::create_dir(&retired).unwrap();
+    // A junction can represent a broken reference without requiring symlink privileges.
+    let junction = Command::new("cmd.exe")
+        .args(["/d", "/c", "mklink", "/j"])
+        .arg(&slot)
+        .arg(&retired)
+        .output()
+        .await
+        .unwrap();
+    assert!(junction.status.success(), "{junction:?}");
+    fs::remove_dir(&retired).unwrap();
+    assert!(fs::symlink_metadata(&slot).is_ok());
+    assert_eq!(
+        fs::metadata(&slot).unwrap_err().kind(),
+        std::io::ErrorKind::NotFound
+    );
+
+    let explicit = || {
+        let mut command = command(root, &origin);
+        command
+            .env("AZAMI_TOKEN", "fixture-operator")
+            .args(["team", "list", "--operator"]);
+        command
+    };
+    let (exit, report) = diagnostic(explicit()).await;
+    assert_eq!(exit, Some(69), "{report}");
+    assert_eq!(report["code"], "local_protected_state_unsupported");
+    assert_eq!(report["retry_safe"], false);
+    assert!(fs::symlink_metadata(&slot).is_ok());
+    fs::remove_dir(&slot).unwrap();
+
+    fs::write(&slot, b"saved trust").unwrap();
+    let exclusive = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(&slot)
+        .unwrap();
+    assert_eq!(fs::File::open(&slot).unwrap_err().raw_os_error(), Some(32));
+    let (exit, report) = diagnostic(explicit()).await;
+    assert_eq!(exit, Some(69), "{report}");
+    assert_eq!(report["code"], "local_protected_state_unsupported");
+    assert_eq!(report["retry_safe"], false);
+    drop(exclusive);
+    assert_eq!(fs::read(&slot).unwrap(), b"saved trust");
     assert!(
         timeout(Duration::from_millis(50), listener.accept())
             .await

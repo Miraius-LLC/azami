@@ -6,7 +6,7 @@
 
 ## Goals / Non-Goals
 
-Build and start the CLI on native Windows MSVC. Run the same workspace check entry point, including portable CLI, RPC, and Ledger contracts with SQLite and disposable PostgreSQL 19. Keep existing supported OS coverage for protected local state and native agent integration.
+Build and start the CLI on native Windows MSVC. Run the workspace check entry point for portable CLI, RPC, and SQLite Ledger contracts on Windows. Run the disposable PostgreSQL 19 checks on Linux and macOS, alongside their existing coverage for protected local state and native agent integration.
 
 The Windows verification seat receives a local Git checkout of the same candidate SHA with its history. A Git bundle is sufficient. The command-surface check needs the Git file inventory and full-history skill revision verification reads asset trees from Git history. Editing, pushing, and repository credentials stay on the authoring side. Use the existing transfer route and an ordinary local checkout.
 
@@ -48,9 +48,7 @@ Preserve the typed condition through `apps/cli/src/formation.rs`. Operator resol
 
 Derive `local_protected_state_unsupported`, exit 69, and `retry_safe: false` from one CLI classification for JSON and localized terminal output. Point to the nearest command's help and a supported Linux or macOS environment. Document the classification in the failure table of `docs/conventions/cli.md` when implementing it. Clap syntax errors retain their ordinary classification.
 
-**ADR decision.** This change supplies a build boundary and a typed refusal. The trust model and protection guarantees on supported hosts stay as described by [ADR 0003](../../../docs/adr/0003-protocol-transport-and-auth.md). The refusal belongs in this OpenSpec change. A new ADR is warranted when adopting a Windows storage or identity mechanism that changes the durable protection or responsibility boundary.
-
-When Windows gains protected storage, define how exact-origin private CA lookup locates its slot when `HOME` is unset.
+**ADR decision.** This change supplies a build boundary and a typed refusal. The trust model and protection guarantees on supported hosts stay as described by [ADR 0003](../../../../docs/adr/0003-protocol-transport-and-auth.md). The refusal belongs in this OpenSpec change. A new ADR is warranted when adopting a Windows storage or identity mechanism that changes the durable protection or responsibility boundary.
 
 ### Keep shared contracts in the test inventory
 
@@ -58,7 +56,7 @@ Separate tests at the operation that uses a native boundary. Use existing RPC pr
 
 Keep real seat IPC, socket path limits, UID/mode/umask, Unix PTY and signals, Keyring checks for supported systems, and service manager behavior on their owning platforms. Use the same Nextest profile to compare the parent and candidate on Linux and on macOS, then the candidate Unix and native Windows inventories. Diff by binary ID plus test name. In the review task result, map moved cases from old name to new name and give the native-only reason for each case absent on Windows or removed from a supported OS inventory. Use the generated inventory as evidence and keep the check free of permanent allowlists or fixed test counts.
 
-Keep the existing PostgreSQL preflight, disposable target rules, and Nextest inventory comparison in `xtask/src/main.rs`. Use the existing target configuration from the [development guide](../../../docs/development.md#continuous-integration). Preserve separate databases for cases that need isolation. A Windows runner can reach disposable PostgreSQL 19 on the runner or a reachable test service under the existing TLS policy. The Linux CI service container and its checks remain in place.
+Keep the existing PostgreSQL preflight, disposable target rules, and Nextest inventory comparison in `xtask/src/main.rs`. Run the PostgreSQL 19 checks on Linux and macOS using the targets in the [development guide](../../../../docs/development.md#continuous-integration). Keep the Linux CI service container and separate databases for cases that need isolation.
 
 ### Use one check and one OpenSpec pin
 
@@ -66,7 +64,7 @@ Put the validator policy in one Bun TS entry beside `.config/openspec-ci.json`. 
 
 Force the pinned package when `OPENSPEC_CI=1` or `GITHUB_ACTIONS=true`. Otherwise, allow an exact-version local executable and use the pinned package when it is absent or its version differs. Keep telemetry disabled. An invalid pin exits 2. Missing Bun at launch or missing bunx when needed reports the missing tool with status 127 at the validator boundary. Keep stdout, stderr, and the invoked validator's exit distinct. xtask continues to forward the two streams and fail the workspace check on a validator launch failure or nonzero status.
 
-The Windows acceptance entry is `mise exec -- cargo xtask check`, with `--postgres` for the PostgreSQL run. Keep the existing Unix mise task, hooks, resolver, and release workflows. Use the workspace's pinned Rust MSVC toolchain with rustfmt and Clippy, VS Build Tools with the C++ workload and Windows SDK, mise with the project's Bun and other check tools, Git for Windows for Git operations, and disposable PostgreSQL 19 with owned, isolated test databases. No repository identity or production database credentials are required on the verification seat.
+The Windows acceptance entry is `mise exec -- cargo xtask check` without `--postgres`. Keep the existing Unix mise task, hooks, resolver, and release workflows. Use the workspace's pinned Rust MSVC toolchain with rustfmt and Clippy, VS Build Tools with the C++ workload and Windows SDK, mise with the project's Bun and other check tools, and Git for Windows for Git operations. A public checkout can be used without repository credentials.
 
 The release fixture needs `sh`, `jq`, and `sha256sum` on `PATH`. Prepend the Git for Windows installation's `usr\bin` directory to `PATH` for the verification session and make `jq` available on the same `PATH`. Keep user-wide and system-wide settings untouched.
 
@@ -75,3 +73,8 @@ The release fixture needs `sh`, `jq`, and `sha256sum` on `PATH`. Prepend the Git
 - A compile-only store would let the executable start while hiding data-loss or trust errors. The Windows refusal is observable at the CLI and tested against both existing and absent local state.
 - An OS condition placed on an entire test binary can silently remove shared coverage. Keep portable tests discoverable and list the native assertions with their owning jobs in the verification evidence.
 - Successful builds on macOS or Linux do not establish Windows compatibility. Acceptance requires native evidence from the same candidate after the separate release fixture change is available.
+
+## Future work
+
+- Evaluate the existing PostgreSQL 19 suite with a disposable database from native Windows.
+- Define how exact-origin private CA lookup locates its slot when `HOME` is unset if Windows gains protected storage.

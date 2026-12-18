@@ -4,6 +4,8 @@
 
 ## Unreleased
 
+- **Run workspace checks on native Windows.** The MSVC build runs shared CLI, RPC, and SQLite tests, including real child-process and path handling. See [native Windows verification](docs/development.md#verify-on-native-windows). Release distribution remains on Linux and macOS.
+
 - **See which machine a Member is on.** Set a Worker display name and restart its existing registration. Authorized seat details in `team show` and `member show` show the name beside the Node ID.
 
 - **Set up a machine interactively**: `azami setup` detects Claude Code, Codex, Herdr, and the Worker service, and shows one checklist with everything checked. It writes nothing until you confirm the review screen. Choose the display language on the first screen and save it to your user configuration. Use `--yes` for unattended setup of the local plan and `--agent` to limit setup to one provider. Each failed part reports what it tried, why it failed, and the command to retry it.
