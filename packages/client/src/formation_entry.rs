@@ -120,36 +120,20 @@ impl Client {
             .ok()
             .and_then(Route::from_code);
         let prepares_wait = matches!(route, Some(Route::TaskWait | Route::TaskWaitOpen));
-        let reply = retry_unavailable(deadline, async |deadline| {
-            let options = preparation_call_options(&bearer, deadline, prepares_wait)?;
-            let reply = timeout_at(
-                deadline,
-                client.prepare_formation_entry_with_options(request.clone(), options),
-            )
+        let reply = self
+            .retry_preparation(&bearer, deadline, async |options| {
+                client
+                    .prepare_formation_entry_with_options(request.clone(), options)
+                    .await
+            })
             .await
-            .map_err(|_| ClientError::DeadlineExceeded)?;
-            match reply {
-                Err(error) => match self.classify_formation_read_error(error.clone()) {
-                    // Preparation cannot dispatch the caller's command. Its
-                    // temporary infrastructure failures are safe to revisit.
-                    failure @ (ClientError::Unavailable
-                    | ClientError::LedgerReaderUnavailable
-                    | ClientError::MemberBinding(
-                        MemberBindingFailure::ObservationUnavailable,
-                    )) => Err(failure),
-                    _ => Ok(Err(error)),
-                },
-                reply => Ok(reply),
-            }
-        })
-        .await
-        .map_err(|error| {
-            if prepares_wait {
-                wait_preparation_deadline_error(error, deadline)
-            } else {
-                error
-            }
-        })?;
+            .map_err(|error| {
+                if prepares_wait {
+                    wait_preparation_deadline_error(error, deadline)
+                } else {
+                    error
+                }
+            })?;
         let reply = match reply {
             Ok(reply) => reply,
             Err(error) if error.code == ErrorCode::Unimplemented => {
@@ -254,6 +238,34 @@ impl Client {
             scope,
             deadline,
         }))
+    }
+
+    async fn retry_preparation<T>(
+        &self,
+        bearer: &HeaderValue,
+        deadline: Instant,
+        mut call: impl AsyncFnMut(CallOptions) -> Result<T, ConnectError>,
+    ) -> Result<Result<T, ConnectError>, ClientError> {
+        retry_unavailable(deadline, async |deadline| {
+            let options = outer_deadline_call_options(bearer, deadline)?;
+            let reply = timeout_at(deadline, call(options))
+                .await
+                .map_err(|_| ClientError::DeadlineExceeded)?;
+            match reply {
+                Err(error) => match self.classify_formation_read_error(error.clone()) {
+                    // Preparation cannot dispatch the caller's command. Its
+                    // temporary infrastructure failures are safe to revisit.
+                    failure @ (ClientError::Unavailable
+                    | ClientError::LedgerReaderUnavailable
+                    | ClientError::MemberBinding(
+                        MemberBindingFailure::ObservationUnavailable,
+                    )) => Err(failure),
+                    _ => Ok(Err(error)),
+                },
+                reply => Ok(reply),
+            }
+        })
+        .await
     }
 
     pub(super) fn classify_formation_read_error(&self, error: ConnectError) -> ClientError {
@@ -398,8 +410,12 @@ impl PreparedFormationEntry {
                     )
                     || matches!(&command, Command::RestartMember(request) if request.fresh));
         let reply = retry_unavailable(self.deadline, async |deadline| {
-            let options = preparation_call_options(&self.bearer, deadline, opens_wait_reader)?
-                .with_header(FORMATION_PREPARATION_HEADER, self.proof.clone());
+            let options = if opens_wait_reader {
+                outer_deadline_call_options(&self.bearer, deadline)
+            } else {
+                call_options(&self.bearer, deadline)
+            }?
+            .with_header(FORMATION_PREPARATION_HEADER, self.proof.clone());
             let result = timeout_at(
                 deadline,
                 self.client.execute_formation_entry_with_options(
@@ -590,19 +606,17 @@ impl PreparedReportReader {
     }
 }
 
-fn preparation_call_options(
+fn outer_deadline_call_options(
     bearer: &HeaderValue,
     deadline: Instant,
-    use_outer_timer: bool,
 ) -> Result<CallOptions, ClientError> {
-    if !use_outer_timer {
-        return call_options(bearer, deadline);
-    }
     let remaining = deadline.saturating_duration_since(Instant::now());
     if remaining.is_zero() {
         return Err(ClientError::DeadlineExceeded);
     }
-    // Encode the same Connect wire timeout without arming a second local timer.
+    // Connect rounds its timer down to wire milliseconds. Use only the
+    // caller's local timer so an early transport timeout cannot hide the
+    // reason already recorded by the retry loop.
     let millis = remaining.as_millis().min(9_999_999_999);
     Ok(CallOptions::default()
         .with_header(AUTHORIZATION, bearer.clone())
@@ -787,6 +801,45 @@ mod tests {
             ));
         })
         .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn preparation_deadline_keeps_the_observation_refusal() {
+        let worker = Client::new(
+            "http://127.0.0.1:1",
+            500,
+            Credential::Worker("fixture-worker".into()),
+        )
+        .unwrap();
+        let bearer = HeaderValue::from_static("Bearer fixture");
+        let deadline = Instant::now() + Duration::from_millis(500);
+        let mut calls = 0;
+        let result = worker
+            .retry_preparation(&bearer, deadline, async |options| {
+                assert_eq!(options.headers()[AUTHORIZATION], bearer);
+                assert_eq!(options.timeout(), None);
+                if calls == 0 {
+                    assert_eq!(
+                        options.headers()[connectrpc::codec::header::TIMEOUT_MS],
+                        "500"
+                    );
+                    calls += 1;
+                    return Err(ConnectError::unavailable(
+                        azami_protocol::MEMBER_OBSERVATION_UNAVAILABLE,
+                    ));
+                }
+                calls += 1;
+                std::future::pending::<Result<(), ConnectError>>().await
+            })
+            .await;
+        assert!(matches!(
+            result,
+            Err(ClientError::MemberBinding(
+                MemberBindingFailure::ObservationUnavailable
+            ))
+        ));
+        assert_eq!(calls, 2);
+        assert_eq!(Instant::now(), deadline);
     }
 
     #[tokio::test]
