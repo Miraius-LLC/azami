@@ -2,7 +2,7 @@
 
 ## Why
 
-A Windows machine should be able to run Azami's workspace checks when other development machines are busy. Unix storage and test fixtures currently prevent a native MSVC build and verification run before the shared CLI, RPC, and Ledger contracts can be exercised.
+Native Windows verification catches path handling, child process, filesystem, and MSVC linking differences that Linux and macOS checks cannot exercise. A Windows machine also adds capacity for running the shared CLI, RPC, and Ledger checks.
 
 ## What Changes
 
