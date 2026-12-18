@@ -126,6 +126,21 @@ pub async fn fill_fixture_notice_capacity(
     tx.finish(result).await
 }
 
+/// Count reservations in a disposable SQLite Ledger.
+pub async fn fixture_message_preparation_count(storage: &Storage) -> Result<i64, LedgerError> {
+    let mut tx = storage.begin_ledger_read().await?;
+    let result = match tx.connection() {
+        LedgerConnection::Sqlite(conn) => {
+            sqlx::query_scalar("SELECT COUNT(*) FROM azami_message_preparations")
+                .fetch_one(conn)
+                .await
+                .map_err(|_| LedgerError::Read)
+        }
+        LedgerConnection::Postgres(_) => Err(LedgerError::InvalidCommand),
+    };
+    tx.finish(result).await
+}
+
 /// Count ordinary notices and coordinator guides pending in a disposable SQLite Ledger.
 ///
 /// # Errors
