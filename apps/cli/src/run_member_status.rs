@@ -148,16 +148,17 @@ pub(super) fn write(
             Some(name) => format!("{name} ({node}) / {pane}"),
             None => format!("{node} / {pane}"),
         };
-        for (key, val) in [
-            ("role", text(&row["role_id"]).to_owned()),
-            ("window", window),
-        ] {
-            line(
-                &mut output,
-                &format!("  {} {val}", message(language, key)),
-                width,
-            )?;
-        }
+        line(
+            &mut output,
+            &format!("  {} {}", message(language, "role"), text(&row["role_id"])),
+            width,
+        )?;
+        // The terminal can wrap the row without inserting a newline into the output.
+        let window = escape_terminal_text(
+            &format!("  {} {window}", message(language, "window")),
+            false,
+        );
+        writeln!(output, "{window}").map_err(Failure::OutputFailed)?;
         let tasks = row["open_tasks"]
             .as_array()
             .map(Vec::as_slice)
@@ -401,6 +402,46 @@ mod tests {
             json["members"][1]["latest_report"]["occurred_at"],
             "1970-01-01T00:00:00Z"
         );
+    }
+
+    #[test]
+    fn window_keeps_name_node_and_pane_on_one_line() {
+        let context = Context {
+            run: "run:seat-display",
+            member: Some("member-1"),
+            origin: "http://127.0.0.1:9999",
+        };
+        let node_id = "a".repeat(64);
+        let mut status = fixture();
+        status.members.truncate(2);
+        for (row, (pane_id, name)) in status
+            .members
+            .iter_mut()
+            .zip([("w1:p1", Some("build-box")), ("w1:p2", None)])
+        {
+            let seat = row.seat.as_option_mut().unwrap();
+            seat.node_id.clone_from(&node_id);
+            seat.pane_id = pane_id.into();
+            seat.node_display_name = name.map(str::to_owned);
+        }
+        let json = overview(Some(&status), &context);
+
+        for (language, label) in [(Language::English, "Window"), (Language::Japanese, "窓")] {
+            let expected = [
+                format!("  {label} build-box ({node_id}) / w1:p1"),
+                format!("  {label} {node_id} / w1:p2"),
+            ];
+            for width in [72, 80, 120] {
+                let mut output = Vec::new();
+                write(&json, &context, &mut output, language, width).unwrap();
+                let text = String::from_utf8(output).unwrap();
+                let seat_lines = text
+                    .lines()
+                    .filter(|line| line.starts_with(&format!("  {label} ")))
+                    .collect::<Vec<_>>();
+                assert_eq!(seat_lines, expected, "width {width}");
+            }
+        }
     }
 
     #[test]
