@@ -217,7 +217,7 @@ pub(super) fn select(
                         .filter(|&index| steps.get(index).is_some_and(Step::available))
                         .and_then(|index| selected.get_mut(index))
                     {
-                        *checked = !*checked;
+                        checked.toggle();
                     }
                 }
                 (KeyCode::Enter, _) if key.kind == KeyEventKind::Press => {
