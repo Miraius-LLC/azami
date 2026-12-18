@@ -14,6 +14,11 @@ use std::{
 
 use serde_json::Value;
 
+fn setup_root() -> tempfile::TempDir {
+    // setup_env puts the receipt socket's runtime directory under this root.
+    tempfile::tempdir_in("/tmp").unwrap()
+}
+
 fn env(root: &Path, agents: &[&str]) -> Command {
     setup_env(Command::new(env!("CARGO_BIN_EXE_azami")), root, agents)
 }
@@ -56,7 +61,7 @@ fn failed_setup(output: &Output) -> Value {
 
 #[test]
 fn no_tty_or_ci_creates_nothing_without_yes() {
-    let root = tempfile::tempdir().unwrap();
+    let root = setup_root();
     for ci in [false, true] {
         let mut command = env(root.path(), &["claude"]);
         command.arg("setup").stdin(Stdio::null());
@@ -83,7 +88,7 @@ fn no_tty_or_ci_creates_nothing_without_yes() {
 
 #[test]
 fn setup_rejects_closed_stdin_and_pipes_without_installing() {
-    let root = tempfile::tempdir().unwrap();
+    let root = setup_root();
     let (reader, writer) = rustix::pipe::pipe().unwrap();
     let mut writer = fs::File::from(writer);
     writer.write_all(b"partial input").unwrap();
@@ -122,7 +127,7 @@ fn setup_rejects_closed_stdin_and_pipes_without_installing() {
 
 #[test]
 fn yes_filters_components_and_repeat_keeps_owned_files_and_json() {
-    let root = tempfile::tempdir().unwrap();
+    let root = setup_root();
     let run = |language, yes| {
         env(root.path(), &["claude", "codex"])
             .args([
@@ -165,7 +170,7 @@ fn yes_filters_components_and_repeat_keeps_owned_files_and_json() {
 
 #[test]
 fn an_optional_failure_keeps_independent_steps_and_registration_guidance() {
-    let root = tempfile::tempdir_in("/tmp").unwrap();
+    let root = setup_root();
     let mut command = env(root.path(), &["codex"]);
     let codex = root.path().join("home/.codex");
     fs::create_dir(&codex).unwrap();
@@ -278,7 +283,7 @@ fn skip_registration(
 
 #[test]
 fn interactive_setup_shows_one_localized_checklist_and_applies_toggles() {
-    let root = tempfile::tempdir().unwrap();
+    let root = setup_root();
     let (mut terminal, mut child) = interactive(root.path(), &["claude"]);
     let first = terminal.wait_output(&mut child, "Esc 中止");
     let logo = first.find("⢠").expect("horizontal setup logo");
@@ -326,7 +331,7 @@ fn interactive_setup_shows_one_localized_checklist_and_applies_toggles() {
 
 #[test]
 fn interactive_setup_cancels_without_writing() {
-    let root = tempfile::tempdir().unwrap();
+    let root = setup_root();
     let (mut terminal, mut child) = interactive(root.path(), &["claude", "codex", "herdr"]);
     let first = terminal.wait_output(&mut child, "Esc 中止");
     for label in ["Claude Code", "Codex", "プラグイン", "[-] Herdr"] {
@@ -347,7 +352,7 @@ fn interactive_setup_cancels_without_writing() {
 #[test]
 fn setup_stops_if_the_input_terminal_disconnects_on_the_checklist_or_review() {
     for review_open in [false, true] {
-        let root = tempfile::tempdir().unwrap();
+        let root = setup_root();
         let mut input = pairing_terminal::Terminal::new();
         let mut output = pairing_terminal::Terminal::new();
         // Keep the prompt output observable after the input PTY goes away.
@@ -391,7 +396,7 @@ fn setup_handles_a_shared_pty_disconnect_during_registration_inspection() {
     use rustix::event::{PollFd, PollFlags, Timespec, poll};
 
     for (broken_hooks, exit_code) in [(false, 2), (true, 5)] {
-        let root = tempfile::tempdir().unwrap();
+        let root = setup_root();
         let config = root.path().join("config/azami");
         fs::create_dir_all(&config).unwrap();
         fs::write(
@@ -464,7 +469,7 @@ fn setup_stops_on_eof_at_each_input_prompt() {
         ("origin", "Server HTTPS URL"),
         ("role", "Choose a number to continue"),
     ] {
-        let root = tempfile::tempdir().unwrap();
+        let root = setup_root();
         let (mut terminal, mut child) = spawn_setup(
             env(root.path(), &["claude"]).args(["--lang", "en", "setup", "--agent", "claude"]),
         );
@@ -509,7 +514,7 @@ fn setup_stops_on_eof_at_each_input_prompt() {
 
 #[test]
 fn setup_can_explicitly_skip_a_saved_registration_origin() {
-    let root = tempfile::tempdir().unwrap();
+    let root = setup_root();
     let home = root.path().join("config/azami");
     fs::create_dir_all(&home).unwrap();
     let path = home.join("worker-origin");
@@ -529,7 +534,7 @@ fn setup_can_explicitly_skip_a_saved_registration_origin() {
 
 #[test]
 fn review_can_cancel_a_checked_install_and_changed_language_without_writing() {
-    let root = tempfile::tempdir().unwrap();
+    let root = setup_root();
     let (mut terminal, mut child) = interactive(root.path(), &["claude"]);
     terminal.wait_output(&mut child, "Esc 中止");
     terminal.send(b"\t");
@@ -564,7 +569,7 @@ fn review_can_cancel_a_checked_install_and_changed_language_without_writing() {
 
 #[test]
 fn non_interactive_herdr_link_preserves_explicit_enablement_and_converges() {
-    let root = tempfile::tempdir().unwrap();
+    let root = setup_root();
     let run = || {
         env(root.path(), &[])
             .args(["setup", "-y", "--json"])
@@ -672,7 +677,7 @@ esac
 
 #[test]
 fn interactive_language_change_preserves_user_settings() {
-    let root = tempfile::tempdir().unwrap();
+    let root = setup_root();
     let config = root.path().join("config/azami/config.toml");
     fs::create_dir_all(config.parent().unwrap()).unwrap();
     let initial = "# personal preferences\nversion = 1\nlang = 'en' # display only\n\n[client]\n\n";
@@ -717,7 +722,7 @@ fn interactive_language_change_preserves_user_settings() {
 
 #[test]
 fn explicit_language_and_yes_leave_preferences_unmodified() {
-    let root = tempfile::tempdir().unwrap();
+    let root = setup_root();
     let config = root.path().join("config/azami/config.toml");
     fs::create_dir_all(config.parent().unwrap()).unwrap();
     let original = "version = 1\nlang = 'ja'\n";
@@ -743,7 +748,7 @@ fn explicit_language_and_yes_leave_preferences_unmodified() {
 
 #[test]
 fn interactive_language_change_creates_versioned_user_configuration() {
-    let root = tempfile::tempdir().unwrap();
+    let root = setup_root();
     let (mut terminal, mut child) = interactive(root.path(), &["claude"]);
     terminal.wait_output(&mut child, "Esc 中止");
     terminal.send(b"\x1b[D");
@@ -760,7 +765,7 @@ fn interactive_language_change_creates_versioned_user_configuration() {
 
 #[test]
 fn hook_write_failure_keeps_the_typed_cause_and_retry_command() {
-    let root = tempfile::tempdir_in("/tmp").unwrap();
+    let root = setup_root();
     let mut command = env(root.path(), &["codex"]);
     let codex = root.path().join("home/.codex");
     fs::create_dir_all(codex.join(".azami-hooks.json.lock")).unwrap();
@@ -792,7 +797,7 @@ fn hook_write_failure_keeps_the_typed_cause_and_retry_command() {
 
 #[test]
 fn unresponsive_herdr_is_unavailable_and_does_not_block_other_components() {
-    let root = tempfile::tempdir().unwrap();
+    let root = setup_root();
     let mut command = env(root.path(), &["claude"]);
     let herdr = root.path().join("bin/herdr");
     fs::write(&herdr, "#!/bin/sh\nexec /bin/sleep 30\n").unwrap();
@@ -837,7 +842,7 @@ fn interactive_unavailable_hook_keeps_its_reason_and_cannot_be_selected() {
             "状態の確認",
         ),
     ] {
-        let root = tempfile::tempdir_in("/tmp").unwrap();
+        let root = setup_root();
         let mut command = env(root.path(), &["codex"]);
         let codex = root.path().join("home/.codex");
         fs::create_dir(&codex).unwrap();
@@ -877,7 +882,7 @@ fn interactive_unavailable_hook_keeps_its_reason_and_cannot_be_selected() {
 
 #[test]
 fn herdr_registry_lookup_waits_for_confirmation() {
-    let root = tempfile::tempdir().unwrap();
+    let root = setup_root();
     let mut command = env(root.path(), &["claude"]);
     let herdr = root.path().join("bin/herdr");
     fs::write(
@@ -904,7 +909,7 @@ esac
 
 #[test]
 fn invalid_herdr_status_reports_the_read_operation_on_apply() {
-    let root = tempfile::tempdir().unwrap();
+    let root = setup_root();
     let mut command = env(root.path(), &["claude"]);
     let herdr = root.path().join("bin/herdr");
     fs::write(
@@ -946,7 +951,7 @@ fn fresh_home_setup_handles_each_provider_combination() {
         &providers[1..],
         &providers[..],
     ] {
-        let root = tempfile::tempdir_in("/tmp").unwrap();
+        let root = setup_root();
         let output = env(root.path(), detected)
             .args(["setup", "--yes", "--json"])
             .output()
@@ -992,7 +997,7 @@ fn narrow_review_shows_controls_and_scrolls_to_settings_in_both_languages() {
         ("en", "Esc Cancel", "Install and save", "(config.toml)"),
         ("ja", "Esc 中止", "インストールと保存", "（config.toml）"),
     ] {
-        let root = tempfile::tempdir_in("/tmp").unwrap();
+        let root = setup_root();
         let mut command = env(root.path(), &["claude", "codex"]);
         let (mut terminal, mut child) =
             spawn_setup_at(command.args(["--lang", language, "setup"]), 36, 9);
@@ -1018,7 +1023,7 @@ fn narrow_review_shows_controls_and_scrolls_to_settings_in_both_languages() {
 
 #[test]
 fn package_upgrade_relinks_the_current_manifest_with_the_previous_enabled_state() {
-    let root = tempfile::tempdir_in("/tmp").unwrap();
+    let root = setup_root();
     let root_path = root.path();
     let installed = |version: &str| {
         let package = root_path.join("Cellar/azami").join(version);
@@ -1117,7 +1122,7 @@ async fn assert_setup_checks_herdr_socket(session: Option<&str>, stale_default: 
         process::Command as AsyncCommand,
     };
 
-    let root = tempfile::tempdir_in("/tmp").unwrap();
+    let root = setup_root();
     let directory = root.path().join("config/herdr");
     let socket = directory
         .join("sessions")
@@ -1235,7 +1240,7 @@ async fn assert_setup_checks_herdr_socket(session: Option<&str>, stale_default: 
 async fn setup_does_not_probe_main_for_an_unavailable_explicit_session() {
     use tokio::{net::UnixListener, process::Command as AsyncCommand};
 
-    let root = tempfile::tempdir_in("/tmp").unwrap();
+    let root = setup_root();
     let main = root.path().join("config/herdr/sessions/main/herdr.sock");
     fs::create_dir_all(main.parent().unwrap()).unwrap();
     let listener = UnixListener::bind(main).unwrap();
@@ -1267,7 +1272,7 @@ async fn setup_does_not_probe_main_for_an_unavailable_explicit_session() {
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 #[test]
 fn setup_explains_how_to_correct_an_invalid_herdr_session() {
-    let root = tempfile::tempdir_in("/tmp").unwrap();
+    let root = setup_root();
     let output = env(root.path(), &[])
         .args(["setup", "--yes", "--json"])
         .env("HERDR_SESSION", "../main")
@@ -1290,7 +1295,7 @@ fn setup_explains_how_to_correct_an_invalid_herdr_session() {
 
 #[test]
 fn damaged_user_config_reports_unavailable_worker_and_preserves_the_file() {
-    let root = tempfile::tempdir().unwrap();
+    let root = setup_root();
     let config = root.path().join("config/azami/config.toml");
     fs::create_dir_all(config.parent().unwrap()).unwrap();
     let original = "version = 1\n[client\n";
@@ -1323,7 +1328,7 @@ fn damaged_user_config_reports_unavailable_worker_and_preserves_the_file() {
 
 #[test]
 fn preference_save_failure_is_reported_after_other_installers_finish() {
-    let root = tempfile::tempdir().unwrap();
+    let root = setup_root();
     let config = root.path().join("config/azami/config.toml");
     let (mut terminal, mut child) = spawn_setup(
         env(root.path(), &["claude"])
@@ -1356,7 +1361,7 @@ fn preference_save_failure_is_reported_after_other_installers_finish() {
 
 #[test]
 fn registration_scope_selection_does_not_write_until_the_origin_is_confirmed() {
-    let root = tempfile::tempdir().unwrap();
+    let root = setup_root();
     let mut command = env(root.path(), &["claude"]);
     let (mut terminal, mut child) =
         spawn_setup(command.args(["--lang", "en", "setup", "--agent", "claude"]));
@@ -1385,7 +1390,7 @@ fn review_blocks_enter_after_resize_until_the_contents_and_keys_fit() {
         ("en", "Esc Cancel", "Enlarge terminal"),
         ("ja", "Esc 中止", "端末を広げて確認"),
     ] {
-        let root = tempfile::tempdir().unwrap();
+        let root = setup_root();
         let mut command = env(root.path(), &["claude"]);
         let (mut terminal, mut child) =
             spawn_setup(command.args(["--lang", language, "setup", "--agent", "claude"]));
@@ -1430,7 +1435,7 @@ fn review_blocks_enter_after_resize_until_the_contents_and_keys_fit() {
 
 #[test]
 fn narrowed_skills_do_not_read_the_other_provider_config() {
-    let root = tempfile::tempdir().unwrap();
+    let root = setup_root();
     let mut command = env(root.path(), &["claude", "codex"]);
     let codex = root.path().join("home/.codex");
     fs::create_dir(&codex).unwrap();
@@ -1450,8 +1455,37 @@ fn narrowed_skills_do_not_read_the_other_provider_config() {
 }
 
 #[test]
+fn setup_explains_a_receipt_socket_path_that_is_too_long() {
+    let root = setup_root();
+    let runtime = root.path().join("r".repeat(160));
+    let output = env(root.path(), &["codex"])
+        .env("XDG_RUNTIME_DIR", &runtime)
+        .args(["setup", "--yes", "--agent", "codex", "--json"])
+        .output()
+        .unwrap();
+    let report = failed_setup(&output);
+    let hook = &report["steps"][1];
+    assert_eq!(hook["component"], "hooks");
+    assert_eq!(hook["outcome"], "failed");
+    let diagnostic = &hook["diagnostic"];
+    assert_eq!(diagnostic["code"], "worker_receipt_socket_path_too_long");
+    let message = diagnostic["message"].as_str().unwrap();
+    assert!(
+        message.contains(
+            &runtime
+                .join("azami-hooks/receipt.sock")
+                .display()
+                .to_string()
+        )
+    );
+    assert!(message.contains("shorter XDG_RUNTIME_DIR"), "{message}");
+    assert!(!root.path().join("home/.codex/hooks.json").exists());
+    assert!(!runtime.exists());
+}
+
+#[test]
 fn codex_disabled_skill_is_unavailable_in_setup_plan() {
-    let root = tempfile::tempdir().unwrap();
+    let root = setup_root();
     let mut command = env(root.path(), &["codex"]);
     let codex = root.path().join("home/.codex");
     fs::create_dir(&codex).unwrap();
@@ -1485,7 +1519,7 @@ fn pending_combined_takes_precedence_over_a_promoted_client() {
             Err(KeyringError::Unavailable)
         }
     }
-    let root = tempfile::tempdir().unwrap();
+    let root = setup_root();
     let mut command = env(root.path(), &["claude"]);
     let origin = "https://127.0.0.1:9";
     let config = root.path().join("config/azami");
@@ -1527,7 +1561,7 @@ fn pending_combined_takes_precedence_over_a_promoted_client() {
 
 #[test]
 fn server_choice_reports_worker_bound_to_another_origin() {
-    let root = tempfile::tempdir().unwrap();
+    let root = setup_root();
     let mut command = env(root.path(), &["claude"]);
     let saved = root.path().join("config/azami/worker-origin");
     fs::create_dir_all(saved.parent().unwrap()).unwrap();
@@ -1557,7 +1591,7 @@ fn server_choice_reports_worker_bound_to_another_origin() {
 
 #[test]
 fn setup_keeps_its_selected_language_for_the_final_error() {
-    let root = tempfile::tempdir().unwrap();
+    let root = setup_root();
     let mut command = env(root.path(), &["claude"]);
     let (mut terminal, mut child) = spawn_setup(
         command
@@ -1607,7 +1641,7 @@ fn interactive_setup_guides_loopback_http_to_legacy_pairing() {
             "従来のペアリング手順に従ってください",
         ),
     ] {
-        let root = tempfile::tempdir().unwrap();
+        let root = setup_root();
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         listener.set_nonblocking(true).unwrap();
         let origin = format!("http://{}", listener.local_addr().unwrap());
@@ -1643,7 +1677,7 @@ fn interactive_setup_guides_loopback_http_to_legacy_pairing() {
 fn non_interactive_setup_omits_code_commands_for_loopback_http() {
     use std::{io::ErrorKind, net::TcpListener};
 
-    let root = tempfile::tempdir().unwrap();
+    let root = setup_root();
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     listener.set_nonblocking(true).unwrap();
     let origin = format!("http://{}", listener.local_addr().unwrap());
@@ -1680,7 +1714,7 @@ fn non_interactive_setup_omits_code_commands_for_loopback_http() {
 fn registration_explains_why_a_different_origin_is_blocked_without_contacting_it() {
     use std::{io::ErrorKind, net::TcpListener};
 
-    let root = tempfile::tempdir().unwrap();
+    let root = setup_root();
     let destination = TcpListener::bind("127.0.0.1:0").unwrap();
     destination.set_nonblocking(true).unwrap();
     let destination_origin = format!("https://{}", destination.local_addr().unwrap());
@@ -1732,7 +1766,7 @@ fn non_interactive_setup_never_probes_the_registered_server() {
     };
     use std::{io::ErrorKind, net::TcpListener};
 
-    let root = tempfile::tempdir().unwrap();
+    let root = setup_root();
     let server = TcpListener::bind("127.0.0.1:0").unwrap();
     server.set_nonblocking(true).unwrap();
     let origin = format!("https://{}", server.local_addr().unwrap());
@@ -1762,7 +1796,7 @@ fn non_interactive_setup_never_probes_the_registered_server() {
 
 #[test]
 fn japanese_review_cannot_apply_in_a_one_column_terminal() {
-    let root = tempfile::tempdir().unwrap();
+    let root = setup_root();
     let mut command = env(root.path(), &["claude"]);
     let (mut terminal, mut child) =
         spawn_setup(command.args(["--lang", "ja", "setup", "--agent", "claude"]));
@@ -1789,7 +1823,7 @@ fn japanese_review_cannot_apply_in_a_one_column_terminal() {
 
 #[test]
 fn setup_without_a_server_guides_only_the_scopes_allowed_by_the_environment() {
-    let root = tempfile::tempdir().unwrap();
+    let root = setup_root();
     let output = env(root.path(), &["claude"])
         .env(azami_config::CLIENT_TOKEN_ENV, "fixture-environment-token")
         .args(["setup", "--yes", "--json", "--agent", "claude"])
