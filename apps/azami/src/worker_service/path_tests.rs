@@ -17,7 +17,11 @@ fn path_keeps_absolute_entries_in_order_without_cwd_fallback() {
 }
 
 fn fixture() -> (tempfile::TempDir, Paths, Plan) {
-    let temp = tempfile::tempdir().unwrap();
+    // Starting the service validates its receipt socket under this home.
+    let temp = tempfile::Builder::new()
+        .permissions(fs::Permissions::from_mode(0o700))
+        .tempdir_in("/tmp")
+        .unwrap();
     let home = fs::canonicalize(temp.path()).unwrap();
     let paths = Paths::linux(home.clone(), nix::unistd::Uid::effective().as_raw());
     let plan = Plan {
