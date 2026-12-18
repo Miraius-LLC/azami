@@ -13,7 +13,7 @@ pub use azami_protocol::azami::v1::{
 use std::time::Duration;
 
 use azami_protocol::{
-    CODE_ENROLLMENT_CAPABILITY, ENROLLMENT_CAPABILITY,
+    CODE_ENROLLMENT_CAPABILITY, ENROLLMENT_CAPABILITY, WORKER_ENROLLMENT_INSPECTION_CAPABILITY,
     azami::v1::{
         CodeEnrollmentRejection, CodeEnrollmentResponse, CodeEnrollmentServiceClient,
         HandshakeRequest, HandshakeServiceClient, PeerCompatibility, code_enrollment_response,
@@ -128,6 +128,7 @@ pub struct CodeEnrollmentClient {
     transport: OriginTransport,
     config: ClientConfig,
     budget: Duration,
+    worker_inspection_required: bool,
 }
 
 impl CodeEnrollmentClient {
@@ -148,6 +149,7 @@ impl CodeEnrollmentClient {
             transport: OriginTransport::new(None)?,
             config,
             budget: Duration::from_millis(unary_deadline_ms),
+            worker_inspection_required: false,
         })
     }
 
@@ -322,16 +324,19 @@ impl CodeEnrollmentClient {
         self.outcome(reply.into_owned(), ClientError::ProtocolIncompatible)
     }
 
-    async fn call<T>(
-        &self,
-        bearer: Option<HeaderValue>,
-        writes: bool,
-        call: impl AsyncFnOnce(
-            &CodeEnrollmentServiceClient<OriginTransport>,
-            CallOptions,
-        ) -> Result<T, ConnectError>,
-    ) -> Result<T, CodeEnrollmentError> {
-        let deadline = deadline_after(self.budget)?;
+    /// Require Worker inspection before exposing a short-code enrollment attempt.
+    #[must_use]
+    pub fn with_worker_inspection(mut self) -> Self {
+        self.worker_inspection_required = true;
+        self
+    }
+
+    /// Check the registry before preparing persistent enrollment state.
+    pub async fn check_capabilities(&self) -> Result<(), CodeEnrollmentError> {
+        self.check_peer(deadline_after(self.budget)?).await
+    }
+
+    async fn check_peer(&self, deadline: tokio::time::Instant) -> Result<(), CodeEnrollmentError> {
         let handshake = HandshakeServiceClient::new(self.transport.clone(), self.config.clone());
         let request = HandshakeRequest {
             peer: PeerCompatibility {
@@ -370,6 +375,29 @@ impl CodeEnrollmentClient {
             return Err(CodeEnrollmentError::Unsupported);
         }
 
+        if self.worker_inspection_required
+            && !peer
+                .peer
+                .capabilities
+                .iter()
+                .any(|id| id == WORKER_ENROLLMENT_INSPECTION_CAPABILITY)
+        {
+            return Err(ClientError::ProtocolIncompatible.into());
+        }
+        Ok(())
+    }
+
+    async fn call<T>(
+        &self,
+        bearer: Option<HeaderValue>,
+        writes: bool,
+        call: impl AsyncFnOnce(
+            &CodeEnrollmentServiceClient<OriginTransport>,
+            CallOptions,
+        ) -> Result<T, ConnectError>,
+    ) -> Result<T, CodeEnrollmentError> {
+        let deadline = deadline_after(self.budget)?;
+        self.check_peer(deadline).await?;
         let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
         if remaining.is_zero() {
             return Err(ClientError::DeadlineExceeded.into());

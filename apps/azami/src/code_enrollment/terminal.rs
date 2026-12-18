@@ -70,7 +70,15 @@ impl Terminal {
                 .map_err(|_| LocalError::Terminal)?;
             Ok(SecretString::from(input.trim()))
         }
-        #[cfg(not(unix))]
+        #[cfg(windows)]
+        {
+            tokio::task::spawn_blocking(move || rpassword::prompt_password(prompt))
+                .await
+                .map_err(|_| LocalError::Terminal)?
+                .map(SecretString::from)
+                .map_err(|_| LocalError::Terminal.into())
+        }
+        #[cfg(not(any(unix, windows)))]
         {
             let _ = prompt;
             Err(LocalError::Terminal.into())
