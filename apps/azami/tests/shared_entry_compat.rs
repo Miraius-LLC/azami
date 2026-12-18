@@ -4151,6 +4151,151 @@ async fn seat_fixture(
 }
 
 #[tokio::test]
+async fn worker_display_name_follows_an_existing_seat() {
+    let binary = Path::new(CURRENT);
+    let (mut fixture, mut worker, herdr) = seated_fixture(binary, None, None).await;
+    let config = fixture.directory.path().join("config/azami/worker.toml");
+    let operator = Client::new(
+        &fixture.origin,
+        4_000,
+        Credential::Client(SecretString::from(OPERATOR)),
+    )
+    .unwrap();
+    let show_args = ["team", "show", "--team", TEAM];
+    let before = successful_member(&fixture, binary, PANE, &show_args, None).await;
+    let leader = |value: &serde_json::Value| {
+        value["result"]["contexts"][0]["result"]["member_overview"]["members"][0]["seat"].clone()
+    };
+    let original_seat = leader(&before);
+    assert!(original_seat.get("node_display_name").is_none());
+    let preceding = std::env::var_os("AZAMI_TEST_COMPAT_DEVELOP").map(PathBuf::from);
+    let mut cases = vec![
+        (binary, "display_name = 'build-box'", Some("build-box")),
+        (binary, "display_name = 42", Some("build-box")),
+        (binary, "", Some("build-box")),
+        (binary, "display_name = ''", None),
+    ];
+    if let Some(old) = preceding.as_deref() {
+        cases.insert(1, (old, "display_name = 'build-box'", Some("build-box")));
+    }
+    for (worker_binary, setting, name) in cases {
+        let previous = operator
+            .read_picker_view(azami_client::ReadPickerViewRequest::default())
+            .await
+            .unwrap()
+            .panes
+            .into_iter()
+            .find(|pane| pane.pane.pane_id == PANE)
+            .unwrap();
+        stop(&mut worker).await;
+        if name.is_some() && setting == "display_name = 42" {
+            let (ok, json) = fixture
+                .invoke(binary, &["team", "show", "--team", TEAM, "--operator"])
+                .await;
+            assert!(ok, "{json}");
+            assert_eq!(
+                json["result"]["member_overview"]["members"][0]["seat"]["node_display_name"],
+                "build-box"
+            );
+        }
+        std::fs::write(&config, format!("[worker]\n{setting}\n")).unwrap();
+        (worker, _) = start_worker_after(&fixture, worker_binary, &operator, Some(&previous)).await;
+        for args in [
+            &show_args[..],
+            &["member", "show"][..],
+            &["member", "list"][..],
+        ] {
+            let status = successful_member(&fixture, binary, PANE, args, None).await;
+            let mut seat = leader(&status);
+            assert_eq!(
+                seat.as_object_mut()
+                    .unwrap()
+                    .remove("node_display_name")
+                    .as_ref()
+                    .and_then(serde_json::Value::as_str),
+                name
+            );
+            assert_eq!(seat, original_seat, "{args:?}");
+        }
+        if worker_binary != binary {
+            let old_cli = successful_member(&fixture, worker_binary, PANE, &show_args, None).await;
+            assert_eq!(leader(&old_cli), original_seat);
+            successful_member(
+                &fixture,
+                binary,
+                PANE,
+                &[
+                    "task",
+                    "create",
+                    "--team",
+                    TEAM,
+                    "--member",
+                    "reviewer",
+                    "--summary",
+                    "Read the compatibility fixture",
+                    "--acceptance",
+                    "Return the fixture result",
+                    "--command-id",
+                    "display-name-old-worker",
+                ],
+                None,
+            )
+            .await;
+        }
+        if worker_binary == binary && setting == "display_name = 'build-box'" {
+            let own = successful_member(&fixture, binary, REVIEW_PANE, &show_args, None).await;
+            let rows = own["result"]["contexts"][0]["result"]["member_overview"]["members"]
+                .as_array()
+                .unwrap();
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0]["member_id"], "reviewer");
+            assert_eq!(rows[0]["seat"]["node_display_name"], "build-box");
+            successful_member(&fixture, binary, PANE, CREATE, None).await;
+            successful_member(&fixture, binary, REVIEW_PANE, WRITE, Some(REPORT)).await;
+            let reports = successful_member(&fixture, binary, PANE, READ, None).await;
+            assert!(reports.to_string().contains(REPORT));
+        }
+    }
+    stop(&mut worker).await;
+    stop(&mut fixture.server).await;
+    herdr.abort();
+
+    if let Some(old) = preceding {
+        let (mut fixture, mut worker, herdr) = seated_fixture(&old, None, None).await;
+        std::fs::write(
+            fixture.directory.path().join("config/azami/worker.toml"),
+            "[worker]\ndisplay_name = 'build-box'\n",
+        )
+        .unwrap();
+        let operator = Client::new(
+            &fixture.origin,
+            4_000,
+            Credential::Client(SecretString::from(OPERATOR)),
+        )
+        .unwrap();
+        let previous = operator
+            .read_picker_view(azami_client::ReadPickerViewRequest::default())
+            .await
+            .unwrap()
+            .panes
+            .into_iter()
+            .find(|pane| pane.pane.pane_id == PANE)
+            .unwrap();
+        stop(&mut worker).await;
+        (worker, _) = start_worker_after(&fixture, binary, &operator, Some(&previous)).await;
+        let status = successful_member(&fixture, binary, PANE, &show_args, None).await;
+        assert!(leader(&status).get("node_display_name").is_none());
+        successful_member(&fixture, binary, PANE, CREATE, None).await;
+        successful_member(&fixture, binary, REVIEW_PANE, WRITE, Some(REPORT)).await;
+        let reports = successful_member(&fixture, binary, PANE, READ, None).await;
+        assert!(reports.to_string().contains(REPORT));
+        stop(&mut worker).await;
+        stop(&mut fixture.server).await;
+        herdr.abort();
+    }
+}
+
+#[tokio::test]
 async fn pending_wait_renews_reader_twice_and_prints_one_result() {
     check_wait_reader_renewal(false).await;
 }

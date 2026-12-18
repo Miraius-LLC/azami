@@ -388,7 +388,7 @@ cli-command-worker-install = Start the enrolled Worker at login or refresh its s
 
 cli-command-worker-status = Inspect the owned login service, process, and logs.
 
-cli-command-worker-restart = Gracefully stop and restart the owned login service.
+cli-command-worker-restart = Gracefully stop and restart the owned login service. Restart after changing the Worker display name.
 
 cli-command-worker-uninstall = Remove the owned login service, retaining enrollment and logs.
 
@@ -477,7 +477,8 @@ cli-heading-advanced = Advanced
 cli-command-pane = Inspect observed panes.
 cli-command-list = List observed panes before choosing seats.
 cli-command-server-start = Start the central server.
-cli-command-worker-start = Start the enrolled Node Worker.
+cli-command-worker-start = Start the enrolled Node Worker. The optional [worker].display_name setting labels this Node in authorized seat views.
+cli-worker-display-name-invalid = Worker display name ignored. Check [worker].display_name in the selected Worker configuration.
 cli-command-check-ready = Check the loopback readiness endpoint and exit.
 cli-command-install-hooks = Install delivery receipt hooks for Claude Code and Codex.
 
@@ -638,7 +639,7 @@ cli-example-team-create =
     Seat the Formation's coordinator in the pane running the command, using its unique label. Repeat --seat for other Roles.
     Use 1–63 lowercase ASCII letters or digits with single hyphens between groups. Choose a name unique among the Operator's active Teams.
 
-cli-command-team-show = Inspect Team state, including open Task IDs for each visible Member.
+cli-command-team-show = Inspect Team state, including open Task IDs for each visible Member. Member seats show their Node IDs and any configured Worker display names.
 
 cli-command-team-rename = Rename a Team using its immutable Team ID.
 cli-command-team-close = Close an explicit Team that satisfies its closure conditions.
@@ -647,7 +648,7 @@ cli-command-team-list = List active same-owner Teams across machines.
 
 cli-command-team-abandon-input = Record an unknown Delivery input outcome after its input reservation and grace period expire.
 
-cli-command-member-show = Use azami member show without a target to list your verified seats. Use coordinator to inspect the coordinator seat.
+cli-command-member-show = Use azami member show without a target to list your verified seats. Use coordinator to inspect the coordinator seat. Each visible seat shows its Node ID and any configured Worker display name.
 
 cli-command-member-list = List Members. From a seated pane, use --team to list Message recipient IDs in that active Team.
 cli-member-message-recipients = Message recipient IDs

@@ -397,6 +397,7 @@ message WorkerHandshake {
   uint64 heartbeat_interval_ms = 1;
 
   WorkerResources resources = 2;
+  optional string display_name = 3;
 }
 
 // A descriptive report. An absent measurement is unknown.
@@ -1232,6 +1233,7 @@ message RunMemberStatus {
 message MemberStatusSeat {
   string node_id = 1;
   string pane_id = 2;
+  optional string node_display_name = 3;
 }
 
 message OpenTaskStatus {

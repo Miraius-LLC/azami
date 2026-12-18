@@ -7340,6 +7340,8 @@ pub struct WorkerHandshake {
         WorkerResources,
         ::buffa::Inline<WorkerResources>,
     >,
+    /// Field 3: `display_name`
+    pub display_name: ::core::option::Option<::buffa::alloc::string::String>,
     #[doc(hidden)]
     pub __buffa_unknown_fields: ::buffa::UnknownFields,
 }
@@ -7348,6 +7350,7 @@ impl ::core::fmt::Debug for WorkerHandshake {
         f.debug_struct("WorkerHandshake")
             .field("heartbeat_interval_ms", &self.heartbeat_interval_ms)
             .field("resources", &self.resources)
+            .field("display_name", &self.display_name)
             .finish()
     }
 }
@@ -7357,6 +7360,18 @@ impl WorkerHandshake {
     ///
     /// Format: `type.googleapis.com/<fully.qualified.TypeName>`
     pub const TYPE_URL: &'static str = "type.googleapis.com/azami.v1.WorkerHandshake";
+}
+impl WorkerHandshake {
+    #[must_use = "with_* setters return `self` by value; assign or chain the result"]
+    #[inline]
+    ///Sets [`Self::display_name`] to `Some(value)`, consuming and returning `self`.
+    pub fn with_display_name(
+        mut self,
+        value: impl Into<::buffa::alloc::string::String>,
+    ) -> Self {
+        self.display_name = Some(value.into());
+        self
+    }
 }
 ::buffa::impl_default_instance!(WorkerHandshake);
 impl ::buffa::MessageName for WorkerHandshake {
@@ -7392,6 +7407,9 @@ impl ::buffa::Message for WorkerHandshake {
                 += 1u64 + ::buffa::encoding::varint_len(inner_size as u64) as u64
                     + inner_size as u64;
         }
+        if let Some(ref v) = self.display_name {
+            size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
+        }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
         ::buffa::saturate_size(size)
     }
@@ -7412,6 +7430,9 @@ impl ::buffa::Message for WorkerHandshake {
                 buf,
             );
             self.resources.write_to(__cache, buf);
+        }
+        if let Some(ref v) = self.display_name {
+            ::buffa::types::put_string_field(3u32, v, buf);
         }
         self.__buffa_unknown_fields.write_to(buf);
     }
@@ -7444,6 +7465,18 @@ impl ::buffa::Message for WorkerHandshake {
                     ctx,
                 )?;
             }
+            3u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(
+                    self
+                        .display_name
+                        .get_or_insert_with(::buffa::alloc::string::String::new),
+                    buf,
+                )?;
+            }
             _ => {
                 self.__buffa_unknown_fields
                     .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
@@ -7454,6 +7487,7 @@ impl ::buffa::Message for WorkerHandshake {
     fn clear(&mut self) {
         self.heartbeat_interval_ms = 0u64;
         self.resources = ::buffa::MessageField::none();
+        self.display_name = ::core::option::Option::None;
         self.__buffa_unknown_fields.clear();
     }
 }
@@ -19615,6 +19649,8 @@ pub struct MemberStatusSeat {
     pub node_id: ::buffa::alloc::string::String,
     /// Field 2: `pane_id`
     pub pane_id: ::buffa::alloc::string::String,
+    /// Field 3: `node_display_name`
+    pub node_display_name: ::core::option::Option<::buffa::alloc::string::String>,
     #[doc(hidden)]
     pub __buffa_unknown_fields: ::buffa::UnknownFields,
 }
@@ -19623,6 +19659,7 @@ impl ::core::fmt::Debug for MemberStatusSeat {
         f.debug_struct("MemberStatusSeat")
             .field("node_id", &self.node_id)
             .field("pane_id", &self.pane_id)
+            .field("node_display_name", &self.node_display_name)
             .finish()
     }
 }
@@ -19632,6 +19669,18 @@ impl MemberStatusSeat {
     ///
     /// Format: `type.googleapis.com/<fully.qualified.TypeName>`
     pub const TYPE_URL: &'static str = "type.googleapis.com/azami.v1.MemberStatusSeat";
+}
+impl MemberStatusSeat {
+    #[must_use = "with_* setters return `self` by value; assign or chain the result"]
+    #[inline]
+    ///Sets [`Self::node_display_name`] to `Some(value)`, consuming and returning `self`.
+    pub fn with_node_display_name(
+        mut self,
+        value: impl Into<::buffa::alloc::string::String>,
+    ) -> Self {
+        self.node_display_name = Some(value.into());
+        self
+    }
 }
 ::buffa::impl_default_instance!(MemberStatusSeat);
 impl ::buffa::MessageName for MemberStatusSeat {
@@ -19659,6 +19708,9 @@ impl ::buffa::Message for MemberStatusSeat {
         if !self.pane_id.is_empty() {
             size += 1u64 + ::buffa::types::string_encoded_len(&self.pane_id) as u64;
         }
+        if let Some(ref v) = self.node_display_name {
+            size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
+        }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
         ::buffa::saturate_size(size)
     }
@@ -19674,6 +19726,9 @@ impl ::buffa::Message for MemberStatusSeat {
         }
         if !self.pane_id.is_empty() {
             ::buffa::types::put_string_field(2u32, &self.pane_id, buf);
+        }
+        if let Some(ref v) = self.node_display_name {
+            ::buffa::types::put_string_field(3u32, v, buf);
         }
         self.__buffa_unknown_fields.write_to(buf);
     }
@@ -19702,6 +19757,18 @@ impl ::buffa::Message for MemberStatusSeat {
                 )?;
                 ::buffa::types::merge_string(&mut self.pane_id, buf)?;
             }
+            3u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(
+                    self
+                        .node_display_name
+                        .get_or_insert_with(::buffa::alloc::string::String::new),
+                    buf,
+                )?;
+            }
             _ => {
                 self.__buffa_unknown_fields
                     .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
@@ -19712,6 +19779,7 @@ impl ::buffa::Message for MemberStatusSeat {
     fn clear(&mut self) {
         self.node_id.clear();
         self.pane_id.clear();
+        self.node_display_name = ::core::option::Option::None;
         self.__buffa_unknown_fields.clear();
     }
 }
@@ -43249,6 +43317,8 @@ pub mod __buffa {
             pub resources: ::buffa::MessageFieldView<
                 super::super::__buffa::view::WorkerResourcesView<'a>,
             >,
+            /// Field 3: `display_name`
+            pub display_name: ::core::option::Option<&'a str>,
             pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
         }
         impl<'a> ::buffa::MessageView<'a> for WorkerHandshakeView<'a> {
@@ -43321,6 +43391,13 @@ pub mod __buffa {
                             }
                         }
                     }
+                    3u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        view.display_name = Some(::buffa::types::borrow_str(&mut cur)?);
+                    }
                     _ => {
                         ::buffa::encoding::skip_field_depth(tag, &mut cur, ctx.depth())?;
                         let span_len = before_tag.len() - cur.len();
@@ -43360,6 +43437,7 @@ pub mod __buffa {
                         }
                         None => ::buffa::MessageField::none(),
                     },
+                    display_name: self.display_name.map(|s| s.to_string()),
                     __buffa_unknown_fields: self
                         .__buffa_unknown_fields
                         .to_owned()?
@@ -43389,6 +43467,9 @@ pub mod __buffa {
                         += 1u64 + ::buffa::encoding::varint_len(inner_size as u64) as u64
                             + inner_size as u64;
                 }
+                if let Some(ref v) = self.display_name {
+                    size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
+                }
                 size += self.__buffa_unknown_fields.encoded_len() as u64;
                 ::buffa::saturate_size(size)
             }
@@ -43414,6 +43495,9 @@ pub mod __buffa {
                         buf,
                     );
                     self.resources.write_to(__cache, buf);
+                }
+                if let Some(ref v) = self.display_name {
+                    ::buffa::types::put_string_field(3u32, v, buf);
                 }
                 self.__buffa_unknown_fields.write_to(buf);
             }
@@ -43526,6 +43610,11 @@ pub mod __buffa {
                 super::super::__buffa::view::WorkerResourcesView<'_>,
             > {
                 &self.0.reborrow().resources
+            }
+            /// Field 3: `display_name`
+            #[must_use]
+            pub fn display_name(&self) -> ::core::option::Option<&'_ str> {
+                self.0.reborrow().display_name
             }
         }
         impl ::core::convert::From<::buffa::OwnedView<WorkerHandshakeView<'static>>>
@@ -67696,6 +67785,8 @@ pub mod __buffa {
             pub node_id: &'a str,
             /// Field 2: `pane_id`
             pub pane_id: &'a str,
+            /// Field 3: `node_display_name`
+            pub node_display_name: ::core::option::Option<&'a str>,
             pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
         }
         impl<'a> ::buffa::MessageView<'a> for MemberStatusSeatView<'a> {
@@ -67748,6 +67839,15 @@ pub mod __buffa {
                         )?;
                         view.pane_id = ::buffa::types::borrow_str(&mut cur)?;
                     }
+                    3u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        view.node_display_name = Some(
+                            ::buffa::types::borrow_str(&mut cur)?,
+                        );
+                    }
                     _ => {
                         ::buffa::encoding::skip_field_depth(tag, &mut cur, ctx.depth())?;
                         let span_len = before_tag.len() - cur.len();
@@ -67779,6 +67879,7 @@ pub mod __buffa {
                 ::core::result::Result::Ok(super::super::MemberStatusSeat {
                     node_id: self.node_id.to_string(),
                     pane_id: self.pane_id.to_string(),
+                    node_display_name: self.node_display_name.map(|s| s.to_string()),
                     __buffa_unknown_fields: self
                         .__buffa_unknown_fields
                         .to_owned()?
@@ -67803,6 +67904,9 @@ pub mod __buffa {
                         += 1u64
                             + ::buffa::types::string_encoded_len(&self.pane_id) as u64;
                 }
+                if let Some(ref v) = self.node_display_name {
+                    size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
+                }
                 size += self.__buffa_unknown_fields.encoded_len() as u64;
                 ::buffa::saturate_size(size)
             }
@@ -67819,6 +67923,9 @@ pub mod __buffa {
                 }
                 if !self.pane_id.is_empty() {
                     ::buffa::types::put_string_field(2u32, &self.pane_id, buf);
+                }
+                if let Some(ref v) = self.node_display_name {
+                    ::buffa::types::put_string_field(3u32, v, buf);
                 }
                 self.__buffa_unknown_fields.write_to(buf);
             }
@@ -67924,6 +68031,11 @@ pub mod __buffa {
             #[must_use]
             pub fn pane_id(&self) -> &'_ str {
                 self.0.reborrow().pane_id
+            }
+            /// Field 3: `node_display_name`
+            #[must_use]
+            pub fn node_display_name(&self) -> ::core::option::Option<&'_ str> {
+                self.0.reborrow().node_display_name
             }
         }
         impl ::core::convert::From<::buffa::OwnedView<MemberStatusSeatView<'static>>>

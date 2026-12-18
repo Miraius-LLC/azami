@@ -81,19 +81,11 @@ response on storage error, timeout, or insufficient time. Report storage
 errors without the supplied value. A later normal reconnect can send the
 name again. The write adds no retry queue or background task.
 
-Serialize name writes using the database's existing write locks. Acquire
-only the target registration row lock on PostgreSQL or the SQLite writer
-transaction, then check that the published connection generation is still
-current for that Node. Take only a brief registry read for the check and
-release it before awaiting SQL. Perform the conditional update and commit
-while holding the database lock. A write overtaken before the generation
-check is skipped. If the newer connection arrives after the check, its
-write has to follow the older write under the same database lock, so the
-older write cannot overwrite the newer value. Keep the Node ID, request
-origin, current credential digest, and non-revoked state in the update
-predicate. Skip SQL for an absent name and avoid rewriting an unchanged
-name. Use no additional persistent ordering state or application lock that
-an ordinary Worker or status path must take.
+Condition the single update on the authenticated Node ID, request origin,
+current credential digest, and non-revoked state. Skip SQL for an absent
+name and avoid rewriting an unchanged name. If two accepted handshakes
+overlap, whichever update reaches storage last can win. The next normal
+reconnect republishes the setting.
 
 Add one nullable `display_name` column to `azami_worker_registrations`.
 At this base the next migrations are SQLite 0019 and PostgreSQL 0015.

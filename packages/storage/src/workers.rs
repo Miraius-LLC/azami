@@ -242,6 +242,61 @@ impl Storage {
             .fetch_optional(pool))
     }
 
+    /// Update the label only on the currently authenticated registration.
+    ///
+    /// # Errors
+    /// Returns an error if the registration cannot be updated.
+    pub async fn set_worker_display_name(
+        &self,
+        node_id: &str,
+        origin: &str,
+        worker_digest: &[u8; 32],
+        name: Option<&str>,
+    ) -> Result<(), WorkerRegistryError> {
+        query_worker_registry!(self, |pool| async {
+            sqlx::query(
+                "UPDATE azami_worker_registrations SET display_name = $4
+             WHERE node_id = $1 AND origin = $2 AND worker_digest = $3 AND NOT revoked
+               AND display_name IS DISTINCT FROM $4",
+            )
+            .bind(node_id)
+            .bind(origin)
+            .bind(worker_digest.as_slice())
+            .bind(name)
+            .execute(pool)
+            .await
+            .map(|_| ())
+        })?;
+        Ok(())
+    }
+
+    /// Read labels for the supplied authorized Nodes, including offline Workers.
+    ///
+    /// # Errors
+    /// Returns an error if the registrations cannot be read.
+    pub async fn worker_display_names(
+        &self,
+        nodes: &[String],
+    ) -> Result<std::collections::HashMap<String, String>, WorkerRegistryError> {
+        if nodes.is_empty() {
+            return Ok(std::collections::HashMap::new());
+        }
+        let rows: Vec<(String, String)> = query_worker_registry!(self, |pool| async {
+            let mut query = sqlx::QueryBuilder::new(
+                "SELECT node_id, display_name FROM azami_worker_registrations
+                 WHERE NOT revoked AND worker_digest IS NOT NULL AND display_name IS NOT NULL
+                   AND node_id IN (",
+            );
+            let mut ids = query.separated(", ");
+            for node in nodes {
+                ids.push_bind(node);
+            }
+            ids.push_unseparated(")");
+            query.build_query_as().fetch_all(pool).await
+        })?;
+        Ok(rows.into_iter().collect())
+    }
+
     /// Revoke an issued credential or an unredeemed pairing link.
     ///
     /// # Errors

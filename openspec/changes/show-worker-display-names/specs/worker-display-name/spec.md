@@ -39,12 +39,6 @@ The Server SHALL ignore invalid names.
 - **WHEN** a Worker presents a revoked or rejected credential with a name
 - **THEN** no registration is updated
 
-#### Scenario: Two accepted connections use the same credential
-
-- **WHEN** a newer connection persists a name or clears it while an older
-  connection's name write is delayed
-- **THEN** the older connection cannot overwrite the newer value
-
 #### Scenario: The name write stalls or fails
 
 - **WHEN** an accepted Worker's optional name write exceeds its available

@@ -121,6 +121,8 @@ Managed delivery readiness reflects the last verified control handshake.
 Use the existing Worker diagnostics and your normal Formation workflow to
 confirm ongoing end-to-end operation.
 
+To label the current registration, see [Set a Worker display name](configuration.md#set-a-worker-display-name).
+
 ## Logs and removal
 
 Status prints an exact, shell-quoted log command. The private directory is

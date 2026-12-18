@@ -147,7 +147,15 @@ async fn read_status(
     request: ReadRunStatusRequest,
 ) -> ServiceResult<ReadRunStatusResponse> {
     let principal = principal_from_request_extensions(&ctx)?;
-    read_status_with_entry(&lifecycle, &connections, principal, request, None).await
+    let mut response =
+        read_status_with_entry(&lifecycle, &connections, principal, request, None).await?;
+    crate::member_status::add_worker_display_names(
+        &lifecycle,
+        std::slice::from_mut(&mut response.body),
+        ctx.deadline(),
+    )
+    .await;
+    Ok(response)
 }
 
 pub(super) async fn read_status_with_entry(

@@ -388,7 +388,7 @@ cli-command-worker-install = ログイン時の Worker 起動を登録するか�
 
 cli-command-worker-status = 登録したサービス、プロセス、ログを確認します。
 
-cli-command-worker-restart = 登録したサービスを正常に停止して起動し直します。
+cli-command-worker-restart = 登録したサービスを正常に停止して起動し直します。 Worker の表示名を変えたときも、このコマンドで再起動します。
 
 cli-command-worker-uninstall = 登録したサービスを削除します。登録情報とログは残します。
 
@@ -477,7 +477,8 @@ cli-heading-advanced = 詳細設定
 cli-command-pane = 観測されたペインを確認します。
 cli-command-list = 配席を決める前に、観測済みのペインを一覧表示します。
 cli-command-server-start = 中央サーバーを起動します。
-cli-command-worker-start = 登録済みの Node Worker を起動します。
+cli-command-worker-start = 登録済みの Node Worker を起動します。 [worker].display_name を設定すると、閲覧権限のある席の表示にこの Node の名前が出ます。
+cli-worker-display-name-invalid = Worker の表示名を読み込めませんでした。使用中の Worker 設定の [worker].display_name を確認してください。
 cli-command-check-ready = ループバックの readiness を確認して終了します。
 cli-command-install-hooks = Claude Code と Codex に Delivery の Receipt を記録するフックをインストールします。
 
@@ -638,7 +639,7 @@ cli-example-team-create =
     Formation のコーディネーター（チームの調整役）を、コマンドを打つ窓の一意なラベルで割り当てます。他の席には --seat を繰り返します。
     Team 名には 1〜63 文字の小文字 ASCII 英数字を使い、区切りにはハイフン 1 個を使えます。同じ Operator の稼働中の Team と名前が重複しないようにしてください。
 
-cli-command-team-show = Team の状態と、閲覧できる Member ごとの未完了 Task ID を確認します。
+cli-command-team-show = Team の状態と、閲覧できる Member ごとの未完了 Task ID を確認します。 席には Node ID と、設定済みの Worker 表示名が出ます。
 
 cli-command-team-rename = 不変の Team ID を指定して Team の名前を変更します。
 cli-command-team-close = 対象を明示し、終了条件を満たした Team を終えます。
@@ -647,7 +648,7 @@ cli-command-team-list = 同じ Operator の動いている Team を機械をま�
 
 cli-command-team-abandon-input = 結果が不明な Delivery の入力を、入力の予約期限と猶予期間の満了後に記録します。
 
-cli-command-member-show = 対象を指定せずに azami member show を打つと、自分の席を確認できます。コーディネーターの席を見るには coordinator を指定します。
+cli-command-member-show = 対象を指定せずに azami member show を打つと、自分の席を確認できます。コーディネーターの席を見るには coordinator を指定します。 閲覧できる席には Node ID と、設定済みの Worker 表示名が出ます。
 
 cli-command-member-list = Member を一覧表示します。着席した窓では --team で、その稼働中の Team のメッセージ宛先 ID を確認できます。
 cli-member-message-recipients = メッセージの宛先に使える Member ID
