@@ -89,12 +89,24 @@ mise install
 mise exec -- cargo xtask check
 ```
 
+The full check includes tests that use Windows Credential Manager.
+An SSH session lacks access to the logged-on user's Credential Manager,
+so those tests fail when run directly over SSH. Run
+`mise exec -- cargo xtask check` in an existing Windows logon session for
+the same standard user. To launch the check over SSH, register a temporary
+on-demand Task Scheduler task with
+`New-ScheduledTaskPrincipal -UserId <account> -LogonType Interactive -RunLevel Limited`.
+Set the checkout as the working directory and use a PowerShell action that
+sets up PATH as shown above, runs the full check, and records its output
+and exit code. Start the task with `Start-ScheduledTask`, collect the output
+and exit code, then unregister the task with `Unregister-ScheduledTask`.
+
 The native Windows check covers CLI arguments and diagnostics, loopback
 RPCs, SQLite, and shared Worker protocol behavior. It exercises a child
 Server reopening a SQLite Ledger at an absolute path with spaces and
-non-ASCII characters. It verifies that operations requiring protected
-local state return `local_protected_state_unsupported` (exit 69) before
-reading input, writing local state, or connecting.
+non-ASCII characters. It verifies that operations without a supported
+protected-state implementation return `local_protected_state_unsupported`
+(exit 69) before reading input, writing local state, or connecting.
 
 Run the [PostgreSQL 19 checks](#continuous-integration) on Linux or macOS.
 Native seat IPC, PTY, POSIX permissions, and service management keep their
