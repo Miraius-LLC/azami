@@ -4,6 +4,8 @@
 
 ## Unreleased
 
+- **Install on Linux with mise.** The getting-started guide installs the published x86-64 Linux build through mise's GitHub backend with an explicit version. Homebrew remains the macOS channel. See [getting started](docs/getting-started.md).
+
 - **Run workspace checks on native Windows.** The MSVC build runs shared CLI, RPC, and SQLite tests, including real child-process and path handling. See [native Windows verification](docs/development.md#verify-on-native-windows). Release distribution remains on Linux and macOS.
 
 - **See which machine a Member is on.** Set a Worker display name and restart its existing registration. Authorized seat details in `team show` and `member show` show the name beside the Node ID.
