@@ -48,8 +48,12 @@ release after older servers are retired. See the
 [v0.0.3 migration follow-ups](../roadmap/v0-0-3.md#follow-up-milestones).
 
 Apply the schema changes, compatibility metadata, and migration history
-in one transaction. Startup applies only plans declared to fit the
-startup migration budget. See the
+in one transaction. Startup checks the combined declared bound, except when
+SQLite startup finds no migration history, compatibility metadata, or other
+user schema object inside the transaction opened by `BEGIN IMMEDIATE`.
+That fresh initialization uses the same deadline for the lock, inspection,
+and SQL. SQLite rolls back if the deadline expires before commit. Once commit
+or rollback starts, await its result outside the deadline. See the
 [replacement procedure](../operations/server.md#database-and-startup)
 for lock timeouts, readiness, and restarting the preceding release.
 [Delivery and Report recovery](0004-delivery-and-state.md#updates-and-leases)

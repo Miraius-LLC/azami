@@ -259,6 +259,53 @@ pub async fn expire_reader_and_reject_retirement(storage: &Storage) -> Result<()
     tx.finish(outcome).await
 }
 
+/// Hold the ledger writer lock while a fixture prepares a competing operation.
+///
+/// # Errors
+/// Returns a Ledger error if the lock cannot be acquired or released.
+pub async fn with_fixture_writer_lock<T>(
+    storage: &Storage,
+    check: impl std::future::Future<Output = T>,
+) -> Result<T, LedgerError> {
+    let transaction = storage.begin_ledger_write().await?;
+    let result = check.await;
+    transaction.finish(Ok(())).await?;
+    Ok(result)
+}
+
+/// Inspect the committed state after initializing a fresh SQLite fixture.
+///
+/// # Errors
+/// Returns a Ledger error if the storage is not SQLite or the state cannot be read.
+pub async fn sqlite_fixture_initialized(storage: &Storage) -> Result<bool, LedgerError> {
+    let crate::Pool::Sqlite(pool) = &storage.pool else {
+        return Err(LedgerError::InvalidCommand);
+    };
+    let history: Vec<(i64, Vec<u8>, bool)> =
+        sqlx::query_as("SELECT version, checksum, success FROM _sqlx_migrations ORDER BY version")
+            .fetch_all(pool)
+            .await
+            .map_err(|_| LedgerError::Read)?;
+    let mut migrations = crate::sqlite::MIGRATIONS.iter();
+    let complete = history.iter().all(|(version, checksum, success)| {
+        migrations.next().is_some_and(|migration| {
+            *success
+                && *version == migration.version
+                && checksum.as_slice() == migration.checksum.as_ref()
+        })
+    }) && migrations.next().is_none();
+    let (minimum, schema): (i64, i64) = sqlx::query_as(
+        "SELECT minimum_generation,
+            (SELECT COUNT(*) FROM sqlite_schema
+             WHERE type = 'table' AND name IN ('azami_ledger_events', 'azami_ledger_readers'))
+         FROM azami_ledger_compatibility WHERE singleton = 1",
+    )
+    .fetch_one(pool)
+    .await
+    .map_err(|_| LedgerError::Read)?;
+    Ok(complete && minimum == 1 && schema == 2)
+}
+
 /// Create a persistent SQLite fixture that allows readers to proceed during writes.
 /// Production uses SQLite's default journal; the difference is tracked in `docs/experiments/decisions/sqlite-wal-and-normal-synchronous.md`.
 ///
