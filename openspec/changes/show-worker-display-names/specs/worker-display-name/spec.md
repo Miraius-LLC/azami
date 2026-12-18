@@ -9,11 +9,13 @@ before assigning a Task, using a display name associated with its Node.
 
 ### Requirement: An enrolled Worker can publish one optional display name
 
-A Worker SHALL be able to publish a display name on its existing connection
-handshake using its enrolled credential. The Server SHALL store it on the
-registration authenticated by that handshake. An omitted name SHALL preserve
-the existing value, and an explicitly empty name SHALL clear it. The Server
-SHALL ignore an invalid name and retain any previous value.
+A Worker SHALL be able to publish a name using its enrolled credential. The
+Server SHALL attempt to store it on the authenticated registration within
+the remaining connection budget, after releasing the admission and
+observation locks and Ready reference. Omission SHALL preserve the stored
+name. Only an exact empty string SHALL request clearing it. A nonempty
+name SHALL be accepted if it is a single line of at most 128 UTF-8 bytes.
+The Server SHALL ignore invalid names.
 
 #### Scenario: A Worker already has seats
 
@@ -37,13 +39,49 @@ SHALL ignore an invalid name and retain any previous value.
 - **WHEN** a Worker presents a revoked or rejected credential with a name
 - **THEN** no registration is updated
 
+#### Scenario: Two accepted connections use the same credential
+
+- **WHEN** a newer connection persists a name or clears it while an older
+  connection's name write is delayed
+- **THEN** the older connection cannot overwrite the newer value
+
+#### Scenario: The name write stalls or fails
+
+- **WHEN** an accepted Worker's optional name write exceeds its available
+  time or fails
+- **THEN** the admitted Worker can subscribe and receive Delivery
+- **AND** another Worker's heartbeat can finish while the name write is pending
+
+### Requirement: Name configuration errors leave the Worker running
+
+The Worker SHALL omit a malformed name and continue startup with one
+redacted diagnostic per startup. It SHALL also continue without a name if
+the implicit file is absent, unreadable, or malformed, and report implicit
+read or parse errors once without file contents. The existing strict
+syntax and validation for the other fields of an explicit deployment file
+SHALL apply.
+
+#### Scenario: The explicit deployment file has a wrongly typed name
+
+- **WHEN** the Worker starts with an otherwise valid explicit deployment
+  file containing `display_name = 42`
+- **THEN** it reports the name setting once without its value and connects
+  without sending a name
+
+#### Scenario: Another explicit deployment setting is invalid
+
+- **WHEN** the explicit deployment file has invalid syntax or a different
+  invalid setting
+- **THEN** startup rejects the file under the usual deployment rules
+
 ### Requirement: Authorized seat detail displays the name beside the Node ID
 
-The CLI SHALL show a stored name alongside the existing Node ID in seat
-detail visible through `team show` and `member show`. JSON SHALL preserve
-`seat.node_id` and add optional `seat.node_display_name`. Authorization and
-`--machine` SHALL continue to use the existing identity rules and IDs.
-The Server SHALL allow two registrations to store the same display name.
+Authorized `team show` and `member show` seat detail SHALL show the name
+beside the Node ID. JSON SHALL preserve `seat.node_id` and add optional
+`seat.node_display_name`. Authorization and `--machine` SHALL retain their
+existing rules. The Server SHALL allow duplicate names. If the lookup fails
+or cannot finish with time left for the normal response, the Server SHALL
+return the authorized seat IDs without names.
 
 #### Scenario: Two Members sit on Nodes with the same display name
 
@@ -65,3 +103,26 @@ The Server SHALL allow two registrations to store the same display name.
 
 - **WHEN** a seat has a Node ID and no display name in the response
 - **THEN** the CLI displays the Node ID and JSON omits `seat.node_display_name`
+
+#### Scenario: The name lookup stalls
+
+- **WHEN** an authorized direct or prepared status read has its seat data
+  and the optional lookup stalls
+- **THEN** the authorized seat IDs return within the existing status deadline
+
+### Requirement: Explain how to clear a name and who can see it
+
+The configuration guide SHALL explain the saved `HOME`, `XDG_CONFIG_HOME`,
+and `--config` selection for installed services. It SHALL explain that
+removing the key or file leaves the saved name in place and that setting
+`display_name = ""`, restarting the Worker, and running `team show` is the
+way to clear the name and verify the result. It SHALL tell users that
+authorized seat readers can see the name while the Worker is offline and
+to keep secrets and internal machine names out of the setting.
+
+#### Scenario: A person wants to remove a name from an offline seat view
+
+- **WHEN** the person follows the configuration guide
+- **THEN** they can locate the service's selected configuration, clear the
+  name on the next Worker connection, and verify the Node still appears
+  with its ID
