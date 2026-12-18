@@ -16,7 +16,7 @@ trial_kind = "size"
 title = "Share type-independent Formation RPC work"
 status = "On hold"
 reason = "The paired builds overlapped a separate reserved measurement. Retain the candidate and observations pending a rerun through the shared host's exclusive build queue."
-revisit_when = "After the other measurement ends, rerun matched A/A and A/B builds through the shared host's exclusive build queue."
+revisit_when = "After the host is cleared, rerun matched A/A and A/B builds with at least a 0.10% .text reduction required for adoption."
 anchor = "follow-up-rpc"
 +++
 
@@ -282,3 +282,37 @@ and use `run-heavy-check` for the paired Linux release build. Repeat the
 existing client tests in the same queued workload. Collect a separate
 matched baseline before making size or performance claims about another
 architecture or packaged profile.
+
+## Queued rerun preregistration
+
+The production `azami` binary has two explicit `Runtime::block_on` call
+sites, both in `apps/azami/src/main.rs`. The call at line 113 handles all
+normal subcommands through one `run_invocation` future and returns `u8`.
+The Unix Receipt hook at line 151 runs a separate `()` future on a
+current-thread runtime and then uses background shutdown. The xtask and
+test call sites are different executables. Unifying the two production
+entry points would need to preserve their different result and shutdown
+behavior. The RPC candidate is more promising for this rerun: ten production
+calls to `formation_unary` exercise the type-independent preparation and
+error handling, with no new per-call allocation.
+
+Use the existing baseline `424b7b5b` and only the RPC candidate `64d50cb2`.
+After the shared host is cleared, check for competing heavy work immediately
+before entering the account-wide `run-heavy-check` queue. Run warm-up, timed
+A1/A2/B1/B2/A3, and the client tests within the protected measurement window.
+Record queue admission and wait separately from build execution. Preserve
+the same toolchain, release entry point, warmed dependency target, and
+rebuilt-unit inventory described above. If another heavy measurement
+overlaps, retain and mark the affected samples and repeat them in a clear
+window.
+
+Use ELF `.text` size as the primary metric. Require at least **0.10% less
+`.text` in both A/B pairs**, a whole executable no larger than baseline,
+and passing tests with the same test inventory. Also require that build wall
+time does not regress in both pairs by more than the A/A spread. Report
+wall time and user-mode instructions separately. Neither replaces the
+size threshold. If comparable samples fall short of the threshold or
+regress, set the trial aside and withdraw the candidate. If measurement
+conditions or test results cannot be compared, keep the trial on hold.
+The earlier overlapping measurements are retained as observations and do
+not contribute to this decision.
