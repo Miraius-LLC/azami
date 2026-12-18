@@ -1399,6 +1399,13 @@ enum ReplayPolicy {
     UnreconciledReport,
 }
 
+struct PreparedFormationAttempt {
+    client: FormationServiceClient<OriginTransport>,
+    options: CallOptions,
+    replay_safe: bool,
+    response_failed: Option<Arc<AtomicBool>>,
+}
+
 impl ReplayPolicy {
     fn permits_replay(self, wire_version: u32) -> bool {
         match self {
@@ -2573,60 +2580,58 @@ impl Client {
         ) -> Result<T, ConnectError>,
         possibly_committed: Option<&mut bool>,
     ) -> Result<T, ClientError> {
+        let PreparedFormationAttempt {
+            client,
+            options,
+            replay_safe,
+            response_failed,
+        } = self
+            .prepare_formation_attempt(
+                deadline,
+                policy,
+                required_capability,
+                possibly_committed.is_some(),
+            )
+            .await?;
+        let failure = match timeout_at(deadline, call(&client, options)).await {
+            Ok(Ok(response)) => return Ok(response),
+            Ok(Err(error)) => Some(error),
+            Err(_) => None,
+        };
+        Err(classify_formation_attempt_failure(
+            failure,
+            policy,
+            replay_safe,
+            response_failed.as_deref(),
+            possibly_committed,
+            classify_error,
+        ))
+    }
+
+    async fn prepare_formation_attempt(
+        &self,
+        deadline: Instant,
+        policy: ReplayPolicy,
+        required_capability: Option<&str>,
+        track_commit: bool,
+    ) -> Result<PreparedFormationAttempt, ClientError> {
         let (transport, config, bearer) = self.prepare()?;
         let handshake = HandshakeServiceClient::new(transport.clone(), config.clone());
         let wire_version = self
             .handshake(&handshake, &bearer, deadline, required_capability)
             .await?;
         let replay_safe = policy.permits_replay(wire_version);
-        let response_failed = possibly_committed
-            .is_some()
-            .then(|| Arc::new(AtomicBool::new(false)));
+        let response_failed = track_commit.then(|| Arc::new(AtomicBool::new(false)));
         let transport = match &response_failed {
             Some(failed) => transport.observe_body(BodyObservation::Error(Arc::clone(failed))),
             None => transport,
         };
-        let client = FormationServiceClient::new(transport, config);
-        let options = call_options(&bearer, deadline)?;
-        match timeout_at(deadline, call(&client, options)).await {
-            Ok(Ok(response)) => Ok(response),
-            Ok(Err(error)) => {
-                let unsent =
-                    connect_failed_before_dispatch(&error) || ledger_reader_unavailable(&error);
-                // Connect discards the source of unary body read errors.
-                let error = if error.code == ErrorCode::Internal
-                    && response_failed.is_some_and(|failed| failed.load(Ordering::Relaxed))
-                {
-                    ClientError::Unavailable
-                } else {
-                    classify_error(error)
-                };
-                if !unsent
-                    && !matches!(error, ClientError::RunRejected(_))
-                    && (error.retry_safe()
-                        || matches!(policy, ReplayPolicy::UnreconciledReport)
-                            && error == ClientError::ServerErrorUnknown)
-                {
-                    if let Some(possibly_committed) = possibly_committed {
-                        *possibly_committed = true;
-                    }
-                    if !replay_safe {
-                        return Err(ClientError::OutcomeUnknown);
-                    }
-                }
-                Err(error)
-            }
-            Err(_) => {
-                if let Some(possibly_committed) = possibly_committed {
-                    *possibly_committed = true;
-                }
-                Err(if replay_safe {
-                    ClientError::DeadlineExceeded
-                } else {
-                    ClientError::OutcomeUnknown
-                })
-            }
-        }
+        Ok(PreparedFormationAttempt {
+            client: FormationServiceClient::new(transport, config),
+            options: call_options(&bearer, deadline)?,
+            replay_safe,
+            response_failed,
+        })
     }
 
     fn unary_budget_for(&self, policy: ReplayPolicy) -> Duration {
@@ -2800,6 +2805,49 @@ pub async fn retry_unavailable<T>(
 
 fn retryable_report_preparation(error: ClientError) -> bool {
     error.retry_safe()
+}
+
+fn classify_formation_attempt_failure(
+    failure: Option<ConnectError>,
+    policy: ReplayPolicy,
+    replay_safe: bool,
+    response_failed: Option<&AtomicBool>,
+    possibly_committed: Option<&mut bool>,
+    classify_error: &dyn Fn(ConnectError) -> ClientError,
+) -> ClientError {
+    let Some(error) = failure else {
+        if let Some(possibly_committed) = possibly_committed {
+            *possibly_committed = true;
+        }
+        return if replay_safe {
+            ClientError::DeadlineExceeded
+        } else {
+            ClientError::OutcomeUnknown
+        };
+    };
+    let unsent = connect_failed_before_dispatch(&error) || ledger_reader_unavailable(&error);
+    // Connect discards the source of unary body read errors.
+    let error = if error.code == ErrorCode::Internal
+        && response_failed.is_some_and(|failed| failed.load(Ordering::Relaxed))
+    {
+        ClientError::Unavailable
+    } else {
+        classify_error(error)
+    };
+    if !unsent
+        && !matches!(error, ClientError::RunRejected(_))
+        && (error.retry_safe()
+            || matches!(policy, ReplayPolicy::UnreconciledReport)
+                && error == ClientError::ServerErrorUnknown)
+    {
+        if let Some(possibly_committed) = possibly_committed {
+            *possibly_committed = true;
+        }
+        if !replay_safe {
+            return ClientError::OutcomeUnknown;
+        }
+    }
+    error
 }
 
 async fn retry_unavailable_with_backoff<T>(
