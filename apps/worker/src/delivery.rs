@@ -3598,7 +3598,10 @@ printf '%s\n' '{"id":2,"result":{}}'
             use futures_util::{SinkExt as _, StreamExt as _};
             use tokio_tungstenite::{accept_async, tungstenite::Message};
 
-            let dir = tempfile::tempdir_in("/tmp").unwrap();
+            let dir = tempfile::Builder::new()
+                .permissions(std::fs::Permissions::from_mode(0o700))
+                .tempdir_in("/tmp")
+                .unwrap();
             let program = queue_fixture(dir.path());
             let socket = dir.path().join("fixture.sock");
             let listener = tokio::net::UnixListener::bind(&socket).unwrap();
@@ -3978,7 +3981,10 @@ printf '%s\n' '{"id":2,"result":{}}'
             use futures_util::{SinkExt as _, StreamExt as _};
             use tokio_tungstenite::tungstenite::Message;
 
-            let directory = tempfile::tempdir_in("/tmp").unwrap();
+            let directory = tempfile::Builder::new()
+                .permissions(std::fs::Permissions::from_mode(0o700))
+                .tempdir_in("/tmp")
+                .unwrap();
             let path = directory.path().join("queue.sock");
             let listener = tokio::net::UnixListener::bind(&path).unwrap();
             let server = async {

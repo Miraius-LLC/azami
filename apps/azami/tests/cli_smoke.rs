@@ -2603,12 +2603,21 @@ fn noninteractive_operator_leaves_the_saved_store_unopened() {
 
 #[test]
 fn worker_start_and_join_reject_invalid_timing_before_using_credentials() {
+    #[cfg(unix)]
+    use std::os::unix::fs::PermissionsExt as _;
+
     let fixture = ServerConfigFixture::new("worker-invalid-timing");
     fixture.write(
         "worker.toml",
         "[worker]\nreconnect_initial_delay_ms = 2000\nreconnect_max_delay_ms = 100\n",
     );
-    let runtime = tempfile::tempdir_in("/tmp").unwrap();
+    #[cfg(unix)]
+    let runtime = tempfile::Builder::new()
+        .permissions(std::fs::Permissions::from_mode(0o700))
+        .tempdir_in("/tmp")
+        .unwrap();
+    #[cfg(not(unix))]
+    let runtime = tempfile::tempdir().unwrap();
     for action in [&["start"][..], &["join", "http://127.0.0.1:1"][..]] {
         let output = fixture
             .azami()
