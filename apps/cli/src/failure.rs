@@ -391,9 +391,6 @@ pub enum Failure {
         error: std::io::Error,
     },
     WorkerOriginSaveFailed(#[source] std::io::Error),
-    WorkerReceiptSocketPathTooLong {
-        path: String,
-    },
     HookInstallFailed,
     CodexHookInstallFailedAfterClaude,
     HookUninstallFailed,
@@ -893,6 +890,9 @@ impl Failure {
             Self::Service(error @ ServiceFailure::ProviderPaneUnverified) => {
                 (error.code(), false, "azami worker install --help", 5)
             }
+            Self::Service(error @ ServiceFailure::ReceiptSocketPathTooLong { .. }) => {
+                (error.code(), false, "azami worker --help", 78)
+            }
             Self::Service(error) => (error.code(), false, "azami worker status", 5),
             Self::MemberAddRoleExists => (
                 "member_add_role_exists",
@@ -1106,12 +1106,6 @@ impl Failure {
                 "worker_origin_save_failed",
                 false,
                 "azami worker recover --help",
-                78,
-            ),
-            Self::WorkerReceiptSocketPathTooLong { .. } => (
-                "worker_receipt_socket_path_too_long",
-                false,
-                "azami worker --help",
                 78,
             ),
             Self::WorkerEnrollmentInterrupted => (
@@ -1827,8 +1821,12 @@ impl Failure {
                 "cli-error-worker-enrollment-origin-save-failed",
                 vec![("node_id", MessageValue::Text(node_id))],
             )),
-            Self::WorkerReceiptSocketPathTooLong { path } => Some((
-                "cli-error-worker-receipt-socket-path-too-long",
+            Self::Service(ServiceFailure::ReceiptSocketPathTooLong { path, saved }) => Some((
+                if *saved {
+                    "cli-error-service-receipt-socket-path-too-long"
+                } else {
+                    "cli-error-worker-receipt-socket-path-too-long"
+                },
                 vec![("path", MessageValue::Text(path))],
             )),
             _ => None,
@@ -2300,6 +2298,8 @@ pub enum ServiceFailure {
     WorkerPathEmpty,
     #[error("saved service executable is unavailable at {path}")]
     ExecutableUnavailable { path: String },
+    #[error("Worker receipt socket path exceeds the Unix socket limit: {path}")]
+    ReceiptSocketPathTooLong { path: String, saved: bool },
     #[error("service definition conflict")]
     DefinitionConflict,
     #[error("service start failed")]
@@ -2339,6 +2339,7 @@ impl ServiceFailure {
             Self::ConfigurationInvalid => "service_configuration_invalid",
             Self::WorkerPathEmpty => "service_worker_path_empty",
             Self::DefinitionConflict => "service_definition_conflict",
+            Self::ReceiptSocketPathTooLong { .. } => "worker_receipt_socket_path_too_long",
             Self::ExecutableUnavailable { .. } => "service_executable_unavailable",
             Self::StartFailed => "service_start_failed",
             Self::StopTimeout => "service_stop_timeout",

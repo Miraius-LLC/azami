@@ -568,9 +568,12 @@ fn saved_receipt_socket(plan: &Plan) -> Result<PathBuf, Error> {
     .map_err(|_| Error::ConfigurationInvalid)
 }
 
-fn receipt_running(plan: &Plan) -> Result<bool, Error> {
-    azami_worker::hook_receipts::worker_running(&saved_receipt_socket(plan)?)
-        .map_err(|_| Error::DefinitionConflict)
+fn checked_service_receipt_socket(plan: &Plan, saved: bool) -> Result<PathBuf, Error> {
+    crate::validate_receipt_socket_path(saved_receipt_socket(plan)?, saved)
+}
+
+fn receipt_running(socket: &Path) -> Result<bool, Error> {
+    azami_worker::hook_receipts::worker_running(socket).map_err(|_| Error::DefinitionConflict)
 }
 
 fn prepare_logs(paths: &Paths) -> Result<(), Error> {
@@ -695,10 +698,10 @@ async fn start(paths: &Paths, manager: &impl Manager) -> Result<(), Error> {
     if job.is_some() {
         return Ok(());
     }
-    prepare_logs(paths)?;
-    if receipt_running(&manifest.plan)? {
+    if receipt_running(&checked_service_receipt_socket(&manifest.plan, true)?)? {
         return Err(Error::ForegroundWorker);
     }
+    prepare_logs(paths)?;
     if manager.enabled(paths)? == Some(false) {
         manager.action(&["enable".into(), paths.target()])?;
     }
@@ -734,12 +737,13 @@ async fn restart(paths: &Paths, manager: &impl Manager) -> Result<(), Error> {
         return Err(Error::ConfigurationInvalid);
     }
     executable_entry(Some(&saved.plan.executable), &saved.plan.working_directory)?;
-    if job.is_none() && receipt_running(&saved.plan)? {
+    let socket = checked_service_receipt_socket(&saved.plan, true)?;
+    if job.is_none() && receipt_running(&socket)? {
         return Err(Error::ForegroundWorker);
     }
     prepare_logs(paths)?;
     stop_process(paths, manager, STOP_BUDGET).await?;
-    if receipt_running(&saved.plan)? {
+    if receipt_running(&socket)? {
         return Err(Error::ForegroundWorker);
     }
     if manager.inspect(paths)?.is_some() {
@@ -1544,7 +1548,9 @@ async fn apply_action(
             // A complete owned registration can be intentionally stopped or unloaded.
             // Start only for initial or incomplete registration, never for convergence.
             if saved.is_none() || !has_definition {
-                if job.is_none() && receipt_running(&plan).map_err(Failure::Service)? {
+                let socket = checked_service_receipt_socket(&plan, saved.is_some())
+                    .map_err(Failure::Service)?;
+                if job.is_none() && receipt_running(&socket).map_err(Failure::Service)? {
                     return Err(Failure::Service(Error::ForegroundWorker));
                 }
                 let invoking_pane = std::env::var("HERDR_PANE_ID").ok();
@@ -1586,7 +1592,8 @@ async fn apply_action(
                 start(paths, manager).await.map_err(Failure::Service)?;
             } else {
                 let outcome = if let Some(pid) = job.as_ref().and_then(|job| job.pid) {
-                    let socket = saved_receipt_socket(&plan).map_err(Failure::Service)?;
+                    let socket =
+                        checked_service_receipt_socket(&plan, true).map_err(Failure::Service)?;
                     crate::managed_worker::install(&socket, pid, &plan.executable)
                         .await
                         .map_err(|error| {
