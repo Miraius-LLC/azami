@@ -389,11 +389,13 @@ async fn rejects_a_restore_missing_the_applied_ledger_table() {
 #[tokio::test]
 async fn fresh_sqlite_expiry_rolls_back_after_the_first_schema_write() {
     use std::{
+        future::{Future, poll_fn},
         sync::{
             Arc,
             atomic::{AtomicBool, Ordering},
             mpsc,
         },
+        task::Poll,
         time::Duration,
     };
     use tokio::{sync::Notify, time::sleep_until};
@@ -463,11 +465,21 @@ async fn fresh_sqlite_expiry_rolls_back_after_the_first_schema_write() {
         () = sleep_until(deadline) => {}
     }
     release_write.send(()).unwrap();
-    tokio::select! {
-        result = &mut migration => panic!("migration returned before rollback: {result:?}"),
-        () = rolled_back.notified() => {}
-    }
+    let early_result = tokio::select! {
+        biased;
+        result = &mut migration => Some(result),
+        () = rolled_back.notified() => {
+            poll_fn(|cx| Poll::Ready(match migration.as_mut().poll(cx) {
+                Poll::Ready(result) => Some(result),
+                Poll::Pending => None,
+            })).await
+        }
+    };
     release_rollback.send(()).unwrap();
+    assert!(
+        early_result.is_none(),
+        "migration returned before SQLite finished rollback: {early_result:?}"
+    );
     assert_eq!(migration.await, Err(MigrationFailure::StartupTimeout));
     let objects: Vec<String> =
         sqlx::query_scalar("SELECT name FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*'")
