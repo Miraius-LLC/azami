@@ -64,7 +64,7 @@ Cross-workspace checks, CI, and build and test costs.
 ## Revisit conditions
 
 - **Survey monomorphization in the Azami release binary** — Profile generic copies and IR in azami-client on the same Linux release entry point, then compare one established candidate with matched A/A and A/B samples. ([Record](../check/azami-release-monomorphization.md#baseline))
-- **Share type-independent Formation RPC work** — After the other measurement ends, rerun matched A/A and A/B builds through the shared host's exclusive build queue. ([Record](../check/azami-release-monomorphization.md#follow-up-rpc))
+- **Share type-independent Formation RPC work** — After the host is cleared, rerun matched A/A and A/B builds with at least a 0.10% .text reduction required for adoption. ([Record](../check/azami-release-monomorphization.md#follow-up-rpc))
 - **Compare SSD and APFS RAM-backed SQLite test Ledgers** — Repeat the same test pass if sync becomes a materially larger share or a shared RAM volume can amortize its setup cost within the measured check. ([Record](../check/sqlite-test-ramdisk.md#results))
 - **Count SQLite sync work on SSD under production load** — Reopen if the same SSD pass shows expensive syncs or an aggregate sync share of at least 10%. ([Record](../check/sqlite-test-ramdisk.md#ssd-sync-count-follow-up))
 - **Baseline the existing CI and local workspace check stages** — Compare a matched candidate only after measuring same-SHA A/A spread for the complete required check. ([Record](../check/ci-stage-baseline-2026-12-15.md#preregistration))
