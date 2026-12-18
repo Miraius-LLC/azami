@@ -153,6 +153,40 @@ fn foreign_edited_and_symlinked_definitions_are_not_adopted() {
     ));
 }
 
+#[tokio::test]
+async fn install_and_status_explain_a_writable_home_before_registering() {
+    let (_temporary, paths, _) = fixture();
+    fs::set_permissions(&paths.home, fs::Permissions::from_mode(0o775)).unwrap();
+    let manager = FakeManager::default();
+    for action in [
+        WorkerCommand::Install {
+            executable: None,
+            working_directory: None,
+        },
+        WorkerCommand::Status,
+    ] {
+        let Err(error) = apply_action(&paths, &manager, None, &action, None, None).await else {
+            panic!("the service must reject a writable HOME");
+        };
+        for (language, reason) in [
+            (Language::English, "Other users can write"),
+            (Language::Japanese, "他のユーザー"),
+        ] {
+            let report = error.terminal_report(language);
+            assert_eq!(report.code, "service_directory_writable");
+            assert_eq!(report.exit_code, 5);
+            assert!(!report.retry_safe);
+            assert_eq!(report.next_commands, ["azami worker status"]);
+            assert!(report.message.contains(reason), "{}", report.message);
+            assert!(report.message.contains(&*paths.home.to_string_lossy()));
+            assert!(report.message.contains("chmod 0755"));
+        }
+    }
+    assert!(!paths.state.exists());
+    assert!(!paths.plist.exists());
+    assert!(manager.actions.borrow().is_empty());
+}
+
 #[test]
 fn partial_state_is_owned_only_with_matching_manager_arguments() {
     let (_temp, paths, plan) = fixture();

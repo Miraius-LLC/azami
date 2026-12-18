@@ -4653,6 +4653,81 @@ async fn open_task_wait_follows_reports_and_preserves_continuation() {
 }
 
 #[tokio::test]
+async fn open_task_wait_explains_when_home_prevents_saving() {
+    let binary = Path::new(CURRENT);
+    let (mut fixture, mut worker, herdr) = seated_fixture(binary, None, None).await;
+    successful_member(&fixture, binary, PANE, CREATE, None).await;
+    successful_member(&fixture, binary, REVIEW_PANE, WRITE, Some(REPORT)).await;
+
+    let root = fixture.directory.path();
+    std::fs::set_permissions(root.join("home"), std::fs::Permissions::from_mode(0o775)).unwrap();
+    let wait = ["task", "wait", "--team", TEAM, "--timeout", "1"];
+    let output = seated_json_command(&fixture, PANE, &wait)
+        .output()
+        .await
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["result"]["report_id"], "report:matrix-report");
+    let cursor = report["result"]["next_cursor"].as_str().unwrap();
+    let notice = std::str::from_utf8(&output.stderr).unwrap();
+    assert_eq!(notice.lines().count(), 1, "{notice}");
+    assert!(notice.contains("Could not save the Report position"));
+    assert!(notice.contains("--after") && notice.contains("XDG_STATE_HOME"));
+    assert!(!root.join("home/.local/state/azami/open-task-wait").exists());
+
+    let output = fixture_command(root, binary)
+        .env_remove(azami_config::CLIENT_TOKEN_ENV)
+        .env("HERDR_PANE_ID", PANE)
+        .env(azami_config::WORKER_PROVIDER_SOCKET_ENV, &fixture.socket)
+        .args(["--lang", "ja"])
+        .args(wait)
+        .stdin(Stdio::null())
+        .output()
+        .await
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert!(
+        std::str::from_utf8(&output.stdout)
+            .unwrap()
+            .contains("--after")
+    );
+    let notice = std::str::from_utf8(&output.stderr).unwrap();
+    assert_eq!(notice.lines().count(), 1, "{notice}");
+    assert!(notice.contains("報告の位置を保存できませんでした"));
+    assert!(notice.contains("--after") && notice.contains("XDG_STATE_HOME"));
+
+    let resumed = seated_json_command(&fixture, PANE, &wait)
+        .args(["--after", cursor])
+        .output()
+        .await
+        .unwrap();
+    assert_eq!(resumed.status.code(), Some(7));
+    let diagnostic: serde_json::Value = serde_json::from_slice(&resumed.stderr).unwrap();
+    assert_eq!(diagnostic["next_cursor"], cursor);
+
+    let state = root.canonicalize().unwrap().join("alternate-state");
+    let output = seated_json_command(&fixture, PANE, &wait)
+        .env("XDG_STATE_HOME", &state)
+        .output()
+        .await
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert!(output.stderr.is_empty(), "{output:?}");
+    assert_eq!(
+        std::fs::read_dir(state.join("azami/open-task-wait"))
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "json"))
+            .count(),
+        1
+    );
+    stop(&mut worker).await;
+    stop(&mut fixture.server).await;
+    herdr.abort();
+}
+
+#[tokio::test]
 #[ignore = "requires a disposable PostgreSQL database"]
 async fn postgres_open_task_wait_follows_reports_and_preserves_continuation() {
     let url = azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_OPEN_WAIT_URL").unwrap();
@@ -4874,7 +4949,15 @@ async fn check_open_task_wait(database: Option<&str>) {
         .open(results_position.with_extension("lock"))
         .unwrap();
     lock.try_lock().unwrap();
-    let unsaved = successful_member(&fixture, binary, PANE, &wait, None).await;
+    let output = seated_json_command(&fixture, PANE, &wait)
+        .output()
+        .await
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let notice = std::str::from_utf8(&output.stderr).unwrap();
+    assert_eq!(notice.lines().count(), 1, "{notice}");
+    assert!(notice.contains("Could not save the Report position"));
+    let unsaved: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(unsaved["result"]["report_id"], "report:other-report");
     assert!(
         unsaved["result"]["next_commands"][1]

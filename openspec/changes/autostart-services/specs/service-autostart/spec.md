@@ -23,6 +23,11 @@ Server installation SHALL default to Linux user units with linger or macOS Launc
 - **WHEN** the user manager is unavailable or a service definition cannot be verified as unchanged and owned
 - **THEN** the operation fails with actionable typed guidance without replacing files or stopping foreign processes
 
+#### Scenario: A Worker service directory is writable by other users
+
+- **WHEN** Worker install or status rejects an owned service-path ancestor with group or other write permission
+- **THEN** the CLI SHALL identify the rejected directory and explain how to remove those write permissions before retrying
+
 #### Scenario: Repeat installation
 
 - **WHEN** an identical owned service is already installed
