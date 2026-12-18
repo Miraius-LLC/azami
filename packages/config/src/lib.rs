@@ -17,6 +17,7 @@ mod worker_deployment;
 
 use std::{
     error::Error,
+    ffi::OsString,
     fmt, fs, io,
     num::NonZeroU16,
     path::{Path, PathBuf},
@@ -149,6 +150,19 @@ impl fmt::Display for ConfigError {
 }
 
 impl Error for ConfigError {}
+
+/// Read the home directory used for both user settings and exact-origin trust.
+pub fn user_home_from(mut read: impl FnMut(&str) -> Option<OsString>) -> Option<PathBuf> {
+    read("HOME")
+        .or_else(|| {
+            if cfg!(windows) {
+                read("USERPROFILE")
+            } else {
+                None
+            }
+        })
+        .map(PathBuf::from)
+}
 
 /// Select the user file using the same XDG rules on Linux and macOS.
 /// The host supplies XDG_CONFIG_HOME and the user's home directory.

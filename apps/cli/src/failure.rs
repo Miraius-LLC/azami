@@ -1615,6 +1615,11 @@ impl Failure {
                 approving: false,
                 ..
             } => "cli-error-code-enrollment-unsupported-windows".to_owned(),
+            #[cfg(windows)]
+            Self::Enrollment {
+                error: EnrollmentFailure::WorkerOrigin,
+                ..
+            } => "cli-error-enrollment-worker-origin-changed-windows".to_owned(),
             Self::MissingOperatorCredential => "cli-repair-local-credential".to_owned(),
             Self::MessageLookupWithWriteInput => "cli-message-lookup-with-write-input".to_owned(),
             Self::InvalidTeamSelector { .. } => "cli-error-invalid-team-selector".to_owned(),

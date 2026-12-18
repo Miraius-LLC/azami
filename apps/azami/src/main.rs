@@ -1963,15 +1963,7 @@ fn capture_config_environment_with<T>(
     prepare: impl FnOnce(Option<PathBuf>, Option<PathBuf>) -> Result<T, Failure>,
 ) -> Result<(T, Environment), Failure> {
     let xdg = read("XDG_CONFIG_HOME").map(PathBuf::from);
-    let home = read("HOME")
-        .or_else(|| {
-            if cfg!(windows) {
-                read("USERPROFILE")
-            } else {
-                None
-            }
-        })
-        .map(PathBuf::from);
+    let home = azami_config::user_home_from(&mut read);
     let prepared = prepare(xdg, home)?;
     Ok((prepared, Environment::capture(read)))
 }
