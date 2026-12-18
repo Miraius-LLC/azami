@@ -1,6 +1,28 @@
 use super::*;
 
 #[test]
+fn protected_storage_refusals_share_one_public_classification() {
+    for failure in [
+        Failure::LocalProtectedStateUnsupported {
+            next_command: "azami operator save --help",
+        },
+        Failure::Trust(TrustFailure::ProtectedStorageUnsupported),
+    ] {
+        let report = failure.report();
+        assert_eq!(report.code, "local_protected_state_unsupported");
+        assert_eq!(report.exit_code, 69);
+        assert!(!report.retry_safe);
+        assert!(report.message.contains("Linux or macOS"));
+        assert!(
+            failure
+                .terminal_report(Language::Japanese)
+                .message
+                .contains("Linux または macOS")
+        );
+    }
+}
+
+#[test]
 fn enrollment_approval_refusal_points_to_the_initial_server_token() {
     use azami_client::code_enrollment::{CodeEnrollmentError, Refusal};
 

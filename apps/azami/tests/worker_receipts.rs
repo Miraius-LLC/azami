@@ -11,6 +11,7 @@ use azami_application::{InitialSeating, RunCommand, RunLifecycle, RunPrincipal, 
 use azami_client::{
     Client, ClientError, ConnectedWorker, Credential, MemberBindingFailure, WorkerHandshake,
 };
+#[cfg(unix)]
 use azami_config::{CredentialScope, CredentialStore, CredentialTarget, OsKeyring};
 use azami_formation::{
     DeliveryId, FormationDefinition, MemberId, ReportId, ReportKind, RoleId, RunEvent, RunId,
@@ -2438,12 +2439,25 @@ async fn verify_receipt_recovery(recovery: Recovery) {
         .await
         .unwrap();
     let node = enrollment.node_id;
-    let target = CredentialTarget::new(&origin, CredentialScope::Worker).unwrap();
-    let credential_directory = root.path().join("credentials");
-    CredentialStore::new(Some(credential_directory.clone()), OsKeyring)
-        .save_enrollment(&target, Ok(enrollment.credential))
-        .unwrap();
-    let mut client = load_worker(&target, &credential_directory);
+    #[cfg(unix)]
+    let new_client = {
+        let target = CredentialTarget::new(&origin, CredentialScope::Worker).unwrap();
+        let credential_directory = root.path().join("credentials");
+        CredentialStore::new(Some(credential_directory.clone()), OsKeyring)
+            .save_enrollment(&target, Ok(enrollment.credential))
+            .unwrap();
+        move || load_worker(&target, &credential_directory)
+    };
+    #[cfg(not(unix))]
+    let new_client = || {
+        Client::new(
+            &origin,
+            RPC_DEADLINE_MS,
+            Credential::Worker(enrollment.credential.clone()),
+        )
+        .unwrap()
+    };
+    let mut client = new_client();
 
     let run = RunId("receipt-recovery-run".into());
     seed_delivery(&database_url, &run, &node).await;
@@ -2487,7 +2501,7 @@ async fn verify_receipt_recovery(recovery: Recovery) {
     drop(worker);
     if matches!(recovery, Recovery::WorkerRestart) {
         drop(client);
-        client = load_worker(&target, &credential_directory);
+        client = new_client();
     }
 
     let worker = client.connect_worker(handshake()).await.unwrap();
@@ -2547,6 +2561,7 @@ async fn stop_server(server: JoinHandle<std::io::Result<()>>) {
     assert!(server.await.unwrap_err().is_cancelled());
 }
 
+#[cfg(unix)]
 fn load_worker(target: &CredentialTarget, directory: &Path) -> Client {
     let credential = CredentialStore::new(Some(directory.to_owned()), OsKeyring)
         .resolve(target, None, None, false)

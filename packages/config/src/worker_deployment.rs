@@ -130,6 +130,7 @@ pub fn worker_trust_path(
 }
 
 /// Read a provisioned CA through the same owner-only file store as credentials.
+#[cfg(unix)]
 pub fn load_worker_trust(
     path: &std::path::Path,
 ) -> Result<Option<Vec<u8>>, crate::CredentialError> {
@@ -139,18 +140,78 @@ pub fn load_worker_trust(
     let Some(root) = crate::protected_file::open_directory(directory, false)? else {
         return Ok(None);
     };
-    let Some(file) = crate::protected_file::open_file(&root, name)? else {
+    let Some(mut file) = crate::protected_file::open_file(&root, name)? else {
         return Ok(None);
     };
     let mut pem = Vec::new();
-    std::fs::File::from(file)
-        .read_to_end(&mut pem)
+    file.read_to_end(&mut pem)
         .map_err(|_| crate::CredentialError::FileOperation)?;
     Ok(Some(pem))
 }
 
+/// Report absence without opening a provisioned CA on an unsupported platform.
+#[cfg(not(unix))]
+pub fn load_worker_trust(
+    path: &std::path::Path,
+) -> Result<Option<Vec<u8>>, crate::CredentialError> {
+    confirm_trust_slot_absent(path)?;
+    Ok(None)
+}
+
+#[cfg(any(not(unix), test))]
+fn confirm_trust_slot_absent(path: &std::path::Path) -> Result<(), crate::CredentialError> {
+    use std::{fs, io::ErrorKind};
+
+    use crate::CredentialError::ProtectedStorageUnsupported;
+
+    for (depth, entry) in path.ancestors().enumerate() {
+        match fs::symlink_metadata(entry) {
+            Ok(metadata) if depth != 0 && metadata.is_dir() => {
+                #[cfg(windows)]
+                {
+                    use std::os::windows::fs::MetadataExt as _;
+                    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+                    if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+                        return Err(ProtectedStorageUnsupported);
+                    }
+                }
+                return Ok(());
+            }
+            Err(error) if error.kind() == ErrorKind::NotFound => {}
+            _ => return Err(ProtectedStorageUnsupported),
+        }
+    }
+    Err(ProtectedStorageUnsupported)
+}
+
+#[cfg(test)]
+#[test]
+fn trust_absence_requires_a_missing_entry_under_a_directory() {
+    use std::fs;
+
+    let scratch = tempfile::tempdir().unwrap();
+    let slot = scratch.path().join("worker-trust").join("fixture.pem");
+    assert!(confirm_trust_slot_absent(&slot).is_ok());
+    let directory = slot.parent().unwrap();
+    fs::create_dir(directory).unwrap();
+    assert!(confirm_trust_slot_absent(&slot).is_ok());
+    fs::write(&slot, b"existing").unwrap();
+    assert!(matches!(
+        confirm_trust_slot_absent(&slot),
+        Err(crate::CredentialError::ProtectedStorageUnsupported)
+    ));
+    assert!(confirm_trust_slot_absent(&slot.join("not-a-directory")).is_err());
+    #[cfg(unix)]
+    {
+        fs::remove_file(&slot).unwrap();
+        std::os::unix::fs::symlink(directory.join("missing.pem"), &slot).unwrap();
+        assert!(confirm_trust_slot_absent(&slot).is_err());
+    }
+}
+
 /// Atomically save the CA for an origin in the owner-only Worker trust directory.
 pub fn save_worker_trust(path: &std::path::Path, pem: &[u8]) -> Result<(), crate::CredentialError> {
+    crate::require_protected_storage()?;
     let (directory, name) = trust_slot(path)?;
     let root = crate::protected_file::open_directory(directory, true)?
         .ok_or(crate::CredentialError::MissingDirectory)?;

@@ -1,18 +1,25 @@
+#[cfg(unix)]
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
 };
 
+#[cfg(unix)]
 use azami_client::code_enrollment::CodeEnrollmentEffect;
+#[cfg(unix)]
 use azami_config::{Environment, KeyringError, load_worker_origin, save_worker_origin};
+#[cfg(unix)]
 use std::path::Path;
 
 use super::*;
 
 const ORIGIN: &str = "https://registration.example:8443";
+#[cfg(unix)]
 const FIXTURE_CODE: &str = "TEST-CODE";
+#[cfg(unix)]
 const FIXTURE_PHRASE: &str = "fixture blue river";
 
+#[cfg(unix)]
 struct FakeRegistry {
     state: Cell<State>,
     start: RefCell<Option<StartCodeEnrollmentRequest>>,
@@ -30,6 +37,7 @@ struct FakeRegistry {
     revoked: Cell<Option<EnrollmentScope>>,
 }
 
+#[cfg(unix)]
 impl Default for FakeRegistry {
     fn default() -> Self {
         Self {
@@ -51,6 +59,7 @@ impl Default for FakeRegistry {
     }
 }
 
+#[cfg(unix)]
 impl FakeRegistry {
     fn attempt(&self) -> CodeEnrollmentAttempt {
         let start = self.start.borrow();
@@ -98,6 +107,7 @@ impl FakeRegistry {
     }
 }
 
+#[cfg(unix)]
 impl Registry for FakeRegistry {
     async fn start(
         &self,
@@ -256,6 +266,7 @@ impl Registry for FakeRegistry {
     }
 }
 
+#[cfg(unix)]
 #[derive(Default)]
 struct TestTerminal {
     requester_display: Cell<bool>,
@@ -264,6 +275,7 @@ struct TestTerminal {
     confirm: bool,
 }
 
+#[cfg(unix)]
 impl EnrollmentTerminal for TestTerminal {
     fn request(&self, origin: &str, code: &SecretString, phrase: &SecretString) -> Result<()> {
         assert_eq!(origin, ORIGIN);
@@ -302,12 +314,14 @@ impl EnrollmentTerminal for TestTerminal {
     }
 }
 
+#[cfg(unix)]
 #[derive(Clone, Default)]
 struct Keyring {
     shadow: Rc<Cell<bool>>,
     missing_default: Rc<Cell<bool>>,
 }
 
+#[cfg(unix)]
 impl CredentialKeyring for Keyring {
     fn read(
         &self,
@@ -338,6 +352,7 @@ impl CredentialKeyring for Keyring {
     }
 }
 
+#[cfg(unix)]
 fn fixture(directory: &Path) -> (Paths, CredentialStore<Keyring>, Keyring) {
     let config = directory.join("config/azami/config.toml");
     let paths = Paths {
@@ -356,6 +371,7 @@ fn fixture(directory: &Path) -> (Paths, CredentialStore<Keyring>, Keyring) {
 }
 
 #[tokio::test(start_paused = true)]
+#[cfg(unix)]
 async fn single_and_combined_enrollment_stage_and_select_the_original_credentials() {
     for scopes in [Scopes::Operator, Scopes::Worker, Scopes::Both] {
         let directory = tempfile::tempdir().unwrap();
@@ -473,6 +489,7 @@ fn registration_authority_refusal_guides_the_requester_back_to_registration() {
 }
 
 #[tokio::test(start_paused = true)]
+#[cfg(unix)]
 async fn expired_pending_code_clears_staging_and_offers_the_registration_command() {
     for scopes in [Scopes::Operator, Scopes::Worker] {
         let directory = tempfile::tempdir().unwrap();
@@ -510,6 +527,7 @@ async fn expired_pending_code_clears_staging_and_offers_the_registration_command
 }
 
 #[tokio::test(start_paused = true)]
+#[cfg(unix)]
 async fn displayed_code_can_resume_after_its_approval_expires() {
     let directory = tempfile::tempdir().unwrap();
     let (paths, store, _) = fixture(directory.path());
@@ -564,6 +582,7 @@ async fn displayed_code_can_resume_after_its_approval_expires() {
 }
 
 #[tokio::test]
+#[cfg(unix)]
 async fn worker_resume_and_promotion_preserve_a_newly_selected_origin() {
     const OTHER: &str = "https://other.example";
     let directory = tempfile::tempdir().unwrap();
@@ -618,6 +637,7 @@ async fn worker_resume_and_promotion_preserve_a_newly_selected_origin() {
 }
 
 #[tokio::test]
+#[cfg(unix)]
 async fn approved_expiry_releases_the_slot_but_an_unknown_outcome_preserves_it() {
     for complete_started in [false, true] {
         let directory = tempfile::tempdir().unwrap();
@@ -670,6 +690,7 @@ async fn approved_expiry_releases_the_slot_but_an_unknown_outcome_preserves_it()
 }
 
 #[tokio::test]
+#[cfg(unix)]
 async fn refused_selection_preserves_active_store_and_lost_replies_resume_once() {
     let directory = tempfile::tempdir().unwrap();
     let (mut paths, store, keyring) = fixture(directory.path());
