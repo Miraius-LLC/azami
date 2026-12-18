@@ -2,11 +2,11 @@
 
 ## 1. Enroll and restart the foreground Worker
 
-- [ ] 1.1 Add the Windows Credential Manager Worker store and protected
+- [x] 1.1 Add the Windows Credential Manager Worker store and protected
   LocalAppData files at the existing configuration boundaries. Verify the
   supported filesystem, permissions, atomic replacement, and recoverable
   enrollment across the file and credential stores.
-- [ ] 1.2 Enable approved-code Worker join, recovery, trust import and
+- [x] 1.2 Enable approved-code Worker join, recovery, trust import and
   foreground start with hidden code input, pinned origin trust and normal TLS
   name validation. Check both enrollment capabilities before Start, Resume,
   Complete or persisting new pending state. Verify missing capabilities leave
@@ -19,6 +19,10 @@
 - [ ] 1.3 On standard-user Windows 11 x64, enroll with Operator approval and
   restart the foreground Worker after sign-out with the same Node.
   Verify interrupted local writes, the private-CA path and ordinary TLS.
+  On a standard-user Windows 11 logon, a disposable private-CA Server accepted
+  approval resumed after interruption and both foreground starts under the same
+  Node. Sign-out and sign-in, and a complete session using public roots,
+  remain unverified.
 
 ## 2. Complete a Task from an authorized native Codex seat
 

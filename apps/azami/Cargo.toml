@@ -52,6 +52,9 @@ rustix = { version = "1", features = ["event", "fs", "net", "process", "termios"
 [target.'cfg(unix)'.dev-dependencies]
 rustix = { version = "1", features = ["event", "pipe", "pty", "process"] }
 
+[target.'cfg(windows)'.dependencies]
+rpassword = "7.5.5"
+
 [dev-dependencies]
 axum.workspace = true
 axum-server.workspace = true
@@ -69,3 +72,6 @@ tempfile = "3"
 
 [lints]
 workspace = true
+
+[target.'cfg(windows)'.dev-dependencies]
+buffa = "0.9.2"

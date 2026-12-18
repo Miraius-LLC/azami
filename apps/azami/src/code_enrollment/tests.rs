@@ -356,7 +356,7 @@ impl CredentialKeyring for Keyring {
 fn fixture(directory: &Path) -> (Paths, CredentialStore<Keyring>, Keyring) {
     let config = directory.join("config/azami/config.toml");
     let paths = Paths {
-        worker: config.with_file_name("worker-origin"),
+        worker: Some(config.with_file_name("worker-origin")),
         config,
         environment: Environment::default(),
         budget: 1_000,
@@ -398,7 +398,7 @@ async fn single_and_combined_enrollment_stage_and_select_the_original_credential
                 Err(Error::Local(LocalError::ApprovalPending))
             ));
             assert_eq!(registry.decisions.get(), 0);
-            assert!(!paths.config.exists() && !paths.worker.exists());
+            assert!(!paths.config.exists() && !paths.worker().unwrap().exists());
             review_approval(
                 &registry,
                 ORIGIN,
@@ -438,7 +438,7 @@ async fn single_and_combined_enrollment_stage_and_select_the_original_credential
             scopes.operator().then_some(ORIGIN)
         );
         assert_eq!(
-            load_worker_origin(&paths.worker).ok().as_deref(),
+            load_worker_origin(paths.worker().unwrap()).ok().as_deref(),
             scopes.worker().then_some(ORIGIN)
         );
         assert!(load_pending(&slot).unwrap().unwrap().proof.is_none());
@@ -608,7 +608,7 @@ async fn worker_resume_and_promotion_preserve_a_newly_selected_origin() {
     store
         .save_enrollment(&other, Ok("other-worker-fixture".into()))
         .unwrap();
-    save_worker_origin(&paths.worker, OTHER).unwrap();
+    save_worker_origin(paths.worker().unwrap(), OTHER).unwrap();
     let terminal = TestTerminal::default();
     let mut resumed = load_pending(&slot).unwrap().unwrap();
     assert!(matches!(
@@ -623,7 +623,7 @@ async fn worker_resume_and_promotion_preserve_a_newly_selected_origin() {
         ),
         Err(Error::Local(LocalError::WorkerOrigin))
     ));
-    assert_eq!(load_worker_origin(&paths.worker).unwrap(), OTHER);
+    assert_eq!(load_worker_origin(paths.worker().unwrap()).unwrap(), OTHER);
     assert_eq!(
         store
             .resolve(&other, None, None, false)
@@ -786,7 +786,7 @@ async fn refused_selection_preserves_active_store_and_lost_replies_resume_once()
         "existing-operator-fixture"
     );
     assert!(local.active(CredentialScope::Worker).unwrap().is_none());
-    assert!(!paths.config.exists() && !paths.worker.exists());
+    assert!(!paths.config.exists() && !paths.worker().unwrap().exists());
     keyring.shadow.set(false);
     registry.lose_complete.set(true);
     // Lose the read-only lookup too, then simulate a fresh invocation.
@@ -814,7 +814,7 @@ async fn refused_selection_preserves_active_store_and_lost_replies_resume_once()
         pending.operator.as_deref().unwrap()
     );
     assert_eq!(paths.configured().unwrap().as_deref(), Some(ORIGIN));
-    assert!(!paths.worker.exists());
+    assert!(!paths.worker().unwrap().exists());
     assert!(load_pending(&slot).unwrap().unwrap().worker.is_some());
     registry.revoked.set(None);
     let mut pending = load_pending(&slot).unwrap().unwrap();

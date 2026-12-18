@@ -1,7 +1,6 @@
 //! Choose scoped credentials and keep the stored value outside shared configuration.
 
 use std::{
-    env,
     ffi::OsString,
     fs::File,
     io::Read,
@@ -14,6 +13,9 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 use url::Url;
+
+#[cfg(not(windows))]
+use std::env;
 
 use crate::{protected_file, schema::parse_origin};
 
@@ -305,7 +307,50 @@ impl CredentialKeyring for OsKeyring {
     }
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+#[cfg(windows)]
+impl OsKeyring {
+    fn worker_entry(target: &CredentialTarget) -> Result<keyring_core::Entry, KeyringError> {
+        use keyring_core::api::CredentialStoreApi as _;
+
+        if target.scope != CredentialScope::Worker {
+            return Err(KeyringError::Failed);
+        }
+        let store = windows_native_keyring_store::Store::new().map_err(|_| KeyringError::Failed)?;
+        store
+            .build(
+                "azami",
+                &target.account(),
+                Some(&[("persistence", "Local")].into()),
+            )
+            .map_err(|_| KeyringError::Failed)
+    }
+}
+
+#[cfg(windows)]
+impl CredentialKeyring for OsKeyring {
+    fn read(&self, target: &CredentialTarget) -> Result<Option<SecretString>, KeyringError> {
+        match Self::worker_entry(target)?.get_password() {
+            Ok(value) => Ok(Some(value.into())),
+            Err(keyring_core::Error::NoEntry) => Ok(None),
+            Err(_) => Err(KeyringError::Failed),
+        }
+    }
+
+    fn write(&self, target: &CredentialTarget, secret: &SecretString) -> Result<(), KeyringError> {
+        Self::worker_entry(target)?
+            .set_password(secret.expose_secret())
+            .map_err(|_| KeyringError::WriteUnconfirmed)
+    }
+
+    fn forget(&self, target: &CredentialTarget) -> Result<(), KeyringError> {
+        match Self::worker_entry(target)?.delete_credential() {
+            Ok(()) | Err(keyring_core::Error::NoEntry) => Ok(()),
+            Err(_) => Err(KeyringError::Failed),
+        }
+    }
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
 impl CredentialKeyring for OsKeyring {
     fn read(&self, _: &CredentialTarget) -> Result<Option<SecretString>, KeyringError> {
         Err(KeyringError::Failed)
@@ -552,8 +597,16 @@ pub struct CredentialStore<K = OsKeyring> {
 
 impl CredentialStore<OsKeyring> {
     pub fn from_environment() -> Self {
+        #[cfg(windows)]
+        return Self::new(
+            crate::windows_worker_state_directory().map(|root| root.join("credentials")),
+            OsKeyring,
+        );
+        #[cfg(not(windows))]
         let xdg = env::var_os("XDG_DATA_HOME");
+        #[cfg(not(windows))]
         let home = env::var_os("HOME");
+        #[cfg(not(windows))]
         Self::new(
             credential_directory(
                 xdg.as_deref().map(Path::new),
@@ -582,7 +635,7 @@ impl<K: CredentialKeyring> CredentialStore<K> {
     }
 
     /// Resolve a Client invocation. Supplying a reader explicitly requests stdin.
-    /// Workers ignore Client inputs and always read their own protected file.
+    /// Workers ignore Client inputs and read their own platform credential store.
     pub fn resolve(
         &self,
         target: &CredentialTarget,
@@ -614,6 +667,15 @@ impl<K: CredentialKeyring> CredentialStore<K> {
                 Ok(None) | Err(KeyringError::Unavailable) => {}
                 Err(error) => return Err(error.into()),
             }
+        }
+
+        #[cfg(windows)]
+        if target.scope == CredentialScope::Worker {
+            return self
+                .keyring
+                .read(target)?
+                .map(|secret| resolved(secret, CredentialSource::Keyring))
+                .transpose();
         }
 
         let Some(root) = self.open_directory(false)? else {
@@ -705,6 +767,60 @@ impl<K: CredentialKeyring> CredentialStore<K> {
         secret: &SecretString,
     ) -> Result<(), CredentialError> {
         validate(secret)?;
+        #[cfg(windows)]
+        {
+            if target.scope == CredentialScope::Client {
+                return Err(CredentialError::ProtectedStorageUnsupported);
+            }
+            if let Some(existing) = self.keyring.read(target)? {
+                // A replacement must also be able to update the active entry,
+                // while the Server still recognizes the existing bearer.
+                self.keyring.write(target, &existing)?;
+                self.confirm_worker_keyring(target, &existing)?;
+            }
+            let staged = CredentialTarget {
+                pending: true,
+                origin: target.origin.clone(),
+                scope: target.scope,
+            };
+            let selected = self
+                .keyring
+                .write(&staged, secret)
+                .map_err(CredentialError::from)
+                .and_then(|()| self.confirm_worker_keyring(&staged, secret));
+            let removed = self.keyring.forget(&staged);
+            selected?;
+            removed.map_err(Into::into)
+        }
+        #[cfg(not(windows))]
+        self.check_file_enrollment_promotion(target, secret)
+    }
+
+    #[cfg(windows)]
+    fn confirm_worker_keyring(
+        &self,
+        target: &CredentialTarget,
+        expected: &SecretString,
+    ) -> Result<(), CredentialError> {
+        if self
+            .resolve(target, None, None, true)?
+            .is_some_and(|value| {
+                value.source == CredentialSource::Keyring
+                    && value.secret.expose_secret() == expected.expose_secret()
+            })
+        {
+            Ok(())
+        } else {
+            Err(CredentialError::EnrollmentShadowed)
+        }
+    }
+
+    #[cfg(not(windows))]
+    fn check_file_enrollment_promotion(
+        &self,
+        target: &CredentialTarget,
+        secret: &SecretString,
+    ) -> Result<(), CredentialError> {
         let root = self
             .open_directory(true)?
             .ok_or(CredentialError::MissingDirectory)?;
@@ -826,6 +942,13 @@ impl<K: CredentialKeyring> CredentialStore<K> {
         target: &CredentialTarget,
         secret: &SecretString,
     ) -> Result<CredentialSource, CredentialError> {
+        #[cfg(windows)]
+        if target.scope == CredentialScope::Worker {
+            validate(secret)?;
+            self.keyring.write(target, secret)?;
+            return Ok(CredentialSource::Keyring);
+        }
+
         require_protected_storage()?;
         validate(secret)?;
         if target.scope == CredentialScope::Client {
@@ -847,6 +970,7 @@ impl<K: CredentialKeyring> CredentialStore<K> {
         &self,
         create: bool,
     ) -> Result<Option<protected_file::Directory>, CredentialError> {
+        #[cfg(not(windows))]
         require_protected_storage()?;
         self.directory.as_deref().map_or(Ok(None), |path| {
             protected_file::open_directory(path, create)

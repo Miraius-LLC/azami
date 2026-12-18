@@ -7,7 +7,7 @@ use std::{
 
 use azami_cli::{Failure, Language, SuccessReport, TrustFailure, write_json};
 use azami_client::{CaCertificates, Client, Credential};
-use azami_config::{canonical_worker_origin, save_worker_trust, worker_trust_path};
+use azami_config::{canonical_worker_origin, save_worker_trust};
 use serde::{Deserialize, Serialize};
 
 #[derive(Deserialize, Serialize)]
@@ -47,6 +47,7 @@ pub(crate) fn import(
     language: Language,
     mut output: impl io::Write,
 ) -> Result<(), Failure> {
+    #[cfg(not(windows))]
     Failure::require_local_protected_state("azami worker trust-import --help")?;
     let source = fs::read(file).map_err(|_| TrustFailure::Import)?;
     let exported: TrustExport =
@@ -80,8 +81,14 @@ pub(crate) fn client(
     deadline_ms: u64,
     credential: Credential,
 ) -> Result<Client, Failure> {
+    let worker = matches!(credential, Credential::Worker(_));
     let client = Client::new(server, deadline_ms, credential).map_err(super::worker_failure)?;
-    match load(server)? {
+    let trust = if worker {
+        load_for_worker(server)
+    } else {
+        load(server)
+    }?;
+    match trust {
         Some(ca) => client.with_private_ca(ca).map_err(super::worker_failure),
         None => Ok(client),
     }
@@ -89,14 +96,37 @@ pub(crate) fn client(
 
 pub(crate) use azami_cli::provisioned_ca as load;
 
+pub(crate) fn load_for_worker(origin: &str) -> Result<Option<CaCertificates>, TrustFailure> {
+    #[cfg(not(windows))]
+    return load(origin);
+
+    #[cfg(windows)]
+    {
+        if https_origin(origin).is_none() {
+            return Ok(None);
+        }
+        let path = slot(origin).ok_or(TrustFailure::Load)?;
+        azami_config::load_worker_trust(&path)
+            .map_err(|_| TrustFailure::Load)?
+            .map(|pem| CaCertificates::from_pem(&pem).map_err(|_| TrustFailure::Load))
+            .transpose()
+    }
+}
+
 fn https_origin(server: &str) -> Option<String> {
     canonical_worker_origin(server).filter(|origin| origin.starts_with("https://"))
 }
 
+#[cfg(windows)]
+fn slot(origin: &str) -> Option<PathBuf> {
+    azami_config::windows_worker_trust_path(origin)
+}
+
+#[cfg(not(windows))]
 fn slot(origin: &str) -> Option<PathBuf> {
     let xdg = std::env::var_os("XDG_CONFIG_HOME");
     let home = std::env::var_os("HOME");
-    worker_trust_path(
+    azami_config::worker_trust_path(
         xdg.as_deref().map(Path::new),
         home.as_deref().map(Path::new),
         origin,
