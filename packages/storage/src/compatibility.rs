@@ -437,7 +437,10 @@ pub(super) async fn plan<'a>(
             bound = bound.saturating_add(limit.ok_or(MigrationFailure::RequiresMigration)?);
         }
     }
+    // The SQLite adapter classifies the destination inside BEGIN IMMEDIATE.
+    // Empty SQLite initialization uses the remaining deadline directly.
     if let Some(deadline) = deadline
+        && (backend != Backend::Sqlite || !fresh)
         && !pending.is_empty()
         && bound > deadline.saturating_duration_since(Instant::now())
     {

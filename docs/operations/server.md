@@ -72,13 +72,20 @@ required by the new build, and verify the backup before that operation.
 See [storage policy](../adr/0013-fresh-ledger-release-cutover.md) and
 [migration mechanics](../adr/0005-storage-and-speed.md#migrations-and-version-compatibility).
 
-The Server allows up to 11 seconds for the database connection and
-startup migrations together, including lock waits. PostgreSQL applies
-the remaining time to lock and statement timeouts. SQLite applies it
-to busy waits. An unsuccessful migration rolls back its changes. When
-the migration window expires or an otherwise permitted migration cannot
-fit in the remaining time, startup logs `ledger_migration_timeout` and
-stays unready. Check database availability and contention before
+The Server sets an 11-second deadline for database connection, lock waits,
+migration checks, and migration SQL. PostgreSQL applies the remaining time to
+lock and statement timeouts. SQLite applies it to busy waits. SQLite startup
+skips the combined plan estimate only if it finds no migration history,
+compatibility metadata, or other user schema object in the same transaction
+after `BEGIN IMMEDIATE`. PostgreSQL startup and existing SQLite Ledgers still
+check the combined estimate. Explicit migration keeps its existing policy.
+
+If SQLite reaches the deadline before starting commit, it rolls back. The
+Server awaits rollback after a pre-commit failure and awaits the result of a
+commit once started. Both waits are outside the startup deadline. If the
+migration window expires or a plan subject to the combined estimate cannot
+fit, startup logs `ledger_migration_timeout` and stays unready. Check database
+availability and contention before
 retrying startup. For rollback, use the approved Ledger for that build and
 follow the [cutover recovery procedure](upgrade-v0-0-3.md#roll-back-deliberately).
 When startup or explicit migration reports
