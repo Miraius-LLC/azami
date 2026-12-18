@@ -3346,6 +3346,8 @@ mod worker_connection {
     async fn operator_cli_and_pairing_rpc_reopen_a_ledger_at_a_native_path() {
         use std::process::Stdio;
 
+        use tokio::io::{AsyncBufReadExt as _, BufReader};
+
         let cli = super::ServerConfigFixture::new("native-ledger-path");
         let directory = tempfile::Builder::new()
             .prefix("Ledger path 日本語 ")
@@ -3356,15 +3358,9 @@ mod worker_connection {
         assert!(config.is_absolute(), "{config:?}");
         let database_url = format!("sqlite://{}?mode=rwc", database.display());
 
-        let listeners = ServerListeners::reserve();
-        let listen = listeners.api_address();
-        let health_port = listeners.health_address().port();
-        let origin = format!("http://{listen}");
         std::fs::write(
             &config,
-            format!(
-                "listen = '{listen}'\nhealth_port = {health_port}\ndatabase_url = {database_url:?}\nclient_token_sha256 = '{OPERATOR_DIGEST}'\n"
-            ),
+            format!("database_url = {database_url:?}\nclient_token_sha256 = '{OPERATOR_DIGEST}'\n"),
         )
         .unwrap();
 
@@ -3381,37 +3377,68 @@ mod worker_connection {
         let migrated = server_command("migrate").output().await.unwrap();
         assert!(migrated.status.success(), "{migrated:?}");
         assert!(database.is_file(), "{database:?}");
-        drop(listeners);
 
-        let start = || async {
+        let start = |listen: String, health_port: String| async move {
             let mut child = server_command("start")
+                .env("AZAMI_LISTEN", &listen)
+                .env("AZAMI_HEALTH_PORT", health_port)
                 .stdin(Stdio::null())
-                .stdout(Stdio::null())
+                .stdout(Stdio::piped())
                 .spawn()
                 .unwrap();
-            timeout(Duration::from_secs(15), async {
-                loop {
-                    let status = child.try_wait().unwrap();
-                    assert!(
-                        status.is_none(),
-                        "Server exited before readiness: {status:?}"
-                    );
-                    let ready = server_command("check-ready").output().await.unwrap();
-                    if ready.status.success() {
-                        break;
+            let mut stdout = BufReader::new(child.stdout.take().unwrap()).lines();
+            let mut logs = Vec::new();
+            let mut address_in_use = false;
+            let listening = timeout(Duration::from_secs(15), async {
+                while let Some(line) = stdout.next_line().await.unwrap() {
+                    let log: serde_json::Value = serde_json::from_str(&line).unwrap();
+                    if log["fields"]["message"] == "Server listening" {
+                        assert_eq!(log["fields"]["listen"], listen);
+                        return true;
                     }
-                    tokio::time::sleep(Duration::from_millis(25)).await;
+                    address_in_use |= log["fields"]["code"] == "listener_address_in_use";
+                    logs.push(line);
                 }
+                false
             })
             .await
-            .expect("Server child did not become ready");
-            child
+            .unwrap_or_else(|_| panic!("Server child did not become ready: {logs:?}"));
+            if listening {
+                return Some((child, stdout));
+            }
+            let status = child.wait().await.unwrap();
+            assert!(
+                address_in_use && !status.success(),
+                "Server child exited before readiness with {status}: {logs:?}"
+            );
+            eprintln!("Server address in use: {logs:?}");
+            None
         };
-        let mut server = start().await;
-        let operator = Client::new(&origin, 4_000, Credential::Client(OPERATOR.into())).unwrap();
-        let pairing = operator.grant_worker_pairing().await.unwrap();
-        server.kill().await.unwrap();
-        let mut server = start().await;
+
+        // The CLI requires nonzero ports and a pairing is bound to its origin.
+        // A bind collision on either start gets a fresh address and pairing.
+        let mut restarted = None;
+        for _ in 0..3 {
+            let listeners = ServerListeners::reserve();
+            let listen = listeners.api_address().to_string();
+            let health_port = listeners.health_address().port().to_string();
+            let origin = format!("http://{listen}");
+            drop(listeners);
+            let Some((mut server, _stdout)) = start(listen.clone(), health_port.clone()).await
+            else {
+                continue;
+            };
+            let operator =
+                Client::new(&origin, 4_000, Credential::Client(OPERATOR.into())).unwrap();
+            let pairing = operator.grant_worker_pairing().await.unwrap();
+            server.kill().await.unwrap();
+            if let Some((server, stdout)) = start(listen, health_port).await {
+                restarted = Some((server, stdout, origin, pairing));
+                break;
+            }
+        }
+        let (mut server, _stdout, origin, pairing) =
+            restarted.expect("Server ports were taken in all three startup attempts");
 
         // The original pairing can only be redeemed if the reopened Ledger
         // still contains the record written before restarting the Server.
@@ -5086,18 +5113,21 @@ mod worker_connection {
         let enrollment = Client::enroll_worker(&fixture.origin, 4_000, grant.pairing_input)
             .await
             .unwrap();
-        let store = azami_config::CredentialStore::new(
-            Some(fixture.directory.0.join("data/azami/credentials")),
-            azami_config::OsKeyring,
-        );
-        let target = azami_config::CredentialTarget::new(
-            &fixture.origin,
-            azami_config::CredentialScope::Worker,
-        )
-        .unwrap();
-        store
-            .save_enrollment(&target, Ok(enrollment.credential.clone()))
+        #[cfg(unix)]
+        {
+            let store = azami_config::CredentialStore::new(
+                Some(fixture.directory.0.join("data/azami/credentials")),
+                azami_config::OsKeyring,
+            );
+            let target = azami_config::CredentialTarget::new(
+                &fixture.origin,
+                azami_config::CredentialScope::Worker,
+            )
             .unwrap();
+            store
+                .save_enrollment(&target, Ok(enrollment.credential.clone()))
+                .unwrap();
+        }
         let worker = Client::new(
             &fixture.origin,
             4_000,
@@ -5202,24 +5232,31 @@ mod worker_connection {
         assert!(active.contains(r#""seated_roles":2"#), "{active}");
         assert!(active.contains(r#""ledger_sequence":3"#), "{active}");
 
-        let mut join = fixture.directory.azami();
-        join.env("HOME", &fixture.directory.0)
-            .args(["--json", "worker", "join", &fixture.origin]);
-        let blocked = tokio::task::spawn_blocking(move || join.output().unwrap())
-            .await
-            .unwrap();
-        assert_eq!(blocked.status.code(), Some(78), "{blocked:?}");
-        let diagnostic: serde_json::Value = serde_json::from_slice(&blocked.stderr).unwrap();
-        assert_eq!(
-            diagnostic["previous_enrollments"][0]["team_seat_counts"][run],
-            2
-        );
-        let message = diagnostic["message"].as_str().unwrap();
-        assert!(
-            message.contains(&format!("Team {run}, seats on this Node: 2.")),
-            "{message}"
-        );
-        assert!(!message.contains("session-0"), "{message}");
+        #[cfg(unix)]
+        {
+            let mut join = fixture.directory.azami();
+            join.env("HOME", &fixture.directory.0).args([
+                "--json",
+                "worker",
+                "join",
+                &fixture.origin,
+            ]);
+            let blocked = tokio::task::spawn_blocking(move || join.output().unwrap())
+                .await
+                .unwrap();
+            assert_eq!(blocked.status.code(), Some(78), "{blocked:?}");
+            let diagnostic: serde_json::Value = serde_json::from_slice(&blocked.stderr).unwrap();
+            assert_eq!(
+                diagnostic["previous_enrollments"][0]["team_seat_counts"][run],
+                2
+            );
+            let message = diagnostic["message"].as_str().unwrap();
+            assert!(
+                message.contains(&format!("Team {run}, seats on this Node: 2.")),
+                "{message}"
+            );
+            assert!(!message.contains("session-0"), "{message}");
+        }
 
         let other = operator.grant_worker_pairing().await.unwrap();
         let other_enrollment = Client::enroll_worker(&fixture.origin, 4_000, other.pairing_input)
