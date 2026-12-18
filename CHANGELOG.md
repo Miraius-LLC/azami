@@ -4,6 +4,8 @@
 
 ## Unreleased
 
+- **Register a Worker on native Windows.** On Windows 11 x64, `azami worker join SERVER --code` registers a Worker with an approval code, keeps its credential in Windows Credential Manager, and resumes an interrupted registration. `azami worker start` runs the Worker in the foreground and keeps the same Node across restarts. Delivery, Receipts, and seat observation on Windows come in later stages. See [ADR 0016](docs/adr/0016-native-windows-worker.md).
+
 - **Initialize a verified empty SQLite Ledger within the remaining startup time.** Server startup uses the time left after it acquires the write lock.
 
 - **See Member seats first in `team show`.** The terminal view lists Member seats before Receipt history, so long-running Teams show who sits where without scrolling. JSON output is unchanged.
