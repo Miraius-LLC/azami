@@ -1,0 +1,46 @@
+elapsed_s=303.62 user_s=1443.72 system_s=76.42 max_rss_kib=1971972 exit=0
+executable_bytes=54059112
+.rodata	0x2713fc
+.text	0x1d174a6
+units=559
+unit	total	frontend	codegen
+libsqlite3-sys v0.40.0 build-script (run)	119.5s	n/a	n/a
+azami-protocol v0.0.3-dev	78.8s	12.9s (16%)	65.8s (84%)
+azami v0.0.3-dev azami "bin"	68.9s	n/a	n/a
+zbus v5.19.0	65.3s	8.6s (13%)	56.7s (87%)
+sqlx-postgres v0.9.1	58.9s	5.4s (9%)	53.5s (91%)
+connectrpc v0.10.0	50.2s	4.9s (10%)	45.4s (90%)
+azami-server v0.0.3-dev	49.6s	11.9s (24%)	37.8s (76%)
+azami-client v0.0.3-dev	40.7s	5.6s (14%)	35.1s (86%)
+syn v3.0.10	38.4s	4.7s (12%)	33.7s (88%)
+azami-cli v0.0.3-dev	29.3s	11.1s (38%)	18.2s (62%)
+reqwest v0.13.5	28.9s	2.2s (8%)	26.7s (92%)
+clap_builder v4.6.10	27.7s	2.6s (9%)	25.1s (91%)
+azami-worker v0.0.3-dev	21.1s	5.2s (25%)	15.9s (75%)
+azami-plugin-herdr v0.0.3-dev	17.9s	2.5s (14%)	15.4s (86%)
+azami-config v0.0.3-dev	16.3s	1.9s (12%)	14.4s (88%)
+azami-storage v0.0.3-dev	14.8s	7.5s (51%)	7.3s (49%)
+azami-formation v0.0.3-dev	9.7s	1.5s (15%)	8.2s (85%)
+azami-agent-runtime v0.0.3-dev	7.3s	0.7s (10%)	6.6s (90%)
+azami-i18n v0.0.3-dev	3.6s	0.3s (7%)	3.3s (93%)
+azami-application v0.0.3-dev	1.9s	1.1s (59%)	0.8s (41%)
+azami-message v0.0.3-dev	1.5s	0.4s (28%)	1.1s (72%)
+azami-cli v0.0.3-dev build-script	1.3s	n/a	n/a
+azami-worker v0.0.3-dev build-script	1.0s	n/a	n/a
+azami-i18n v0.0.3-dev	0.8s	0.3s (33%)	0.5s (67%)
+azami v0.0.3-dev build-script	0.8s	n/a	n/a
+azami-core v0.0.3-dev	0.7s	0.2s (23%)	0.5s (77%)
+azami-origin v0.0.3-dev	0.4s	0.1s (25%)	0.3s (75%)
+azami-storage v0.0.3-dev build-script	0.3s	n/a	n/a
+azami-cli v0.0.3-dev build-script (run)	0.3s	n/a	n/a
+azami-plugin v0.0.3-dev	0.2s	0.2s (79%)	0.0s (21%)
+azami-worker v0.0.3-dev build-script (run)	0.0s	n/a	n/a
+azami-storage v0.0.3-dev build-script (run)	0.0s	n/a	n/a
+azami v0.0.3-dev build-script (run)	0.0s	n/a	n/a
+symbol_family	named_text_symbols	unique_addresses	bytes
+formation_attempt	0	0	0
+retry_unavailable_with_backoff	0	0	0
+run_connections	0	0	0
+supervise_delivery	0	0	0
+write_json	22	22	23067
+config_decode	6	6	1965
