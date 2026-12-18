@@ -904,6 +904,51 @@ mod tests {
     }
 
     #[test]
+    fn announcement_json_distinguishes_skipped_capacity_from_not_registered() {
+        let expected = [
+            ("run:capacity-fixture", "lead-a", "skipped_capacity"),
+            ("run:shared-seat-fixture", "lead-b", "not_registered"),
+        ];
+        let receipt = CoordinatorAnnouncementReceipt {
+            recipients: expected
+                .into_iter()
+                .map(|(team, member, state)| {
+                    azami_protocol::azami::v1::CoordinatorAnnouncementRecipient {
+                        team_id: team.into(),
+                        member_id: member.into(),
+                        notice_state: state.into(),
+                        ..Default::default()
+                    }
+                })
+                .collect(),
+            ..Default::default()
+        };
+        let command = "message-write-fixture";
+        let lookup = lookup_command("run:fixture", command);
+        let mut output = Vec::new();
+        render_announcement(
+            &mut output,
+            &receipt,
+            true,
+            Language::English,
+            command,
+            &lookup,
+        )
+        .unwrap();
+
+        let value: Value = serde_json::from_slice(&output).unwrap();
+        let recipients = value["result"]["recipients"].as_array().unwrap();
+        assert_eq!(recipients.len(), expected.len());
+        for (team, member, state) in expected {
+            let recipient = recipients
+                .iter()
+                .find(|row| row["team_id"] == team && row["member_id"] == member)
+                .unwrap();
+            assert_eq!(recipient["notice_state"], state, "{recipient}");
+        }
+    }
+
+    #[test]
     fn announcement_text_uses_short_states_and_one_read_hint() {
         let command = "message-write-fixture";
         let lookup = lookup_command("run:fixture", command);
