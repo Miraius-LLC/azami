@@ -966,7 +966,11 @@ fn all_bundled_commands_parse_after_task_cutover() {
     for args in bundled_commands() {
         let parsed = crate::Cli::try_parse_from(&args);
         if !cfg!(any(target_os = "macos", target_os = "linux"))
-            && matches!(args.as_slice(), [_, command, action, ..] if command == "member" && action == "restart")
+            && matches!(
+                args.as_slice(),
+                [_, command, action, ..]
+                    if matches!((command.as_str(), action.as_str()), ("member", "restart") | ("agent", "run"))
+            )
         {
             assert_eq!(parsed.err().unwrap().kind(), ErrorKind::InvalidSubcommand);
             continue;
