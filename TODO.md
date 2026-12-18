@@ -25,6 +25,15 @@ The [release roadmap](docs/roadmap/v0-0-3.md) gives the scope and order.
    people use the Azami workflow without workarounds and record the outcome.
    Record any issue that prevented completing the day.
 
+### Before release
+
+- [ ] Show the Worker's optional display name on authorized Member seats.
+  Close after an already seated Worker publishes a name with its existing
+  credential and the coordinator can see the name and unchanged Node ID
+  before assigning a Task. Verify ID-only behavior with older peers and
+  migrations on both backends in the
+  [display-name change](openspec/changes/show-worker-display-names/tasks.md).
+
 ## Later releases
 
 - [ ] Record live acceptance for `azami setup` and approval-code registration
@@ -62,8 +71,8 @@ The [release roadmap](docs/roadmap/v0-0-3.md) gives the scope and order.
   can start through a native route. See [Codex fresh seats](docs/research/codex-fresh-seat.md).
 - [ ] Finish the remaining [all-open Task wait measurements](openspec/changes/wait-for-all-open-task-reports/tasks.md)
   on a live deployment.
-- [ ] Revisit the proposed Task title and machine name commands in the
-  [command table](openspec/changes/rename-run-to-team/design.md).
+- [ ] Revisit Task titles, Worker rename, and selection by machine name in
+  the [later command design](openspec/changes/rename-run-to-team/design.md#stage-2-retained-design-constraints).
 - [ ] Revisit [release candidates](openspec/changes/publish-release-candidates/proposal.md).
   Numbered RCs must remain opt-in and leave stable channels unchanged.
 - [ ] Review the need for doctor and remaining CLI completion. Revisit the
