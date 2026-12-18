@@ -14,9 +14,9 @@ date = "2026-12-19"
 topic = "check"
 trial_kind = "size"
 title = "Share type-independent Formation RPC work"
-status = "On hold"
-reason = "The paired builds overlapped a separate reserved measurement. Retain the candidate and observations pending a rerun through the shared host's exclusive build queue."
-revisit_when = "After the host is cleared, rerun matched A/A and A/B builds with at least a 0.10% .text reduction required for adoption."
+status = "Adopted"
+reason = "The queued Linux confirmation exceeded the registered .text threshold with a 0.159% reduction in both pairs. The ELF shrank and the client tests passed."
+revisit_when = "Repeat matched measurements before generalizing to another target, compiler profile, or cold build."
 anchor = "follow-up-rpc"
 +++
 
@@ -266,7 +266,8 @@ experiment processes remained and verifying the retained checksums.
 
 ## Follow-up decision
 
-Hold candidate `64d50cb229ac3074a49c0bac35934448f1ef9ebd` for a queued rerun.
+After the exploratory comparison, the candidate
+`64d50cb229ac3074a49c0bac35934448f1ef9ebd` was held for a queued rerun.
 Transport preparation
 and failure classification now use concrete functions in
 `packages/client/src/lib.rs:2611` and `:2810`. The generic wrapper prepares
@@ -330,3 +331,58 @@ regress, set the trial aside and withdraw the candidate. If measurement
 conditions or test results cannot be compared, keep the trial on hold.
 The earlier overlapping measurements are retained as observations and do
 not contribute to this decision.
+
+## Queued confirmation conditions
+
+On 2026-12-19, after the other measurement was reported complete and the
+queue was idle, the authorized Linux host ran the preregistered revisions
+under `run-heavy-check`. The first launch stopped during checkout setup.
+The next launch warmed the dependencies, then stopped before compiling A1
+because the shell resolved its queue JSON parser through a shim that
+refused the disposable checkout. Both attempts are excluded. The
+confirmation used the warmed target and the system JSON parser. The
+completed comparison ran A1, A2, B1, B2 and A3 in the same queue admission.
+The queue recorded a 2 ms admission wait and successful completion. Its
+event log showed one acquisition within the measurement window, and the
+queue snapshots before and after each sample showed only this holder.
+
+## Queued confirmation results
+
+| Sample | Wall (s) | User-mode retired instructions | ELF bytes | .text bytes |
+| --- | ---: | ---: | ---: | ---: |
+| A1 | 47.38 | 812,709,537,120 | 54,059,112 | 30,504,102 |
+| A2 | 44.63 | 812,578,417,485 | 54,059,112 | 30,504,102 |
+| B1 | 46.57 | 806,790,385,236 | 54,020,760 | 30,455,654 |
+| B2 | 42.42 | 806,745,382,203 | 54,020,760 | 30,455,654 |
+| A3 | 43.16 | 812,814,989,571 | 54,059,112 | 30,504,102 |
+
+Both A/B pairs reduced `.text` by **48,448 bytes (0.159%)** and the whole ELF
+by **38,352 bytes (0.071%)**. Each rebuilt the same four Cargo units.
+Instructions fell **0.712%** and **0.747%**, with an A1/A2 spread of
+**0.016%** and a full baseline spread of **0.029%**. Wall differences were
+**+1.94 s** (A2/B1) and **−0.74 s** (B2/A3), inside the **2.75 s** A1/A2
+spread. A3 brings the full baseline wall spread to **4.22 s**. The
+confirmation does not establish a wall-time speedup.
+
+Both revisions ran the same 66 client-library tests. Each had **65 passed,
+0 failed, 1 ignored** and exit 0. The ignored test is the optional loopback
+latency experiment. The test inventory matched.
+
+The [confirmation samples](azami-formation-rpc-confirmation-samples.txt)
+include counter percentages, load and executable hashes. The sample
+SHA-256 is `149e06f79a9467340ee5ac6889e33c9e43aa1745e85222ea78d89f277a07109a`.
+Restricted maintainer evidence artifact
+`2026-12-19-azami-formation-rpc-confirmation` retains the original queue
+events, build timings, counters, test logs and failed setup logs. Its
+`SHA256SUMS` manifest has SHA-256
+`100900236efe748bc952d3c48a4378307f7f4993947a9aaf0dc29169402a18a5`.
+The disposable checkout and build outputs were removed after verification.
+
+## Queued confirmation decision
+
+Adopt the RPC split. The 0.159% `.text` reduction clears the registered
+0.10% threshold in both pairs. The whole ELF is smaller, client test
+coverage matches, and wall time is inside the observed variation.
+This decision covers the warm GNU/Linux x86-64 `cargo build --release`
+entry point. The `dist` profile, cold A/B build and other operating systems
+were not measured.
