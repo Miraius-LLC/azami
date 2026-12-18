@@ -266,6 +266,10 @@ and allows automatic merging of eligible patch and minor updates after
 CI passes. Major updates and Rust toolchain updates require manual approval
 and merging.
 
+Run `cargo update` from the workspace root so Cargo reads `.cargo/config.toml`.
+Cargo looks for configuration from the current directory and its parents,
+even when `--manifest-path` points to a manifest elsewhere.
+
 Cargo waits three days before resolving newly published registry versions.
 Versions already in `Cargo.lock` stay eligible, and `cargo install` ignores
 the wait. For an urgent fix, override the wait for one targeted update. Use
