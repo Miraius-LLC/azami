@@ -5298,9 +5298,7 @@ mod core_contract {
             .collect::<Vec<_>>();
         let before = Run::replay(&initial_facts).unwrap();
         let batch = |id: &str, count: usize| {
-            let roles: Vec<_> = (0..count)
-                .map(|i| RoleId(format!("helper-{id}-{i}")))
-                .collect();
+            let roles = Vec::from_fn(count, |i| RoleId(format!("helper-{id}-{i}")));
             let changes: Vec<_> = roles
                 .iter()
                 .enumerate()
