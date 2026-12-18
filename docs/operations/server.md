@@ -80,14 +80,14 @@ compatibility metadata, or other user schema object in the same transaction
 after `BEGIN IMMEDIATE`. PostgreSQL startup and existing SQLite Ledgers still
 check the combined estimate. Explicit migration keeps its existing policy.
 
-If SQLite reaches the deadline before starting commit, it rolls back. The
-Server awaits rollback after a pre-commit failure and awaits the result of a
-commit once started. Both waits are outside the startup deadline. If the
-migration window expires or a plan subject to the combined estimate cannot
-fit, startup logs `ledger_migration_timeout` and stays unready. Check database
-availability and contention before
-retrying startup. For rollback, use the approved Ledger for that build and
-follow the [cutover recovery procedure](upgrade-v0-0-3.md#roll-back-deliberately).
+If the deadline expires before commit begins, or a plan subject to the
+combined estimate cannot fit, startup logs `ledger_migration_timeout` and
+stays unready. The Server awaits rollback after a pre-commit failure. Once
+SQLite begins commit, the Server waits for its result and uses that result to
+decide whether startup can continue. These waits finish outside the startup
+deadline. Check database availability and contention before retrying startup.
+For rollback, use the approved Ledger for that build and follow the
+[cutover recovery procedure](upgrade-v0-0-3.md#roll-back-deliberately).
 When startup or explicit migration reports
 `ledger_unavailable`, use its `cause` and retry guidance to check the Ledger
 connection. See [failure codes and recovery](../conventions/cli.md#failure-codes-and-recovery).
