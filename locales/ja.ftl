@@ -312,6 +312,7 @@ cli-error-trust-export-failed = CA 証明書を含む PEM ファイルを tls_ca
 cli-error-trust-import-invalid = サーバー管理者から受け取った信頼情報のファイルを確認してください。
 cli-error-trust-save-failed = ローカルの Worker 設定へのアクセスを確認し、信頼情報を再度取り込んでください。
 cli-error-trust-load-failed = 保存した CA を読み込めません。対象の接続先について、確認済みの信頼情報を取り込んでください。
+cli-error-local-protected-state-unsupported = この操作には保護されたローカル状態が必要です。Linux または macOS で実行してください。
 cli-service-worker-trust-imported = Worker の CA を取り込みました。
 cli-error-client-authentication-failed = Client または Worker の資格情報を利用できませんでした。
 cli-error-client-worker-pairing-invalid = 新しい Worker のペアリング入力を使ってください。

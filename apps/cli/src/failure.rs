@@ -84,6 +84,8 @@ pub enum TrustFailure {
     Import,
     #[error("the provisioned Worker CA could not be saved")]
     Save,
+    #[error("protected local state is unavailable on this platform")]
+    ProtectedStorageUnsupported,
     #[error("the provisioned Worker CA could not be loaded")]
     Load,
 }
@@ -115,6 +117,9 @@ impl TrustFailure {
                 "azami worker trust-import --help",
                 74,
             ),
+            Self::ProtectedStorageUnsupported => {
+                protected_state_classification("azami worker trust-import --help")
+            }
             Self::Load => (
                 "trust_load_failed",
                 false,
@@ -129,6 +134,9 @@ impl TrustFailure {
 #[derive(Debug, Error)]
 #[error("{}", self.report().message)]
 pub enum Failure {
+    LocalProtectedStateUnsupported {
+        next_command: &'static str,
+    },
     CodeEnrollment {
         error: CodeEnrollmentError,
         next: String,
@@ -555,6 +563,15 @@ impl FailureReport<'_> {
 }
 
 impl Failure {
+    /// Refuse a protected operation before it reads input or contacts the Server.
+    ///
+    /// # Errors
+    /// Returns the typed platform refusal where protected storage is unsupported.
+    pub fn require_local_protected_state(next_command: &'static str) -> Result<(), Self> {
+        azami_config::require_protected_storage()
+            .map_err(|_| Self::LocalProtectedStateUnsupported { next_command })
+    }
+
     /// Recover a short Task selector using the original Team, when supplied.
     #[must_use]
     pub fn task_full_id_required(team: &str) -> Self {
@@ -779,6 +796,9 @@ impl Failure {
             return report;
         }
         let (code, retry_safe, next_command, exit_code) = match self {
+            Self::LocalProtectedStateUnsupported { next_command } => {
+                protected_state_classification(next_command)
+            }
             Self::Message(error) => error.classification(),
             Self::MessageLookupWithWriteInput => {
                 ("invalid_arguments", false, "azami message write --help", 2)
@@ -1972,6 +1992,10 @@ impl Failure {
 
 fn message_key_for_code(code: &str) -> String {
     format!("cli-error-{}", code.replace('_', "-"))
+}
+
+const fn protected_state_classification(help: &str) -> (&str, bool, &str, u8) {
+    ("local_protected_state_unsupported", false, help, 69)
 }
 
 fn input_lease_retry_note(deadline: i64, now: SystemTime, language: Language) -> Option<String> {

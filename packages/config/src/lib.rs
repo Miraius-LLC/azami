@@ -2,6 +2,10 @@
 
 mod credentials;
 mod explain;
+#[cfg(unix)]
+mod protected_file;
+#[cfg(not(unix))]
+#[path = "protected_file/unsupported.rs"]
 mod protected_file;
 mod resolve;
 mod schema;
@@ -20,7 +24,7 @@ pub use credentials::{
     CredentialScope, CredentialSource, CredentialStore, CredentialTarget, EnrollmentRejected,
     ExposeSecret, KeyringError, MacKeychainDiagnostic, MacKeychainReason, MacKeychainStage,
     OsKeyring, PendingEnrollmentSlot, RemovalStatus, ResolvedCredential, SecretString,
-    credential_directory,
+    credential_directory, require_protected_storage,
 };
 pub use explain::{
     ConfigExplanation, ExplainedLock, ExplainedSetting, ExplainedSource, PublicValue, SourceKind,

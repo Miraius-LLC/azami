@@ -1988,6 +1988,10 @@ async fn manage_operator_credential(
     language: Language,
     mut output: impl Write,
 ) -> Result<(), Failure> {
+    Failure::require_local_protected_state(match action {
+        OperatorCommand::Save => "azami operator save --help",
+        OperatorCommand::Forget => "azami operator forget --help",
+    })?;
     let (local, environment) = operator_configuration()?;
     let settings = resolve(local.inputs(), &environment, &Invocation::default())
         .map_err(formation_configuration_failure)?;
@@ -2463,6 +2467,18 @@ async fn run_worker(
     language: Language,
     worker_output: &mut worker_output::WorkerOutput,
 ) -> Result<(), Failure> {
+    match &action {
+        WorkerCommand::Join { .. } => {
+            Failure::require_local_protected_state("azami worker join --help")?;
+        }
+        WorkerCommand::Recover { .. } => {
+            Failure::require_local_protected_state("azami worker recover --help")?;
+        }
+        WorkerCommand::Start => {
+            Failure::require_local_protected_state("azami worker start --help")?;
+        }
+        _ => {}
+    }
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     if let action @ (WorkerCommand::Install { .. }
     | WorkerCommand::Status
@@ -2591,6 +2607,8 @@ async fn run_worker(
             Ok(())
         }
         WorkerCommand::Pairing { .. } => {
+            #[cfg(not(unix))]
+            worker_trust::load(explicit_origin()?.as_str())?;
             // This command intentionally writes the one-use secret to the terminal.
             // Machine-readable diagnostics, logs and piped output must not carry it.
             use std::io::IsTerminal as _;
@@ -2612,6 +2630,8 @@ async fn run_worker(
         }
         WorkerCommand::Revoke { node, .. } => {
             let server = explicit_origin()?;
+            #[cfg(not(unix))]
+            worker_trust::load(server.as_str())?;
             worker_pairing::revoke(server.as_str(), &node, unary_deadline_ms, json, language)
                 .await?;
             let origin = server.origin().ascii_serialization();

@@ -8,7 +8,7 @@ use std::{
 };
 
 use rustix::{
-    fd::OwnedFd,
+    fd::{AsFd, OwnedFd},
     fs::{self as unix, AtFlags, FileType, Mode, OFlags},
     io::Errno,
     process::{Uid, geteuid},
@@ -19,10 +19,12 @@ use crate::CredentialError;
 const OWNER_DIRECTORY: Mode = Mode::from_bits_truncate(0o700);
 const OWNER_FILE: Mode = Mode::from_bits_truncate(0o600);
 
+pub(crate) struct Directory(OwnedFd);
+
 pub(crate) fn open_directory(
     path: &Path,
     create: bool,
-) -> Result<Option<OwnedFd>, CredentialError> {
+) -> Result<Option<Directory>, CredentialError> {
     if create {
         let parent = path.parent().ok_or(CredentialError::MissingDirectory)?;
         fs::create_dir_all(parent).map_err(|_| CredentialError::FileOperation)?;
@@ -41,11 +43,11 @@ pub(crate) fn open_directory(
         Err(_) => return Err(CredentialError::FileOperation),
     };
     check_owner(&directory, FileType::Directory, OWNER_DIRECTORY, geteuid())?;
-    Ok(Some(directory))
+    Ok(Some(Directory(directory)))
 }
 
 fn check_owner(
-    file: &OwnedFd,
+    file: &impl AsFd,
     file_type: FileType,
     allowed: Mode,
     owner: Uid,
@@ -59,32 +61,31 @@ fn check_owner(
     Ok(())
 }
 
-pub(crate) fn open_file(root: &OwnedFd, name: &str) -> Result<Option<OwnedFd>, CredentialError> {
+pub(crate) fn open_file(root: &Directory, name: &str) -> Result<Option<File>, CredentialError> {
     let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
-    let file = match unix::openat(root, name, flags, Mode::empty()) {
+    let file = match unix::openat(&root.0, name, flags, Mode::empty()) {
         Ok(file) => file,
         Err(Errno::NOENT) => return Ok(None),
         Err(Errno::LOOP) => return Err(CredentialError::UnsafeFile),
         Err(_) => return Err(CredentialError::FileOperation),
     };
     check_owner(&file, FileType::RegularFile, OWNER_FILE, geteuid())?;
-    Ok(Some(file))
+    Ok(Some(File::from(file)))
 }
 
-pub(crate) fn lock_file(root: &OwnedFd, name: &str) -> Result<File, CredentialError> {
-    if let Some(fd) = open_file(root, name)? {
-        return lock(fd);
+pub(crate) fn lock_file(root: &Directory, name: &str) -> Result<File, CredentialError> {
+    if let Some(file) = open_file(root, name)? {
+        return lock(file);
     }
     let flags =
         OFlags::RDWR | OFlags::CREATE | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK;
-    let fd =
-        unix::openat(root, name, flags, OWNER_FILE).map_err(|_| CredentialError::FileOperation)?;
+    let fd = unix::openat(&root.0, name, flags, OWNER_FILE)
+        .map_err(|_| CredentialError::FileOperation)?;
     check_owner(&fd, FileType::RegularFile, OWNER_FILE, geteuid())?;
-    lock(fd)
+    lock(File::from(fd))
 }
 
-fn lock(fd: OwnedFd) -> Result<File, CredentialError> {
-    let lock = File::from(fd);
+fn lock(lock: File) -> Result<File, CredentialError> {
     lock.try_lock().map_err(|error| match error {
         std::fs::TryLockError::WouldBlock => CredentialError::EnrollmentBusy,
         std::fs::TryLockError::Error(_) => CredentialError::FileOperation,
@@ -93,7 +94,7 @@ fn lock(fd: OwnedFd) -> Result<File, CredentialError> {
 }
 
 pub(crate) fn write_file(
-    root: &OwnedFd,
+    root: &Directory,
     name: &str,
     contents: &[u8],
 ) -> Result<(), CredentialError> {
@@ -103,21 +104,29 @@ pub(crate) fn write_file(
     getrandom::fill(&mut random).map_err(|_| CredentialError::FileOperation)?;
     let temporary = format!(".credential-{:032x}", u128::from_ne_bytes(random));
     let flags = OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC;
-    let fd = unix::openat(root, temporary.as_str(), flags, OWNER_FILE)
+    let fd = unix::openat(&root.0, temporary.as_str(), flags, OWNER_FILE)
         .map_err(|_| CredentialError::FileOperation)?;
     let mut file = File::from(fd);
     let mut install = || -> std::io::Result<()> {
         unix::fchmod(&file, OWNER_FILE)?;
         file.write_all(contents)?;
         file.sync_all()?;
-        unix::renameat(root, temporary.as_str(), root, name)?;
+        unix::renameat(&root.0, temporary.as_str(), &root.0, name)?;
         Ok(())
     };
     if install().is_err() {
-        let _ = unix::unlinkat(root, temporary.as_str(), AtFlags::empty());
+        let _ = unix::unlinkat(&root.0, temporary.as_str(), AtFlags::empty());
         return Err(CredentialError::FileOperation);
     }
     Ok(())
+}
+
+pub(crate) fn remove_file(root: &Directory, name: &str) -> Result<bool, CredentialError> {
+    match unix::unlinkat(&root.0, name, AtFlags::empty()) {
+        Ok(()) => Ok(true),
+        Err(Errno::NOENT) => Ok(false),
+        Err(_) => Err(CredentialError::FileOperation),
+    }
 }
 
 #[cfg(test)]
@@ -156,7 +165,7 @@ mod tests {
             Err(CredentialError::UnsafeFile)
         ));
         assert!(matches!(
-            check_owner(&root, FileType::Directory, OWNER_DIRECTORY, other_owner),
+            check_owner(&root.0, FileType::Directory, OWNER_DIRECTORY, other_owner),
             Err(CredentialError::UnsafeFile)
         ));
 
