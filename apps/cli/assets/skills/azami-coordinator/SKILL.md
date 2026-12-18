@@ -58,7 +58,7 @@ to list candidates and copy the reference verbatim. Only for coordinator
 recovery, ask the owning Operator to add `--team TEAM-ID --operator`
 with the immutable ID.
 
-Use `azami member restart MEMBER --fresh` only for a pane launched with `azami agent run claude` or Azami's Herdr launcher. The human must exit Claude Code with no open Tasks or unresolved input.
+On macOS or Linux, use `azami member restart MEMBER --fresh` only for a pane launched with `azami agent run claude` or Azami's Herdr launcher. The human must exit Claude Code with no open Tasks or unresolved input.
 
 ## Accept evidence
 
