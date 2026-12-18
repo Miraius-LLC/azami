@@ -18,6 +18,7 @@ for the source format.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-19 | check | Share type-independent Formation RPC work | Adopted | The queued Linux confirmation exceeded the registered .text threshold with a 0.159% reduction in both pairs. The ELF shrank and the client tests passed. | [Record](../check/azami-release-monomorphization.md#follow-up-rpc) |
 | 2026-12-18 | worker | Measure managed Worker reconnection stages | Adopted | Remove one retirement check RPC from ordinary managed reconnection while preserving the replacement check and fresh observation. | [Record](../worker/managed-reconnect-stages.md#results) |
 | 2026-12-17 | worker | Verify Codex thread lookup on the queue endpoint | Adopted | Only the live queue endpoint found the fresh thread. Its warm reads completed within the probe budget without starting another Codex process. | [Record](../worker/codex-store-route-probe.md#preregistration) |
 | 2026-12-16 | cli | Count the Formation entry calls for a coordinator announcement | Adopted | Both authorities used one connection and two shared-entry RPCs on SQLite and PostgreSQL. | [Record](../cli/coordinator-announcement-entry.md) |
@@ -75,7 +76,6 @@ for the source format.
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
 | 2026-12-19 | check | Survey monomorphization in the Azami release binary | On hold | The release baseline finds repeated JSON writer symbols and plausible RPC duplication, but does not isolate substantial code that a type-independent split would remove. | [Record](../check/azami-release-monomorphization.md#baseline) |
-| 2026-12-19 | check | Share type-independent Formation RPC work | On hold | The paired builds overlapped a separate reserved measurement. Retain the candidate and observations pending a rerun through the shared host's exclusive build queue. | [Record](../check/azami-release-monomorphization.md#follow-up-rpc) |
 | 2026-12-18 | server | Observe Member reads during a Server replacement | On hold | One Server-only replacement completed every read. The trial did not exercise writes, Worker-only replacement, or fallback. | [Record](../server/operational-replacement-acceptance.md#results) |
 | 2026-12-18 | server | Qualify independent Server and managed Worker replacements | On hold | Cycle 1 had a Worker-window read failure. Cycle 2 had no read failures, with required operational effects and fallback still unobserved. | [Record](../server/operational-replacement-acceptance.md#preregistration) |
 | 2026-12-18 | worker | Observe steady-state Member read deadlines | On hold | No Team show probe timed out. The Member seat lacked permission to sample successful Team Directory reads. | [Record](../worker/managed-reconnect-stages.md#steady-state-read-probes) |
@@ -187,7 +187,6 @@ No recorded trials.
 ## Revisit conditions
 
 - **Survey monomorphization in the Azami release binary** — Profile generic copies and IR in azami-client on the same Linux release entry point, then compare one established candidate with matched A/A and A/B samples. ([Record](../check/azami-release-monomorphization.md#baseline))
-- **Share type-independent Formation RPC work** — After the host is cleared, rerun matched A/A and A/B builds with at least a 0.10% .text reduction required for adoption. ([Record](../check/azami-release-monomorphization.md#follow-up-rpc))
 - **Compare SSD and APFS RAM-backed SQLite test Ledgers** — Repeat the same test pass if sync becomes a materially larger share or a shared RAM volume can amortize its setup cost within the measured check. ([Record](../check/sqlite-test-ramdisk.md#results))
 - **Count SQLite sync work on SSD under production load** — Reopen if the same SSD pass shows expensive syncs or an aggregate sync share of at least 10%. ([Record](../check/sqlite-test-ramdisk.md#ssd-sync-count-follow-up))
 - **Observe Member reads during a Server replacement** — Repeat with paired Server-only and Worker-only windows and compare effects and Receipts by identity. ([Record](../server/operational-replacement-acceptance.md#results))
