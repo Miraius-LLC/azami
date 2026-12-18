@@ -21,7 +21,7 @@ Reuse the existing real CLI, subprocess, and SQLite fixtures. One representative
 | Boundary | Test and expected result |
 | --- | --- |
 | Paths | Use an absolute temporary path with a drive prefix, spaces, and non-ASCII characters. Create a file-backed SQLite Ledger there, close it, and reopen it to read back a record. |
-| Child processes | Pass the absolute deployment config path from the same directory as one `--config` argument value to the built `azami.exe`. The config carries the SQLite path through the existing database URL setting. Verify that the intended Ledger serves the fixture RPC and that a rejected invocation produces the expected stderr and process exit status. |
+| Child processes | Pass the absolute deployment config path from the same directory as one `--config` argument value to the built `azami.exe`. Start the Server as a child process with the SQLite path in that config, issue a pairing, and restart the child against the same Ledger. Redeem the original pairing by RPC and check stderr and the exit status of a rejected CLI invocation. |
 | Files | Run the real CLI refusal cases against both a fresh profile and a profile seeded with credential, pending, origin, and private CA files. Check that the fresh profile gains no files or directories, existing contents remain byte-for-byte intact, and the fixture records no enrollment mutation. |
 | MSVC linking | Build the workspace with `cargo build --locked --workspace`, then start the resulting `azami.exe` and exercise its loopback RPC and SQLite path. Record the actual `rustc -vV` host and the effective build target, both matching `*-pc-windows-msvc`, and the result of starting that artifact on native Windows. |
 
@@ -50,6 +50,8 @@ Derive `local_protected_state_unsupported`, exit 69, and `retry_safe: false` fro
 
 **ADR decision.** This change supplies a build boundary and a typed refusal. The trust model and protection guarantees on supported hosts stay as described by [ADR 0003](../../../docs/adr/0003-protocol-transport-and-auth.md). The refusal belongs in this OpenSpec change. A new ADR is warranted when adopting a Windows storage or identity mechanism that changes the durable protection or responsibility boundary.
 
+When Windows gains protected storage, define how exact-origin private CA lookup locates its slot when `HOME` is unset.
+
 ### Keep shared contracts in the test inventory
 
 Separate tests at the operation that uses a native boundary. Use existing RPC proxy, in-process Server, or `WorkerHost` fakes for shared contracts. When a subprocess depends on saved credentials or native seats, keep its supported-OS end-to-end scenario and reuse the shared assertions below that dependency for native Windows. Exercise the real Windows CLI for parser behavior, JSON/terminal classification, process exit, a stateless loopback RPC, and refusals with both an empty profile and pre-existing sentinel state. Verify that refusal leaves no directories, lock files, pending state, changed credentials, or trust records and sends no enrollment mutation. Use temporary roots through the platform APIs. Retain short-path and POSIX permission assertions alongside their Unix fixtures.
@@ -65,6 +67,8 @@ Put the validator policy in one Bun TS entry beside `.config/openspec-ci.json`. 
 Force the pinned package when `OPENSPEC_CI=1` or `GITHUB_ACTIONS=true`. Otherwise, allow an exact-version local executable and use the pinned package when it is absent or its version differs. Keep telemetry disabled. An invalid pin exits 2. Missing Bun at launch or missing bunx when needed reports the missing tool with status 127 at the validator boundary. Keep stdout, stderr, and the invoked validator's exit distinct. xtask continues to forward the two streams and fail the workspace check on a validator launch failure or nonzero status.
 
 The Windows acceptance entry is `mise exec -- cargo xtask check`, with `--postgres` for the PostgreSQL run. Keep the existing Unix mise task, hooks, resolver, and release workflows. Use the workspace's pinned Rust MSVC toolchain with rustfmt and Clippy, VS Build Tools with the C++ workload and Windows SDK, mise with the project's Bun and other check tools, Git for Windows for Git operations, and disposable PostgreSQL 19 with owned, isolated test databases. No repository identity or production database credentials are required on the verification seat.
+
+The release fixture needs `sh`, `jq`, and `sha256sum` on `PATH`. Prepend the Git for Windows installation's `usr\bin` directory to `PATH` for the verification session and make `jq` available on the same `PATH`. Keep user-wide and system-wide settings untouched.
 
 ## Risks / Trade-offs
 

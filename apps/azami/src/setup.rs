@@ -419,6 +419,10 @@ pub(super) async fn run(
     agent: Option<Agent>,
     json: bool,
     selected_language: &mut Language,
+    #[cfg_attr(
+        not(any(target_os = "macos", target_os = "linux")),
+        allow(unused_variables)
+    )]
     language_explicit: bool,
 ) -> Result<(), Failure> {
     #[allow(unused_mut)]
