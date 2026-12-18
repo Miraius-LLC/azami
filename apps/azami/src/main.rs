@@ -2663,6 +2663,25 @@ async fn run_worker(
             let delivery_budget =
                 std::time::Duration::from_millis(settings.delivery_deadline_ms.value.get());
             let client = client.with_delivery_offers();
+            let with_display_name = |client: Client| {
+                let name = azami_config::worker_display_name(
+                    loaded_deployment.as_ref(),
+                    xdg.as_deref(),
+                    home.as_deref(),
+                )
+                .unwrap_or_else(|_| {
+                    let message = azami_cli::product_catalog(language)
+                        .ok()
+                        .and_then(|catalog| catalog.render("cli-worker-display-name-invalid", &[]).ok())
+                        .unwrap_or_else(|| "Worker display name ignored. Check [worker].display_name in the selected Worker configuration.".into());
+                    azami_worker::diagnostics::emit(
+                        azami_worker::diagnostics::Priority::Important,
+                        format_args!("{message}"),
+                    );
+                    None
+                });
+                client.with_worker_display_name(name)
+            };
             let deliver = async |connected: &azami_client::ConnectedWorker,
                                  gate: &azami_worker::DeliveryInputGate,
                                  delivery| {
@@ -2692,7 +2711,7 @@ async fn run_worker(
                     .run(&notices, async {
                         managed_worker::run_child(
                             token,
-                            &client,
+                            &with_display_name(client),
                             timing,
                             provider,
                             (shutdown, |event| notices.observe(event)),
@@ -2846,7 +2865,7 @@ async fn run_worker(
             let result = worker_output
                 .run(&notices, async {
                     run_connection(
-                        &client,
+                        &with_display_name(client),
                         #[cfg(unix)]
                         receipt_store,
                         timing,

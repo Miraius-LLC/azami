@@ -630,6 +630,7 @@ pub struct Client {
     credential: Credential,
     private_roots: Option<rustls::RootCertStore>,
     delivery_offers: bool,
+    worker_display_name: Option<String>,
     coordinator_guides: bool,
 }
 
@@ -1532,6 +1533,7 @@ impl Client {
             credential,
             private_roots: None,
             delivery_offers: false,
+            worker_display_name: None,
             coordinator_guides: false,
         })
     }
@@ -1920,11 +1922,21 @@ impl Client {
             .await
     }
 
+    /// Publish an optional Worker display name when the connection is negotiated.
+    #[must_use]
+    pub fn with_worker_display_name(mut self, display_name: Option<String>) -> Self {
+        self.worker_display_name = display_name;
+        self
+    }
+
     async fn connect_worker_with_capabilities(
         &self,
-        report: WorkerHandshake,
+        mut report: WorkerHandshake,
         optional_capabilities: &[&str],
     ) -> Result<ConnectedWorker, ClientError> {
+        if report.display_name.is_none() {
+            report.display_name.clone_from(&self.worker_display_name);
+        }
         let mut capabilities = optional_capabilities.to_vec();
         if self.delivery_offers {
             capabilities.push(WORKER_DELIVERY_OFFERS_CAPABILITY);

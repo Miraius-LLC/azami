@@ -62,8 +62,8 @@ The [release roadmap](docs/roadmap/v0-0-3.md) gives the scope and order.
   can start through a native route. See [Codex fresh seats](docs/research/codex-fresh-seat.md).
 - [ ] Finish the remaining [all-open Task wait measurements](openspec/changes/wait-for-all-open-task-reports/tasks.md)
   on a live deployment.
-- [ ] Revisit the proposed Task title and machine name commands in the
-  [command table](openspec/changes/rename-run-to-team/design.md).
+- [ ] Revisit Task titles, Worker rename, and selection by machine name in
+  the [later command design](openspec/changes/rename-run-to-team/design.md#stage-2-retained-design-constraints).
 - [ ] Revisit [release candidates](openspec/changes/publish-release-candidates/proposal.md).
   Numbered RCs must remain opt-in and leave stable channels unchanged.
 - [ ] Review the need for doctor and remaining CLI completion. Revisit the

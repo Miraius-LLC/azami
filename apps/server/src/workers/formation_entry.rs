@@ -1351,7 +1351,9 @@ impl WorkerTransport {
                     self.execute_prepared_message(command, &pending, token)
                         .await?,
                 )),
-                _ => return self.execute_prepared_read(command, pending, token).await,
+                _ => {
+                    return self.execute_prepared_read(command, pending, token).await;
+                }
             }
         };
         Ok(Response::new(ExecuteFormationEntryResponse {
@@ -2058,6 +2060,8 @@ impl WorkerTransport {
                     let response = self.finish_prepared_attempt(&pending, token, response)?;
                     contexts.push(response.body);
                 }
+                crate::member_status::add_worker_display_names(&self.lifecycle, &mut contexts)
+                    .await;
                 live().map_err(prepared_observation_error)?;
                 WireResult::Statuses(Box::new(FormationEntryStatuses {
                     contexts,

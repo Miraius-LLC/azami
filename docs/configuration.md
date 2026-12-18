@@ -156,6 +156,31 @@ stdin input used by `azami worker join SERVER` without `--code`.
 On Linux, Secret Service can match a same-named entry in another collection, and saving can report an unconfirmed result if there is no default collection.
 Use an explicit Client token via `AZAMI_TOKEN` if either limitation blocks access.
 
+### Set a Worker display name
+
+A Worker can publish a display name when it connects with its existing
+registration. Set the name in the file selected by its `--config`. Without
+that option, use `worker.toml` beside the [user settings file](#user-settings).
+That default file supplies only the display name.
+
+```toml
+[worker]
+display_name = "build-box"
+```
+
+Use a single line of up to 128 UTF-8 bytes without a NUL character. The
+Worker reports invalid names and continues running. For an installed Worker, use the service's saved
+`HOME`, `XDG_CONFIG_HOME`, and `--config` selection to find the file, then run
+`azami worker restart`. For a foreground Worker, restart it with the same
+`azami worker start` command and configuration. The Worker keeps its Node ID
+and existing seats.
+
+Deleting the key or file leaves the saved name in place. To remove the name,
+set `display_name = ""`, restart the Worker, and confirm the seat shows only its
+Node ID in `azami team show --team TEAM`. Anyone who can read the seat can see
+its saved name while the Worker is offline. Keep secrets and internal machine
+names out of the setting.
+
 ### Share the local Herdr endpoint
 
 Start the Worker with `azami worker start --config worker.toml` to use an

@@ -5587,3 +5587,155 @@ async fn verify_shared_commit_recovery(
         assert_eq!(storage.read_run_events(run).await.unwrap(), committed);
     }
 }
+
+#[tokio::test]
+async fn rejected_worker_display_name_write_leaves_heartbeat_and_delivery_available() {
+    use azami_protocol::azami::v1::{WorkerHandshake, WorkerHeartbeatRequest};
+
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("worker.sqlite");
+    azami_storage::test_fixtures::create_concurrent_sqlite_fixture(&path)
+        .await
+        .unwrap();
+    let storage = Arc::new(
+        Storage::open_ledger(
+            &format!("sqlite://{}", path.display()),
+            azami_storage::MigrationMode::Explicit,
+        )
+        .await
+        .unwrap(),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    for (node, pairing, credential) in [
+        ("first-node", [71; 32], "fixture-first-worker"),
+        ("second-node", [72; 32], "fixture-second-worker"),
+    ] {
+        assert!(
+            storage
+                .create_worker_pairing(node, &origin, &pairing, Duration::from_secs(60))
+                .await
+                .unwrap()
+        );
+        storage
+            .redeem_worker_pairing(&origin, &pairing, &digest(credential))
+            .await
+            .unwrap();
+    }
+    let transport = Arc::new(WorkerTransport::new(
+        Arc::clone(&storage),
+        Duration::from_secs(30),
+        ServerCredentialLifetimes::resolve(None, None).unwrap(),
+        crate::config::TokenHashes::default(),
+    ));
+    transport.connections.connect_generation(
+        "second-node",
+        "second-generation",
+        Some(digest("fixture-second-worker")),
+        WorkerResources::default(),
+        Vec::new(),
+    );
+    let router = Arc::clone(&transport).router(false);
+    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let http = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(3))
+        .build()
+        .unwrap();
+    let post = |method: &str, credential: &str| {
+        http.post(format!("{origin}/azami.v1.{method}"))
+            .bearer_auth(credential)
+            .header("content-type", "application/proto")
+            .header("connect-protocol-version", "1")
+    };
+    let request = HandshakeRequest {
+        peer: PeerCompatibility {
+            version: 1,
+            minimum_supported_version: 1,
+            capabilities: vec![WORKER_CONNECTION_CAPABILITY.into()],
+            ..Default::default()
+        }
+        .into(),
+        worker: WorkerHandshake {
+            heartbeat_interval_ms: 500,
+            display_name: Some("build-box".into()),
+            ..Default::default()
+        }
+        .into(),
+        ..Default::default()
+    };
+    let (published, handshake) =
+        azami_storage::test_fixtures::with_rejected_fixture_display_name_write(&path, async {
+            let mut handshake = tokio::spawn(
+                post("HandshakeService/Handshake", "fixture-first-worker")
+                    .body(connectrpc::codec::encode_proto(&request).unwrap())
+                    .send(),
+            );
+            let generation = tokio::time::timeout(Duration::from_secs(2), async {
+                loop {
+                    if let Some(generation) = transport.connections.with_active_projection(
+                        "first-node", |generation, _| generation.to_owned(),
+                    ) {
+                        break generation;
+                    }
+                    assert!(!handshake.is_finished(), "generation publication must precede optional storage");
+                    tokio::task::yield_now().await;
+                }
+            }).await.unwrap();
+            assert!(
+                transport.admission.try_lock().is_ok(),
+                "the published connection must not hold admission while writing its display name",
+            );
+            assert!(transport.connections.create_observations.try_read().is_ok());
+            let heartbeat = post("WorkerService/WorkerHeartbeat", "fixture-second-worker")
+                .body(connectrpc::codec::encode_proto(&WorkerHeartbeatRequest {
+                    connection_generation: "second-generation".into(),
+                    ..Default::default()
+                }).unwrap()).send();
+            tokio::select! {
+                biased;
+                response = &mut handshake => panic!("handshake returned while its write was blocked: {response:?}"),
+                response = heartbeat => {
+                    let response = response.unwrap();
+                    let status = response.status();
+                    assert!(status.is_success(), "{status}: {}", response.text().await.unwrap());
+                },
+            }
+            (generation, handshake)
+        }).await.unwrap();
+    let response = handshake.await.unwrap().unwrap();
+    assert!(response.status().is_success());
+    assert!(
+        storage
+            .worker_display_names(&["first-node".into()])
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    let mut subscription = transport
+        .subscribe_node_deliveries(
+            "first-node",
+            &published,
+            (&origin, digest("fixture-first-worker")),
+            Duration::ZERO,
+        )
+        .unwrap();
+    let delivery = Delivery {
+        delivery_id: "delivery:fixture".into(),
+        ..Default::default()
+    };
+    assert!(
+        transport
+            .connections
+            .send_test_delivery("first-node", &published, delivery.clone())
+    );
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(2), subscription.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap(),
+        delivery,
+    );
+    server.abort();
+}

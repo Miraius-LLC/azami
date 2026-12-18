@@ -365,6 +365,9 @@ chain, and private CA import for the exact origin. For supported legacy
 pairing paths, see the
 [CLI conventions](../conventions/cli.md#legacy-worker-pairing).
 
+After enrollment, you can [set a Worker display name](../configuration.md#set-a-worker-display-name)
+so coordinators can identify the machine from an authorized Member seat.
+
 #### Worker connection notices
 
 When stdout and stderr are both terminals and JSON mode is off, the Worker

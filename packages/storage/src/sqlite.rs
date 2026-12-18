@@ -677,7 +677,18 @@ async fn sqlite_applies_team_naming_migration_on_an_existing_ledger() {
         Err(MigrationFailure::RequiresMigration)
     );
     assert_eq!(history().await.unwrap(), expected);
-    migrate(&pool, None).await.unwrap();
+    let through_enrollment = Migrator {
+        migrations: MIGRATIONS
+            .iter()
+            .filter(|migration| migration.version <= 18)
+            .cloned()
+            .collect::<Vec<_>>()
+            .into(),
+        ..Migrator::DEFAULT
+    };
+    migrate_with(&pool, &through_enrollment, None)
+        .await
+        .unwrap();
     let enrollment = MIGRATIONS
         .iter()
         .find(|migration| migration.version == 18)
@@ -688,6 +699,23 @@ async fn sqlite_applies_team_naming_migration_on_an_existing_ledger() {
         .await
         .unwrap();
     assert_eq!(digest, [37; 32]);
-    migrate(&pool, startup_deadline()).await.unwrap();
     assert_eq!(history().await.unwrap(), expected);
+    migrate(&pool, startup_deadline()).await.unwrap();
+    let names = MIGRATIONS
+        .iter()
+        .find(|migration| migration.version == 19)
+        .unwrap();
+    expected.push((19, names.checksum.to_vec()));
+    assert_eq!(history().await.unwrap(), expected);
+    assert_eq!(
+        migrate_with(&pool, &through_enrollment, startup_deadline()).await,
+        Err(MigrationFailure::IncompatibleGeneration)
+    );
+    let name: Option<String> = sqlx::query_scalar(
+        "SELECT display_name FROM azami_worker_registrations WHERE node_id = 'legacy-node'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(name, None);
 }

@@ -50,7 +50,13 @@ pub(super) fn overview(value: Option<&RunMemberOverview>, context: &Context<'_>)
         commands.push(format!("{prefix} {}", if context.member.is_some() { "member show" } else { "pane list --operator" }));
         json!({
             "member_id":row.member_id,"role_id":row.role_id,
-            "seat":row.seat.as_option().map(|seat| json!({"node_id":seat.node_id,"pane_id":seat.pane_id})),
+            "seat":row.seat.as_option().map(|seat| {
+                let mut value = json!({"node_id":seat.node_id,"pane_id":seat.pane_id});
+                if let Some(name) = seat.node_display_name.as_ref() {
+                    value["node_display_name"] = json!(name);
+                }
+                value
+            }),
             "open_tasks":row.open_tasks.iter().map(|task| json!({"task_id":task.task_id,"has_result":task.has_result,"latest_report":task.latest_report.as_option().map(report)})).collect::<Vec<_>>(),
             "latest_report":row.latest_report.as_option().map(report),
             "latest_cancellation":row.latest_cancellation.as_option().map(|cancel| json!({"task_id":cancel.task_id,"sequence":cancel.sequence,"occurred_at":format_unix_millis(cancel.occurred_at_unix_ms)})),
@@ -135,16 +141,16 @@ pub(super) fn write(
     for row in value["members"].as_array().into_iter().flatten() {
         line(&mut output, "", width)?;
         line(&mut output, text(&row["member_id"]), width)?;
+        let seat = &row["seat"];
+        let node = text(&seat["node_id"]);
+        let pane = text(&seat["pane_id"]);
+        let window = match seat["node_display_name"].as_str() {
+            Some(name) => format!("{name} ({node}) / {pane}"),
+            None => format!("{node} / {pane}"),
+        };
         for (key, val) in [
             ("role", text(&row["role_id"]).to_owned()),
-            (
-                "window",
-                format!(
-                    "{} / {}",
-                    text(&row["seat"]["node_id"]),
-                    text(&row["seat"]["pane_id"])
-                ),
-            ),
+            ("window", window),
         ] {
             line(
                 &mut output,

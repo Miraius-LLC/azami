@@ -637,7 +637,18 @@ mod tests {
             Err(MigrationFailure::RequiresMigration)
         );
         assert_eq!(history().await.unwrap(), expected);
-        migrate(&upgrade, None).await.unwrap();
+        let through_enrollment = Migrator {
+            migrations: MIGRATIONS
+                .iter()
+                .filter(|migration| migration.version <= 14)
+                .cloned()
+                .collect::<Vec<_>>()
+                .into(),
+            ..Migrator::DEFAULT
+        };
+        migrate_with(&upgrade, &through_enrollment, None)
+            .await
+            .unwrap();
         let enrollment = MIGRATIONS
             .iter()
             .find(|migration| migration.version == 14)
@@ -649,8 +660,56 @@ mod tests {
                 .await
                 .unwrap();
         assert_eq!(digests, [vec![7; 32], vec![37; 32]]);
-        migrate(&upgrade, startup()).await.unwrap();
         assert_eq!(history().await.unwrap(), expected);
+        migrate(&upgrade, startup()).await.unwrap();
+        let names = MIGRATIONS
+            .iter()
+            .find(|migration| migration.version == 15)
+            .unwrap();
+        expected.push((15, names.checksum.to_vec()));
+        assert_eq!(history().await.unwrap(), expected);
+        assert_eq!(
+            migrate_with(&upgrade, &through_enrollment, startup()).await,
+            Err(MigrationFailure::IncompatibleGeneration)
+        );
+        let name: Option<String> = sqlx::query_scalar(
+            "SELECT display_name FROM azami_worker_registrations WHERE node_id = 'legacy-node'",
+        )
+        .fetch_one(&upgrade)
+        .await
+        .unwrap();
+        assert_eq!(name, None);
+        let storage = crate::Storage::from_pool(crate::Pool::Postgres(upgrade.clone()));
+        let legacy_node = "legacy-node".to_owned();
+        storage
+            .set_worker_display_name(
+                &legacy_node,
+                "https://legacy.example",
+                &[37; 32],
+                Some("build-box"),
+            )
+            .await
+            .unwrap();
+        let names = storage
+            .worker_display_names(std::slice::from_ref(&legacy_node))
+            .await
+            .unwrap();
+        assert_eq!(
+            names.get(&legacy_node).map(String::as_str),
+            Some("build-box")
+        );
+        storage
+            .set_worker_display_name(&legacy_node, "https://legacy.example", &[37; 32], None)
+            .await
+            .unwrap();
+        assert!(
+            storage
+                .worker_display_names(&[legacy_node])
+                .await
+                .unwrap()
+                .is_empty()
+        );
+
         let allocated: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM azami_active_team_names")
             .fetch_one(&upgrade)
             .await

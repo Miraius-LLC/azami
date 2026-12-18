@@ -12,6 +12,7 @@ pub struct WorkerDeployment {
     pub reconnect_initial_delay_ms: Option<NonZeroU64>,
     pub reconnect_max_delay_ms: Option<NonZeroU64>,
     pub provider_socket: Option<std::path::PathBuf>,
+    pub display_name: Option<toml::Value>,
 }
 
 /// Values used by a Worker throughout the lifetime of its connection loop.
@@ -42,6 +43,70 @@ impl WorkerDeployment {
 #[must_use]
 pub fn worker_lease_timeout(value: Option<NonZeroU64>) -> Duration {
     Duration::from_millis(value.map_or(20_000, NonZeroU64::get))
+}
+
+/// Validate the exact wire value. An empty string explicitly clears the name.
+#[must_use]
+pub fn valid_worker_display_name(value: &str) -> bool {
+    value.len() <= 128
+        && !value.contains([
+            '\0', '\r', '\n', '\u{000b}', '\u{000c}', '\u{0085}', '\u{2028}', '\u{2029}',
+        ])
+}
+
+/// A display-name setting could not be read or validated.
+#[derive(Debug, thiserror::Error)]
+#[error("Could not read a valid Worker display name")]
+pub struct WorkerDisplayNameError;
+
+/// Resolve the name from the selected deployment or the implicit Worker file.
+///
+/// # Errors
+/// Returns a redacted error when the name source is unreadable or invalid.
+pub fn worker_display_name(
+    deployment: Option<&WorkerDeployment>,
+    xdg: Option<&std::path::Path>,
+    home: Option<&std::path::Path>,
+) -> Result<Option<String>, WorkerDisplayNameError> {
+    let value = match deployment {
+        Some(deployment) => deployment.display_name.clone(),
+        None => load_default_worker_display_name(xdg, home).map_err(|_| WorkerDisplayNameError)?,
+    };
+    value
+        .map(|value| match value {
+            toml::Value::String(name) if valid_worker_display_name(&name) => Ok(name),
+            _ => Err(WorkerDisplayNameError),
+        })
+        .transpose()
+}
+
+/// Read just the optional display name from an implicit Worker file.
+///
+/// # Errors
+/// Returns an error on a read or TOML syntax failure.
+fn load_default_worker_display_name(
+    xdg: Option<&std::path::Path>,
+    home: Option<&std::path::Path>,
+) -> Result<Option<toml::Value>, crate::ConfigError> {
+    let Some(path) =
+        crate::user_config_path(xdg, home).map(|path| path.with_file_name("worker.toml"))
+    else {
+        return Ok(None);
+    };
+    let source = match std::fs::read_to_string(&path) {
+        Ok(source) => source,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => {
+            return Err(crate::ConfigError::Read {
+                path,
+                kind: error.kind(),
+            });
+        }
+    };
+    let mut file: toml::Table = crate::decode(&path, &source)?;
+    Ok(file
+        .remove("worker")
+        .and_then(|mut worker| worker.as_table_mut()?.remove("display_name")))
 }
 
 /// Normalize a credential-free server origin before binding Worker enrollment to it.
@@ -124,6 +189,55 @@ pub fn save_worker_origin(path: &std::path::Path, origin: &str) -> std::io::Resu
 mod tests {
     use super::*;
     use crate::load_worker_deployment;
+
+    #[test]
+    fn display_name_errors_are_separate_from_deployment_validation() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let path = root.join("azami/worker.toml");
+        std::fs::create_dir(path.parent().unwrap()).unwrap();
+        let implicit = || worker_display_name(None, Some(root), None);
+
+        assert_eq!(implicit().unwrap(), None);
+        std::fs::create_dir(&path).unwrap();
+        assert!(implicit().is_err());
+        std::fs::remove_dir(&path).unwrap();
+
+        for value in [
+            "42",
+            r#""line\nline""#,
+            r#""build\u0000box""#,
+            "'unterminated",
+        ] {
+            std::fs::write(&path, format!("[worker]\ndisplay_name = {value}\n")).unwrap();
+            assert!(implicit().is_err(), "{value}");
+        }
+        for invalid in ["42", r#""build\u0000box""#] {
+            std::fs::write(
+                &path,
+                format!("[worker]\ndisplay_name = {invalid}\nheartbeat_interval_ms = 500\n"),
+            )
+            .unwrap();
+            let deployment = load_worker_deployment(&path).unwrap();
+            assert_eq!(
+                deployment.resolve().unwrap().heartbeat_interval_ms.get(),
+                500
+            );
+            assert!(worker_display_name(Some(&deployment), Some(root), None).is_err());
+        }
+        std::fs::write(
+            &path,
+            "[worker]\ndisplay_name = 'build-box'\nheartbeat_interval_ms = 'bad'\n",
+        )
+        .unwrap();
+        assert!(load_worker_deployment(&path).is_err());
+        assert_eq!(implicit().unwrap().as_deref(), Some("build-box"));
+        std::fs::write(&path, "[worker]\ndisplay_name = ''\n").unwrap();
+        assert_eq!(implicit().unwrap().as_deref(), Some(""));
+        assert!(valid_worker_display_name(&"é".repeat(64)));
+        assert!(!valid_worker_display_name(&"é".repeat(65)));
+        assert!(!valid_worker_display_name("build\0box"));
+    }
 
     #[test]
     fn worker_timing_uses_registered_deployment_values_and_defaults() {
