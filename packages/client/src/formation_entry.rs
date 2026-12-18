@@ -247,7 +247,7 @@ impl Client {
         mut call: impl AsyncFnMut(CallOptions) -> Result<T, ConnectError>,
     ) -> Result<Result<T, ConnectError>, ClientError> {
         retry_unavailable(deadline, async |deadline| {
-            let options = preparation_call_options(bearer, deadline)?;
+            let options = outer_deadline_call_options(bearer, deadline)?;
             let reply = timeout_at(deadline, call(options))
                 .await
                 .map_err(|_| ClientError::DeadlineExceeded)?;
@@ -410,8 +410,12 @@ impl PreparedFormationEntry {
                     )
                     || matches!(&command, Command::RestartMember(request) if request.fresh));
         let reply = retry_unavailable(self.deadline, async |deadline| {
-            let options = preparation_call_options(&self.bearer, deadline, opens_wait_reader)?
-                .with_header(FORMATION_PREPARATION_HEADER, self.proof.clone());
+            let options = if opens_wait_reader {
+                outer_deadline_call_options(&self.bearer, deadline)
+            } else {
+                call_options(&self.bearer, deadline)
+            }?
+            .with_header(FORMATION_PREPARATION_HEADER, self.proof.clone());
             let result = timeout_at(
                 deadline,
                 self.client.execute_formation_entry_with_options(
@@ -602,7 +606,7 @@ impl PreparedReportReader {
     }
 }
 
-fn preparation_call_options(
+fn outer_deadline_call_options(
     bearer: &HeaderValue,
     deadline: Instant,
 ) -> Result<CallOptions, ClientError> {
