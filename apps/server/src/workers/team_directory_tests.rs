@@ -667,6 +667,238 @@ async fn message_lookup_distinguishes_missing_submission_and_discarded_replies()
 }
 
 #[tokio::test]
+async fn message_prepare_rechecks_the_original_session_before_issuing_a_proof() {
+    use azami_formation::RunTransition;
+    use azami_protocol::{
+        FORMATION_PREPARATION_HEADER, MEMBER_OBSERVATION_UNAVAILABLE,
+        azami::v1::{
+            ExecuteFormationEntryRequest, PrepareFormationEntryRequest,
+            PrepareFormationEntryResponse, PrepareTeamMessage, SubmitTeamMessage,
+            execute_formation_entry_request::Command, prepare_team_message::Destination,
+        },
+        formation_entry::Intent,
+    };
+    use azami_storage::test_fixtures::fixture_message_preparation_count;
+    use sha2::{Digest as _, Sha256};
+
+    fn snapshot(
+        connections: &WorkerConnections,
+        generation: &str,
+        sequence: u64,
+        session: Option<&str>,
+        foreground: Option<String>,
+    ) {
+        let panes = session
+            .map(|session| ObservedPane {
+                pane_id: "a".into(),
+                session: (!session.is_empty())
+                    .then(|| ObservedSession {
+                        session_id: session.into(),
+                        foreground_launch: foreground,
+                        ..Default::default()
+                    })
+                    .into(),
+                ..Default::default()
+            })
+            .into_iter()
+            .collect();
+        connections
+            .report_observations(
+                "node",
+                ReportObservationsRequest {
+                    connection_generation: generation.into(),
+                    sequence,
+                    report: Some(report_observations_request::Report::Snapshot(Box::new(
+                        ObservationSnapshot {
+                            panes,
+                            ..Default::default()
+                        },
+                    ))),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+    }
+
+    let body = b"Message prepared only for its original session";
+    let digest: [u8; 32] = Sha256::digest(body).into();
+    async fn recorded(fixture: &Fixture) -> usize {
+        fixture
+            .transport
+            .storage
+            .read_run_events(&RunId("a".into()))
+            .await
+            .unwrap()
+            .into_iter()
+            .filter(|row| {
+                matches!(
+                    row.entry.event.transition,
+                    RunTransition::RecordMessage { .. }
+                )
+            })
+            .count()
+    }
+    type Update = fn(&WorkerConnections);
+    let cases: [(&str, Update, bool); 5] = [
+        (
+            "missing evidence",
+            |c| snapshot(c, "generation", 2, Some(""), None),
+            true,
+        ),
+        (
+            "new revision",
+            |c| snapshot(c, "generation", 2, Some("a"), Some("1".repeat(64))),
+            true,
+        ),
+        (
+            "new generation",
+            |c| {
+                c.connect(
+                    "node",
+                    "replacement",
+                    WorkerResources::default(),
+                    vec![WORKER_OBSERVATIONS_CAPABILITY.into()],
+                );
+                snapshot(c, "replacement", 1, Some("a"), None);
+            },
+            true,
+        ),
+        (
+            "different session",
+            |c| snapshot(c, "generation", 2, Some("b"), None),
+            false,
+        ),
+        (
+            "absent pane",
+            |c| snapshot(c, "generation", 2, None, None),
+            false,
+        ),
+    ];
+    for (label, update, retryable) in cases {
+        let fixture = Fixture::new().await;
+        fixture.seed("a", "owner").await;
+        fixture.observe(1, "a").await;
+        let prepare = async |session: &str| {
+            fixture
+                .rpc("WorkerService/PrepareFormationEntry", "directory-worker")
+                .body(
+                    encode_proto(&PrepareFormationEntryRequest {
+                        version: 1,
+                        route: i32::from(Intent::MessageWrite(digest).route() as u8).into(),
+                        team_id: "a".into(),
+                        pane_id: "a".into(),
+                        session_id: session.into(),
+                        payload_digest: Intent::MessageWrite(digest).payload_digest().to_vec(),
+                        message_write: Some(PrepareTeamMessage {
+                            destination: Some(Destination::OwnCoordinator(true)),
+                            body_sha256: digest.to_vec(),
+                            ..Default::default()
+                        })
+                        .into(),
+                        ..Default::default()
+                    })
+                    .unwrap(),
+                )
+                .send()
+                .await
+                .unwrap()
+        };
+        *fixture
+            .transport
+            .before_message_observation_recheck
+            .lock()
+            .unwrap() = Some(update);
+        let refused = prepare("a").await;
+        assert!(
+            !refused.headers().contains_key(FORMATION_PREPARATION_HEADER),
+            "{label}"
+        );
+        assert_eq!(
+            refused.status().as_u16(),
+            if retryable { 503 } else { 403 },
+            "{label}"
+        );
+        let refusal: serde_json::Value =
+            serde_json::from_str(&refused.text().await.unwrap()).unwrap();
+        assert_eq!(
+            refusal["message"],
+            if retryable {
+                MEMBER_OBSERVATION_UNAVAILABLE
+            } else {
+                "Member binding is no longer current"
+            },
+            "{label}"
+        );
+        assert_eq!(
+            fixture_message_preparation_count(&fixture.transport.storage)
+                .await
+                .unwrap(),
+            0,
+            "{label}"
+        );
+        assert_eq!(recorded(&fixture).await, 0, "{label}");
+
+        if !retryable {
+            continue;
+        }
+        if label == "missing evidence" {
+            // A retry after the gap must remain bound to A, even though
+            // the same pane now reports B. B has no seat in this Team.
+            fixture.observe(3, "b").await;
+            let wrong_session = prepare("a").await;
+            assert_eq!(wrong_session.status().as_u16(), 403);
+            let refusal: serde_json::Value =
+                serde_json::from_str(&wrong_session.text().await.unwrap()).unwrap();
+            assert_eq!(refusal["message"], "Member binding is no longer current");
+            let no_seat = prepare("b").await;
+            assert_eq!(no_seat.status().as_u16(), 403);
+            let refusal: serde_json::Value =
+                serde_json::from_str(&no_seat.text().await.unwrap()).unwrap();
+            assert_eq!(refusal["message"], "message_source_seat_required");
+            assert_eq!(
+                fixture_message_preparation_count(&fixture.transport.storage)
+                    .await
+                    .unwrap(),
+                0
+            );
+            fixture.observe(4, "a").await;
+        }
+
+        let ready = prepare("a").await.error_for_status().unwrap();
+        let proof = ready.headers()[FORMATION_PREPARATION_HEADER].clone();
+        let reply: PrepareFormationEntryResponse =
+            decode_proto(&ready.bytes().await.unwrap()).unwrap();
+        assert_eq!(
+            fixture_message_preparation_count(&fixture.transport.storage)
+                .await
+                .unwrap(),
+            1,
+            "{label}"
+        );
+        fixture
+            .rpc("WorkerService/ExecuteFormationEntry", "directory-worker")
+            .header(FORMATION_PREPARATION_HEADER, proof)
+            .body(
+                encode_proto(&ExecuteFormationEntryRequest {
+                    command: Some(Command::SubmitMessage(Box::new(SubmitTeamMessage {
+                        command_id: reply.message_command_id,
+                        body: body.to_vec(),
+                        ..Default::default()
+                    }))),
+                    ..Default::default()
+                })
+                .unwrap(),
+            )
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+        assert_eq!(recorded(&fixture).await, 1, "{label}");
+    }
+}
+
+#[tokio::test]
 async fn refused_message_submissions_release_preparation_capacity() {
     use azami_protocol::{
         FORMATION_PREPARATION_HEADER,
