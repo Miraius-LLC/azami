@@ -282,14 +282,15 @@ async fn manual_worker_is_detected_without_provider_metadata_or_stopping_it() {
         .unwrap();
     receipt.lock().unwrap();
     let manager = FakeManager::default();
-    assert!(receipt_running(&plan).unwrap());
+    let socket = saved_receipt_socket(&plan).unwrap();
+    assert!(receipt_running(&socket).unwrap());
     assert!(matches!(
         start(&paths, &manager).await,
         Err(Error::ForegroundWorker)
     ));
     assert!(manager.actions.borrow().is_empty());
     drop(receipt);
-    assert!(!receipt_running(&plan).unwrap());
+    assert!(!receipt_running(&socket).unwrap());
 }
 
 #[test]
