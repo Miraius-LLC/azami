@@ -23,7 +23,7 @@ use azami_client::{
 };
 use azami_config::{
     CredentialKeyring, CredentialScope, CredentialStore, CredentialTarget, ResolvedSettings,
-    load_worker_trust, worker_trust_path,
+    worker_trust_path,
 };
 
 use azami_i18n::{Language, MessageValue};
@@ -115,22 +115,37 @@ pub fn member_client(
 pub fn provisioned_ca(origin: &str) -> Result<Option<CaCertificates>, crate::TrustFailure> {
     let xdg = std::env::var_os("XDG_CONFIG_HOME");
     let home = std::env::var_os("HOME");
-    let Some(path) = worker_trust_path(
+    let path = worker_trust_path(
         xdg.as_deref().map(Path::new),
         home.as_deref().map(Path::new),
         origin,
-    ) else {
-        return Ok(None);
-    };
-    load_worker_trust(&path)
-        .map_err(|error| match error {
-            azami_config::CredentialError::ProtectedStorageUnsupported => {
-                crate::TrustFailure::ProtectedStorageUnsupported
-            }
-            _ => crate::TrustFailure::Load,
-        })?
-        .map(|pem| CaCertificates::from_pem(&pem).map_err(|_| crate::TrustFailure::Load))
-        .transpose()
+    );
+    #[cfg(windows)]
+    {
+        for slot in path
+            .into_iter()
+            .chain(azami_config::windows_worker_trust_path(origin))
+        {
+            azami_config::confirm_worker_trust_absent(&slot)
+                .map_err(|_| crate::TrustFailure::ProtectedStorageUnsupported)?;
+        }
+        Ok(None)
+    }
+    #[cfg(not(windows))]
+    {
+        let Some(path) = path else {
+            return Ok(None);
+        };
+        azami_config::load_worker_trust(&path)
+            .map_err(|error| match error {
+                azami_config::CredentialError::ProtectedStorageUnsupported => {
+                    crate::TrustFailure::ProtectedStorageUnsupported
+                }
+                _ => crate::TrustFailure::Load,
+            })?
+            .map(|pem| CaCertificates::from_pem(&pem).map_err(|_| crate::TrustFailure::Load))
+            .transpose()
+    }
 }
 
 fn formation_client(

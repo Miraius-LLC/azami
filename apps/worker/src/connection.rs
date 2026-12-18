@@ -268,6 +268,34 @@ pub async fn run_connection_with_persistent_receipts_and_connect(
     .await
 }
 
+/// Maintain an enrolled Windows generation without a provider or Delivery subscription.
+#[cfg(windows)]
+pub async fn run_foreground_worker(
+    client: &Client,
+    timing: WorkerTiming,
+    shutdown: impl Future<Output = ()>,
+    observe: impl Fn(WorkerLifecycle),
+) -> Result<(), ClientError> {
+    let stop = async {
+        shutdown.await;
+        observe(WorkerLifecycle::Stopping);
+    };
+    let result = run_connections(
+        client,
+        timing,
+        None,
+        stop,
+        (|_| {}, &observe),
+        async |_, _, _| Err(ClientError::ProtocolIncompatible),
+        (false, &HookReceiptQueue::default(), None, true),
+    )
+    .await;
+    if result.is_err() {
+        observe(WorkerLifecycle::Failed);
+    }
+    result
+}
+
 /// Run the managed delivery child. Its host owns durable receipt intake.
 pub async fn run_managed_connection(
     client: &Client,
@@ -284,7 +312,7 @@ pub async fn run_managed_connection(
         shutdown,
         (|_| {}, observe),
         deliver,
-        (true, &HookReceiptQueue::default(), Some(control)),
+        (true, &HookReceiptQueue::default(), Some(control), false),
     )
     .await
 }
@@ -321,7 +349,7 @@ async fn run_connection_inner(
     let result = tokio::select! {
         biased;
         result = run_connections(
-            client, timing, host, shutdown, (on_connected, &observe), deliver, (input_gate_enabled, &receipts, None),
+            client, timing, host, shutdown, (on_connected, &observe), deliver, (input_gate_enabled, &receipts, None, false),
         ) => result,
         result = intake => result,
     };
@@ -388,12 +416,15 @@ async fn run_connections(
         &DeliveryInputGate,
         Delivery,
     ) -> Result<(), ClientError>,
-    (input_gate_enabled, receipts, mut control): (
+    (input_gate_enabled, receipts, mut control, generation_only): (
         bool,
         &HookReceiptQueue,
         Option<ManagedConnection>,
+        bool,
     ),
 ) -> Result<(), ClientError> {
+    #[cfg(not(windows))]
+    let _ = generation_only;
     tokio::pin!(shutdown);
     let mut connected_once = false;
     let mut initial_wait_notified = false;
@@ -417,6 +448,13 @@ async fn run_connections(
     loop {
         let mut lifecycle_loss = false;
         let attempt = async {
+            #[cfg(windows)]
+            if generation_only {
+                return Ok((
+                    client.connect_foreground_worker(report.clone()).await?,
+                    None,
+                ));
+            }
             let reports_observations = host.is_some() || reports.is_some();
             let worker = if input_gate_enabled {
                 client
@@ -430,7 +468,7 @@ async fn run_connections(
                 client.connect_worker(report.clone()).await?
             };
             let subscription = worker.subscribe_deliveries().await?;
-            Ok::<_, ClientError>((worker, subscription))
+            Ok::<_, ClientError>((worker, Some(subscription)))
         };
         let connected = tokio::select! {
             biased;
@@ -439,7 +477,9 @@ async fn run_connections(
         };
         let failure = match connected {
             Ok((worker, subscription)) => {
-                observe(WorkerLifecycle::Subscribed);
+                if subscription.is_some() {
+                    observe(WorkerLifecycle::Subscribed);
+                }
                 #[cfg(unix)]
                 receipts.select_node(worker.node_id())?;
                 let mut observation_reports = if worker.supports_observations() {
@@ -585,7 +625,7 @@ async fn run_connections(
 
 async fn serve_connection(
     worker: &ConnectedWorker,
-    mut subscription: DeliverySubscription,
+    mut subscription: Option<DeliverySubscription>,
     timing: WorkerTiming,
     mut shutdown: Pin<&mut impl Future<Output = ()>>,
     renewed: &mut bool,
@@ -629,8 +669,9 @@ async fn serve_connection(
         }
     };
     let stop_receipts = Notify::new();
+    let forward_hook_receipts = subscription.is_some() && worker.supports_delivery_receipts();
     let receipts = async {
-        if worker.supports_delivery_receipts() {
+        if forward_hook_receipts {
             forward_receipts(&stop_receipts, receipt_slot, async |request| {
                 worker.record_delivery_receipt(request).await?;
                 observe(WorkerLifecycle::ReceiptRecorded);
@@ -672,7 +713,10 @@ async fn serve_connection(
             offer = async {
                 match queued.take() {
                     Some(offer) => Ok(Some(offer)),
-                    None => receive_compatible_offer(&mut subscription).await,
+                    None => match subscription.as_mut() {
+                        Some(subscription) => receive_compatible_offer(subscription).await,
+                        None => pending().await,
+                    },
                 }
             } => offer,
         };
@@ -702,7 +746,10 @@ async fn serve_connection(
             }
         };
         let interrupted = supervise_delivery(
-            async || receive_compatible_offer(&mut subscription).await,
+            async || match subscription.as_mut() {
+                Some(subscription) => receive_compatible_offer(subscription).await,
+                None => pending().await,
+            },
             |offer| defer_capacity_offer(worker, offer),
             stop,
             delivery.as_mut(),

@@ -4,7 +4,10 @@ mod credentials;
 mod explain;
 #[cfg(unix)]
 mod protected_file;
-#[cfg(not(unix))]
+#[cfg(windows)]
+#[path = "protected_file/windows.rs"]
+mod protected_file;
+#[cfg(not(any(unix, windows)))]
 #[path = "protected_file/unsupported.rs"]
 mod protected_file;
 mod resolve;
@@ -48,6 +51,12 @@ pub use worker_deployment::{
     WorkerDeployment, WorkerTiming, canonical_worker_origin, load_worker_origin, load_worker_trust,
     save_worker_origin, save_worker_trust, valid_worker_display_name, worker_display_name,
     worker_lease_timeout, worker_trust_path,
+};
+
+#[cfg(windows)]
+pub use worker_deployment::{
+    confirm_worker_trust_absent, lock_worker_origin, prepare_worker_origin,
+    windows_worker_state_directory, windows_worker_trust_path,
 };
 
 const SCHEMA_VERSION: i64 = 1;

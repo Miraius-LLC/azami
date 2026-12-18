@@ -40,7 +40,7 @@ use azami_config::{
     CLIENT_TOKEN_ENV, CredentialScope, CredentialSource, CredentialStore, CredentialTarget,
     Environment, FileLayer, Invocation, Origin, RemovalStatus, Resolved, ResolvedSettings,
     WORKER_PROVIDER_SOCKET_ENV, WorkerDeployment, load_worker_deployment, load_worker_origin,
-    resolve, resolve_worker, save_worker_origin, user_config_path,
+    resolve, resolve_worker, save_worker_origin,
 };
 #[cfg(any(unix, test))]
 use azami_plugin::{SessionId, TargetId, WorkerHost};
@@ -1963,7 +1963,15 @@ fn capture_config_environment_with<T>(
     prepare: impl FnOnce(Option<PathBuf>, Option<PathBuf>) -> Result<T, Failure>,
 ) -> Result<(T, Environment), Failure> {
     let xdg = read("XDG_CONFIG_HOME").map(PathBuf::from);
-    let home = read("HOME").map(PathBuf::from);
+    let home = read("HOME")
+        .or_else(|| {
+            if cfg!(windows) {
+                read("USERPROFILE")
+            } else {
+                None
+            }
+        })
+        .map(PathBuf::from);
     let prepared = prepare(xdg, home)?;
     Ok((prepared, Environment::capture(read)))
 }
@@ -2478,12 +2486,14 @@ async fn run_worker(
     worker_output: &mut worker_output::WorkerOutput,
 ) -> Result<(), Failure> {
     match &action {
-        WorkerCommand::Join { .. } => {
+        WorkerCommand::Join { code, .. } if !cfg!(windows) || !code => {
             Failure::require_local_protected_state("azami worker join --help")?;
         }
+        #[cfg(not(windows))]
         WorkerCommand::Recover { .. } => {
             Failure::require_local_protected_state("azami worker recover --help")?;
         }
+        #[cfg(not(windows))]
         WorkerCommand::Start => {
             Failure::require_local_protected_state("azami worker start --help")?;
         }
@@ -2498,10 +2508,23 @@ async fn run_worker(
         return worker_service::run(deployment, action, json, language).await;
     }
     let ((origin_path, xdg, home), environment) = capture_config_environment(|xdg, home| {
-        let origin_path = worker_origin_path(xdg.as_deref(), home.as_deref())
-            .ok_or_else(|| worker_failure(ClientError::InvalidConfiguration))?;
+        let origin_path = worker_origin_path(xdg.as_deref(), home.as_deref());
+        if origin_path.is_none()
+            && !(cfg!(windows)
+                && matches!(
+                    action,
+                    WorkerCommand::Pairing { .. } | WorkerCommand::Revoke { .. }
+                ))
+        {
+            return Err(worker_failure(ClientError::InvalidConfiguration));
+        }
         Ok((origin_path, xdg, home))
     })?;
+    let saved_origin_path = || {
+        origin_path
+            .as_deref()
+            .ok_or_else(|| worker_failure(ClientError::InvalidConfiguration))
+    };
     let local =
         LocalConfig::load(xdg.as_deref(), home.as_deref()).map_err(worker_config_failure)?;
     let socket_environment = std::env::var_os(WORKER_PROVIDER_SOCKET_ENV);
@@ -2588,7 +2611,7 @@ async fn run_worker(
                 })
                 .map_err(worker_config_failure)?;
             worker_pairing::join(
-                &origin_path,
+                saved_origin_path()?,
                 explicit_origin()?.origin().ascii_serialization(),
                 configured
                     .server_url
@@ -2600,7 +2623,8 @@ async fn run_worker(
             .await
         }
         WorkerCommand::Recover { .. } => {
-            let _lock = worker_pairing::lock_enrollment(&origin_path)?;
+            let origin_path = saved_origin_path()?;
+            let _lock = worker_pairing::lock_enrollment(origin_path)?;
             let origin = explicit_origin()?.origin().ascii_serialization();
             let client = enrolled_worker_client(&origin, unary_deadline_ms)?;
             // This authenticated handshake checks the saved credential
@@ -2609,7 +2633,7 @@ async fn run_worker(
                 .member_credential_exchange()
                 .await
                 .map_err(|error| enrolled_worker_failure(error, None))?;
-            save_worker_origin(&origin_path, &origin).map_err(Failure::WorkerOriginSaveFailed)?;
+            save_worker_origin(origin_path, &origin).map_err(Failure::WorkerOriginSaveFailed)?;
             if !json {
                 azami_cli::write_worker_recovery(io::stdout().lock(), language, &origin)
                     .map_err(Failure::OutputFailed)?;
@@ -2649,12 +2673,73 @@ async fn run_worker(
                 .write(io::stdout().lock(), json, language, &node, &origin, &[])
                 .map_err(Failure::OutputFailed)
         }
+        #[cfg(windows)]
+        WorkerCommand::Start => {
+            use std::io::IsTerminal as _;
+
+            let timing = timing()?;
+            if settings.worker_provider_socket.is_some() {
+                return Err(worker_failure(ClientError::InvalidConfiguration));
+            }
+            apply_saved_worker_origin(&mut settings, Some(saved_origin_path()?))?;
+            let origin = settings
+                .server_url
+                .as_ref()
+                .ok_or(Failure::WorkerEnrollmentMissing)?;
+            let client = enrolled_worker_client(origin.value.as_str(), unary_deadline_ms)?;
+            let notices = worker_notices::WorkerNotices::new(json, language);
+            let show_connection = azami_cli::worker_notices_enabled(
+                json,
+                io::stdout().is_terminal(),
+                io::stderr().is_terminal(),
+            );
+            build_identity::log("worker");
+            worker_output
+                .run(
+                    &notices,
+                    azami_worker::run_foreground_worker(
+                        &client,
+                        timing,
+                        worker_shutdown()?,
+                        |event| {
+                            notices.observe(event);
+                            // Use the bounded Worker output queue for the Windows
+                            // console, where the Unix terminal sink is unavailable.
+                            if show_connection
+                                && matches!(event, azami_worker::WorkerLifecycle::Connected)
+                                && let Some(notice) = azami_cli::WorkerDisplay::default().observe(
+                                    azami_cli::WorkerDisplayEvent::Connected,
+                                    std::time::Duration::ZERO,
+                                )
+                            {
+                                let mut text = Vec::new();
+                                azami_cli::write_worker_notice(&mut text, language, notice);
+                                let text = String::from_utf8_lossy(&text);
+                                if !text.is_empty() {
+                                    azami_worker::diagnostics::emit(
+                                        azami_worker::diagnostics::Priority::Important,
+                                        format_args!("{}", text.trim_end_matches('\n')),
+                                    );
+                                }
+                            }
+                        },
+                    ),
+                )
+                .await
+                .map_err(|error| {
+                    enrolled_worker_failure(
+                        error,
+                        deployment.is_none().then_some("azami worker start"),
+                    )
+                })
+        }
+        #[cfg(not(windows))]
         WorkerCommand::Start => {
             let timing = timing()?;
             #[cfg(unix)]
             let receipt_socket =
                 validated_receipt_socket_path(worker_failure(ClientError::InvalidConfiguration))?;
-            apply_saved_worker_origin(&mut settings, Some(&origin_path))?;
+            apply_saved_worker_origin(&mut settings, Some(saved_origin_path()?))?;
             let origin = settings
                 .server_url
                 .as_ref()
@@ -3060,8 +3145,14 @@ fn enrolled_worker_client(origin: &str, unary_deadline_ms: u64) -> Result<Client
     )
 }
 
+#[cfg(windows)]
+fn worker_origin_path(_: Option<&Path>, _: Option<&Path>) -> Option<PathBuf> {
+    azami_config::windows_worker_state_directory().map(|root| root.join("worker-origin"))
+}
+
+#[cfg(not(windows))]
 fn worker_origin_path(xdg: Option<&Path>, home: Option<&Path>) -> Option<PathBuf> {
-    user_config_path(xdg, home).map(|path| path.with_file_name("worker-origin"))
+    azami_config::user_config_path(xdg, home).map(|path| path.with_file_name("worker-origin"))
 }
 
 fn apply_saved_worker_origin<'a>(
@@ -3597,7 +3688,10 @@ mod config_environment_tests {
                 ..
             })
         ));
+        #[cfg(not(windows))]
         assert_eq!(keys, ["XDG_CONFIG_HOME", "HOME"]);
+        #[cfg(windows)]
+        assert_eq!(keys, ["XDG_CONFIG_HOME", "HOME", "USERPROFILE"]);
     }
 }
 
