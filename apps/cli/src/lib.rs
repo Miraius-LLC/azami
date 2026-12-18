@@ -1411,11 +1411,10 @@ pub fn uninstall_agent_hooks(
     hook_settings::apply_agent_hooks(codex_socket, false, None)
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod hook_install_tests {
     use super::hook_settings::receipt_hook_command;
 
-    #[cfg(unix)]
     #[test]
     fn generated_hook_quotes_its_path_and_tolerates_a_missing_binary() {
         use std::{os::unix::fs::PermissionsExt as _, process::Command};
