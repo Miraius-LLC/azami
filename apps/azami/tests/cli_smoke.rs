@@ -145,8 +145,10 @@ fn assert_install_skips_disabled_legacy_role_in_workspace(
         error["message"]
             .as_str()
             .unwrap()
+            .replace("\\\\", "\\")
             .replace('\\', "/")
-            .contains(".claude/skills/azami-member")
+            .contains(".claude/skills/azami-member"),
+        "{error}"
     );
 }
 
