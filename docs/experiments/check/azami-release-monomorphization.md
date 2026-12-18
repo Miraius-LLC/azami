@@ -188,6 +188,14 @@ available. Rerun the warm-up to completion before timing any sample.
 
 ## Follow-up conditions
 
+The comparison order and initial decision rule were drafted in the working
+tree on 2026-12-19 before the first timed attempt. There is no independently
+timestamped copy of that draft. The candidate commit `64d50cb2` contains
+only code. The first Git record containing the rule, results and decision
+is `d32c6c56` at 01:44:14 JST, after the measurements. The retained Cargo
+and perf logs establish the execution order but do not establish when the
+decision rule was written. Treat these results as exploratory.
+
 The host was 99.6% idle in a two-second observation immediately before
 restarting. A later coordination notice confirmed another reserved
 measurement began during this run. The coordinator stopped the first A1
@@ -224,13 +232,16 @@ all five samples.
 
 The candidate reduced the whole ELF by **38,352 bytes (0.071%)** and
 `.text` by **48,448 bytes (0.159%)**. User-mode retired instructions fell
-**0.746%** for A2/B1 and **0.767%** for B2/A3. The A1/A2 instruction spread
-was **0.0068%**. Wall-time differences were **+4.54 s** and **−0.79 s**,
+**0.746%** for A2/B1 and **0.767%** for B2/A3. The registered A1/A2
+instruction spread was **0.0068%**. The full baseline range including A3 was
+**0.043%**, calculated as (maximum minus minimum) divided by the minimum.
+Wall-time differences were **+4.54 s** and **−0.79 s**,
 both within the **16.95 s** A1/A2 spread and in opposite directions.
 This run does not establish a wall-time improvement. Instruction counts
 measure the matched warm build and its child processes. They do not
-attribute all savings to one function or generalize to the cold build,
-a distinct hardware target, or the `dist` profile.
+attribute all savings to one function. The scope is the warm x86-64 GNU/Linux
+`cargo build --release` build. This follow-up did not measure the `dist`
+profile, other operating systems, or a cold baseline/candidate comparison.
 
 Both revisions ran the same 66 azami-client library tests. Each had
 **65 passed, 0 failed, 1 ignored** and exit 0. The ignored test is an opt-in
@@ -284,6 +295,9 @@ matched baseline before making size or performance claims about another
 architecture or packaged profile.
 
 ## Queued rerun preregistration
+
+The confirmation order and adoption threshold were committed before
+confirmation in `a3f58431` on 2026-12-19 at 01:53:40 JST.
 
 The production `azami` binary has two explicit `Runtime::block_on` call
 sites, both in `apps/azami/src/main.rs`. The call at line 113 handles all
