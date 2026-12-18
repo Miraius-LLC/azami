@@ -4,7 +4,6 @@ use std::{
     collections::BTreeMap,
     fs::{self, OpenOptions},
     net::TcpListener,
-    os::windows::fs::OpenOptionsExt as _,
     path::{Path, PathBuf},
     process::{ExitStatus, Stdio},
     sync::{
