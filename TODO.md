@@ -27,6 +27,7 @@ The [release roadmap](docs/roadmap/v0-0-3.md) gives the scope and order.
 
 ## Later releases
 
+- [ ] Track zbus 6 support in the Linux Secret Service provider. Close when the provider moves to zbus 6 and the three RustSec ignores can be removed.
 - [ ] Record live acceptance for `azami setup` and approval-code registration
   against a Server on a different machine. On macOS, verify combined
   registration stores the Operator credential in the native Keychain and
