@@ -159,6 +159,13 @@ impl MigrationConnection {
             set_busy_timeout(&mut transaction, deadline).await
         })
         .await;
+        let result = result.and_then(|()| {
+            if deadline.is_some_and(|deadline| deadline <= Instant::now()) {
+                return Err(MigrationFailure::StartupTimeout);
+            }
+            Ok(())
+        });
+        // Finish commit or rollback once started so its outcome is known.
         match result {
             Ok(()) => transaction.commit().await.map_err(failed),
             Err(failure) => {
@@ -380,6 +387,143 @@ async fn rejects_a_restore_missing_the_applied_ledger_table() {
 
 #[cfg(test)]
 #[tokio::test]
+async fn fresh_sqlite_expiry_rolls_back_after_the_first_schema_write() {
+    use std::{
+        future::{Future, poll_fn},
+        sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+            mpsc,
+        },
+        task::Poll,
+        time::Duration,
+    };
+    use tokio::{sync::Notify, time::sleep_until};
+
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("fresh.sqlite");
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "The test must drive the connection with the SQLite hooks."
+    )]
+    let pool = sqlx::sqlite::SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect(&format!("sqlite://{}?mode=rwc", path.display()))
+        .await
+        .unwrap();
+    let mut observer =
+        SqliteConnection::connect_with(&sqlx::sqlite::SqliteConnectOptions::new().filename(path))
+            .await
+            .unwrap();
+
+    let written = Arc::new(AtomicBool::new(false));
+    let paused = Arc::new(Notify::new());
+    let rolled_back = Arc::new(Notify::new());
+    let (release_write, blocked_write) = mpsc::channel();
+    let (release_rollback, blocked_rollback) = mpsc::channel();
+    let mut connection = pool.acquire().await.unwrap();
+    {
+        let mut handle = connection.lock_handle().await.unwrap();
+        handle.set_update_hook({
+            let written = Arc::clone(&written);
+            move |update| {
+                // The metadata row can only be written after CREATE TABLE.
+                if update.table == "azami_ledger_compatibility" {
+                    written.store(true, Ordering::Relaxed);
+                }
+            }
+        });
+        handle.set_progress_handler(1, {
+            let paused = Arc::clone(&paused);
+            move || {
+                if written.swap(false, Ordering::Relaxed) {
+                    paused.notify_one();
+                    let _ = blocked_write.recv();
+                }
+                true
+            }
+        });
+        handle.set_rollback_hook({
+            let rolled_back = Arc::clone(&rolled_back);
+            move || {
+                rolled_back.notify_one();
+                let _ = blocked_rollback.recv();
+            }
+        });
+    }
+    drop(connection);
+
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let migration = migrate(&pool, Some(deadline));
+    tokio::pin!(migration);
+    tokio::select! {
+        result = &mut migration => panic!("migration returned before writing the schema: {result:?}"),
+        () = paused.notified() => {}
+    }
+    tokio::select! {
+        result = &mut migration => panic!("migration returned while the write was paused: {result:?}"),
+        () = sleep_until(deadline) => {}
+    }
+    release_write.send(()).unwrap();
+    let early_result = tokio::select! {
+        biased;
+        result = &mut migration => Some(result),
+        () = rolled_back.notified() => {
+            poll_fn(|cx| Poll::Ready(match migration.as_mut().poll(cx) {
+                Poll::Ready(result) => Some(result),
+                Poll::Pending => None,
+            })).await
+        }
+    };
+    release_rollback.send(()).unwrap();
+    assert!(
+        early_result.is_none(),
+        "migration returned before SQLite finished rollback: {early_result:?}"
+    );
+    assert_eq!(migration.await, Err(MigrationFailure::StartupTimeout));
+    let objects: Vec<String> =
+        sqlx::query_scalar("SELECT name FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*'")
+            .fetch_all(&mut observer)
+            .await
+            .unwrap();
+    assert!(objects.is_empty(), "{objects:?}");
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn sqlite_startup_inspects_objects_committed_by_the_previous_writer() {
+    use std::time::Duration;
+
+    let directory = tempfile::tempdir().unwrap();
+    let pool = connect(&format!(
+        "sqlite://{}?mode=rwc",
+        directory.path().join("occupied.sqlite").display()
+    ))
+    .await
+    .unwrap();
+    let mut writer = pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
+    sqlx::query("CREATE VIEW other_application AS SELECT 42 AS value")
+        .execute(&mut *writer)
+        .await
+        .unwrap();
+    let migration = migrate(&pool, Some(Instant::now() + Duration::from_secs(5)));
+    tokio::pin!(migration);
+    tokio::select! {
+        result = &mut migration => panic!("migration completed while the writer held the lock: {result:?}"),
+        () = tokio::time::sleep(Duration::from_millis(100)) => {}
+    }
+    writer.commit().await.unwrap();
+    assert_eq!(migration.await, Err(MigrationFailure::UnrecognizedLedger));
+    let objects: Vec<String> =
+        sqlx::query_scalar("SELECT name FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*'")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert_eq!(objects, ["other_application"]);
+}
+
+#[cfg(test)]
+#[tokio::test]
 async fn sqlite_additive_startup_refuses_the_previous_image() {
     let directory = tempfile::tempdir().unwrap();
     let url = format!(
@@ -392,7 +536,8 @@ async fn sqlite_additive_startup_refuses_the_previous_image() {
         &MIGRATIONS,
         migrate_with,
         "BEGIN IMMEDIATE",
-        "SELECT 1"
+        "SELECT 1",
+        false
     );
 }
 

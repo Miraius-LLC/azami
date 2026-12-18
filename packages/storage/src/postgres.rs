@@ -847,7 +847,8 @@ mod tests {
             &MIGRATIONS,
             migrate_with,
             "BEGIN",
-            "LOCK TABLE azami_old IN ACCESS EXCLUSIVE MODE"
+            "LOCK TABLE azami_old IN ACCESS EXCLUSIVE MODE",
+            true
         );
         pool.close().await;
         sqlx::query("DROP DATABASE azami_additive_startup")

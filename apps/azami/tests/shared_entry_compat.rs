@@ -5491,6 +5491,10 @@ async fn check_open_wait_body_race(change: &'static str) {
         .await
         .unwrap();
     let url = format!("sqlite://{}", path.display());
+    // Exercise the Task wait race without including startup migrations.
+    Storage::open_ledger(&url, azami_storage::MigrationMode::Explicit)
+        .await
+        .expect("fixture Ledger migration");
     let (fixture, mut worker, herdr) = seated_fixture(binary, Some(&url), None).await;
     successful_member(&fixture, binary, PANE, CREATE, None).await;
     successful_member(&fixture, binary, REVIEW_PANE, WRITE, Some(REPORT)).await;
