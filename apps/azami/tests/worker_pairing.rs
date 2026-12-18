@@ -1,14 +1,9 @@
-#[cfg(not(unix))]
-#[path = "support/child.rs"]
-mod child;
-#[cfg(unix)]
 #[path = "support/pairing_terminal.rs"]
 mod pairing_terminal;
 
-#[cfg(not(unix))]
-use child::finish;
 #[cfg(unix)]
-use pairing_terminal::{Terminal, finish};
+use pairing_terminal::Terminal;
+use pairing_terminal::finish;
 use std::{
     io::Write as _,
     process::{Command, Stdio},
