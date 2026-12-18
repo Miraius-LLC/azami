@@ -39,10 +39,6 @@ The [release roadmap](docs/roadmap/v0-0-3.md) gives the scope and order.
   legacy path in N+1 after the Server, Workers, and CLIs have upgraded and
   unused inputs have expired or been revoked. Follow
   [ADR 0003](docs/adr/0003-protocol-transport-and-auth.md#rpc-and-request-retirement).
-- [ ] Measure the shared test RAM disk for SQLite-heavy checks on macOS.
-  Close when an A/A baseline and the before-and-after comparison are recorded
-  in [experiments](docs/experiments/README.md) with an adoption decision.
-  Machines without the tool and CI keep using the current disk.
 - [ ] Retire legacy `member rebind` targets in two releases. In release N,
   issue eight-digit references and keep accepting coordinator `rebind-v1-…`
   and Operator `rebind-owner-v1-…` targets. After the Server, Workers, and

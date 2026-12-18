@@ -34,6 +34,8 @@ Cross-workspace checks, CI, and build and test costs.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-18 | Latency | Compare SSD and APFS RAM-backed SQLite test Ledgers | Declined | RAM shortened the four tests by 4.1% in paired median and increased median end-to-end time from 0.485 s to 2.211 s. | [Record](../check/sqlite-test-ramdisk.md#results) |
+| 2026-12-18 | Diagnosis | Count SQLite sync work on SSD under production load | Declined | Both SSD passes counted 1,380 fsync calls and zero full or data-only syncs, with aggregate sync shares below 8%. | [Record](../check/sqlite-test-ramdisk.md#ssd-sync-count-follow-up) |
 | 2026-12-07 | CI time | Reuse workspace build outputs through Actions cache | Declined | The observed cache path did not avoid recompilation after a fresh checkout. | [Record](../decisions/reuse-workspace-build-outputs-in-actions.md) |
 | 2026-12-07 | CI time | Share the Rust cache across CI jobs | Declined | Neither pair cleared the decision threshold. Revisit if default-branch and pull-request restore data show a material gap in cache hits. | [Record](../decisions/share-the-rust-cache-across-ci-jobs.md) |
 
@@ -59,6 +61,8 @@ Cross-workspace checks, CI, and build and test costs.
 
 ## Revisit conditions
 
+- **Compare SSD and APFS RAM-backed SQLite test Ledgers** — Repeat the same test pass if sync becomes a materially larger share or a shared RAM volume can amortize its setup cost within the measured check. ([Record](../check/sqlite-test-ramdisk.md#results))
+- **Count SQLite sync work on SSD under production load** — Reopen if the same SSD pass shows expensive syncs or an aggregate sync share of at least 10%. ([Record](../check/sqlite-test-ramdisk.md#ssd-sync-count-follow-up))
 - **Baseline the existing CI and local workspace check stages** — Compare a matched candidate only after measuring same-SHA A/A spread for the complete required check. ([Record](../check/ci-stage-baseline-2026-12-15.md#preregistration))
 - **Diagnose the Rust job timeout during Docker cleanup** — If force-removal recurs, collect Docker daemon and host I/O evidence before testing a shutdown change. ([Record](../check/ci-stage-baseline-2026-12-15.md#rust-job-timeout-follow-up))
 - **Refresh the develop CI stage baseline** — Measure same-SHA A/A with fixed coverage, then require the candidate's median Rust job wall reduction to clear both 10% and the measured A/A spread. ([Record](../check/ci-stage-baseline-refresh.md))
