@@ -2143,7 +2143,33 @@ async fn check_message_send(database: Option<&str>) {
                 )
             })
             .count();
-        let rpc_calls = trace.take().len();
+        let paths = trace.take();
+        let rpc_calls = paths.len();
+        if label == "observation-gate" {
+            assert_eq!(paths, [PREPARE_ENTRY, PREPARE_ENTRY, EXECUTE_ENTRY]);
+        }
+        if label == "submit-committed" {
+            // After losing Submit's response, check the RPC order and
+            // verify that the result carries the recorded Command ID.
+            assert_eq!(
+                paths,
+                [PREPARE_ENTRY, EXECUTE_ENTRY, PREPARE_ENTRY, EXECUTE_ENTRY]
+            );
+            assert_eq!(
+                entries[before..]
+                    .iter()
+                    .find(|entry| matches!(
+                        entry.entry.event.transition,
+                        azami_formation::RunTransition::RecordMessage { .. }
+                    ))
+                    .unwrap()
+                    .entry
+                    .command_id
+                    .as_deref()
+                    .unwrap(),
+                outcome["result"]["command_id"].as_str().unwrap(),
+            );
+        }
         eprintln!(
             "MESSAGE_SWAP {label} exit={:?} code={} recorded={recorded} rpc={rpc_calls}",
             exit.code(),
@@ -7964,6 +7990,53 @@ async fn prepared_report_reads_resume_after_a_worker_disconnect_before_execute()
             assert_eq!(result["result"]["body"], REPORT);
         }
     }
+    stop(&mut worker).await;
+    stop(&mut fixture.server).await;
+    herdr.abort();
+}
+
+#[tokio::test]
+async fn message_prepare_keeps_observation_unavailability_at_the_invocation_deadline() {
+    let binary = Path::new(CURRENT);
+    let (mut fixture, mut worker, herdr) = credential_fixture().await;
+
+    // Refuse every preparation in the proxy so expiry does not race an
+    // observation update. Leave time for startup and several attempts
+    // within the fixture's outer ten-second process timeout.
+    std::fs::write(
+        fixture.directory.path().join("config/azami/config.toml"),
+        format!(
+            "version = 1\nserver_url = {:?}\n[client]\nunary_deadline_ms = 5000\n",
+            fixture.origin
+        ),
+    )
+    .unwrap();
+    let trace = fixture.trace.as_ref().unwrap();
+    trace.take();
+    trace.refuse(PREPARE_ENTRY, OBSERVATION_UNAVAILABLE, true);
+
+    let (status, report) = fixture
+        .invoke_from(
+            binary,
+            REVIEW_PANE,
+            &["message", "write", "coordinator", "--team", TEAM],
+            Some(MESSAGE_BODY),
+            false,
+        )
+        .await;
+    assert_eq!(status.code(), Some(8), "{report}");
+    assert_eq!(report["code"], "client_unavailable");
+    assert_eq!(
+        report["diagnostic"]["reason"],
+        "member_observation_unavailable"
+    );
+    assert_eq!(report["retry_safe"], true);
+    let attempts = trace.take();
+    assert!(
+        attempts.len() > 1 && attempts.iter().all(|path| *path == PREPARE_ENTRY),
+        "{attempts:?}"
+    );
+
     stop(&mut worker).await;
     stop(&mut fixture.server).await;
     herdr.abort();

@@ -140,6 +140,8 @@ pub(crate) struct WorkerTransport {
     pub(crate) lifecycle: Arc<RunLifecycle>,
     members: Mutex<MemberCredentials>,
     formation_preparations: Mutex<formation_entry::FormationPreparations>,
+    #[cfg(test)]
+    before_message_observation_recheck: Mutex<Option<fn(&WorkerConnections)>>,
     managed_launches: Mutex<managed_restart::ManagedLaunches>,
     lifetimes: ServerCredentialLifetimes,
     delivery_input_timing: DeliveryInputTiming,
@@ -164,6 +166,8 @@ impl WorkerTransport {
             connections: Arc::new(WorkerConnections::new(lease_timeout)),
             members: Mutex::default(),
             formation_preparations: Mutex::default(),
+            #[cfg(test)]
+            before_message_observation_recheck: Mutex::default(),
             managed_launches: Mutex::default(),
             lifetimes,
             delivery_input_timing: DeliveryInputTiming::default(),

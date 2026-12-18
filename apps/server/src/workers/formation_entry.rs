@@ -596,8 +596,19 @@ impl WorkerTransport {
                         Ok((placement.clone(), observation))
                     },
                     |placement, observation, command_id, announcement| {
+                        #[cfg(test)]
+                        if let Some(update) = self
+                            .before_message_observation_recheck
+                            .lock()
+                            .unwrap()
+                            .take()
+                        {
+                            update(&self.connections);
+                        }
                         if self.formation_observation(&binding)?.as_ref() != Some(&observation) {
-                            return Err(super::member_binding_rejected());
+                            return Err(ConnectError::unavailable(
+                                azami_protocol::MEMBER_OBSERVATION_UNAVAILABLE,
+                            ));
                         }
                         let mut scope = scope.clone();
                         scope.team = Some(placement.seat.run.0.clone());
