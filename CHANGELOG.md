@@ -4,6 +4,9 @@
 
 ## Unreleased
 
+- **See Member seats first in `team show`.** The terminal view lists Member seats before Receipt history, so long-running Teams show who sits where without scrolling. JSON output is unchanged.
+- **Get the right next step for an untrusted Worker config directory.** The systemd external-ancestor diagnostic tells you to ask an administrator when the unit is already registered, and to choose a trusted `XDG_CONFIG_HOME` before registering.
+
 - **Install on Linux with mise.** The getting-started guide installs the published x86-64 Linux build through mise's GitHub backend with an explicit version. Homebrew remains the macOS channel. See [getting started](docs/getting-started.md).
 
 - **Run workspace checks on native Windows.** The MSVC build runs shared CLI, RPC, and SQLite tests, including real child-process and path handling. See [native Windows verification](docs/development.md#verify-on-native-windows). Release distribution remains on Linux and macOS.
