@@ -469,6 +469,7 @@ fn member_verification_has_localized_value_free_guidance_and_parseable_commands(
         );
         assert_eq!(localized.retry_safe, retry_safe);
         let parsed = crate::Cli::try_parse_from(next.split_whitespace());
+        // The guidance for native Worker verification names its Unix service command.
         if !cfg!(any(target_os = "macos", target_os = "linux")) && next == "azami worker status" {
             assert_eq!(
                 parsed.err().unwrap().kind(),

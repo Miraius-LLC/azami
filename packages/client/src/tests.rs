@@ -352,6 +352,8 @@ async fn worker_startup_treats_refused_connection_and_http_503_as_temporary() {
         else {
             panic!("a Server that is not ready must not establish a Worker generation");
         };
+        // On Windows the closed port can consume the entire connect budget
+        // before a refusal arrives. The HTTP 503 still has to be Unavailable.
         if cfg!(windows) && origin == &unavailable_origin {
             assert!(
                 matches!(
