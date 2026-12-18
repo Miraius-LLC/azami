@@ -134,8 +134,9 @@ substitute for explicit consent.
 
 #### Scenario: Input ends during interactive setup
 
-- **WHEN** the input terminal disconnects or the person sends end-of-input on the checklist, review, Server URL prompt, or registration role prompt
-- **THEN** setup exits with a nonzero status and explains how to restart from a terminal
+- **WHEN** the terminal disconnects during setup input or while setup prepares the registration choices, or the person presses Ctrl+D on the checklist or review or at an empty Server URL or registration role prompt
+- **THEN** setup exits with a nonzero status and explains how to restart when it can still write to the terminal
+- **AND** if a component or preference save has already failed, setup keeps the installation failure's exit status
 - **AND** an incomplete line does not confirm a Server or select a role
 - **AND** setup applies nothing before confirmation and preserves components already installed after confirmation
 - **AND** the person can still explicitly skip optional registration

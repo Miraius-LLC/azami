@@ -385,6 +385,73 @@ fn setup_stops_if_the_input_terminal_disconnects_on_the_checklist_or_review() {
 }
 
 #[test]
+fn setup_handles_a_shared_pty_disconnect_during_registration_inspection() {
+    use std::net::TcpListener;
+
+    use rustix::event::{PollFd, PollFlags, Timespec, poll};
+
+    for (broken_hooks, exit_code) in [(false, 2), (true, 5)] {
+        let root = tempfile::tempdir().unwrap();
+        let config = root.path().join("config/azami");
+        fs::create_dir_all(&config).unwrap();
+        fs::write(
+            config.join("config.toml"),
+            "version = 1\n[client]\nunary_deadline_ms = 2000\n",
+        )
+        .unwrap();
+        let settings = root.path().join("home/.codex/hooks.json");
+        if broken_hooks {
+            fs::create_dir_all(settings.parent().unwrap()).unwrap();
+            fs::write(&settings, "not JSON").unwrap();
+        }
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let origin = format!("https://{}", listener.local_addr().unwrap());
+        let (mut terminal, mut child) = spawn_setup(
+            env(root.path(), &["codex"])
+                .env("AZAMI_SERVER_URL", &origin)
+                .env("AZAMI_TOKEN", "fixture-operator-token")
+                .args(["--lang", "en", "setup", "--agent", "codex"]),
+        );
+        terminal.wait_output(&mut child, "Esc Cancel");
+        review(&mut terminal, &mut child, "en");
+        terminal.send(b"\r");
+        terminal.wait_output(&mut child, &origin);
+        terminal.send(b"\r");
+
+        // The probe reaches TLS only after the URL was confirmed. Keep it
+        // pending until the PTY shared by stdin and stderr is gone.
+        let mut fds = [PollFd::new(&listener, PollFlags::IN)];
+        let deadline = Timespec {
+            tv_sec: 5,
+            tv_nsec: 0,
+        };
+        if poll(&mut fds, Some(&deadline)).unwrap() == 0 {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("setup did not inspect the confirmed server");
+        }
+        let (connection, _) = listener.accept().unwrap();
+        drop(terminal);
+        drop(connection);
+        drop(listener);
+
+        let result = pairing_terminal::finish(child);
+        // The diagnostic cannot be read back through a disconnected PTY.
+        assert_eq!(result.status.code(), Some(exit_code), "{result:?}");
+        assert!(
+            root.path()
+                .join("home/.agents/skills/azami-member/SKILL.md")
+                .is_file()
+        );
+        assert!(settings.is_file());
+        if broken_hooks {
+            assert_eq!(fs::read_to_string(settings).unwrap(), "not JSON");
+        }
+        assert!(!root.path().join("data/azami/credentials").exists());
+    }
+}
+
+#[test]
 fn setup_stops_on_eof_at_each_input_prompt() {
     for (stage, marker) in [
         ("checklist", "Esc Cancel"),
