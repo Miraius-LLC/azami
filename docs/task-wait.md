@@ -18,9 +18,12 @@ Azami saves the last successfully printed Report position on this machine,
 separately for each Server, Team, seat and Report filter. The Server must
 confirm the history through that position. If it cannot, wait reads from
 the beginning. For large Reports use the displayed body-read command.
-An unavailable local store or an older Server can cause a Report to repeat.
-Use the displayed continuation command to resume from a Report even if Azami
-could not save its position. A new conversation with a new seat binding starts
+If Azami cannot save the position, it prints a notice on stderr. Use the
+displayed `--after` continuation command to avoid reading the same Report again.
+If your HOME is writable by other users, set `XDG_STATE_HOME` to a safe absolute
+path outside HOME to restore automatic continuation. Use a directory you own
+whose path cannot be changed by other users. An older Server can also cause a
+Report to repeat. A new conversation with a new seat binding starts
 from the beginning. After a restart that restores the binding, use
 `--after=0` to replay.
 Use `--after=0` to replay from the beginning without updating the saved

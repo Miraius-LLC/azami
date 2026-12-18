@@ -1791,6 +1791,18 @@ impl Failure {
                 "cli-error-service-recovery-required",
                 vec![("path", MessageValue::Text(path))],
             )),
+            Self::Service(ServiceFailure::DirectoryWritable { path }) => Some((
+                "cli-error-service-directory-writable",
+                vec![("path", MessageValue::Text(path))],
+            )),
+            Self::Service(ServiceFailure::DirectoryNotPrivate { path }) => Some((
+                "cli-error-service-directory-not-private",
+                vec![("path", MessageValue::Text(path))],
+            )),
+            Self::Service(ServiceFailure::ConfigurationAncestorUnsafe { path }) => Some((
+                "cli-error-service-configuration-ancestor-unsafe",
+                vec![("path", MessageValue::Text(path))],
+            )),
             Self::RunWrite {
                 error:
                     ClientError::OutcomeUnknown
@@ -2302,6 +2314,12 @@ pub enum ServiceFailure {
     ReceiptSocketPathTooLong { path: String, saved: bool },
     #[error("service definition conflict")]
     DefinitionConflict,
+    #[error("other users can write to the service directory {path}")]
+    DirectoryWritable { path: String },
+    #[error("the service directory {path} is not private")]
+    DirectoryNotPrivate { path: String },
+    #[error("the service configuration ancestor {path} is unsafe")]
+    ConfigurationAncestorUnsafe { path: String },
     #[error("service start failed")]
     StartFailed,
     #[error("service stop timed out")]
@@ -2340,6 +2358,9 @@ impl ServiceFailure {
             Self::WorkerPathEmpty => "service_worker_path_empty",
             Self::DefinitionConflict => "service_definition_conflict",
             Self::ReceiptSocketPathTooLong { .. } => "worker_receipt_socket_path_too_long",
+            Self::DirectoryWritable { .. } => "service_directory_writable",
+            Self::DirectoryNotPrivate { .. } => "service_directory_not_private",
+            Self::ConfigurationAncestorUnsafe { .. } => "service_configuration_ancestor_unsafe",
             Self::ExecutableUnavailable { .. } => "service_executable_unavailable",
             Self::StartFailed => "service_start_failed",
             Self::StopTimeout => "service_stop_timeout",

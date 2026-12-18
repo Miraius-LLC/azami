@@ -23,6 +23,21 @@ Server installation SHALL default to Linux user units with linger or macOS Launc
 - **WHEN** the user manager is unavailable or a service definition cannot be verified as unchanged and owned
 - **THEN** the operation fails with actionable typed guidance without replacing files or stopping foreign processes
 
+#### Scenario: A Worker service directory is writable by other users
+
+- **WHEN** Worker install or status rejects an owned service-path ancestor with group or other write permission
+- **THEN** the CLI SHALL identify the rejected directory and suggest removing write permissions without granting read or traversal access
+
+#### Scenario: A Linux Worker configuration ancestor owned by another user is unsafe
+
+- **WHEN** Worker install or status rejects an ancestor outside HOME that the caller does not own
+- **THEN** the CLI SHALL identify that directory and direct the caller to the administrator or a trusted absolute `XDG_CONFIG_HOME`
+
+#### Scenario: Worker state allows access by other users
+
+- **WHEN** Worker install or status rejects the caller's Worker state directory for group or other permissions
+- **THEN** the CLI SHALL identify the directory and explain that it needs owner-only access, mode `0700`
+
 #### Scenario: Repeat installation
 
 - **WHEN** an identical owned service is already installed
