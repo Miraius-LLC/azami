@@ -92,6 +92,13 @@ create or write SHALL reconcile through the existing recorded-command path.
 - **AND** it returns an existing receipt or submits the original body once more only if the lookup confirms a still-open preparation
 - **AND** an unavailable or unauthorized lookup leaves the outcome unknown
 
+#### Scenario: Refresh evidence during Member Message preparation
+
+- **WHEN** the second observation of the authorized binding during Member Message preparation lacks current evidence or confirms the same session with a different generation or revision
+- **THEN** the Server rolls back the reservation and returns observation unavailability without issuing a proof
+- **AND** the client uses its existing preparation retry within the original deadline for the original binding
+- **AND** a known different session, a pane known absent from the current snapshot, or a denial of authority remains a rejection
+
 #### Scenario: Resume a write proven not to have executed
 
 - **WHEN** a transient connection failure proves the request was unsent, or an authenticated typed refusal proves execution did not start
