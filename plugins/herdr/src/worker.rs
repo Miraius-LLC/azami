@@ -1543,38 +1543,69 @@ mod tests {
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    #[test]
-    fn reads_the_target_process_config_directory() {
-        use std::io::{BufRead as _, BufReader};
-        use std::process::Stdio;
+    const CLAUDE_FIXTURE_CHILD: &str = "AZAMI_TEST_HERDR_CLAUDE_CHILD";
 
-        let dir = tempfile::tempdir_in("/tmp").unwrap();
-        let config = dir.path().join("Claude test config");
-        let mut child = std::process::Command::new("/bin/sh")
-            .args(["-c", "echo ready; read -r ignored"])
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn claude_fixture_child() {
+        use std::io::Write as _;
+
+        if std::env::var_os(CLAUDE_FIXTURE_CHILD).is_some() {
+            println!("Claude fixture ready");
+            std::io::stdout().flush().unwrap();
+            // Keep the child (and its environment) available until the parent
+            // closes the pipe after checking it.
+            assert_eq!(std::io::stdin().read_line(&mut String::new()).unwrap(), 0);
+        }
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn spawn_claude_fixture(config: &Path) -> std::process::Child {
+        use std::io::{BufRead as _, BufReader};
+        use std::process::{Command, Stdio};
+
+        // macOS SIP can hide the environment of a system shell from sysctl.
+        // Use this user-built executable to exercise the real process lookup.
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "worker::tests::claude_fixture_child",
+                "--nocapture",
+            ])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .env_clear()
-            .env("HOME", dir.path())
-            .env("CLAUDE_CONFIG_DIR", &config)
+            .env(CLAUDE_FIXTURE_CHILD, "1")
+            .env("CLAUDE_CONFIG_DIR", config)
             .env("CLAUDE_CODE_SESSION_ID", "old-session")
             .spawn()
             .unwrap();
-        let mut ready = String::new();
-        BufReader::new(child.stdout.take().unwrap())
-            .read_line(&mut ready)
-            .unwrap();
-        assert_eq!(ready, "ready\n");
+        assert!(
+            BufReader::new(child.stdout.as_mut().unwrap())
+                .lines()
+                .any(|line| line.unwrap() == "Claude fixture ready")
+        );
+        child
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn reads_the_target_process_config_directory() {
+        let dir = tempfile::tempdir_in("/tmp").unwrap();
+        let config = dir.path().join("Claude test config");
+        let mut child = spawn_claude_fixture(&config);
         let result = claude_process_config(child.id());
         let marker_matches = |session| {
             claude_process_environment(child.id(), |entries| {
                 claude_hook_session_marker(entries, session)
             })
         };
-        assert_eq!(marker_matches("old-session"), Some(true));
-        assert_eq!(marker_matches("new-session"), Some(false));
+        let matching = marker_matches("old-session");
+        let different = marker_matches("new-session");
         drop(child.stdin.take());
-        child.wait().unwrap();
+        assert!(child.wait().unwrap().success());
+        assert_eq!(matching, Some(true));
+        assert_eq!(different, Some(false));
         assert_eq!(result, Some(config));
     }
 
@@ -2064,40 +2095,27 @@ mod tests {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn a_prompt_hook_registration_remains_verifiable_after_the_socket_is_gone() {
-        use std::io::{BufRead as _, BufReader};
         use std::os::unix::fs::PermissionsExt as _;
-        use std::process::{Command, Stdio};
+
         let directory = tempfile::tempdir_in("/tmp").unwrap();
         let sessions = directory.path().join("sessions");
         std::fs::create_dir(&sessions).unwrap();
         std::fs::set_permissions(&sessions, std::fs::Permissions::from_mode(0o700)).unwrap();
-        let mut child = Command::new("/bin/sh")
-            .args(["-c", "echo ready; read -r value"])
-            .env_clear()
-            .env("CLAUDE_CONFIG_DIR", directory.path())
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()
-            .unwrap();
-        let mut ready = String::new();
-        BufReader::new(child.stdout.take().unwrap())
-            .read_line(&mut ready)
-            .unwrap();
-        assert_eq!(ready, "ready\n");
+        let mut child = spawn_claude_fixture(directory.path());
         let socket = directory.path().join("delivery.sock");
         let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
         std::fs::write(
         sessions.join(format!("{}.json", child.id())),
-        serde_json::json!({"pid":child.id(),"sessionId":"observed","messagingSocketPath":socket})
-            .to_string(),
-    )
-    .unwrap();
+            serde_json::json!({"pid":child.id(),"sessionId":"observed","messagingSocketPath":socket})
+                .to_string(),
+        )
+        .unwrap();
         drop(listener);
         std::fs::remove_file(&socket).unwrap();
         let accepted = claude_hook_matches(child.id(), "observed");
         let wrong_session = claude_hook_matches(child.id(), "unrelated");
         drop(child.stdin.take());
-        child.wait().unwrap();
+        assert!(child.wait().unwrap().success());
         assert_eq!(accepted, Some(true));
         assert_eq!(wrong_session, Some(false));
     }
