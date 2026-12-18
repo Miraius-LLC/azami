@@ -1,4 +1,8 @@
-use std::{fs, path::PathBuf, process::Command};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    process::{Command, Output},
+};
 
 struct Fixture {
     _directory: tempfile::TempDir,
@@ -21,8 +25,14 @@ impl Fixture {
         }
         let validator = launcher.join("openspec-ci.ts");
         fs::copy(
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../.config/openspec-ci.ts"),
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../.config/openspec-ci.ts"),
             &validator,
+        )
+        .unwrap();
+        #[cfg(unix)]
+        fs::copy(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../.config/openspec-ci"),
+            launcher.join("openspec-ci"),
         )
         .unwrap();
         let bun = Command::new("bun")
@@ -44,13 +54,26 @@ impl Fixture {
 
     fn command(&self) -> Command {
         let mut command = Command::new(&self.bun);
+        command.arg(&self.validator);
+        self.configure(&mut command);
         command
-            .arg(&self.validator)
+    }
+
+    #[cfg(unix)]
+    fn shell_command(&self) -> Command {
+        let mut command = Command::new("/bin/sh");
+        command.arg(self.validator.with_file_name("openspec-ci"));
+        self.configure(&mut command);
+        command
+    }
+
+    fn configure(&self, command: &mut Command) {
+        command
             .current_dir(&self.cwd)
             .env("PATH", &self.bin)
             .env_remove("OPENSPEC_CI")
-            .env_remove("GITHUB_ACTIONS");
-        command
+            .env_remove("GITHUB_ACTIONS")
+            .env_remove("FIXTURE_VERSION");
     }
 }
 
@@ -60,6 +83,13 @@ fn openspec_validator_preserves_pin_and_missing_tool_failures() {
     let missing = fixture.command().output().unwrap();
     assert_eq!(missing.status.code(), Some(127), "{missing:?}");
     assert!(String::from_utf8_lossy(&missing.stderr).contains("use bunx"));
+    #[cfg(unix)]
+    {
+        let missing_bun = fixture.shell_command().output().unwrap();
+        assert_eq!(missing_bun.status.code(), Some(127), "{missing_bun:?}");
+        assert!(missing_bun.stdout.is_empty(), "{missing_bun:?}");
+        assert!(String::from_utf8_lossy(&missing_bun.stderr).contains("Run mise install"));
+    }
     fs::write(&fixture.pin, r#"{"version":"latest"}"#).unwrap();
     let invalid = fixture.command().output().unwrap();
     assert_eq!(invalid.status.code(), Some(2), "{invalid:?}");
@@ -67,36 +97,23 @@ fn openspec_validator_preserves_pin_and_missing_tool_failures() {
     assert!(missing.stdout.is_empty() && invalid.stdout.is_empty());
 }
 
-#[cfg(unix)]
 #[test]
 fn openspec_validator_preserves_cwd_arguments_streams_and_ci_pin_selection() {
-    use std::os::unix::fs::PermissionsExt as _;
-
     let fixture = Fixture::new();
     let args = ["new", "change", "two words"];
-    for (name, script) in [
-        (
-            "openspec",
-            r#"#!/bin/sh
-if [ "$1" = --version ]; then printf '%s\n' "${FIXTURE_VERSION:-1.2.3}"; exit; fi
-printf '%s\n' "$PWD" "$OPENSPEC_TELEMETRY" "$@"
-printf 'local diagnostic\n' >&2
-exit 7
-"#,
-        ),
-        (
-            "bunx",
-            r#"#!/bin/sh
-printf '%s\n' "$PWD" "$OPENSPEC_TELEMETRY" "$@"
-printf 'pinned diagnostic\n' >&2
-exit 8
-"#,
-        ),
-    ] {
-        let path = fixture.bin.join(name);
-        fs::write(&path, script).unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
-    }
+    let suffix = std::env::consts::EXE_SUFFIX;
+    let openspec = fixture.bin.join(format!("openspec{suffix}"));
+    let compiled = Command::new("rustc")
+        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/support/openspec_child.rs"))
+        .arg("-o")
+        .arg(&openspec)
+        .output()
+        .unwrap();
+    assert!(compiled.status.success(), "{compiled:?}");
+    fs::copy(openspec, fixture.bin.join(format!("bunx{suffix}"))).unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&fixture.bun, fixture.bin.join("bun")).unwrap();
+
     let cwd = fixture.cwd.canonicalize().unwrap();
     for (override_key, override_value) in [
         (None, ""),
@@ -104,24 +121,51 @@ exit 8
         (Some("GITHUB_ACTIONS"), "true"),
         (Some("FIXTURE_VERSION"), "0.0.1"),
     ] {
-        let mut command = fixture.command();
-        command.env_remove("FIXTURE_VERSION");
-        if let Some(key) = override_key {
-            command.env(key, override_value);
-        }
-        let result = command.args(args).output().unwrap();
-        let stdout = std::str::from_utf8(&result.stdout).unwrap();
-        let stderr = std::str::from_utf8(&result.stderr).unwrap();
-        let mut expected = vec![cwd.to_str().unwrap(), "0"];
+        let invoke = |mut command: Command| {
+            if let Some(key) = override_key {
+                command.env(key, override_value);
+            }
+            command.args(args).output().unwrap()
+        };
+        let result = invoke(fixture.command());
+        let Output {
+            status,
+            stdout,
+            stderr,
+        } = &result;
+        let mut lines = std::str::from_utf8(stdout).unwrap().lines();
+        assert_eq!(
+            Path::new(lines.next().unwrap()).canonicalize().unwrap(),
+            cwd
+        );
+        let mut expected = vec!["0"];
         if override_key.is_some() {
             expected.extend(["--bun", "@fission-ai/openspec@1.2.3"]);
-            assert_eq!(result.status.code(), Some(8));
-            assert_eq!(stderr, "pinned diagnostic\n");
+            assert_eq!(status.code(), Some(8));
+            assert_eq!(stderr, b"pinned diagnostic\n");
         } else {
-            assert_eq!(result.status.code(), Some(7));
-            assert_eq!(stderr, "local diagnostic\n");
+            assert!(status.success(), "{result:?}");
+            assert_eq!(stderr, b"local diagnostic\n");
         }
         expected.extend(args);
-        assert_eq!(stdout.lines().collect::<Vec<_>>(), expected);
+        assert_eq!(lines.collect::<Vec<_>>(), expected);
+
+        #[cfg(unix)]
+        {
+            let mut shell = fixture.shell_command();
+            shell.env(
+                "PATH",
+                std::env::join_paths([
+                    fixture.bin.as_path(),
+                    Path::new("/usr/bin"),
+                    Path::new("/bin"),
+                ])
+                .unwrap(),
+            );
+            let delegated = invoke(shell);
+            assert_eq!(delegated.status, *status);
+            assert_eq!(&delegated.stdout, stdout);
+            assert_eq!(&delegated.stderr, stderr);
+        }
     }
 }
