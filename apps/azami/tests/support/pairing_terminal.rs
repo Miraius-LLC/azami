@@ -1,17 +1,17 @@
 //! Disposable PTYs for Worker enrollment checks; no controlling terminal access.
 
+#[cfg(unix)]
 use std::{
     fs::File,
     io::{Read as _, Write as _},
-    process::Child,
+};
+use std::{
+    process::{Child, Output},
     thread,
     time::{Duration, Instant},
 };
 
-#[path = "child.rs"]
-mod child;
-pub use child::finish;
-
+#[cfg(unix)]
 use rustix::{
     event::{PollFd, PollFlags, Timespec, poll},
     fs::{Mode, OFlags, fcntl_getfl, fcntl_setfl, open},
@@ -20,6 +20,7 @@ use rustix::{
     termios::{LocalModes, Termios, tcgetattr},
 };
 
+#[cfg(unix)]
 pub struct Terminal {
     pub master: File,
     pub slave: File,
@@ -27,6 +28,7 @@ pub struct Terminal {
     flags: OFlags,
 }
 
+#[cfg(unix)]
 impl Terminal {
     pub fn new() -> Self {
         let master = openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY).unwrap();
@@ -139,4 +141,17 @@ impl Terminal {
         assert_eq!(restored.output_modes, self.original.output_modes);
         assert_eq!(restored.control_modes, self.original.control_modes);
     }
+}
+
+pub fn finish(mut child: Child) -> Output {
+    let until = Instant::now() + Duration::from_secs(10);
+    while child.try_wait().unwrap().is_none() {
+        if Instant::now() >= until {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("CLI did not finish after first-line input or cancellation");
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    child.wait_with_output().unwrap()
 }
