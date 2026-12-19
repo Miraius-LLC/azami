@@ -749,7 +749,7 @@ pub(super) async fn create_task_with_authority(
     };
     let reserve = |destination: &SeatBinding, previous_generation: Option<&str>| {
         let reserved = workers.reserve_task_offer(destination, previous_generation)?;
-        let capability = (reserved.generation.clone(), reserved.fenced);
+        let capability = (reserved.generation.clone(), true);
         reservation = Some((reserved, destination.clone()));
         Ok(capability)
     };
@@ -862,7 +862,7 @@ pub(super) fn task_offer(
             ..Default::default()
         }
         .into(),
-        action: DeliveryAction::HandOff.into(),
+        action: DeliveryAction::FencedHandOff.into(),
         ..Default::default()
     }
 }

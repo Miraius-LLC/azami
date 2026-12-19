@@ -94,18 +94,23 @@ Native input requires offers, input admission, and fenced reoffer
 support. A native route that calls Bind also requires Delivery Receipt
 capability, which the Bind RPC checks on the current generation.
 Recovery, cancellation notices, and payload-size handling check their
-own existing capabilities where used. Missing support on one route
-leaves the common stream and unrelated eligible routes available.
+own existing capabilities where used. Task reoffers require recovery
+capability for both the original Delivery and any successor. Missing support
+on one route leaves the common stream and unrelated eligible routes available.
 
 On Server-side incompatibility, keep the existing typed refusal or
 reasoned deferral and make no new native reservation or input-capable
 offer for that attempt. At the Worker offer boundary, discard a
 non-fenced or otherwise ineligible native offer before Bind,
 BeginDeliveryInput, or provider dispatch. No new admission is recorded.
-Keep the generation check and commit-before-input order for eligible
-offers. Recovery and valid late Receipt forwarding remain tied to the
-original attempt and Receipt ID, including after a Receipt-only reconnect
-without native input capability.
+Use a distinct fenced handoff action on the wire so the Worker can reject
+the historical handoff before requesting Bind. The Server emits the
+action after recording the fenced reservation. If the fenced reservation
+cannot be recorded, Task creation still leaves a Task for manual work.
+Input admission checks the persisted fence under the Ledger writer, and
+stored historical offers remain readable. Recovery and valid late Receipt
+forwarding remain tied to the original attempt and Receipt ID, including
+after a Receipt-only reconnect without native input capability.
 
 ### Keep reader gates and retire only old-reader write substitutions (K)
 

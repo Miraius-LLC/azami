@@ -72,19 +72,26 @@ async fn fixture(script: Vec<Reply>) -> (Client, tokio::task::JoinHandle<()>) {
                         handshake,
                     ));
                     let body = if matches!(reply, Reply::Delivery) {
-                        let mut malformed = vec![56, 1];
+                        let mut malformed = vec![56, 4];
                         field(&mut malformed, 10, b"malformed-delivery");
-                        let mut delivery = vec![56, 1];
-                        field(&mut delivery, 10, b"fixture-delivery");
-                        field(&mut delivery, 18, b"run:fixture");
-                        field(&mut delivery, 26, b"task:fixture");
-                        field(&mut delivery, 34, b"member-1");
-                        field(&mut delivery, 42, b"fixture-pane");
-                        field(&mut delivery, 50, &[]);
-                        field(&mut delivery, 66, b"fixture-session");
+                        let offer = |action: u8, id: &[u8]| {
+                            let mut delivery = vec![56, action];
+                            field(&mut delivery, 10, id);
+                            field(&mut delivery, 18, b"run:fixture");
+                            field(&mut delivery, 26, b"task:fixture");
+                            field(&mut delivery, 34, b"member-1");
+                            field(&mut delivery, 42, b"fixture-pane");
+                            field(&mut delivery, 50, &[]);
+                            field(&mut delivery, 66, b"fixture-session");
+                            delivery
+                        };
 
                         let mut frames = Vec::new();
-                        for offer in [malformed, delivery] {
+                        for offer in [
+                            malformed,
+                            offer(1, b"unfenced-delivery"),
+                            offer(4, b"fixture-delivery"),
+                        ] {
                             frames.push(0);
                             frames.extend(u32::try_from(offer.len()).unwrap().to_be_bytes());
                             frames.extend(offer);

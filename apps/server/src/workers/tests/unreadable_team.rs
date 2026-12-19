@@ -155,6 +155,7 @@ async fn isolate_unreadable_team(database_url: &str) {
             WORKER_DELIVERY_INPUT_CAPABILITY,
             WORKER_DELIVERY_RECEIPTS_CAPABILITY,
             WORKER_DELIVERY_REOFFER_CAPABILITY,
+            azami_protocol::WORKER_DELIVERY_RECOVERY_CAPABILITY,
         ]
         .map(str::to_owned)
         .to_vec(),
