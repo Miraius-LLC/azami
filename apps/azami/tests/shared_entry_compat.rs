@@ -1,5 +1,8 @@
 #![cfg(unix)]
 
+#[path = "support/enrolled_worker.rs"]
+mod enrolled_worker;
+
 use std::{
     collections::VecDeque,
     net::{SocketAddr, TcpListener},
@@ -1074,9 +1077,7 @@ async fn a_claude_provider_id_without_foreground_evidence_cannot_authorize_membe
     let binary = Path::new(CURRENT);
     let fixture = Fixture::start_with_database(binary, None, true).await;
     let herdr = start_fake_herdr_with_gate(&fixture.socket, None, "herdr:claude");
-    let operator =
-        Client::new(&fixture.origin, 4_000, Credential::Client(OPERATOR.into())).unwrap();
-    register_worker(&fixture, &operator).await;
+    register_worker(&fixture).await;
     let trace = fixture.trace.as_ref().unwrap();
     trace.take_all();
     trace.take_requests();
@@ -1118,11 +1119,9 @@ async fn a_claude_provider_id_without_foreground_evidence_cannot_authorize_membe
     herdr.abort();
 }
 
-async fn register_worker(fixture: &Fixture, operator: &Client) {
-    let pairing = operator.grant_worker_pairing().await.unwrap();
-    let enrollment = Client::enroll_worker(&fixture.origin, 4_000, pairing.pairing_input)
-        .await
-        .unwrap();
+async fn register_worker(fixture: &Fixture) {
+    let enrollment =
+        enrolled_worker::register(&fixture.database_url, &fixture.origin, OPERATOR).await;
     let target =
         azami_config::CredentialTarget::new(&fixture.origin, azami_config::CredentialScope::Worker)
             .unwrap();
@@ -1408,7 +1407,7 @@ async fn shared_reads_distinguish_an_unseated_pane_from_a_seat_on_another_team()
         Credential::Client(SecretString::from(OPERATOR)),
     )
     .unwrap();
-    register_worker(&fixture, &operator).await;
+    register_worker(&fixture).await;
     let (mut worker, mut seats) = start_worker(&fixture, binary, &operator).await;
     seats.retain(|seat| seat.role_id == "lead");
     operator
@@ -3343,7 +3342,7 @@ async fn team_mutation_samples(
     let herdr = start_fake_herdr(&fixture.socket);
     let operator =
         Client::new(&fixture.origin, 4_000, Credential::Client(OPERATOR.into())).unwrap();
-    register_worker(&fixture, &operator).await;
+    register_worker(&fixture).await;
     let (mut worker, seats) = start_worker(&fixture, server, &operator).await;
     let trace = fixture.trace.as_ref().unwrap();
     let storage = azami_storage::Storage::connect(&fixture.database_url)
@@ -4212,7 +4211,7 @@ async fn seat_fixture(
         Credential::Client(SecretString::from(OPERATOR)),
     )
     .unwrap();
-    register_worker(&fixture, &operator).await;
+    register_worker(&fixture).await;
     let (worker, seats) = start_worker(&fixture, binary, &operator).await;
     operator
         .start_run(StartRunRequest {
@@ -5523,12 +5522,8 @@ async fn observing_worker_client_without_input_capability_cannot_dispatch_input(
     // The current client declines input on an observing connection. E and H cover
     // unsupported peers at the production router and CLI boundaries.
     let (mut fixture, mut worker, herdr) = credential_fixture().await;
-    let operator =
-        Client::new(&fixture.origin, 4_000, Credential::Client(OPERATOR.into())).unwrap();
-    let pairing = operator.grant_worker_pairing().await.unwrap();
-    let enrollment = Client::enroll_worker(&fixture.origin, 4_000, pairing.pairing_input)
-        .await
-        .unwrap();
+    let enrollment =
+        enrolled_worker::register(&fixture.database_url, &fixture.origin, OPERATOR).await;
     let client = Client::new(
         &fixture.origin,
         4_000,
@@ -7246,7 +7241,7 @@ async fn enrolled_worker_starts_without_herdr_and_publishes_no_seats() {
         Credential::Client(SecretString::from(OPERATOR)),
     )
     .unwrap();
-    register_worker(&fixture, &operator).await;
+    register_worker(&fixture).await;
     let path = fixture.directory.path();
     let receipt = path.join("runtime/azami-hooks/receipt.sock");
     let mut worker = fixture_command(path, binary)
