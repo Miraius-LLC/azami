@@ -36,10 +36,11 @@
   and after applying the existing migration. Replace unversioned global
   acceptance with a typed refusal. Cover both layers and all entry
   points, explicit deployment, optional absence and redaction. Exercise
-  a Worker using only saved `worker-origin` and conflicting system, user,
-  and explicit Server files. Verify the same Worker origin and effective
-  database before and after conversion for Server startup and explicit
-  migration, including each invocation's arguments and environment.
+  a Worker using only saved `worker-origin` and a Server whose explicit
+  deployment file overrides `database_url` in both legacy global files.
+  Remove both global DB keys before versioning the files. Verify the same
+  Worker origin and effective database before and after conversion for
+  Server startup and explicit migration, with the same arguments and environment.
 
 ## 5. Verify the combined candidate
 

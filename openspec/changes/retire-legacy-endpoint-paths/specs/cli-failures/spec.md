@@ -17,7 +17,13 @@ deployment file SHALL keep their established handling.
 #### Scenario: The operator converts the old settings
 
 - **WHEN** valid settings move into their versioned global or explicit deployment layers
-- **THEN** the same values resolve under the established precedence, including Server startup and explicit migration when system, user and deployment settings conflict
+- **THEN** the same values resolve under the established precedence
+
+#### Scenario: The deployment file overrides both global database settings
+
+- **WHEN** the explicit deployment file supplies the effective database and both old global files contain `database_url`
+- **AND** the operator removes the global database keys before versioning both files
+- **THEN** startup and explicit migration accept the converted files and select the same explicit database
 
 #### Scenario: A Worker relies only on its saved origin
 

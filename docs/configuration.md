@@ -83,22 +83,23 @@ affected invocation.
    listener and TLS settings. Confirm the Worker origin separately.
    When no URL is configured, Worker start can use its saved
    `worker-origin` even if `azami config explain` shows no URL.
-2. Add integer `version = 1` at the root of each present unversioned
-   global file. In its existing layer move supported global Server
-   keys such as `listen`, `health_port`, `tls_cert`, `tls_key` and
-   `tls_ca` into `[server]`. If a database setting formerly won from a
-   global layer, move that effective setting into the protected explicit
-   deployment file selected by the same invocation, or the deployment's
-   environment configuration used by that invocation. When system,
-   user and explicit settings conflict, preserve the value that already
-   won. For example, if the user database overrides the system database
-   and no deployment or environment setting overrides it, carry the
-   winning user database forward. If the explicit deployment file
-   already wins, leave its setting in place. Keep
-   existing higher-priority overrides and [local enrollment
-   administration](operations/server.md#local-enrollment-administration).
+2. Preserve the effective database setting. If a global layer supplied
+   it, move that winning value to the protected explicit deployment file
+   or deployment environment used by the invocation. If the deployment
+   file or environment already won, keep its setting in place. Remove
+   every `database_url` from both global files, including overridden
+   entries, before setting the version. The versioned global schema
+   rejects this key at the root and in `[server]`.
+3. For `client_token_sha256` and `worker_token_sha256`, follow the
+   [code-only enrollment cutover](operations/upgrade-v0-0-3.md#5-start-the-server-then-clients).
+   Remove both legacy keys from the converted global files. Keep the
+   original files private with the matching deployment and Ledger
+   [for rollback](operations/upgrade-v0-0-3.md#roll-back-deliberately).
+   Move supported global Server keys such as `listen`, `health_port`,
+   `tls_cert`, `tls_key` and `tls_ca` into `[server]` in the same layer.
+   Then add integer `version = 1` at the root of each converted file.
    Leave `server_url` unset for a Worker that relies on its saved origin.
-3. Resolve the settings again in the same context before starting the
+4. Resolve the settings again in the same context before starting the
    converted deployment or running migration. Check that the effective
    Worker origin and Server database, listener and TLS choices match.
    Verify Server startup and migration in isolation if needed. Record
