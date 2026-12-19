@@ -10,7 +10,12 @@ function replace(path: string, before: string, after: string) {
 const entry = "apps/server/src/workers/formation_entry.rs";
 const smoke = "apps/azami/tests/cli_smoke.rs";
 replace("apps/server/src/lib.rs", '        "ledger_api",\n        command_entry,',
-  '        "ledger_api",\n        probe_procedure = procedure, probe_writer = tracing::field::Empty,\n        command_entry,');
+  '        "ledger_api",\n        probe_procedure = procedure,\n        command_entry,');
+for (const name of ["prepare_formation_scope", "execute_formation_entry"]) {
+  const generic = name === "execute_formation_entry" ? "<'a>" : "";
+  const start = `    pub(super) async fn ${name}${generic}(`;
+  replace(entry, start, `    #[tracing::instrument(level = "trace", skip_all, fields(probe_writer))]\n${start}`);
+}
 replace(entry, "        let scope = RequestedEntry::try_from(&request).map_err(EntryError::rpc_error)?;\n        if request.operator_message {",
   "        let scope = RequestedEntry::try_from(&request).map_err(EntryError::rpc_error)?;\n"
   + '        tracing::Span::current().record("probe_writer", scope.route == Route::TaskWrite);\n        if request.operator_message {');
@@ -53,10 +58,7 @@ replace(smoke, "    async fn postgres_member_cli_round_trip_budget() {", [
 const marker = "    #[derive(Clone, Default)]\n    struct SqlExchanges";
 replace(smoke, marker,
   '    static HOT_WATCH: std::sync::Mutex<Option<tokio::sync::mpsc::UnboundedSender<(String, std::time::Instant)>>> = std::sync::Mutex::new(None);\n\n    #[cfg(unix)]\n' + marker);
-replace(smoke, "    struct CommandRequest {\n        entry: bool,",
-  "    struct CommandRequest {\n        entry: bool,\n        writer: bool,");
-replace(smoke, "                        entry: fields.command_entry,",
-  "                        entry: fields.command_entry,\n                        writer: false,");
+replace(smoke, "    struct CommandRequest {", "    struct ReportWriter;\n\n    #[cfg(unix)]\n    struct CommandRequest {");
 replace(smoke, "            if !fields.worker_heartbeat {", [
   "            if !fields.worker_heartbeat {",
   '                if let Some(tx) = HOT_WATCH.lock().unwrap().as_ref() {',
@@ -67,9 +69,8 @@ replace(smoke, '        fn on_event(\n            &self,\n            event: &tr
   '        fn on_record(&self, id: &tracing::Id, values: &tracing::span::Record<\'_>, ctx: tracing_subscriber::layer::Context<\'_, S>) {',
   '            let mut fields = SqlFields::default();',
   '            values.record(&mut fields);',
-  '            if fields.writer && let Some(span) = ctx.span(id)',
-  '                && let Some(request) = span.extensions_mut().get_mut::<CommandRequest>() {',
-  '                request.writer = true;',
+  '            if fields.writer && let Some(span) = ctx.span(id) {',
+  '                span.extensions_mut().insert(ReportWriter);',
   '                if let Some(tx) = HOT_WATCH.lock().unwrap().as_ref() {',
   '                    let _ = tx.send(("writer-rpc".into(), std::time::Instant::now()));',
   '                }',
@@ -90,9 +91,11 @@ replace(smoke, '            if event.metadata().target() != "sqlx::query" {', [
   '            }',
   '            if event.metadata().target() != "sqlx::query" {',
 ].join("\n"));
-replace(smoke, ".map(|request| request.entry)", ".map(|request| (request.entry, request.writer))");
+replace(smoke, "            let mut member_auth = false;",
+  "            let mut writer = false;\n            let mut member_auth = false;");
+replace(smoke, "                member_auth |= span.name() == \"member_entry_auth\";",
+  "                writer |= span.extensions().get::<ReportWriter>().is_some();\n                member_auth |= span.name() == \"member_entry_auth\";");
 replace(smoke, '            if let Some(kind) = fields.statement', [
-  '            let (request_entry, writer) = request_entry;',
   '            if !writer && let Some(tx) = HOT_WATCH.lock().unwrap().as_ref() {',
   '                if fields.sql_statement {',
   '                    let _ = tx.send(("sql".into(), std::time::Instant::now()));',
