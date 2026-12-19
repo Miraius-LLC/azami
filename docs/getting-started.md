@@ -19,9 +19,10 @@ shortcut, see the [role guide instructions](architecture/agent-and-shell-integra
 
 ## Register with a live approval code
 
-Use an HTTPS server that supports code enrollment. Ask its administrator
-for the verified origin, including any nondefault port, and arrange for
-an Operator to approve your request.
+Ask the HTTPS Server administrator for its verified origin, including any
+nondefault port. Arrange for an enrolled Operator to approve Worker access
+or a Server administrator to approve Operator access. If you are replacing
+an older deployment, follow the [cutover guide](operations/upgrade-v0-0-3.md).
 
 If the server uses a private CA, the administrator exports its
 [configured public CA](conventions/cli.md#setup-and-remote-access) on the
@@ -38,9 +39,7 @@ requesting or approving OS account that needs the private CA:
 azami worker trust-import azami-trust.json
 ```
 
-1. If migrating, keep the old launch environment for rollback. In the
-   new profile's shell, run `unset AZAMI_TOKEN` before setup. Run
-   `azami setup` in a terminal. Select the Codex skills and receipt
+1. Run `azami setup` in a terminal. Select the Codex skills and receipt
    hooks, the Herdr plugin, and the Worker service, then review and apply.
    At registration, enter the verified HTTPS origin and choose Worker.
    Choose Operator and Worker if this account also needs Operator access.

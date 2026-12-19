@@ -24,7 +24,7 @@ reusable Formation file defines team roles and work defaults.
 
 ## Quick start
 
-1. Choose where to start. [Register with an existing HTTPS server](docs/getting-started.md#register-with-a-live-approval-code)
+1. Use matching Server, Worker, and CLI builds. Choose where to start. [Register with an existing HTTPS server](docs/getting-started.md#register-with-a-live-approval-code)
    or [try a local SQLite server](docs/getting-started.md#try-a-local-sqlite-server).
 2. [Assign two agent panes to Team roles](docs/getting-started.md#seat-the-panes).
 3. [Send one Task and read the Result](docs/getting-started.md#send-one-task-and-read-the-result).
@@ -58,9 +58,9 @@ A Team is one execution of a Formation. Its coordinator is a Member seated
 in the Role that assigns work and receives reports.
 
 On each machine, the Worker observes the agent sessions in Herdr panes.
-It sends Messages directly to verified Codex and Claude Code sessions. If
-it cannot safely send input to the intended session, it records why the
-Message is waiting.
+It sends Messages directly to eligible Codex and Claude Code sessions. If
+a required check fails, it records why the Message is waiting. For stock
+Claude Code, follow the [checks before switching conversations](docs/seated-run-commands.md#switching-claude-code-conversations).
 See the [v0.0.2 acceptance results](docs/release/v0-0-2.md#single-host-acceptance-results)
 for live Receipt and recovery evidence.
 
