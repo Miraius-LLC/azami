@@ -15,13 +15,12 @@ use crate::{Backend, Pool, Storage};
 
 pub(super) mod event_registry;
 pub mod managed_restart;
-// Frozen persistence codecs own serialized vocabulary; domain names are not
 pub(super) mod member_entry;
 mod message_notices;
 pub mod messages;
 mod task_references;
 use member_entry::{MemberWriteAdmission, MemberWriteOutcome, admit_member_write_in_transaction};
-// storage names. See tests/fixtures/v0.0.2/README.md before renaming fields.
+// Persistence codecs own the serialized vocabulary. See baseline_encoding_tests.
 mod cancellation;
 pub use cancellation::CancellationOffer;
 pub mod continuation;
@@ -495,42 +494,6 @@ impl std::fmt::Display for LedgerError {
 impl std::error::Error for LedgerError {}
 
 impl Storage {
-    /// Appends a lifecycle event and returns its global sequence.
-    ///
-    /// Events with a command ID use the single-event command path. The caller
-    /// validates events without a command ID. Seat replacement, Assignment
-    /// closure, and handover are also checked in the write transaction for
-    /// Runs with an input permit.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the backend does not support the ledger, or if the
-    /// event cannot be written, including input containing a recognized
-    /// credential. Matching command retries return the original sequence.
-    pub async fn append_run_event(&self, entry: &NewLedgerEvent) -> Result<i64, LedgerError> {
-        if entry.command_id.is_some() {
-            let result = self.append_run_command(std::slice::from_ref(entry)).await?;
-            return Ok(result.sequences[0]);
-        }
-        let transition = &entry.event.transition;
-        let mut transaction = self.begin_ledger_write().await?;
-        let result = async {
-            if matches!(
-                transition,
-                RunTransition::SeatMember { .. }
-                    | RunTransition::CloseTask { .. }
-                    | RunTransition::HandoverTask { .. }
-            ) {
-                validate_unkeyed_legacy_transition(&mut transaction, entry).await?;
-            } else if is_gated(transition_fields(transition).0, SCHEMA_VERSION) {
-                return Err(LedgerError::InvalidCommand);
-            }
-            append(transaction.connection(), entry, None, None, None).await
-        }
-        .await;
-        transaction.finish(result).await
-    }
-
     /// Commits the ordered events of one command or returns its original result.
     ///
     /// # Errors
@@ -3053,37 +3016,6 @@ fn apply_command_event(run: &mut Run, entry: &NewLedgerEvent) -> Result<(), Ledg
 fn apply_single(mut run: Run, entry: &NewLedgerEvent) -> Result<Run, LedgerError> {
     apply_command_event(&mut run, entry)?;
     Ok(run)
-}
-
-async fn validate_unkeyed_legacy_transition(
-    transaction: &mut LedgerWriteTx,
-    entry: &NewLedgerEvent,
-) -> Result<(), LedgerError> {
-    // Legacy imports can copy individual facts without a replayable Run.
-    // Only Runs with an input admission need the additional check.
-    if run_contains_event(
-        transaction.connection(),
-        &entry.event.run,
-        GatedEventKind::DeliveryInputAdmitted,
-    )
-    .await?
-    {
-        let events: Vec<_> =
-            read_run_events_through(transaction.connection(), &entry.event.run, i64::MAX)
-                .await?
-                .into_iter()
-                .map(|row| row.entry.event)
-                .collect();
-        let run = Run::replay(&events).map_err(|_| LedgerError::InvalidEvent)?;
-        if member_attribution_conflicts(
-            &entry.event.transition,
-            entry.actor.member.as_ref().map(|member| member.0.as_str()),
-        ) {
-            return Err(LedgerError::InvalidEvent);
-        }
-        apply_single(run, entry)?;
-    }
-    Ok(())
 }
 
 async fn run_contains_event(
@@ -6724,7 +6656,7 @@ async fn replays_a_version_one_end_with_tagged_actor() {
 }
 
 #[cfg(test)]
-mod release_contract;
+mod baseline_encoding_tests;
 
 #[cfg(test)]
 mod delivery_scan_tests;
