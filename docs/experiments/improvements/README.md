@@ -146,6 +146,7 @@ for the source format.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-19 | check | Survey retained function copies in release and dist builds | In progress | Compare named function copies at one Linux revision across profiles before choosing a source candidate. | [Record](../check/azami-release-monomorphization.md#mono-watch-profiles) |
 | 2026-12-15 | server | Screen client recovery during a development Server handoff | In progress | Check the first client-only change against the previous 66-operation replacement screen. | [Record](../server/develop-server-swap-stage-one.md) |
 
 ## Stopped
