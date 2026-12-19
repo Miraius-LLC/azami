@@ -3,6 +3,7 @@
 use std::{
     collections::VecDeque,
     net::{SocketAddr, TcpListener},
+    ops::RangeInclusive,
     os::unix::fs::{DirBuilderExt as _, PermissionsExt as _},
     path::{Path, PathBuf},
     process::{ExitStatus, Stdio},
@@ -15,6 +16,7 @@ use azami_client::{
     WorkerHandshake, WorkerObservationReport,
     formation_entry::{Intent, PrepareFormationEntryRequest},
 };
+use azami_storage::test_fixtures::fixture_migration_history;
 use secrecy::SecretString;
 use tempfile::TempDir;
 use tokio::{
@@ -5013,7 +5015,7 @@ enum LedgerRestore<'a> {
 async fn check_task_replay(
     binary: &Path,
     database: Option<&str>,
-    restore: Option<LedgerRestore<'_>>,
+    restore: Option<(LedgerRestore<'_>, RangeInclusive<i64>)>,
     body: &str,
 ) {
     let (mut fixture, mut worker, herdr) = seated_fixture(binary, database, None).await;
@@ -5039,7 +5041,7 @@ async fn check_task_replay(
     trace.take();
 
     let created = successful_member(&fixture, binary, PANE, CREATE, None).await;
-    assert_eq!(created["result"]["task_id"], "task:matrix-task");
+    assert_created_task(&created);
     assert_shared_route(trace, "FormationService/CreateAssignment");
 
     let (status, error) = fixture
@@ -5093,12 +5095,35 @@ async fn check_task_replay(
         1,
     );
 
-    if let Some(restore) = restore {
+    let source_migrations = if let Some((restore, expected_versions)) = restore {
+        let rows = fixture_migration_history(&source).await.unwrap();
+        let versions = rows
+            .iter()
+            .map(|(version, _, _)| *version)
+            .collect::<Vec<_>>();
+        assert_eq!(
+            versions,
+            expected_versions.collect::<Vec<_>>(),
+            "wrong source migration history"
+        );
+        assert!(
+            rows.iter()
+                .all(|(_, checksum, success)| *success && checksum.len() == 48)
+        );
         restore_ledger(&mut fixture, restore).await;
-    }
+        Some(rows)
+    } else {
+        None
+    };
     let reopened = azami_storage::Storage::connect(&fixture.database_url)
         .await
         .unwrap();
+    if let Some(expected) = &source_migrations {
+        assert_eq!(
+            &fixture_migration_history(&reopened).await.unwrap(),
+            expected
+        );
+    }
     assert_eq!(original, history(&reopened).await);
     fixture.server = Fixture::spawn(fixture.directory.path(), binary, fixture.health).await;
     let operator =
@@ -5109,14 +5134,7 @@ async fn check_task_replay(
         successful_member(&fixture, binary, PANE, READ, None).await
     );
     let replayed = successful_member(&fixture, binary, PANE, CREATE, None).await;
-    assert_eq!(replayed["actor"], created["actor"]);
-    // Delivery evidence can change as the Worker processes the original Task.
-    for field in ["task_id", "command_id"] {
-        assert_eq!(
-            replayed["result"][field], created["result"][field],
-            "{field}"
-        );
-    }
+    assert_created_task(&replayed);
     assert_eq!(
         written,
         successful_member(&fixture, binary, REVIEW_PANE, WRITE, Some(body)).await
@@ -5126,6 +5144,13 @@ async fn check_task_replay(
     assert_eq!(original, history(&reopened).await);
     assert_eq!(original, history(&source).await);
     herdr.abort();
+}
+
+fn assert_created_task(response: &serde_json::Value) {
+    assert_eq!(response["actor"]["member_id"], "leader");
+    assert_eq!(response["actor"]["team_id"], TEAM);
+    assert_eq!(response["result"]["task_id"], "task:matrix-task");
+    assert_eq!(response["result"]["command_id"], "matrix-task");
 }
 
 async fn restore_ledger(fixture: &mut Fixture, restore: LedgerRestore<'_>) {
@@ -5216,11 +5241,17 @@ fn preceding_cutover_binary() -> PathBuf {
 #[ignore = "requires a pinned pre-baseline binary and sqlite3"]
 async fn cutover_restores_each_sqlite_backup_with_its_matching_build() {
     let preceding = preceding_cutover_binary();
-    for (binary, body) in [
-        (Path::new(CURRENT), "Current SQLite backup."),
-        (&preceding, "Previous SQLite backup."),
+    for (binary, body, expected_versions) in [
+        (Path::new(CURRENT), "Current SQLite backup.", 20..=20),
+        (&preceding, "Previous SQLite backup.", 1..=19),
     ] {
-        check_task_replay(binary, None, Some(LedgerRestore::Sqlite), body).await;
+        check_task_replay(
+            binary,
+            None,
+            Some((LedgerRestore::Sqlite, expected_versions)),
+            body,
+        )
+        .await;
     }
 }
 
@@ -5243,24 +5274,26 @@ async fn cutover_restores_each_postgres_backup_with_its_matching_build() {
         "use separate fixture databases",
     );
     let preceding = preceding_cutover_binary();
-    for (binary, database, destination, body) in [
+    for (binary, database, destination, body, expected_versions) in [
         (
             Path::new(CURRENT),
             &current,
             &current_restore,
             "Current PostgreSQL backup.",
+            16..=16,
         ),
         (
             &preceding,
             &previous,
             &previous_restore,
             "Previous PostgreSQL backup.",
+            1..=15,
         ),
     ] {
         check_task_replay(
             binary,
             Some(database),
-            Some(LedgerRestore::Postgres(destination)),
+            Some((LedgerRestore::Postgres(destination), expected_versions)),
             body,
         )
         .await;
@@ -5268,7 +5301,9 @@ async fn cutover_restores_each_postgres_backup_with_its_matching_build() {
 }
 
 #[tokio::test]
-async fn observing_worker_without_input_capability_cannot_dispatch_input() {
+async fn observing_worker_client_without_input_capability_cannot_dispatch_input() {
+    // The current client declines input on an observing connection. E and H cover
+    // unsupported peers at the production router and CLI boundaries.
     let (mut fixture, mut worker, herdr) = credential_fixture().await;
     let operator =
         Client::new(&fixture.origin, 4_000, Credential::Client(OPERATOR.into())).unwrap();

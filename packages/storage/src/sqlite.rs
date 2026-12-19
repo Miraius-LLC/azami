@@ -5,6 +5,9 @@ use sqlx::{Connection, Sqlite, SqliteConnection, SqlitePool, Transaction};
 use tokio::time::Instant;
 
 pub(crate) static BASELINE_MIGRATIONS: Migrator = sqlx::migrate!("./migrations/sqlite");
+pub(crate) const MIGRATION_HISTORY_QUERY: &str =
+    "SELECT version, checksum, success = 1 AND typeof(success) = 'integer'
+         FROM main._sqlx_migrations ORDER BY version";
 
 #[cfg(test)]
 pub(crate) static MIGRATIONS: Migrator = sqlx::migrate!("./tests/fixtures/pre-baseline/sqlite");
@@ -293,13 +296,10 @@ async fn validate_and_apply(
     {
         return Err(MigrationFailure::UnrecognizedLedger);
     }
-    let records = sqlx::query_as(
-        "SELECT version, checksum, success = 1 AND typeof(success) = 'integer'
-         FROM main._sqlx_migrations ORDER BY version",
-    )
-    .fetch_all(&mut **transaction)
-    .await
-    .map_err(fail(MigrationFailure::InvalidHistory))?;
+    let records = sqlx::query_as(MIGRATION_HISTORY_QUERY)
+        .fetch_all(&mut **transaction)
+        .await
+        .map_err(fail(MigrationFailure::InvalidHistory))?;
     compatibility::validate_history(&records, migration)?;
 
     let actual = objects
