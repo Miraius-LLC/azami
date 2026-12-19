@@ -32,11 +32,11 @@
 
 ## 4. Team overview (F)
 
-- [ ] 4.1 Replace the pre-overview display fixture with a current overview
+- [x] 4.1 Replace the pre-overview display fixture with a current overview
   fixture before removing old full-status success. Preserve the opaque
   ID, deferral, abandonment, and late Receipt assertions in terminal and
   JSON output and assert their omission from limited views where required.
-- [ ] 4.2 Test matching-build Unix seated Team and Member full status
+- [x] 4.2 Test matching-build Unix seated Team and Member full status
   through Prepare/Execute without a separate overview capability in
   Prepare or an added Handshake. Assert typed incompatibility when the
   Execute result omits the overview. Keep limited visibility, missing
