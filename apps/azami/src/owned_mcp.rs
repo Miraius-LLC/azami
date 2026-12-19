@@ -785,10 +785,11 @@ pub(crate) fn configure_codex(command: &mut tokio::process::Command) -> std::io:
     Ok(())
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
     #[test]
     fn direct_native_binary_has_the_identity_of_its_canonical_image() {
         use std::os::unix::fs::{MetadataExt as _, symlink};
@@ -804,6 +805,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn an_existing_socket_must_confirm_a_negotiated_generation() {
         use tokio::{

@@ -1386,31 +1386,23 @@ async fn run_command(
             action:
                 azami_cli::AgentCommand::Run {
                     runtime: azami_cli::ManagedAgentRuntime::Codex,
-                    #[cfg(unix)]
                     team,
-                    #[cfg(unix)]
                     member,
                 },
         } => {
-            #[cfg(unix)]
             let selection = azami_client::formation_entry::FormationEntryActor {
                 team_id: team.unwrap_or_default(),
                 member_id: member.unwrap_or_default(),
                 ..Default::default()
             };
-            #[cfg(unix)]
             if json && !selection.team_id.is_empty() {
                 return Err(Failure::InvalidArguments);
             }
-            owned_codex::run(
-                json,
-                #[cfg(unix)]
-                selection,
-            )
-            .await
-            .map_err(|error| Failure::AgentLaunch {
-                diagnostic: error.to_string(),
-            })
+            owned_codex::run(json, selection)
+                .await
+                .map_err(|error| Failure::AgentLaunch {
+                    diagnostic: error.to_string(),
+                })
         }
         Command::Help { .. } => Err(Failure::InvalidArguments),
         Command::Hooks {

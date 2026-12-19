@@ -470,7 +470,7 @@ pub(super) fn supervisor_invocation() -> Option<std::process::ExitCode> {
 
 pub(super) async fn run(
     json_output: bool,
-    #[cfg(unix)] selection: azami_client::formation_entry::FormationEntryActor,
+    selection: azami_client::formation_entry::FormationEntryActor,
 ) -> Result<(), Error> {
     use std::io::IsTerminal as _;
 
@@ -483,8 +483,6 @@ pub(super) async fn run(
     getrandom::fill(&mut random).map_err(|_| Error::Startup)?;
     let generation = hex::encode(random);
 
-    #[cfg(windows)]
-    let selection = azami_client::formation_entry::FormationEntryActor::default();
     let member_launch = if json_output {
         None
     } else {

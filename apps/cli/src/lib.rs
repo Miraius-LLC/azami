@@ -209,11 +209,9 @@ pub enum AgentCommand {
     Run {
         runtime: ManagedAgentRuntime,
         /// Select the Team by ID for the owned Codex conversation.
-        #[cfg(unix)]
         #[arg(long, value_name = "TEAM-ID", value_parser = clap::builder::NonEmptyStringValueParser::new())]
         team: Option<String>,
         /// Select a Member by ID within the selected Team.
-        #[cfg(unix)]
         #[arg(long, value_name = "MEMBER-ID", requires = "team", value_parser = clap::builder::NonEmptyStringValueParser::new())]
         member: Option<String>,
     },
@@ -715,6 +713,37 @@ fn validate_command(mut command: Command) -> Result<Command, Failure> {
 mod tests {
     use super::*;
     use clap::{Args, CommandFactory};
+
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+    #[test]
+    fn owned_codex_accepts_explicit_team_and_member_selection() {
+        let command = Cli::try_parse_from([
+            "azami",
+            "agent",
+            "run",
+            "codex",
+            "--team",
+            "run:fixture",
+            "--member",
+            "member-2",
+        ])
+        .unwrap()
+        .command;
+        assert!(matches!(
+            command,
+            Command::Agent {
+                action: AgentCommand::Run {
+                    runtime: ManagedAgentRuntime::Codex,
+                    team: Some(team),
+                    member: Some(member),
+                }
+            } if team == "run:fixture" && member == "member-2"
+        ));
+        assert!(
+            Cli::try_parse_from(["azami", "agent", "run", "codex", "--member", "member-2",])
+                .is_err()
+        );
+    }
 
     #[test]
     fn directory_and_member_reads_keep_targets_separate_from_authority() {
