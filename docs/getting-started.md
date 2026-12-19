@@ -76,6 +76,9 @@ or preference save already failed, setup returns that failure's exit status.
 
 ## Try a local SQLite server
 
+Before starting this trial, check `azami worker status` and stop any Worker
+already running under the same OS account.
+
 Use a disposable HTTPS origin and a fresh local profile to keep existing
 Client, Worker, and pending enrollment state separate. On Linux or macOS,
 open a shell outside any Git checkout. Pick a free localhost API port that
