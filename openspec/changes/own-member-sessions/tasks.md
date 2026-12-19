@@ -153,6 +153,31 @@ out-of-order observation, the coordinator role, ambiguous placements,
 cross-Team and cross-Member requests, and reassignment after Prepare.
 Windows Codex and Antigravity acceptance remain open.
 
+### Codex launch-loss evidence
+
+On Linux and macOS, the disposable Herdr and Codex App Server fixture
+withheld a successful Prepare reply during Task list and during Result.
+Withdrawal before either reply reached the Worker prevented Execute.
+A second Task list case held the successful read reply with the assigned
+Task in it, replaced the launch in the same pane, and verified that the
+provider received no reply from the expired launch. These checks made
+zero Result Execute calls and left the SQLite Event, Report content and
+Command range rows unchanged. The tool regression also checks that
+foreground loss suppresses a buffered reply while the lifetime channel
+stays open. The provider fixture made zero model calls.
+
+The Server regression runs six cases on each of SQLite and PostgreSQL.
+It tests withdrawal and replacement before the Node gate, after the
+Report body, Event and Command range were staged. Both roll back all
+three. It pauses successful writes at COMMIT completion while the Node
+gate is held and verifies one original effect and rejection of later
+admission. With a lost acknowledgement, the authorized coordinator
+finds the existing Report by its original Command ID in Task history,
+and the Ledger records no additional effect.
+
+Windows qualification for 2.3 and the Claude attachment cases remain
+open in their respective work.
+
 ## 3. Retire the stock Codex path and qualify the release
 
 - [ ] 3.1 Verify that an old Worker paired with the new Server blocks
