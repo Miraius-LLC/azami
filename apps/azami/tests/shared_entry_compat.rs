@@ -44,6 +44,7 @@ struct Fixture {
     operator_credential: fixture_operator::FixtureOperator,
     operator_bearer: String,
     archived_binary: bool,
+    transient_notice_route: bool,
     directory: TempDir,
     origin: String,
     socket: PathBuf,
@@ -141,6 +142,7 @@ impl Fixture {
             operator_credential: operator,
             operator_bearer,
             archived_binary,
+            transient_notice_route: false,
             directory,
             origin,
             socket,
@@ -1236,10 +1238,25 @@ async fn start_worker_after(
     operator: &Client,
     previous: Option<&azami_client::PickerPaneObservation>,
 ) -> (Child, Vec<SeatAdd>) {
-    let mut worker = fixture_command(fixture.directory.path(), binary)
+    let test_binary;
+    let executable = if fixture.transient_notice_route {
+        test_binary = std::env::current_exe().unwrap();
+        test_binary.as_path()
+    } else {
+        binary
+    };
+    let mut command = fixture_command(fixture.directory.path(), executable);
+    command
         .env_remove(azami_config::CLIENT_TOKEN_ENV)
-        .env(azami_config::WORKER_PROVIDER_SOCKET_ENV, &fixture.socket)
-        .args(["--json", "worker", "start"])
+        .env(azami_config::WORKER_PROVIDER_SOCKET_ENV, &fixture.socket);
+    if fixture.transient_notice_route {
+        command
+            .args(["--exact", "transient_notice_worker_entry", "--nocapture"])
+            .env("AZAMI_FIXTURE_TRANSIENT_NOTICE_ORIGIN", &fixture.origin);
+    } else {
+        command.args(["--json", "worker", "start"]);
+    }
+    let mut worker = command
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::inherit())
@@ -2582,12 +2599,12 @@ async fn in_flight_message_notice_deferral_reports_a_removed_destination() {
     use azami_formation::{DeliveryDeferralReason, RunTransition};
 
     let binary = Path::new(CURRENT);
-    let (mut fixture, mut worker, herdr) = seated_fixture(binary, None, None).await;
+    let (mut fixture, mut worker, herdr) = transient_notice_fixture(binary).await;
     let (reserved, resume, response) = fixture.trace.as_ref().unwrap().pause_deferral();
     let (message, _) = seed_message(&fixture, binary).await;
     timeout(Duration::from_secs(5), reserved)
         .await
-        .expect("the Worker reserved the notice and reported the unsupported runtime")
+        .expect("the Worker reserved the notice and reported temporary route loss")
         .unwrap();
     successful_member(&fixture, binary, PANE, LEGACY_MEMBER_DELETE, None).await;
     resume.send(()).unwrap();
@@ -2663,7 +2680,7 @@ async fn in_flight_message_notice_deferral_reports_a_removed_destination() {
                     deferred,
                     (
                         Some(original_generation),
-                        DeliveryDeferralReason::NativeAgentUnsupported,
+                        DeliveryDeferralReason::NoEligibleNativeRoute,
                     ),
                     "the same Worker generation handled the next valid offer"
                 );
@@ -2689,7 +2706,7 @@ async fn message_notice_session_change_is_visible_to_the_sender() {
     };
 
     let binary = Path::new(CURRENT);
-    let (mut fixture, mut worker, herdr) = credential_fixture().await;
+    let (mut fixture, mut worker, herdr) = transient_notice_fixture(binary).await;
     let operator = Client::new(
         &fixture.origin,
         4_000,
@@ -3782,15 +3799,22 @@ async fn check_message_reads(database: Option<&str>) {
     }
     // The offer scanner can independently reserve or defer the existing notice
     // as the Worker reconnects. A read must not register another notice or Message.
+    let notice = format!("delivery:{message}");
     let command_history = |events: Vec<azami_storage::LedgerEvent>| {
         events
             .into_iter()
-            .filter(|event| {
-                !matches!(
-                    event.entry.event.transition,
-                    RunTransition::ReserveFencedDeliveryOffer { .. }
-                        | RunTransition::RetryMessageNotice { .. }
-                )
+            .filter(|event| match &event.entry.event.transition {
+                RunTransition::ReserveFencedDeliveryOffer { .. }
+                | RunTransition::RetryMessageNotice { .. } => false,
+                RunTransition::DeferDelivery {
+                    delivery, reason, ..
+                } if delivery.0 == notice
+                    && *reason
+                        == azami_formation::DeliveryDeferralReason::NativeAgentUnsupported =>
+                {
+                    false
+                }
+                _ => true,
             })
             .collect::<Vec<_>>()
     };
@@ -4323,6 +4347,84 @@ async fn seated_fixture(
         Fixture::start_with_reader_lifetime(binary, database, true, reader_lifetime_ms).await;
     let herdr = start_fake_herdr(&fixture.socket);
     seat_fixture(fixture, binary, herdr).await
+}
+
+async fn transient_notice_fixture(binary: &Path) -> (Fixture, Child, tokio::task::JoinHandle<()>) {
+    let mut fixture = Fixture::start_with_database(binary, None, true).await;
+    fixture.transient_notice_route = true;
+    let herdr = start_fake_herdr(&fixture.socket);
+    seat_fixture(fixture, binary, herdr).await
+}
+
+#[tokio::test]
+async fn transient_notice_worker_entry() {
+    let Ok(origin) = std::env::var("AZAMI_FIXTURE_TRANSIENT_NOTICE_ORIGIN") else {
+        return;
+    };
+    use azami_protocol::azami::v1::{
+        DeliveryAction, DeliveryDeferralReason, DeliveryRecoveryOutcome,
+        ReportDeliveryDeferralRequest, ReportDeliveryRecoveryRequest,
+    };
+    let target =
+        azami_config::CredentialTarget::new(&origin, azami_config::CredentialScope::Worker)
+            .unwrap();
+    let bearer = azami_config::CredentialStore::from_environment()
+        .resolve(&target)
+        .unwrap()
+        .unwrap()
+        .secret;
+    let client = Client::new(&origin, 4_000, Credential::Worker(bearer))
+        .unwrap()
+        .with_delivery_offers();
+    let socket = PathBuf::from(std::env::var_os(azami_config::WORKER_PROVIDER_SOCKET_ENV).unwrap());
+    let host = azami_plugin_herdr::HerdrWorkerProvider::new(socket)
+        .host(None)
+        .unwrap();
+    let timing = azami_config::WorkerDeployment::default().resolve().unwrap();
+    let mut term =
+        tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).unwrap();
+    // Keep the real observations and offers. Only the native route outcome
+    // is scripted so these tests can force the transient notice retry.
+    azami_worker::run_connection_with_worker_and_receipts(
+        &client,
+        timing,
+        Some(Box::new(host)),
+        async {
+            term.recv().await;
+        },
+        async |worker, _, offer| match offer.action.as_known() {
+            Some(DeliveryAction::CheckRecovery) => worker
+                .report_delivery_recovery(ReportDeliveryRecoveryRequest {
+                    delivery_id: offer.delivery_id,
+                    check_id: offer.recovery_check_id,
+                    outcome: DeliveryRecoveryOutcome::Ready.into(),
+                    ..Default::default()
+                })
+                .await
+                .map(|_| ()),
+            Some(DeliveryAction::FencedHandOff) => {
+                let reason = if offer.notice_attempt > 0 {
+                    DeliveryDeferralReason::ObservationUnavailable
+                } else {
+                    DeliveryDeferralReason::NoEligibleNativeRoute
+                };
+                worker
+                    .report_delivery_deferral(ReportDeliveryDeferralRequest {
+                        command_id: format!("worker-deferred:{}", offer.delivery_id),
+                        delivery_id: offer.delivery_id,
+                        reason: reason.into(),
+                        notice_retry_attempt: offer.notice_attempt,
+                        ..Default::default()
+                    })
+                    .await
+                    .map(|_| ())
+            }
+            _ => Ok(()),
+        },
+        async || std::future::pending().await,
+    )
+    .await
+    .unwrap();
 }
 
 async fn seat_fixture(

@@ -129,7 +129,10 @@ async fn owned_cutover_waits_for_the_legacy_generation_to_be_fenced() {
         .connections
         .report_observations(OLD, report.clone())
         .unwrap();
-    assert!(worker.connections.picker_observations().is_empty());
+    let rows = worker.connections.picker_observations();
+    assert_eq!(rows.len(), 1);
+    assert!(rows[0].binding_revision.is_none());
+    assert!(rows[0].pane.session.as_option().is_none());
     let blocked = handshake(NEW, &qualified).await;
     assert!(
         blocked

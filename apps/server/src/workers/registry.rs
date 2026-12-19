@@ -1027,13 +1027,10 @@ impl WorkerConnections {
                         ..Default::default()
                     });
                 }
-                if observation
+                let stock_codex = observation
                     .session
                     .as_ref()
-                    .is_some_and(SessionObservation::is_stock_codex)
-                {
-                    return None;
-                }
+                    .is_some_and(SessionObservation::is_stock_codex);
                 Some(PickerPaneObservation {
                     node_id: node_id.clone(),
                     pane: ObservedPane {
@@ -1042,6 +1039,7 @@ impl WorkerConnections {
                         session: observation
                             .session
                             .as_ref()
+                            .filter(|_| !stock_codex)
                             .map(|session| ObservedSession {
                                 session_id: session.session_id.clone(),
                                 agent_runtime_id: session.agent_runtime_id.clone(),
@@ -1055,7 +1053,7 @@ impl WorkerConnections {
                     freshness: freshness.into(),
                     binding_revision: (current && observation.can_seat_or_deliver())
                         .then(|| pane.revision.opaque_token()),
-                    seating_issue: (current && !observation.can_seat_or_deliver())
+                    seating_issue: (current && !stock_codex && !observation.can_seat_or_deliver())
                         .then(identity_pending_issue)
                         .into(),
                     ..Default::default()

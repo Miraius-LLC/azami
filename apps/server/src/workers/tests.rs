@@ -971,12 +971,13 @@ async fn picker_observations_confirm_an_atomic_start_and_seating() {
         .unwrap();
     let ready: ReadPickerViewResponse =
         connectrpc::codec::decode_proto(&response.bytes().await.unwrap()).unwrap();
-    assert!(
-        !ready
-            .panes
-            .iter()
-            .any(|entry| entry.pane.pane_id == "unbound")
-    );
+    let stock = ready
+        .panes
+        .iter()
+        .find(|entry| entry.pane.pane_id == "unbound")
+        .unwrap();
+    assert!(stock.binding_revision.is_none());
+    assert!(stock.pane.session.as_option().is_none());
     server.abort();
     assert!(server.await.unwrap_err().is_cancelled());
 }
