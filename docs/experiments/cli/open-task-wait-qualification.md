@@ -98,6 +98,15 @@ SHA-256 `d225963a0d66089e4d920acb7aab29a458eaee653687300e83157eb8ebdb030e`
 and CLI SHA-256
 `a3668d2653d021baee88a9504c05e991180ed947c0d8054ae36066f021048ce3`.
 
+The restarted matrix also stopped in the first explicit idle warm-up
+(exit 101). The SQLx SQLite worker thread did not share the test
+thread-local tracing dispatcher, so the row/statement check found no
+usable SQL telemetry. Use one global dispatcher for the single test
+process, as SQLite runs each connection on a separate worker thread.
+The revised fixture SHA-256 is
+`4d26afbd3c97a4d7265ad5eafb0cdbe06ce1429582c32923156573a0ef2d676c`.
+The CLI digest from the first restart is unchanged.
+
 ## Results
 
 Measurement pending.
