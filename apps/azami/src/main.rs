@@ -57,6 +57,8 @@ mod managed_worker;
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
 mod owned_codex;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
+mod owned_worker;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 mod worker_service;
 
 fn main() -> ExitCode {
@@ -2769,7 +2771,7 @@ async fn run_worker(
             let client = enrolled_worker_client(origin.value.as_str(), unary_deadline_ms)?;
             let shutdown = worker_shutdown()?;
             #[cfg(unix)]
-            let host = {
+            let (host, native_host) = {
                 let socket = settings
                     .worker_provider_socket
                     .as_ref()
@@ -2779,7 +2781,11 @@ async fn run_worker(
                     .map_err(|error| Failure::InvalidConfiguration {
                         diagnostic: error.to_string(),
                     })?;
-                Some(std::sync::Arc::new(host) as std::sync::Arc<dyn WorkerHost>)
+                let native_host = std::sync::Arc::new(host);
+                (
+                    Some(std::sync::Arc::clone(&native_host) as std::sync::Arc<dyn WorkerHost>),
+                    native_host,
+                )
             };
             #[cfg(not(unix))]
             let host = if settings.worker_provider_socket.is_some() {
@@ -2939,6 +2945,8 @@ async fn run_worker(
                     })
                     .await;
             }
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            let _owned_relay = owned_worker::start(&receipt_socket, native_host);
             #[cfg(unix)]
             let (active, generation) =
                 tokio::sync::watch::channel::<Option<azami_client::ConnectedWorker>>(None);
