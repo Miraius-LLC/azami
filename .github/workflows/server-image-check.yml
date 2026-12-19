@@ -173,9 +173,11 @@ jobs:
             --header 'Content-Type: application/proto' --header 'Connect-Protocol-Version: 1'
             --data-binary "@$fixture/handshake.pb")
           test "$(curl "${request[@]}" --output /dev/null --write-out '%{http_version} %{http_code}' "$endpoint")" = '2 401'
+          # The full Server rejects unauthenticated requests before its
+          # fallback. The router test checks the retired routes are absent.
           for route in /worker/pairing /azami.v1.EnrollmentService/Enroll; do
             test "$(curl "${request[@]}" --oauth2-bearer retired-fixture \
-              --output /dev/null --write-out '%{http_code}' "${endpoint%/azami.v1.HandshakeService/Handshake}$route")" = 404
+              --output /dev/null --write-out '%{http_code}' "${endpoint%/azami.v1.HandshakeService/Handshake}$route")" = 401
           done
           test "$(curl "${request[@]}" --oauth2-bearer retired-fixture \
             --output /dev/null --write-out '%{http_code}' "$endpoint")" = 401
