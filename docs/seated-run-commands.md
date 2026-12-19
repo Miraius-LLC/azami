@@ -83,7 +83,7 @@ can arrive and start work unexpectedly.
 
 - **From the intended Member pane**, run `azami member show` to see the seat
   Azami observes and `azami --json task list --team TEAM --all` to inspect
-  your Tasks. Immediately after a switch, the seat shown can still reflect
+  your Tasks. After a switch, the seat shown can still reflect
   the previous conversation. `member show` cannot independently verify which
   conversation Claude Code has selected.
 - **For Team-wide Delivery and Receipts**, run `azami team show --team TEAM`
