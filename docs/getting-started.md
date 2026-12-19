@@ -13,6 +13,9 @@ on your PATH. If Codex integration is new to Herdr, run
 `herdr integration install codex`. Run `herdr` in its own terminal and
 leave it open.
 
+To read an Azami role guide in Antigravity CLI, follow the
+[offline role guide instructions](architecture/agent-and-shell-integration.md#read-a-role-guide-in-antigravity-cli).
+
 ## Register with a live approval code
 
 Use an HTTPS server that supports code enrollment. Ask its administrator
