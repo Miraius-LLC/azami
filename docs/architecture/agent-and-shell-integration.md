@@ -77,6 +77,38 @@ If the pane has more than one Member placement, launch it with
 launch. The first successful selection fixes the placement until you exit.
 A restarted conversation needs a fresh seating selection.
 
+#### Try the installed Windows Worker
+
+Use the Windows x64 Azami candidate with the matching Server and coordinator
+builds. Put the extracted `azami.exe`, native Herdr and the Codex CLI on the
+standard user's PATH. The Codex CLI needs its own login for normal conversation
+use.
+
+1. Open PowerShell in a dedicated Herdr pane. For a private-CA Server, import
+   the trust bundle from your Operator with `azami worker trust-import .\trust.json`.
+   Use the HTTPS origin covered by the certificate. A Server with a publicly
+   trusted certificate needs no trust import.
+2. Run `azami worker join https://server.example.com:7420 --code`. Ask the
+   Operator to review and approve the request by comparing its origin and
+   verification phrase with your live terminal. Keep the code and phrase out
+   of shell history.
+3. Run `azami worker start` in that pane and leave it running. To restart it,
+   run the same command with the saved enrollment.
+4. In a dedicated pane in the same Herdr session, run `azami agent run codex`.
+   After the conversation is ready, a coordinator on Linux or macOS can seat
+   it as a Member from the Formation picker and create a Task for it.
+5. In the owned conversation, ask Codex to list its assigned Tasks and submit
+   the Result for the selected Task. The coordinator can run
+   `azami task read TASK_ID --team TEAM_ID --history` and
+   `azami task close TASK_ID --team TEAM_ID` from their seat. Use `/exit` to
+   leave the conversation.
+
+This workflow uses manual Task tools and issues no native input permits or
+Delivery Receipts. See the
+[Windows acceptance checks](../../openspec/changes/support-native-windows-worker/tasks.md)
+and the
+[common owned-conversation checks](../../openspec/changes/own-member-sessions/tasks.md).
+
 ## Delivery receipt hooks
 
 Run `azami hooks install` on the Worker node to register the prompt

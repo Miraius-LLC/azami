@@ -5,6 +5,9 @@ Use an [existing HTTPS server](#register-with-a-live-approval-code) or
 `azami setup` to prepare the agent integrations and Herdr plugin before
 seating two Codex agents in Herdr.
 
+For a Windows Worker, follow the
+[installed Windows walkthrough](architecture/agent-and-shell-integration.md#try-the-installed-windows-worker).
+
 ## Before you start
 
 [Install Azami](#install-azami) and use matching Server, Worker, and CLI

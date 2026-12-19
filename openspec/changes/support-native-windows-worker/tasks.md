@@ -21,8 +21,10 @@
   Verify interrupted local writes, the private-CA path and ordinary TLS.
   On a standard-user Windows 11 logon, a disposable private-CA Server accepted
   approval resumed after interruption and both foreground starts under the same
-  Node. Sign-out and sign-in, and a complete session using public roots,
-  remain unverified.
+  Node. Sign-out and sign-in remain unverified because the follow-up
+  shared an existing interactive logon. The disposable endpoint used
+  a private CA. The public-root round trip still needs a disposable
+  Server with a publicly trusted HTTPS endpoint.
 
 ## 2. Complete a Task from an owned Codex conversation
 
@@ -41,8 +43,9 @@
 - [ ] 2.3 Enroll from an empty standard-user profile. Use another terminal
   for the coordinator. Seat the owned conversation with the picker, create
   one Task, list it and write a Result from that seat, then read and close it
-  from the coordinator. Verify zero input permits and Receipts. Document
-  the native installed workflow and match the
+  from the coordinator. Verify zero input permits and Receipts. Follow
+  the [installed Windows walkthrough](../../../docs/architecture/agent-and-shell-integration.md#try-the-installed-windows-worker)
+  and match the
   [common acceptance checks](../own-member-sessions/tasks.md).
 
 ## 3. Publish the manual workflow through WinGet
