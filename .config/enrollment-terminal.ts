@@ -46,8 +46,8 @@ export function enrollmentTerminal(command: (args: string[], interactive: boolea
 
   async function enroll(request: string[], approval: string[]) {
     const requester = terminal(request);
-    const [, code] = await requester.expect(/Approval code ([A-Z0-9]{10})/);
-    const [, phrase] = await requester.expect(/Verification phrase ([A-Z0-9]{10})/);
+    const [, code] = await requester.expect(/Approval code ([A-Z0-9]{5}-[A-Z0-9]{5})/);
+    const [, phrase] = await requester.expect(/Verification phrase ([A-Z0-9]{5}-[A-Z0-9]{5})/);
     const approver = terminal(approval);
     await approver.expect(/Approval code:/);
     approver.input(code + "\n");
