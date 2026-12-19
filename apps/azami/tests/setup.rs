@@ -660,6 +660,12 @@ esac
     let step = &first["steps"][0];
     assert_eq!(step["component"], "herdr_plugin");
     assert_eq!(step["outcome"], "disabled", "{step}");
+    let checkout_manifest = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../plugins/herdr/popup/herdr-plugin.toml")
+        .canonicalize()
+        .unwrap();
+    let linked_manifest = fs::read_to_string(root.path().join("home/manifest")).unwrap();
+    assert_eq!(Path::new(linked_manifest.trim_end()), checkout_manifest);
     let next = step["next_command"].as_str().unwrap();
     assert!(
         next.starts_with("herdr plugin link ") && next.ends_with(" --enabled"),
