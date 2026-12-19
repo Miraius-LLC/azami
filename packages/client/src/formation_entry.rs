@@ -266,7 +266,9 @@ impl Client {
         )
         .await
         .map_err(|_| ClientError::DeadlineExceeded)?
-        .map_err(|error| self.classify_formation_read_error(error))?;
+        .map_err(|error| {
+            self.classify_formation_read_error(error, Some(MemberObservationStage::ServerPrepare))
+        })?;
         let (headers, scope, _) = reply.into_owned_parts();
         self.finish_formation_preparation(
             (transport, config, bearer),
