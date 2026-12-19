@@ -178,7 +178,7 @@ pub enum Command {
     },
     /// Review and approve a registration from a verified device.
     Approve { server: Option<String> },
-    /// Manage the local Operator token for the configured server.
+    /// Manage the enrolled Operator credential for the configured server.
     #[command(display_order = 103)]
     Operator {
         #[command(subcommand)]
@@ -221,9 +221,7 @@ pub enum ManagedAgentRuntime {
 
 #[derive(Subcommand)]
 pub enum OperatorCommand {
-    /// Save the token from standard input, with hidden terminal input.
-    Save,
-    /// Remove the saved token for the configured server.
+    /// Remove the saved Operator credential for the configured server.
     Forget,
     /// Revoke the enrolled credential selected for this invocation.
     RevokeSelf,

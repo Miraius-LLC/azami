@@ -22,17 +22,6 @@ const JOIN_HELP: &str = "azami worker join --help";
 const PAIRING_HELP: &str = "azami worker pairing --help";
 const REVOKE_HELP: &str = "azami worker revoke --help";
 
-pub(crate) async fn read_operator_credential(
-    prompt: Option<&str>,
-    help: &'static str,
-) -> Result<secrecy::SecretString, Failure> {
-    CredentialInput::new()
-        .map_err(|error| operator_input_error(error, help))?
-        .credential(prompt, help)
-        .await
-        .map_err(|error| operator_input_error(error, help))
-}
-
 pub(crate) async fn grant_pairing(
     origin: &str,
     deadline_ms: u64,

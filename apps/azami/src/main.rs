@@ -37,10 +37,9 @@ use azami_cli::{
 };
 use azami_client::{Client, ClientError, Credential, MemberBindingFailure};
 use azami_config::{
-    CredentialScope, CredentialSource, CredentialStore, CredentialTarget, Environment, FileLayer,
-    Invocation, Origin, RemovalStatus, Resolved, ResolvedSettings, WORKER_PROVIDER_SOCKET_ENV,
-    WorkerDeployment, load_worker_deployment, load_worker_origin, resolve, resolve_worker,
-    save_worker_origin,
+    CredentialScope, CredentialStore, CredentialTarget, Environment, FileLayer, Invocation, Origin,
+    Resolved, ResolvedSettings, WORKER_PROVIDER_SOCKET_ENV, WorkerDeployment,
+    load_worker_deployment, load_worker_origin, resolve, resolve_worker, save_worker_origin,
 };
 #[cfg(any(unix, test))]
 use azami_plugin::{SessionId, TargetId, WorkerHost};
@@ -2000,11 +1999,7 @@ async fn manage_operator_credential(
     if matches!(action, OperatorCommand::RevokeSelf) {
         return revoke_own_client(output, json, language).await;
     }
-    Failure::require_local_protected_state(match action {
-        OperatorCommand::RevokeSelf => unreachable!("handled before manual credential operations"),
-        OperatorCommand::Save => "azami operator save --help",
-        OperatorCommand::Forget => "azami operator forget --help",
-    })?;
+    Failure::require_local_protected_state("azami operator forget --help")?;
     let (local, environment) = operator_configuration()?;
     let settings = resolve(local.inputs(), &environment, &Invocation::default())
         .map_err(formation_configuration_failure)?;
@@ -2013,67 +2008,25 @@ async fn manage_operator_credential(
         .ok_or(Failure::MissingFormationServerOrigin)?;
     let origin = origin.value.as_str();
     let store = CredentialStore::from_environment();
-    let (key, result) = match action {
-        OperatorCommand::RevokeSelf => unreachable!("handled before manual credential operations"),
-        OperatorCommand::Save => {
-            const SAVE_HELP: &str = "azami operator save --help";
-            let prompt = (!json).then(|| azami_cli::worker_pairing_operator_prompt(language));
-            let token =
-                worker_pairing::read_operator_credential(prompt.as_deref(), SAVE_HELP).await?;
-            if token.expose_secret().starts_with("op://") {
-                return Err(Failure::OperatorTokenInvalid {
-                    reference: true,
-                    next_command: SAVE_HELP,
-                });
-            }
-            let _lock =
-                code_enrollment::lock_operator_store(&store, origin, "azami operator save")?;
-            let saved = store.save_client(origin, token).map_err(|error| {
-                Failure::OperatorCredentialSave {
-                    error,
-                    resume: None,
-                }
-            })?;
-            let keyring_may_override = saved.source == CredentialSource::ProtectedFile;
-            let key = if keyring_may_override {
-                "cli-operator-saved-protected-file"
-            } else if saved.protected_file_cleanup == Some(RemovalStatus::Unconfirmed) {
-                "cli-operator-saved-cleanup-unconfirmed"
-            } else {
-                "cli-operator-saved"
-            };
-            (
-                key,
-                serde_json::json!({
-                    "origin": origin, "operation": "saved", "source": saved.source,
-                    "protected_file_cleanup": saved.protected_file_cleanup,
-                    "keyring_may_override": keyring_may_override
-                }),
-            )
-        }
-        OperatorCommand::Forget => {
-            let _lock =
-                code_enrollment::lock_operator_store(&store, origin, "azami operator forget")?;
-            let removal = store
-                .forget_client(origin)
-                .map_err(formation_configuration_failure)?;
-            if !removal.confirmed() {
-                return Err(Failure::OperatorCredentialForget(removal));
-            }
-            (
-                "cli-operator-forgotten",
-                serde_json::json!({
-                    "origin": origin, "operation": "forgotten", "credential_removal": removal
-                }),
-            )
-        }
-    };
+    let _lock = code_enrollment::lock_operator_store(&store, origin, "azami operator forget")?;
+    let removal = store
+        .forget_client(origin)
+        .map_err(formation_configuration_failure)?;
+    if !removal.confirmed() {
+        return Err(Failure::OperatorCredentialForget(removal));
+    }
+    let result = serde_json::json!({
+        "origin": origin, "operation": "forgotten", "credential_removal": removal
+    });
     if json {
         write_json(output, &SuccessReport { result })
     } else {
         let message = azami_cli::product_catalog(language)
             .and_then(|catalog| {
-                catalog.render(key, &[("origin", azami_i18n::MessageValue::Text(origin))])
+                catalog.render(
+                    "cli-operator-forgotten",
+                    &[("origin", azami_i18n::MessageValue::Text(origin))],
+                )
             })
             .map_err(io::Error::other)
             .map_err(Failure::OutputFailed)?;

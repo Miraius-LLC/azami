@@ -1111,11 +1111,7 @@ cli-command-member-restart = Open a new Claude Code conversation after the perso
 cli-option-restart-command-id = Inspect the original request in the selected Team without starting another conversation.
 
 cli-command-operator = Manage the local Operator token for the configured server.
-cli-command-operator-save = Save the token from standard input for the configured server. Terminal input is hidden.
 cli-command-operator-forget = Remove the saved token for the configured server.
-cli-operator-saved = Saved the Operator token for { $origin } in the keyring.
-cli-operator-saved-cleanup-unconfirmed = Saved the Operator token for { $origin } in the keyring. Cleanup of the old protected file is unconfirmed. An older token may be used if the saved keyring value cannot be read. Check keyring access, HOME or an absolute XDG_DATA_HOME, and the credential directory before repeating azami operator save.
-cli-operator-saved-protected-file = Saved the Operator token for { $origin } in the protected file. An older keyring entry can take precedence once the keyring is available. To replace it, run azami operator save from a session with keyring access.
 cli-operator-forgotten = Cleared the saved Operator token for { $origin } from the keyring and protected file.
 cli-error-operator-token-invalid = Enter a token without whitespace or control characters.
 cli-error-operator-credential-save-unconfirmed = The keyring did not confirm the save. Check the keyring before trying again.
