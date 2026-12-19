@@ -141,12 +141,13 @@ distinguish every old peer. Message catalogs `locales/en.ftl:266` and
 
 The v0.0.2 capture and its two tests ran alongside the replacements on
 SQLite before removal. The focused comparison passed all ten tests.
-The current Ledger uses SQLite baseline 0020 or PostgreSQL baseline 0016.
+The complete storage suite passed 147 tests with SQLite and PostgreSQL 19
+after the removal. The current Ledger uses SQLite baseline 0020 or PostgreSQL baseline 0016.
 
 | Retired coverage | Baseline coverage |
 | --- | --- |
 | Populated optional fields, source timestamps, attribution, and delivery metadata | `baseline_event_encodings_preserve_populated_fields` checks the persisted versions and values for communication and source Team, native session and its evidence, previous and current generation, admission ID, no-input details, late Receipt, and deferral. It reads the stored rows back and compares the decoded Events and actor. `native_bind_v2_waits_for_all_readers_to_support_the_new_version` and `seating_intent_replays_only_the_recorded_actor_run_and_selection` keep the reader gate and actor/intent boundaries. `reads_and_writes_frozen_v1_payloads` keeps the current v1 byte fixtures. |
-| Populated Ledger reopen, exact Command IDs, and Report contents | `sqlite_admission_resumes_active_team_from_baseline` and `postgres_admission_resumes_active_team_from_baseline` replay a current Team and preserve its Task reference and scope. They match the original command result and range across connections, reject a changed actor or changed intent, read the entire 64 KiB Report body and reject cross-Team access, and check the Event history before and after retries. `report_content_keeps_legacy_reports_readable_and_retries_the_original_body` and its PostgreSQL counterpart keep retention and content rollback coverage. |
+| Populated Ledger reopen, exact Command IDs, and Report contents | `sqlite_admission_resumes_active_team_from_baseline` and `postgres_admission_resumes_active_team_from_baseline` replay a current Team and preserve its Task reference and scope. They match the original command result and range across connections, reject a changed actor or changed intent, read the entire 64 KiB Report body, and check the Event history before and after retries. `report_content_keeps_legacy_reports_readable_and_retries_the_original_body` and its PostgreSQL counterpart keep cross-Team scope, retention, and content rollback coverage. |
 | Old Ledger admission | `baseline_matches_the_previous_schema_and_rejects_it_unchanged` and `postgres_guard_refuses_unknown_and_old_ledgers_without_writes` retain the refusal and no-write checks. The public cutover starts with a fresh Ledger. |
 
 ### Checks for each slice
