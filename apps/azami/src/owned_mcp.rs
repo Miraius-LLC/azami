@@ -912,34 +912,53 @@ mod tests {
 
     #[tokio::test]
     async fn foreground_loss_after_prepare_prevents_result_execute() {
-        foreground_loss(false).await;
+        foreground_loss(false, true).await;
     }
 
     #[tokio::test]
     async fn foreground_loss_after_execute_withholds_the_buffered_reply() {
-        foreground_loss(true).await;
+        foreground_loss(true, true).await;
     }
 
-    async fn foreground_loss(after_execute: bool) {
+    #[tokio::test]
+    async fn foreground_loss_after_task_list_prepare_prevents_execute() {
+        foreground_loss(false, false).await;
+    }
+
+    #[tokio::test]
+    async fn foreground_loss_withholds_the_buffered_task_list() {
+        foreground_loss(true, false).await;
+    }
+
+    async fn foreground_loss(after_execute: bool, writes_result: bool) {
         use axum::{Router, body::Body, response::Response, routing::post};
         use azami_client::{
             Credential, SubmitReportResponse,
             formation_entry::{ExecuteFormationEntryResponse, PrepareFormationEntryResponse},
         };
-        use azami_protocol::{FORMATION_ENTRY_CAPABILITY, FORMATION_PREPARATION_HEADER};
+        use azami_protocol::{
+            FORMATION_ENTRY_CAPABILITY, FORMATION_PREPARATION_HEADER,
+            azami::v1::{FormationEntryInboxes, InboxEntry},
+        };
         use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
         let foreground = Arc::new(AtomicBool::new(true));
         let prepares = Arc::new(AtomicUsize::new(0));
         let executes = Arc::new(AtomicUsize::new(0));
+        let paused = Arc::new(tokio::sync::Notify::new());
+        let release = Arc::new(tokio::sync::Notify::new());
         let router = Router::new()
             .route(
                 "/azami.v1.WorkerService/PrepareFormationEntry",
                 post({
                     let foreground = Arc::clone(&foreground);
                     let prepares = Arc::clone(&prepares);
+                    let paused = Arc::clone(&paused);
+                    let release = Arc::clone(&release);
                     move || async move {
                         if prepares.fetch_add(1, Ordering::SeqCst) == 1 && !after_execute {
+                            paused.notify_one();
+                            release.notified().await;
                             foreground.store(false, Ordering::SeqCst);
                         }
                         let reply = PrepareFormationEntryResponse {
@@ -966,16 +985,38 @@ mod tests {
                 post({
                     let foreground = Arc::clone(&foreground);
                     let executes = Arc::clone(&executes);
+                    let paused = Arc::clone(&paused);
+                    let release = Arc::clone(&release);
                     move || async move {
                         executes.fetch_add(1, Ordering::SeqCst);
-                        foreground.store(false, Ordering::SeqCst);
-                        let reply = ExecuteFormationEntryResponse {
-                            result: Some(Entry::WrittenTask(Box::new(SubmitReportResponse {
+                        let result = if writes_result {
+                            Entry::WrittenTask(Box::new(SubmitReportResponse {
                                 report_id: "report:buffered".into(),
                                 ..Default::default()
-                            }))),
+                            }))
+                        } else {
+                            Entry::TaskList(Box::new(FormationEntryInboxes {
+                                contexts: vec![azami_client::ReadInboxResponse {
+                                    entries: vec![InboxEntry {
+                                        assignee_member_id: "member".into(),
+                                        assignment_id: "task:buffered".into(),
+                                        summary: "Buffered Task body".into(),
+                                        ..Default::default()
+                                    }],
+                                    ..Default::default()
+                                }],
+                                ..Default::default()
+                            }))
+                        };
+                        let reply = ExecuteFormationEntryResponse {
+                            result: Some(result),
                             ..Default::default()
                         };
+                        if after_execute {
+                            paused.notify_one();
+                            release.notified().await;
+                            foreground.store(false, Ordering::SeqCst);
+                        }
                         Response::builder()
                             .header("content-type", "application/proto")
                             .body(Body::from(connectrpc::codec::encode_proto(&reply).unwrap()))
@@ -1008,15 +1049,18 @@ mod tests {
             (receiver, check),
         );
         let adapter = async {
-            write_frame(
-                &mut adapter,
-                &Request::TaskResult {
+            let request = if writes_result {
+                Request::TaskResult {
                     task_id: "task:assigned".into(),
                     body: "Result body".into(),
-                },
-            )
-            .await
-            .unwrap();
+                }
+            } else {
+                Request::TaskList { cursor: None }
+            };
+            write_frame(&mut adapter, &request).await.unwrap();
+            paused.notified().await;
+            assert_eq!(executes.load(Ordering::SeqCst), usize::from(after_execute));
+            release.notify_one();
             let error = read_frame::<Result<Reply, Rejection>>(&mut adapter)
                 .await
                 .err()

@@ -2688,6 +2688,8 @@ pub(super) fn entry_storage_error(error: LedgerError) -> ConnectError {
 }
 #[cfg(test)]
 mod tests {
+    mod owned_commit;
+
     use super::*;
     use secrecy::ExposeSecret;
 
