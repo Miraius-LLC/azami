@@ -4,7 +4,7 @@
 
 ## Unreleased
 
-- **Check pending Tasks after switching Claude Code conversations.** Automatic input can miss the new conversation or arrive after you return to the original one. See [seat verification and recovery](docs/seated-run-commands.md#switching-claude-code-conversations).
+- **Check pending Tasks after switching Claude Code conversations.** Automatic input can miss the new conversation or arrive after you return to the original one. See [how each role checks pending Tasks and uncertain Results](docs/seated-run-commands.md#switching-claude-code-conversations).
 
 - **Keep Member Message preparation working through observation refreshes.** When the Worker refreshes evidence for the same session, the CLI retries preparation within the original deadline. A different session still requires checking the seat.
 

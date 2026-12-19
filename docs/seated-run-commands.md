@@ -76,21 +76,29 @@ transaction or a way to recover a conversation while preserving unfinished work.
 
 ## Switching Claude Code conversations
 
-When you use `/clear` or `/resume` in a seated Claude Code pane, a pending
-Task input can miss the selected conversation. If you return to the
-original conversation, the pending input can arrive and start work
-unexpectedly. After switching, let the Worker observe the new session
-and start a fresh command from the intended conversation after checking
-the seat.
+Before using `/clear` or `/resume` in a seated Claude Code pane, let
+in-flight Member commands finish. Pending Task input can miss the selected
+conversation. If you return to the original conversation, the pending input
+can arrive and start work unexpectedly.
 
-Run `azami member show` from the intended pane and use
-`azami team show --team TEAM` to check the recorded Delivery before
-starting the Task again. Use `azami task list` from the verified seat
-to find outstanding work. When the seat still points to the old session,
+- **From the intended Member pane**, run `azami member show` to see the seat
+  Azami observes and `azami --json task list --team TEAM --all` to inspect
+  your Tasks. Immediately after a switch, the seat shown can still reflect
+  the previous conversation. `member show` cannot independently verify which
+  conversation Claude Code has selected.
+- **For Team-wide Delivery and Receipts**, run `azami team show --team TEAM`
+  from the coordinator's seat. The owning Operator can use
+  `azami team show --team TEAM --operator`. Input may have arrived even if
+  there is no Receipt. Check the original Task's state with the coordinator.
+  While acceptance is uncertain, avoid resending input or repeating work.
+
+If a Result write overlapped the switch and its outcome is unclear, return
+to the intended seat and run `azami task read TASK --team TEAM --history` to
+check the recorded Reports. Keep the original Command ID and input for
+reconciliation. If the seat needs recovery, the coordinator can
 [restore the Member seat](#restore-a-members-seat) with `azami member rebind`.
-For the coordinator seat, the owning Operator uses
-[coordinator recovery](#restore-the-coordinators-seat). If input acceptance is
-unknown, continue from the recorded Task without resending the input.
+The owning Operator can
+[restore the coordinator's seat](#restore-the-coordinators-seat).
 
 ## Restore a Member's seat
 
@@ -109,8 +117,8 @@ placement changes, run the preview again.
 
 From the restored Member's seat, run the returned `azami task list` command
 to continue any Tasks whose input was kept without resending. A registered
-replacement Delivery has unconfirmed input at registration. Use the returned
-`azami team show` command for its current state.
+replacement Delivery has unconfirmed input at registration. The coordinator
+can run the returned `azami team show` command to check its current state.
 
 If the rebind response is lost, append `--reconcile` and the original
 `--command-id` to the command with its original TARGET and immutable Team ID.
