@@ -673,6 +673,13 @@ async fn a_delivery_local_refusal_does_not_override_eof() {
     assert_eq!(refusal.code(), "delivery_destination_changed");
     let result = interrupted_delivery_result(Err(ClientError::Unavailable), Err(refusal));
     assert_eq!(result, Err(ClientError::Unavailable));
+    assert_eq!(
+        interrupted_delivery_result(
+            Err(ClientError::Unavailable),
+            Err(ClientError::DeliveryPayloadSizeUnsupported),
+        ),
+        Err(ClientError::Unavailable)
+    );
     server.await.unwrap();
 }
 
@@ -1092,7 +1099,10 @@ async fn overflow_reports_only_notices_that_have_not_started_input() {
 
 #[tokio::test]
 async fn incompatible_offers_leave_the_same_stream_open_for_ordinary_delivery() {
-    use crate::delivery::tests::{append_fixture_field, connect_fixture_worker};
+    use crate::delivery::tests::{
+        FIXTURE_DELIVERY_CAPABILITIES, append_fixture_field,
+        connect_fixture_worker_with_capabilities,
+    };
 
     let offer = |id: &str, team: &str, purpose, action, message: &[u8]| {
         let mut payload = Vec::new();
@@ -1105,16 +1115,28 @@ async fn incompatible_offers_leave_the_same_stream_open_for_ordinary_delivery() 
         payload.extend([0x38, action, 0x50, purpose]);
         payload
     };
+    let handoff = DeliveryAction::FencedHandOff as u8;
     // A receiver without the guide field sees a notice with an empty Message ID.
-    let stripped_guide = offer("delivery:legacy", "run:fixture", 2, 4, &[]);
+    let stripped_guide = offer("delivery:legacy", "run:fixture", 2, handoff, &[]);
     // Even a Worker that advertised guide support validates its payload.
-    let guide = offer("delivery:bad-guide", "bad-team", 2, 4, &[0xc2, 1, 0]);
-    let future_purpose = offer("delivery:future", "run:fixture", 42, 4, &[]);
+    let guide = offer("delivery:bad-guide", "bad-team", 2, handoff, &[0xc2, 1, 0]);
+    let future_purpose = offer("delivery:future", "run:fixture", 42, handoff, &[]);
     let future_action = offer("delivery:action", "run:fixture", 2, 42, &[]);
+    let mut cancellation = offer("delivery:cancel", "run:fixture", 1, handoff, &[]);
+    append_fixture_field(&mut cancellation, 0x1a, b"task:fixture");
+    let mut recovery = offer("delivery:recovery", "run:fixture", 0, 3, &[]);
+    append_fixture_field(&mut recovery, 0x1a, b"task:fixture");
+    append_fixture_field(&mut recovery, 0x4a, b"check");
     let mut message = Vec::new();
     append_fixture_field(&mut message, 0x0a, b"message:ordinary");
-    let unfenced = offer("delivery:unfenced", "run:fixture", 2, 1, &message);
-    let ordinary = offer("delivery:ordinary", "run:fixture", 2, 4, &message);
+    let unfenced = offer(
+        "delivery:unfenced",
+        "run:fixture",
+        2,
+        DeliveryAction::HandOff as u8,
+        &message,
+    );
+    let ordinary = offer("delivery:ordinary", "run:fixture", 2, handoff, &message);
 
     let mut stream = Vec::new();
     for payload in [
@@ -1122,6 +1144,8 @@ async fn incompatible_offers_leave_the_same_stream_open_for_ordinary_delivery() 
         guide,
         future_purpose,
         future_action,
+        cancellation,
+        recovery,
         unfenced,
         ordinary,
     ] {
@@ -1130,24 +1154,32 @@ async fn incompatible_offers_leave_the_same_stream_open_for_ordinary_delivery() 
         stream.extend(payload);
     }
     stream.extend(b"\x02\x00\x00\x00\x02{}");
-    let (worker, server) = connect_fixture_worker(vec![(
-        "/azami.v1.WorkerService/SubscribeDeliveries",
-        "200 OK",
-        "application/connect+proto",
-        stream,
-    )])
+    let capabilities: Vec<_> = FIXTURE_DELIVERY_CAPABILITIES
+        .iter()
+        .copied()
+        .filter(|capability| *capability != "worker.delivery_recovery")
+        .collect();
+    let (worker, server) = connect_fixture_worker_with_capabilities(
+        vec![(
+            "/azami.v1.WorkerService/SubscribeDeliveries",
+            "200 OK",
+            "application/connect+proto",
+            stream,
+        )],
+        &capabilities,
+    )
     .await;
     let mut subscription = worker.subscribe_deliveries().await.unwrap();
-    let ordinary = receive_compatible_offer(&mut subscription)
+    let ordinary = receive_negotiated_offer(&worker, &mut subscription)
         .await
         .unwrap()
         .unwrap();
     assert_eq!(ordinary.delivery_id, "delivery:ordinary");
     assert!(
-        receive_compatible_offer(&mut subscription)
+        receive_negotiated_offer(&worker, &mut subscription)
             .await
             .unwrap()
             .is_none()
     );
-    server.await.unwrap();
+    assert_eq!(server.await.unwrap().len(), 1);
 }

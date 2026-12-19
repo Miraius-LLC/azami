@@ -2675,6 +2675,7 @@ id = 'lead'
             WORKER_DELIVERY_OFFERS_CAPABILITY,
             WORKER_DELIVERY_INPUT_CAPABILITY,
             WORKER_DELIVERY_RECEIPTS_CAPABILITY,
+            azami_protocol::WORKER_DELIVERY_RECOVERY_CAPABILITY,
         ]
         .into_iter()
         .map(str::to_owned)
@@ -4785,13 +4786,12 @@ id = 'lead'
         assert_eq!(candidates.len(), 1);
         let candidate = &candidates[0];
         assert!(handed_off.contains(&candidate.delivery.0));
-        assert!(candidate.requires_recovery_capability);
         before
             .lifecycle
             .create_task_with_fenced_delivery(
                 &RunCommand {
                     run: &run,
-                    command_id: "legacy-compatible",
+                    command_id: "original-reoffer",
                     occurred_at: 6,
                 },
                 &RunPrincipal::Member {
@@ -4802,7 +4802,7 @@ id = 'lead'
                     binding: binding.clone(),
                 },
                 Task {
-                    id: TaskId("task:legacy-compatible".into()),
+                    id: TaskId("task:original-reoffer".into()),
                     member: member.clone(),
                     summary: "Original offer".into(),
                     touching: vec![],
@@ -4821,15 +4821,14 @@ id = 'lead'
             (origin.into(), credential),
             Duration::from_millis(100),
         );
-        let original = tokio::time::timeout(Duration::from_secs(15), old_stream.next())
-            .await
-            .unwrap()
-            .unwrap()
-            .unwrap();
-        assert_eq!(
-            original.delivery_id, "delivery:legacy-compatible",
-            "old Workers skip successors but retain original reoffers"
+        let before_refusal = storage.read_run_events(&run).await.unwrap();
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), old_stream.next())
+                .await
+                .is_err(),
+            "no original or successor offer can reach a Worker without recovery capability"
         );
+        assert_eq!(storage.read_run_events(&run).await.unwrap(), before_refusal);
         assert_eq!(
             before
                 .lifecycle
@@ -4840,20 +4839,6 @@ id = 'lead'
                 .fenced_delivery_generation(&candidate.delivery),
             Some(generation)
         );
-        before
-            .lifecycle
-            .record_delivery_receipt(
-                node,
-                &DeliveryCommand {
-                    delivery: &DeliveryId(original.delivery_id),
-                    command_id: "legacy-receipt",
-                    occurred_at: 7,
-                },
-                None,
-                DeliveryReceiptEvidence::PaneHandoff,
-            )
-            .await
-            .unwrap();
         let _new_subscription = connect("replacement-generation", true);
         let mut new_stream = before.connections.recover_deliveries(
             Arc::clone(&storage),
@@ -4879,6 +4864,28 @@ id = 'lead'
             projection.delivery_root(&candidate.delivery),
             Some(&candidate.delivery)
         );
+        *before.connections.recovery_clock.lock().unwrap() = Some(clock + Duration::from_secs(181));
+        let original = tokio::time::timeout(Duration::from_secs(15), new_stream.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(original.delivery_id, "delivery:original-reoffer");
+        assert_eq!(original.expected_session_id, binding.session_id);
+        before
+            .lifecycle
+            .record_delivery_receipt(
+                node,
+                &DeliveryCommand {
+                    delivery: &DeliveryId(original.delivery_id),
+                    command_id: "original-reoffer-receipt",
+                    occurred_at: 7,
+                },
+                None,
+                DeliveryReceiptEvidence::PaneHandoff,
+            )
+            .await
+            .unwrap();
         let events = storage.read_run_events(&run).await.unwrap();
         assert_eq!(
             events
@@ -4902,17 +4909,30 @@ async fn postgres_deferred_capacity_burst_recovers_once() {
 }
 
 #[tokio::test]
+#[ignore = "requires a disposable PostgreSQL service"]
+async fn postgres_task_reoffers_require_recovery_capability() {
+    let url = azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_WORKER_RECOVERY_URL").unwrap();
+    deferred_capacity_burst(&url, true, 7, false).await;
+}
+
+#[tokio::test]
 async fn replacement_server_discovers_unreserved_cancellation_notice() {
-    cancellation_notice_worker(true).await;
+    cancellation_notice_worker("sqlite://:memory:", true).await;
 }
 
 #[tokio::test]
 async fn cancellation_notice_is_deferred_for_an_older_worker() {
-    cancellation_notice_worker(false).await;
+    cancellation_notice_worker("sqlite://:memory:", false).await;
 }
 
-async fn cancellation_notice_worker(supported: bool) {
-    let database_url = "sqlite://:memory:";
+#[tokio::test]
+#[ignore = "requires a disposable PostgreSQL service"]
+async fn postgres_cancellation_notice_is_deferred_for_an_older_worker() {
+    let url = azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_WORKER_RECOVERY_URL").unwrap();
+    cancellation_notice_worker(&url, false).await;
+}
+
+async fn cancellation_notice_worker(database_url: &str, supported: bool) {
     use azami_application::{InitialSeating, RunCommand, SeatingCommand};
     use azami_formation::{
         FormationDefinition, RoleId, RunStart, SeatBinding, SeatingActor, SeatingChange, Task,
@@ -4937,9 +4957,9 @@ async fn cancellation_notice_worker(supported: bool) {
             },
         )
     };
-    let node = "upgrade-redelivery-node";
-    let origin = "https://upgrade-redelivery.example";
-    let credential = digest("upgrade-redelivery-fixture");
+    let node = "h3-cancellation-node";
+    let origin = "https://cancellation-fixture.example";
+    let credential = digest("h3-cancellation-fixture");
     assert!(
         storage
             .create_worker_pairing(node, origin, &[31; 32], Duration::from_secs(60))
@@ -4955,7 +4975,7 @@ async fn cancellation_notice_worker(supported: bool) {
     );
 
     let before = make_transport();
-    let run = RunId("upgrade-redelivery-run".into());
+    let run = RunId("h3-cancellation-run".into());
     let member = MemberId("coordinator-member".into());
     let role = RoleId("lead".into());
     let binding = SeatBinding {
@@ -4971,7 +4991,7 @@ async fn cancellation_notice_worker(supported: bool) {
         .start_with_seating(
             &SeatingCommand {
                 run: &run,
-                command_id: "upgrade-redelivery-start",
+                command_id: "h3-cancellation-start",
                 occurred_at: 1,
                 actor: &operator,
             },
@@ -5110,12 +5130,25 @@ id = 'lead'
         .unwrap();
 
     if !supported {
+        let before_refusal = storage.read_run_events(&run).await.unwrap();
         assert!(
             tokio::time::timeout(Duration::from_millis(100), recovery.next())
                 .await
                 .is_err()
         );
         let projection = after.lifecycle.load_run(&run).await.unwrap().unwrap();
+        let events = storage.read_run_events(&run).await.unwrap();
+        let added = events.strip_prefix(before_refusal.as_slice()).unwrap();
+        let [deferred] = added else {
+            panic!("only the reasoned cancellation deferral may be recorded");
+        };
+        assert!(matches!(
+            deferred.entry.event.transition,
+            azami_formation::RunTransition::DeferDelivery {
+                reason: azami_formation::DeliveryDeferralReason::WorkerCancellationUnsupported,
+                ..
+            }
+        ));
         assert_eq!(
             projection.cancellation_notice_summaries()[0].state,
             "worker_cancellation_unsupported"
@@ -5168,6 +5201,8 @@ id = 'lead'
         .unwrap()
         .unwrap();
     assert_eq!(offer.delivery_id, "delivery:cancel:cancel");
+    assert_eq!(offer.pane_id, binding.pane_id);
+    assert_eq!(offer.expected_session_id, binding.session_id);
     assert_eq!(
         offer.purpose.as_known(),
         Some(azami_protocol::azami::v1::DeliveryPurpose::TaskCancellation)

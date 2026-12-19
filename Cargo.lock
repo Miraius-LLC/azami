@@ -675,6 +675,7 @@ dependencies = [
  "azami-message",
  "azami-plugin",
  "base64 0.23.1",
+ "buffa",
  "futures-util",
  "getrandom 0.4.4",
  "hex",
