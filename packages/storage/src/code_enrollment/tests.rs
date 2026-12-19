@@ -707,6 +707,15 @@ async fn check_registry(url: &str) {
         .unwrap();
     assert!(!restored.reset_enrollment_registry(&OPERATOR).await.unwrap());
     assert!(!restored.reset_enrollment_registry(&fresh).await.unwrap());
+    #[cfg(feature = "test-fixtures")]
+    {
+        restored.lose_next_prepared_commit_acknowledgement();
+        assert!(matches!(
+            restored.reset_enrollment_registry(&second).await,
+            Err(LedgerError::CommitUnknown)
+        ));
+    }
+    #[cfg(not(feature = "test-fixtures"))]
     assert!(restored.reset_enrollment_registry(&second).await.unwrap());
     drop(restored);
     let reopened = Storage::open_ledger(url, MigrationMode::Explicit)
