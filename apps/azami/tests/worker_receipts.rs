@@ -2336,6 +2336,8 @@ async fn managed_worker_replaces_child_after_installer_disconnect_and_preserves_
     .await
     .expect("installer did not confirm that the original delivery child opened admission");
     stage("original child ready");
+    let owned = receipt.with_file_name("owned.sock");
+    assert!(UnixStream::connect(&owned).await.is_ok());
     let inode = fs::symlink_metadata(&receipt).unwrap().ino();
     fs::rename(&candidate, &executable).unwrap();
     let mut installer = send_install(&install, &request(&selected)).await.unwrap();
@@ -2397,6 +2399,7 @@ async fn managed_worker_replaces_child_after_installer_disconnect_and_preserves_
     use rustix::process::{Pid, Signal, kill_process};
     let running = managed_worker::status(&receipt, pid).await.unwrap();
     assert!(running.delivery_ready);
+    assert!(UnixStream::connect(&owned).await.is_ok());
     let running_pid = running.delivery_pid.unwrap();
     let delivery_pid = Pid::from_raw(running_pid.try_into().unwrap()).unwrap();
     // Suspend only this test's delivery child so shutdown must outlive the
@@ -2430,6 +2433,7 @@ async fn managed_worker_replaces_child_after_installer_disconnect_and_preserves_
         .unwrap()
         .unwrap();
     assert!(!receipt.exists());
+    assert!(!owned.exists());
     provider_task.abort();
     stop_server(server).await;
 }
