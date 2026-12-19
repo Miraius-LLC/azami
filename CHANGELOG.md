@@ -17,7 +17,9 @@
 
 - **Keep Member Message preparation working through observation refreshes.** When the Worker refreshes evidence for the same session, the CLI retries preparation within the original deadline. A different session still requires checking the seat.
 
-- **Register a Worker on native Windows.** On Windows 11 x64, `azami worker join SERVER --code` registers a Worker with an approval code, keeps its credential in Windows Credential Manager, and resumes an interrupted registration. `azami worker start` runs the Worker in the foreground and keeps the same Node across restarts. Delivery, Receipts, and seat observation on Windows come in later stages. See [ADR 0016](docs/adr/0016-native-windows-worker.md).
+- **Register a Worker on native Windows.** On Windows 11 x64, `azami worker join SERVER --code` registers a Worker with an approval code, keeps its credential in Windows Credential Manager, and resumes an interrupted registration. `azami worker start` runs the Worker in the foreground and keeps the same Node across restarts. See [ADR 0016](docs/adr/0016-native-windows-worker.md).
+
+- **Seat an owned Codex Member on Windows.** A coordinator on Linux or macOS can seat a verified Codex conversation on Windows 11 x64. The Member lists assigned Tasks and submits Results manually. See [Manual Tasks in an owned Codex conversation](docs/architecture/agent-and-shell-integration.md#manual-tasks-in-an-owned-codex-conversation).
 
 - **See Member seats first in `team show`.** The terminal view lists Member seats before Receipt history, so long-running Teams show who sits where without scrolling. JSON output is unchanged.
 - **Get the right next step for an untrusted Worker config directory.** The systemd external-ancestor diagnostic tells you to ask an administrator when the unit is already registered, and to choose a trusted `XDG_CONFIG_HOME` before registering.
@@ -37,6 +39,8 @@
 - **Install receipt hooks for one agent**: `azami hooks install --agent claude|codex` installs only the selected agent's hooks.
 
 ### Improvements
+
+- **Confirm Codex ownership during Windows startup.** The Worker makes one bounded recheck when the initial foreground observation still shows only the verified shell.
 
 - **Check pending Tasks before switching Claude Code conversations.** In a stock Claude Code pane, let Member commands finish before `/clear` or `/resume`. Pending input can miss the intended conversation or arrive if you return to the original one. After a switch, `member show` can still display the earlier seat. The display alone cannot confirm which conversation Claude Code has selected. A missing Receipt does not establish that input was never sent. See [the checks for each role and how to reconcile an uncertain Result](docs/seated-run-commands.md#switching-claude-code-conversations).
 - **Restart a Worker when a child still holds its Receipt lock descriptor.** The old Worker releases its lock after cleaning up the Receipt socket, so a surviving child does not keep the replacement Worker from starting.
@@ -156,6 +160,12 @@
 - **Identify development builds**: Use `0.0.3-dev` and show the build commit and source state in `azami --version` and at server and Worker startup.
 - **Update major dependencies**: Build with ConnectRPC 0.10, Axum Server 0.9, Base64 0.23, and Nix 0.32, and regenerate the protocol bindings. Development checks use Syn 3.
 - **Release safeguards**: Reject development tags and mismatched versions before publishing, allow opt-in numbered release candidates outside latest and Homebrew channels, resume only missing assets, and update the Homebrew tap with a GitHub App token. Candidate publication retries also work with macOS system Bash.
+
+### Verification
+
+- Migrate disposable PostgreSQL Ledgers before testing Worker replacement and Receipt recovery.
+- Verify that withdrawing or replacing an owned Codex launch withholds pending Task reads and rolls back Results when withdrawal wins before commit. An already committed Result remains available through the original Command ID.
+- Collect remaining PTY output when a test child exits and report the last observed stage when the managed Worker status test times out.
 
 ## 2026-12
 
