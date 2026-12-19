@@ -488,7 +488,7 @@ mod tests {
                     async move |mut tool, live, verifier| {
                         assert!(*live.borrow());
                         assert!(verifier.verify().await);
-                        revocation.send((live, verifier)).unwrap();
+                        assert!(revocation.send((live, verifier)).is_ok());
                         let mut request = [0; 7];
                         tool.read_exact(&mut request).await.unwrap();
                         assert_eq!(&request, b"request");
