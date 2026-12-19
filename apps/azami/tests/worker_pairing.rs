@@ -1,9 +1,4 @@
-use std::{
-    net::TcpListener,
-    path::Path,
-    process::Stdio,
-    time::Duration,
-};
+use std::{net::TcpListener, path::Path, process::Stdio, time::Duration};
 
 fn command(root: &Path) -> tokio::process::Command {
     let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_azami"));
@@ -27,8 +22,16 @@ async fn retired_worker_pairing_and_piped_credentials_leave_local_state_untouche
     let origin = format!("https://{}", listener.local_addr().unwrap());
     for (args, exit, code) in [
         (&["worker", "pairing", &origin][..], 2, "invalid_arguments"),
-        (&["worker", "join", &origin][..], 2, "enrollment_terminal_required"),
-        (&["worker", "revoke", &origin, "1234"][..], 12, "client_authentication_failed"),
+        (
+            &["worker", "join", &origin][..],
+            2,
+            "enrollment_terminal_required",
+        ),
+        (
+            &["worker", "revoke", &origin, "1234"][..],
+            12,
+            "client_authentication_failed",
+        ),
     ] {
         let mut child = command(root.path())
             .args(args)
@@ -49,6 +52,9 @@ async fn retired_worker_pairing_and_piped_credentials_leave_local_state_untouche
         let report: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
         assert_eq!(report["code"], code, "{args:?}: {report}");
     }
-    assert_eq!(listener.accept().unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
+    assert_eq!(
+        listener.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
     assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 0);
 }
