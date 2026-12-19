@@ -40,13 +40,9 @@ impl Request {
                 .bytes()
                 .all(|byte| byte.is_ascii_alphanumeric() || b"-_:".contains(&byte))
             && self.team.as_deref().is_none_or(|team| {
-                team.strip_prefix("run:").is_some_and(|id| {
-                    !id.is_empty()
-                        && id.len() <= 128
-                        && id
-                            .bytes()
-                            .all(|byte| byte.is_ascii_alphanumeric() || b"-_".contains(&byte))
-                })
+                team.len() <= 512
+                    && team.strip_prefix("run:").is_some_and(|id| !id.is_empty())
+                    && !team.chars().any(char::is_control)
             })
             && (!self.lookup || self.team.is_none())
     }
