@@ -227,11 +227,13 @@ Worker configuration, and launch environment for rollback.
 2. For HTTP loopback, a Server without code enrollment, or a Worker moving
    from a different saved origin, use the
    [legacy pairing procedure](../conventions/cli.md#legacy-worker-pairing).
-   Use the new deployment's Operator token on standard input for pairing,
-   and use the fresh pairing input for the new origin. If you use a
-   bootstrap token for ordinary Operator commands, set `AZAMI_TOKEN` to
-   the new deployment's token. Review the previous Worker enrollment and
-   its seats before confirming a replacement. Keep the old Node
+   If ordinary Operator commands use `AZAMI_TOKEN`, replace it with the
+   new deployment's token. Run `azami --json config explain` to verify
+   the selected origin, then `azami team list --operator` to confirm the
+   new token with an authenticated read before pairing. Use the new
+   deployment's Operator token on standard input for pairing, and use
+   the fresh pairing input for the new origin. Review the previous Worker
+   enrollment and its seats before confirming a replacement. Keep the old Node
    registration and its credential for rollback. Stop the old Worker and
    defer revoking its Node until the rollback window closes.
 3. Run `azami --json config explain` in each CLI context. Verify the new
