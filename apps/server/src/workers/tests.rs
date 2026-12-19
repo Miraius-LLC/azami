@@ -852,7 +852,6 @@ fn worker_peer_omits_member_exchange_for_an_unsupported_ledger() {
     assert_eq!(
         peer.capabilities,
         [
-            ENROLLMENT_CAPABILITY,
             WORKER_CONNECTION_CAPABILITY,
             WORKER_OBSERVATIONS_CAPABILITY,
             azami_protocol::WORKER_OBSERVATION_CONTINUITY_CAPABILITY,
@@ -3648,29 +3647,31 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase, url: &str) {
 }
 
 #[tokio::test]
-async fn the_wrong_scope_does_not_consume_a_worker_pairing_link() {
-    let storage = Arc::new(Storage::connect("sqlite://:memory:").await.unwrap());
-    storage
-        .migrate(azami_storage::MigrationMode::Explicit)
-        .await
-        .unwrap();
+async fn retired_pairing_routes_refuse_requests_with_an_authenticated_legacy_client() {
+    let storage = Arc::new(
+        Storage::open_ledger("sqlite://:memory:", azami_storage::MigrationMode::Explicit)
+            .await
+            .unwrap(),
+    );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let origin = format!("http://{}", listener.local_addr().unwrap());
-    let fixture_input = "scope-test-pairing-input";
-    storage
-        .create_worker_pairing(
-            "node",
-            &origin,
-            &digest(fixture_input),
-            std::time::Duration::from_secs(60),
-        )
-        .await
-        .unwrap();
+    let credential = "fixture-registered-worker";
+    azami_storage::test_fixtures::seed_enrolled_worker(
+        &storage,
+        "node",
+        &origin,
+        &digest(credential),
+    )
+    .await
+    .unwrap();
+    let token = "retired-static-client";
     let transport = Arc::new(WorkerTransport::new(
-        storage,
+        Arc::clone(&storage),
         Duration::from_secs(10),
         ServerCredentialLifetimes::resolve(None, None).unwrap(),
-        crate::config::TokenHashes::default(),
+        crate::config::TokenHashes {
+            client: Some(digest(token)),
+        },
     ));
     let server = tokio::spawn(async move {
         axum::serve(listener, transport.router(false))
@@ -3682,35 +3683,30 @@ async fn the_wrong_scope_does_not_consume_a_worker_pairing_link() {
         .timeout(Duration::from_secs(2))
         .build()
         .unwrap();
-    use azami_protocol::azami::v1::{EnrollRequestOwnedView, EnrollResponseOwnedView};
-    let enroll = |scope: EnrollmentScope| {
-        let request = EnrollRequestOwnedView::from_owned(&EnrollRequest {
-            scope: scope.into(),
-            ..EnrollRequest::default()
-        })
-        .unwrap();
-        http.post(format!("{origin}/azami.v1.EnrollmentService/Enroll"))
-            .bearer_auth(fixture_input)
+    for path in ["/worker/pairing", "/azami.v1.EnrollmentService/Enroll"] {
+        let response = http
+            .post(format!("{origin}{path}"))
+            .bearer_auth(token)
             .header("content-type", "application/proto")
             .header("connect-protocol-version", "1")
-            .body(request.into_bytes())
-    };
-    let rejected = enroll(EnrollmentScope::Client).send().await.unwrap();
-    assert!(rejected.status().is_success());
-    let rejected = EnrollResponseOwnedView::decode(rejected.bytes().await.unwrap())
-        .unwrap()
-        .to_owned_message();
-    assert!(matches!(
-        rejected.outcome,
-        Some(enroll_response::Outcome::Rejection(rejection))
-            if rejection.code == enrollment_rejection::Code::ScopeMismatch
-    ));
-    let accepted = enroll(EnrollmentScope::Worker).send().await.unwrap();
-    assert!(accepted.status().is_success());
-    assert!(
-        accepted
-            .headers()
-            .contains_key(ENROLLMENT_CREDENTIAL_HEADER)
+            .body(vec![0x08, 0x02])
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        assert!(
+            !response
+                .headers()
+                .contains_key("azami-enrollment-credential")
+        );
+    }
+    assert_eq!(
+        storage
+            .authenticate_worker(&origin, &digest(credential))
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("node"),
     );
     server.abort();
 }

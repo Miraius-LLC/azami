@@ -239,7 +239,7 @@ async fn imported_ca_authenticates_handshake_and_enrollment_at_the_exact_origin(
     other_server.abort();
 }
 
-struct FileOnly;
+pub(super) struct FileOnly;
 impl CredentialKeyring for FileOnly {
     fn read(&self, _: &CredentialTarget) -> Result<Option<secrecy::SecretString>, KeyringError> {
         Err(KeyringError::Unavailable)
@@ -351,10 +351,18 @@ async fn an_operator_enrolled_over_private_tls_can_read_teams_with_the_normal_cl
         unregistered.member_credential_exchange().await.err(),
         Some(ClientError::RemoteAuthenticationRejected)
     );
-    trusted(Credential::Client(candidate.into()))
-        .revoke_worker(worker.effects[0].node_id.as_deref().unwrap())
-        .await
-        .unwrap();
+    success(
+        cli()
+            .args([
+                "worker",
+                "revoke",
+                origin,
+                worker.effects[0].node_id.as_deref().unwrap(),
+            ])
+            .output()
+            .await
+            .unwrap(),
+    );
     assert_eq!(
         enrolled.member_credential_exchange().await.err(),
         Some(ClientError::RemoteAuthenticationRejected)
@@ -404,7 +412,7 @@ async fn an_operator_enrolled_over_private_tls_can_read_teams_with_the_normal_cl
     assert_eq!(read["result"]["teams"], serde_json::json!([]));
 }
 
-async fn activate_enrollment(
+pub(super) async fn activate_enrollment(
     client: &CodeEnrollmentClient,
     server: &Server,
     start_id: &str,

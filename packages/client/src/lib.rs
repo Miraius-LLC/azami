@@ -43,11 +43,10 @@ pub use azami_protocol::azami::v1::{
     seating_change, worker_retirement::Action as WorkerRetirementAction,
 };
 use azami_protocol::azami::v1::{
-    BeginDeliveryInputRequest, EnrollRequest, EnrollmentScope, EnrollmentServiceClient,
-    ExchangeMemberCredentialRequest, FormationServiceClient, HandshakeRequest, HandshakeResponse,
-    HandshakeServiceClient, PeerCompatibility, ReportObservationsRequest,
-    RetireWorkerGenerationRequest, SubscribeDeliveriesRequest, WorkerHeartbeatRequest,
-    WorkerRetirement, WorkerServiceClient, enroll_response, handshake_response::Outcome,
+    BeginDeliveryInputRequest, ExchangeMemberCredentialRequest, FormationServiceClient,
+    HandshakeRequest, HandshakeResponse, HandshakeServiceClient, PeerCompatibility,
+    ReportObservationsRequest, RetireWorkerGenerationRequest, SubscribeDeliveriesRequest,
+    WorkerHeartbeatRequest, WorkerRetirement, WorkerServiceClient, handshake_response::Outcome,
     report_observations_response,
 };
 pub use azami_protocol::azami::v1::{
@@ -58,12 +57,12 @@ pub use azami_protocol::azami::v1::{
     StatusCancellation, StatusReport,
 };
 use azami_protocol::{
-    ENROLLMENT_CAPABILITY, ENROLLMENT_CREDENTIAL_HEADER, MEMBER_CREDENTIAL_CAPABILITY,
-    MEMBER_CREDENTIAL_HEADER, MEMBER_IDENTITY_CAPABILITY, MEMBER_PREPARATION_HEADER,
-    PICKER_VIEW_CAPABILITY, WORKER_CONNECTION_CAPABILITY, WORKER_DELIVERY_INPUT_CAPABILITY,
-    WORKER_DELIVERY_OFFERS_CAPABILITY, WORKER_DELIVERY_PAYLOAD_SIZE_CAPABILITY,
-    WORKER_DELIVERY_RECEIPTS_CAPABILITY, WORKER_DELIVERY_REOFFER_CAPABILITY,
-    WORKER_OBSERVATIONS_CAPABILITY, WORKER_RETIREMENT_CAPABILITY,
+    MEMBER_CREDENTIAL_CAPABILITY, MEMBER_CREDENTIAL_HEADER, MEMBER_IDENTITY_CAPABILITY,
+    MEMBER_PREPARATION_HEADER, PICKER_VIEW_CAPABILITY, WORKER_CONNECTION_CAPABILITY,
+    WORKER_DELIVERY_INPUT_CAPABILITY, WORKER_DELIVERY_OFFERS_CAPABILITY,
+    WORKER_DELIVERY_PAYLOAD_SIZE_CAPABILITY, WORKER_DELIVERY_RECEIPTS_CAPABILITY,
+    WORKER_DELIVERY_REOFFER_CAPABILITY, WORKER_OBSERVATIONS_CAPABILITY,
+    WORKER_RETIREMENT_CAPABILITY,
 };
 pub use azami_protocol::{start_run_id, valid_coordinator_guide_team_id};
 use base64::{
@@ -86,7 +85,6 @@ use secrecy::{ExposeSecret, SecretString};
 use tokio::time::{Instant, sleep, timeout_at};
 
 pub mod code_enrollment;
-pub mod enrollment;
 mod tls;
 
 pub use tls::CaCertificates;
@@ -143,10 +141,6 @@ pub enum ClientError {
     AuthenticationFailed,
     /// A remote peer definitively rejected the supplied credential.
     RemoteAuthenticationRejected,
-    WorkerPairingInvalid,
-    WorkerPairingExpired,
-    WorkerPairingRevoked,
-    WorkerPairingScopeMismatch,
     MemberCredentialRejected,
     /// The enrolled Server rejected this invocation's proof before dispatch after replacement.
     FormationIssuerChanged,
@@ -517,10 +511,6 @@ impl ClientError {
             Self::AuthenticationFailed | Self::RemoteAuthenticationRejected => {
                 "client_authentication_failed"
             }
-            Self::WorkerPairingInvalid => "client_worker_pairing_invalid",
-            Self::WorkerPairingExpired => "client_worker_pairing_expired",
-            Self::WorkerPairingRevoked => "client_worker_pairing_revoked",
-            Self::WorkerPairingScopeMismatch => "client_worker_pairing_scope_mismatch",
             Self::MemberCredentialRejected | Self::FormationIssuerChanged => {
                 "client_member_credential_rejected"
             }
@@ -572,12 +562,7 @@ impl ClientError {
             Self::OutcomeUnknown => 9,
             Self::EndpointRejected => 10,
             Self::TlsFailed => 11,
-            Self::AuthenticationFailed
-            | Self::RemoteAuthenticationRejected
-            | Self::WorkerPairingInvalid
-            | Self::WorkerPairingExpired
-            | Self::WorkerPairingRevoked
-            | Self::WorkerPairingScopeMismatch => 12,
+            Self::AuthenticationFailed | Self::RemoteAuthenticationRejected => 12,
             Self::ProtocolIncompatible | Self::RoleAdditionUnsupported => 13,
             Self::WorkerRetirement(_) => 5,
             Self::ServerErrorUnknown => 14,
@@ -593,12 +578,9 @@ impl ClientError {
             Self::InvalidConfiguration | Self::EndpointRejected | Self::TlsFailed => {
                 RecoveryAction::InspectConfiguration
             }
-            Self::AuthenticationFailed
-            | Self::RemoteAuthenticationRejected
-            | Self::WorkerPairingInvalid
-            | Self::WorkerPairingExpired
-            | Self::WorkerPairingRevoked
-            | Self::WorkerPairingScopeMismatch => RecoveryAction::RestoreEnrollment,
+            Self::AuthenticationFailed | Self::RemoteAuthenticationRejected => {
+                RecoveryAction::RestoreEnrollment
+            }
             Self::MemberCredentialRejected | Self::FormationIssuerChanged => {
                 RecoveryAction::RestoreMember
             }
@@ -661,18 +643,6 @@ impl ReportReader {
         .map(|response| response.into_owned())
         .map_err(|error| self.owner.classify_run_rpc_error(error))
     }
-}
-
-/// A pending Worker registration and its one-time pairing input.
-pub struct WorkerPairing {
-    pub node_id: String,
-    pub pairing_input: SecretString,
-}
-
-/// A Worker enrollment result. Store the credential before connecting the Worker.
-pub struct WorkerEnrollment {
-    pub node_id: String,
-    pub credential: SecretString,
 }
 
 /// The acknowledged input lease. It can only be consumed once by the caller.
@@ -1583,34 +1553,12 @@ impl Client {
         .await
     }
 
-    /// Ask the server to create a one-time Worker pairing input as the Operator.
-    pub async fn grant_worker_pairing(&self) -> Result<WorkerPairing, ClientError> {
-        let response = self
-            .worker_management(Method::POST, "/worker/pairing")
-            .await?;
-        if response.status() != StatusCode::CREATED {
-            return Err(ClientError::ProtocolIncompatible);
-        }
-        let header = |name: &str| {
-            response
-                .headers()
-                .get(name)
-                .and_then(|value| value.to_str().ok())
-                .filter(|value| !value.is_empty())
-                .ok_or(ClientError::ProtocolIncompatible)
-        };
-        Ok(WorkerPairing {
-            node_id: header("azami-worker-node")?.to_owned(),
-            pairing_input: SecretString::from(header(ENROLLMENT_CREDENTIAL_HEADER)?),
-        })
-    }
-
     /// Check the Node ID syntax accepted by the Worker revocation endpoint.
     pub fn is_worker_node_id(node_id: &str) -> bool {
         is_hex_id(node_id.strip_prefix("node:").unwrap_or(node_id))
     }
 
-    /// Revoke both the outstanding pairing and issued credential for this Node.
+    /// Revoke the issued credential for this Node.
     pub async fn revoke_worker(&self, node_id: &str) -> Result<(), ClientError> {
         if !Self::is_worker_node_id(node_id) {
             return Err(ClientError::InvalidConfiguration);
@@ -1691,97 +1639,6 @@ impl Client {
             }
             StatusCode::SERVICE_UNAVAILABLE => Err(ClientError::OutcomeUnknown),
             _ => Ok(response),
-        }
-    }
-
-    /// Exchange a one-time Worker pairing input for a credential without replaying enrollment.
-    pub async fn enroll_worker(
-        origin: &str,
-        unary_deadline_ms: u64,
-        pairing: SecretString,
-    ) -> Result<WorkerEnrollment, ClientError> {
-        Self::new(origin, unary_deadline_ms, Credential::Worker(pairing))?
-            .redeem_worker_pairing()
-            .await
-    }
-
-    /// Redeem the supplied Worker pairing credential over this connection's trust.
-    pub async fn redeem_worker_pairing(&self) -> Result<WorkerEnrollment, ClientError> {
-        let client = self;
-        let deadline = deadline_after(client.unary_budget)?;
-        let (transport, config, bearer) = client.prepare()?;
-        let handshake = HandshakeServiceClient::new(transport.clone(), config.clone());
-        let (_, peer) = client
-            .negotiate(
-                &handshake,
-                &bearer,
-                deadline,
-                Some(ENROLLMENT_CAPABILITY),
-                None,
-                &[],
-            )
-            .await?;
-        if !peer
-            .peer
-            .capabilities
-            .iter()
-            .any(|id| id == WORKER_CONNECTION_CAPABILITY)
-        {
-            return Err(ClientError::ProtocolIncompatible);
-        }
-        let enrollment = EnrollmentServiceClient::new(transport, config);
-        let response = timeout_at(
-            deadline,
-            enrollment.enroll_with_options(
-                EnrollRequest {
-                    scope: EnrollmentScope::Worker.into(),
-                    ..Default::default()
-                },
-                call_options(&bearer, deadline)?,
-            ),
-        )
-        .await
-        .map_err(|_| ClientError::OutcomeUnknown)?
-        .map_err(|error| {
-            let unsent = connect_failed_before_dispatch(&error);
-            let failure = client.classify_rpc_error(error);
-            if !unsent && (failure.retry_safe() || failure == ClientError::ServerErrorUnknown) {
-                ClientError::OutcomeUnknown
-            } else {
-                failure
-            }
-        })?;
-        let (headers, response, _) = response.into_owned_parts();
-        match response.outcome {
-            Some(enroll_response::Outcome::Enrolled(enrollment))
-                if enrollment.scope == EnrollmentScope::Worker =>
-            {
-                let node_id = enrollment
-                    .node_id
-                    .filter(|id| !id.is_empty())
-                    .ok_or(ClientError::OutcomeUnknown)?;
-                let credential = headers
-                    .get(ENROLLMENT_CREDENTIAL_HEADER)
-                    .and_then(|value| value.to_str().ok())
-                    .filter(|value| !value.is_empty())
-                    .map(SecretString::from)
-                    .ok_or(ClientError::OutcomeUnknown)?;
-                Ok(WorkerEnrollment {
-                    node_id,
-                    credential,
-                })
-            }
-            Some(enroll_response::Outcome::Rejection(rejection)) => {
-                use azami_protocol::azami::v1::enrollment_rejection::Code;
-                Err(match rejection.code.as_known() {
-                    Some(Code::PairingInvalid) => ClientError::WorkerPairingInvalid,
-                    Some(Code::PairingExpired) => ClientError::WorkerPairingExpired,
-                    Some(Code::PairingRevoked) => ClientError::WorkerPairingRevoked,
-                    Some(Code::ScopeMismatch) => ClientError::WorkerPairingScopeMismatch,
-                    _ => ClientError::OutcomeUnknown,
-                })
-            }
-            _ => Err(ClientError::OutcomeUnknown),
         }
     }
 

@@ -206,7 +206,8 @@ cli-heading-options = オプション
 cli-example =
     初めて使うとき（必要な設定と引数は各 help で確認できます）:
       azami server start --help
-      azami worker pairing --help
+      azami login --help
+      azami approve --help
       azami worker join --help
       azami worker start --help
       azami pane list --help

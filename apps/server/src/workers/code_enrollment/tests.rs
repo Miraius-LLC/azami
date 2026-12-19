@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use azami_config::ServerCredentialLifetimes;
 use azami_protocol::{
-    CODE_ENROLLMENT_CAPABILITY, ENROLLMENT_CAPABILITY,
+    CODE_ENROLLMENT_CAPABILITY,
     azami::v1::{
         HandshakeRequest, HandshakeResponse, PeerCompatibility, code_enrollment_response,
         preview_code_enrollment_response, start_code_enrollment_response,
@@ -79,10 +79,7 @@ async fn enrollment_routes_only_advertise_on_tls_and_separate_operator_authority
         peer: PeerCompatibility {
             version: 1,
             minimum_supported_version: 1,
-            capabilities: vec![
-                ENROLLMENT_CAPABILITY.into(),
-                CODE_ENROLLMENT_CAPABILITY.into(),
-            ],
+            capabilities: vec![CODE_ENROLLMENT_CAPABILITY.into()],
             ..Default::default()
         }
         .into(),
@@ -101,13 +98,7 @@ async fn enrollment_routes_only_advertise_on_tls_and_separate_operator_authority
             .await
             .unwrap();
         let reply: HandshakeResponse = decode_proto(&reply).unwrap();
-        assert!(
-            reply
-                .peer
-                .capabilities
-                .iter()
-                .any(|cap| cap == ENROLLMENT_CAPABILITY)
-        );
+        assert!(!reply.peer.capabilities.iter().any(|cap| cap == "auth.enrollment"));
         assert_eq!(
             reply
                 .peer
@@ -268,13 +259,13 @@ async fn enrollment_routes_only_advertise_on_tls_and_separate_operator_authority
         .await
         .unwrap();
     assert_eq!(accepted.status(), reqwest::StatusCode::OK);
-    let forbidden = http
+    let retired = http
         .post(format!("{tls_origin}/worker/pairing"))
         .bearer_auth(candidate)
         .send()
         .await
         .unwrap();
-    assert_eq!(forbidden.status(), reqwest::StatusCode::FORBIDDEN);
+    assert_eq!(retired.status(), reqwest::StatusCode::NOT_FOUND);
     let denied = rpc(&tls_origin, "CodeEnrollmentService/Preview")
         .bearer_auth(candidate)
         .body(

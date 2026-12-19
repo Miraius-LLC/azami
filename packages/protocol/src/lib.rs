@@ -50,9 +50,6 @@ pub fn valid_coordinator_guide_team_id(id: &str) -> bool {
 /// Capability for handling fixed coordinator guides on the Message notice stream.
 pub const WORKER_COORDINATOR_GUIDE_CAPABILITY: &str = "worker.coordinator-guide";
 
-/// Capability for exchanging a scoped pairing input for an enrolled credential.
-pub const ENROLLMENT_CAPABILITY: &str = "auth.enrollment";
-
 /// Capability for short-code enrollment with approval and proof-bound completion.
 pub const CODE_ENROLLMENT_CAPABILITY: &str = "auth.code-enrollment";
 
@@ -101,9 +98,6 @@ pub const ENROLLED_TEAM_CREATE_CAPABILITY: &str = "formation.enrolled-team-creat
 
 /// Atomic Role and seat additions using version 3 seating intents.
 pub const ROLE_ADDITION_CAPABILITY: &str = "formation.role-addition";
-
-/// Sensitive response header carrying the credential issued by enrollment.
-pub const ENROLLMENT_CREDENTIAL_HEADER: &str = "azami-enrollment-credential";
 
 /// Sensitive response header carrying a Member credential issued to a Worker.
 pub const MEMBER_CREDENTIAL_HEADER: &str = "azami-member-credential";

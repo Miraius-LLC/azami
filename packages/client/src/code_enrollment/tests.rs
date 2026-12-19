@@ -2,9 +2,8 @@ use axum::{Router, body::Bytes, routing::post};
 use azami_protocol::azami::v1::{
     CODE_ENROLLMENT_SERVICE_COMPLETE_SPEC, CODE_ENROLLMENT_SERVICE_DECIDE_SPEC,
     CODE_ENROLLMENT_SERVICE_PREVIEW_SPEC, CODE_ENROLLMENT_SERVICE_START_SPEC,
-    ENROLLMENT_SERVICE_ENROLL_SPEC, HANDSHAKE_SERVICE_HANDSHAKE_SPEC, HandshakeResponse,
-    PreviewCodeEnrollmentResponse, StartCodeEnrollmentResponse, StartedCodeEnrollment,
-    handshake_response,
+    HANDSHAKE_SERVICE_HANDSHAKE_SPEC, HandshakeResponse, PreviewCodeEnrollmentResponse,
+    StartCodeEnrollmentResponse, StartedCodeEnrollment, handshake_response,
 };
 use buffa::Message;
 use http::HeaderMap;
@@ -77,7 +76,7 @@ async fn legacy_capability_does_not_authorize_short_code_or_legacy_redemption() 
             CODE_ENROLLMENT_SERVICE_START_SPEC.procedure,
             post(unexpected),
         )
-        .route(ENROLLMENT_SERVICE_ENROLL_SPEC.procedure, post(unexpected));
+        .route("/azami.v1.EnrollmentService/Enroll", post(unexpected));
     let server = TestServer::start(router).await;
     let failure = client(&server)
         .start(StartCodeEnrollmentRequest::default(), None)
