@@ -8867,8 +8867,10 @@ async fn task_writes_identify_observation_failures_by_stage() {
     )
     .unwrap();
 
+    let create_id = "observation-create";
+    let close_id = "observation-close";
     let mut create = CREATE.to_vec();
-    *create.last_mut().unwrap() = "observation-create";
+    *create.last_mut().unwrap() = create_id;
     let close = [
         "task",
         "close",
@@ -8876,11 +8878,62 @@ async fn task_writes_identify_observation_failures_by_stage() {
         "--team",
         TEAM,
         "--command-id",
-        "observation-close",
+        close_id,
     ];
     let commands = [&create[..], &close[..]];
     let trace = fixture.trace.as_ref().unwrap();
-    let before = history(&storage).await.len();
+    let before = history(&storage).await;
+
+    // A directory in place of the receipt lock fails metadata validation
+    // before the CLI can contact Herdr. Keep the Worker socket untouched.
+    let runtime = local.path().join("metadata-runtime");
+    let mut directories = std::fs::DirBuilder::new();
+    directories.recursive(true).mode(0o700);
+    directories
+        .create(runtime.join("azami-hooks/receipt.lock"))
+        .unwrap();
+    trace.take();
+    let output = timeout(
+        Duration::from_secs(5),
+        fixture_command(fixture.directory.path(), binary)
+            .env("HERDR_PANE_ID", PANE)
+            .env("HERDR_SOCKET_PATH", &fixture.socket)
+            .env("XDG_RUNTIME_DIR", &runtime)
+            .args(["--lang", "en", "--json"])
+            .args(&create)
+            .stdin(Stdio::null())
+            .kill_on_drop(true)
+            .output(),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let report: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
+    assert_eq!(output.status.code(), Some(8), "{report}");
+    assert_eq!(report["code"], "client_unavailable");
+    assert_eq!(report["retry_safe"], true);
+    assert_eq!(
+        report["next_commands"],
+        serde_json::json!(["azami worker status"])
+    );
+    assert_eq!(
+        report["diagnostic"]["reason"],
+        "member_observation_unavailable"
+    );
+    assert!(
+        !report["diagnostic"]
+            .as_object()
+            .unwrap()
+            .contains_key("observation_stage"),
+        "{report}"
+    );
+    assert!(
+        !report["message"].as_str().unwrap().contains("local Herdr"),
+        "{report}"
+    );
+    assert!(trace.take().is_empty());
+    assert_eq!(history(&storage).await, before);
+
     std::fs::write(&local_close, "").unwrap();
     for args in commands {
         trace.take();
@@ -8900,6 +8953,7 @@ async fn task_writes_identify_observation_failures_by_stage() {
         assert!(report["message"].as_str().unwrap().contains("local Herdr"));
         assert!(trace.take().is_empty());
     }
+    assert_eq!(history(&storage).await, before);
     std::fs::remove_file(local_close).unwrap();
 
     let wait_for_projection = async |present: bool| {
@@ -8950,7 +9004,7 @@ async fn task_writes_identify_observation_failures_by_stage() {
             "{paths:?}"
         );
     }
-    assert_eq!(history(&storage).await.len(), before);
+    assert_eq!(history(&storage).await, before);
     std::fs::remove_file(&worker_delay).unwrap();
     wait_for_projection(true).await;
 
@@ -8996,12 +9050,36 @@ async fn task_writes_identify_observation_failures_by_stage() {
         );
         assert_eq!(trace.take(), [PREPARE_ENTRY, EXECUTE_ENTRY]);
     }
-    assert_eq!(history(&storage).await.len(), before);
+    assert_eq!(history(&storage).await, before);
     std::fs::remove_file(worker_delay).unwrap();
     wait_for_projection(true).await;
     for args in commands {
+        trace.take();
         successful_member(&fixture, binary, PANE, args, None).await;
+        let paths = trace.take();
+        assert_eq!(
+            paths.iter().filter(|path| **path == EXECUTE_ENTRY).count(),
+            1,
+            "{args:?}: {paths:?}"
+        );
     }
+    let after = history(&storage).await;
+    assert!(after.starts_with(&before));
+    let effects: Vec<_> = after[before.len()..]
+        .iter()
+        .filter_map(|event| {
+            let operation = match event.entry.event.transition {
+                azami_formation::RunTransition::IssueTask { .. } => "create",
+                azami_formation::RunTransition::CloseTask { .. } => "close",
+                _ => return None,
+            };
+            Some((operation, event.entry.command_id.as_deref()))
+        })
+        .collect();
+    assert_eq!(
+        effects,
+        [("create", Some(create_id)), ("close", Some(close_id))]
+    );
 
     stop(&mut worker).await;
     stop(&mut fixture.server).await;
