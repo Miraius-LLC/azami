@@ -4994,7 +4994,7 @@ async fn postgres_deferred_capacity_burst_recovers_once() {
 #[ignore = "requires a disposable PostgreSQL service"]
 async fn postgres_task_reoffers_require_recovery_capability() {
     let url = azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_WORKER_RECOVERY_URL").unwrap();
-    deferred_capacity_burst(&url, true, 7, false).await;
+    deferred_capacity_burst(&url, true, 7, RecoveryCompletion::Normal).await;
 }
 
 #[tokio::test]

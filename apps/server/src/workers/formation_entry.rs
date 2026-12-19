@@ -2924,11 +2924,7 @@ mod tests {
         let transport = WorkerTransport::new(
             Arc::clone(&storage),
             Duration::from_secs(60),
-            azami_config::ServerCredentialLifetimes::resolve(None, None).unwrap(),
-            crate::config::TokenHashes {
-                client: None,
-                worker: None,
-            },
+            azami_config::ServerCredentialLifetimes::resolve(None).unwrap(),
         );
         let connect = |generation| {
             transport.connections.connect(
