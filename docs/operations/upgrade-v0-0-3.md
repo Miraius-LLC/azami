@@ -1,9 +1,11 @@
 # Upgrade to v0.0.3
 
-Public v0.0.3 starts with a fresh Ledger and matching server, Worker, and CLI
-builds. Keep the v0.0.2 Ledger with its matching deployment. Use the
+The v0.0.3 cutover starts with a fresh Ledger and matching server, Worker,
+and CLI builds in both public and daily development deployments. Keep the v0.0.2 Ledger with its matching deployment. Use the
 [development replacement procedure](#replace-a-development-build) for a
-build with a separate decision about reusing its Ledger.
+build that supports reusing its Ledger. Merging baseline support does not
+authorize replacing the daily deployment. Approve the cutover window,
+effective destination, and rollback point before switching it.
 [Cutover policy](../adr/0013-fresh-ledger-release-cutover.md)
 
 ## 1. Prepare the server and every client machine
@@ -153,8 +155,9 @@ deployment and origin continues to use its existing credentials.
   override in the service or container. Resolve relative paths in that
   process's working directory. Compare the effective destination with
   the archived deployment and stop if the destinations match. A v0.0.2
-  Ledger can pass startup checks when its migration versions and checksums
-  match. Readiness alone cannot verify this separation.
+  Ledger is refused by the v0.0.3 baseline. A different deployment can
+  still have a matching v0.0.3 baseline. Verify the destination separately
+  from readiness.
 
 Install the staged server artifact and the matching Worker and CLI on
 every client host. Update launchers to `server start` and `worker start`
@@ -297,18 +300,20 @@ checks before resuming agents. Use a rollback build that can reopen the resultin
 When an older Worker build must use an explicit Worker deployment file,
 remove `[worker].display_name` from that file before starting the build.
 Older Workers ignore the default name file and preserve any name already
-stored by the Server. An older Server cannot open a Ledger migrated by a
-build with a newer migration history. Use the verified compatible Ledger
+stored by the Server. An older Server cannot open the v0.0.3 baseline, and the baseline Server
+refuses the preceding migration history. Use the verified compatible Ledger
 during rollback.
 
 ## Roll back deliberately
 
-Pause commands and settle any uncertain operations with their originating
-build. Stop the v0.0.3 Workers and server. Preserve the v0.0.3 database and
-client state separately for later inspection.
+Pause new commands and settle uncertain operations with their originating
+build and Command IDs. If any outcome stays unknown, retain its original
+deployment context and obtain acceptance before reverting. Verify the
+v0.0.3 Workers, Server, and automatic restarts have stopped. Preserve the
+v0.0.3 database and client state separately for inspection.
 
-To return to v0.0.2, use its saved configuration, Ledger, and matching
-server, Workers, and CLI. Restore its verified backup into a separate
+To return to the preceding deployment, use its saved configuration,
+Ledger, and matching Server, Workers, and CLI. Restore its verified backup into a separate
 destination if the original Ledger is unavailable. Verify the recovery
 cutoff and obtain acceptance of any records lost since that backup before
 restoring. Start the old server on its original origin and check readiness

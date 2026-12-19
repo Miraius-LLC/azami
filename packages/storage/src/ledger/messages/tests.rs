@@ -2469,7 +2469,14 @@ async fn message_name_upgrade(storage: Storage, through: i64, naming: i64) {
     let [lead, _] = seed_team(&storage, "run:legacy-team", "owner", "node-upgrade", 1).await;
     let before = storage.read_run_events(&lead.team()).await.unwrap();
 
-    storage.migrate(MigrationMode::Explicit).await.unwrap();
+    match &storage.pool {
+        Pool::Sqlite(pool) => crate::sqlite::migrate_with(pool, shipped, None)
+            .await
+            .unwrap(),
+        Pool::Postgres(pool) => crate::postgres::migrate_with(pool, shipped, None)
+            .await
+            .unwrap(),
+    }
     let mut tx = storage.begin_ledger_read().await.unwrap();
     let applied = query!(&mut tx, |conn| {
         sqlx::query_as::<_, (i64, Vec<u8>)>(
