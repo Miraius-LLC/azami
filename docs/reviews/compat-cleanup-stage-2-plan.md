@@ -53,7 +53,7 @@ line numbers from that candidate, while other paths use `db96359f`.
 | Item and source | Implementation and coverage |
 | --- | --- |
 | Frozen protocol contracts in `packages/protocol/tests/release_contract.rs:6,42,80`. Inputs in `packages/protocol/tests/fixtures/v0.0.2/create.bin`, `created.bin`, `report.bin` (whole binary files), and `formation.proto:1–999`. | Remove the three old-wire assertions and inputs. Keep the current schema, reserved field numbers, current encoding exercises, and `packages/protocol/tests/generated.rs:15–34`. Update the release-fixture reference in **Shared** `packages/protocol/src/lib.rs:9–10` in the early change. |
-| Frozen Ledger contracts in `packages/storage/src/ledger/release_contract.rs:14,133`. Inputs in `packages/storage/tests/fixtures/v0.0.2/README.md:1–191`, `SHA256SUMS:1–8`, `capture.patch:1–152`, `events.jsonl:1–34`, and `ledger.sql:1–35`. **Shared** `packages/storage/src/ledger.rs:16,5463` references and registers the tests. | Meet the Ledger fixture removal gate before removing the two release-specific checks and fixtures together. Preserve current SQLite and PostgreSQL replay, migrations, receipt range and idempotence coverage in `packages/storage/tests/ledger.rs`. Refer historical descriptions to their original revision, including `docs/research/reserved-member-ids.md:34` if a live path would otherwise go stale. |
+| Frozen Ledger contracts in `packages/storage/src/ledger/release_contract.rs:14,133` and the [archived v0.0.2 capture](https://github.com/Miraius-LLC/azami/tree/353a25d23414d9a6a43e3819158dc013bc735171/packages/storage/tests/fixtures/v0.0.2). | The coverage mapping below records the baseline replacements. The old build and its capture remain available at their original revisions. |
 | Pre-Stage-B binary case in **Shared** `apps/azami/tests/cli_smoke.rs:3791–3802,3885–3889,4107–4124,4671,6392` and **Shared** `xtask/src/main.rs:271`. | Remove the opt-in invocation, environment lookup, old-binary-only helper/branches and its exception. Preserve the same-build Role addition, current CLI output and authorized report assertions. `docs/reviews/stage-b-seated-team-acceptance.md:45–49,74` remains historical evidence. |
 | Successful empty compatibility handshake in `packages/protocol/tests/worker_connection.rs:36–46`. **Shared** `apps/azami/tests/cli_smoke.rs:3221,3256–3261` includes a no-observation case. | Remove a standalone assertion only if it exists solely to validate old release interoperation. Keep current minimal/no-provider capability decoding, no-observation behavior where supported, and malformed or absent required capability rejection. This small test can stay with the peer change so its replacement is visible. |
 | Frozen pre-overview JSON in `apps/cli/tests/fixtures/run-status-legacy.json:1` and `README.md:3–12` in the same directory, exercised by **Shared** `apps/cli/src/formation.rs:3855–3970`. | The fixture is synthetic pre-overview output, not a tagged v0.0.2 binary. Retire the old-peer expectation after moving its field-shape checks to a current response with non-null deferral, abandonment and late-receipt values. Keep exact JSON coverage of current fields, historical opaque IDs on a retained development Ledger, and ordinary Member scope. |
@@ -139,19 +139,17 @@ distinguish every old peer. Message catalogs `locales/en.ftl:266` and
 
 ### Ledger fixture removal gate
 
-Before deleting the stored fixtures or their tests, record a
-coverage mapping from each behavior below to an exact surviving or
-replacement test and its passing result. Add missing checks while the
-frozen tests are still present. Use only development Ledger formats that
-the candidate explicitly approves for reuse.
+The v0.0.2 capture and its two tests ran alongside the replacements on
+SQLite before removal. The focused comparison passed all ten tests.
+The complete storage suite passed 147 tests with SQLite and PostgreSQL 19
+after the removal and 148 after extending the PostgreSQL coverage. The
+current Ledger uses SQLite baseline 0020 or PostgreSQL baseline 0016.
 
-| Existing coverage | Required evidence before removal |
+| Retired coverage | Baseline coverage |
 | --- | --- |
-| `release_contract.rs:14` and the populated-field audit in the fixture README | Decode retained versions with populated optional fields and assert their values. Cover source timestamps, attribution and receipt evidence, prior/current generations, admission IDs and follow-on metadata where the retained formats use them. Compare the behavior to the populated samples before deletion. |
-| `release_contract.rs:133` and its stored command ranges and report content | Open an approved development Ledger, replay its history and retry the same Command IDs with the original actor and intent. Verify the saved responses and report body, unchanged Event count, and refusal of changed actor or intent. Cover both SQLite and PostgreSQL through the retained or replacement tests. |
-
-Keep the coverage mapping with the removal change. The public cutover
-still starts with a fresh Ledger.
+| Populated optional fields, source timestamps, attribution, and delivery metadata | `sqlite_baseline_event_encodings_preserve_populated_fields` and `postgres_baseline_event_encodings_preserve_populated_fields` check committed versions and values for communication and source Team, native session and its evidence, previous and current generation, admission ID, no-input details, late Receipt, and deferral. It reads the stored rows back and compares the decoded Events and actor. `native_bind_v2_waits_for_all_readers_to_support_the_new_version` and `seating_intent_replays_only_the_recorded_actor_run_and_selection` keep the reader gate and actor/intent boundaries. `reads_and_writes_frozen_v1_payloads` keeps the current v1 byte fixtures. |
+| Populated Ledger reopen, exact Command IDs, and Report contents | `sqlite_admission_resumes_active_team_from_baseline` and `postgres_admission_resumes_active_team_from_baseline` replay a current Team and preserve its Task reference and scope. They match the original seating and Task projections and command ranges across connections, reject a changed actor or changed intent, read the entire 64 KiB Report body, and check the Event history before and after retries. `report_content_keeps_legacy_reports_readable_and_retries_the_original_body` and its PostgreSQL counterpart keep cross-Team scope, retention, and content rollback coverage. |
+| Old Ledger admission | `baseline_matches_the_previous_schema_and_rejects_it_unchanged` and `postgres_guard_refuses_unknown_and_old_ledgers_without_writes` retain the refusal and no-write checks. The PostgreSQL case compares the full migration history, Event, Command range, and Report body after each refusal. The public cutover starts with a fresh Ledger. |
 
 ### Checks for each slice
 
