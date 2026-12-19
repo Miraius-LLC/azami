@@ -68,6 +68,8 @@ enum Error {
     Administration(azami_server::enrollment_admin::Error),
     #[error("protected local state is unavailable on this platform")]
     ProtectedStorageUnsupported,
+    #[error("no saved Operator credential for this origin")]
+    MissingOperatorCredential,
     #[error(transparent)]
     Local(#[from] LocalError),
     #[error(transparent)]
@@ -107,6 +109,7 @@ impl Error {
             Self::ProtectedStorageUnsupported => Failure::LocalProtectedStateUnsupported {
                 next_command: "azami login --help",
             },
+            Self::MissingOperatorCredential => Failure::MissingOperatorCredential,
             Self::Local(error) => Failure::Enrollment { error, next },
             Self::CredentialSave(error) => Failure::OperatorCredentialSave {
                 error,
@@ -254,16 +257,7 @@ pub(crate) async fn register(
     };
     run.await.map_err(|error: Error| {
         let next = if matches!(error, Error::Registry(CodeEnrollmentError::Unsupported)) {
-            if cfg!(windows) {
-                "azami --version".to_owned()
-            } else if scopes == Scopes::Worker {
-                origin_hint.map_or_else(
-                    || "azami worker join --help".into(),
-                    |origin| format!("azami worker join {}", azami_cli::quote_shell_word(&origin)),
-                )
-            } else {
-                "azami operator save --help".to_owned()
-            }
+            "azami --version".to_owned()
         } else if matches!(error, Error::Local(LocalError::WorkerOrigin)) {
             if cfg!(windows) {
                 "azami worker start".to_owned()
@@ -310,10 +304,8 @@ pub(crate) async fn approve(
         let store = CredentialStore::from_environment();
         let target = CredentialTarget::new(client.origin(), CredentialScope::Client)?;
         let operator = store
-            .resolve(&target, None, paths.token.clone(), true)?
-            .ok_or(CodeEnrollmentError::Connection(
-                ClientError::RemoteAuthenticationRejected,
-            ))?;
+            .resolve(&target, None, None, true)?
+            .ok_or(Error::MissingOperatorCredential)?;
         review_approval(
             &RemoteApproval {
                 client: &client,

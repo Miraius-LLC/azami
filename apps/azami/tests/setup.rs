@@ -415,6 +415,11 @@ fn setup_stops_if_the_input_terminal_disconnects_on_the_checklist_or_review() {
 #[test]
 #[cfg(unix)]
 fn setup_handles_a_shared_pty_disconnect_during_registration_inspection() {
+    use azami_config::{
+        CredentialScope, CredentialStore, CredentialTarget, ExposeSecret as _, OsKeyring,
+        SecretString,
+    };
+    use core::mem::DropGuard;
     use std::net::TcpListener;
 
     use rustix::event::{PollFd, PollFlags, Timespec, poll};
@@ -435,10 +440,17 @@ fn setup_handles_a_shared_pty_disconnect_during_registration_inspection() {
         }
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let origin = format!("https://{}", listener.local_addr().unwrap());
+        let credentials =
+            CredentialStore::new(Some(root.path().join("data/azami/credentials")), OsKeyring);
+        credentials
+            .save_client(&origin, SecretString::from("fixture-operator-token"))
+            .unwrap();
+        let _cleanup = DropGuard::new((), |()| {
+            let _ = credentials.forget_client(&origin);
+        });
         let (mut terminal, mut child) = spawn_setup(
             env(root.path(), &["codex"])
                 .env("AZAMI_SERVER_URL", &origin)
-                .env("AZAMI_TOKEN", "fixture-operator-token")
                 .args(["--lang", "en", "setup", "--agent", "codex"]),
         );
         terminal.wait_output(&mut child, "Esc Cancel");
@@ -481,7 +493,20 @@ fn setup_handles_a_shared_pty_disconnect_during_registration_inspection() {
         if broken_hooks {
             assert_eq!(fs::read_to_string(settings).unwrap(), "not JSON");
         }
-        assert!(!root.path().join("data/azami/credentials").exists());
+        let client = CredentialTarget::new(&origin, CredentialScope::Client).unwrap();
+        let selected = credentials
+            .resolve(&client, None, None, true)
+            .unwrap()
+            .unwrap();
+        assert_eq!(selected.secret.expose_secret(), "fixture-operator-token");
+        let worker = CredentialTarget::new(&origin, CredentialScope::Worker).unwrap();
+        assert!(
+            credentials
+                .resolve(&worker, None, None, true)
+                .unwrap()
+                .is_none()
+        );
+        assert!(credentials.pending_enrollment(&origin).unwrap().is_none());
     }
 }
 
@@ -1841,10 +1866,12 @@ fn non_interactive_setup_never_probes_the_registered_server() {
     credentials
         .save_enrollment(&worker, Ok(SecretString::from("fixture-worker-credential")))
         .unwrap();
+    credentials
+        .save_client(&origin, SecretString::from("fixture-client-credential"))
+        .unwrap();
     let prepare = || {
         let output = env(root.path(), &["claude"])
             .env("AZAMI_SERVER_URL", &origin)
-            .env(azami_config::CLIENT_TOKEN_ENV, "fixture-client-credential")
             .args(["setup", "--yes", "--json", "--agent", "claude"])
             .output()
             .unwrap();
@@ -1857,6 +1884,7 @@ fn non_interactive_setup_never_probes_the_registered_server() {
     assert_eq!(server.accept().unwrap_err().kind(), ErrorKind::WouldBlock);
     drop(server);
     prepare();
+    credentials.forget_client(&origin).unwrap();
 }
 
 #[test]

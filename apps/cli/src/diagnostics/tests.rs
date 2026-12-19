@@ -174,7 +174,7 @@ fn local_and_remote_credentials_keep_classification_without_unavailable_commands
             .message
             .contains("Never look for, request, display or transfer credentials")
     );
-    assert_eq!(english.next_commands, ["azami config explain"]);
+    assert_eq!(english.next_commands, ["azami login --help"]);
     let japanese = missing.terminal_report(Language::Japanese);
     assert!(japanese.message.contains("一度だけ"));
     assert!(

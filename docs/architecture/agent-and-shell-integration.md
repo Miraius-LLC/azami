@@ -310,8 +310,10 @@ With the manifest linked in a development Herdr session, use
 Escape backs out of editing and review or closes the popup. An optional
 shortcut can bind the `azami.open` plugin action to any unused Herdr key.
 
-The picker is for human operation. Teams can read using the saved
-Operator credential. Opening the picker only reads, and any Operator
+The picker is for human operation. To read Teams as an Operator, first run
+`azami login SERVER` in a terminal under the account that runs Herdr. Use
+the same HTTPS origin in Herdr's effective Azami configuration. Reopen the
+picker after enrollment. Opening the picker only reads, and any Operator
 write offered in the picker requires a person to confirm with a key
 inside the screen. An agent can invoke the Herdr action, and Herdr can
 instead open the picker as a regular pane that its pane API can inspect
