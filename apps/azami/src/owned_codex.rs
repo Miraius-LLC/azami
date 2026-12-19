@@ -753,6 +753,16 @@ mod tests {
         let mut state = Interaction::default();
         assert!(
             state
+                .input(&mut connection, "owned-thread", "/new", &mut display)
+                .await
+                .unwrap()
+        );
+        assert!(
+            String::from_utf8_lossy(&display)
+                .contains("Use /approve, /deny, /interrupt, or /exit.")
+        );
+        assert!(
+            state
                 .input(
                     &mut connection,
                     "owned-thread",
