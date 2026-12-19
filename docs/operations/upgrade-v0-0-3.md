@@ -203,6 +203,12 @@ a verified seat, with `--team` to select among Teams. Use explicit
 
 ## 5. Start the server, then clients
 
+Use this procedure with a build that includes server-local enrollment
+administration from Stage 1 of `use-code-enrollment-only`. Wait for that
+build before switching the daily deployment. For earlier builds, use the
+[Server enrollment procedure](server.md#connect-a-worker-on-another-machine)
+with the configured initial Operator credential.
+
 On the server host, verify the fresh database destination once more.
 Start the matched server and check readiness using the same configuration.
 
