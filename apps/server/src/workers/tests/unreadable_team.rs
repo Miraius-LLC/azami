@@ -31,10 +31,7 @@ async fn isolate_unreadable_team(database_url: &str) {
         .await
         .unwrap();
     let _reader = storage.register_ledger_reader().await.unwrap();
-    let hashes = crate::config::TokenHashes {
-        client: None,
-        worker: None,
-    };
+    let hashes = crate::config::TokenHashes { client: None };
     let transport = Arc::new(WorkerTransport::new(
         Arc::clone(&storage),
         Duration::from_secs(30),

@@ -1915,7 +1915,6 @@ pub(crate) mod tests {
             .unwrap();
         let hashes = TokenHashes {
             client: Some(Sha256::digest("fixture-operator").into()),
-            worker: Some(Sha256::digest("fixture-worker").into()),
         };
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let origin = format!("http://{}", listener.local_addr().unwrap());
@@ -1994,7 +1993,7 @@ pub(crate) mod tests {
 
         assert_eq!(
             request("fixture-worker").send().await.unwrap().status(),
-            reqwest::StatusCode::FORBIDDEN
+            reqwest::StatusCode::UNAUTHORIZED
         );
         assert_eq!(
             storage.read_run_events(&run).await.unwrap().len(),

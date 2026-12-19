@@ -570,7 +570,6 @@ async fn picker_observations_confirm_an_atomic_start_and_seating() {
 
     let hashes = crate::config::TokenHashes {
         client: Some(Sha256::digest("fixture-operator").into()),
-        worker: Some(Sha256::digest("fixture-worker").into()),
     };
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let origin = format!("http://{}", listener.local_addr().unwrap());
@@ -599,7 +598,7 @@ async fn picker_observations_confirm_an_atomic_start_and_seating() {
     };
     assert_eq!(
         read(None, "fixture-worker").await.status(),
-        StatusCode::FORBIDDEN
+        StatusCode::UNAUTHORIZED
     );
     let response = read(None, "fixture-operator")
         .await
@@ -898,7 +897,6 @@ async fn verified_worker_binding_exchanges_a_member_credential_for_handlers() {
     let operator_credential = "fixture-client-credential";
     let hashes = crate::config::TokenHashes {
         client: Some(digest(operator_credential)),
-        worker: None,
     };
     let transport = Arc::new(WorkerTransport::new(
         storage,
@@ -2471,10 +2469,7 @@ async fn replacement_server_reoffers_delivery(database_url: &str) {
             Arc::clone(&storage),
             Duration::from_secs(30),
             ServerCredentialLifetimes::resolve(None, None).unwrap(),
-            crate::config::TokenHashes {
-                client: None,
-                worker: None,
-            },
+            crate::config::TokenHashes { client: None },
         )
     };
     let node = "upgrade-redelivery-node";
@@ -2964,10 +2959,7 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase, url: &str) {
         Arc::clone(&storage),
         Duration::from_secs(30),
         ServerCredentialLifetimes::resolve(None, None).unwrap(),
-        crate::config::TokenHashes {
-            client: None,
-            worker: None,
-        },
+        crate::config::TokenHashes { client: None },
     ));
     let run = RunId("run".into());
     let member = MemberId("member".into());
@@ -3752,10 +3744,7 @@ async fn handshake_held_before_drain_cannot_replace_an_admitted_reads_observatio
             storage,
             Duration::from_secs(30),
             ServerCredentialLifetimes::resolve(None, None).unwrap(),
-            crate::config::TokenHashes {
-                client: None,
-                worker: None,
-            },
+            crate::config::TokenHashes { client: None },
         )
         .with_server_phase(view.clone()),
     );
@@ -3933,10 +3922,7 @@ async fn member_discovery_during_replacement_waits_only_for_a_verified_seat() {
         storage,
         Duration::from_secs(30),
         ServerCredentialLifetimes::resolve(None, None).unwrap(),
-        crate::config::TokenHashes {
-            client: None,
-            worker: None,
-        },
+        crate::config::TokenHashes { client: None },
     ));
     let binding = SeatBinding {
         node_id: "node".into(),
@@ -4220,10 +4206,7 @@ async fn deferred_capacity_burst(
             Arc::clone(&storage),
             Duration::from_secs(30),
             ServerCredentialLifetimes::resolve(None, None).unwrap(),
-            crate::config::TokenHashes {
-                client: None,
-                worker: None,
-            },
+            crate::config::TokenHashes { client: None },
         )
     };
     let node = "deferred-capacity-node";
@@ -4875,10 +4858,7 @@ async fn cancellation_notice_worker(supported: bool) {
             Arc::clone(&storage),
             Duration::from_secs(30),
             ServerCredentialLifetimes::resolve(None, None).unwrap(),
-            crate::config::TokenHashes {
-                client: None,
-                worker: None,
-            },
+            crate::config::TokenHashes { client: None },
         )
     };
     let node = "upgrade-redelivery-node";
@@ -5173,10 +5153,7 @@ async fn prepared_write_and_revocation(storage: Storage) {
         Arc::new(storage),
         Duration::from_secs(30),
         ServerCredentialLifetimes::resolve(None, None).unwrap(),
-        crate::config::TokenHashes {
-            client: None,
-            worker: None,
-        },
+        crate::config::TokenHashes { client: None },
     ));
     let binding = SeatBinding {
         node_id: "fixture-node".into(),

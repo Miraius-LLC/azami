@@ -433,10 +433,7 @@ mod tests {
             Arc::clone(&storage),
             Duration::from_secs(30),
             ServerCredentialLifetimes::resolve(None, None).unwrap(),
-            crate::config::TokenHashes {
-                client: None,
-                worker: None,
-            },
+            crate::config::TokenHashes { client: None },
         );
         transport.connections.connect(
             "node",

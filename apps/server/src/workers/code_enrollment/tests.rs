@@ -55,7 +55,6 @@ async fn enrollment_routes_only_advertise_on_tls_and_separate_operator_authority
             ServerCredentialLifetimes::resolve(None, None).unwrap(),
             crate::config::TokenHashes {
                 client: Some(authority),
-                worker: None,
             },
         )
         .with_code_enrollment(Some(key), false),
@@ -307,7 +306,6 @@ async fn enrollment_routes_only_advertise_on_tls_and_separate_operator_authority
             ServerCredentialLifetimes::resolve(None, None).unwrap(),
             crate::config::TokenHashes {
                 client: Some(authority),
-                worker: None,
             },
         )
     });
@@ -383,7 +381,6 @@ async fn enrollment_routes_only_advertise_on_tls_and_separate_operator_authority
             ServerCredentialLifetimes::resolve(None, None).unwrap(),
             crate::config::TokenHashes {
                 client: Some(digest(candidate)),
-                worker: None,
             },
         )
     });
@@ -448,7 +445,6 @@ async fn check_replacement(lose_commit_ack: bool) {
             ServerCredentialLifetimes::resolve(None, None).unwrap(),
             crate::config::TokenHashes {
                 client: Some(authority),
-                worker: None,
             },
         )
         .with_code_enrollment(Some(key), false),

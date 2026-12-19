@@ -18,14 +18,19 @@ pub(crate) type TokenHash = [u8; 32];
 #[derive(Clone, Copy, Default)]
 pub(crate) struct TokenHashes {
     pub(crate) client: Option<TokenHash>,
-    pub(crate) worker: Option<TokenHash>,
 }
 
 impl TokenHashes {
     pub(crate) fn is_empty(&self) -> bool {
-        self.client.is_none() && self.worker.is_none()
+        self.client.is_none()
     }
 }
+
+#[derive(Debug, thiserror::Error)]
+#[error(
+    "Static Worker credentials are retired. Remove worker_token_sha256 and unset AZAMI_WORKER_TOKEN_SHA256, then register Workers with approval codes."
+)]
+struct RetiredStaticWorker;
 
 fn parse_token_hash(value: Option<String>) -> io::Result<Option<TokenHash>> {
     value
@@ -218,19 +223,16 @@ impl Config {
             (None, None) => None,
             _ => return Err(invalid("Configure both the TLS certificate and key")),
         };
-        let client_token = env("AZAMI_CLIENT_TOKEN_SHA256")?.or(file.client_token_sha256);
-        let worker_token = env("AZAMI_WORKER_TOKEN_SHA256")?.or(file.worker_token_sha256);
-        let token_hashes = TokenHashes {
-            client: parse_token_hash(client_token)?,
-            worker: parse_token_hash(worker_token)?,
-        };
-        if let (Some(client), Some(worker)) = (token_hashes.client, token_hashes.worker)
-            && client == worker
-        {
-            return Err(invalid(
-                "Configure separate client and worker bearer tokens",
+        if env("AZAMI_WORKER_TOKEN_SHA256")?.is_some() || file.worker_token_sha256.is_some() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                RetiredStaticWorker,
             ));
         }
+        let client_token = env("AZAMI_CLIENT_TOKEN_SHA256")?.or(file.client_token_sha256);
+        let token_hashes = TokenHashes {
+            client: parse_token_hash(client_token)?,
+        };
         let enrollment_admin = file.enrollment_admin.map(|admin| {
             if !cfg!(any(target_os = "linux", target_os = "macos")) {
                 return Err(invalid("Local enrollment administration requires Linux or macOS"));
@@ -243,8 +245,8 @@ impl Config {
             }
             let bootstrap = parse_token_hash(Some(admin.bootstrap_sha256))?
                 .ok_or_else(|| invalid("Set enrollment_admin.bootstrap_sha256"))?;
-            if [token_hashes.client, token_hashes.worker].contains(&Some(bootstrap)) {
-                return Err(invalid("Use a different bootstrap authority from the legacy Client and Worker credentials"));
+            if token_hashes.client == Some(bootstrap) {
+                return Err(invalid("Use a different bootstrap authority from the legacy Client credential"));
             }
             Ok(EnrollmentAdmin {
                 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -269,11 +271,6 @@ impl Config {
         {
             return Err(invalid(
                 "Configure enrollment_admin for short-code enrollment or recovery",
-            ));
-        }
-        if enrollment_recovery_required && token_hashes.worker.is_some() {
-            return Err(invalid(
-                "Remove the static Worker token before starting enrollment recovery",
             ));
         }
         let database_url_override = env("AZAMI_DATABASE_URL")?;
@@ -489,6 +486,34 @@ mod tests {
             std::fs::remove_file(path).unwrap();
         }
         std::fs::remove_dir(directory).unwrap();
+    }
+
+    #[test]
+    fn static_worker_settings_are_rejected_without_exposing_their_value() {
+        for (file_value, environment_value) in [
+            (Some("fixture-private-value"), None),
+            (None, Some("fixture-private-value")),
+            (None, Some("")),
+        ] {
+            let result = Config::resolve(
+                ServerFileConfig {
+                    worker_token_sha256: file_value.map(str::to_owned),
+                    ..ServerFileConfig::default()
+                },
+                None,
+                None,
+                |name| {
+                    Ok((name == "AZAMI_WORKER_TOKEN_SHA256")
+                        .then_some(environment_value)
+                        .flatten()
+                        .map(str::to_owned))
+                },
+            );
+            let error = result.err().expect("retired Worker settings must fail");
+            assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+            assert!(error.get_ref().unwrap().is::<RetiredStaticWorker>());
+            assert!(!error.to_string().contains("fixture-private-value"));
+        }
     }
 
     #[test]
