@@ -1314,33 +1314,51 @@ async fn report_content_contract(f: Fixture, mut connection: ReportContractConne
 }
 
 #[tokio::test]
-async fn reservation_stays_visible_without_streaming_to_a_worker_during_reader_upgrade() {
-    use azami_formation::{DeliveryDeferralReason, DeliveryId};
-
-    let f = Fixture::with_reader_support(Some(&[])).await;
+async fn reservation_waits_for_the_reader_to_support_capacity_deferral() {
+    let f = Fixture::with_reader_support(Some(&[("delivery_fenced_offer_reserved", 2)])).await;
     let task = f.create_task();
-    let result = f
-        .storage
-        .append_task_delivery(&task, &f.lead_binding, |_| Ok("active-worker".into()))
+    let reserve = || {
+        f.storage
+            .append_task_fenced_delivery(&task, &f.lead_binding, |_, _| {
+                Ok(("active-worker".into(), true))
+            })
+    };
+    let before = f.storage.read_run_events(&f.run).await.unwrap();
+    assert_eq!(reserve().await, Err(LedgerError::EventKindUnavailable));
+    assert_eq!(f.storage.read_run_events(&f.run).await.unwrap(), before);
+
+    let path = f._directory.path().join("ledger.sqlite");
+    let mut connection = SqliteConnection::connect(&format!("sqlite://{}", path.display()))
         .await
         .unwrap();
+    sqlx::query("UPDATE azami_ledger_readers SET expires_at = 0 WHERE id = 'old-reader'")
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    let _reader = f.storage.register_ledger_reader().await.unwrap();
 
     let delivery = DeliveryId("delivery:assign".into());
+    let result = reserve().await.unwrap();
     assert!(
         result
             .projection
             .task(&TaskId("assignment".into()))
             .is_some()
     );
-    assert!(!result.projection.delivery_is_pending(&delivery));
+    assert!(result.projection.delivery_is_pending(&delivery));
+    assert_eq!(
+        result.projection.fenced_delivery_generation(&delivery),
+        Some("active-worker")
+    );
     let events = f.storage.read_run_events(&f.run).await.unwrap();
+    assert_eq!(events.len(), before.len() + 3);
     assert!(matches!(
         &events.last().unwrap().entry.event.transition,
-        RunTransition::DeferDelivery {
+        RunTransition::ReserveFencedDeliveryOffer {
             delivery: id,
-            generation: None,
-            reason: DeliveryDeferralReason::WorkerUnavailable,
-        } if id == &delivery
+            generation,
+            previous_generation: None,
+        } if id == &delivery && generation == "active-worker"
     ));
 }
 
@@ -2820,9 +2838,8 @@ async fn a_route_deadline_is_recorded_before_admission() {
             route: DeliveryNativeRoute::SessionQueue,
             reason: DeliveryNonSubmissionReason::DeadlineExpired,
         };
-        let deadline = f
-            .storage
-            .append_worker_delivery_deferral(
+        let record_deadline = || {
+            f.storage.append_worker_delivery_deferral(
                 &delivery,
                 worker,
                 DeliveryDeferralReason::NoEligibleNativeRoute,
@@ -2833,48 +2850,39 @@ async fn a_route_deadline_is_recorded_before_admission() {
                 }),
                 || Ok(()),
             )
-            .await;
-        let recorded = if old_reader {
-            assert_eq!(deadline, Err(LedgerError::EventKindUnavailable));
-            f.storage
-                .append_worker_delivery_deferral(
-                    &delivery,
-                    worker,
-                    DeliveryDeferralReason::ObservationUnavailable,
-                    4,
-                    None,
-                    || Ok(()),
-                )
+        };
+        let before = f.storage.read_run_events(&f.run).await.unwrap();
+        if old_reader {
+            assert_eq!(
+                record_deadline().await,
+                Err(LedgerError::EventKindUnavailable)
+            );
+            assert_eq!(f.storage.read_run_events(&f.run).await.unwrap(), before);
+
+            let path = f._directory.path().join("ledger.sqlite");
+            let mut connection = SqliteConnection::connect(&format!("sqlite://{}", path.display()))
                 .await
-                .unwrap()
-        } else {
-            deadline.unwrap()
+                .unwrap();
+            sqlx::query("UPDATE azami_ledger_readers SET expires_at = 0 WHERE id = 'old-reader'")
+                .execute(&mut connection)
+                .await
+                .unwrap();
+            f.storage.register_ledger_reader().await.unwrap();
         }
-        .unwrap();
+        let recorded = record_deadline().await.unwrap().unwrap();
         let events = f.storage.read_run_events(&f.run).await.unwrap();
+        assert_eq!(events.len(), before.len() + 1);
         let last = events.last().unwrap();
         assert_eq!(last.entry.event_id, recorded);
-        let transition = &last.entry.event.transition;
-        if old_reader {
-            assert!(matches!(
-                transition,
-                RunTransition::DeferDelivery {
-                    delivery: id,
-                    reason: DeliveryDeferralReason::ObservationUnavailable,
-                    ..
-                } if id == &delivery
-            ));
-        } else {
-            assert!(matches!(
-                transition,
-                RunTransition::ConfirmDeliveryNoInput {
-                    delivery: id,
-                    admission_event_id: None,
-                    details: persisted,
-                    ..
-                } if id == &delivery && *persisted == details
-            ));
-        }
+        assert!(matches!(
+            &last.entry.event.transition,
+            RunTransition::ConfirmDeliveryNoInput {
+                delivery: id,
+                admission_event_id: None,
+                details: persisted,
+                ..
+            } if id == &delivery && *persisted == details
+        ));
         let projection = azami_formation::Run::replay(
             &events
                 .into_iter()
