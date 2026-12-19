@@ -101,7 +101,7 @@ jobs:
               docker logs azami-smoke-api >&2 || true
               docker logs azami-smoke-db >&2 || true
             fi
-            docker rm -f -v azami-smoke-api azami-smoke-db >/dev/null 2>&1 || true
+            docker rm -f -v azami-smoke-api azami-smoke-db azami-smoke-retired >/dev/null 2>&1 || true
             docker network rm azami-smoke >/dev/null 2>&1 || true
           }
           trap 'cleanup "$?"' EXIT
@@ -138,6 +138,18 @@ jobs:
             sleep 1
           done
 
+          # Retired settings must fail before this process can serve requests.
+          for setting in AZAMI_CLIENT_TOKEN_SHA256 AZAMI_WORKER_TOKEN_SHA256; do
+            if timeout 10s docker run --rm --name azami-smoke-retired \
+                --env AZAMI_CONFIG=/fixture/server.toml --env "$setting=$bootstrap" \
+                --mount "type=bind,source=$fixture,target=/fixture,readonly" \
+                azami-server:checked > "$fixture/retired.log" 2>&1; then
+              echo "Server accepted a retired credential setting" >&2
+              exit 1
+            fi
+            grep -q 'Static Client and Worker credentials are retired' "$fixture/retired.log"
+          done
+
           docker run -d --name azami-smoke-api --network azami-smoke \
             --env AZAMI_CONFIG=/fixture/server.toml --env PORT=8320 \
             --mount "type=bind,source=$fixture,target=/fixture,readonly" \
@@ -161,6 +173,12 @@ jobs:
             --header 'Content-Type: application/proto' --header 'Connect-Protocol-Version: 1'
             --data-binary "@$fixture/handshake.pb")
           test "$(curl "${request[@]}" --output /dev/null --write-out '%{http_version} %{http_code}' "$endpoint")" = '2 401'
+          for route in /worker/pairing /azami.v1.EnrollmentService/Enroll; do
+            test "$(curl "${request[@]}" --oauth2-bearer retired-fixture \
+              --output /dev/null --write-out '%{http_code}' "${endpoint%/azami.v1.HandshakeService/Handshake}$route")" = 404
+          done
+          test "$(curl "${request[@]}" --oauth2-bearer retired-fixture \
+            --output /dev/null --write-out '%{http_code}' "$endpoint")" = 401
           mise install bun
           AZAMI_ENROLLMENT_FIXTURE="$fixture" mise exec bun -- bun .config/release/check-server-enrollment.ts \
             azami-smoke-api https://localhost:8320

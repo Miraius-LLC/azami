@@ -2566,8 +2566,7 @@ async fn run_worker(
             worker_trust::load(server.as_str())?;
             worker_registration::revoke(server.as_str(), &node, unary_deadline_ms).await?;
             let origin = server.origin().ascii_serialization();
-            azami_cli::WorkerRegistrationStatus::Revoked
-                .write(io::stdout().lock(), json, language, &node, &origin, &[])
+            azami_cli::write_worker_revocation(io::stdout().lock(), json, language, &node, &origin)
                 .map_err(Failure::OutputFailed)
         }
         #[cfg(windows)]

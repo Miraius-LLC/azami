@@ -99,14 +99,13 @@ database.
 
 ## 3. Retire legacy interfaces with the new Ledger baseline
 
-- [ ] 3.1 Agree with `establish-v003-ledger-baseline` on the schema
-  comparison before freezing SQLite 0020 or PostgreSQL 0016. Allow the
-  baseline's existing metadata exclusion plus the exact legacy pairing
-  and static-auth structures listed in design. Compare all retained
-  schema and seeds, including the empty bootstrap retirement table.
-  Verify new registrations and their recovery after
-  reopen and confirm no old registration, attempt, or result is copied.
-  Integrate both changes in the same candidate after stages 1 and 2.
+- [ ] 3.1 Preserve the SQLite 0020 and PostgreSQL 0016 baselines. Apply
+  the approved authentication removals in SQLite 0021 and PostgreSQL
+  0017. Compare retained schema and seeds and verify the bootstrap
+  retirement history, credential reopen and reset behavior on both
+  backends. Verify startup refuses a baseline-only Ledger before an
+  explicit migration. Fresh initialization copies no prior
+  registration, attempt, or result.
 - [ ] 3.2 Remove pairing issuance and redemption, its capability and
   TTL, static Worker authentication, manual token save/input, the
   environment credential source, both legacy rebind formats and result

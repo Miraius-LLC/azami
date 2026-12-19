@@ -75,7 +75,7 @@ the confirmed origin.
 
 - **WHEN** the person confirms a loopback HTTP URL or non-interactive setup resolves one
 - **THEN** setup omits all code registration choices and commands
-- **AND** setup explains that short codes require HTTPS and points to the local SQLite trial's legacy pairing instructions
+- **AND** setup explains that short codes require HTTPS and points to the HTTPS SQLite trial
 
 #### Scenario: Select a different Server
 

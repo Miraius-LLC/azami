@@ -136,6 +136,13 @@ impl Fixture {
         (fixture, initial, seated)
     }
 
+    fn sqlite_url(&self) -> String {
+        format!(
+            "sqlite://{}",
+            self._directory.path().join("ledger.sqlite").display()
+        )
+    }
+
     fn event(
         &self,
         id: &str,
@@ -174,6 +181,28 @@ impl Fixture {
                 },
             },
         )
+    }
+}
+
+async fn seed_worker(database_url: &str, origin: &str, digest: &[u8; 32]) {
+    const INSERT: &str = "INSERT INTO azami_worker_registrations (node_id, origin, worker_digest)
+        VALUES ('node', $1, $2)";
+    if database_url.starts_with("sqlite:") {
+        let mut connection = SqliteConnection::connect(database_url).await.unwrap();
+        sqlx::query(INSERT)
+            .bind(origin)
+            .bind(digest.as_slice())
+            .execute(&mut connection)
+            .await
+            .unwrap();
+    } else {
+        let mut connection = PgConnection::connect(database_url).await.unwrap();
+        sqlx::query(INSERT)
+            .bind(origin)
+            .bind(digest.as_slice())
+            .execute(&mut connection)
+            .await
+            .unwrap();
     }
 }
 
@@ -780,21 +809,8 @@ async fn canceled_assignment_rejects_input_and_replacement_offers() {
 
     let f = Fixture::new().await;
     let origin = "https://fixture.invalid";
-    let pairing = [1; 32];
     let worker = [2; 32];
-    assert!(
-        f.storage
-            .create_worker_pairing("node", origin, &pairing, std::time::Duration::from_secs(60),)
-            .await
-            .unwrap()
-    );
-    assert_eq!(
-        f.storage
-            .redeem_worker_pairing(origin, &pairing, &worker)
-            .await
-            .unwrap(),
-        azami_storage::WorkerPairingOutcome::Enrolled("node".into())
-    );
+    seed_worker(&f.sqlite_url(), origin, &worker).await;
     let task = f.create_task();
     let issued = f
         .storage
@@ -2633,20 +2649,10 @@ async fn cancellation_notice_survives_both_dispatch_crash_boundaries_once() {
         1
     );
     let origin = "https://fixture.invalid";
-    f.storage
-        .create_worker_pairing("node", origin, &[1; 32], std::time::Duration::from_secs(60))
-        .await
-        .unwrap();
-    f.storage
-        .redeem_worker_pairing(origin, &[1; 32], &[2; 32])
-        .await
-        .unwrap();
+    let url = f.sqlite_url();
+    seed_worker(&url, origin, &[2; 32]).await;
     // Discard all in-memory scheduling state at boundary 1. Reopen the same
     // ledger as a replacement server would, without repeating cancellation.
-    let url = format!(
-        "sqlite://{}",
-        f._directory.path().join("ledger.sqlite").display()
-    );
     let replacement = Storage::connect(&url).await.unwrap();
     let _reader = replacement.register_ledger_reader().await.unwrap();
     let (_, candidates) = replacement
@@ -3378,19 +3384,7 @@ async fn managed_restart_contract(f: Fixture, database: &str) {
     use azami_storage::managed_restart::{ExitedLaunch, RestartIntent};
     let origin = "https://fixture.invalid";
     let token = [2; 32];
-    assert!(
-        f.storage
-            .create_worker_pairing("node", origin, &[1; 32], std::time::Duration::from_secs(60),)
-            .await
-            .unwrap()
-    );
-    assert_eq!(
-        f.storage
-            .redeem_worker_pairing(origin, &[1; 32], &token)
-            .await
-            .unwrap(),
-        azami_storage::WorkerPairingOutcome::Enrolled("node".into())
-    );
+    seed_worker(database, origin, &token).await;
     let launch = ExitedLaunch {
         parent: "parent".into(),
         session: f.worker_binding.session_id.clone(),

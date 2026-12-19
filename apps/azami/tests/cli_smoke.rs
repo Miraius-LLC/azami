@@ -1180,7 +1180,7 @@ fn json_diagnostics_remain_english_across_display_languages() {
     assert!(terminal.contains(japanese), "{terminal}");
     #[cfg(any(unix, windows))]
     assert!(
-        terminal.contains("登録を承認できる Operator に承認を依頼してください"),
+        terminal.contains("Operator に承認を依頼してください"),
         "{terminal}"
     );
 }
@@ -3496,8 +3496,6 @@ mod worker_connection {
 
     // Synthetic credentials and their SHA-256 digests for this server fixture.
     const OPERATOR: &str = "local-operator";
-    const OPERATOR_DIGEST: &str =
-        "e89ea0f9ebb9513d9e60a9155fcd81ba6704ff8a473b65257f36a28b6785f472";
 
     struct ServerFixture {
         sqlite_fixture: Option<PathBuf>,
@@ -3558,7 +3556,7 @@ mod worker_connection {
             use std::io::Write as _;
             write!(
                 options.open(&config).unwrap(),
-                "listen = '{listen}'\nhealth_port = {health_port}\ndatabase_url = {database_url:?}\nclient_token_sha256 = '{OPERATOR_DIGEST}'\nworker_lease_timeout_ms = 20000\n",
+                "listen = '{listen}'\nhealth_port = {health_port}\ndatabase_url = {database_url:?}\nworker_lease_timeout_ms = 20000\n",
             )
             .unwrap();
             Self {
@@ -3573,7 +3571,8 @@ mod worker_connection {
         }
 
         async fn enroll_worker(&self) -> super::enrolled_worker::EnrolledWorker {
-            super::enrolled_worker::register(&self.database_url, &self.origin, OPERATOR).await
+            super::enrolled_worker::register(&self.database_url, &self.origin, "fixture-bootstrap")
+                .await
         }
 
         #[cfg(unix)]
@@ -3602,6 +3601,12 @@ mod worker_connection {
                     .unwrap();
                 super::support::migrate_fixture_ledger(&self.database_url).await;
             }
+            super::fixture_operator::FixtureOperator::register(
+                &self.database_url,
+                &self.origin,
+                OPERATOR,
+            )
+            .await;
             self.listeners.start(&self.config).await
         }
     }
@@ -3622,11 +3627,7 @@ mod worker_connection {
         assert!(config.is_absolute(), "{config:?}");
         let database_url = format!("sqlite://{}?mode=rwc", database.display());
 
-        std::fs::write(
-            &config,
-            format!("database_url = {database_url:?}\nclient_token_sha256 = '{OPERATOR_DIGEST}'\n"),
-        )
-        .unwrap();
+        std::fs::write(&config, format!("database_url = {database_url:?}\n")).unwrap();
 
         let server_command = |action: &str| {
             let mut process = tokio::process::Command::from(cli.azami());
@@ -3692,7 +3693,8 @@ mod worker_connection {
             else {
                 continue;
             };
-            let enrolled = super::enrolled_worker::register(&database_url, &origin, OPERATOR).await;
+            let enrolled =
+                super::enrolled_worker::register(&database_url, &origin, "fixture-bootstrap").await;
             server.kill().await.unwrap();
             if let Some((server, stdout)) = start(listen, health_port).await {
                 restarted = Some((server, stdout, origin, enrolled));
@@ -3708,6 +3710,7 @@ mod worker_connection {
             .await
             .unwrap();
         assert_eq!(worker.node_id(), enrolled.node_id);
+        super::fixture_operator::FixtureOperator::register(&database_url, &origin, OPERATOR).await;
         let saved = super::fixture_operator::FixtureOperator::save(&cli.0, &origin, OPERATOR);
         let list = || {
             let mut process = tokio::process::Command::from(cli.azami());
@@ -3961,10 +3964,6 @@ mod worker_connection {
         }
 
         impl Proxy {
-            pub(super) async fn start(backend: SocketAddr) -> Self {
-                Self::serve(backend, false).await
-            }
-
             pub(super) async fn preserving_backend_origin(backend: SocketAddr) -> Self {
                 Self::serve(backend, true).await
             }
@@ -4116,10 +4115,10 @@ mod worker_connection {
 
         let fixture = ServerFixture::new("worker-revocation-response-loss");
         let server = fixture.start().await;
-        let proxy = response_loss::Proxy::start(fixture.listeners.api_address()).await;
+        let proxy =
+            response_loss::Proxy::preserving_backend_origin(fixture.listeners.api_address()).await;
         let origin = &proxy.origin;
-        let enrolled =
-            super::enrolled_worker::register(&fixture.database_url, origin, OPERATOR).await;
+        let enrolled = fixture.enroll_worker().await;
         let _saved =
             super::fixture_operator::FixtureOperator::save(&fixture.directory.0, origin, OPERATOR);
         let node_id = enrolled.node_id.as_str();

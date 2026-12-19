@@ -8,35 +8,46 @@ use crate::MigrationFailure;
 // Keep PostgreSQL's pre-cutover fresh-plan bound for admission of the baseline.
 pub(super) const POSTGRES_BASELINE_BOUND: Duration = Duration::from_millis(7_675);
 
-pub(super) fn baseline(migrator: &Migrator, version: i64) -> Result<&Migration, MigrationFailure> {
+// Both entries are transactional. The successor drops retired authentication
+// columns, so upgrading a Ledger already at the baseline requires an explicit
+// migration. An empty destination can initialize both entries at startup.
+pub(super) fn migration_plan(
+    migrator: &Migrator,
+    baseline: i64,
+    successor: i64,
+) -> Result<[&Migration; 2], MigrationFailure> {
     let mut entries = migrator.iter();
-    let entry = entries
-        .next()
-        .ok_or(MigrationFailure::MissingMigrationPolicy)?;
-    if entries.next().is_some()
-        || entry.version != version
-        || entry.migration_type.is_down_migration()
-        || entry.no_tx
-    {
-        return Err(MigrationFailure::MissingMigrationPolicy);
+    let plan = [baseline, successor].map(|version| {
+        entries.next().filter(|entry| {
+            entry.version == version && !entry.migration_type.is_down_migration() && !entry.no_tx
+        })
+    });
+    match (plan, entries.next()) {
+        ([Some(baseline), Some(successor)], None) => Ok([baseline, successor]),
+        _ => Err(MigrationFailure::MissingMigrationPolicy),
     }
-    Ok(entry)
 }
 
+/// Return whether a validated history includes the authentication successor.
 pub(super) fn validate_history(
     records: &[(i64, Vec<u8>, bool)],
-    migration: &Migration,
-) -> Result<(), MigrationFailure> {
+    [baseline, successor]: [&Migration; 2],
+) -> Result<bool, MigrationFailure> {
+    if records
+        .first()
+        .is_some_and(|(version, _, _)| *version != baseline.version)
+    {
+        return Err(MigrationFailure::IncompatibleGeneration);
+    }
+    let matches = |(version, checksum, successful): &(i64, Vec<u8>, bool),
+                   migration: &Migration| {
+        *successful
+            && *version == migration.version
+            && checksum.as_slice() == migration.checksum.as_ref()
+    };
     match records {
-        [(version, checksum, true)]
-            if *version == migration.version
-                && checksum.as_slice() == migration.checksum.as_ref() =>
-        {
-            Ok(())
-        }
-        [(version, _, _), ..] if *version != migration.version => {
-            Err(MigrationFailure::IncompatibleGeneration)
-        }
+        [record] if matches(record, baseline) => Ok(false),
+        [first, second] if matches(first, baseline) && matches(second, successor) => Ok(true),
         _ => Err(MigrationFailure::InvalidHistory),
     }
 }

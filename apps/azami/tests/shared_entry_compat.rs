@@ -42,6 +42,7 @@ mod fixture_operator;
 
 struct Fixture {
     operator_credential: fixture_operator::FixtureOperator,
+    archived_binary: bool,
     directory: TempDir,
     origin: String,
     socket: PathBuf,
@@ -83,7 +84,7 @@ impl Fixture {
         std::fs::create_dir_all(path.join("runtime")).unwrap();
         let configuration = path.join("server.toml");
         let database = path.join("fixture.sqlite");
-        let initialize_sqlite = database_url.is_none() && binary == Path::new(CURRENT);
+        let archived_binary = binary != Path::new(CURRENT);
         let database_url = database_url.map_or_else(
             || format!("sqlite://{}?mode=rwc", database.display()),
             str::to_owned,
@@ -91,10 +92,17 @@ impl Fixture {
         let credential_lifetime = reader_lifetime_ms.map_or_else(String::new, |ms| {
             format!("member_credential_ttl_ms = {ms}\n")
         });
+        // Only the archived build used in the rollback rehearsal takes
+        // static configuration. The current fixture seeds a registered Client.
+        let archived_auth = if archived_binary {
+            format!("client_token_sha256 = '{OPERATOR_DIGEST}'\n")
+        } else {
+            String::new()
+        };
         std::fs::write(
             &configuration,
             format!(
-                "listen = '{address}'\nhealth_port = {}\ndatabase_url = {database_url:?}\nclient_token_sha256 = '{OPERATOR_DIGEST}'\n{credential_lifetime}",
+                "listen = '{address}'\nhealth_port = {}\ndatabase_url = {database_url:?}\n{archived_auth}{credential_lifetime}",
                 health_address.port(),
             ),
         )
@@ -114,21 +122,16 @@ impl Fixture {
         )
         .unwrap();
         let socket = path.join("herdr.sock");
-        if initialize_sqlite {
-            // These compatibility tests exercise command routing and restart,
-            // so prepare the empty Ledger before the Server's startup budget starts.
-            azami_storage::Storage::open_ledger(
-                &database_url,
-                azami_storage::MigrationMode::Explicit,
-            )
-            .await
-            .expect("fixture Ledger migration");
+        if !archived_binary {
+            // Prepare the fixture before the Server's startup budget starts.
+            fixture_operator::FixtureOperator::register(&database_url, &origin, OPERATOR).await;
         }
         drop((api, health));
         let operator = fixture_operator::FixtureOperator::save(path, &origin, OPERATOR);
         let server = Self::spawn(path, binary, health_address).await;
         Self {
             operator_credential: operator,
+            archived_binary,
             directory,
             origin,
             socket,
@@ -1120,8 +1123,13 @@ async fn a_claude_provider_id_without_foreground_evidence_cannot_authorize_membe
 }
 
 async fn register_worker(fixture: &Fixture) {
-    let enrollment =
-        enrolled_worker::register(&fixture.database_url, &fixture.origin, OPERATOR).await;
+    let credential = if fixture.archived_binary {
+        archived_worker_credential(fixture).await
+    } else {
+        enrolled_worker::register(&fixture.database_url, &fixture.origin, "fixture-bootstrap")
+            .await
+            .credential
+    };
     let target =
         azami_config::CredentialTarget::new(&fixture.origin, azami_config::CredentialScope::Worker)
             .unwrap();
@@ -1130,10 +1138,69 @@ async fn register_worker(fixture: &Fixture) {
         Some(path.join("data/azami/credentials")),
         azami_config::OsKeyring,
     )
-    .save_enrollment(&target, Ok(enrollment.credential))
+    .save_enrollment(&target, Ok(credential))
     .unwrap();
     azami_config::save_worker_origin(&path.join("config/azami/worker-origin"), &fixture.origin)
         .unwrap();
+}
+
+// Exercise the archived binary over its own wire contract only for rollback.
+async fn archived_worker_credential(fixture: &Fixture) -> SecretString {
+    async fn post(
+        origin: &str,
+        path: &str,
+        bearer: &str,
+        body: &[u8],
+        expected_status: &str,
+    ) -> SecretString {
+        let address = origin.strip_prefix("http://").unwrap();
+        let mut connection = TcpStream::connect(address).await.unwrap();
+        let headers = format!(
+            "POST {path} HTTP/1.1\r\nHost: {address}\r\nAuthorization: Bearer {bearer}\r\nContent-Type: application/proto\r\nConnect-Protocol-Version: 1\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            body.len(),
+        );
+        connection.write_all(headers.as_bytes()).await.unwrap();
+        connection.write_all(body).await.unwrap();
+        let mut response = Vec::new();
+        timeout(
+            Duration::from_secs(4),
+            connection.read_to_end(&mut response),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        let response = String::from_utf8_lossy(&response);
+        let (head, _) = response.split_once("\r\n\r\n").unwrap();
+        assert!(
+            head.starts_with(expected_status),
+            "archived registration request was rejected"
+        );
+        head.lines()
+            .find_map(|line| {
+                let (name, value) = line.split_once(':')?;
+                name.eq_ignore_ascii_case("azami-enrollment-credential")
+                    .then(|| value.trim().to_owned().into())
+            })
+            .expect("archived registration omitted its credential")
+    }
+    use secrecy::ExposeSecret as _;
+    let input = post(
+        &fixture.origin,
+        "/worker/pairing",
+        OPERATOR,
+        &[],
+        "HTTP/1.1 201",
+    )
+    .await;
+    // The archived EnrollRequest encodes its Worker scope as field 1, value 2.
+    post(
+        &fixture.origin,
+        "/azami.v1.EnrollmentService/Enroll",
+        input.expose_secret(),
+        &[0x08, 0x02],
+        "HTTP/1.1 200",
+    )
+    .await
 }
 
 async fn start_worker(
@@ -5459,7 +5526,7 @@ fn preceding_cutover_binary() -> PathBuf {
 async fn cutover_restores_each_sqlite_backup_with_its_matching_build() {
     let preceding = preceding_cutover_binary();
     for (binary, body, expected_versions) in [
-        (Path::new(CURRENT), "Current SQLite backup.", 20..=20),
+        (Path::new(CURRENT), "Current SQLite backup.", 20..=21),
         (&preceding, "Previous SQLite backup.", 1..=19),
     ] {
         check_task_replay(
@@ -5497,7 +5564,7 @@ async fn cutover_restores_each_postgres_backup_with_its_matching_build() {
             &current,
             &current_restore,
             "Current PostgreSQL backup.",
-            16..=16,
+            16..=17,
         ),
         (
             &preceding,
@@ -5523,7 +5590,8 @@ async fn observing_worker_client_without_input_capability_cannot_dispatch_input(
     // unsupported peers at the production router and CLI boundaries.
     let (mut fixture, mut worker, herdr) = credential_fixture().await;
     let enrollment =
-        enrolled_worker::register(&fixture.database_url, &fixture.origin, OPERATOR).await;
+        enrolled_worker::register(&fixture.database_url, &fixture.origin, "fixture-bootstrap")
+            .await;
     let client = Client::new(
         &fixture.origin,
         4_000,
@@ -5537,6 +5605,7 @@ async fn observing_worker_client_without_input_capability_cannot_dispatch_input(
         })
         .await
         .unwrap();
+    assert_eq!(observer.node_id(), enrollment.node_id);
     let trace = fixture.trace.as_ref().unwrap();
     trace.take_all();
     assert!(matches!(

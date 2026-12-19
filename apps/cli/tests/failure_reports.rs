@@ -47,7 +47,7 @@ fn failure_kinds_have_stable_reports() {
             },
             "client_tls_failed",
             false,
-            "azami worker join --help",
+            "azami worker --help",
             11,
         ),
         (

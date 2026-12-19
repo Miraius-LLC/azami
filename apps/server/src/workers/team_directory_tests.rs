@@ -42,14 +42,18 @@ impl Fixture {
         )
         .await
         .unwrap();
-        let hashes = crate::config::TokenHashes {
-            client: Some(digest("directory-operator")),
-        };
+        azami_storage::test_fixtures::seed_enrolled_client(
+            &storage,
+            "fixture-client",
+            &origin,
+            &digest("directory-operator"),
+        )
+        .await
+        .unwrap();
         let transport = Arc::new(WorkerTransport::new(
             storage,
             Duration::from_secs(30),
-            ServerCredentialLifetimes::resolve(None, None).unwrap(),
-            hashes,
+            ServerCredentialLifetimes::resolve(None).unwrap(),
         ));
         transport.connections.connect(
             "node",
@@ -59,9 +63,11 @@ impl Fixture {
         );
         let router = Arc::clone(&transport)
             .router(false)
-            .merge(crate::authenticated_api(
-                crate::formation_reads::router(Arc::clone(&transport.lifecycle)),
-                hashes,
+            .merge(super::with_request_origin(
+                crate::authenticated_api(crate::formation_reads::router(Arc::clone(
+                    &transport.lifecycle,
+                ))),
+                false,
             ))
             .layer(axum::Extension(Arc::clone(&transport)));
         let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });

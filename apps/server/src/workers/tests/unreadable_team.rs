@@ -31,12 +31,10 @@ async fn isolate_unreadable_team(database_url: &str) {
         .await
         .unwrap();
     let _reader = storage.register_ledger_reader().await.unwrap();
-    let hashes = crate::config::TokenHashes { client: None };
     let transport = Arc::new(WorkerTransport::new(
         Arc::clone(&storage),
         Duration::from_secs(30),
-        ServerCredentialLifetimes::resolve(None, None).unwrap(),
-        hashes,
+        ServerCredentialLifetimes::resolve(None).unwrap(),
     ));
     let node = "unreadable-team-worker";
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

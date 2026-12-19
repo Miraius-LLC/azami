@@ -18,7 +18,29 @@ pub async fn seed_enrolled_worker(
     digest: &[u8; 32],
 ) -> Result<(), LedgerError> {
     let mut tx = storage.begin_ledger_write().await?;
-    let inserted = crate::workers::insert_enrolled_worker(&mut tx, node, origin, digest).await;
+    let inserted = async {
+        crate::code_enrollment::db::reserve(&mut tx, digest, None).await?;
+        crate::workers::insert_enrolled_worker(&mut tx, node, origin, digest).await
+    }
+    .await;
+    tx.finish(inserted).await
+}
+
+/// Seed a registered Client for tests of post-enrollment behavior.
+/// # Errors
+/// Returns an error if the fixture cannot insert the registered credential.
+pub async fn seed_enrolled_client(
+    storage: &Storage,
+    client_id: &str,
+    origin: &str,
+    digest: &[u8; 32],
+) -> Result<(), LedgerError> {
+    let mut tx = storage.begin_ledger_write().await?;
+    let inserted = async {
+        crate::code_enrollment::db::reserve(&mut tx, digest, None).await?;
+        crate::code_enrollment::insert_enrolled_client(&mut tx, client_id, origin, digest).await
+    }
+    .await;
     tx.finish(inserted).await
 }
 

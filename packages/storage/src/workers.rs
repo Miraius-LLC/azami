@@ -1,10 +1,8 @@
-//! Durable Worker registrations and one-time pairing links.
-
-use std::time::Duration;
+//! Durable Worker registrations.
 
 use crate::{
     Pool, Storage,
-    ledger::{LedgerConnection, LedgerError, LedgerWriteTx, database_time_ms},
+    ledger::{LedgerConnection, LedgerError, LedgerWriteTx},
 };
 
 const AUTHENTICATE_WORKER: &str = "SELECT node_id FROM azami_worker_registrations
@@ -75,8 +73,8 @@ pub(crate) async fn insert_enrolled_worker(
     query_worker_connection!(transaction.connection(), |connection| async {
         sqlx::query(
             "INSERT INTO azami_worker_registrations
-                 (node_id, origin, worker_digest, pairing_expires_at_ms)
-             VALUES ($1, $2, $3, 0)",
+                 (node_id, origin, worker_digest)
+             VALUES ($1, $2, $3)",
         )
         .bind(node)
         .bind(origin)
@@ -100,15 +98,6 @@ impl std::fmt::Display for WorkerRegistryError {
 
 impl std::error::Error for WorkerRegistryError {}
 
-/// Result of trying to consume a Worker-scoped pairing link.
-#[derive(Debug, PartialEq, Eq)]
-pub enum WorkerPairingOutcome {
-    Enrolled(String),
-    Invalid,
-    Expired,
-    Revoked,
-}
-
 macro_rules! query_worker_registry {
     ($storage:expr, |$pool:ident| $query:expr) => {
         match &$storage.pool {
@@ -120,135 +109,6 @@ macro_rules! query_worker_registry {
 }
 
 impl Storage {
-    /// Store a pairing link digest with a lifetime measured from the database
-    /// clock after acquiring the writer lock. Returns false if the Node exists.
-    ///
-    /// # Errors
-    /// Returns an error if the registration cannot be written.
-    pub async fn create_worker_pairing(
-        &self,
-        node_id: &str,
-        origin: &str,
-        pairing_digest: &[u8; 32],
-        lifetime: Duration,
-    ) -> Result<bool, WorkerRegistryError> {
-        self.create_worker_pairing_with_authority(node_id, origin, pairing_digest, lifetime, None)
-            .await
-    }
-
-    /// Create a legacy link under the deployment authority's current registry generation.
-    pub async fn create_worker_pairing_with_authority(
-        &self,
-        node_id: &str,
-        origin: &str,
-        pairing_digest: &[u8; 32],
-        lifetime: Duration,
-        authority: Option<&[u8; 32]>,
-    ) -> Result<bool, WorkerRegistryError> {
-        let lifetime_ms = i64::try_from(lifetime.as_millis()).map_err(|_| WorkerRegistryError)?;
-        let mut transaction = self
-            .begin_ledger_write()
-            .await
-            .map_err(|_| WorkerRegistryError)?;
-        let result = async {
-            if let Some(authority) = authority {
-                check_legacy_worker_authority(&mut transaction, authority).await?;
-            }
-            let expires_at_ms = database_time_ms(&mut transaction)
-                .await?
-                .checked_add(lifetime_ms)
-                .ok_or(LedgerError::Write)?;
-            query_worker_connection!(transaction.connection(), |connection| {
-                sqlx::query_scalar::<_, String>(
-                    "INSERT INTO azami_worker_registrations
-                    (node_id, origin, pairing_digest, pairing_expires_at_ms)
-                     VALUES ($1, $2, $3, $4) ON CONFLICT (node_id) DO NOTHING
-                     RETURNING node_id",
-                )
-                .bind(node_id)
-                .bind(origin)
-                .bind(pairing_digest.as_slice())
-                .bind(expires_at_ms)
-                .fetch_optional(connection)
-            })
-            .map(|node| node.is_some())
-            .map_err(|_| LedgerError::Write)
-        }
-        .await;
-        transaction
-            .finish(result)
-            .await
-            .map_err(|_| WorkerRegistryError)
-    }
-
-    /// Consume a valid link and bind its Node to the new Worker credential digest.
-    ///
-    /// # Errors
-    /// Returns an error if the registration cannot be updated.
-    pub async fn redeem_worker_pairing(
-        &self,
-        origin: &str,
-        pairing_digest: &[u8; 32],
-        worker_digest: &[u8; 32],
-    ) -> Result<WorkerPairingOutcome, WorkerRegistryError> {
-        let mut transaction = self
-            .begin_ledger_write()
-            .await
-            .map_err(|_| WorkerRegistryError)?;
-        let result = async {
-            let now_ms = database_time_ms(&mut transaction).await?;
-            let control = crate::code_enrollment::db::control(&mut transaction).await?;
-            if control.recovery != 0
-                || control.conflicts(worker_digest)
-                || crate::code_enrollment::db::is_reserved(&mut transaction, worker_digest).await?
-                || crate::code_enrollment::db::was_static(&mut transaction, worker_digest).await?
-            {
-                return Ok(WorkerPairingOutcome::Invalid);
-            }
-            let node = query_worker_connection!(transaction.connection(), |connection| {
-                sqlx::query_scalar(
-                    "UPDATE azami_worker_registrations
-                 SET worker_digest = $1, pairing_digest = NULL
-                 WHERE origin = $2 AND pairing_digest = $3 AND pairing_expires_at_ms > $4
-                     AND NOT revoked
-                 RETURNING node_id",
-                )
-                .bind(worker_digest.as_slice())
-                .bind(origin)
-                .bind(pairing_digest.as_slice())
-                .bind(now_ms)
-                .fetch_optional(connection)
-            })
-            .map_err(|_| LedgerError::Write)?;
-            if let Some(node) = node {
-                crate::code_enrollment::db::reserve(&mut transaction, worker_digest, None).await?;
-                return Ok(WorkerPairingOutcome::Enrolled(node));
-            }
-
-            let reason = query_worker_connection!(transaction.connection(), |connection| {
-                sqlx::query_scalar::<_, i32>(
-                "SELECT CASE WHEN revoked THEN 1 WHEN pairing_expires_at_ms <= $3 THEN 2 ELSE 0 END
-                 FROM azami_worker_registrations WHERE origin = $1 AND pairing_digest = $2",
-            )
-            .bind(origin)
-            .bind(pairing_digest.as_slice())
-            .bind(now_ms)
-            .fetch_optional(connection)
-            })
-            .map_err(|_| LedgerError::Read)?;
-            Ok(match reason {
-                Some(1) => WorkerPairingOutcome::Revoked,
-                Some(2) => WorkerPairingOutcome::Expired,
-                _ => WorkerPairingOutcome::Invalid,
-            })
-        }
-        .await;
-        transaction
-            .finish(result)
-            .await
-            .map_err(|_| WorkerRegistryError)
-    }
-
     /// Find the authenticating Node for a credential digest on this origin.
     ///
     /// # Errors
@@ -319,25 +179,16 @@ impl Storage {
         Ok(rows.into_iter().collect())
     }
 
-    /// Revoke an issued credential or an unredeemed pairing link.
+    /// Revoke a fixture's Worker registration.
     ///
     /// # Errors
     /// Returns an error if the registration cannot be updated.
+    #[cfg(any(test, feature = "test-fixtures"))]
     pub async fn revoke_worker_registration(
         &self,
         node_id: &str,
     ) -> Result<bool, WorkerRegistryError> {
-        self.revoke_worker_registration_with_authority(node_id, None)
-            .await
-    }
-
-    /// Revoke a Worker under the deployment authority's current registry generation.
-    pub async fn revoke_worker_registration_with_authority(
-        &self,
-        node_id: &str,
-        authority: Option<&[u8; 32]>,
-    ) -> Result<bool, WorkerRegistryError> {
-        self.revoke_worker(node_id, None, authority, None)
+        self.revoke_worker(node_id, None, None, None)
             .await
             .map_err(|_| WorkerRegistryError)
     }
@@ -374,7 +225,7 @@ impl Storage {
         let mut transaction = self.begin_ledger_write().await?;
         let result = async {
             if let Some(authority) = bootstrap {
-                check_legacy_worker_authority(&mut transaction, authority).await?;
+                require_bootstrap_worker_authority(&mut transaction, authority).await?;
             }
             if let Some(credential) = client {
                 let origin = origin.ok_or(LedgerError::RunActorRequired)?;
@@ -422,7 +273,7 @@ impl Storage {
     }
 }
 
-async fn check_legacy_worker_authority(
+async fn require_bootstrap_worker_authority(
     tx: &mut LedgerWriteTx,
     authority: &[u8; 32],
 ) -> Result<(), LedgerError> {

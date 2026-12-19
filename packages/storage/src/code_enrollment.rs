@@ -1,6 +1,8 @@
 //! Durable short-code registration using the existing Ledger writer fence.
 
 pub(super) mod db;
+#[cfg(any(test, feature = "test-fixtures"))]
+pub(crate) use db::insert_enrolled_client;
 
 use hmac::{Hmac, KeyInit as _, Mac as _};
 use serde::{Deserialize, Serialize};
@@ -203,8 +205,6 @@ pub struct Registry<'a> {
     pub origin: &'a str,
     pub source: &'a str,
     pub code_key: &'a Digest,
-    /// Transitional API credential, never a code-enrollment credential.
-    pub legacy_client: Option<&'a Digest>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -379,21 +379,11 @@ impl Storage {
     pub async fn configure_enrollment_registry(
         &self,
         authority: Option<&Digest>,
-        legacy_client: Option<&Digest>,
-        worker: Option<&Digest>,
         code_key: Option<&Digest>,
         recovery: bool,
     ) -> Result<(), LedgerError> {
         let mut tx = self.begin_ledger_write().await?;
-        let result = db::configure(
-            &mut tx,
-            authority,
-            legacy_client,
-            worker,
-            code_key,
-            recovery,
-        )
-        .await;
+        let result = db::configure(&mut tx, authority, code_key, recovery).await;
         tx.finish(result).await
     }
 
@@ -531,7 +521,6 @@ impl Operation<'_, '_> {
     async fn approver_is_current(&mut self, authority: &Digest) -> Result<bool, LedgerError> {
         match self.approver {
             Approver::Bootstrap => Ok(self.control.authorizes(authority)),
-            Approver::EnrolledClient if self.is_legacy_client(authority) => Ok(false),
             Approver::EnrolledClient => {
                 Ok(
                     db::active_client_id(self.tx, self.registry.origin, authority)
@@ -540,12 +529,6 @@ impl Operation<'_, '_> {
                 )
             }
         }
-    }
-
-    fn is_legacy_client(&self, digest: &Digest) -> bool {
-        self.registry
-            .legacy_client
-            .is_some_and(|legacy| equal(legacy, digest))
     }
 
     async fn budget(
@@ -579,13 +562,6 @@ impl Operation<'_, '_> {
             return Ok(Err(Refusal::InvalidRequest));
         }
         let origin = self.registry.origin;
-        if start
-            .candidates
-            .iter()
-            .any(|(_, digest)| self.is_legacy_client(digest))
-        {
-            return Ok(Err(Refusal::IntentConflict));
-        }
         let existing = db::lookup(self.tx, origin, Lookup::Start(start.id)).await?;
         if let Some(row) = existing {
             if !row.binds(start.requester) {
@@ -625,8 +601,8 @@ impl Operation<'_, '_> {
             return Ok(Err(Refusal::IntentConflict));
         }
         for (_, digest) in &start.candidates {
-            if self.control.conflicts(digest)
-                || db::was_static(self.tx, digest).await?
+            if self.control.authorizes(digest)
+                || db::retired_bootstrap(self.tx, digest).await?
                 || db::is_reserved(self.tx, digest).await?
             {
                 return Ok(Err(Refusal::IntentConflict));
@@ -901,12 +877,6 @@ impl Operation<'_, '_> {
         if !row.matches_candidates(&proofs) {
             return Ok(Err(Refusal::CandidateProofRejected));
         }
-        if proofs
-            .iter()
-            .any(|(_, digest)| self.is_legacy_client(digest))
-        {
-            return Ok(Err(Refusal::IntentConflict));
-        }
         if row.state == State::Active {
             return Ok(Ok(completed(&row)));
         }
@@ -930,7 +900,7 @@ impl Operation<'_, '_> {
             return Ok(Err(Refusal::AuthorityRejected));
         }
         for (_, digest) in &proofs {
-            if self.control.conflicts(digest) || db::was_static(self.tx, digest).await? {
+            if self.control.authorizes(digest) || db::retired_bootstrap(self.tx, digest).await? {
                 return Ok(Err(Refusal::IntentConflict));
             }
         }

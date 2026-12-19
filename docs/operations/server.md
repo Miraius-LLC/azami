@@ -113,6 +113,19 @@ azami server migrate --config server.toml
 azami server start --config server.toml
 ```
 
+### Code-only authentication migration
+
+A fresh Ledger applies SQLite 0020 and 0021 or PostgreSQL 0016 and 0017.
+If an existing development Ledger already uses the v0.0.3 baseline, stop
+its writers and verify a [pre-switch backup](upgrade-v0-0-3.md#back-up-the-ledger-for-every-cutover-or-replacement)
+before running `azami server migrate --config server.toml` with the new
+configuration. Startup requests this explicit migration on a baseline-only
+Ledger. The successor drops the pairing columns and the static Worker
+setting in the registry. It preserves registered credentials, Team data,
+and the history that prevents reuse of retired bootstrap authorities.
+To return to the earlier build, restore its verified backup and use its
+matching configuration and saved credentials.
+
 ### Coordinator guide migrations in earlier development builds
 
 Use the following procedure with the original development build and its
@@ -379,9 +392,7 @@ that will request or approve enrollment or connect to the Server.
    [Worker logs](#read-worker-logs) if the expected pane does not appear.
 
 For TLS failures, check the DNS name, certificate validity, certificate
-chain, and private CA import for the exact origin. For supported legacy
-pairing paths, see the
-[CLI conventions](../conventions/cli.md#legacy-worker-pairing).
+chain, and private CA import for the exact origin.
 
 After enrollment, you can [set a Worker display name](../configuration.md#set-a-worker-display-name)
 so coordinators can identify the machine from an authorized Member seat.
@@ -673,13 +684,11 @@ against a shared Ledger is outside the scope of the initial release.
 
 1. Set `enrollment_recovery_required = true` in the protected deployment
    file before starting the replacement. Set a fresh
-   `enrollment_admin.bootstrap_sha256` and remove any static Worker
-   credential. Keep Workers stopped.
+   `enrollment_admin.bootstrap_sha256`. Keep Workers stopped.
 2. Run `azami server admin reset --config server.toml` locally. A
    confirmed response means the reset committed. A matching retry after
    a lost reply confirms that same reset. The reset revokes restored
-   Client and Worker registrations, consumes pre-issued pairing inputs,
-   and closes pending approvals. Team history remains in the Ledger.
+   Client and Worker registrations and closes pending approvals. Team history remains in the Ledger.
 3. Clear `enrollment_recovery_required` and restart with the same
    replacement bootstrap configuration. Startup refuses to reopen a
    registry awaiting reset. Verify that a restored credential is refused

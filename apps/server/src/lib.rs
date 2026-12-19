@@ -32,20 +32,21 @@ use axum::{
     routing::{get, post},
 };
 use axum_server::{Handle, tls_rustls::RustlsConfig};
+#[cfg(test)]
 use azami_application::RunPrincipal;
 use azami_core::{Hooks, ServerStarted};
 use azami_storage::{
     Backend, LedgerError, LedgerReaderLease, MIGRATION_STARTUP_BUDGET, MigrationMode, Storage,
 };
 use secrecy::{ExposeSecret as _, SecretString};
+#[cfg(test)]
 use sha2::{Digest as _, Sha256};
-use subtle::ConstantTimeEq as _;
 use tokio::net::TcpListener;
 use tokio::sync::{RwLock, watch};
 use tokio::time::{Instant, timeout};
 use tracing::Instrument as _;
 
-use config::{DEFAULT_DATABASE_URL, TokenHash, TokenHashes};
+use config::DEFAULT_DATABASE_URL;
 
 const STARTUP_BUDGET: Duration = Duration::from_secs(10);
 const LEDGER_PROBE_BUDGET: Duration = Duration::from_secs(1);
@@ -86,42 +87,30 @@ fn unix_epoch_milliseconds(time: SystemTime) -> Option<i64> {
     i64::try_from(elapsed.as_millis()).ok()
 }
 
-async fn authorize(
-    State(hashes): State<TokenHashes>,
-    mut request: Request,
-    next: Next,
-) -> Result<Response, Response> {
+async fn authorize(mut request: Request, next: Next) -> Result<Response, Response> {
     let headers = request.headers();
     let extensions = request.extensions();
-    let principal = if request.uri().path()
-        == azami_protocol::azami::v1::FORMATION_SERVICE_READ_RUN_STATUS_SPEC.procedure
+    let allow_ended = request.uri().path()
+        == azami_protocol::azami::v1::FORMATION_SERVICE_READ_RUN_STATUS_SPEC.procedure;
+    let principal = match workers_for_member(extensions)
+        .map_err(member_authorization_response)?
+        .context_principal(headers, extensions, allow_ended)
+        .await
     {
-        match bearer_principal(hashes, headers) {
-            Ok(principal) => principal,
-            Err(_) => workers_for_member(extensions)
-                .map_err(member_authorization_response)?
-                .context_principal(headers, extensions, true)
-                .await
-                .map_err(member_authorization_response)?,
+        Ok(principal) => principal,
+        Err(workers::MemberAuthFailure::RunEnded)
+            if request.uri().path()
+                == azami_protocol::azami::v1::FORMATION_SERVICE_LIST_ASSIGNMENT_REPORTS_SPEC
+                    .procedure
+                || request.uri().path()
+                    == azami_protocol::azami::v1::FORMATION_SERVICE_READ_INBOX_SPEC.procedure =>
+        {
+            request
+                .extensions_mut()
+                .insert(formation_reads::EndedMember);
+            return Ok(next.run(request).await);
         }
-    } else {
-        match authenticated_principal(hashes, headers, extensions).await {
-            Ok(principal) => principal,
-            Err(workers::MemberAuthFailure::RunEnded)
-                if request.uri().path()
-                    == azami_protocol::azami::v1::FORMATION_SERVICE_LIST_ASSIGNMENT_REPORTS_SPEC
-                        .procedure
-                    || request.uri().path()
-                        == azami_protocol::azami::v1::FORMATION_SERVICE_READ_INBOX_SPEC
-                            .procedure =>
-            {
-                request
-                    .extensions_mut()
-                    .insert(formation_reads::EndedMember);
-                return Ok(next.run(request).await);
-            }
-            Err(error) => return Err(member_authorization_response(error)),
-        }
+        Err(error) => return Err(member_authorization_response(error)),
     };
     request.extensions_mut().insert(principal);
     Ok(next.run(request).await)
@@ -145,21 +134,6 @@ fn member_authorization_response(error: workers::MemberAuthFailure) -> Response 
     }
 }
 
-async fn authenticated_principal(
-    hashes: TokenHashes,
-    headers: &axum::http::HeaderMap,
-    extensions: &axum::http::Extensions,
-) -> Result<RunPrincipal, workers::MemberAuthFailure> {
-    match bearer_principal(hashes, headers) {
-        Ok(principal) => Ok(principal),
-        Err(_) => {
-            workers_for_member(extensions)?
-                .context_principal(headers, extensions, false)
-                .await
-        }
-    }
-}
-
 fn workers_for_member(
     extensions: &axum::http::Extensions,
 ) -> Result<&workers::WorkerTransport, workers::MemberAuthFailure> {
@@ -167,22 +141,6 @@ fn workers_for_member(
         .get::<Arc<workers::WorkerTransport>>()
         .map(Arc::as_ref)
         .ok_or(workers::MemberAuthFailure::Rejected)
-}
-
-fn bearer_principal(
-    hashes: TokenHashes,
-    headers: &axum::http::HeaderMap,
-) -> Result<RunPrincipal, StatusCode> {
-    let token = bearer_token(headers).ok_or(StatusCode::UNAUTHORIZED)?;
-    let digest: TokenHash = Sha256::digest(token.as_bytes()).into();
-    let client = hashes
-        .client
-        .is_some_and(|hash| bool::from(hash.ct_eq(&digest)));
-    if client {
-        Ok(RunPrincipal::deployment_operator())
-    } else {
-        Err(StatusCode::UNAUTHORIZED)
-    }
 }
 
 fn bearer_token(headers: &axum::http::HeaderMap) -> Option<&str> {
@@ -193,7 +151,7 @@ fn bearer_token(headers: &axum::http::HeaderMap) -> Option<&str> {
     (scheme.eq_ignore_ascii_case("bearer") && !token.is_empty()).then_some(token)
 }
 
-fn api(hashes: TokenHashes) -> Router {
+fn api() -> Router {
     authenticated_api(
         Router::new()
             .route(
@@ -205,7 +163,6 @@ fn api(hashes: TokenHashes) -> Router {
                 post(retired_formation_rpc),
             )
             .fallback(|| async { StatusCode::SERVICE_UNAVAILABLE }),
-        hashes,
     )
 }
 
@@ -216,8 +173,8 @@ async fn retired_formation_rpc() -> Response {
     )
 }
 
-fn authenticated_api(router: Router, hashes: TokenHashes) -> Router {
-    router.layer(middleware::from_fn_with_state(hashes, authorize))
+fn authenticated_api(router: Router) -> Router {
+    router.layer(middleware::from_fn(authorize))
 }
 
 #[derive(Clone)]
@@ -229,7 +186,6 @@ struct ApiAdmission {
 
 fn api_router(
     workers: Arc<workers::WorkerTransport>,
-    hashes: TokenHashes,
     tls: bool,
     admission: ApiAdmission,
 ) -> Router {
@@ -237,21 +193,14 @@ fn api_router(
         return Router::new();
     }
     let lifecycle = Arc::clone(&workers.lifecycle);
-    let reads = authenticated_api(
-        formation_reads::router_with_connections(
-            Arc::clone(&lifecycle),
-            Arc::clone(&workers.connections),
-        ),
-        hashes,
-    );
-    workers::with_request_origin(api(hashes).merge(reads), tls)
+    let reads = authenticated_api(formation_reads::router_with_connections(
+        Arc::clone(&lifecycle),
+        Arc::clone(&workers.connections),
+    ));
+    workers::with_request_origin(api().merge(reads), tls)
         .merge(Arc::clone(&workers).router(tls))
         .merge(workers::with_request_origin(
-            run_commands::router(
-                Arc::clone(&lifecycle),
-                Arc::clone(&workers.connections),
-                hashes,
-            ),
+            run_commands::router(Arc::clone(&lifecycle), Arc::clone(&workers.connections)),
             tls,
         ))
         .layer(middleware::from_fn_with_state(admission, admit_api))
@@ -658,10 +607,7 @@ async fn serve_inner(
         return Err(ListenerConfigError::PortConflict.into());
     }
     let remote = addresses.iter().any(|address| !address.ip().is_loopback());
-    if remote
-        && (config.tls.is_none()
-            || (config.token_hashes.is_empty() && config.enrollment_admin.is_none()))
-    {
+    if remote && (config.tls.is_none() || config.enrollment_admin.is_none()) {
         return Err(invalid(
             "Non-loopback API listeners require TLS and bearer authentication",
         ));
@@ -724,8 +670,6 @@ async fn serve_inner(
     };
     storage.configure_enrollment_registry(
         config.enrollment_authority().as_ref(),
-        config.token_hashes.client.as_ref(),
-        None,
         enrollment_code_key.as_ref(),
         config.enrollment_recovery_required,
     ).await.map_err(|_| invalid("Enrollment registry configuration conflicts with existing credentials or requires recovery reset"))?;
@@ -767,7 +711,6 @@ async fn serve_inner(
             Arc::clone(&storage),
             config.worker_lease_timeout(),
             config.credential_lifetimes(),
-            config.token_hashes,
         )
         .with_code_enrollment(enrollment_code_key, config.enrollment_recovery_required)
         .with_local_enrollment_authority(config.enrollment_admin.as_ref())
@@ -781,13 +724,8 @@ async fn serve_inner(
         phase: phase.subscribe(),
         active: Arc::clone(&active_api),
     };
-    let api_service = api_router(
-        Arc::clone(&workers),
-        config.token_hashes,
-        tls.is_some(),
-        admission.clone(),
-    )
-    .into_make_service_with_connect_info::<SocketAddr>();
+    let api_service = api_router(Arc::clone(&workers), tls.is_some(), admission.clone())
+        .into_make_service_with_connect_info::<SocketAddr>();
     let api_server = async move {
         match tls {
             Some(tls) => {
@@ -1383,36 +1321,41 @@ mod tests {
     #[tokio::test]
     async fn production_api_distinguishes_retired_rpcs_from_unavailable_admission() {
         let token = "test-only-client-token";
-        let hashes = TokenHashes {
-            client: Some(Sha256::digest(token.as_bytes()).into()),
-        };
         let storage = Arc::new(
             migrate_at_startup(SecretString::from("sqlite://:memory:"))
                 .await
                 .unwrap(),
         );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        azami_storage::test_fixtures::seed_enrolled_client(
+            &storage,
+            "fixture-client",
+            &base,
+            &Sha256::digest(token).into(),
+        )
+        .await
+        .unwrap();
         let reader = Arc::new(storage.register_ledger_reader().await.unwrap());
         let (phase, view) = watch::channel(ServerPhase::Starting);
         let workers = Arc::new(
             workers::WorkerTransport::new(
                 storage,
                 Duration::from_secs(30),
-                azami_config::ServerCredentialLifetimes::resolve(None, None).unwrap(),
-                hashes,
+                azami_config::ServerCredentialLifetimes::resolve(None).unwrap(),
             )
             .with_server_phase(view.clone()),
         );
-        let (base, task) = start_router(api_router(
+        let router = api_router(
             workers,
-            hashes,
             false,
             ApiAdmission {
                 reader,
                 phase: view,
                 active: Arc::new(RwLock::new(())),
             },
-        ))
-        .await;
+        );
+        let task = tokio::spawn(async move { axum::serve(listener, router).await });
         let client = reqwest::Client::builder()
             .no_proxy()
             .timeout(Duration::from_secs(2))
@@ -1463,10 +1406,11 @@ mod tests {
     #[tokio::test]
     async fn api_requires_bearer_authentication_and_has_no_probe_routes() {
         let token = "test-only-client-token";
-        let (base, task) = start_router(api(TokenHashes {
-            client: Some(Sha256::digest(token.as_bytes()).into()),
-        }))
-        .await;
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let workers = api_auth_fixture(&base, Some(token)).await;
+        let router = workers::with_request_origin(api(), false).layer(axum::Extension(workers));
+        let task = tokio::spawn(async move { axum::serve(listener, router).await });
         let client = reqwest::Client::builder().no_proxy().build().unwrap();
         let request = || client.get(format!("{base}/livez"));
         assert_eq!(
@@ -1494,8 +1438,31 @@ mod tests {
         }
         task.abort();
     }
+    async fn api_auth_fixture(origin: &str, token: Option<&str>) -> Arc<workers::WorkerTransport> {
+        let storage = Arc::new(
+            Storage::open_ledger("sqlite://:memory:", MigrationMode::Explicit)
+                .await
+                .unwrap(),
+        );
+        if let Some(token) = token {
+            azami_storage::test_fixtures::seed_enrolled_client(
+                &storage,
+                "fixture-client",
+                origin,
+                &Sha256::digest(token).into(),
+            )
+            .await
+            .unwrap();
+        }
+        Arc::new(workers::WorkerTransport::new(
+            storage,
+            Duration::from_secs(30),
+            azami_config::ServerCredentialLifetimes::resolve(None).unwrap(),
+        ))
+    }
+
     #[tokio::test]
-    async fn ordinary_api_rejects_retired_worker_bearers() {
+    async fn ordinary_api_accepts_only_registered_client_bearers() {
         let client_token = "test-only-client-token";
         let worker_token = "test-only-worker-token";
         let router = || {
@@ -1514,17 +1481,21 @@ mod tests {
         };
         let client = reqwest::Client::builder().no_proxy().build().unwrap();
         for client_configured in [false, true] {
-            let (base, task) = start_router(authenticated_api(
-                router(),
-                TokenHashes {
-                    client: client_configured
-                        .then(|| Sha256::digest(client_token.as_bytes()).into()),
-                },
-            ))
-            .await;
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let base = format!("http://{}", listener.local_addr().unwrap());
+            let workers = api_auth_fixture(&base, client_configured.then_some(client_token)).await;
+            let api = workers::with_request_origin(authenticated_api(router()), false)
+                .layer(axum::Extension(workers));
+            let task = tokio::spawn(async move { axum::serve(listener, api).await });
             let request = || client.get(format!("{base}/actor"));
             let worker = request().bearer_auth(worker_token).send().await.unwrap();
             assert_eq!(worker.status(), StatusCode::UNAUTHORIZED);
+            let old_client = request()
+                .bearer_auth("retired-static-client")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(old_client.status(), StatusCode::UNAUTHORIZED);
             let operator = request().bearer_auth(client_token).send().await.unwrap();
             if client_configured {
                 assert_eq!(operator.status(), StatusCode::OK);
