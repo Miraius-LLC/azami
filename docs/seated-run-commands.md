@@ -74,6 +74,24 @@ file, or hand over Tasks.
 Separate delete and add calls are not atomic. Do not present them as one
 transaction or a way to recover a conversation while preserving unfinished work.
 
+## Switching Claude Code conversations
+
+When you use `/clear` or `/resume` in a seated Claude Code pane, a pending
+Task input can miss the selected conversation. If you return to the
+original conversation, the pending input can arrive and start work
+unexpectedly. After switching, let the Worker observe the new session
+and start a fresh command from the intended conversation after checking
+the seat.
+
+Run `azami member show` from the intended pane and use
+`azami team show --team TEAM` to check the recorded Delivery before
+starting the Task again. Use `azami task list` from the verified seat
+to find outstanding work. When the seat still points to the old session,
+[restore the Member seat](#restore-a-members-seat) with `azami member rebind`.
+For the coordinator seat, the owning Operator uses
+[coordinator recovery](#restore-the-coordinators-seat). If input acceptance is
+unknown, continue from the recorded Task without resending the input.
+
 ## Restore a Member's seat
 
 After a session changes or a machine restarts, start the replacement agent on

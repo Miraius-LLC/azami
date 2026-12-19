@@ -4,6 +4,8 @@
 
 ## Unreleased
 
+- **Check pending Tasks after switching Claude Code conversations.** Automatic input can miss the new conversation or arrive after you return to the original one. See [seat verification and recovery](docs/seated-run-commands.md#switching-claude-code-conversations).
+
 - **Keep Member Message preparation working through observation refreshes.** When the Worker refreshes evidence for the same session, the CLI retries preparation within the original deadline. A different session still requires checking the seat.
 
 - **Register a Worker on native Windows.** On Windows 11 x64, `azami worker join SERVER --code` registers a Worker with an approval code, keeps its credential in Windows Credential Manager, and resumes an interrupted registration. `azami worker start` runs the Worker in the foreground and keeps the same Node across restarts. Delivery, Receipts, and seat observation on Windows come in later stages. See [ADR 0016](docs/adr/0016-native-windows-worker.md).
