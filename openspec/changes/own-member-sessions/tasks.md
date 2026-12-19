@@ -203,8 +203,43 @@ body and the Command range. With a lost acknowledgement, the authorized coordina
 finds the existing Report by its original Command ID in Task history,
 and the Ledger records no additional effect.
 
-Windows qualification for 2.3 and the Claude attachment cases remain
-open in their respective work.
+On Windows 11 x64, native Herdr in a standard-user interactive logon
+ran the owned launcher, a scripted Codex App Server and the real stdio
+MCP adapter. A proxy held successful replies from a disposable HTTPS
+Server. Both withdrawal and same-pane replacement were tested at three
+points. Holding Task list after Prepare prevented read Execute. Holding
+its Execute reply, which contained the assigned Task, gave neither
+launch a tool reply after release. Holding Result after Prepare
+prevented Result Execute. In all six cases the Event, Report content
+and Command range rows stayed identical, and no model connection
+was made. The combined run stopped on a launch-verification refusal
+before its last case. Result replacement passed in a fresh fixture.
+A follow-up reproduced the same refusal with repeated launches in one
+pane and no Team, seating or Task operations. Herdr 0.9.5 could return a
+cached shell-only foreground list while the provider was already
+running. Windows retries the entire initial check once after 250 ms if
+all other ownership checks pass and the foreground list contains only
+the verified pane shell. An empty list or a different foreground PID
+without the expected provider is refused immediately. The initial
+checks, publication and final ACK share a 500 ms deadline. A synchronous
+check that returns a late success cannot publish or acknowledge the launch.
+
+With the fix, the same Windows pane and Worker reached the eligible
+picker observation on all 20 scripted App Server launches and all six
+installed Codex CLI 0.179.0 launches under Herdr 0.9.5, before any
+prompt. Each launcher exited and its picker observation was withdrawn
+before the next launch. There were zero ownership refusals, model
+connections or Formation command requests.
+
+After restricting the retry to a shell-only response and enforcing the
+absolute deadline, the same fixture completed 20 more scripted App
+Server launches with zero ownership refusals, model connections or
+Formation command requests.
+
+Windows also passed the four MCP foreground-loss regressions and the
+same Server Node gate contract on SQLite and on a disposable PostgreSQL
+database reached over a loopback test tunnel. Antigravity qualification
+and the Claude attachment cases remain open in their respective work.
 
 ## 3. Retire the stock Codex path and qualify the release
 
