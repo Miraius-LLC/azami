@@ -8564,6 +8564,32 @@ mod worker_connection {
             .unwrap();
         let source_run = azami_formation::RunId(run.into());
         let source_history = async || source_ledger.read_run_events(&source_run).await.unwrap();
+        let assert_write_succeeded =
+            async |id: &str, output: &std::process::Output, started: std::time::Instant| {
+                if !output.status.success() {
+                    let elapsed = started.elapsed();
+                    let recorded = match tokio::time::timeout(
+                        std::time::Duration::from_secs(1),
+                        source_ledger.read_run_events(&source_run),
+                    )
+                    .await
+                    {
+                        Ok(Ok(history)) => format!(
+                            "{:?}",
+                            history
+                                .iter()
+                                .filter(|event| event.entry.command_id.as_deref() == Some(id))
+                                .map(|event| event.sequence)
+                                .collect::<Vec<_>>()
+                        ),
+                        Ok(Err(error)) => format!("read failed ({})", error.code()),
+                        Err(_) => "read timed out".into(),
+                    };
+                    panic!(
+                        "fixture command {id} failed after {elapsed:?}; committed Event sequences: {recorded}; {output:?}"
+                    );
+                }
+            };
         let operator_status = async || {
             let output = invoke(
                 "lead-pane",
@@ -10450,8 +10476,9 @@ mod worker_connection {
         assert!(!wrong_team.status.success(), "{wrong_team:?}");
         assert_eq!(source_history().await, before);
 
+        let started = std::time::Instant::now();
         let abandoned = invoke_seated("lead-pane", &abandon).await.unwrap();
-        assert!(abandoned.status.success(), "{abandoned:?}");
+        assert_write_succeeded("abandon-fixture", &abandoned, started).await;
         let outcome = String::from_utf8_lossy(&abandoned.stdout);
         assert!(
             outcome.contains(r#""delivery_id":"delivery:assign-input-fixture""#),
@@ -10665,6 +10692,7 @@ mod worker_connection {
                 )])
             );
         }
+        let started = std::time::Instant::now();
         let reported = invoke(
             "review-pane",
             &write_observation,
@@ -10672,7 +10700,7 @@ mod worker_connection {
         )
         .await
         .unwrap();
-        assert!(reported.status.success(), "{reported:?}");
+        assert_write_succeeded("observation-report", &reported, started).await;
         let closed = invoke(
             "lead-pane",
             &["task", "close", observation_assignment, "--team", run],
