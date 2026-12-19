@@ -167,13 +167,18 @@ async fn owned_cutover_waits_for_the_legacy_generation_to_be_fenced() {
     let gate = worker.connections.authorization_gate(OLD);
     let guard = gate.lock().await;
     drop(stream);
-    assert!(
-        handshake(NEW, &qualified)
-            .await
-            .text()
-            .await
-            .unwrap()
-            .contains("worker_owned_codex_activation_blocked")
+    let offered = qualified
+        .iter()
+        .map(|capability| (*capability).to_owned())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        worker
+            .connections
+            .negotiate_owned_codex(&offered)
+            .unwrap_err()
+            .message
+            .as_deref(),
+        Some("worker_owned_codex_activation_blocked")
     );
     drop(guard);
     tokio::time::timeout(Duration::from_secs(2), async {
@@ -207,4 +212,83 @@ async fn owned_cutover_waits_for_the_legacy_generation_to_be_fenced() {
     }
     assert!(worker.connections.renew(LIMITED, &limited).is_ok());
     server.abort();
+}
+
+#[tokio::test]
+async fn retired_stock_observation_invalidates_an_issued_member_credential() {
+    let storage = Arc::new(Storage::connect("sqlite://:memory:").await.unwrap());
+    let lifetimes = ServerCredentialLifetimes::resolve(None).unwrap();
+    let worker = WorkerTransport::new(storage, Duration::from_secs(60), lifetimes);
+    let binding = MemberBinding {
+        node_id: OLD.into(),
+        run_id: "run:existing".into(),
+        member_id: "member".into(),
+        pane_id: "pane".into(),
+        session_id: "native-id".into(),
+        placement_event: "original-seat".into(),
+    };
+    worker.connections.connect(
+        OLD,
+        "worker-generation",
+        WorkerResources::default(),
+        vec![WORKER_OBSERVATIONS_CAPABILITY.into()],
+    );
+    let observe = |sequence, runtime: Option<&str>| {
+        worker
+            .connections
+            .report_observations(
+                OLD,
+                ReportObservationsRequest {
+                    connection_generation: "worker-generation".into(),
+                    sequence,
+                    report: Some(report_observations_request::Report::Snapshot(Box::new(
+                        ObservationSnapshot {
+                            panes: vec![ObservedPane {
+                                pane_id: binding.pane_id.clone(),
+                                session: ObservedSession {
+                                    session_id: binding.session_id.clone(),
+                                    agent_runtime_id: runtime.map(str::to_owned),
+                                    ..Default::default()
+                                }
+                                .into(),
+                                ..Default::default()
+                            }],
+                            ..Default::default()
+                        },
+                    ))),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+    };
+    observe(1, None);
+    let bearer = worker
+        .connections
+        .with_active_projection(OLD, |_, projection| {
+            let now = std::time::Instant::now();
+            let authorized = PendingMemberCredential::prepare(OLD, &binding, projection)
+                .unwrap()
+                .confirm(OLD, &binding, &binding, projection, now, lifetimes)
+                .unwrap();
+            worker
+                .members
+                .lock()
+                .unwrap()
+                .issue(authorized, &binding, projection, now)
+                .unwrap()
+                .unwrap()
+        })
+        .unwrap();
+    assert!(worker.member_credential_is_current(&bearer, &binding));
+    observe(2, Some("codex"));
+    assert!(!worker.member_credential_is_current(&bearer, &binding));
+    assert!(
+        worker
+            .connections
+            .with_active_projection(OLD, |_, projection| PendingMemberCredential::prepare(
+                OLD, &binding, projection
+            )
+            .is_none())
+            .unwrap()
+    );
 }

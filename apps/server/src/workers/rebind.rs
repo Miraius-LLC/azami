@@ -145,10 +145,20 @@ impl WorkerTransport {
                         .clone()
                         .read_owned()
                         .await;
+                    let owned_gate = if destination.session_id.starts_with("owned:") {
+                        Some(
+                            self.connections
+                                .authorization_gate(&destination.node_id)
+                                .lock_owned()
+                                .await,
+                        )
+                    } else {
+                        None
+                    };
                     let checked =
                         self.connections
                             .check_rebind(&old, &destination, &target.revision);
-                    Ok((guard, checked))
+                    Ok(((guard, owned_gate), checked))
                 },
             )
             .await

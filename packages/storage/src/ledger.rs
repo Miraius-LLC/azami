@@ -2237,8 +2237,7 @@ fn active_delivery_bind<'a>(
 /// Recognize the stored Herdr identity of an independently launched Codex session.
 pub fn is_stock_codex_session(session: &str) -> bool {
     session.starts_with('[')
-        && serde_json::from_str::<[String; 3]>(session)
-            .is_ok_and(|[source, agent, _]| source == "herdr:codex" && agent == "codex")
+        && serde_json::from_str::<[String; 3]>(session).is_ok_and(|[_, agent, _]| agent == "codex")
 }
 
 async fn validate_receipt_admission(

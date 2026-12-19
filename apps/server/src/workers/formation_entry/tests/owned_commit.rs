@@ -217,7 +217,7 @@ async fn verify_retired_receipts(
     };
     for (command_id, admit) in [("retired-unadmitted", false), ("retired-admitted", true)] {
         lifecycle
-            .create_task_with_delivery(
+            .create_task_with_fenced_delivery(
                 &RunCommand {
                     run: team,
                     command_id,
@@ -231,7 +231,7 @@ async fn verify_retired_receipts(
                     touching: vec![],
                     acceptance: vec!["Check one receipt".into()],
                 },
-                |_| Ok("original-generation".into()),
+                |_, _| Ok(("original-generation".into(), true)),
             )
             .await
             .unwrap();
@@ -276,7 +276,7 @@ async fn verify_retired_receipts(
         let command = DeliveryCommand {
             delivery: &delivery,
             command_id: &format!("{command_id}-receipt"),
-            occurred_at: i64::MAX / 2,
+            occurred_at: super::super::super::now_ms().unwrap(),
         };
         let receipt = || {
             lifecycle.record_delivery_receipt(
