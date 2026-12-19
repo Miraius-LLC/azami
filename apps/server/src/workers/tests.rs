@@ -5739,3 +5739,143 @@ async fn rejected_worker_display_name_write_leaves_heartbeat_and_delivery_availa
     );
     server.abort();
 }
+
+#[tokio::test]
+async fn sqlite_baseline_accepts_worker_modes_without_observations() {
+    baseline_accepts_worker_modes_without_observations("sqlite://:memory:").await;
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable PostgreSQL service supplied by CI"]
+async fn postgres_baseline_accepts_worker_modes_without_observations() {
+    let url = azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_URL").unwrap();
+    baseline_accepts_worker_modes_without_observations(&url).await;
+}
+
+async fn baseline_accepts_worker_modes_without_observations(url: &str) {
+    use azami_protocol::azami::v1::{HandshakeResponse, WorkerHandshake};
+    use connectrpc::codec::{decode_proto, encode_proto};
+
+    let storage = Arc::new(
+        Storage::open_ledger(url, azami_storage::MigrationMode::Explicit)
+            .await
+            .unwrap(),
+    );
+    let _reader = storage.register_ledger_reader().await.unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let transport = Arc::new(WorkerTransport::new(
+        Arc::clone(&storage),
+        Duration::from_secs(30),
+        ServerCredentialLifetimes::resolve(None, None).unwrap(),
+        crate::config::TokenHashes::default(),
+    ));
+    let router = Arc::clone(&transport).router(false);
+    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let http = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(4))
+        .build()
+        .unwrap();
+
+    for (suffix, operating_system, optional) in [
+        ("generation", "windows", None),
+        (
+            "no-observation",
+            "linux",
+            Some(WORKER_DELIVERY_RECEIPTS_CAPABILITY),
+        ),
+    ] {
+        let uuid = uuid::Uuid::new_v4().simple().to_string();
+        let node = format!("baseline-{suffix}-{uuid}");
+        let bearer = format!("baseline-worker-{uuid}");
+        let pairing = digest(&node);
+        storage
+            .create_worker_pairing(&node, &origin, &pairing, Duration::from_secs(30))
+            .await
+            .unwrap();
+        storage
+            .redeem_worker_pairing(&origin, &pairing, &digest(&bearer))
+            .await
+            .unwrap();
+        let post = |method: &str| {
+            http.post(format!("{origin}/azami.v1.{method}"))
+                .bearer_auth(&bearer)
+                .header("content-type", "application/proto")
+                .header("connect-protocol-version", "1")
+        };
+
+        let reply = post("HandshakeService/Handshake")
+            .body(
+                encode_proto(&HandshakeRequest {
+                    peer: PeerCompatibility {
+                        version: 1,
+                        minimum_supported_version: 1,
+                        capabilities: std::iter::once(WORKER_CONNECTION_CAPABILITY)
+                            .chain(optional)
+                            .map(str::to_owned)
+                            .collect(),
+                        ..Default::default()
+                    }
+                    .into(),
+                    worker: WorkerHandshake {
+                        heartbeat_interval_ms: 500,
+                        resources: WorkerResources {
+                            operating_system: Some(operating_system.into()),
+                            ..Default::default()
+                        }
+                        .into(),
+                        ..Default::default()
+                    }
+                    .into(),
+                    ..Default::default()
+                })
+                .unwrap(),
+            )
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+        let reply: HandshakeResponse = decode_proto(&reply.bytes().await.unwrap()).unwrap();
+        let worker = reply.worker.into_option().unwrap();
+        assert_eq!(worker.node_id, node);
+        assert!(!worker.generation.is_empty());
+
+        post("WorkerService/WorkerHeartbeat")
+            .body(
+                encode_proto(&WorkerHeartbeatRequest {
+                    connection_generation: worker.generation.clone(),
+                    ..Default::default()
+                })
+                .unwrap(),
+            )
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+        let observation = post("WorkerService/ReportObservations")
+            .body(
+                encode_proto(&ReportObservationsRequest {
+                    connection_generation: worker.generation,
+                    sequence: 1,
+                    report: Some(report_observations_request::Report::Snapshot(Box::default())),
+                    ..Default::default()
+                })
+                .unwrap(),
+            )
+            .send()
+            .await
+            .unwrap();
+        assert!(!observation.status().is_success());
+        assert!(
+            observation
+                .text()
+                .await
+                .unwrap()
+                .contains("worker_observations_unsupported")
+        );
+    }
+    server.abort();
+}

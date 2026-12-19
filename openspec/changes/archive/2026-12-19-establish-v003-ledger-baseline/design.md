@@ -2,10 +2,10 @@
 
 The current chain reaches SQLite 0019 and PostgreSQL 0015. Startup can
 apply some additive migrations on a recognized existing Ledger. The
-[v0.0.3 cutover decision](../../../docs/adr/0013-fresh-ledger-release-cutover.md)
+[v0.0.3 cutover decision](../../../../docs/adr/0013-fresh-ledger-release-cutover.md)
 moves both the public deployment and daily development to a new Ledger.
 The existing
-[startup guard](../guard-ledger-startup/specs/run-ledger/spec.md)
+[startup guard](../2026-12-19-guard-ledger-startup/specs/run-ledger/spec.md)
 describes the preceding chain. This change supplies the startup and
 explicit migration rules for the new baseline.
 
@@ -102,6 +102,29 @@ the preceding chain. Keep the Event registry and Reader lease tables
 and behavior. In-use enrollment state and the Message usage byte count
 can legitimately differ from their initial values.
 
+### Compare the cutover schema
+
+For the coordinated code-enrollment cutover, compare both backends against
+a clean database built from the preceding chain. In addition to the
+minimum-generation metadata exclusion, limit authentication differences
+to these removals and their dependent constraints and indexes:
+
+- `azami_worker_registrations.pairing_digest`
+- `azami_worker_registrations.pairing_expires_at_ms`
+- `azami_enrollment_control.static_worker`
+
+Keep `azami_enrollment_retired_static (id)` in the required schema and the
+comparison. SQLite 0020 and PostgreSQL 0016 create it empty. On the new
+Ledger, each successful backup-recovery reset records the predecessor
+bootstrap authority in the same transaction as the replacement and
+registry invalidation. Later resets reject every retired bootstrap ID.
+Old rows remain with the original Ledger. Static Worker handling on the
+table is retired with Stage 3 of `use-code-enrollment-only`.
+
+Keep Worker bearer digests and revocation state, the code-enrollment
+registry and its required seed, and the current short-reference and
+replay structures in the comparison.
+
 ### Keep the startup deadline and replay boundary
 
 The SQLite fresh path already uses the remaining absolute time after
@@ -164,17 +187,20 @@ destination, and rollback point.
    enrollment context, and Ledger as one unit. Restore its backup into
    an isolated destination and read its history with the original build.
 3. Select a separate empty database or SQLite file using the existing
-   [cutover guide](../../../docs/operations/upgrade-v0-0-3.md). Verify
-   the effective target and bring the matching Server to Ready. Verify
-   an authenticated Operator read before registering and connecting the
-   new Workers and clients.
+   [cutover guide](../../../../docs/operations/upgrade-v0-0-3.md). Verify
+   the effective target and bring the matching Server to Ready. At the
+   new HTTPS origin, request the first Client enrollment code and have
+   a local Server administrator approve it. Complete enrollment and
+   confirm the saved Client credential is selected at that origin.
+   Verify an authenticated Operator read, then register and connect the
+   new Workers.
 4. Verify seating, a Task through Result, and a Message on the new
    deployment. Resume writes after these checks pass. Old IDs and
    unresolved Deliveries remain with their original deployment.
 5. To roll back, stop accepting new work and settle uncertain operations
    with the new build and their original IDs while that deployment can
    still reconcile them. Follow the guide's
-   [rollback procedure](../../../docs/operations/upgrade-v0-0-3.md#roll-back-deliberately)
+   [rollback procedure](../../../../docs/operations/upgrade-v0-0-3.md#roll-back-deliberately)
    for unresolved work and any recovery cutoff. If an outcome remains
    unknown, record it with the new deployment and obtain acceptance of
    the unresolved work before reverting. Verify that the new Workers,

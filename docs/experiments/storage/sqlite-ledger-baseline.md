@@ -317,4 +317,4 @@ Evidence SHA-256 for the structured trial output:
 
 The repository already indexes `(run_id, sequence)`. Changes to query
 shape or indexing need a query-plan profile before being proposed.
-[SQLite ledger schema](../../../packages/storage/migrations/sqlite/0002_ledger_events.sql#L19)
+[SQLite ledger schema](../../../packages/storage/tests/fixtures/pre-baseline/sqlite/0002_ledger_events.sql#L19)

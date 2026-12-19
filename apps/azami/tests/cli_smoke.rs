@@ -6028,6 +6028,36 @@ mod worker_connection {
     }
 
     #[cfg(unix)]
+    #[tokio::test]
+    #[ignore = "requires the disposable PostgreSQL service supplied by CI"]
+    async fn postgres_new_ledger_connections_bind_once() {
+        use tracing::Instrument as _;
+        use tracing_subscriber::prelude::*;
+
+        let url = azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_URL").unwrap();
+        let sql = SqlExchanges::default();
+        let subscriber = tracing_subscriber::registry().with(sql.clone());
+        let _subscriber = tracing::subscriber::set_default(subscriber);
+
+        // Each new pool's initial checkout opens a distinct physical connection.
+        for _ in 0..2 {
+            sql.start("connect");
+            let storage = azami_storage::Storage::connect(&url)
+                .instrument(tracing::info_span!("ledger_api"))
+                .await
+                .unwrap();
+            assert!(storage.is_reachable().await);
+        }
+
+        let counts = sql.0.lock().unwrap();
+        let binds = counts
+            .iter()
+            .map(|count| count.connection_binds)
+            .collect::<Vec<_>>();
+        assert_eq!(binds, [1, 1]);
+    }
+
+    #[cfg(unix)]
     #[derive(Clone, Default)]
     struct SqlExchanges(std::sync::Arc<std::sync::Mutex<Vec<CommandSql>>>);
 
@@ -6037,6 +6067,7 @@ mod worker_connection {
         rpcs: usize,
         decoded_rows: u64,
         worker_name_lookups: usize,
+        connection_binds: usize,
         entry: SqlPhaseCounts,
         body: SqlPhaseCounts,
     }
@@ -6067,6 +6098,7 @@ mod worker_connection {
                 rpcs: 0,
                 decoded_rows: 0,
                 worker_name_lookups: 0,
+                connection_binds: 0,
                 entry: SqlPhaseCounts::default(),
                 body: SqlPhaseCounts::default(),
             });
@@ -6111,7 +6143,8 @@ mod worker_connection {
                 let actual_statements = count.entry.statements + count.body.statements;
                 let actual_commits = count.entry.commits + count.body.commits;
                 eprintln!(
-                    "{command}: {entry} entry + {body} body; BEGIN/statement/COMMIT = [{actual_commits}, {actual_statements}, {actual_commits}]"
+                    "{command}: {entry} entry + {body} body; BEGIN/statement/COMMIT = [{actual_commits}, {actual_statements}, {actual_commits}]; new Ledger connection binds = {}",
+                    count.connection_binds
                 );
                 assert_eq!(entry + body, actual_statements + 2 * actual_commits);
                 let name_lookups = usize::from(matches!(
@@ -6119,9 +6152,11 @@ mod worker_connection {
                     "member show" | "team show" | "team show --operator"
                 ));
                 assert_eq!(count.worker_name_lookups, name_lookups, "{command}");
+                // Pool connection setup can run on an in-flight command's span
+                // when that command causes the pool to grow.
                 actual.push((
                     count.command.as_str(),
-                    actual_statements - name_lookups,
+                    actual_statements - name_lookups - count.connection_binds,
                     actual_commits,
                 ));
             }
@@ -6191,6 +6226,9 @@ mod worker_connection {
                 if fields.worker_name_lookup {
                     command.worker_name_lookups += 1;
                 }
+                if fields.connection_bind {
+                    command.connection_binds += 1;
+                }
                 let counts = if request_entry || member_auth {
                     &mut command.entry
                 } else {
@@ -6226,6 +6264,7 @@ mod worker_connection {
         rows: u64,
         history_range: bool,
         worker_name_lookup: bool,
+        connection_bind: bool,
     }
 
     #[cfg(unix)]
@@ -6248,6 +6287,9 @@ mod worker_connection {
 
         fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
             if field.name() == "db.statement" {
+                self.connection_bind = value
+                    .trim_start()
+                    .starts_with("/* Bind the new Ledger connection to its verified target. */");
                 self.worker_name_lookup = value
                     .trim_start()
                     .starts_with("SELECT node_id, display_name FROM azami_worker_registrations");
