@@ -29,6 +29,26 @@ pub async fn fixture_migration_history(
     .map_err(|_| LedgerError::Read)
 }
 
+/// Seed an unkeyed Event in a disposable Ledger without replaying its history.
+///
+/// Use this for malformed-history tests or a measured write workload
+/// that intentionally omits command replay. Normal tests use a command writer.
+///
+/// # Errors
+///
+/// Returns an error if the Event is keyed or its row cannot be written.
+pub async fn seed_unkeyed_event(
+    storage: &Storage,
+    entry: &NewLedgerEvent,
+) -> Result<(), LedgerError> {
+    if entry.command_id.is_some() {
+        return Err(LedgerError::InvalidCommand);
+    }
+    let mut tx = storage.begin_ledger_write().await?;
+    let outcome = append_worker_event_in_write(&mut tx, entry).await;
+    tx.finish(outcome.map(|_| ())).await
+}
+
 /// Expire a fixture reference and return its Command ID after the production sweep.
 ///
 /// # Errors
