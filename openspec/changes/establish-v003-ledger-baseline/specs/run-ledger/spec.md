@@ -5,7 +5,9 @@
 At the v0.0.3 cutover, startup and explicit migration SHALL classify the
 effective destination under its migration lock before any schema, data,
 or history changes. They SHALL initialize an empty destination, reopen a
-matching baseline, or refuse it. A matching database SHALL satisfy the startup structure and seed checks.
+matching baseline, or refuse it. A matching Ledger SHALL contain every
+object in the backend's required baseline schema, including objects
+first used by runtime operations, and satisfy the seed checks.
 
 #### Scenario: Initialize an empty Ledger
 
@@ -31,7 +33,7 @@ matching baseline, or refuse it. A matching database SHALL satisfy the startup s
 
 - **WHEN** the baseline history matches but a required relation, column, key, index, or constraint is missing or invalid
 - **THEN** startup and explicit migration refuse without changing schema, rows, history, or sequence state
-- **AND** both verify the Ledger Event and command-result tables, Event sequence allocation, and the Team name projection table and enabled triggers
+- **AND** both verify baseline runtime tables including `azami_report_content`, the Ledger Event and command-result tables, Event sequence allocation, and the Team name projection table and enabled triggers
 - **AND** PostgreSQL verifies that the Event trigger invokes the expected function in the fixed schema and that the function's Ledger references stay there
 - **AND** both verify the enrollment control singleton with key `1` and the global Message usage row with key `('', '')`, including their fixed keys and valid constraints
 - **AND** legitimate changes to enrollment state or allocated Message bytes satisfy the seed checks
@@ -41,8 +43,14 @@ matching baseline, or refuse it. A matching database SHALL satisfy the startup s
 The Server SHALL select one PostgreSQL database and schema from its
 effective deployment connection settings. Every migration, runtime pool
 connection, reconnection, and Ledger trigger SHALL use that target.
-An absent, inaccessible, or ambiguous target SHALL fail closed without
-falling back to a later schema.
+An explicitly selected target that is absent, inaccessible, or ambiguous
+SHALL fail closed without falling back to a later schema.
+
+#### Scenario: Select the role schema on the PostgreSQL default path
+
+- **WHEN** PostgreSQL applies its built-in `"$user", public` path and the connected role has a usable same-named schema containing a previous Ledger
+- **THEN** startup and explicit migration classify that schema and refuse the previous Ledger
+- **AND** an empty `public` and the role schema both remain unchanged
 
 #### Scenario: Reject a missing explicitly selected schema
 

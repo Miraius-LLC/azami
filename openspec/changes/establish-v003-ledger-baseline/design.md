@@ -49,16 +49,21 @@ target. Explicit migration goes through the same checks.
 
 Resolve the database from the effective PostgreSQL connection options,
 including the driver's normal database default, and verify it on the
-connected server with `current_database()`. For a configured
-`search_path`, take its first declared application schema before name
-resolution removes missing or inaccessible entries. Resolve a leading
-`"$user"` to the connected role. Use `public` when the path is the
-unconfigured PostgreSQL default. Reject an empty, ambiguous, system or
-temporary target, or a selected namespace that does not exist or is
-inaccessible to the configured role. Later entries cannot substitute for
-it even when they contain a usable Ledger. `current_schema()` alone
-cannot distinguish a missing first entry from successful selection of a
-later one. Use the existing PostgreSQL connection settings for selection.
+connected server with `current_database()`. When no path is configured
+and PostgreSQL applies its built-in `"$user", public` default, select the
+schema named by the current role if it exists and the role has `USAGE`.
+Otherwise select `public` if it is usable. After selecting a schema,
+check that target as a Ledger even if another schema is empty.
+
+For an effective path configured by the connection or deployment, take
+its first declared application schema before PostgreSQL filters missing
+or inaccessible entries. Resolve a leading `"$user"` to the current
+role. Reject an empty, ambiguous, system or temporary target, or a
+selected namespace that is absent or inaccessible. If the target
+cannot be determined safely, require an explicit schema before writing.
+`current_schema()` alone cannot distinguish a missing configured first
+entry from successful selection of a later one. Use the existing
+PostgreSQL connection settings for selection.
 
 Verify the database and selected namespace on every new pool connection
 before exposing it to runtime SQL, including replacement connections.
@@ -83,9 +88,14 @@ Reuse the existing typed migration diagnostics. For a recognized previous
 Ledger, direct the operator to open it with its original build and point
 the new build at a separate empty database. Keep distinct diagnostics for
 a bad target, bad history, and a startup timeout. The successful
-history record and required objects are the existing-database checks.
-The required structure and fixed seed keys are listed in the spec.
-Compare the complete schema and initial values in the acceptance suite.
+history record and required baseline schema are the existing-database
+checks. The required schema covers every object the baseline supplies
+for supported runtime operations, including tables first opened after
+startup. For example, Report submission and later reads depend on
+`azami_report_content`. Use the baseline DDL as the source for that
+contract. Verify required objects and fixed seed keys under the
+migration lock. Compare the complete schema and initial values in the
+acceptance suite.
 The baseline omits `azami_ledger_compatibility.minimum_generation` and
 its old compatibility table. Exclude that table from equivalence with
 the preceding chain. Keep the Event registry and Reader lease tables
@@ -161,11 +171,19 @@ destination, and rollback point.
 4. Verify seating, a Task through Result, and a Message on the new
    deployment. Resume writes after these checks pass. Old IDs and
    unresolved Deliveries remain with their original deployment.
-5. To roll back, stop the new writers and automatic restarts and verify
-   that they have stopped. Preserve the new Ledger separately. Restore
-   the original build, database, effective settings, and credential and
-   enrollment context. Verify readiness and reconnect the original
-   clients. Writes in the two Ledgers stay with their own deployment.
+5. To roll back, stop accepting new work and settle uncertain operations
+   with the new build and their original IDs while that deployment can
+   still reconcile them. Follow the guide's
+   [rollback procedure](../../../docs/operations/upgrade-v0-0-3.md#roll-back-deliberately)
+   for unresolved work and any recovery cutoff. If an outcome remains
+   unknown, record it with the new deployment and obtain acceptance of
+   the unresolved work before reverting. Verify that the new Workers,
+   Server, and automatic restarts have stopped, then preserve the new
+   Ledger and client state separately. Restore the original build,
+   database, effective settings, and credential and enrollment context.
+   Verify readiness and the expected connections on the original side
+   before resuming work there. Writes and uncertain outcomes stay with
+   their originating deployment.
 
 ### Apply and archive the specifications
 
