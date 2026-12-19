@@ -10,8 +10,8 @@ Member identity, work and the evidence of earlier notice attempts.
 The owning Operator SHALL be able to recover a stale coordinator
 with `member rebind MEMBER TARGET --team TEAM-ID --operator`.
 The owner-only intent SHALL require the current owning Operator to
-issue the confirmation reference, execute recovery or reconcile its
-outcome. The reference SHALL pin the coordinator placement and verified
+issue the confirmation reference, execute owner recovery or reconcile
+its outcome. The reference SHALL pin the coordinator placement and verified
 replacement binding on the same enrolled Node and target.
 
 #### Scenario: The coordinator loses their session
@@ -20,11 +20,11 @@ replacement binding on the same enrolled Node and target.
 - **THEN** a new placement Event preserves the Member ID and Role, with its Tasks and retained Messages
 - **AND** an old proof or a returning old session ID cannot recover the retired authority
 
-#### Scenario: A Worker or unauthorized actor requests recovery
+#### Scenario: A Worker or unauthorized actor requests owner recovery
 
-- **WHEN** a Worker credential, a seated Member credential including a current coordinator, or an Operator of a different Team attempts to obtain a reference, execute recovery or reconcile its outcome
+- **WHEN** a Worker credential, a seated Member credential including a current coordinator, or an Operator of a different Team attempts to obtain a reference, execute owner recovery or reconcile its outcome
 - **THEN** the request is denied without disclosing the target or changing the seat
-- **AND** the CLI does not switch identity or assume authority from the same Node or target
+- **AND** the CLI does not switch identity or assume owner authority from the same Node or target, including through [same-pane reconnect](../../../reconnect-member-seat/specs/coordinator-seat-recovery/spec.md)
 
 #### Scenario: The confirmed session changes before recovery
 
