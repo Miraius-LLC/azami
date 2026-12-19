@@ -155,6 +155,9 @@ still starts with a fresh Ledger.
 
 ### Checks for each slice
 
+Retire the pinned previous CLI release check for v0.0.3. The release starts on a fresh Ledger with matching Server, Worker, and CLI builds.
+The [historical Stage B record](stage-b-seated-team-acceptance.md#reproduce-the-focused-checks) keeps its original reproduction steps.
+
 After every slice, check the diff and references, and run the focused
 current protocol, CLI/client/server or storage assertions for the touched
 boundary. Prove unsupported peer refusal before dispatch or input,
