@@ -1208,12 +1208,10 @@ fn role_add_intent(intent: &[u8], run: &RunId) -> Result<Option<RoleAddIntent>, 
 // still go through the same authorization and observation checks on first use.
 fn seating_intent_digest(intent: &[u8]) -> Result<[u8; 32], ConnectError> {
     if intent.len() > 64 * 1024
-        || !(intent.starts_with(b"[1,") || intent.starts_with(b"[2,"))
+        || !intent.starts_with(b"[2,")
         || std::str::from_utf8(intent).is_err()
     {
-        return Err(ConnectError::invalid_argument(
-            "Invalid seating intent encoding",
-        ));
+        return Err(ConnectError::invalid_argument("invalid_arguments"));
     }
     Ok(Sha256::digest(intent).into())
 }
@@ -1859,8 +1857,19 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn run_rpcs_validate_seating_and_record_one_end_for_the_operator() {
+        seating_intent_contract("sqlite://:memory:").await;
+    }
+
+    #[tokio::test]
+    #[ignore = "requires a dedicated disposable PostgreSQL database supplied by CI"]
+    async fn postgres_run_rpcs_validate_seating_and_record_one_end_for_the_operator() {
+        let url = azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_STAGE_B_URL").unwrap();
+        seating_intent_contract(&url).await;
+    }
+
+    async fn seating_intent_contract(url: &str) {
         const FORMATION: &str = "version = 1\nid = 'team'\ncoordinator = 'coordinator'\n[[roles]]\nid = 'coordinator'\n[[roles]]\nid = 'reviewer'\n[[roles]]\nid = 'tester'\n";
-        let storage = Arc::new(Storage::connect("sqlite://:memory:").await.unwrap());
+        let storage = Arc::new(Storage::connect(url).await.unwrap());
         storage.migrate(MigrationMode::Explicit).await.unwrap();
         let _reader = storage.register_ledger_reader().await.unwrap();
         let lifecycle = Arc::new(RunLifecycle::new(Arc::clone(&storage)));
@@ -1992,16 +2001,17 @@ pub(crate) mod tests {
             start.sequences.len()
         );
 
-        let seat_request = |request: ApplySeatingPlanRequest| {
+        let seat_request_as = |request: ApplySeatingPlanRequest, bearer| {
             http.post(format!(
                 "{origin}{}",
                 FORMATION_SERVICE_APPLY_SEATING_PLAN_SPEC.procedure
             ))
-            .bearer_auth("fixture-operator")
+            .bearer_auth(bearer)
             .header("content-type", "application/proto")
             .header("connect-protocol-version", "1")
             .body(connectrpc::codec::encode_proto(&request).unwrap())
         };
+        let seat_request = |request| seat_request_as(request, "fixture-operator");
         let target = SeatBinding {
             node_id: "missing-node".into(),
             pane_id: "missing-pane".into(),
@@ -2088,6 +2098,24 @@ pub(crate) mod tests {
             }],
             ..Default::default()
         };
+        // Keep the no-envelope path above and verify the supplied current intent
+        // through both the mutating RPC and the picker command lookup.
+        let current_intent = br#"[2,[],["reviewer"],[]]"#.to_vec();
+        let request_to_vacate = ApplySeatingPlanRequest {
+            seating_intent: Some(current_intent.clone()),
+            ..request_to_vacate
+        };
+        let legacy_intent = br#"[1,[],["reviewer"],[]]"#.to_vec();
+        let legacy_request = ApplySeatingPlanRequest {
+            seating_intent: Some(legacy_intent.clone()),
+            ..request_to_vacate.clone()
+        };
+        let before = storage.read_run_events(&run).await.unwrap();
+        let rejected = seat_request(legacy_request.clone()).send().await.unwrap();
+        assert_eq!(rejected.status(), reqwest::StatusCode::BAD_REQUEST);
+        assert!(rejected.text().await.unwrap().contains("invalid_arguments"));
+        assert_eq!(storage.read_run_events(&run).await.unwrap(), before);
+
         // The matching replay reaches the ledger before freshness checks.
         for _ in 0..2 {
             let response = seat_request(request_to_vacate.clone())
@@ -2100,6 +2128,76 @@ pub(crate) mod tests {
             storage.read_run_events(&run).await.unwrap().len(),
             start.sequences.len() + 2
         );
+
+        let lookup = |intent: Vec<u8>, bearer| {
+            http.post(format!("{origin}/azami.v1.FormationService/ReadPickerView"))
+                .bearer_auth(bearer)
+                .header("content-type", "application/proto")
+                .header("connect-protocol-version", "1")
+                .body(
+                    connectrpc::codec::encode_proto(&ReadPickerViewRequest {
+                        run_id: Some(run.0.clone()),
+                        seating_command_id: Some("seat-fixture".into()),
+                        seating_intent: Some(intent),
+                        ..Default::default()
+                    })
+                    .unwrap(),
+                )
+                .send()
+        };
+        let response = lookup(current_intent.clone(), "fixture-operator")
+            .await
+            .unwrap();
+        assert!(response.status().is_success());
+        let view: ReadPickerViewResponse =
+            connectrpc::codec::decode_proto(&response.bytes().await.unwrap()).unwrap();
+        assert_eq!(
+            view.committed_seating_run_id.as_deref(),
+            Some(run.0.as_str())
+        );
+        assert!(view.seating.is_set());
+
+        let committed = storage.read_run_events(&run).await.unwrap();
+        let wrong_actor = seat_request_as(request_to_vacate.clone(), "fixture-worker")
+            .send()
+            .await
+            .unwrap();
+        assert!(!wrong_actor.status().is_success());
+        let rejected = seat_request(legacy_request).send().await.unwrap();
+        assert_eq!(rejected.status(), reqwest::StatusCode::BAD_REQUEST);
+        assert!(rejected.text().await.unwrap().contains("invalid_arguments"));
+        let rejected = lookup(legacy_intent, "fixture-operator").await.unwrap();
+        assert_eq!(rejected.status(), reqwest::StatusCode::BAD_REQUEST);
+        assert!(rejected.text().await.unwrap().contains("invalid_arguments"));
+        let conflict = seat_request(ApplySeatingPlanRequest {
+            seating_intent: Some(br#"[2,[],["tester"],[]]"#.to_vec()),
+            ..request_to_vacate.clone()
+        })
+        .send()
+        .await
+        .unwrap();
+        assert!(
+            conflict
+                .text()
+                .await
+                .unwrap()
+                .contains("ledger_command_conflict")
+        );
+        assert!(
+            !lookup(current_intent.clone(), "fixture-worker")
+                .await
+                .unwrap()
+                .status()
+                .is_success()
+        );
+        assert!(
+            lookup(current_intent, "fixture-operator")
+                .await
+                .unwrap()
+                .status()
+                .is_success()
+        );
+        assert_eq!(storage.read_run_events(&run).await.unwrap(), committed);
 
         for _ in 0..2 {
             let response = request("fixture-operator").send().await.unwrap();
@@ -2122,10 +2220,9 @@ pub(crate) mod tests {
 
 #[cfg(test)]
 #[test]
-fn stage_one_seating_intent_is_distinct_from_legacy_replay() {
-    let legacy = seating_intent_digest(br#"[1,[],[],[]]"#).unwrap();
+fn seating_intent_accepts_only_the_current_seating_plan_encoding() {
+    assert!(seating_intent_digest(br#"[1,[],[],[]]"#).is_err());
     let current = seating_intent_digest(br#"[2,[],[],[]]"#).unwrap();
-    assert_ne!(legacy, current);
     assert_eq!(current, seating_intent_digest(br#"[2,[],[],[]]"#).unwrap());
     assert!(seating_intent_digest(br#"[3,[],[],[]]"#).is_err());
 }

@@ -9058,15 +9058,80 @@ mod worker_connection {
                     ..Default::default()
                 });
             }
-            coordinator
+            use azami_application::{RunCommand, RunLifecycle, RunPrincipal};
+            use azami_formation::{MemberId, RoleId, RunId, SeatBinding, SeatingChange};
+            use sha2::{Digest as _, Sha256};
+
+            let intent = legacy["intent"].as_str().unwrap().as_bytes();
+            let rejected = coordinator
                 .apply_seating_plan(azami_client::ApplySeatingPlanRequest {
                     command_id: "add-four".into(),
                     run_id: run.into(),
-                    changes,
+                    changes: changes.clone(),
                     seating_plan_revision: view.seating.seating_plan_revision.clone(),
-                    seating_intent: Some(legacy["intent"].as_str().unwrap().as_bytes().to_vec()),
+                    seating_intent: Some(intent.to_vec()),
                     ..Default::default()
                 })
+                .await
+                .unwrap_err();
+            assert_eq!(rejected.code(), "invalid_arguments");
+            assert_eq!(rejected.exit_code(), 2);
+            assert_eq!(
+                serde_json::from_str::<serde_json::Value>(&operator_status().await).unwrap()["result"]
+                    ["ledger_sequence"],
+                before_add["result"]["ledger_sequence"]
+            );
+
+            // Populate the historical outcome below the retired RPC so the
+            // ordinary CLI still has to reject a different intent for that ID.
+            let storage = Arc::new(
+                azami_storage::Storage::connect(&fixture.database_url)
+                    .await
+                    .unwrap(),
+            );
+            let lifecycle = RunLifecycle::new(storage);
+            let run_id = RunId(run.into());
+            let projection = lifecycle.load_run(&run_id).await.unwrap().unwrap();
+            let member = MemberId("leader".into());
+            let principal = RunPrincipal::Member {
+                run: run_id.clone(),
+                binding: projection.seat_binding(&member).unwrap().clone(),
+                role: projection.member_role(&member).unwrap().clone(),
+                member,
+                placement_event: None,
+            };
+            let changes: Vec<_> = changes
+                .into_iter()
+                .map(|change| {
+                    let Some(azami_protocol::azami::v1::seating_change::Action::Add(add)) =
+                        change.action
+                    else {
+                        panic!("fixture must add a seat");
+                    };
+                    SeatingChange::Add {
+                        role: RoleId(add.role_id),
+                        member: MemberId(add.member_id),
+                        binding: SeatBinding {
+                            node_id: add.target.node_id.clone(),
+                            pane_id: add.target.pane_id.clone(),
+                            session_id: add.target.session_id.clone(),
+                        },
+                    }
+                })
+                .collect();
+            lifecycle
+                .seat(
+                    &RunCommand {
+                        run: &run_id,
+                        command_id: "add-four",
+                        occurred_at: 1,
+                    },
+                    &principal,
+                    &projection.seating_revision(&changes),
+                    &changes,
+                    Some(Sha256::digest(intent).into()),
+                    |_| true,
+                )
                 .await
                 .unwrap();
             Some(
