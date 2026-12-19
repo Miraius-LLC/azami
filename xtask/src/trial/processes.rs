@@ -250,9 +250,22 @@ impl Processes {
     }
 
     pub fn wait(&mut self, index: usize, timeout: Duration) -> io::Result<i32> {
+        self.wait_for_exit(index, timeout, true)
+    }
+
+    pub fn wait_for_cleanup(&mut self, index: usize, timeout: Duration) -> io::Result<i32> {
+        self.wait_for_exit(index, timeout, false)
+    }
+
+    fn wait_for_exit(
+        &mut self,
+        index: usize,
+        timeout: Duration,
+        interruptible: bool,
+    ) -> io::Result<i32> {
         let end = Instant::now() + timeout;
         loop {
-            if INTERRUPTED.load(Ordering::SeqCst) != 0 {
+            if interruptible && INTERRUPTED.load(Ordering::SeqCst) != 0 {
                 return Err(io::Error::new(
                     io::ErrorKind::Interrupted,
                     "trial interrupted",

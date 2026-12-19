@@ -346,6 +346,9 @@ that will request or approve enrollment or connect to the Server.
    ```
 
    For an Operator Client, use `azami login https://server.example.com:7420`.
+   Keep any old launch environment for rollback. In the new profile's shell,
+   first run `unset AZAMI_TOKEN` or, in PowerShell,
+   `Remove-Item Env:AZAMI_TOKEN -ErrorAction SilentlyContinue`.
    Add `--with-worker` when the same OS account needs both credentials.
 
    For the first Operator, and for any request that includes Client
@@ -364,7 +367,9 @@ that will request or approve enrollment or connect to the Server.
 4. Start the registered Worker using one foreground or
    [managed service](../worker-service.md#install-and-inspect) path.
    In a terminal with the enrolled Operator credential, select the
-   same origin and check the observed panes.
+   same origin. Run `azami --json config explain` and confirm that
+   `server_url` is that origin and `credential_source` is `keyring` or
+   `protected_file`. Then check the observed panes.
 
    ```sh
    AZAMI_SERVER_URL=https://server.example.com:7420 azami --json pane list --operator
@@ -502,9 +507,12 @@ docker exec CONTAINER_ID azami server trust-export "$AZAMI_SERVER_URL" \
   --config /run/azami/server.toml > azami-trust.json
 ```
 
-From the Operator terminal, run `azami login "$AZAMI_SERVER_URL"`. Approve
-through the local administration endpoint inside the running container,
-then confirm that a fresh CLI process selects the saved credential.
+In the new profile's Operator shell, run `unset AZAMI_TOKEN` before
+`azami login "$AZAMI_SERVER_URL"`. Preserve any previous launch environment
+for rollback. Approve through the local administration endpoint inside the
+running container. Run `azami --json config explain` and confirm that
+`server_url` matches the configured HTTPS origin and `credential_source` is
+`keyring` or `protected_file`. Then check an authenticated read.
 
 ```sh
 azami --json team list --operator </dev/null
@@ -734,6 +742,8 @@ commit with `docker run --rm --pull=never --entrypoint azami IMAGE_ID --version`
 A stable version prints only its version number.
 Set `image_id` to the verified image ID, including the `sha256:` prefix.
 Set `config_path` and `tls_dir` to the absolute paths prepared above.
+Set `enrollment_admin.runtime_directory` in the Server TOML to
+`/run/azami/admin`, the private runtime mount used below.
 Set `api_host` to the host IP reachable by authorized clients and
 `published_port` and `api_port` to the host and container API ports.
 Choose a unique `container_name` for this replacement so the previous
@@ -744,6 +754,7 @@ run_local_image() {
   docker run --pull=never --platform linux/amd64 \
     --env AZAMI_CONFIG=/run/azami/server.toml \
     --env "PORT=$api_port" \
+    --tmpfs /run/azami/admin:uid=10001,gid=10001,mode=0700 \
     --mount "type=bind,source=$config_path,target=/run/azami/server.toml,readonly" \
     --mount "type=bind,source=$tls_dir,target=/run/azami/tls,readonly" "$@"
 }
