@@ -300,6 +300,25 @@ async fn an_operator_enrolled_over_private_tls_can_read_teams_with_the_normal_cl
         .await
         .unwrap();
     assert!(!denied.status.success());
+
+    let replacement = "fixture-recovered-operator-bearer";
+    activate_enrollment(
+        &client,
+        &server,
+        "recovered-operator-team-list",
+        &[(EnrollmentScope::Client, replacement)],
+    )
+    .await;
+    let read = success(
+        azami(&home)
+            .env("AZAMI_SERVER_URL", origin)
+            .env("AZAMI_TOKEN", replacement)
+            .args(["team", "list", "--operator"])
+            .output()
+            .await
+            .unwrap(),
+    );
+    assert_eq!(read["result"]["teams"], serde_json::json!([]));
 }
 
 async fn activate_enrollment(
