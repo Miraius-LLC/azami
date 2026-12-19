@@ -18,26 +18,58 @@ deployment Operator for ordinary operations.
 
 ### Server-local administration
 
-Expose a Server administration command through a protected local endpoint
-owned by the running Server. Use the operating system's account and local
-endpoint permissions to restrict access to the deployment administrator
-or the explicitly authorized Server service account. The endpoint is not
-part of the public HTTP listener, and an address on loopback is insufficient
-by itself. Run the command on the Server host, or in its authorized service
-context for a container. If the deployment cannot establish the protected
-endpoint, keep administration unavailable. Windows Operator clients connect
-to the normal HTTPS listener.
+On Linux and macOS, the running Server binds a Unix-domain socket in a
+per-deployment runtime directory owned by its effective UID and accessible
+only to that UID. The administrative command connects locally as that
+same UID. Verify the peer UID on both ends using the OS. The disk
+directory and socket checks reject symlinks and unsafe owner or mode
+rather than following a replacement. The service account and all
+processes running under its UID share this authority. Deployments that
+need isolation from each other's service accounts use different UIDs.
+Unix group membership, a loopback TCP connection, and possession of a
+bearer are insufficient.
 
-The Server binds the local operation to its configured bootstrap
-authority and selected deployment. Bootstrap material stays in protected
-Server configuration and is never given to the requesting CLI, included in
-a command line or environment variable, or accepted by ordinary HTTP or
-Connect routes. Keep credentials out of output and logs. The local command
-uses the existing enrollment authority operations in the running Server and
-the existing Storage writer. It does not write the database directly or
-start a second writer. The transport and command spelling are implementation
-choices subject to the local-only contract. Do not add an administrator
-account database or a separate enrollment registry.
+The command selects the intended deployment's protected runtime
+directory and canonical public HTTPS origin from its deployment
+configuration. At startup the Server publishes its selected deployment
+and origin with a fresh instance identifier in the protected runtime
+directory. The command checks the serving UID, socket identity, instance
+identifier, and selected deployment and origin against that record on
+the connection used for the decision. Recheck them on reconnect.
+The Server uses its configured public origin, never a request header or
+an operator-supplied override, to match the attempt and decision handle.
+A stale or replaced endpoint, a different Server in the same host, an
+origin mismatch, or missing identity fails before preview or mutation.
+Never discover a replacement admin endpoint by probing the public API.
+
+The Linux release container runs Server and administrative commands as
+the existing service UID (10001 in the release image), in the same
+container and private writable runtime directory. Use an authorized
+container exec as that UID. Keep the runtime directory separate from
+read-only config and TLS mounts. Do not publish a management port or
+share the socket across containers. Windows is a client platform for
+this change and has no local administrator endpoint.
+
+If a configured Server cannot establish the socket, peer verification,
+or the protected instance record, startup fails before Ready and shows
+how to fix the local endpoint. Close any partially initialized listener.
+A refused local invocation performs no mutation. The admin endpoint
+runs the existing enrollment authority operations through the existing
+Storage writer. Bootstrap material stays in protected Server configuration
+and is never passed to the management CLI, its arguments, environment,
+or logs. No second writer or administrator registry is needed.
+
+### Authority during the transition
+
+Stage 1 separates the existing static Client API credential from the
+local administration authority. Keep that static credential's legacy
+ordinary API and pairing access only during the transition. It cannot
+approve or inspect enrollment, perform code-enrollment revocation or
+reset, or authenticate to the local endpoint. The local authority
+cannot authenticate to the public API. Stage 2 moves the remaining
+callers away from the static credential. Stage 3 removes that credential's
+ordinary API and pairing access and rejects its configuration and wire
+inputs. A former static token never grants local administrator authority.
 
 A requester starts registration and shows the code and verification phrase
 as today. The administrator locally reviews the exact origin and requested
@@ -51,18 +83,30 @@ Client. Those changes belong to protected Server administration.
 | --- | --- | --- | --- |
 | Preview, Decide (approve or deny), ApprovalStatus, CancelByOperator for a Worker-only attempt | Allow | Allow | Reject |
 | The same four operations for a Client-only or combined attempt, including the first Operator, further Operators, and recovery after losing all Operator credentials | Allow | Reject | Reject |
-| Revoke a specific enrolled Client credential by credential ID | Allow | Allow | Reject |
-| Revoke a specific enrolled Worker by Node ID | Allow | Allow | Reject |
+| Revoke any enrolled Client by credential ID | Allow | Reject | Reject |
+| Revoke the exact Client credential presented on this call | Allow by administrative ID selection | Allow for self only | Reject |
+| Revoke a specific enrolled Worker by Node ID at the selected origin | Allow | Allow | Reject |
 | Withdraw or rotate bootstrap authority, or administer Operator authority as a whole | Allow | Reject | Reject |
 | Reset the enrollment registry after restoring a backup | Allow in recovery mode | Reject | Reject |
 | Ordinary authenticated API | Reject | Existing Operator scope | Existing Worker or Member scope only |
 
-Client revocation means invalidating one identified enrolled Client
-credential, which may be the holder's only means of acting as an Operator.
-It confers no power to enroll a replacement Operator, change the
-deployment's Operator authority, or revoke credentials in bulk. Revoke
-operations retain their existing target and retry semantics. A local
-`operator forget` affects local selection only.
+Keep the authenticated enrollment record identity and canonical origin
+through the revocation path. The existing boolean credential check and
+shared deployment Operator principal cannot identify a Client for this
+operation. A separate credential-scoped authorization path rechecks the
+presented credential and its live record in the same writer transaction
+as self-revocation. Derive the target from that record. Reject a supplied
+other ID, a different origin, a different credential for the same
+Operator, or authority revoked before the transaction. No shared
+principal or caller-supplied ID can delegate this right. An administrator
+alone can select another Client by ID.
+
+Self-revocation can remove the caller's only Operator credential. If its
+response is lost, report an unknown outcome and direct the caller to have
+the server-local administrator check that credential's status. A rejected
+repeat with an inactive credential is no proof of success. Keep Worker
+revocation's existing retry semantics. A local `operator forget` affects
+local selection only.
 
 Determine the scope from the stored attempt for **each** administrative
 operation, including status and cancellation. An attempt that contains a
@@ -115,29 +159,50 @@ and intentional server-side revocation. Point setup and the picker to
 registration, retain setup's local-only noninteractive mode, and keep
 registration consent explicit.
 
-At cutover, an invocation that would select an Operator credential or
-start enrollment and sees `AZAMI_TOKEN` set returns a typed, non-retryable
-migration diagnostic before selecting any credentials, reading input,
-sending an RPC, or changing protected state. This includes an empty value.
-The diagnostic never renders the value. Give the user the action to unset
-it and the command to enroll or use the enrolled account. Read-only help,
-version, and bundled skills keep working. Configuration explanation can
-show the migration diagnostic in place of a misleading credential source.
+At cutover, credential-resolving `config explain`, explicitly selected
+Operator commands, and enrollment entry points including Worker-only
+join reject a present `AZAMI_TOKEN`, including an empty value. Use the
+same typed `legacy_operator_token_configured` classification, exit 78,
+and `retry_safe: false` in text and JSON before selecting credentials,
+reading input, dispatching RPCs, or changing protected state. Display no
+value. Guide the caller to unset it and enroll or use the saved account.
+An unset variable follows normal selection. Help, version, and offline
+skills skip credential resolution and remain available in all three cases.
 
 Use a short localhost HTTPS tutorial with a disposable SQLite Ledger,
 a certificate valid for localhost and the existing exact-origin trust
 import. A local administrator approves the first Operator. That Operator
 can then approve a Worker-only request, start the Worker, and use the saved
-credentials. The separate-origin cutover uses an isolated new client
-profile where needed, preserving the prior credential store and Worker
-origin for rollback. Same-origin replace/recover remain available for
-enrollments on the fresh Ledger. The prior deployment retains its Node IDs.
+credentials. For cutover, default to a separate canonical HTTPS origin
+for the new deployment and isolate the profiles' effective configuration,
+saved Worker origin, and pending state. Changing a configuration directory
+alone does not isolate origin-keyed Keychain or Credential Manager items.
+Use the same origin only if a supported store isolation mechanism keeps
+both sets of entries distinct. On each affected native store, register
+against the candidate, switch back to the preserved deployment and verify
+its original Client and Worker selection and a normal authenticated
+operation. Restore effective origin, configuration, credential and
+pending stores, service definitions and restart policy, matching builds
+and Ledger as one unit. Same-origin replacement and recovery within the
+new deployment remain available. The prior deployment retains its Node IDs.
 
-Move CI and test fixtures off manual credential transfer. Keep at least
-one HTTPS run over the actual approval and enrollment path through a
-successful ordinary authenticated operation. Reuse normal enrollment
-fixtures for focused tests. Do not add a production bypass, hidden
-credential flag, or test-only environment override to the production CLI.
+Move CI and fixtures off manual credential transfer. In the existing
+`server-image-check` path, exercise the actual release Server image and
+disposable PostgreSQL 19. Import the private CA for the exact HTTPS origin,
+start a real Client-only request, preview it through the local admin
+entry, enter the displayed verification phrase and approve explicitly,
+then complete and save the credential. Restart the Server against the
+same Ledger and run a normal Operator read from a new CLI process with
+redirected stdin. Start a Worker-only request, approve it using the saved
+Operator after verification, complete it, connect the Worker, and revoke
+the Node. Confirm that the revoked Worker cannot reconnect. Retain
+separate fresh SQLite acceptance with the existing fixture.
+
+Before retiring an entry, cover the positive and refusal cases in tasks
+2.1, 2.3 and 3.3. Run retired configuration checks against isolated startup
+attempts and retired credentials or RPCs against the matching running
+candidate. Do not add hidden flags or a test-only production credential
+path.
 
 ## 3. Retire the old interfaces at the fresh-Ledger release
 
@@ -161,13 +226,25 @@ outcomes remain accessible using the preserved deployment where supported.
 Coordinate with the Ledger baseline refresh. First land the authority and
 storage prerequisites and move callers and fixtures. Then integrate the
 baseline and retire the old runtime paths in the same coordinated release
-candidate. Exchange the final schema requirements with the baseline change
-before fixing its migration set. Qualify both SQLite and PostgreSQL from
-empty storage with matching binaries. Preserve the enrollment registry,
-registered credentials, short-reference tables and command replay fences
-in the new baseline. Do not rewrite migrations or drop credentials from
-an existing Ledger on startup. Each development Ledger replacement still
-requires its own reuse or fresh-destination decision.
+candidate. Use SQLite 0020 and PostgreSQL 0016 as specified by
+the `establish-v003-ledger-baseline` plan.
+Compare against a disposable database built by the preceding chain. In
+addition to the baseline plan's obsolete minimum-generation metadata
+exclusion, allow only authentication removals specified here and their
+dependent schema objects. Omit `azami_worker_registrations.pairing_digest`
+and `pairing_expires_at_ms`, their legacy constraints and indexes,
+`azami_enrollment_control.static_worker`, and
+`azami_enrollment_retired_static`. Keep worker bearer digests and
+revocation state, the code-enrollment registry and its required seed,
+and current short-reference and replay structures. Record the same
+exceptions in both plans before freezing either baseline.
+
+Preserving registered credentials means retaining that schema and
+recovering enrollments made on the new Ledger after reopen. Copy no
+previous registrations, pending attempts, or command results. Qualify
+both databases from empty storage with matching binaries. Leave previous
+migration history and the archived Ledger intact. Each development Ledger
+replacement still requires its own reuse or fresh-destination decision.
 
 The normal OpenSpec archive prerequisites still apply. Reconcile the
 retired pairing and manual-credential requirements in the pending
@@ -176,5 +253,5 @@ retired pairing and manual-credential requirements in the pending
 integrating them. Do not activate their superseded requirements in the
 cutover baseline. Preserve historical records. The release uses the
 single exception recorded in ADR 0003. Roll back by restoring the prior
-Ledger, matching artifacts, configuration, and needed credential stores
-as a set.
+Ledger, matching artifacts, effective configuration, credentials and
+pending stores, and service wiring as a set.
