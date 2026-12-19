@@ -5754,7 +5754,10 @@ async fn postgres_baseline_accepts_worker_modes_without_observations() {
 
 async fn baseline_accepts_worker_modes_without_observations(url: &str) {
     use azami_protocol::azami::v1::{HandshakeResponse, WorkerHandshake};
-    use connectrpc::codec::{decode_proto, encode_proto};
+    use connectrpc::{
+        codec::{decode_proto, encode_proto},
+        envelope::Envelope,
+    };
 
     let storage = Arc::new(
         Storage::open_ledger(url, azami_storage::MigrationMode::Explicit)
@@ -5879,6 +5882,34 @@ async fn baseline_accepts_worker_modes_without_observations(url: &str) {
             .unwrap()
             .error_for_status()
             .unwrap();
+        let reply = http
+            .post(format!(
+                "{origin}/azami.v1.WorkerService/SubscribeDeliveries"
+            ))
+            .bearer_auth(&bearer)
+            .header("content-type", "application/connect+proto")
+            .header("connect-protocol-version", "1")
+            .body(
+                Envelope::data(encode_proto(&SubscribeDeliveriesRequest::default()).unwrap())
+                    .encode(),
+            )
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(reply.status(), StatusCode::OK);
+        let mut body = reply.bytes().await.unwrap();
+        let size = body.len();
+        let terminal = Envelope::decode_bytes_with_limit(&mut body, size)
+            .unwrap()
+            .expect("one terminal envelope");
+        assert!(terminal.is_end_stream());
+        assert!(body.is_empty(), "no Delivery frames should be returned");
+        let error: serde_json::Value = serde_json::from_slice(&terminal.data).unwrap();
+        assert_eq!(
+            error["error"]["code"],
+            connectrpc::ErrorCode::FailedPrecondition.as_str()
+        );
+
         let observation = post("WorkerService/ReportObservations")
             .body(
                 encode_proto(&ReportObservationsRequest {
