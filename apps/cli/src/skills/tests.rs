@@ -944,15 +944,6 @@ fn bundled_commands() -> Vec<Vec<String>> {
                 if !word.is_empty() {
                     args.push(word);
                 }
-                // Inline command names are shorthand; supply required contextual inputs.
-                if example == "azami task reports" {
-                    args.push("task:example".into());
-                }
-                if ["azami task reports", "azami run status"].contains(&example) {
-                    args.extend(
-                        ["--run", "run:example", "--as-member", "member-2"].map(String::from),
-                    );
-                }
                 commands.push(args);
             }
         }
