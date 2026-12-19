@@ -266,7 +266,7 @@ async fn serve_request(
         stream.write_all(b"HTTP/1.1 200 OK\r\ncontent-type: application/connect+proto\r\ntransfer-encoding: chunked\r\nconnection: close\r\n\r\n").await?;
         events.send(Event::Subscribe(send)).unwrap();
         while let Some(Some(id)) = commands.recv().await {
-            let mut offer = vec![56, 1]; // HandOff
+            let mut offer = vec![56, 4]; // FencedHandOff
             field(&mut offer, 10, id.as_bytes());
             field(&mut offer, 18, b"run:fixture");
             field(&mut offer, 26, b"task:fixture");
