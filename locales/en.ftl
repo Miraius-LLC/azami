@@ -1274,3 +1274,6 @@ cli-setup-review-language-override = This run uses the selected language and sav
 cli-setup-service-status = Worker service status
 cli-setup-not-running = installed but not running
 cli-setup-running = running; readiness unconfirmed
+
+cli-error-client-self-revocation-unknown = The server may have revoked this Client credential. Ask the server administrator to inspect the credential through the local administration command.
+cli-client-self-revoked = Revoked Client credential

@@ -1274,3 +1274,6 @@ cli-setup-review-language-override = 今回は選んだ言語で表示し、conf
 cli-setup-service-status = Worker サービスの状態
 cli-setup-not-running = インストール済み・未稼働
 cli-setup-running = 稼働中・準備状態は未確認
+
+cli-error-client-self-revocation-unknown = サーバーがこの Client 資格を失効させた可能性があります。サーバーの管理者にローカル管理コマンドでの照合を依頼してください。
+cli-client-self-revoked = Client 資格を失効しました

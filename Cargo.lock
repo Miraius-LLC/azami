@@ -622,6 +622,7 @@ dependencies = [
  "getrandom 0.4.4",
  "hex",
  "hmac",
+ "nix",
  "prometheus-client",
  "reqwest",
  "secrecy",

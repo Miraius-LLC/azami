@@ -128,6 +128,192 @@ async fn approve(storage: &Storage, started: &Started) {
     );
 }
 
+async fn enrolled_review(storage: &Storage, request: Request<'_>) -> Verdict {
+    storage
+        .code_enrollment_as(
+            Registry {
+                origin: ORIGIN,
+                source: "enrolled-review",
+                code_key: &KEY,
+            },
+            request,
+            Approver::EnrolledClient,
+        )
+        .await
+        .unwrap()
+}
+
+async fn check_enrolled_scope(storage: &Storage, current_id: &str) {
+    const CLIENT: Digest = [18; 32];
+    for (id, candidates) in [
+        ("client-only", vec![(Scope::Client, [75; 32])]),
+        (
+            "combined",
+            vec![(Scope::Client, [76; 32]), (Scope::Worker, [77; 32])],
+        ),
+    ] {
+        let pending = started(call(storage, id, start(id, candidates)).await);
+        let attempt_id = &pending.attempt.id;
+        let reference = handle(&CLIENT, ORIGIN, attempt_id);
+        for request in [
+            Request::Preview {
+                authority: CLIENT,
+                code: pending.code.as_deref().unwrap(),
+            },
+            Request::ApprovalStatus {
+                authority: CLIENT,
+                handle: &reference,
+            },
+            Request::Decide {
+                authority: CLIENT,
+                handle: &reference,
+                decision: Decision::Approve(pending.phrase.as_deref().unwrap()),
+            },
+            Request::CancelByOperator {
+                authority: CLIENT,
+                id: attempt_id,
+            },
+        ] {
+            // An unavailable review budget can obscure later checks for the same
+            // credential. Use a fresh budget before exercising the next entry.
+            db::clear_review_fixture_budget(storage, &CLIENT).await;
+            assert!(matches!(
+                enrolled_review(storage, request).await,
+                Err(Refusal::LookupRejected)
+            ));
+        }
+        assert_eq!(
+            attempt(call(storage, id, Request::Cancel(proof(attempt_id))).await).state,
+            State::Cancelled,
+        );
+    }
+
+    db::clear_review_fixture_budget(storage, &CLIENT).await;
+    let credentials = vec![(Scope::Worker, [78; 32])];
+    let pending = started(
+        call(
+            storage,
+            "worker-only",
+            start("worker-only", credentials.clone()),
+        )
+        .await,
+    );
+    let attempt_id = &pending.attempt.id;
+    let Ok(Reply::Preview(preview)) = enrolled_review(
+        storage,
+        Request::Preview {
+            authority: CLIENT,
+            code: pending.code.as_deref().unwrap(),
+        },
+    )
+    .await
+    else {
+        panic!("an enrolled Client can preview a Worker-only attempt");
+    };
+    let authorized = enrolled_review(
+        storage,
+        Request::Decide {
+            authority: CLIENT,
+            handle: &preview.handle,
+            decision: Decision::Approve(pending.phrase.as_deref().unwrap()),
+        },
+    )
+    .await;
+    assert_eq!(attempt(authorized).state, State::Approved);
+    let activated = attempt(
+        call(
+            storage,
+            "worker-only",
+            Request::Complete(proof(attempt_id), credentials),
+        )
+        .await,
+    );
+    assert_eq!(activated.state, State::Active);
+    let node = activated.effects[0].node_id.as_deref().unwrap();
+    assert!(
+        storage
+            .revoke_worker_as_client(node, "https://other.example", &CLIENT)
+            .await
+            .is_err()
+    );
+    assert!(
+        storage
+            .revoke_worker_as_client(node, ORIGIN, &CLIENT)
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        storage
+            .authenticate_worker(ORIGIN, &[78; 32])
+            .await
+            .unwrap(),
+        None
+    );
+
+    assert_eq!(
+        storage
+            .enrolled_client_status(ORIGIN, current_id)
+            .await
+            .unwrap(),
+        ClientStatus::Active
+    );
+    assert_eq!(
+        storage
+            .enrolled_client_status(ORIGIN, "other")
+            .await
+            .unwrap(),
+        ClientStatus::Unknown
+    );
+    assert!(
+        !storage
+            .revoke_own_enrolled_client(ORIGIN, "other", &CLIENT)
+            .await
+            .unwrap()
+    );
+    assert!(
+        !storage
+            .revoke_own_enrolled_client("https://other.example", current_id, &CLIENT)
+            .await
+            .unwrap()
+    );
+    assert!(
+        !storage
+            .revoke_own_enrolled_client(ORIGIN, current_id, &OPERATOR)
+            .await
+            .unwrap()
+    );
+    assert!(
+        storage
+            .revoke_own_enrolled_client(ORIGIN, current_id, &CLIENT)
+            .await
+            .unwrap()
+    );
+    assert!(
+        !storage
+            .revoke_own_enrolled_client(ORIGIN, current_id, &CLIENT)
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        storage
+            .enrolled_client_status(ORIGIN, current_id)
+            .await
+            .unwrap(),
+        ClientStatus::Revoked
+    );
+    assert!(matches!(
+        enrolled_review(
+            storage,
+            Request::ApprovalStatus {
+                authority: CLIENT,
+                handle: &preview.handle
+            }
+        )
+        .await,
+        Err(Refusal::AuthorityRejected),
+    ));
+}
+
 async fn check_registry(url: &str) {
     let storage = Storage::open_ledger(url, MigrationMode::Explicit)
         .await
@@ -460,6 +646,8 @@ async fn check_registry(url: &str) {
 
     db::set_fixture_deadline(&storage, enrolled_id, active.expires_at_ms).await;
 
+    check_enrolled_scope(&storage, &active.effects[0].credential_id).await;
+
     let fresh = [90; 32];
     storage
         .configure_enrollment_registry(Some(&fresh), None, Some(&KEY), true)
@@ -512,6 +700,32 @@ async fn check_registry(url: &str) {
             .await
             .is_err()
     );
+    let second = [91; 32];
+    restored
+        .configure_enrollment_registry(Some(&second), None, Some(&KEY), true)
+        .await
+        .unwrap();
+    assert!(!restored.reset_enrollment_registry(&OPERATOR).await.unwrap());
+    assert!(!restored.reset_enrollment_registry(&fresh).await.unwrap());
+    assert!(restored.reset_enrollment_registry(&second).await.unwrap());
+    drop(restored);
+    let reopened = Storage::open_ledger(url, MigrationMode::Explicit)
+        .await
+        .unwrap();
+    assert!(reopened.reset_enrollment_registry(&second).await.unwrap());
+    reopened
+        .configure_enrollment_registry(Some(&second), None, Some(&KEY), false)
+        .await
+        .unwrap();
+    let third = [92; 32];
+    reopened
+        .configure_enrollment_registry(Some(&third), None, Some(&KEY), true)
+        .await
+        .unwrap();
+    for retired in [OPERATOR, fresh] {
+        assert!(!reopened.reset_enrollment_registry(&retired).await.unwrap());
+    }
+    assert!(reopened.reset_enrollment_registry(&third).await.unwrap());
 }
 
 #[tokio::test]
