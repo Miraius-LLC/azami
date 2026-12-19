@@ -54,6 +54,8 @@ use secrecy::{ExposeSecret as _, SecretString};
 mod managed_claude;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 mod managed_worker;
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+mod owned_codex;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 mod worker_service;
 
@@ -266,6 +268,16 @@ async fn run_invocation(
             ..
         }))
     );
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+    let writes_result = writes_result
+        || matches!(
+            &invocation.command,
+            Ok(Some(Command::Agent {
+                action: azami_cli::AgentCommand::Run {
+                    runtime: azami_cli::ManagedAgentRuntime::Codex
+                }
+            }))
+        );
     let result = match invocation.command {
         Ok(None) => return 0,
         Ok(Some(Command::Setup { yes, agent })) => {
@@ -1374,8 +1386,22 @@ async fn run_command(
         }
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         Command::Agent {
-            action: azami_cli::AgentCommand::Run { .. },
+            action:
+                azami_cli::AgentCommand::Run {
+                    runtime: azami_cli::ManagedAgentRuntime::Claude,
+                },
         } => managed_claude::run()
+            .await
+            .map_err(|error| Failure::AgentLaunch {
+                diagnostic: error.to_string(),
+            }),
+        #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+        Command::Agent {
+            action:
+                azami_cli::AgentCommand::Run {
+                    runtime: azami_cli::ManagedAgentRuntime::Codex,
+                },
+        } => owned_codex::run(json)
             .await
             .map_err(|error| Failure::AgentLaunch {
                 diagnostic: error.to_string(),
