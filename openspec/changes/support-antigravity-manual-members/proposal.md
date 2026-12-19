@@ -4,9 +4,9 @@ Antigravity CLI users can read Azami's bundled role guides now. Completing a Tas
 
 ## What Changes
 
-- Qualify live Antigravity CLI conversation evidence before enabling a manual Member seat. A conversation switch must invalidate the previous seat before the first prompt in the new conversation.
-- Let a verified Member list and read their Tasks and submit Reports through the existing seated CLI. The coordinator keeps the existing seating, assignment, and Report workflow.
-- Keep automatic Delivery unavailable for the Antigravity Member while keeping automatic Delivery available to eligible Claude Code and Codex Members on the same Node.
+- Qualify the macOS standalone Antigravity CLI TUI before enabling a manual Member seat. A conversation switch must invalidate the previous seat before the first prompt in the new conversation.
+- Support listing and reading Tasks and submitting Reports through the existing seated CLI. Manual Message reads and writes for Antigravity are outside this phase. The coordinator uses the existing seating, assignment, and Report workflow.
+- Keep automatic Delivery unavailable for the Antigravity Member while preserving Claude Code and Codex Task and Message Delivery on the same Node.
 
 ## Capabilities
 

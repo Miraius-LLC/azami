@@ -2,7 +2,7 @@
 
 ### Requirement: Authorize Antigravity Member operations for the current conversation
 
-Azami SHALL enable manual Antigravity CLI Member operations only for a live provider binding that identifies the current conversation in the authorized local pane. A previously seen ID SHALL NOT authorize an operation when current evidence is missing, ambiguous, or disconnected. The manual role guide SHALL remain available without a verified seat.
+Azami SHALL enable Antigravity CLI Task reads and Report writes only for a live provider binding that identifies the current conversation in the authorized local pane. The initial scope SHALL cover the macOS standalone TUI. Manual Message reads and writes for Antigravity are outside this phase. A previously seen ID SHALL NOT authorize an operation when current evidence is missing, ambiguous, or disconnected. The manual role guide SHALL remain available without a verified seat.
 
 #### Scenario: Complete a Task from the verified Antigravity conversation
 
@@ -14,9 +14,9 @@ Azami SHALL enable manual Antigravity CLI Member operations only for a live prov
 #### Scenario: Switch conversations without changing the pane or process
 
 - **GIVEN** conversation A holds a Member seat and the Antigravity TUI changes to conversation B through `/resume` in the same pane and process
-- **WHEN** a command started after the switch tries to read A's Tasks or write A's Result before any prompt is submitted in B
-- **THEN** Azami returns no Task content for A and records no Result for A
-- **AND** stale observation, a delayed event for A, or earlier Member preparation does not authorize the command
+- **WHEN** execution tries to read A's Tasks or write A's Result before any prompt is submitted in B, including execution that resumes after preparing in A
+- **THEN** Azami returns no Task content for A, sends no Result RPC and records no Result for A
+- **AND** stale observation, a delayed event for A, or earlier Member preparation does not authorize the command with either implicit or explicit seat selection
 
 #### Scenario: Lose the attachment that established the binding
 
