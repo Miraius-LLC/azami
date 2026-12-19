@@ -202,9 +202,7 @@ impl WorkerHost for HerdrWorkerHost {
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     fn supports_owned_observations(&self) -> bool {
-        self.owned
-            .enabled
-            .load(std::sync::atomic::Ordering::Acquire)
+        self.owned.executable.get().is_some()
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]

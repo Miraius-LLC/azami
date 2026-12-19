@@ -43,17 +43,15 @@ pub(super) fn socket_path(receipt: &Path) -> PathBuf {
     receipt.with_file_name("owned.sock")
 }
 
-pub(super) fn start<D, F>(
+pub(super) fn start_dispatch(
     receipt: &Path,
+    executable: &std::fs::File,
     host: Arc<HerdrWorkerHost>,
-    dispatch: D,
-) -> Option<JoinSet<()>>
-where
-    D: Fn(TargetId, [u8; 16], UnixStream, watch::Receiver<bool>) -> F + Clone + Send + 'static,
-    F: std::future::Future<Output = ()> + Send + 'static,
-{
+    worker: azami_client::Client,
+    generation: watch::Receiver<Option<azami_client::ConnectedWorker>>,
+) -> Option<JoinSet<()>> {
     let listener = crate::managed_worker::Socket::bind(socket_path(receipt)).ok()?;
-    host.enable_owned_observations();
+    host.enable_owned_observations(executable).ok()?;
     let mut relay = JoinSet::new();
     relay.spawn(async move {
         let mut connections = JoinSet::new();
@@ -64,8 +62,9 @@ where
                     if let Ok(stream) = accepted {
                         let pending = Arc::clone(&pending);
                         let host = Arc::clone(&host);
-                        let dispatch = dispatch.clone();
-                        connections.spawn(async move { let _ = attach(stream, &pending, &host, dispatch).await; });
+                        let worker = worker.clone();
+                        let generation = generation.clone();
+                        connections.spawn(async move { let _ = attach(stream, &pending, &host, worker, generation).await; });
                     }
                 }
                 _ = connections.join_next(), if !connections.is_empty() => {}
@@ -99,15 +98,13 @@ async fn read_hello(socket: &mut UnixStream) -> io::Result<Hello> {
     serde_json::from_slice(&bytes).map_err(io::Error::other)
 }
 
-async fn attach<F>(
+async fn attach(
     mut stream: UnixStream,
     pending: &Senders,
     host: &HerdrWorkerHost,
-    dispatch: impl FnOnce(TargetId, [u8; 16], UnixStream, watch::Receiver<bool>) -> F + Send,
-) -> io::Result<()>
-where
-    F: std::future::Future<Output = ()> + Send,
-{
+    worker: azami_client::Client,
+    mut generation: watch::Receiver<Option<azami_client::ConnectedWorker>>,
+) -> io::Result<()> {
     let hello = timeout(FRAME_TIMEOUT, read_hello(&mut stream)).await??;
     match hello {
         Hello::Owner {
@@ -135,22 +132,61 @@ where
                 senders: pending,
                 key,
             };
-            let tool = timeout(STARTUP_TIMEOUT, async {
+            let (tool, epoch) = timeout(STARTUP_TIMEOUT, async {
+                let epoch = generation
+                    .wait_for(|worker| {
+                        worker
+                            .as_ref()
+                            .is_some_and(azami_client::ConnectedWorker::supports_owned_observations)
+                    })
+                    .await
+                    .ok()
+                    .and_then(|current| {
+                        current
+                            .as_ref()
+                            .map(|worker| worker.generation().to_owned())
+                    })
+                    .ok_or(io::ErrorKind::NotConnected)?;
                 stream.write_all(&[1]).await?;
                 if stream.read_u8().await? != 1 {
                     return Err(io::ErrorKind::InvalidData.into());
                 }
-                receive.await.map_err(io::Error::other)
+                let tool = receive.await.map_err(io::Error::other)?;
+                Ok::<_, io::Error>((tool, epoch))
             })
             .await??;
             drop(reservation);
             let pane = TargetId(pane);
-            host.track_owned_codex(&pane, id, provider_pid, stream, tool, {
+            let revoke = async {
+                let _ = generation
+                    .wait_for(|connected| {
+                        connected
+                            .as_ref()
+                            .is_none_or(|current| current.generation() != epoch)
+                    })
+                    .await;
+            };
+            let track = host.track_owned_codex(&pane, id, provider_pid, stream, tool, {
                 let pane = pane.clone();
-                move |stream, live| dispatch(pane, id, stream, live)
-            })
-            .await
-            .map_err(io::Error::other)
+                let epoch = epoch.clone();
+                async move |stream, live| {
+                    let _ = crate::owned_mcp::serve_verified(
+                        stream,
+                        worker,
+                        pane.0,
+                        format!("owned:codex:{}", hex::encode(id)),
+                        epoch,
+                        Default::default(),
+                        live,
+                    )
+                    .await;
+                }
+            });
+            tokio::select! {
+                biased;
+                () = revoke => Ok(()),
+                result = track => result.map_err(io::Error::other),
+            }
         }
         Hello::Tool { key } => {
             let send = pending

@@ -5,10 +5,7 @@ use std::{
     io::ErrorKind,
     num::NonZeroU64,
     os::unix::fs::MetadataExt as _,
-    sync::{
-        Mutex,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::{Mutex, OnceLock},
     time::Duration,
 };
 
@@ -32,7 +29,7 @@ const RECHECK_INTERVAL: Duration = Duration::from_secs(1);
 
 #[derive(Default)]
 pub(crate) struct Launches {
-    pub(crate) enabled: AtomicBool,
+    pub(crate) executable: OnceLock<(u64, u64)>,
     panes: watch::Sender<PaneLaunches>,
     // One registration per live launcher. A disconnected owner cannot return
     // with the same process, even if it still knows the old launch ID.
@@ -150,24 +147,24 @@ struct Peers {
     owner: Process,
     provider: Process,
     tool: Process,
+    executable: (u64, u64),
 }
 
 #[cfg(target_os = "linux")]
-fn match_azami_executables(owner: u32, tool: u32) -> Option<bool> {
+fn match_azami_executables(owner: u32, tool: u32, expected: (u64, u64)) -> Option<bool> {
     let identify = |path| {
         std::fs::metadata(path)
             .ok()
             .map(|file| (file.dev(), file.ino()))
     };
-    let current = identify("/proc/self/exe".to_owned())?;
     Some(
-        identify(format!("/proc/{owner}/exe"))? == current
-            && identify(format!("/proc/{tool}/exe"))? == current,
+        identify(format!("/proc/{owner}/exe"))? == expected
+            && identify(format!("/proc/{tool}/exe"))? == expected,
     )
 }
 
 #[cfg(target_os = "macos")]
-fn match_azami_executables(owner: u32, tool: u32) -> Option<bool> {
+fn match_azami_executables(owner: u32, tool: u32, expected: (u64, u64)) -> Option<bool> {
     use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 
     let ids = [Pid::from_u32(owner), Pid::from_u32(tool)];
@@ -177,12 +174,10 @@ fn match_azami_executables(owner: u32, tool: u32) -> Option<bool> {
         true,
         ProcessRefreshKind::nothing().with_exe(UpdateKind::Always),
     );
-    let executable = std::env::current_exe().ok()?;
-    let current = std::fs::metadata(executable).ok()?;
     for id in ids {
         let executable = system.process(id)?.exe()?;
         let file = std::fs::metadata(executable).ok()?;
-        if (file.dev(), file.ino()) != (current.dev(), current.ino()) {
+        if (file.dev(), file.ino()) != expected {
             return Some(false);
         }
     }
@@ -190,7 +185,12 @@ fn match_azami_executables(owner: u32, tool: u32) -> Option<bool> {
 }
 
 impl Peers {
-    fn read(owner: &UnixStream, provider_pid: u32, tool: &UnixStream) -> Option<Self> {
+    fn read(
+        owner: &UnixStream,
+        provider_pid: u32,
+        tool: &UnixStream,
+        executable: (u64, u64),
+    ) -> Option<Self> {
         let uid = worker_effective_uid()?;
         let owner = Process::from_peer(owner, uid)?;
         let provider = Process::read(provider_pid, uid)?;
@@ -200,6 +200,7 @@ impl Peers {
             owner,
             provider,
             tool,
+            executable,
         };
         peers.current().then_some(peers)
     }
@@ -209,7 +210,7 @@ impl Peers {
             self.provider.session() == Some(session) && self.tool.session() == Some(session)
         }) && self.provider.below(self.owner, self.uid)
             && self.tool.below(self.provider, self.uid)
-            && match_azami_executables(self.owner.pid, self.tool.pid) == Some(true)
+            && match_azami_executables(self.owner.pid, self.tool.pid, self.executable) == Some(true)
             && [self.owner, self.provider, self.tool]
                 .into_iter()
                 .all(|p| Process::read(p.pid, self.uid) == Some(p))
@@ -218,8 +219,21 @@ impl Peers {
 
 impl HerdrWorkerHost {
     /// Enable the owned observation subscription when starting the local relay.
-    pub fn enable_owned_observations(&self) {
-        self.owned.enabled.store(true, Ordering::Release);
+    ///
+    /// A managed child supplies the enrolled host's verified installed image.
+    /// Foreground Workers supply their current executable.
+    ///
+    /// # Errors
+    /// The executable could not be identified or the relay was already enabled.
+    pub fn enable_owned_observations(
+        &self,
+        executable: &std::fs::File,
+    ) -> Result<(), HostUnavailable> {
+        let file = executable.metadata().map_err(|_| HostUnavailable)?;
+        self.owned
+            .executable
+            .set((file.dev(), file.ino()))
+            .map_err(|_| HostUnavailable)
     }
 
     /// Publish a Codex launch while both private peer connections remain live.
@@ -246,11 +260,9 @@ impl HerdrWorkerHost {
     where
         F: std::future::Future<Output = ()> + Send,
     {
-        if !self.owned.enabled.load(Ordering::Acquire) {
-            return Err(HostUnavailable);
-        }
         let launches = &self.owned;
-        let peers = Peers::read(&owner, provider_pid, &tool).ok_or(HostUnavailable)?;
+        let executable = *launches.executable.get().ok_or(HostUnavailable)?;
+        let peers = Peers::read(&owner, provider_pid, &tool, executable).ok_or(HostUnavailable)?;
         let foreground = || async {
             timeout(
                 CHECK_BUDGET,
@@ -400,7 +412,10 @@ mod tests {
             }
         });
         let host = Arc::new(HerdrWorkerProvider::new(herdr_path).host(None).unwrap());
-        host.enable_owned_observations();
+        host.enable_owned_observations(
+            &std::fs::File::open(std::env::current_exe().unwrap()).unwrap(),
+        )
+        .unwrap();
         let mut observations = host.owned.subscribe();
         for (pane, other_session) in [("adjacent", false), ("verified", true), ("verified", false)]
         {

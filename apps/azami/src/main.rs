@@ -2852,9 +2852,6 @@ async fn run_worker(
             };
             #[cfg(any(target_os = "macos", target_os = "linux"))]
             if let Ok(token) = std::env::var(managed_worker::CHILD_TOKEN) {
-                let provider = host
-                    .clone()
-                    .ok_or_else(|| worker_failure(ClientError::InvalidConfiguration))?;
                 let notices = worker_notices::WorkerNotices::new(json, language);
                 return worker_output
                     .run(&notices, async {
@@ -2862,7 +2859,7 @@ async fn run_worker(
                             token,
                             &with_display_name(client),
                             timing,
-                            provider,
+                            (native_host, owned_worker::start_dispatch),
                             (shutdown, |event| notices.observe(event)),
                             deliver,
                         )
@@ -2955,50 +2952,18 @@ async fn run_worker(
             let (active, generation) =
                 tokio::sync::watch::channel::<Option<azami_client::ConnectedWorker>>(None);
             #[cfg(any(target_os = "macos", target_os = "linux"))]
-            let _owned_relay = {
-                let worker = client.clone();
-                let generation = generation.clone();
-                owned_worker::start(&receipt_socket, native_host, move |pane, id, tool, live| {
-                    let worker = worker.clone();
-                    let mut generation = generation.clone();
-                    async move {
-                        let Some(epoch) = generation
-                            .borrow()
-                            .as_ref()
-                            .filter(|connected| connected.supports_owned_observations())
-                            .map(|connected| connected.generation().to_owned())
-                        else {
-                            return;
-                        };
-                        let old_generation = epoch.clone();
-                        let revoked =
-                            async move {
-                                loop {
-                                    if generation.borrow().as_ref().is_none_or(|current| {
-                                        current.generation() != old_generation
-                                    }) || generation.changed().await.is_err()
-                                    {
-                                        return;
-                                    }
-                                }
-                            };
-                        let dispatch = owned_mcp::serve_verified(
-                            tool,
-                            worker,
-                            pane.0,
-                            format!("owned:codex:{}", hex::encode(id)),
-                            epoch.clone(),
-                            Default::default(),
-                            live,
-                        );
-                        tokio::select! {
-                            biased;
-                            _ = revoked => {}
-                            _ = dispatch => {}
-                        }
-                    }
-                })
-            };
+            let _owned_relay = std::env::current_exe()
+                .and_then(std::fs::File::open)
+                .ok()
+                .and_then(|executable| {
+                    owned_worker::start_dispatch(
+                        &receipt_socket,
+                        &executable,
+                        native_host,
+                        client.clone(),
+                        generation.clone(),
+                    )
+                });
             #[cfg(unix)]
             let continuation = azami_worker::continuation::ContinuationIngress::default();
             let receive_receipt = async || {

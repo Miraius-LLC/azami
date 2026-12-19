@@ -108,6 +108,16 @@ Neither socket carries a Server credential. Break either connection or
 lose the verified pane to withdraw the observation and close the dispatcher.
 A launcher process cannot register again after withdrawal.
 
+A managed Unix delivery child uses the same rendezvous. It pins the
+installed executable's identity after matching its contents to the
+child image authenticated by the host. The host stops the old child
+before starting its replacement. The relay admits a launch after the
+host opens the child's authenticated Worker generation. Losing that
+generation closes the relay connection and withdraws the launch. A
+child replacement without a verified transfer requires a new launch
+and explicit seating. A managed host that supplies no verified installed
+image leaves owned observations disabled.
+
 Generate a fresh nonreusable launch ID. Publish it with the provider kind
 in the existing opaque session identity. Keep the conversation ID in the
 local owner for addressing. Publish the candidate only

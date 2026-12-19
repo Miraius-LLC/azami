@@ -38,20 +38,32 @@ blocked.
 
 An isolated macOS Codex App Server discovered two invocation-only stdio
 MCP fixture tools on the new thread before the first prompt. The fixture
-has no Member authority. The Server can receive typed ownership evidence
-from a Worker generation with the negotiated capability. It keeps that
-evidence out of legacy seating and Delivery while the verified local
-owner channel and scoped Member operations are pending.
+has no Member authority. The Server accepts typed ownership evidence
+from the authenticated Worker generation with the negotiated capability.
+It keeps the evidence out of legacy seating and Delivery.
 
 The Worker transport now carries typed evidence from its host's
 observation subscription. It removes the whole owned session from the
 wire report unless both peers negotiate ownership. A fixture publishes
 ownership for one pane, leaves the adjacent pane's session alone, and
-withdraws the owned session with the next ordered update. The native
-host must still prove the launch, pane, logon and tool connection.
+withdraws the owned session with the next ordered update.
+
+On Linux, an isolated Herdr 0.9.5 pane launched Codex CLI 0.179.0 via
+Azami against a loopback model endpoint and a disposable enrolled Server.
+The launcher confirmed both MCP tools and the Worker accepted the real
+adapter's connection before the first prompt. The Server observed the
+owned pane and withdrew the observation on exit. This passed with a
+foreground Worker and with the managed host and pinned delivery child.
+The managed run started the host directly using a private service
+definition. Both runs accepted zero model connections.
+
+The isolated macOS foreground Worker also passed the pre-prompt
+connection, observation and withdrawal check with zero model
+connections. This trial did not load a managed LaunchAgent.
 
 Windows terminal interaction and approval, turn-driven descendant
-cleanup, ACP, and scoped Member tool registration remain to be qualified.
+cleanup, Windows owned observation, and ACP remain to be qualified. A
+full Task-to-Result cycle in a real provider pane remains to be qualified.
 
 ## 2. Integrate seating and authorization
 
