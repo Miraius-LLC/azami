@@ -26,6 +26,7 @@ async fn status_reports_open_confirmation_while_the_child_has_not_acknowledged()
     );
     let (_use_sender, mut uses) = mpsc::channel(1);
     let supervise = serve_host(&mut requests, &mut uses, &mut child, &activation);
+    let stage = std::cell::Cell::new("starting inspection");
     let inspect = async {
         send(
             &mut peer,
@@ -38,8 +39,10 @@ async fn status_reports_open_confirmation_while_the_child_has_not_acknowledged()
         )
         .await
         .unwrap();
+        stage.set("sent Ready");
         assert!(matches!(recv::<ToChild>(&mut peer).await.unwrap(),
             ToChild::Open { generation } if generation == "next-generation"));
+        stage.set("received Open");
 
         let report = status(&receipt, std::process::id())
             .await
@@ -51,6 +54,7 @@ async fn status_reports_open_confirmation_while_the_child_has_not_acknowledged()
         assert_eq!(report.delivery_pid, expected_pid);
         assert!(!report.delivery_ready);
         assert!(report.running_fingerprint.is_none());
+        stage.set("checked status");
 
         send(
             &mut peer,
@@ -60,7 +64,9 @@ async fn status_reports_open_confirmation_while_the_child_has_not_acknowledged()
         )
         .await
         .unwrap();
+        stage.set("sent Opened");
         fixture.stop.send_replace(true);
+        stage.set("requested stop");
     };
     timeout(Duration::from_secs(2), async {
         tokio::select! {
@@ -69,7 +75,12 @@ async fn status_reports_open_confirmation_while_the_child_has_not_acknowledged()
         }
     })
     .await
-    .unwrap();
+    .unwrap_or_else(|_| {
+        panic!(
+            "managed Worker inspection timed out after 2s (last stage was {})",
+            stage.get()
+        )
+    });
 }
 
 #[tokio::test]
