@@ -294,6 +294,8 @@ async fn postgres_baseline_pins_target_and_ignores_shadows() {
         );
     }
     let url = schema_url(&base, "baseline_target,baseline_shadow");
+    let mut unverified = PgConnection::connect(&url).await.unwrap();
+    let original_target = LedgerTarget::resolve(&mut unverified).await.unwrap();
     let pool = connect(&url).await.unwrap();
     migrate(&pool, None).await.unwrap();
     let mut held = pool.acquire().await.unwrap();
@@ -335,7 +337,16 @@ async fn postgres_baseline_pins_target_and_ignores_shadows() {
     assert_eq!((catalog(&other).await, history(&other).await), other_before);
     drop(held);
     pool.close().await;
-    sqlx::raw_sql("DROP SCHEMA baseline_target CASCADE; DROP SCHEMA baseline_shadow CASCADE")
+    sqlx::raw_sql("DROP SCHEMA baseline_target CASCADE; CREATE SCHEMA baseline_target")
+        .execute(&control)
+        .await
+        .unwrap();
+    assert!(matches!(
+        original_target.bind(&mut unverified).await,
+        Err(sqlx::Error::Configuration(_))
+    ));
+    assert_eq!((catalog(&other).await, history(&other).await), other_before);
+    sqlx::raw_sql("DROP SCHEMA baseline_target; DROP SCHEMA baseline_shadow CASCADE")
         .execute(&control)
         .await
         .unwrap();
@@ -412,6 +423,11 @@ async fn postgres_baseline_waits_for_lock_and_rolls_back_after_ddl_timeout() {
 
     let mut lock = pool.acquire().await.unwrap();
     lock.lock().await.unwrap();
+    assert_eq!(
+        migrate(&pool, Some(Instant::now() + Duration::from_millis(100))).await,
+        Err(MigrationFailure::StartupTimeout)
+    );
+    assert!(catalog(&pool).await.is_empty());
     let open = migrate(&pool, Some(Instant::now() + Duration::from_secs(10)));
     tokio::pin!(open);
     tokio::select! {
