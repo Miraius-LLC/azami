@@ -10,14 +10,16 @@
 
 - [x] 2.1 On both backends verify the current keyed writers commit Events and ranges atomically, including rollback. Reopen and retry an exact ID to obtain the original result and range without duplicating the Task or Report. Test eligible Task reoffer separately under its existing fences. For changed actor, changed intent, and a deliberately missing result range, assert refusal and unchanged Event count.
 - [x] 2.2 Exercise Report v2 body and retention, including expiry while the Report metadata remains readable. Rebuild projections from Events and verify reconstructed state, Team create, rename and end, and the next Event allocation after restoring a backup.
-- [ ] 2.3 Verify matching Windows generation-only and no-observation Worker connections keep their capability limits. Exercise a supported non-Unix read such as authenticated Operator `team show`, and preserve refusals for unavailable seated operations.
-- [ ] 2.4 Align startup documentation and the cutover guide with the baseline contract. Apply the preceding startup guard's scope clarification and archive its qualified delta before applying and archiving this change's baseline and replay requirements. Run the workspace checks, PostgreSQL checks, and OpenSpec strict validation for the implementation.
+- [x] 2.3 Verify matching Windows generation-only and no-observation Worker connections keep their capability limits. Exercise a supported non-Unix read such as authenticated Operator `team show`, and preserve refusals for unavailable seated operations.
+- [x] 2.4 Align startup documentation and the cutover guide with the baseline contract. Apply the preceding startup guard's scope clarification and archive its qualified delta before applying and archiving this change's baseline and replay requirements. Run the workspace checks, PostgreSQL checks, and OpenSpec strict validation for the implementation.
 
-The Worker generation-only and no-observation cases pass against the real
-Server router on both databases. A native non-Unix Operator CLI check is still
-pending. The preceding startup guard is archived and the baseline and replay
-requirements are in the consolidated Run Ledger spec. Keep this change open
-with the pending checks and deployment decision below.
+The Worker generation-only and no-observation cases passed against the
+Server router on both databases. An existing Windows CLI build reporting
+`4a57e906` with a dirty source tree ran authenticated Operator `team show`
+against the baseline Server `a83cc6ae` on both isolated databases.
+The preceding startup guard was archived before the baseline requirements
+and replay amendment were applied to the consolidated Run Ledger spec.
+The implementation archive does not record approval to deploy.
 
 ## 3. Decide daily deployment separately
 
@@ -29,4 +31,4 @@ with the pending checks and deployment decision below.
   build refused the restored old Ledger, and the restored baseline allocated
   subsequent Event sequences. The rehearsal seeded synthetic Team history.
 
-- [ ] 3.2 Obtain maintainer approval for the daily deployment window, effective destination, and rollback point. Follow the migration plan from stopping writes and resolving original IDs through backup verification, Ready and an authenticated Operator read, registration, seating, and Task/Result and Message checks. Rehearse rollback in order. Stop new work, reconcile uncertain operations with the new build and original IDs, document any unresolved work and obtain acceptance under the [cutover guide](../../../docs/operations/upgrade-v0-0-3.md#roll-back-deliberately), verify the new Workers, Server, and automatic restarts have stopped, preserve the new Ledger and client state separately, verify the original deployment and connections, then resume there.
+- [ ] 3.2 Obtain maintainer approval for the daily deployment window, effective destination, and rollback point. Follow the migration plan from stopping writes and resolving original IDs through backup verification, Ready and an authenticated Operator read, registration, seating, and Task/Result and Message checks. Rehearse rollback in order. Stop new work, reconcile uncertain operations with the new build and original IDs, document any unresolved work and obtain acceptance under the [cutover guide](../../../../docs/operations/upgrade-v0-0-3.md#roll-back-deliberately), verify the new Workers, Server, and automatic restarts have stopped, preserve the new Ledger and client state separately, verify the original deployment and connections, then resume there.

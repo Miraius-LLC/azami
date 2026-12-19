@@ -2,10 +2,10 @@
 
 The current chain reaches SQLite 0019 and PostgreSQL 0015. Startup can
 apply some additive migrations on a recognized existing Ledger. The
-[v0.0.3 cutover decision](../../../docs/adr/0013-fresh-ledger-release-cutover.md)
+[v0.0.3 cutover decision](../../../../docs/adr/0013-fresh-ledger-release-cutover.md)
 moves both the public deployment and daily development to a new Ledger.
 The existing
-[startup guard](../archive/2026-12-19-guard-ledger-startup/specs/run-ledger/spec.md)
+[startup guard](../2026-12-19-guard-ledger-startup/specs/run-ledger/spec.md)
 describes the preceding chain. This change supplies the startup and
 explicit migration rules for the new baseline.
 
@@ -164,7 +164,7 @@ destination, and rollback point.
    enrollment context, and Ledger as one unit. Restore its backup into
    an isolated destination and read its history with the original build.
 3. Select a separate empty database or SQLite file using the existing
-   [cutover guide](../../../docs/operations/upgrade-v0-0-3.md). Verify
+   [cutover guide](../../../../docs/operations/upgrade-v0-0-3.md). Verify
    the effective target and bring the matching Server to Ready. Verify
    an authenticated Operator read before registering and connecting the
    new Workers and clients.
@@ -174,7 +174,7 @@ destination, and rollback point.
 5. To roll back, stop accepting new work and settle uncertain operations
    with the new build and their original IDs while that deployment can
    still reconcile them. Follow the guide's
-   [rollback procedure](../../../docs/operations/upgrade-v0-0-3.md#roll-back-deliberately)
+   [rollback procedure](../../../../docs/operations/upgrade-v0-0-3.md#roll-back-deliberately)
    for unresolved work and any recovery cutoff. If an outcome remains
    unknown, record it with the new deployment and obtain acceptance of
    the unresolved work before reverting. Verify that the new Workers,
