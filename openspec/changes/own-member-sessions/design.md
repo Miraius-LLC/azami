@@ -94,13 +94,19 @@ provider hooks, arbitrary environment selectors, or a copied socket path
 an authority source.
 
 The Unix foreground Worker keeps one local rendezvous beside its protected
-receipt socket. The launcher reserves a private random reference before
-provider initialization. Its MCP adapter joins on a separate connection
+receipt socket. The launcher checks that the relay has an active Worker
+generation with negotiated ownership support before configuring MCP. The
+relay checks that same generation when it accepts the launch. Without an
+eligible generation the launcher starts a local-only conversation. The
+launcher reserves a private random reference before provider initialization. Its MCP adapter joins on a separate connection
 after stdio initialization. The launcher marks the launch ready after it
 knows the provider conversation and has confirmed the MCP connection.
 The Worker checks both kernel peers, their process generations and
 executable identities, the provider's ancestry, the shared process session,
 and the launcher's foreground membership at the configured Herdr endpoint.
+The provider's process generation and executable identity must match the
+Codex image selected for the launch. The relay rechecks live evidence
+before sending an authorized Result and releasing an authorized tool reply.
 The Worker acknowledges both sockets after verification. The launcher
 socket carries lifetime signals. The dispatcher owns the verified tool
 socket after that ACK and carries the typed requests and replies on it.
@@ -151,7 +157,9 @@ is `owned:<provider>:<launch-id>`, with `codex` or `antigravity` as
 the provider. The Server reserves this prefix for typed launch evidence.
 It checks the capability, current generation, provider and identity
 before accepting the observation into the pane's current revision.
-Owned evidence stays outside the legacy session projection.
+Owned evidence stays outside the legacy session projection. Stage 1
+retains this typed observation internally. Picker, seating, and the
+Member tools require the Stage 2 authorization path before they can use it.
 
 Before activation, verify that every live terminal-observing or
 delivery-capable Worker has negotiated the new behavior. Retire any such

@@ -8,6 +8,8 @@ mod owned;
 #[cfg(unix)]
 mod worker;
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub use owned::OwnedLaunchVerifier;
 #[cfg(unix)]
 pub use worker::{HerdrSocketError, HerdrWorkerHost, HerdrWorkerProvider, herdr_socket_path};
 

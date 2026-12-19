@@ -523,8 +523,9 @@ async fn picker_observations_confirm_an_atomic_start_and_seating() {
     use azami_protocol::azami::v1::{
         ApplySeatingPlanRequest, FORMATION_SERVICE_APPLY_SEATING_PLAN_SPEC,
         FORMATION_SERVICE_READ_PICKER_VIEW_SPEC, FORMATION_SERVICE_START_RUN_SPEC,
-        ObservationSnapshot, ReadPickerViewRequest, ReadPickerViewResponse, SeatAdd, SeatTarget,
-        SeatVacate, SeatingChange, StartRunRequest, StartRunResponse,
+        ObservationSnapshot, OwnedLaunchObservation, OwnedLaunchProvider, ReadPickerViewRequest,
+        ReadPickerViewResponse, SeatAdd, SeatTarget, SeatVacate, SeatingChange, StartRunRequest,
+        StartRunResponse,
     };
     use azami_storage::MigrationMode;
 
@@ -537,12 +538,16 @@ async fn picker_observations_confirm_an_atomic_start_and_seating() {
         "node",
         "generation",
         WorkerResources::default(),
-        vec![WORKER_OBSERVATIONS_CAPABILITY.into()],
+        vec![
+            WORKER_OBSERVATIONS_CAPABILITY.into(),
+            azami_protocol::WORKER_OWNED_OBSERVATIONS_CAPABILITY.into(),
+        ],
     );
     let pane = |role: &str, session: &str| ObservedPane {
         pane_id: role.into(),
         session: ObservedSession {
             session_id: session.into(),
+            agent_runtime_id: Some("codex".into()),
             ..Default::default()
         }
         .into(),
@@ -562,11 +567,33 @@ async fn picker_observations_confirm_an_atomic_start_and_seating() {
             .unwrap()
     };
     use report_observations_request::Report;
+    let launch_id = "c7ae21c8151f46fd8d32b24ee253bd29";
+    let owned = SeatBinding {
+        node_id: "node".into(),
+        pane_id: "owned".into(),
+        session_id: format!("owned:codex:{launch_id}"),
+    };
     report(
         1,
         Report::Snapshot(Box::new(ObservationSnapshot {
             panes: vec![
                 pane("reviewer", "old-session"),
+                ObservedPane {
+                    pane_id: owned.pane_id.clone(),
+                    session: ObservedSession {
+                        session_id: owned.session_id.clone(),
+                        agent_runtime_id: Some("codex".into()),
+                        owned_launch: OwnedLaunchObservation {
+                            launch_id: launch_id.into(),
+                            provider: OwnedLaunchProvider::Codex.into(),
+                            ..Default::default()
+                        }
+                        .into(),
+                        ..Default::default()
+                    }
+                    .into(),
+                    ..Default::default()
+                },
                 pane("coordinator", "coordinator-session"),
                 ObservedPane {
                     pane_id: "unbound".into(),
@@ -617,6 +644,13 @@ async fn picker_observations_confirm_an_atomic_start_and_seating() {
     let initial: ReadPickerViewResponse =
         connectrpc::codec::decode_proto(&response.bytes().await.unwrap()).unwrap();
     assert!(initial.seating.as_option().is_none());
+    assert!(
+        initial
+            .panes
+            .iter()
+            .all(|entry| entry.pane.pane_id != owned.pane_id)
+    );
+    let (_, owned_revision) = connections.owned_revision(&owned).unwrap();
     let pending = initial
         .panes
         .iter()
@@ -684,6 +718,22 @@ async fn picker_observations_confirm_an_atomic_start_and_seating() {
             },
         ))
         .to_json();
+    let owned_seat = SeatAdd {
+        role_id: "reviewer".into(),
+        member_id: "owned-member".into(),
+        target: SeatTarget {
+            node_id: owned.node_id,
+            pane_id: owned.pane_id,
+            session_id: owned.session_id,
+            binding_revision: owned_revision,
+            ..Default::default()
+        }
+        .into(),
+        ..Default::default()
+    };
+    let owned_start = start(vec![owned_seat.clone()]).send().await.unwrap();
+    assert_eq!(owned_start.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(owned_start.bytes().await.unwrap(), pending_error_json);
     let pending_start = start(vec![pending_seat.clone()]).send().await.unwrap();
     assert_eq!(pending_start.status(), StatusCode::BAD_REQUEST);
     assert_eq!(pending_start.bytes().await.unwrap(), pending_error_json);
@@ -714,8 +764,18 @@ async fn picker_observations_confirm_an_atomic_start_and_seating() {
         refreshed.panes[0].binding_revision
     );
     assert_ne!(
-        initial.panes[1].binding_revision,
-        refreshed.panes[1].binding_revision
+        initial
+            .panes
+            .iter()
+            .find(|entry| entry.pane.pane_id == "reviewer")
+            .unwrap()
+            .binding_revision,
+        refreshed
+            .panes
+            .iter()
+            .find(|entry| entry.pane.pane_id == "reviewer")
+            .unwrap()
+            .binding_revision
     );
     let seats = confirm_seats(&refreshed);
     let accepted = start(seats.clone())
@@ -807,28 +867,30 @@ async fn picker_observations_confirm_an_atomic_start_and_seating() {
         .unwrap();
     let vacated: ReadPickerViewResponse =
         connectrpc::codec::decode_proto(&response.bytes().await.unwrap()).unwrap();
-    let pending_apply = unary(
-        FORMATION_SERVICE_APPLY_SEATING_PLAN_SPEC.procedure,
-        "fixture-operator",
-    )
-    .body(
-        connectrpc::codec::encode_proto(&ApplySeatingPlanRequest {
-            command_id: "seat-pending".into(),
-            run_id: run.0.clone(),
-            seating_plan_revision: vacated.seating.seating_plan_revision.clone(),
-            changes: vec![SeatingChange {
-                action: pending_seat.into(),
+    for (command_id, seat) in [("seat-pending", pending_seat), ("seat-owned", owned_seat)] {
+        let rejected = unary(
+            FORMATION_SERVICE_APPLY_SEATING_PLAN_SPEC.procedure,
+            "fixture-operator",
+        )
+        .body(
+            connectrpc::codec::encode_proto(&ApplySeatingPlanRequest {
+                command_id: command_id.into(),
+                run_id: run.0.clone(),
+                seating_plan_revision: vacated.seating.seating_plan_revision.clone(),
+                changes: vec![SeatingChange {
+                    action: seat.into(),
+                    ..Default::default()
+                }],
                 ..Default::default()
-            }],
-            ..Default::default()
-        })
-        .unwrap(),
-    )
-    .send()
-    .await
-    .unwrap();
-    assert_eq!(pending_apply.status(), StatusCode::BAD_REQUEST);
-    assert_eq!(pending_apply.bytes().await.unwrap(), pending_error_json);
+            })
+            .unwrap(),
+        )
+        .send()
+        .await
+        .unwrap();
+        assert_eq!(rejected.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(rejected.bytes().await.unwrap(), pending_error_json);
+    }
     assert_eq!(
         storage.read_run_events(&run).await.unwrap().len(),
         event_count
