@@ -95,8 +95,8 @@ and during the child CLI lookup. Compare the failing assertion, child
 diagnostic and exit status. Record presence only and keep credential
 values out of the output.
 
-ACP and a full Task-to-Result cycle in a real provider pane remain to be
-qualified. The acceptance checkboxes also cover those later steps.
+ACP remains to be qualified. The Codex seating evidence below records
+Task-to-Result verification with scripted App Servers.
 
 ## 2. Integrate seating and authorization
 
@@ -148,10 +148,30 @@ previous placement. On both systems, installed Codex CLI 0.179.0 also
 registered the two tools and reached an eligible picker observation
 before input, with zero connections to the loopback model endpoint.
 
+On Windows 11 x64, native Herdr 0.9.5 ran the owned launcher in a
+standard-user interactive logon with a disposable, name-verified HTTPS
+Server. Before the scripted App Server supplied its thread ID, the
+Windows pane and its neighbor had no eligible picker revision. A
+separate Linux coordinator selected the Windows pane in the Formation
+picker. The real stdio MCP adapter listed the assigned Task and
+submitted its Result. The coordinator read the Report and closed the
+Task. Ending the launch withdrew its picker revision. A new launch in
+the same pane returned the same native thread ID with a different
+binding and revision, and its tools could not use the previous placement.
+
+The Windows fixture checked the provider environment and isolated
+terminal history and files for bearer or launch-reference exposure.
+Installed Codex CLI 0.179.0 also registered both tools and published an
+eligible picker revision before the first prompt. Its exit withdrew the
+revision. Both Windows paths recorded zero connections to the loopback
+model endpoint.
+
 Server checks cover an adjacent pane, an expired Worker generation, an
 out-of-order observation, the coordinator role, ambiguous placements,
 cross-Team and cross-Member requests, and reassignment after Prepare.
-Windows Codex and Antigravity acceptance remain open.
+The Windows run passed the same SQLite authorization and seating
+regressions, along with the Worker generation and named-pipe checks.
+Antigravity acceptance remains open.
 
 ## 3. Retire the stock Codex path and qualify the release
 
