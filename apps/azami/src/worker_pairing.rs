@@ -66,7 +66,7 @@ pub(crate) async fn revoke(
         let target = CredentialTarget::new(origin, CredentialScope::Client)
             .map_err(super::worker_config_failure)?;
         CredentialStore::from_environment()
-            .resolve(&target, None, None, true)
+            .resolve(&target)
             .map_err(super::worker_config_failure)?
             .ok_or(Failure::MissingOperatorCredential)?
             .secret
@@ -188,7 +188,7 @@ pub(crate) async fn join(
         let target = CredentialTarget::new(&old_origin, CredentialScope::Worker)
             .map_err(super::worker_config_failure)?;
         let credential = store
-            .resolve(&target, None, None, false)
+            .resolve(&target)
             .map_err(|_| Failure::WorkerCredentialStore)?;
         if credential.is_none() && saved_origin.as_ref() != Some(&old_origin) {
             continue;

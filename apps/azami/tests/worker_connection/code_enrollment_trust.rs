@@ -14,7 +14,7 @@ use axum::{
 };
 use axum_server::tls_rustls::RustlsConfig;
 use azami_client::{
-    CaCertificates,
+    CaCertificates, Client, ClientError, Credential,
     code_enrollment::{
         AttemptLookup, CodeEnrollmentAttempt, CodeEnrollmentBearerProof, CodeEnrollmentCandidate,
         CodeEnrollmentClient, CodeEnrollmentProofRequest, CompleteCodeEnrollmentRequest,
@@ -324,6 +324,41 @@ async fn an_operator_enrolled_over_private_tls_can_read_teams_with_the_normal_cl
             .unwrap(),
     );
     assert_eq!(read["result"]["teams"], serde_json::json!([]));
+    let worker_bearer = "fixture-enrolled-member-exchange-worker";
+    let worker = activate_enrollment(
+        &client,
+        &server,
+        "registered-member-exchange-worker",
+        &[(EnrollmentScope::Worker, worker_bearer)],
+    )
+    .await;
+    let trusted = |credential| {
+        Client::new(origin, 4_000, credential)
+            .unwrap()
+            .with_private_ca(CaCertificates::from_pem(ca.pem.as_bytes()).unwrap())
+            .unwrap()
+    };
+    assert_eq!(
+        trusted(Credential::Client(super::BOOTSTRAP.into()))
+            .connect()
+            .await,
+        Err(ClientError::RemoteAuthenticationRejected)
+    );
+    let enrolled = trusted(Credential::Worker(worker_bearer.into()));
+    assert!(enrolled.member_credential_exchange().await.is_ok());
+    let unregistered = trusted(Credential::Worker("fixture-unknown-worker".into()));
+    assert_eq!(
+        unregistered.member_credential_exchange().await.err(),
+        Some(ClientError::RemoteAuthenticationRejected)
+    );
+    trusted(Credential::Client(candidate.into()))
+        .revoke_worker(worker.effects[0].node_id.as_deref().unwrap())
+        .await
+        .unwrap();
+    assert_eq!(
+        enrolled.member_credential_exchange().await.err(),
+        Some(ClientError::RemoteAuthenticationRejected)
+    );
     let revoked = success(
         cli()
             .args(["operator", "revoke-self"])
@@ -502,7 +537,7 @@ async fn setup_resumes_the_worker_from_active_combined_enrollment_with_an_operat
         .save(&pending.to_string().into())
         .unwrap();
     let worker = CredentialTarget::new(origin, CredentialScope::Worker).unwrap();
-    assert!(store.resolve(&worker, None, None, false).unwrap().is_none());
+    assert!(store.resolve(&worker).unwrap().is_none());
 
     let plan = success(
         azami(&home)
@@ -539,22 +574,41 @@ async fn setup_resumes_the_worker_from_active_combined_enrollment_with_an_operat
     })
     .await
     .unwrap();
-    assert_eq!(output.0.code(), Some(2), "{}", output.1);
+    assert_eq!(output.0.code(), Some(78), "{}", output.1);
     assert!(
-        output.1.contains("enrollment_credential_override"),
+        output.1.contains("legacy_operator_token_configured"),
         "{}",
         output.1
     );
-    let worker_value = store.resolve(&worker, None, None, false).unwrap().unwrap();
+    assert!(store.resolve(&worker).unwrap().is_none());
+    assert!(store.pending_enrollment(origin).unwrap().is_some());
+    let requester_home = home.clone();
+    let origin_arg = origin.clone();
+    let output = tokio::task::spawn_blocking(move || {
+        let terminal = Terminal::new();
+        let child = super::azami_command(&requester_home)
+            .env_remove("AZAMI_TOKEN")
+            .args(["--lang", "en", "login", &origin_arg, "--with-worker"])
+            .stdin(terminal.slave.try_clone().unwrap())
+            .stderr(terminal.slave.try_clone().unwrap())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        finish(child)
+    })
+    .await
+    .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let worker_value = store.resolve(&worker).unwrap().unwrap();
     assert!(worker_value.secret.expose_secret() == worker_bearer);
     assert_eq!(
         azami_config::load_worker_origin(&home.join("config/azami/worker-origin")).unwrap(),
         *origin
     );
     let operator = CredentialTarget::new(origin, CredentialScope::Client).unwrap();
-    let operator_value = store.resolve(&operator, None, None, true).unwrap().unwrap();
+    let operator_value = store.resolve(&operator).unwrap().unwrap();
     assert!(operator_value.secret.expose_secret() == operator_bearer);
-    assert!(store.pending_enrollment(origin).unwrap().is_some());
+    assert!(store.pending_enrollment(origin).unwrap().is_none());
 }
 
 #[tokio::test]

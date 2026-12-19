@@ -494,18 +494,10 @@ fn setup_handles_a_shared_pty_disconnect_during_registration_inspection() {
             assert_eq!(fs::read_to_string(settings).unwrap(), "not JSON");
         }
         let client = CredentialTarget::new(&origin, CredentialScope::Client).unwrap();
-        let selected = credentials
-            .resolve(&client, None, None, true)
-            .unwrap()
-            .unwrap();
+        let selected = credentials.resolve(&client).unwrap().unwrap();
         assert_eq!(selected.secret.expose_secret(), "fixture-operator-token");
         let worker = CredentialTarget::new(&origin, CredentialScope::Worker).unwrap();
-        assert!(
-            credentials
-                .resolve(&worker, None, None, true)
-                .unwrap()
-                .is_none()
-        );
+        assert!(credentials.resolve(&worker).unwrap().is_none());
         assert!(credentials.pending_enrollment(&origin).unwrap().is_none());
     }
 }

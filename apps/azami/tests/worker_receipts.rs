@@ -1,4 +1,10 @@
+#[path = "support/enrolled_worker.rs"]
+mod enrolled_worker;
 mod support;
+
+#[cfg(unix)]
+#[path = "support/fixture_operator.rs"]
+mod fixture_operator;
 
 use std::{
     net::TcpListener,
@@ -92,16 +98,7 @@ async fn worker_cutover_proceeds_with_only_closed_task_reservations() {
     let database_url = receipt_database_url(root.path(), None).await;
     let config = server_config(root.path().join("server.toml"), &database_url, &listeners);
     let server = listeners.start(&config).await;
-    let operator = Client::new(
-        &origin,
-        RPC_DEADLINE_MS,
-        Credential::Client("test-operator".into()),
-    )
-    .unwrap();
-    let pairing = operator.grant_worker_pairing().await.unwrap();
-    let enrollment = Client::enroll_worker(&origin, RPC_DEADLINE_MS, pairing.pairing_input)
-        .await
-        .unwrap();
+    let enrollment = enrolled_worker::register(&database_url, &origin, "test-operator").await;
     let node = enrollment.node_id;
     let run = RunId("closed-reservation-cutover".into());
     seed_delivery(&database_url, &run, &node).await;
@@ -289,16 +286,7 @@ async fn verify_accepted_hook_receipt_recovery(database_url: Option<&str>) {
     );
     drop(listeners);
     let server = ReceiptServerProcess::start(receipt_server_binary(), &initial).await;
-    let operator = Client::new(
-        &origin,
-        RPC_DEADLINE_MS,
-        Credential::Client("test-operator".into()),
-    )
-    .unwrap();
-    let pairing = operator.grant_worker_pairing().await.unwrap();
-    let enrollment = Client::enroll_worker(&origin, RPC_DEADLINE_MS, pairing.pairing_input)
-        .await
-        .unwrap();
+    let enrollment = enrolled_worker::register(&database_url, &origin, "test-operator").await;
     let runs = [
         (RunId("accepted-hook-replacement-run".into()), DELIVERY),
         (
@@ -567,16 +555,7 @@ async fn verify_oversized_codex_payload(database_url: Option<&str>) {
     let database_url = receipt_database_url(root.path(), database_url).await;
     let config = server_config(root.path().join("server.toml"), &database_url, &listeners);
     let server = listeners.start(&config).await;
-    let operator = Client::new(
-        &origin,
-        RPC_DEADLINE_MS,
-        Credential::Client("test-operator".into()),
-    )
-    .unwrap();
-    let pairing = operator.grant_worker_pairing().await.unwrap();
-    let enrollment = Client::enroll_worker(&origin, RPC_DEADLINE_MS, pairing.pairing_input)
-        .await
-        .unwrap();
+    let enrollment = enrolled_worker::register(&database_url, &origin, "test-operator").await;
     let run = RunId(format!("run:oversized-payload:{}", enrollment.node_id));
     let storage = Arc::new(Storage::connect(&database_url).await.unwrap());
     let lifecycle = RunLifecycle::new(Arc::clone(&storage));
@@ -682,6 +661,7 @@ async fn verify_oversized_codex_payload(database_url: Option<&str>) {
             })
         }));
 
+        let _saved = fixture_operator::FixtureOperator::save(root.path(), &origin, "test-operator");
         for (options, expected) in [
             (&["--lang", "en"][..], "Shorten the body"),
             (&["--lang", "ja"][..], "本文を短くしてください"),
@@ -691,7 +671,8 @@ async fn verify_oversized_codex_payload(database_url: Option<&str>) {
                 .args(options)
                 .args(["team", "show", "--operator", "--team", &run.0])
                 .env("AZAMI_SERVER_URL", &origin)
-                .env(azami_config::CLIENT_TOKEN_ENV, "test-operator")
+                .env_remove(azami_config::CLIENT_TOKEN_ENV)
+                .env("XDG_DATA_HOME", root.path().join("data"))
                 .output()
                 .await
                 .unwrap();
@@ -811,16 +792,7 @@ printf '%s\n' '{"id":2,"result":{}}'
     let database_url = receipt_database_url(root.path(), database_url).await;
     let config = server_config(root.path().join("server.toml"), &database_url, &listeners);
     let server = listeners.start(&config).await;
-    let operator = Client::new(
-        &origin,
-        RPC_DEADLINE_MS,
-        Credential::Client("test-operator".into()),
-    )
-    .unwrap();
-    let pairing = operator.grant_worker_pairing().await.unwrap();
-    let enrollment = Client::enroll_worker(&origin, RPC_DEADLINE_MS, pairing.pairing_input)
-        .await
-        .unwrap();
+    let enrollment = enrolled_worker::register(&database_url, &origin, "test-operator").await;
     let run = RunId(format!("run:begin-input-recovery:{}", enrollment.node_id));
     let storage = Arc::new(Storage::connect(&database_url).await.unwrap());
     let lifecycle = RunLifecycle::new(Arc::clone(&storage));
@@ -1118,16 +1090,7 @@ async fn verify_running_worker_replacement(database_url: Option<&str>, interrupt
     );
     drop(listeners);
     let server = ReceiptServerProcess::start(receipt_server_binary(), &initial).await;
-    let operator = Client::new(
-        &origin,
-        RPC_DEADLINE_MS,
-        Credential::Client("test-operator".into()),
-    )
-    .unwrap();
-    let pairing = operator.grant_worker_pairing().await.unwrap();
-    let enrollment = Client::enroll_worker(&origin, RPC_DEADLINE_MS, pairing.pairing_input)
-        .await
-        .unwrap();
+    let enrollment = enrolled_worker::register(&database_url, &origin, "test-operator").await;
     let node = enrollment.node_id;
     // PostgreSQL integration tests can share one Ledger.
     let run = RunId(format!("run:running-worker-replacement:{node}"));
@@ -1202,7 +1165,7 @@ async fn verify_running_worker_replacement(database_url: Option<&str>, interrupt
         assert!(
             Client::new(&origin, 500, Credential::Client("test-operator".into()))
                 .unwrap()
-                .grant_worker_pairing()
+                .connect()
                 .await
                 .is_err_and(ClientError::retry_safe)
         );
@@ -1666,16 +1629,7 @@ async fn native_hook_receipt_matches_the_canonical_id_and_preserves_the_ledger_b
     let database_url = receipt_database_url(root.path(), None).await;
     let config = server_config(root.path().join("server.toml"), &database_url, &listeners);
     let server = listeners.start(&config).await;
-    let operator = Client::new(
-        &origin,
-        RPC_DEADLINE_MS,
-        Credential::Client("test-operator".into()),
-    )
-    .unwrap();
-    let pairing = operator.grant_worker_pairing().await.unwrap();
-    let enrollment = Client::enroll_worker(&origin, RPC_DEADLINE_MS, pairing.pairing_input)
-        .await
-        .unwrap();
+    let enrollment = enrolled_worker::register(&database_url, &origin, "test-operator").await;
     let run = RunId("native-hook-run".into());
     seed_delivery(&database_url, &run, &enrollment.node_id).await;
     let client = Client::new(
@@ -1816,16 +1770,7 @@ async fn receipt_host_keeps_one_receipt_and_one_input_after_lost_reply_and_child
     let database_url = receipt_database_url(root.path(), None).await;
     let config = server_config(root.path().join("server.toml"), &database_url, &listeners);
     let server = listeners.start(&config).await;
-    let operator = Client::new(
-        &origin,
-        RPC_DEADLINE_MS,
-        Credential::Client("test-operator".into()),
-    )
-    .unwrap();
-    let pairing = operator.grant_worker_pairing().await.unwrap();
-    let enrollment = Client::enroll_worker(&origin, RPC_DEADLINE_MS, pairing.pairing_input)
-        .await
-        .unwrap();
+    let enrollment = enrolled_worker::register(&database_url, &origin, "test-operator").await;
     let run = RunId("managed-hook-replacement".into());
     seed_delivery(&database_url, &run, &enrollment.node_id).await;
     let client = Client::new(
@@ -2196,16 +2141,7 @@ async fn managed_worker_replaces_child_after_installer_disconnect_and_preserves_
     let server_config_path = server_config(root.join("server.toml"), &url, &listeners);
     let server = listeners.start(&server_config_path).await;
     stage("server ready");
-    let operator = Client::new(
-        &origin,
-        RPC_DEADLINE_MS,
-        Credential::Client("test-operator".into()),
-    )
-    .unwrap();
-    let pairing = operator.grant_worker_pairing().await.unwrap();
-    let enrollment = Client::enroll_worker(&origin, RPC_DEADLINE_MS, pairing.pairing_input)
-        .await
-        .unwrap();
+    let enrollment = enrolled_worker::register(&url, &origin, "test-operator").await;
     let target = CredentialTarget::new(&origin, CredentialScope::Worker).unwrap();
     CredentialStore::new(Some(data.join("azami/credentials")), OsKeyring)
         .save_enrollment(&target, Ok(enrollment.credential))
@@ -2442,16 +2378,7 @@ async fn verify_receipt_recovery(recovery: Recovery) {
     let database_url = receipt_database_url(root.path(), None).await;
     let original = server_config(root.path().join("original.toml"), &database_url, &listeners);
     let mut server = listeners.start(&original).await;
-    let operator = Client::new(
-        &origin,
-        RPC_DEADLINE_MS,
-        Credential::Client("test-operator".into()),
-    )
-    .unwrap();
-    let pairing = operator.grant_worker_pairing().await.unwrap();
-    let enrollment = Client::enroll_worker(&origin, RPC_DEADLINE_MS, pairing.pairing_input)
-        .await
-        .unwrap();
+    let enrollment = enrolled_worker::register(&database_url, &origin, "test-operator").await;
     let node = enrollment.node_id;
     #[cfg(unix)]
     let new_client = {
@@ -2578,7 +2505,7 @@ async fn stop_server(server: JoinHandle<std::io::Result<()>>) {
 #[cfg(unix)]
 fn load_worker(target: &CredentialTarget, directory: &Path) -> Client {
     let credential = CredentialStore::new(Some(directory.to_owned()), OsKeyring)
-        .resolve(target, None, None, false)
+        .resolve(target)
         .unwrap()
         .unwrap();
     Client::new(

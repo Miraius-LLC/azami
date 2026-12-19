@@ -1,6 +1,83 @@
+#[path = "support/fixture_operator.rs"]
+mod fixture_operator;
 mod support;
 
 use std::process::Command;
+
+#[test]
+fn retired_operator_environment_is_refused_before_configuration_or_dispatch() {
+    let fixture = ServerConfigFixture::new("retired-operator-env");
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let origin = format!("https://{}", listener.local_addr().unwrap());
+    let invoke = |args: &[&str], token: Option<&str>, json: bool| {
+        let mut command = fixture.azami();
+        command
+            .args(["--lang", "en"])
+            .env("AZAMI_SERVER_URL", &origin);
+        if json {
+            command.arg("--json");
+        }
+        if let Some(token) = token {
+            command.env("AZAMI_TOKEN", token);
+        }
+        command
+            .args(args)
+            .stdin(std::process::Stdio::null())
+            .output()
+            .unwrap()
+    };
+    let private = "private-value-for-retired-operator";
+    for token in [Some(private), Some(""), None] {
+        for args in [
+            &["--help"][..],
+            &["--version"],
+            &["skills", "show", "member"],
+        ] {
+            assert!(invoke(args, token, false).status.success(), "{args:?}");
+        }
+        for (args, unset_code) in [
+            (
+                &["team", "list", "--operator"][..],
+                "client_authentication_failed",
+            ),
+            (&["config", "explain"], ""),
+            (&["login", origin.as_str()], "enrollment_terminal_required"),
+            (
+                &["worker", "join", origin.as_str(), "--code"],
+                "enrollment_terminal_required",
+            ),
+        ] {
+            for json in [false, true] {
+                let output = invoke(args, token, json);
+                let error = String::from_utf8(output.stderr).unwrap();
+                assert!(!error.contains(private), "{error}");
+                if token.is_some() {
+                    assert_eq!(output.status.code(), Some(78), "{args:?}: {error}");
+                    assert!(output.stdout.is_empty());
+                    if json {
+                        let report: serde_json::Value = serde_json::from_str(&error).unwrap();
+                        assert_eq!(report["code"], "legacy_operator_token_configured");
+                        assert_eq!(report["retry_safe"], false);
+                        assert_eq!(report["exit_code"], 78);
+                    } else {
+                        assert!(error.starts_with("legacy_operator_token_configured:"));
+                        assert!(error.contains("retry_safe: false"));
+                    }
+                } else if unset_code.is_empty() {
+                    assert!(output.status.success(), "{error}");
+                } else {
+                    assert!(error.contains(unset_code), "{args:?}: {error}");
+                }
+            }
+        }
+    }
+    assert_eq!(
+        listener.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+    assert_eq!(std::fs::read_dir(&fixture.0).unwrap().count(), 0);
+}
 
 #[cfg(unix)]
 #[test]
@@ -2744,9 +2821,9 @@ fn noninteractive_operator_rejects_an_unsafe_saved_store() {
         .env("AZAMI_TOKEN", "fixture-token")
         .output()
         .unwrap();
-    assert!(output.status.success(), "{output:?}");
-    let result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(result["result"]["credential_source"], "environment");
+    assert_eq!(output.status.code(), Some(78), "{output:?}");
+    let result: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
+    assert_eq!(result["code"], "legacy_operator_token_configured");
 }
 
 #[cfg(unix)]
@@ -2818,6 +2895,9 @@ async fn client_entries_send_the_resolved_origin_and_unary_budget() {
             ),
         );
         fixture.write("worker.toml", "[worker]\n");
+        let _saved = (!worker).then(|| {
+            fixture_operator::FixtureOperator::save(&fixture.0, &origin, "fixture-client")
+        });
         let mut command = fixture.azami();
         if worker {
             // The explicit origin must win even if the environment input is invalid.
@@ -2825,7 +2905,6 @@ async fn client_entries_send_the_resolved_origin_and_unary_budget() {
             command.env("AZAMI_SERVER_URL", "invalid-origin");
         } else {
             command.args(["team", "close", "--operator", "--team", "fixture-run"]);
-            command.env(azami_config::CLIENT_TOKEN_ENV, "fixture-client");
         }
         let mut child = tokio::task::spawn_blocking(move || {
             let mut child = command
@@ -3062,17 +3141,17 @@ async fn operator_full_status_requires_overview_support_before_reading() {
             "xdg/azami/config.toml",
             &format!("version = 1\nserver_url = '{origin}'\n"),
         );
+        let _saved =
+            fixture_operator::FixtureOperator::save(&fixture.0, &origin, "fixture-operator");
         let mut command = fixture.azami();
-        command
-            .args([
-                "--json",
-                "team",
-                "show",
-                "--operator",
-                "--team",
-                "run:fixture",
-            ])
-            .env(azami_config::CLIENT_TOKEN_ENV, "fixture-operator");
+        command.args([
+            "--json",
+            "team",
+            "show",
+            "--operator",
+            "--team",
+            "run:fixture",
+        ]);
         let output = tokio::task::spawn_blocking(move || command.output().unwrap())
             .await
             .unwrap();
@@ -3106,17 +3185,16 @@ async fn operator_status_obeys_its_unary_deadline() {
         "xdg/azami/config.toml",
         &format!("version = 1\nserver_url = '{origin}'\n[client]\nunary_deadline_ms = 500\n"),
     );
+    let _saved = fixture_operator::FixtureOperator::save(&fixture.0, &origin, "fixture-operator");
     let mut command = fixture.azami();
-    command
-        .args([
-            "--json",
-            "team",
-            "show",
-            "--operator",
-            "--team",
-            "fixture-run",
-        ])
-        .env(azami_config::CLIENT_TOKEN_ENV, "fixture-operator");
+    command.args([
+        "--json",
+        "team",
+        "show",
+        "--operator",
+        "--team",
+        "fixture-run",
+    ]);
     let child = tokio::task::spawn_blocking(move || command.output().unwrap());
     let (connection, _) = timeout(Duration::from_secs(5), listener.accept())
         .await
@@ -3394,6 +3472,11 @@ async fn formation_reader_gate_notice_respects_the_terminal_and_json() {
     let root = tempfile::tempdir().unwrap();
     let config = root.path().join("config/azami");
     std::fs::create_dir_all(&config).unwrap();
+    let _saved = fixture_operator::FixtureOperator::save(
+        root.path(),
+        &format!("http://{address}"),
+        "formation-notice-fixture",
+    );
     let notice = "Waiting for the Azami server to respond.";
     for (json, budget, expected_notices) in [(false, 250, 0), (false, 1_600, 1), (true, 1_600, 0)] {
         std::fs::write(
@@ -3407,7 +3490,7 @@ async fn formation_reader_gate_notice_respects_the_terminal_and_json() {
             .env_clear()
             .env("HOME", root.path())
             .env("XDG_CONFIG_HOME", root.path().join("config"))
-            .env(azami_config::CLIENT_TOKEN_ENV, "formation-notice-fixture")
+            .env("XDG_DATA_HOME", root.path().join("data"))
             .args([
                 "--lang",
                 "en",
@@ -3578,7 +3661,7 @@ mod worker_connection {
             let target =
                 azami_config::CredentialTarget::new(&origin, azami_config::CredentialScope::Worker)
                     .unwrap();
-            let credential = store.resolve(&target, None, None, false).unwrap().unwrap();
+            let credential = store.resolve(&target).unwrap().unwrap();
             Client::new(&origin, 1_000, Credential::Worker(credential.secret)).unwrap()
         }
 
@@ -3699,22 +3782,23 @@ mod worker_connection {
             .await
             .unwrap();
         assert_eq!(enrolled.node_id, pairing.node_id);
-        let list = |token: &str| {
+        let saved = super::fixture_operator::FixtureOperator::save(&cli.0, &origin, OPERATOR);
+        let list = || {
             let mut process = tokio::process::Command::from(cli.azami());
             process
                 .env("AZAMI_SERVER_URL", &origin)
-                .env("AZAMI_TOKEN", token)
                 .args(["--json", "team", "list", "--operator"])
                 .kill_on_drop(true);
             process
         };
-        let allowed = list(OPERATOR).output().await.unwrap();
+        let allowed = list().output().await.unwrap();
         assert!(allowed.status.success(), "{allowed:?}");
         assert!(
             serde_json::from_slice::<serde_json::Value>(&allowed.stdout).unwrap()["result"]
                 .is_object()
         );
-        let refused = list("unknown-fixture-token").output().await.unwrap();
+        saved.replace("unknown-fixture-token");
+        let refused = list().output().await.unwrap();
         assert_eq!(refused.status.code(), Some(12), "{refused:?}");
         assert!(refused.stdout.is_empty());
         let diagnostic: serde_json::Value = serde_json::from_slice(&refused.stderr).unwrap();
@@ -3803,14 +3887,14 @@ mod worker_connection {
             .output()
             .await
             .unwrap();
-        assert!(output.status.success(), "{output:?}");
+        assert_eq!(output.status.code(), Some(78), "{output:?}");
         let output = invoke(&operator)
             .stdin(terminal.slave.try_clone().unwrap())
             .env("AZAMI_TOKEN", "synthetic-invalid-override")
             .output()
             .await
             .unwrap();
-        assert_eq!(output.status.code(), Some(12), "{output:?}");
+        assert_eq!(output.status.code(), Some(78), "{output:?}");
 
         let output = invoke(&["operator", "forget"]).output().await.unwrap();
         assert_eq!(
@@ -3834,7 +3918,7 @@ mod worker_connection {
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn fresh_origin_uses_the_new_operator_token_and_distinguishes_worker_rejection() {
+    async fn fresh_origin_uses_a_saved_operator_and_distinguishes_worker_rejection() {
         use azami_config::{
             CredentialScope, CredentialStore, CredentialTarget, ExposeSecret as _, OsKeyring,
         };
@@ -3866,20 +3950,28 @@ mod worker_connection {
                 .unwrap()
             }
         };
+        let _saved = super::fixture_operator::FixtureOperator::save(
+            &fixture.directory.0,
+            &fixture.origin,
+            OPERATOR,
+        );
         let old_token = "synthetic-operator-from-old-server";
         let output = invoke(&["team", "list", "--operator"], Some(old_token)).await;
-        assert_eq!(output.status.code(), Some(12), "{output:?}");
+        assert_eq!(output.status.code(), Some(78), "{output:?}");
         assert!(!String::from_utf8_lossy(&output.stderr).contains(old_token));
-        let output = invoke(&["config", "explain"], Some(OPERATOR)).await;
+        let output = invoke(&["config", "explain"], None).await;
         assert!(output.status.success(), "{output:?}");
         let explanation: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
         assert_eq!(
             explanation["result"]["settings"]["server_url"]["value"],
             format!("{}/", fixture.origin)
         );
-        assert_eq!(explanation["result"]["credential_source"], "environment");
+        assert!(matches!(
+            explanation["result"]["credential_source"].as_str(),
+            Some("keyring" | "protected_file")
+        ));
         assert!(!String::from_utf8_lossy(&output.stdout).contains(OPERATOR));
-        let output = invoke(&["team", "list", "--operator"], Some(OPERATOR)).await;
+        let output = invoke(&["team", "list", "--operator"], None).await;
         assert!(output.status.success(), "{output:?}");
 
         let store = CredentialStore::new(
@@ -3924,7 +4016,7 @@ mod worker_connection {
         for target in [old, selected] {
             assert!(
                 store
-                    .resolve(&target, None, None, false)
+                    .resolve(&target)
                     .unwrap()
                     .unwrap()
                     .secret
@@ -5103,9 +5195,7 @@ mod worker_connection {
                 ])
                 .args(extra);
             if as_operator {
-                command
-                    .arg("--operator")
-                    .env(azami_config::CLIENT_TOKEN_ENV, OPERATOR);
+                command.arg("--operator");
             }
             tokio::task::spawn_blocking(move || command.output().unwrap())
         };
@@ -5352,6 +5442,11 @@ mod worker_connection {
             "formation.toml",
             "version = 1\nid = 'team'\ncoordinator = 'coordinator'\n[[roles]]\nid = 'reviewer'\n[[roles]]\nid = 'coordinator'\n[[roles]]\nid = 'tester'\n",
         );
+        let _saved = super::fixture_operator::FixtureOperator::save(
+            &fixture.directory.0,
+            &fixture.origin,
+            OPERATOR,
+        );
         let server = fixture.start().await;
         let operator = Client::new(
             &fixture.origin,
@@ -5422,7 +5517,7 @@ mod worker_connection {
 
         let invoke_with_format = |json: bool, args: &[&str]| {
             let mut command = fixture.directory.azami();
-            command.env(azami_config::CLIENT_TOKEN_ENV, OPERATOR);
+
             if json {
                 command.arg("--json");
             }
@@ -5465,7 +5560,6 @@ mod worker_connection {
         let status = |args: &[&str], id: &str| {
             let mut command = fixture.directory.azami();
             command
-                .env(azami_config::CLIENT_TOKEN_ENV, OPERATOR)
                 .args(args)
                 .args(["team", "show", "--operator", "--team", id]);
             tokio::task::spawn_blocking(move || command.output().unwrap())
@@ -5855,9 +5949,7 @@ mod worker_connection {
         let next = diagnostic["next_commands"][0].as_str().unwrap();
         assert_eq!(next, inspection);
         let mut command = fixture.directory.azami();
-        command
-            .env(azami_config::CLIENT_TOKEN_ENV, OPERATOR)
-            .arg("--json");
+        command.arg("--json");
         let argv = std::process::Command::new("sh")
             .args([
                 "-c",
@@ -6679,6 +6771,11 @@ mod worker_connection {
             }
         }
         fixture.directory.write("formation.toml", &definition);
+        let _saved = super::fixture_operator::FixtureOperator::save(
+            &fixture.directory.0,
+            &fixture.origin,
+            OPERATOR,
+        );
         let started = std::time::Instant::now();
         let server = fixture.start().await;
         let ready = started.elapsed();
@@ -6833,12 +6930,13 @@ mod worker_connection {
         let invoke_with_format =
             |pane: &str, prefix: &[&str], args: &[&str], body: Option<&str>| {
                 let mut command = fixture.directory.azami();
-                if addition == Addition::Messages && ["work-a-pane", "work-b-pane"].contains(&pane)
+                if addition == Addition::Messages
+                    && ["work-a-pane", "work-b-pane"].contains(&pane)
+                    && !args.contains(&"--operator")
                 {
                     command.env("XDG_DATA_HOME", &recipient_data);
                 }
                 command
-                    .env(azami_config::CLIENT_TOKEN_ENV, OPERATOR)
                     .env("HERDR_PANE_ID", pane)
                     .env(azami_config::WORKER_PROVIDER_SOCKET_ENV, &socket)
                     .args(prefix)
@@ -11001,7 +11099,6 @@ mod worker_connection {
             drop(reader);
             let mut command = fixture.directory.azami();
             command
-                .env(azami_config::CLIENT_TOKEN_ENV, OPERATOR)
                 .env("HERDR_PANE_ID", "lead-pane")
                 .env(azami_config::WORKER_PROVIDER_SOCKET_ENV, &socket)
                 .arg("--json")
@@ -11627,7 +11724,7 @@ mod worker_connection {
 
             // A clean Operator environment has no pane context to fall back to.
             let mut cancel = fixture.directory.azami();
-            cancel.env(azami_config::CLIENT_TOKEN_ENV, OPERATOR).args([
+            cancel.args([
                 "--json",
                 "task",
                 "cancel",
@@ -11651,14 +11748,7 @@ mod worker_connection {
                 serde_json::json!([format!("azami team show --operator --team='{run}'")])
             );
             let mut inspect = fixture.directory.azami();
-            inspect.env(azami_config::CLIENT_TOKEN_ENV, OPERATOR).args([
-                "--json",
-                "team",
-                "show",
-                "--operator",
-                "--team",
-                run,
-            ]);
+            inspect.args(["--json", "team", "show", "--operator", "--team", run]);
             let output = tokio::task::spawn_blocking(move || inspect.output().unwrap())
                 .await
                 .unwrap();
@@ -11821,19 +11911,17 @@ mod worker_connection {
             let teams = async || source_ledger.read_team_directory_snapshot().await.unwrap();
             let before = teams().await;
             let mut create_team = fixture.directory.azami();
-            create_team
-                .env(azami_config::CLIENT_TOKEN_ENV, OPERATOR)
-                .args([
-                    "--json",
-                    "team",
-                    "create",
-                    "output-failure-team",
-                    "--operator",
-                    "--formation",
-                    "formation.toml",
-                    "--seat",
-                    "lead=leader@lead",
-                ]);
+            create_team.args([
+                "--json",
+                "team",
+                "create",
+                "output-failure-team",
+                "--operator",
+                "--formation",
+                "formation.toml",
+                "--seat",
+                "lead=leader@lead",
+            ]);
             let (writer, reader) = UnixStream::pair().unwrap();
             drop(reader);
             create_team.stdout(Stdio::from(OwnedFd::from(writer)));
@@ -11880,9 +11968,7 @@ mod worker_connection {
                 format!("azami team show --operator --team='{team_id}'")
             );
             let mut inspect_team = fixture.directory.azami();
-            inspect_team
-                .env(azami_config::CLIENT_TOKEN_ENV, OPERATOR)
-                .args(["--json", "team", "show", "--operator", "--team", team_id]);
+            inspect_team.args(["--json", "team", "show", "--operator", "--team", team_id]);
             let output = tokio::task::spawn_blocking(move || inspect_team.output().unwrap())
                 .await
                 .unwrap();
@@ -14017,6 +14103,11 @@ fn legacy_formation_defaults_are_rejected_before_network_dispatch() {
     fixture.write("formation.toml", "version = 1\nid = 'team'\ncoordinator = 'lead'\n[[roles]]\nid = 'lead'\n[assignment_defaults]\nacceptance = ['private fixture content']\n");
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     listener.set_nonblocking(true).unwrap();
+    let _saved = fixture_operator::FixtureOperator::save(
+        &fixture.0,
+        &format!("http://{}", listener.local_addr().unwrap()),
+        "local-fixture-credential",
+    );
     for json in [false, true] {
         let mut command = fixture.azami();
         command
@@ -14024,7 +14115,6 @@ fn legacy_formation_defaults_are_rejected_before_network_dispatch() {
                 "AZAMI_SERVER_URL",
                 format!("http://{}", listener.local_addr().unwrap()),
             )
-            .env("AZAMI_TOKEN", "local-fixture-credential")
             .args([
                 "--lang",
                 "en",
@@ -14078,6 +14168,11 @@ async fn irreversible_team_names_dispatch_inspection_only() {
             "version = 1\nserver_url = 'http://{}'\n",
             listener.local_addr().unwrap()
         ),
+    );
+    let _saved = fixture_operator::FixtureOperator::save(
+        &fixture.0,
+        &format!("http://{}", listener.local_addr().unwrap()),
+        "fixture-operator",
     );
     let methods = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     let received = methods.clone();
@@ -14133,11 +14228,11 @@ async fn irreversible_team_names_dispatch_inspection_only() {
         ],
     ] {
         let mut command = fixture.azami();
-        command
-            .env(azami_config::CLIENT_TOKEN_ENV, "fixture-operator")
-            .args(["--json", "team"])
-            .args(args)
-            .args(["--operator", "--command-id", "uncommitted-original"]);
+        command.args(["--json", "team"]).args(args).args([
+            "--operator",
+            "--command-id",
+            "uncommitted-original",
+        ]);
         let output = timeout(
             Duration::from_secs(5),
             tokio::task::spawn_blocking(move || command.output().unwrap()),

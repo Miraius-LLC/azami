@@ -832,7 +832,7 @@ async fn exercise_worker_identity(require_replacement: bool) {
             .any(|line| line.split_whitespace().last() == Some(paths.label.as_str()))
     );
     assert!(manager.inspect(&paths).unwrap().is_none());
-    assert!(store.resolve(&target, None, None, false).unwrap().is_some());
+    assert!(store.resolve(&target).unwrap().is_some());
     assert!(paths.log("stderr").exists());
     eprintln!(
         "Real isolated Worker stopped; test label absent; fixture enrollment and logs retained until temporary HOME cleanup."
