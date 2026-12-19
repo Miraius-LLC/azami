@@ -23,7 +23,7 @@ fn protected_storage_refusals_share_one_public_classification() {
 }
 
 #[test]
-fn enrollment_approval_refusal_points_to_the_initial_server_token() {
+fn enrollment_approval_refusal_distinguishes_operator_and_local_administration() {
     use azami_client::code_enrollment::{CodeEnrollmentError, Refusal};
 
     let failure = Failure::CodeEnrollment {
@@ -34,21 +34,19 @@ fn enrollment_approval_refusal_points_to_the_initial_server_token() {
         next: "azami approve".into(),
         approving: true,
     };
-    for (language, token) in [
-        (
-            Language::English,
-            "initial Operator token configured for the server",
-        ),
-        (Language::Japanese, "サーバー設定の初期 Operator トークン"),
+    for (language, enrolled) in [
+        (Language::English, "enrolled Operator"),
+        (Language::Japanese, "登録済みの Operator"),
     ] {
         let report = failure.terminal_report(language);
         assert_eq!(report.code, "code_enrollment_authority_rejected");
         assert_eq!(report.exit_code, 6);
         assert!(!report.retry_safe);
         assert_eq!(report.next_commands, ["azami approve"]);
-        for expected in [token, "AZAMI_TOKEN", "client_token_sha256"] {
+        for expected in [enrolled, "azami server admin approve"] {
             assert!(report.message.contains(expected), "{}", report.message);
         }
+        assert!(!report.message.contains("AZAMI_TOKEN"));
     }
 }
 
