@@ -436,10 +436,13 @@ workflow acceptance; those require separate disposable-provider trials before re
 
 ### Read a role guide in Antigravity CLI
 
-Ask Antigravity CLI to run `azami skills show member` and summarize the
-guide. Use `azami skills show coordinator` for the coordinator guide. The
-commands read bundled text offline. Reading a role guide grants no seat or
-credentials.
+With `azami` on your PATH, run `azami skills show member` or
+`azami skills show coordinator` directly in a regular shell. Both commands
+read the bundled guide offline. You can also ask Antigravity CLI to run one
+and summarize it. Reading a guide grants no seat or credentials.
+
+The planned manual Member workflow targets the macOS standalone Antigravity
+CLI TUI and covers Task reads and Report writes.
 
 If you want a reusable slash command, create
 `.agents/skills/azami-member-guide/SKILL.md` in your workspace with this
