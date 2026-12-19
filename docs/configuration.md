@@ -79,10 +79,11 @@ To use the same file for personal and server settings:
 
 1. Move any `listen`, `health_port`, `tls_cert`, `tls_key`, and `tls_ca` entries
    into `[server]`, preserving their values.
-2. Move any `database_url`, `client_token_sha256`, and
-   `worker_token_sha256` entries to a protected deployment file or use
-   the corresponding server environment variables `AZAMI_DATABASE_URL`,
-   `AZAMI_CLIENT_TOKEN_SHA256`, and `AZAMI_WORKER_TOKEN_SHA256`.
+2. Move `database_url` to a protected deployment file or set
+   `AZAMI_DATABASE_URL` in the Server service. Configure
+   [local enrollment administration](operations/server.md#local-enrollment-administration)
+   in the protected deployment file. Keep any legacy credential hashes
+   required by an earlier release in that deployment's protected settings.
 3. Add `version = 1` at the root. Add personal settings there as needed,
    following the versioned example above.
 4. If you moved settings to a deployment file, select it with `--config`
