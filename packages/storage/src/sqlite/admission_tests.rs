@@ -167,7 +167,13 @@ async fn baseline_matches_the_previous_schema_and_rejects_it_unchanged() {
     let before = connect(&url(&previous)).await.unwrap();
     MIGRATIONS.run(&before).await.unwrap();
     let after = connect(&url(&base)).await.unwrap();
-    migrate(&after, None).await.unwrap();
+    // Model an unconfirmed outcome where the first attempt left an empty destination.
+    compatibility::reconcile_commit(
+        Err(MigrationFailure::CommitUnconfirmed),
+        migrate_with(&after, &BASELINE_MIGRATIONS, None),
+    )
+    .await
+    .unwrap();
 
     async fn schema(pool: &SqlitePool) -> Vec<(String, String)> {
         let mut definitions: Vec<(String, String)> = sqlx::query_as(
@@ -199,6 +205,7 @@ async fn baseline_matches_the_previous_schema_and_rejects_it_unchanged() {
     }
     before.close().await;
     let original = fs::read(&previous).unwrap();
+    // Reclassify an already committed destination without simulating a transport failure.
     compatibility::reconcile_commit(
         Err(MigrationFailure::CommitUnconfirmed),
         migrate_with(&after, &BASELINE_MIGRATIONS, None),

@@ -152,7 +152,13 @@ async fn postgres_baseline_matches_the_previous_schema_and_seeds() {
     let new_url = schema_url(&base, "baseline_compare_new");
     let new = connect(&new_url).await.unwrap();
     MIGRATIONS.run(&old).await.unwrap();
-    migrate(&new, None).await.unwrap();
+    // Model an unconfirmed outcome where the first attempt left an empty destination.
+    compatibility::reconcile_commit(
+        Err(MigrationFailure::CommitUnconfirmed),
+        migrate_with(&new, &BASELINE_MIGRATIONS, None),
+    )
+    .await
+    .unwrap();
 
     fn normalized(entries: Vec<String>) -> Vec<serde_json::Value> {
         entries
@@ -164,6 +170,8 @@ async fn postgres_baseline_matches_the_previous_schema_and_seeds() {
                     // trigger's schema. Compare its binding and test projection
                     // behavior separately rather than preserving old SQL text.
                     entry[8] = serde_json::Value::Null;
+                    // Only the baseline pins the trigger function's search path.
+                    entry[10] = serde_json::Value::Null;
                 }
                 entry
             })
@@ -182,6 +190,7 @@ async fn postgres_baseline_matches_the_previous_schema_and_seeds() {
         assert_eq!(before, after);
     }
     let committed = history(&new).await;
+    // Reclassify an already committed destination without simulating a transport failure.
     compatibility::reconcile_commit(
         Err(MigrationFailure::CommitUnconfirmed),
         migrate_with(
@@ -218,6 +227,12 @@ async fn postgres_baseline_refuses_damaged_objects_and_seeds_without_writes() {
             MigrationFailure::IncompleteSchema,
         ),
         (
+            "ALTER FUNCTION azami_project_team_name() RESET search_path;
+             CREATE FUNCTION azami_project_team_name(integer) RETURNS integer LANGUAGE SQL
+             SET search_path TO pg_catalog, pg_temp AS 'SELECT $1'",
+            MigrationFailure::IncompleteSchema,
+        ),
+        (
             "DELETE FROM azami_enrollment_control",
             MigrationFailure::IncompleteSchema,
         ),
@@ -240,7 +255,7 @@ async fn postgres_baseline_refuses_damaged_objects_and_seeds_without_writes() {
             .unwrap();
         let pool = connect(&url).await.unwrap();
         migrate(&pool, None).await.unwrap();
-        sqlx::query(statement).execute(&pool).await.unwrap();
+        sqlx::raw_sql(statement).execute(&pool).await.unwrap();
         let snapshot = async || {
             let values: (i64, i64, i64) = sqlx::query_as(
                 "SELECT (SELECT count(*) FROM azami_enrollment_control),
@@ -294,8 +309,30 @@ async fn postgres_baseline_pins_target_and_ignores_shadows() {
         );
     }
     let url = schema_url(&base, "baseline_target,baseline_shadow");
-    let mut unverified = PgConnection::connect(&url).await.unwrap();
-    let original_target = LedgerTarget::resolve(&mut unverified).await.unwrap();
+    let options: PgConnectOptions = url.parse().unwrap();
+    let expected_database = options
+        .get_database()
+        .unwrap_or_else(|| options.get_username());
+    let mut unverified = options.connect().await.unwrap();
+    let other_database = format!("{expected_database}-different");
+    assert_eq!(
+        LedgerTarget::resolve(&mut unverified, &other_database)
+            .await
+            .err(),
+        Some(ConnectionFailure::InvalidSchema)
+    );
+    let original_target = LedgerTarget::resolve(&mut unverified, expected_database)
+        .await
+        .unwrap();
+    let wrong_database = LedgerTarget {
+        database: other_database,
+        ..original_target.clone()
+    };
+    let error = wrong_database.bind(&mut unverified).await.unwrap_err();
+    assert_eq!(
+        connection_failure(error, &options),
+        ConnectionFailure::InvalidSchema
+    );
     let pool = connect(&url).await.unwrap();
     migrate(&pool, None).await.unwrap();
     let mut held = pool.acquire().await.unwrap();

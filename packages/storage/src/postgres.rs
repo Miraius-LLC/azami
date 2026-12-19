@@ -244,11 +244,14 @@ pub(super) async fn connect(url: &str) -> Result<PgPool, ConnectionFailure> {
     let options: PgConnectOptions = url
         .parse()
         .map_err(|_| ConnectionFailure::InvalidConfiguration)?;
+    let database = options
+        .get_database()
+        .unwrap_or_else(|| options.get_username());
     // The pool retries connection refusals until its deadline and masks the
     // I/O cause. Use a single handshake to validate this deployment's settings.
     let classify = |error| connection_failure(error, &options);
     let mut connection = options.connect().await.map_err(classify)?;
-    let target = LedgerTarget::resolve(&mut connection).await?;
+    let target = LedgerTarget::resolve(&mut connection, database).await?;
     connection.close().await.map_err(classify)?;
     PgPoolOptions::new()
         .after_connect(move |connection, _| {
@@ -268,14 +271,20 @@ struct LedgerTarget {
 }
 
 impl LedgerTarget {
-    async fn resolve(connection: &mut PgConnection) -> Result<Self, ConnectionFailure> {
-        let (database, role, path, default): (String, String, String, bool) = sqlx::query_as(
-            "SELECT current_database()::text, current_user::text, setting, source = 'default'
-             FROM pg_catalog.pg_settings WHERE name = 'search_path'",
+    async fn resolve(
+        connection: &mut PgConnection,
+        database: &str,
+    ) -> Result<Self, ConnectionFailure> {
+        let (role, path, default): (String, String, bool) = sqlx::query_as(
+            "SELECT current_user::text, setting, source = 'default'
+             FROM pg_catalog.pg_settings
+             WHERE name = 'search_path' AND pg_catalog.current_database() = $1",
         )
-        .fetch_one(&mut *connection)
+        .bind(database)
+        .fetch_optional(&mut *connection)
         .await
-        .map_err(|_| ConnectionFailure::InvalidSchema)?;
+        .map_err(|_| ConnectionFailure::InvalidSchema)?
+        .ok_or(ConnectionFailure::InvalidSchema)?;
 
         let schema = if default && path == r#""$user", public"# {
             if Self::usable_namespace(connection, &role).await?.is_some() {
@@ -291,7 +300,7 @@ impl LedgerTarget {
             .await?
             .ok_or(ConnectionFailure::InvalidSchema)?;
         Ok(Self {
-            database,
+            database: database.to_owned(),
             schema,
             oid,
         })
@@ -359,7 +368,10 @@ impl LedgerTarget {
 fn connection_failure(error: sqlx::Error, options: &PgConnectOptions) -> ConnectionFailure {
     use ConnectionFailure as Cause;
     match error {
-        sqlx::Error::Configuration(_) => Cause::InvalidConfiguration,
+        sqlx::Error::Configuration(error) => error
+            .downcast_ref::<ConnectionFailure>()
+            .copied()
+            .unwrap_or(Cause::InvalidConfiguration),
         sqlx::Error::Tls(_) => Cause::TlsFailed,
         sqlx::Error::PoolTimedOut => Cause::Timeout,
         sqlx::Error::Database(error) => match error.code().as_deref() {
@@ -595,11 +607,7 @@ async fn validate_and_apply(
     }
     let required: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM azami_enrollment_control WHERE singleton = 1)
-         AND EXISTS(SELECT 1 FROM azami_message_body_usage WHERE team = '' AND member = '')
-         AND EXISTS (SELECT 1 FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n
-                     ON n.oid = p.pronamespace WHERE n.nspname = current_schema()
-                     AND p.proname = 'azami_project_team_name'
-                     AND p.proconfig = ARRAY['search_path=pg_catalog, pg_temp'])",
+         AND EXISTS(SELECT 1 FROM azami_message_body_usage WHERE team = '' AND member = '')",
     )
     .fetch_one(connection)
     .await

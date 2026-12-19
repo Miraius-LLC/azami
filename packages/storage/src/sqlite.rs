@@ -76,23 +76,39 @@ pub(crate) async fn migrate_with(
     deadline: Option<Instant>,
 ) -> Result<(), MigrationFailure> {
     let failed = |error| compatibility::database_failure(deadline, &error, MigrationFailure::Apply);
-    let connection =
+    let mut connection =
         compatibility::within_startup(deadline, async { pool.acquire().await.map_err(failed) })
             .await?;
     let mut lease = MigrationConnection {
-        connection,
+        connection: &mut connection,
         restore_busy_timeout: None,
     };
     let result = lease.migrate(migrations, deadline).await;
-    lease.finish(result, deadline).await
+    let result = lease.finish(result, deadline).await;
+    close_uncertain_migration_connection(connection, result).await
 }
 
-struct MigrationConnection {
+async fn close_uncertain_migration_connection(
     connection: PoolConnection<Sqlite>,
+    result: Result<(), MigrationFailure>,
+) -> Result<(), MigrationFailure> {
+    if matches!(
+        result,
+        Err(MigrationFailure::StartupTimeout | MigrationFailure::CommitUnconfirmed)
+    ) {
+        // A timed-out BEGIN may still be running on SQLite's worker.
+        // Await close so its cancellation and any rollback finish first.
+        let _ = connection.close().await;
+    }
+    result
+}
+
+struct MigrationConnection<'a> {
+    connection: &'a mut PoolConnection<Sqlite>,
     restore_busy_timeout: Option<i32>,
 }
 
-impl Drop for MigrationConnection {
+impl Drop for MigrationConnection<'_> {
     fn drop(&mut self) {
         if self.restore_busy_timeout.is_some() {
             // Cancellation or restoration failure must not leave a changed
@@ -102,7 +118,7 @@ impl Drop for MigrationConnection {
     }
 }
 
-impl MigrationConnection {
+impl MigrationConnection<'_> {
     async fn finish(
         mut self,
         result: Result<(), MigrationFailure>,
@@ -112,14 +128,12 @@ impl MigrationConnection {
             result,
             Err(MigrationFailure::StartupTimeout | MigrationFailure::CommitUnconfirmed)
         ) {
+            // Close the worker without queuing another PRAGMA behind its work.
             self.connection.close_on_drop();
-            // The SQLite worker can still be completing a cancelled request.
-            // Leave the modified handler marked so Drop closes the connection
-            // instead of waiting on that worker or returning it to the pool.
             return result;
         }
         if let Some(original) = self.restore_busy_timeout {
-            set_busy_timeout_ms(&mut self.connection, original)
+            set_busy_timeout_ms(self.connection, original)
                 .await
                 .map_err(|error| {
                     compatibility::database_failure(deadline, &error, MigrationFailure::Apply)
@@ -134,26 +148,28 @@ impl MigrationConnection {
         migrations: &Migrator,
         deadline: Option<Instant>,
     ) -> Result<(), MigrationFailure> {
-        let failed = |error| {
-            if not_a_database(&error) {
-                MigrationFailure::UnrecognizedLedger
-            } else {
-                compatibility::database_failure(deadline, &error, MigrationFailure::Apply)
-            }
-        };
+        let failed = |error| migration_connection_failure(deadline, error);
         compatibility::within_startup(deadline, async {
             if deadline.is_some() {
                 let timeout = sqlx::query_scalar("PRAGMA busy_timeout")
-                    .fetch_one(&mut *self.connection)
+                    .fetch_one(&mut **self.connection)
                     .await
                     .map_err(failed)?;
                 self.restore_busy_timeout = Some(timeout);
-                set_busy_timeout(&mut self.connection, deadline).await?;
+                set_busy_timeout(self.connection, deadline).await?;
             }
             Ok(())
         })
         .await?;
+        self.migrate_locked(migrations, deadline).await
+    }
 
+    async fn migrate_locked(
+        &mut self,
+        migrations: &Migrator,
+        deadline: Option<Instant>,
+    ) -> Result<(), MigrationFailure> {
+        let failed = |error| migration_connection_failure(deadline, error);
         // Hold the file's write lock throughout inspection and migration.
         let mut transaction = compatibility::within_startup(deadline, async {
             self.connection
@@ -191,6 +207,14 @@ impl MigrationConnection {
                 Err(failure)
             }
         }
+    }
+}
+
+fn migration_connection_failure(deadline: Option<Instant>, error: sqlx::Error) -> MigrationFailure {
+    if not_a_database(&error) {
+        MigrationFailure::UnrecognizedLedger
+    } else {
+        compatibility::database_failure(deadline, &error, MigrationFailure::Apply)
     }
 }
 
@@ -648,7 +672,122 @@ async fn sqlite_additive_startup_refuses_the_previous_image() {
 
 #[cfg(test)]
 #[tokio::test]
-async fn sqlite_startup_timeout_does_not_wait_for_busy_handler_restoration() {
+async fn sqlite_begin_timeout_waits_for_worker_rollback() {
+    use std::{
+        future::{Future, poll_fn},
+        sync::{Arc, mpsc},
+        task::Poll,
+        time::Duration,
+    };
+    use tokio::{sync::Notify, time::sleep_until};
+
+    let directory = tempfile::tempdir().unwrap();
+    let url = format!(
+        "sqlite://{}?mode=rwc",
+        directory.path().join("ledger.db").display()
+    );
+    let pool = connect(&url).await.unwrap();
+    let mut observer = SqliteConnection::connect(&url).await.unwrap();
+    let writer = observer.begin_with("BEGIN IMMEDIATE").await.unwrap();
+    let mut connection = pool.acquire().await.unwrap();
+    let original = sqlx::query_scalar("PRAGMA busy_timeout")
+        .fetch_one(&mut *connection)
+        .await
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(1);
+    set_busy_timeout(&mut connection, Some(deadline))
+        .await
+        .unwrap();
+
+    let begin_entered = Arc::new(Notify::new());
+    let rollback_entered = Arc::new(Notify::new());
+    let (release_begin, blocked_begin) = mpsc::channel();
+    let (release_rollback, blocked_rollback) = mpsc::channel();
+    {
+        let mut handle = connection.lock_handle().await.unwrap();
+        let mut first_step = Some(blocked_begin);
+        handle.set_progress_handler(1, {
+            let begin_entered = Arc::clone(&begin_entered);
+            move || {
+                if let Some(blocked) = first_step.take() {
+                    begin_entered.notify_one();
+                    let _ = blocked.recv();
+                }
+                true
+            }
+        });
+        handle.set_rollback_hook({
+            let rollback_entered = Arc::clone(&rollback_entered);
+            move || {
+                rollback_entered.notify_one();
+                let _ = blocked_rollback.recv();
+            }
+        });
+    }
+
+    let finish = async {
+        let mut lease = MigrationConnection {
+            connection: &mut connection,
+            restore_busy_timeout: Some(original),
+        };
+        // The worker hook is installed after the startup PRAGMAs so it pauses BEGIN.
+        let result = lease
+            .migrate_locked(&BASELINE_MIGRATIONS, Some(deadline))
+            .await;
+        let result = lease.finish(result, Some(deadline)).await;
+        close_uncertain_migration_connection(connection, result).await
+    };
+    tokio::pin!(finish);
+    tokio::select! {
+        result = &mut finish => panic!("migration finished before BEGIN: {result:?}"),
+        () = begin_entered.notified() => {}
+    }
+    sleep_until(deadline).await;
+    poll_fn(|cx| {
+        assert!(
+            finish.as_mut().poll(cx).is_pending(),
+            "migration returned while BEGIN was paused"
+        );
+        Poll::Ready(())
+    })
+    .await;
+
+    // Release the contending writer so the cancelled BEGIN can acquire the lock
+    // and SQLx must roll back the transaction it could not acknowledge.
+    writer.rollback().await.unwrap();
+    release_begin.send(()).unwrap();
+    tokio::select! {
+        biased;
+        result = &mut finish => panic!("migration returned before rolling back BEGIN: {result:?}"),
+        () = rollback_entered.notified() => {}
+    }
+    poll_fn(|cx| {
+        assert!(
+            finish.as_mut().poll(cx).is_pending(),
+            "migration returned during BEGIN rollback"
+        );
+        Poll::Ready(())
+    })
+    .await;
+    release_rollback.send(()).unwrap();
+    assert_eq!(finish.await, Err(MigrationFailure::StartupTimeout));
+    observer
+        .begin_with("BEGIN IMMEDIATE")
+        .await
+        .unwrap()
+        .rollback()
+        .await
+        .unwrap();
+    let objects: i64 = sqlx::query_scalar("SELECT count(*) FROM sqlite_schema")
+        .fetch_one(&mut observer)
+        .await
+        .unwrap();
+    assert_eq!(objects, 0);
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn sqlite_startup_timeout_closes_without_restoring_the_busy_handler() {
     use std::sync::{Arc, mpsc};
     use std::time::Duration;
     use tokio::sync::Notify;
@@ -694,11 +833,16 @@ async fn sqlite_startup_timeout_does_not_wait_for_busy_handler_restoration() {
             }
         });
 
-    let lease = MigrationConnection {
-        connection,
-        restore_busy_timeout: Some(original),
+    let finish = async {
+        let lease = MigrationConnection {
+            connection: &mut connection,
+            restore_busy_timeout: Some(original),
+        };
+        let result = lease
+            .finish(Err(MigrationFailure::StartupTimeout), Some(Instant::now()))
+            .await;
+        close_uncertain_migration_connection(connection, result).await
     };
-    let finish = lease.finish(Err(MigrationFailure::StartupTimeout), Some(Instant::now()));
     let outcome = timeout(Duration::from_secs(3), async {
         tokio::select! {
             biased;

@@ -6028,6 +6028,36 @@ mod worker_connection {
     }
 
     #[cfg(unix)]
+    #[tokio::test]
+    #[ignore = "requires the disposable PostgreSQL service supplied by CI"]
+    async fn postgres_new_ledger_connections_bind_once() {
+        use tracing::Instrument as _;
+        use tracing_subscriber::prelude::*;
+
+        let url = azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_URL").unwrap();
+        let sql = SqlExchanges::default();
+        let subscriber = tracing_subscriber::registry().with(sql.clone());
+        let _subscriber = tracing::subscriber::set_default(subscriber);
+
+        // Each new pool's initial checkout opens a distinct physical connection.
+        for _ in 0..2 {
+            sql.start("connect");
+            let storage = azami_storage::Storage::connect(&url)
+                .instrument(tracing::info_span!("ledger_api"))
+                .await
+                .unwrap();
+            assert!(storage.is_reachable().await);
+        }
+
+        let counts = sql.0.lock().unwrap();
+        let binds = counts
+            .iter()
+            .map(|count| count.connection_binds)
+            .collect::<Vec<_>>();
+        assert_eq!(binds, [1, 1]);
+    }
+
+    #[cfg(unix)]
     #[derive(Clone, Default)]
     struct SqlExchanges(std::sync::Arc<std::sync::Mutex<Vec<CommandSql>>>);
 

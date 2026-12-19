@@ -48,7 +48,7 @@ WITH ledger_relations AS (
     UNION ALL
     SELECT jsonb_build_array('trigger', c.relname, t.tgname, t.tgenabled, t.tgtype,
         replace(pg_get_triggerdef(t.oid), format('%I.', current_schema()), ''), p.proname,
-        p.pronamespace = c.relnamespace, p.prosrc, p.prosecdef)
+        p.pronamespace = c.relnamespace, p.prosrc, p.prosecdef, p.proconfig)
     FROM ledger_relations c
     JOIN pg_catalog.pg_trigger t ON t.tgrelid = c.oid AND NOT t.tgisinternal
     JOIN pg_catalog.pg_proc p ON p.oid = t.tgfoid
