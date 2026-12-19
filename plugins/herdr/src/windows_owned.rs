@@ -212,6 +212,8 @@ use tokio::{
 
 type Panes = BTreeMap<String, OwnedLaunch>;
 const CHECK_BUDGET: Duration = Duration::from_millis(500);
+// Herdr can return its cached shell-only process snapshot for this long.
+const HERDR_FOREGROUND_CACHE_INTERVAL: Duration = Duration::from_millis(250);
 
 /// A foreground Windows provider that reports verified owned launches only.
 pub struct WindowsOwnedHost {
@@ -274,9 +276,7 @@ impl WindowsOwnedHost {
             provider: Process::open(provider.0)?,
             tool: self.verify_azami(&tool)?,
         }));
-        if !verifier.verify().await {
-            return Err(denied());
-        }
+        verify_initial(|| verifier.0.verify()).await?;
         let owner_process = &verifier.0.owner;
         {
             let mut used = self.used.lock().expect("owned launch registrations");
@@ -344,8 +344,22 @@ impl OwnedLaunchVerifier {
     pub async fn verify(&self) -> bool {
         timeout(CHECK_BUDGET, self.0.verify())
             .await
-            .is_ok_and(|result| result.is_ok())
+            .is_ok_and(|result| result.is_ok_and(|foreground| foreground))
     }
+}
+
+async fn verify_initial(mut check: impl AsyncFnMut() -> io::Result<bool>) -> io::Result<()> {
+    timeout(CHECK_BUDGET, async {
+        if check().await? {
+            return Ok(());
+        }
+        sleep(HERDR_FOREGROUND_CACHE_INTERVAL).await;
+        if !check().await? {
+            return Err(denied());
+        }
+        Ok(())
+    })
+    .await?
 }
 
 #[derive(Deserialize)]
@@ -373,8 +387,17 @@ struct Foreground {
     pid: u32,
 }
 
+impl PaneProcessInfo {
+    fn provider_is_foreground(&self, provider: u32) -> bool {
+        self.foreground_processes
+            .iter()
+            .any(|entry| entry.pid == provider)
+    }
+}
+
 impl Ownership {
-    async fn verify(&self) -> io::Result<()> {
+    // Ok(false) means that every check except foreground membership passed.
+    async fn verify(&self) -> io::Result<bool> {
         let mut pipe = connect(&self.herdr, self.herdr_image)?;
         let herdr = Process::peer(&pipe)?;
         let generation = (herdr.pid, herdr.birth);
@@ -395,11 +418,6 @@ impl Ownership {
         if reply.id != "owned-pane"
             || reply.result.kind != "pane_process_info"
             || info.pane_id != self.pane.0
-            || !info
-                .foreground_processes
-                .iter()
-                .any(|entry| entry.pid == self.provider.pid)
-            || !herdr.running()
             || self.owner.image()? != self.azami_image
             || self.tool.image()? != self.azami_image
             || self.provider.image()? != self.provider_image
@@ -419,10 +437,11 @@ impl Ownership {
             .windows(2)
             .all(|pair| descends(&parents, pair[1], pair[0]))
             || !ids.iter().all(|process| process.running())
+            || !herdr.running()
         {
             return Err(denied());
         }
-        Ok(())
+        Ok(info.provider_is_foreground(self.provider.pid))
     }
 }
 
@@ -524,6 +543,48 @@ impl WorkerHost for WindowsOwnedHost {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tokio::time::Instant;
+
+    async fn verify_initial_foreground(first: u32, second: u32) -> io::Result<()> {
+        const PROVIDER: u32 = 20;
+        let started = Instant::now();
+        let mut snapshots = [first, second].into_iter();
+        let result = verify_initial(async || {
+            let pid = snapshots.next().expect("at most two foreground checks");
+            let info = PaneProcessInfo {
+                pane_id: "fixture-pane".into(),
+                shell_pid: 10,
+                foreground_processes: vec![Foreground { pid }],
+            };
+            Ok(info.provider_is_foreground(PROVIDER))
+        })
+        .await;
+        assert_eq!(snapshots.len(), 0, "one fresh foreground check is required");
+        assert!(started.elapsed() >= HERDR_FOREGROUND_CACHE_INTERVAL);
+        assert!(started.elapsed() < CHECK_BUDGET);
+        result
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn initial_verification_accepts_provider_after_cached_shell() {
+        verify_initial_foreground(10, 20).await.unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn initial_verification_refuses_provider_still_absent_after_refresh() {
+        assert_eq!(
+            verify_initial_foreground(10, 10).await.unwrap_err().kind(),
+            io::ErrorKind::PermissionDenied
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn initial_verification_refuses_other_mismatches_immediately() {
+        let started = Instant::now();
+        let result = verify_initial(async || Err(denied())).await;
+        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+        assert_eq!(started.elapsed(), Duration::ZERO);
+    }
 
     #[tokio::test]
     async fn matching_pipe_endpoints_pin_the_same_process_and_image() {
