@@ -1199,6 +1199,23 @@ struct ClaudeForeground {
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
+impl ClaudeForeground {
+    fn confirm(mut self, mut latest: Self) -> Result<Self, NativeRouteRejection> {
+        if latest.herdr != self.herdr {
+            // Delivery can still use the verified Claude socket. Reconnect
+            // has no Herdr generation when the foreground reads disagree.
+            self.herdr = None;
+            latest.herdr = None;
+        }
+        if self == latest {
+            Ok(self)
+        } else {
+            Err(NativeRouteRejection::ForegroundChanged)
+        }
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(crate) struct ClaudeObservation {
     pub(crate) identity: NativeSessionIdentity,
     foreground: ClaudeForeground,
@@ -1287,7 +1304,7 @@ async fn resolve_claude_at(
         .map_err(|_| Rejection::WorkerIdentityUnavailable)?
         .uid();
 
-    let mut observed = claude_foreground(herdr, target, root, uid).await?;
+    let observed = claude_foreground(herdr, target, root, uid).await?;
     let pid = observed.pid;
     let (config, registration, modified) = tokio::task::spawn_blocking(move || {
         let config = process_config(pid).ok_or(Rejection::ObservationUnavailable)?;
@@ -1322,16 +1339,7 @@ async fn resolve_claude_at(
     } else {
         None
     };
-    let mut confirmed = claude_foreground(herdr, target, root, uid).await?;
-    if confirmed.herdr != observed.herdr {
-        // Delivery can still use the verified Claude socket. Reconnect has
-        // no Herdr generation when the foreground reads disagree.
-        observed.herdr = None;
-        confirmed.herdr = None;
-    }
-    if confirmed != observed {
-        return Err(Rejection::ForegroundChanged);
-    }
+    let observed = observed.confirm(claude_foreground(herdr, target, root, uid).await?)?;
     let path = observed.path.clone();
     let confirmed = tokio::task::spawn_blocking(move || {
         let (confirmed, modified) = read_claude_registration(&config, pid, uid)?;
@@ -1602,6 +1610,37 @@ mod tests {
     use azami_plugin::{SessionId, TargetId};
 
     use super::*;
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn reconnect_drops_peer_evidence_when_herdr_changes_between_foreground_reads() {
+        use crate::observation::HerdrPeer;
+
+        let foreground = |herdr_pid| ClaudeForeground {
+            herdr: Some(HerdrPeer {
+                uid: 42,
+                pid: herdr_pid,
+                start: NonZeroU64::MIN,
+            }),
+            pid: 100,
+            generation: NonZeroU64::MIN,
+            path: None,
+        };
+        assert!(
+            foreground(1)
+                .confirm(foreground(1))
+                .unwrap()
+                .herdr
+                .is_some()
+        );
+        assert!(
+            foreground(1)
+                .confirm(foreground(2))
+                .unwrap()
+                .herdr
+                .is_none()
+        );
+    }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
