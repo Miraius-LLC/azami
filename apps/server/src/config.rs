@@ -15,17 +15,11 @@ const DEFAULT_HEALTH_PORT: u16 = 7421;
 pub(crate) const DEFAULT_DATABASE_URL: &str = "sqlite://azami.db?mode=rwc";
 pub(crate) type TokenHash = [u8; 32];
 
-#[derive(Clone, Copy, Default)]
-pub(crate) struct TokenHashes {
-    pub(crate) client: Option<TokenHash>,
-    pub(crate) worker: Option<TokenHash>,
-}
-
-impl TokenHashes {
-    pub(crate) fn is_empty(&self) -> bool {
-        self.client.is_none() && self.worker.is_none()
-    }
-}
+#[derive(Debug, thiserror::Error)]
+#[error(
+    "Static Client and Worker credentials are retired. Remove client_token_sha256, worker_token_sha256, and worker_pairing_link_ttl_ms, unset AZAMI_CLIENT_TOKEN_SHA256 and AZAMI_WORKER_TOKEN_SHA256, then register with approval codes."
+)]
+struct RetiredStaticCredentials;
 
 fn parse_token_hash(value: Option<String>) -> io::Result<Option<TokenHash>> {
     value
@@ -49,7 +43,6 @@ pub struct Config {
     pub(crate) database_url: Option<SecretString>,
     pub(crate) tls: Option<(PathBuf, PathBuf)>,
     tls_ca: Option<PathBuf>,
-    pub(crate) token_hashes: TokenHashes,
     enrollment_code_key: Option<TokenHash>,
     pub(crate) enrollment_admin: Option<EnrollmentAdmin>,
     pub(crate) enrollment_recovery_required: bool,
@@ -173,10 +166,7 @@ impl Config {
     }
 
     pub(crate) fn enrollment_authority(&self) -> Option<TokenHash> {
-        match &self.enrollment_admin {
-            Some(admin) => Some(admin.bootstrap),
-            None => self.token_hashes.client,
-        }
+        self.enrollment_admin.as_ref().map(|admin| admin.bootstrap)
     }
 
     /// Whether the original server environment supplied the Ledger URL.
@@ -218,17 +208,15 @@ impl Config {
             (None, None) => None,
             _ => return Err(invalid("Configure both the TLS certificate and key")),
         };
-        let client_token = env("AZAMI_CLIENT_TOKEN_SHA256")?.or(file.client_token_sha256);
-        let worker_token = env("AZAMI_WORKER_TOKEN_SHA256")?.or(file.worker_token_sha256);
-        let token_hashes = TokenHashes {
-            client: parse_token_hash(client_token)?,
-            worker: parse_token_hash(worker_token)?,
-        };
-        if let (Some(client), Some(worker)) = (token_hashes.client, token_hashes.worker)
-            && client == worker
+        if env("AZAMI_CLIENT_TOKEN_SHA256")?.is_some()
+            || env("AZAMI_WORKER_TOKEN_SHA256")?.is_some()
+            || file.client_token_sha256.is_some()
+            || file.worker_token_sha256.is_some()
+            || file.worker_pairing_link_ttl_ms.is_some()
         {
-            return Err(invalid(
-                "Configure separate client and worker bearer tokens",
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                RetiredStaticCredentials,
             ));
         }
         let enrollment_admin = file.enrollment_admin.map(|admin| {
@@ -243,9 +231,6 @@ impl Config {
             }
             let bootstrap = parse_token_hash(Some(admin.bootstrap_sha256))?
                 .ok_or_else(|| invalid("Set enrollment_admin.bootstrap_sha256"))?;
-            if [token_hashes.client, token_hashes.worker].contains(&Some(bootstrap)) {
-                return Err(invalid("Use a different bootstrap authority from the legacy Client and Worker credentials"));
-            }
             Ok(EnrollmentAdmin {
                 #[cfg(any(target_os = "linux", target_os = "macos"))]
                 runtime_directory: admin.runtime_directory,
@@ -271,11 +256,6 @@ impl Config {
                 "Configure enrollment_admin for short-code enrollment or recovery",
             ));
         }
-        if enrollment_recovery_required && token_hashes.worker.is_some() {
-            return Err(invalid(
-                "Remove the static Worker token before starting enrollment recovery",
-            ));
-        }
         let database_url_override = env("AZAMI_DATABASE_URL")?;
         let database_url_from_environment = database_url_override.is_some();
         let database_url = database_url_override
@@ -286,11 +266,10 @@ impl Config {
             Some("1") => true,
             Some(_) => return Err(invalid("AZAMI_REQUIRE_POSTGRES must be 0 or 1")),
         };
-        let credential_lifetimes = ServerCredentialLifetimes::resolve(
-            file.member_credential_ttl_ms,
-            file.worker_pairing_link_ttl_ms,
-        )
-        .ok_or_else(|| invalid("A server credential lifetime is outside its supported range"))?;
+        let credential_lifetimes =
+            ServerCredentialLifetimes::resolve(file.member_credential_ttl_ms).ok_or_else(|| {
+                invalid("The Member credential lifetime is outside its supported range")
+            })?;
         Ok(Self {
             deployment_file: None,
             database_url_from_environment,
@@ -302,7 +281,6 @@ impl Config {
             database_url,
             tls,
             tls_ca: file.tls_ca,
-            token_hashes,
             enrollment_code_key,
             enrollment_admin,
             enrollment_recovery_required,
@@ -363,11 +341,9 @@ mod tests {
             .unwrap()
             .credential_lifetimes();
         assert_eq!(defaults.member_credential().as_secs(), 30 * 60);
-        assert_eq!(defaults.worker_pairing_link().as_secs(), 20 * 60);
 
         let file = ServerFileConfig {
             member_credential_ttl_ms: Some(1000),
-            worker_pairing_link_ttl_ms: Some(2000),
             ..ServerFileConfig::default()
         };
         let config = Config::resolve(file, None, None, |_| Ok(None)).unwrap();
@@ -377,13 +353,6 @@ mod tests {
                 .member_credential()
                 .as_millis(),
             1000
-        );
-        assert_eq!(
-            config
-                .credential_lifetimes()
-                .worker_pairing_link()
-                .as_millis(),
-            2000
         );
 
         for file in [
@@ -429,14 +398,7 @@ mod tests {
         let system = directory.join("system.toml");
         let user = directory.join("user.toml");
         let deployment = directory.join("deployment.toml");
-        let token = "ab".repeat(32);
-        std::fs::write(
-            &system,
-            format!(
-                "listen = 'localhost:7100'\nhealth_port = 7101\nclient_token_sha256 = '{token}'"
-            ),
-        )
-        .unwrap();
+        std::fs::write(&system, "listen = 'localhost:7100'\nhealth_port = 7101").unwrap();
         std::fs::write(
             &user,
             "version = 1\nlang = 'ja'\n[server]\nlisten = '127.0.0.1:7200'",
@@ -461,7 +423,6 @@ mod tests {
         .unwrap();
         assert_eq!(config.listen, "localhost:7400");
         assert_eq!(config.health_port, 7101);
-        assert_eq!(config.token_hashes.client, Some([0xab; 32]));
         assert_eq!(
             config
                 .credential_lifetimes()
@@ -489,6 +450,37 @@ mod tests {
             std::fs::remove_file(path).unwrap();
         }
         std::fs::remove_dir(directory).unwrap();
+    }
+
+    #[test]
+    fn static_credentials_are_rejected_without_exposing_their_values() {
+        for name in ["AZAMI_CLIENT_TOKEN_SHA256", "AZAMI_WORKER_TOKEN_SHA256"] {
+            for value in ["", "fixture-private-value"] {
+                let result = Config::resolve(ServerFileConfig::default(), None, None, |key| {
+                    Ok((key == name).then(|| value.to_owned()))
+                });
+                let error = result.err().expect("retired settings must fail");
+                assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+                assert!(error.get_ref().unwrap().is::<RetiredStaticCredentials>());
+                assert!(!error.to_string().contains("fixture-private-value"));
+            }
+        }
+        for file in [
+            ServerFileConfig {
+                client_token_sha256: Some("fixture-private-value".into()),
+                ..ServerFileConfig::default()
+            },
+            ServerFileConfig {
+                worker_token_sha256: Some("fixture-private-value".into()),
+                ..ServerFileConfig::default()
+            },
+        ] {
+            let error = Config::resolve(file, None, None, |_| Ok(None))
+                .err()
+                .unwrap();
+            assert!(error.get_ref().unwrap().is::<RetiredStaticCredentials>());
+            assert!(!error.to_string().contains("fixture-private-value"));
+        }
     }
 
     #[test]

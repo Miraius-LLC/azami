@@ -1,4 +1,4 @@
-use std::{cell::RefCell, io::Cursor};
+use std::cell::RefCell;
 #[cfg(unix)]
 use std::{
     fs,
@@ -6,12 +6,11 @@ use std::{
 };
 
 use azami_config::{
-    ConfigExplanation, CredentialError, CredentialKeyring, CredentialScope, CredentialSource,
-    CredentialStore, CredentialTarget, ExposeSecret, KeyringError, SecretString,
-    credential_directory,
+    ConfigExplanation, CredentialKeyring, CredentialScope, CredentialSource, CredentialStore,
+    CredentialTarget, ExposeSecret, KeyringError, SecretString, credential_directory,
 };
 #[cfg(unix)]
-use azami_config::{EnrollmentRejected, RemovalStatus};
+use azami_config::{CredentialError, EnrollmentRejected, RemovalStatus};
 
 const ORIGIN: &str = "https://example.test";
 const ORIGINAL: &str = "test-credential-original";
@@ -130,18 +129,14 @@ fn forget_client_clears_both_backends_without_touching_other_credentials() {
         .unwrap();
     headless.save_client(ORIGIN, ORIGINAL.into()).unwrap();
     assert_eq!(
-        store
-            .resolve(&client, None, None, true)
-            .unwrap()
-            .unwrap()
-            .source,
+        store.resolve(&client).unwrap().unwrap().source,
         CredentialSource::Keyring
     );
     for _ in 0..2 {
         assert!(store.forget_client(ORIGIN).unwrap().confirmed());
-        assert!(store.resolve(&client, None, None, true).unwrap().is_none());
-        assert!(store.resolve(&other, None, None, true).unwrap().is_some());
-        assert!(store.resolve(&worker, None, None, false).unwrap().is_some());
+        assert!(store.resolve(&client).unwrap().is_none());
+        assert!(store.resolve(&other).unwrap().is_some());
+        assert!(store.resolve(&worker).unwrap().is_some());
     }
 }
 
@@ -162,7 +157,7 @@ fn unavailable_keyring_is_reported_even_when_forget_removes_the_protected_file()
     assert_eq!(result.protected_file, RemovalStatus::Cleared);
     assert!(
         store
-            .resolve(&target(CredentialScope::Client), None, None, true)
+            .resolve(&target(CredentialScope::Client))
             .unwrap()
             .is_none()
     );
@@ -191,13 +186,8 @@ fn keyring_recovery_clears_the_fallback_after_a_confirmed_save() {
             .source,
         CredentialSource::ProtectedFile
     );
-    let resolve = |store: &CredentialStore<FakeKeyring>| {
-        store
-            .resolve(&client, None, None, true)
-            .unwrap()
-            .unwrap()
-            .secret
-    };
+    let resolve =
+        |store: &CredentialStore<FakeKeyring>| store.resolve(&client).unwrap().unwrap().secret;
     assert_eq!(resolve(&unavailable).expose_secret(), replacement);
     assert_eq!(resolve(&available).expose_secret(), ORIGINAL);
     let newest = "fixture-keyring-refresh";
@@ -205,12 +195,7 @@ fn keyring_recovery_clears_the_fallback_after_a_confirmed_save() {
     assert_eq!(saved.source, CredentialSource::Keyring);
     assert_eq!(saved.protected_file_cleanup, Some(RemovalStatus::Cleared));
     assert_eq!(resolve(&available).expose_secret(), newest);
-    assert!(
-        unavailable
-            .resolve(&client, None, None, true)
-            .unwrap()
-            .is_none()
-    );
+    assert!(unavailable.resolve(&client).unwrap().is_none());
 }
 
 #[cfg(unix)]
@@ -227,7 +212,7 @@ fn confirmed_keyring_save_reports_an_unsafe_fallback_as_unconfirmed() {
         Some(RemovalStatus::Unconfirmed)
     );
     let credential = store
-        .resolve(&target(CredentialScope::Client), None, None, true)
+        .resolve(&target(CredentialScope::Client))
         .unwrap()
         .unwrap();
     assert_eq!(credential.secret.expose_secret(), ORIGINAL);
@@ -257,7 +242,7 @@ fn successful_keyring_write_keeps_the_fallback_when_read_access_is_denied() {
         Some(RemovalStatus::Unconfirmed)
     );
     let selected = store
-        .resolve(&target(CredentialScope::Client), None, None, true)
+        .resolve(&target(CredentialScope::Client))
         .unwrap()
         .unwrap();
     assert_eq!(selected.source, CredentialSource::ProtectedFile);
@@ -283,7 +268,7 @@ fn unconfirmed_keyring_save_keeps_the_existing_fallback() {
         Err(CredentialError::Keyring(KeyringError::WriteUnconfirmed))
     ));
     let fallback = headless
-        .resolve(&target(CredentialScope::Client), None, None, true)
+        .resolve(&target(CredentialScope::Client))
         .unwrap()
         .unwrap();
     assert_eq!(fallback.secret.expose_secret(), ORIGINAL);
@@ -317,7 +302,7 @@ fn forget_client_attempts_keyring_even_when_protected_file_is_unsafe() {
     assert_eq!(result.keyring, RemovalStatus::Cleared);
     assert_eq!(result.protected_file, RemovalStatus::Unconfirmed);
     fs::remove_file(directory).unwrap();
-    assert!(store.resolve(&client, None, None, true).unwrap().is_none());
+    assert!(store.resolve(&client).unwrap().is_none());
 }
 
 #[cfg(unix)]
@@ -436,7 +421,7 @@ fn disposable_native_credential_round_trip() {
             store.save_enrollment(&old, Ok(ORIGINAL.into())).unwrap(),
             source
         );
-        assert!(store.resolve(&new, None, None, true).unwrap().is_none());
+        assert!(store.resolve(&new).unwrap().is_none());
         assert_eq!(
             store
                 .save_enrollment(&new, Ok("fixture-replacement".into()))
@@ -469,12 +454,12 @@ fn disposable_native_credential_round_trip() {
                 .unwrap()
                 .success()
         );
-        let loaded = store.resolve(&new, None, None, true).unwrap().unwrap();
+        let loaded = store.resolve(&new).unwrap().unwrap();
         assert_eq!(loaded.source, source);
         assert!(loaded.secret.expose_secret() == OVERWRITTEN);
     } else {
         for (target, expected) in [(&old, ORIGINAL), (&new, "fixture-replacement")] {
-            let loaded = store.resolve(target, None, None, true).unwrap().unwrap();
+            let loaded = store.resolve(target).unwrap().unwrap();
             assert_eq!(loaded.source, source);
             assert!(loaded.secret.expose_secret() == expected);
         }
@@ -492,67 +477,32 @@ fn target(scope: CredentialScope) -> CredentialTarget {
 }
 
 #[test]
-fn client_uses_requested_stdin_then_environment_then_interactive_storage() {
+fn client_uses_saved_credentials_for_the_exact_origin() {
     let root = tempfile::tempdir().unwrap();
     let directory = credential_directory(Some(root.path()), None).unwrap();
     let store = CredentialStore::new(Some(directory.clone()), FakeKeyring::default());
     let target = target(CredentialScope::Client);
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     assert_eq!(
         store.save_enrollment(&target, Ok(ORIGINAL.into())).unwrap(),
         CredentialSource::Keyring
     );
     assert!(!directory.exists());
 
-    let mut stdin = Cursor::new(b"test-stdin\n");
-    let selected = store
-        .resolve(
-            &target,
-            Some(&mut stdin),
-            Some("test-environment".into()),
-            true,
-        )
-        .unwrap()
-        .unwrap();
-    assert_eq!(selected.source, CredentialSource::StandardInput);
-    assert_eq!(selected.secret.expose_secret(), "test-stdin");
-    let selected = store
-        .resolve(&target, None, Some("test-environment".into()), false)
-        .unwrap()
-        .unwrap();
-    assert_eq!(selected.source, CredentialSource::Environment);
-    assert_eq!(selected.secret.expose_secret(), "test-environment");
-    assert!(store.resolve(&target, None, None, false).unwrap().is_none());
     #[cfg(any(unix, windows))]
     {
-        let selected = store.resolve(&target, None, None, true).unwrap().unwrap();
+        let selected = store.resolve(&target).unwrap().unwrap();
         assert_eq!(selected.source, CredentialSource::Keyring);
         assert_eq!(selected.secret.expose_secret(), ORIGINAL);
         assert!(!format!("{selected:?}").contains(ORIGINAL));
         let different =
             CredentialTarget::new("https://other.example.test", CredentialScope::Client).unwrap();
-        assert!(
-            store
-                .resolve(&different, None, None, true)
-                .unwrap()
-                .is_none()
-        );
+        assert!(store.resolve(&different).unwrap().is_none());
     }
     #[cfg(not(any(unix, windows)))]
     assert!(matches!(
-        store.resolve(&target, None, None, true),
+        store.resolve(&target),
         Err(CredentialError::ProtectedStorageUnsupported)
-    ));
-
-    let mut invalid = Cursor::new(b"\n");
-    assert!(matches!(
-        store.resolve(
-            &target,
-            Some(&mut invalid),
-            Some("test-environment".into()),
-            true
-        ),
-        Err(CredentialError::InvalidToken)
     ));
 }
 
@@ -575,31 +525,18 @@ fn workers_and_headless_clients_use_the_default_owner_only_store() {
             store.save_enrollment(&target, Ok(token.into())).unwrap(),
             CredentialSource::ProtectedFile,
         );
-        let selected = store.resolve(&target, None, None, true).unwrap().unwrap();
+        let selected = store.resolve(&target).unwrap().unwrap();
         assert_eq!(selected.secret.expose_secret(), token);
         assert_eq!(selected.source, CredentialSource::ProtectedFile);
     }
     let worker = target(CredentialScope::Worker);
     let canonical_equivalent =
         CredentialTarget::new("https://EXAMPLE.test:443/", CredentialScope::Worker).unwrap();
-    let selected = store
-        .resolve(
-            &canonical_equivalent,
-            None,
-            Some("test-client-environment".into()),
-            false,
-        )
-        .unwrap()
-        .unwrap();
+    let selected = store.resolve(&canonical_equivalent).unwrap().unwrap();
     assert_eq!(selected.secret.expose_secret(), "test-worker");
     let different =
         CredentialTarget::new("https://other.example.test", CredentialScope::Worker).unwrap();
-    assert!(
-        store
-            .resolve(&different, None, None, true)
-            .unwrap()
-            .is_none()
-    );
+    assert!(store.resolve(&different).unwrap().is_none());
     let fresh_origin =
         CredentialTarget::new("https://second.example.test", CredentialScope::Client).unwrap();
     store
@@ -607,7 +544,7 @@ fn workers_and_headless_clients_use_the_default_owner_only_store() {
         .unwrap();
     assert_eq!(
         store
-            .resolve(&worker, None, None, false)
+            .resolve(&worker)
             .unwrap()
             .unwrap()
             .secret
@@ -654,7 +591,7 @@ fn rejected_enrollment_keeps_the_saved_file_and_replacement_is_atomic() {
     ));
     assert_eq!(
         store
-            .resolve(&target, None, None, false)
+            .resolve(&target)
             .unwrap()
             .unwrap()
             .secret
@@ -687,13 +624,13 @@ fn refuses_unsafe_files_and_never_follows_a_symlink() {
         .path();
     fs::set_permissions(&path, fs::Permissions::from_mode(0o640)).unwrap();
     assert!(matches!(
-        store.resolve(&target, None, None, false),
+        store.resolve(&target),
         Err(CredentialError::UnsafeFile)
     ));
     fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
     fs::set_permissions(&directory, fs::Permissions::from_mode(0o750)).unwrap();
     assert!(matches!(
-        store.resolve(&target, None, None, false),
+        store.resolve(&target),
         Err(CredentialError::UnsafeFile)
     ));
     fs::set_permissions(&directory, fs::Permissions::from_mode(0o700)).unwrap();
@@ -702,7 +639,7 @@ fn refuses_unsafe_files_and_never_follows_a_symlink() {
     fs::rename(&path, &outside).unwrap();
     symlink(&outside, &path).unwrap();
     assert!(matches!(
-        store.resolve(&target, None, None, false),
+        store.resolve(&target),
         Err(CredentialError::UnsafeFile)
     ));
     assert!(matches!(
@@ -738,10 +675,7 @@ fn native_linux_without_a_session_keyring_uses_the_default_file() {
             CredentialSource::ProtectedFile
         );
         let reopened = CredentialStore::from_environment();
-        let saved = reopened
-            .resolve(&target, None, None, true)
-            .unwrap()
-            .unwrap();
+        let saved = reopened.resolve(&target).unwrap().unwrap();
         assert_eq!(saved.source, CredentialSource::ProtectedFile);
         assert_eq!(saved.secret.expose_secret(), ORIGINAL);
         return;

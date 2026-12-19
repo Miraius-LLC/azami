@@ -7,6 +7,43 @@ use crate::{
     ledger::{LedgerConnection, append_worker_event_in_write, read_run_events_through},
 };
 
+/// Seed a fixed Node for tests of post-enrollment behavior. Router tests
+/// that exercise registration itself use the actual enrollment transaction.
+/// # Errors
+/// Returns an error if the fixture cannot insert the registered Node.
+pub async fn seed_enrolled_worker(
+    storage: &Storage,
+    node: &str,
+    origin: &str,
+    digest: &[u8; 32],
+) -> Result<(), LedgerError> {
+    let mut tx = storage.begin_ledger_write().await?;
+    let inserted = async {
+        crate::code_enrollment::db::reserve(&mut tx, digest, None).await?;
+        crate::workers::insert_enrolled_worker(&mut tx, node, origin, digest).await
+    }
+    .await;
+    tx.finish(inserted).await
+}
+
+/// Seed a registered Client for tests of post-enrollment behavior.
+/// # Errors
+/// Returns an error if the fixture cannot insert the registered credential.
+pub async fn seed_enrolled_client(
+    storage: &Storage,
+    client_id: &str,
+    origin: &str,
+    digest: &[u8; 32],
+) -> Result<(), LedgerError> {
+    let mut tx = storage.begin_ledger_write().await?;
+    let inserted = async {
+        crate::code_enrollment::db::reserve(&mut tx, digest, None).await?;
+        crate::code_enrollment::insert_enrolled_client(&mut tx, client_id, origin, digest).await
+    }
+    .await;
+    tx.finish(inserted).await
+}
+
 /// Read SQLx migration versions, checksums, and success flags without migrating.
 ///
 /// # Errors

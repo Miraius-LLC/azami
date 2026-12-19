@@ -1,3 +1,6 @@
+This checklist records the implementation before the code-only cutover.
+The active specification retains the local forget operation.
+
 ## 1. Local Operator credential management
 
 - [x] 1.1 Add scoped Client save and removal through the existing credential store. Test keyring and protected file behavior with isolated fixtures.

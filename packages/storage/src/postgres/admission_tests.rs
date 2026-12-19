@@ -163,7 +163,7 @@ async fn postgres_guard_initializes_current_schema_once_without_touching_later_s
         .fetch_one(&control)
         .await
         .unwrap();
-    assert_eq!(count, 1);
+    assert_eq!(count, 2);
     let retained: Vec<(i64, Vec<u8>, String)> = sqlx::query_as(history_query)
         .fetch_all(&later)
         .await
@@ -197,6 +197,16 @@ async fn postgres_baseline_matches_the_previous_schema_and_seeds() {
     let new_url = schema_url(&base, "baseline_compare_new");
     let new = connect(&new_url).await.unwrap();
     MIGRATIONS.run(&old).await.unwrap();
+    // Remove only the approved authentication differences from the comparison.
+    // The separate admission test still checks the unmodified historical Ledger.
+    sqlx::raw_sql(
+        "ALTER TABLE azami_worker_registrations DROP COLUMN pairing_digest,
+             DROP COLUMN pairing_expires_at_ms;
+         ALTER TABLE azami_enrollment_control DROP COLUMN static_worker;",
+    )
+    .execute(&old)
+    .await
+    .unwrap();
     // Model an unconfirmed outcome where the first attempt left an empty destination.
     compatibility::reconcile_commit(
         Err(MigrationFailure::CommitUnconfirmed),
@@ -389,11 +399,12 @@ async fn postgres_baseline_pins_target_and_ignores_shadows() {
         .await
         .unwrap();
     assert_eq!(selected, "baseline_target");
-    let version: i64 = sqlx::query_scalar("SELECT version FROM _sqlx_migrations")
-        .fetch_one(&mut *independent)
-        .await
-        .unwrap();
-    assert_eq!(version, 16);
+    let versions: Vec<i64> =
+        sqlx::query_scalar("SELECT version FROM _sqlx_migrations ORDER BY version")
+            .fetch_all(&mut *independent)
+            .await
+            .unwrap();
+    assert_eq!(versions, [16, 17]);
     drop(independent);
     let mut checked = held.begin().await.unwrap();
     validate_and_apply(&mut checked, &BASELINE_MIGRATIONS, None)

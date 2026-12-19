@@ -330,18 +330,17 @@ secret values and excerpts that may contain them.
 #### Scenario: Reject a token in shared TOML
 
 - **WHEN** user TOML contains a token field
-- **THEN** validation reports its position and suggests a designated secret input
+- **THEN** validation reports its position and points to code enrollment
 - **AND** diagnostics, logs, and configuration output omit its value
 
 ### Requirement: Store enrolled credentials separately
 
-The resolver SHALL expose scoped redacting credentials to the client.
-The Client profile SHALL prefer explicitly requested standard input over
-`AZAMI_TOKEN`. Interactive Clients MAY fall back to protected storage.
-The protected store SHALL use the keyring for Clients when available.
-The fallback, and the Worker store, SHALL use a separate owner-only
-file written atomically with mode `0600` in an owner-only directory.
-The store SHALL bind the credential to its server origin and scope.
+The resolver SHALL select protected, enrolled credentials by origin and
+scope. Non-interactive Client commands SHALL use the same saved
+credential selection as interactive commands. The keyring and protected
+file fallback SHALL follow the local operating system and credential
+scope. Where owner-only files are used, writes SHALL be atomic with
+mode `0600` in an owner-only directory.
 
 #### Scenario: Enroll a Worker and restart it
 
@@ -358,7 +357,7 @@ The store SHALL bind the credential to its server origin and scope.
 
 #### Scenario: Reject unsupported Worker endpoint arguments
 
-- **WHEN** a Worker enrollment, pairing, or revocation command receives an endpoint rejected by the shared client
+- **WHEN** a Worker enrollment, recovery, or revocation command receives an endpoint rejected by the shared client
 - **THEN** it reports the endpoint rejection before reading credentials or contacting the server
 - **AND** normalizing the input does not make a rejected spelling acceptable
 

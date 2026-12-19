@@ -499,7 +499,6 @@ async fn execute(
                 origin,
                 source: "local",
                 code_key,
-                legacy_client: None,
             },
             operation,
         )
@@ -663,30 +662,19 @@ mod tests {
         let workers = crate::workers::WorkerTransport::new(
             Arc::clone(&storage),
             Duration::from_secs(30),
-            azami_config::ServerCredentialLifetimes::resolve(None, None).unwrap(),
-            crate::config::TokenHashes {
-                client: None,
-                worker: None,
-            },
+            azami_config::ServerCredentialLifetimes::resolve(None).unwrap(),
         );
         let code_key = [23; 32];
         let candidate = [24; 32];
         let proof = [25; 32];
         storage
-            .configure_enrollment_registry(
-                Some(&admin.bootstrap),
-                None,
-                None,
-                Some(&code_key),
-                false,
-            )
+            .configure_enrollment_registry(Some(&admin.bootstrap), Some(&code_key), false)
             .await
             .unwrap();
         let registry = || enrollment::Registry {
             origin,
             source: "fixture",
             code_key: &code_key,
-            legacy_client: None,
         };
         let Ok(Reply::Started(started)) = storage
             .code_enrollment(

@@ -197,13 +197,6 @@ pub enum Failure {
         missing_pane: bool,
         operator_read: OperatorRead,
     },
-    #[error("The server rejected the Operator token supplied on standard input.")]
-    PairingOperatorTokenRejected,
-    #[error("The Operator token supplied on standard input could not be sent.")]
-    OperatorTokenInvalid {
-        reference: bool,
-        next_command: &'static str,
-    },
     SelectedMember {
         run: String,
         member: String,
@@ -256,6 +249,7 @@ pub enum Failure {
     InvalidArguments,
     ParseArguments(Box<crate::ParseDiagnostic>),
     MissingOperatorCredential,
+    LegacyOperatorTokenConfigured,
     #[error("Could not save the Operator credential.")]
     OperatorCredentialSave {
         #[source]
@@ -352,51 +346,15 @@ pub enum Failure {
         error: ClientError,
         retry_command: Option<&'static str>,
     },
-    EmptyWorkerInput {
-        next_command: &'static str,
-    },
-    WorkerStdinUnreadable {
-        next_command: &'static str,
-    },
-    WorkerInputEncoding {
-        next_command: &'static str,
-    },
-    WorkerInputTooLong {
-        next_command: &'static str,
-    },
-    WorkerPairingTerminalRequired,
-    OperatorTokenInputCancelled {
-        next_command: &'static str,
-    },
-    OperatorTokenInputFailed {
-        next_command: &'static str,
-    },
-    WorkerPairingInterrupted,
-    WorkerPairingOutcomeUnknown,
     WorkerRevocationInterrupted,
     WorkerRevocationOutcomeUnknown,
     InvalidWorkerNodeId,
     WorkerInputCancelled,
     WorkerInputFailed,
-    WorkerEnrollmentInterrupted,
-    WorkerEnrollmentOutcomeUnknown,
-    WorkerReplacementRequired {
-        previous: Vec<crate::worker_pairing::EnrollmentImpact>,
-    },
     WorkerEnrollmentBusy,
     WorkerCredentialStore,
     WorkerEnrollmentMissing,
     WorkerSavedCredentialRejected,
-    WorkerEnrollmentCredentialSaveFailed {
-        node_id: String,
-        revoke_command: String,
-    },
-    WorkerEnrollmentOriginSaveFailed {
-        node_id: String,
-        recover_command: String,
-        #[source]
-        error: std::io::Error,
-    },
     WorkerOriginSaveFailed(#[source] std::io::Error),
     HookInstallFailed,
     CodexHookInstallFailedAfterClaude,
@@ -543,12 +501,6 @@ pub struct FailureReport<'a> {
     /// Delivery blocking a Task closure or cancellation.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub unresolved_delivery_id: Option<&'a str>,
-    /// Node confirmed enrolled by the server before a local save failed.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub node_id: Option<&'a str>,
-    /// Existing Worker registrations that need explicit replacement approval.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub previous_enrollments: Option<&'a [crate::worker_pairing::EnrollmentImpact]>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub credential_removal: Option<azami_config::CredentialRemoval>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -571,6 +523,17 @@ impl FailureReport<'_> {
 }
 
 impl Failure {
+    /// Reject the retired environment input without reading its value.
+    ///
+    /// # Errors
+    /// Returns a CLI failure if the variable exists, even when empty.
+    pub fn reject_legacy_operator_token() -> Result<(), Self> {
+        if std::env::var_os(azami_config::CLIENT_TOKEN_ENV).is_some() {
+            return Err(Self::LegacyOperatorTokenConfigured);
+        }
+        Ok(())
+    }
+
     /// Refuse a protected operation before it reads input or contacts the Server.
     ///
     /// # Errors
@@ -877,15 +840,6 @@ impl Failure {
                 operator_read.next_command(),
                 2,
             ),
-            Self::PairingOperatorTokenRejected => (
-                "client_authentication_failed",
-                false,
-                "azami worker pairing --help",
-                12,
-            ),
-            Self::OperatorTokenInvalid { next_command, .. } => {
-                ("client_authentication_failed", false, *next_command, 12)
-            }
             Self::ExplicitTeamSeatUnavailable { inspect } => {
                 ("member_selection_no_match", false, inspect.as_str(), 2)
             }
@@ -1110,41 +1064,10 @@ impl Failure {
                 "azami worker join --help",
                 ClientError::AuthenticationFailed.exit_code(),
             ),
-            Self::WorkerEnrollmentCredentialSaveFailed { revoke_command, .. } => (
-                "worker_credential_save_failed",
-                false,
-                revoke_command.as_str(),
-                78,
-            ),
-            Self::WorkerEnrollmentOriginSaveFailed {
-                recover_command, ..
-            } => (
-                "worker_origin_save_failed",
-                false,
-                recover_command.as_str(),
-                78,
-            ),
             Self::WorkerOriginSaveFailed(_) => (
                 "worker_origin_save_failed",
                 false,
                 "azami worker recover --help",
-                78,
-            ),
-            Self::WorkerEnrollmentInterrupted => (
-                "worker_enrollment_interrupted",
-                false,
-                "azami worker revoke --help",
-                130,
-            ),
-            Self::WorkerEnrollmentOutcomeUnknown => client_classification(
-                ClientError::OutcomeUnknown,
-                None,
-                |_| "azami worker revoke --help",
-            ),
-            Self::WorkerReplacementRequired { .. } => (
-                "worker_replacement_required",
-                false,
-                "azami worker join --help",
                 78,
             ),
             Self::WorkerEnrollmentBusy => (
@@ -1152,36 +1075,6 @@ impl Failure {
                 true,
                 "azami worker join --help",
                 75,
-            ),
-            Self::EmptyWorkerInput { next_command } => {
-                ("worker_input_empty", true, *next_command, 2)
-            }
-            Self::WorkerStdinUnreadable { next_command }
-            | Self::WorkerInputEncoding { next_command } => {
-                client_classification(ClientError::InvalidConfiguration, None, |_| *next_command)
-            }
-            Self::WorkerInputTooLong { next_command } => {
-                client_classification(ClientError::AuthenticationFailed, None, |_| *next_command)
-            }
-            Self::WorkerPairingTerminalRequired => {
-                ("invalid_arguments", false, "azami worker pairing --help", 2)
-            }
-            Self::OperatorTokenInputCancelled { next_command } => {
-                ("worker_input_cancelled", true, *next_command, 130)
-            }
-            Self::OperatorTokenInputFailed { next_command } => {
-                ("worker_input_failed", true, *next_command, 74)
-            }
-            Self::WorkerPairingInterrupted => (
-                "worker_pairing_interrupted",
-                false,
-                "azami worker pairing --help",
-                130,
-            ),
-            Self::WorkerPairingOutcomeUnknown => client_classification(
-                ClientError::OutcomeUnknown,
-                None,
-                |_| "azami worker pairing --help",
             ),
             Self::WorkerRevocationInterrupted => (
                 "worker_revocation_interrupted",
@@ -1247,6 +1140,12 @@ impl Failure {
                     "azami config explain",
                 )
             }),
+            Self::LegacyOperatorTokenConfigured => (
+                "legacy_operator_token_configured",
+                false,
+                "azami login --help",
+                78,
+            ),
             Self::MissingOperatorCredential => (
                 "client_authentication_failed",
                 false,
@@ -1257,7 +1156,7 @@ impl Failure {
                 use azami_config::{CredentialError, KeyringError};
                 let (code, next, exit) = match error {
                     CredentialError::InvalidToken => {
-                        ("operator_token_invalid", "azami operator save --help", 2)
+                        ("operator_token_invalid", "azami login --help", 2)
                     }
                     CredentialError::Keyring(KeyringError::MacWrite { .. }) => (
                         "operator_credential_save_unconfirmed",
@@ -1269,11 +1168,7 @@ impl Failure {
                         "azami operator --help",
                         78,
                     ),
-                    _ => (
-                        "operator_credential_save_failed",
-                        "azami operator save --help",
-                        78,
-                    ),
+                    _ => ("operator_credential_save_failed", "azami login --help", 78),
                 };
                 (code, false, resume.as_deref().unwrap_or(next), exit)
             }
@@ -1476,12 +1371,6 @@ impl Failure {
                     ..
                 } => vec![next_command, list],
                 Self::Message(_) if next_command.is_empty() => Vec::new(),
-                Self::WorkerEnrollmentInterrupted | Self::WorkerEnrollmentOutcomeUnknown => {
-                    vec![next_command, "azami worker recover --help"]
-                }
-                Self::WorkerReplacementRequired { .. } => {
-                    vec![next_command, "azami worker recover --help"]
-                }
                 Self::ParseArguments(detail) if detail.help != next_command => {
                     vec![detail.help.as_str(), next_command]
                 }
@@ -1503,9 +1392,6 @@ impl Failure {
                     missing_pane: true, ..
                 } => Some(crate::Diagnostic::credential(
                     crate::DiagnosticReason::MemberPaneContextMissing,
-                )),
-                Self::PairingOperatorTokenRejected => Some(crate::Diagnostic::credential(
-                    crate::DiagnosticReason::RemoteCredentialRejected,
                 )),
                 Self::WorkerSavedCredentialRejected => Some(crate::Diagnostic::credential(
                     crate::DiagnosticReason::RemoteCredentialRejected,
@@ -1530,15 +1416,6 @@ impl Failure {
             abandon_after_unix_ms,
             unresolved_delivery_id: match self {
                 Self::TaskInputUnresolved { delivery_id, .. } => Some(delivery_id),
-                _ => None,
-            },
-            node_id: match self {
-                Self::WorkerEnrollmentCredentialSaveFailed { node_id, .. }
-                | Self::WorkerEnrollmentOriginSaveFailed { node_id, .. } => Some(node_id),
-                _ => None,
-            },
-            previous_enrollments: match self {
-                Self::WorkerReplacementRequired { previous } => Some(previous),
                 _ => None,
             },
             credential_removal: match self {
@@ -1636,6 +1513,9 @@ impl Failure {
                 ..
             } => "cli-error-enrollment-worker-origin-changed-windows".to_owned(),
             Self::MissingOperatorCredential => "cli-repair-local-credential".to_owned(),
+            Self::LegacyOperatorTokenConfigured => {
+                "cli-legacy-operator-token-configured".to_owned()
+            }
             Self::MessageLookupWithWriteInput => "cli-message-lookup-with-write-input".to_owned(),
             Self::InvalidTeamSelector { .. } => "cli-error-invalid-team-selector".to_owned(),
             Self::TeamNameInvalid { .. } => "cli-error-team-name-invalid".to_owned(),
@@ -1651,24 +1531,7 @@ impl Failure {
             } if code == "delivery_input_lease_active" => {
                 "cli-error-task-close-input-active".to_owned()
             }
-            Self::PairingOperatorTokenRejected => "cli-worker-pairing-operator-rejected".to_owned(),
-            Self::OperatorTokenInvalid {
-                reference: true, ..
-            } => "cli-worker-pairing-operator-reference".to_owned(),
-            Self::OperatorTokenInvalid {
-                reference: false, ..
-            } => "cli-worker-pairing-operator-invalid".to_owned(),
             Self::UnseatedRead { operator_read, .. } => operator_read.message_key().to_owned(),
-            Self::OperatorTokenInputCancelled { .. } => {
-                "cli-operator-token-input-cancelled".to_owned()
-            }
-            Self::OperatorTokenInputFailed { .. } => "cli-operator-token-input-failed".to_owned(),
-            Self::WorkerEnrollmentOutcomeUnknown => {
-                "cli-error-worker-enrollment-outcome-unknown".to_owned()
-            }
-            Self::WorkerPairingOutcomeUnknown => {
-                "cli-error-worker-pairing-outcome-unknown".to_owned()
-            }
             Self::WorkerRevocationOutcomeUnknown => {
                 "cli-error-worker-revocation-outcome-unknown".to_owned()
             }
@@ -1689,10 +1552,6 @@ impl Failure {
             Self::ReportInput => "cli-error-report-input".to_owned(),
             Self::ReportInputUnreadable => "cli-error-report-input-unreadable".to_owned(),
             Self::ReportInputEncoding => "cli-error-report-input-encoding".to_owned(),
-            Self::WorkerStdinUnreadable { .. } => "cli-error-worker-stdin-unreadable".to_owned(),
-            Self::WorkerInputEncoding { .. } => "cli-error-worker-input-encoding".to_owned(),
-            Self::WorkerInputTooLong { .. } => "cli-error-worker-input-too-long".to_owned(),
-            Self::WorkerPairingTerminalRequired => "cli-error-worker-pairing-terminal".to_owned(),
             Self::InvalidWorkerNodeId => "cli-error-worker-node-id".to_owned(),
             Self::MemberAddMixedModes => "cli-error-member-add-mixed-modes".to_owned(),
             Self::MemberAddMissingTarget => "cli-error-member-add-missing-target".to_owned(),
@@ -1889,14 +1748,6 @@ impl Failure {
                     ("stage", MessageValue::Text(stage)),
                 ],
             )),
-            Self::WorkerEnrollmentCredentialSaveFailed { node_id, .. } => Some((
-                "cli-error-worker-credential-save-failed",
-                vec![("node_id", MessageValue::Text(node_id))],
-            )),
-            Self::WorkerEnrollmentOriginSaveFailed { node_id, .. } => Some((
-                "cli-error-worker-enrollment-origin-save-failed",
-                vec![("node_id", MessageValue::Text(node_id))],
-            )),
             Self::Service(ServiceFailure::ReceiptSocketPathTooLong { path, saved }) => Some((
                 if *saved {
                     "cli-error-service-receipt-socket-path-too-long"
@@ -1986,9 +1837,6 @@ impl Failure {
                         .into()
                 });
             return format!("{summary} {guidance}");
-        }
-        if let Self::WorkerReplacementRequired { previous } = self {
-            return crate::worker_pairing::replacement_guidance(language, previous);
         }
         if let Self::InvalidFormation(error) = self {
             return error.to_string();

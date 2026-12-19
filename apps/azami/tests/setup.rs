@@ -494,18 +494,10 @@ fn setup_handles_a_shared_pty_disconnect_during_registration_inspection() {
             assert_eq!(fs::read_to_string(settings).unwrap(), "not JSON");
         }
         let client = CredentialTarget::new(&origin, CredentialScope::Client).unwrap();
-        let selected = credentials
-            .resolve(&client, None, None, true)
-            .unwrap()
-            .unwrap();
+        let selected = credentials.resolve(&client).unwrap().unwrap();
         assert_eq!(selected.secret.expose_secret(), "fixture-operator-token");
         let worker = CredentialTarget::new(&origin, CredentialScope::Worker).unwrap();
-        assert!(
-            credentials
-                .resolve(&worker, None, None, true)
-                .unwrap()
-                .is_none()
-        );
+        assert!(credentials.resolve(&worker).unwrap().is_none());
         assert!(credentials.pending_enrollment(&origin).unwrap().is_none());
     }
 }
@@ -1711,21 +1703,16 @@ fn setup_keeps_its_selected_language_for_the_final_error() {
 
 #[test]
 #[cfg(unix)]
-fn interactive_setup_guides_loopback_http_to_legacy_pairing() {
+fn interactive_setup_guides_loopback_http_to_the_https_trial() {
     use std::{io::ErrorKind, net::TcpListener};
 
     for (language, cancel, prompt, guidance) in [
-        (
-            "en",
-            "Esc Cancel",
-            "Server HTTPS URL",
-            "follow the legacy pairing steps",
-        ),
+        ("en", "Esc Cancel", "Server HTTPS URL", "HTTPS SQLite trial"),
         (
             "ja",
             "Esc 中止",
             "Server の HTTPS URL",
-            "従来のペアリング手順に従ってください",
+            "HTTPS を使う SQLite の試し方",
         ),
     ] {
         let root = setup_root();
@@ -1788,10 +1775,7 @@ fn non_interactive_setup_omits_code_commands_for_loopback_http() {
         serde_json::json!(["azami setup"])
     );
     let message = diagnostic["message"].as_str().unwrap();
-    assert!(
-        message.contains("follow the legacy pairing steps"),
-        "{message}"
-    );
+    assert!(message.contains("HTTPS SQLite trial"), "{message}");
     assert!(message.contains("docs/getting-started.md"), "{message}");
     assert!(root.path().join("home/.claude/settings.json").is_file());
     assert!(!root.path().join("data/azami/credentials").exists());

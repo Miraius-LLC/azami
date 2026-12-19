@@ -84,35 +84,23 @@ pub struct ServerConfig {
 #[derive(Debug, Clone, Copy)]
 pub struct ServerCredentialLifetimes {
     member_credential: Duration,
-    worker_pairing_link: Duration,
 }
 
 impl ServerCredentialLifetimes {
     /// Apply deployment overrides within the supported bounds.
-    pub fn resolve(
-        member_credential_ttl_ms: Option<u64>,
-        worker_pairing_link_ttl_ms: Option<u64>,
-    ) -> Option<Self> {
+    pub fn resolve(member_credential_ttl_ms: Option<u64>) -> Option<Self> {
         const MAX_LIFETIME_MS: u64 = 7_200_000;
         let member_credential = member_credential_ttl_ms.unwrap_or(1_800_000);
-        let worker_pairing_link = worker_pairing_link_ttl_ms.unwrap_or(1_200_000);
-        if !(1..=MAX_LIFETIME_MS).contains(&member_credential)
-            || !(1..=MAX_LIFETIME_MS).contains(&worker_pairing_link)
-        {
+        if !(1..=MAX_LIFETIME_MS).contains(&member_credential) {
             return None;
         }
         Some(Self {
             member_credential: Duration::from_millis(member_credential),
-            worker_pairing_link: Duration::from_millis(worker_pairing_link),
         })
     }
 
     pub fn member_credential(self) -> Duration {
         self.member_credential
-    }
-
-    pub fn worker_pairing_link(self) -> Duration {
-        self.worker_pairing_link
     }
 }
 

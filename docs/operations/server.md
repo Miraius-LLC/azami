@@ -26,7 +26,10 @@ Verify a backup before switching and use a separate empty database if
 reuse is uncertain. Startup checks the migration version, checksum, and
 required baseline schema before opening an existing Ledger.
 
-For a development Server-only replacement with approved Ledger reuse:
+For a baseline-only Ledger created by `5ad5c2d4`, follow the
+[code-only authentication migration](#code-only-authentication-migration)
+for backup, migration, and rollback. For other approved development
+Server-only replacements:
 
 1. Keep Teams open and leave Workers and agent sessions running. Stage the
    pinned replacement at the existing origin and use an already verified
@@ -112,6 +115,55 @@ migration and startup:
 azami server migrate --config server.toml
 azami server start --config server.toml
 ```
+
+### Code-only authentication migration
+
+A fresh Ledger applies SQLite 0020 and 0021 or PostgreSQL 0016 and 0017.
+Use these steps when reusing a Ledger initialized by `5ad5c2d4` with
+only SQLite 0020 or PostgreSQL 0016. Startup requires an explicit
+migration for this Ledger. SQLite 0021 and PostgreSQL 0017 remove the
+pairing columns and the static Worker setting from the registry. They
+preserve Team data, registered credentials, and retired bootstrap history.
+
+1. Pause new writes. Stop the source Server and every other Ledger
+   writer and confirm they have exited. Keep the source stopped.
+2. Take the [final backup after shutdown and restore it to an isolated
+   destination](upgrade-v0-0-3.md#back-up-the-ledger-for-every-cutover-or-replacement).
+   Start the `5ad5c2d4` Server with a copy of its original launch
+   configuration pointed at that restore. Use isolated listener and
+   runtime paths and keep Workers disconnected. Require
+   `server check-ready` to succeed with the old build, then stop the
+   verification Server. Keep that same backup for rollback.
+3. Retain the source build and its original configuration, including
+   service or container environment and mounts. Apply the
+   [configuration changes below](#prepare-the-code-only-server-configuration)
+   to a separate copy for the candidate. Keep the same HTTPS origin,
+   local enrollment bootstrap, and existing Client and Worker registrations.
+4. Run one-off `azami server migrate --config server.toml` with the
+   candidate build and the exact configuration and Ledger selected for
+   startup. For containers, use the one-off command under
+   [Docker Compose](#docker-compose-reference) or
+   [Build and run from source](#build-and-run-from-source) with the same
+   candidate image, environment, and mounts as the Server. Point this
+   migration at the approved deployment Ledger. After it succeeds,
+   start the candidate and verify readiness and authenticated access.
+
+Follow [Restore a Ledger backup](#restore-a-ledger-backup) for the
+entire rollback. Stop the candidate Server and Workers and suspend
+automatic restarts before restoring the final pre-migration backup.
+Keep Workers disconnected while checking readiness with the old build
+and its original launch configuration on the restored Ledger. Compare
+Command IDs and receiver-side evidence for writes after the backup cutoff.
+Reconnect Workers only after the restore procedure's conditions are met.
+
+#### Prepare the code-only Server configuration
+
+Remove `client_token_sha256`, `worker_token_sha256`, and
+`worker_pairing_link_ttl_ms` from the candidate Server configuration.
+Unset `AZAMI_CLIENT_TOKEN_SHA256` and `AZAMI_WORKER_TOKEN_SHA256` in the
+candidate service or container environment. Use
+[local enrollment administration](#local-enrollment-administration)
+for the configured HTTPS origin.
 
 ### Coordinator guide migrations in earlier development builds
 
@@ -250,8 +302,8 @@ at startup would prevent existing deployments without the matching CA
 and certificate name from starting. Configure verification explicitly
 for remote databases before deploying.
 
-Add the [Operator token digest](../getting-started.md#start-a-local-server)
-to the same server configuration before enrolling Workers or using the
+Configure [local enrollment administration](#local-enrollment-administration)
+in the same Server configuration before enrolling Workers or using the
 Formation CLI. Start with `azami server start --config server.toml`, then run
 `azami server check-ready --config server.toml` on the server host.
 If the log requests an explicit migration, follow the backup and
@@ -379,9 +431,7 @@ that will request or approve enrollment or connect to the Server.
    [Worker logs](#read-worker-logs) if the expected pane does not appear.
 
 For TLS failures, check the DNS name, certificate validity, certificate
-chain, and private CA import for the exact origin. For supported legacy
-pairing paths, see the
-[CLI conventions](../conventions/cli.md#legacy-worker-pairing).
+chain, and private CA import for the exact origin.
 
 After enrollment, you can [set a Worker display name](../configuration.md#set-a-worker-display-name)
 so coordinators can identify the machine from an authorized Member seat.
@@ -616,8 +666,7 @@ mode `0700`, owned by the account that runs the Server. Add the
 Set `runtime_directory` to that directory, `https_origin` to the public
 HTTPS origin used by requesters, and `bootstrap_sha256` to the 64-digit
 hexadecimal SHA-256 digest of a separate bootstrap credential. Keep the
-bootstrap configuration on the Server. Use separate credentials for
-any retained legacy Client or Worker bearer.
+bootstrap configuration on the Server.
 
 Use the same Server account and deployment file when administering
 enrollment. An incorrect UID, deployment file, instance, or origin
@@ -673,13 +722,11 @@ against a shared Ledger is outside the scope of the initial release.
 
 1. Set `enrollment_recovery_required = true` in the protected deployment
    file before starting the replacement. Set a fresh
-   `enrollment_admin.bootstrap_sha256` and remove any static Worker
-   credential. Keep Workers stopped.
+   `enrollment_admin.bootstrap_sha256`. Keep Workers stopped.
 2. Run `azami server admin reset --config server.toml` locally. A
    confirmed response means the reset committed. A matching retry after
    a lost reply confirms that same reset. The reset revokes restored
-   Client and Worker registrations, consumes pre-issued pairing inputs,
-   and closes pending approvals. Team history remains in the Ledger.
+   Client and Worker registrations and closes pending approvals. Team history remains in the Ledger.
 3. Clear `enrollment_recovery_required` and restart with the same
    replacement bootstrap configuration. Startup refuses to reopen a
    registry awaiting reset. Verify that a restored credential is refused
@@ -719,8 +766,8 @@ Transfer the archive and checksum to a protected directory on the Docker
 host over an authenticated channel such as SSH. Send the commit ID,
 image ID, and archive checksum in the deployment record so the receiving
 operator can verify the transfer. The archive contains the image layers.
-Keep the deployment TOML, PEM files, and Operator token out of the build
-context and transfer them separately through protected configuration.
+Keep the deployment TOML and PEM files out of the build context and
+transfer them separately through protected configuration.
 
 On the deployment host, change to the directory containing the archive
 and checksum file. Compare the received checksum with the deployment
@@ -795,15 +842,19 @@ docker exec "$container_name" azami server check-ready
    procedure:
    - For the [public v0.0.3 cutover](upgrade-v0-0-3.md), follow its client
      shutdown, archive, and fresh Ledger steps.
-   - For [approved development Ledger reuse](#replace-the-server), keep
-     Teams open, leave Workers and agents running, and use an already
+   - For a `5ad5c2d4` baseline-only Ledger, use the
+     [code-only authentication migration](#code-only-authentication-migration)
+     as the complete replacement and rollback procedure.
+   - For other [approved development Ledger reuse](#replace-the-server),
+     keep Teams open, leave Workers and agents running, and use an already
      verified backup. If you need a new backup, stop the source Server and
      other Ledger writers for [the backup capture](upgrade-v0-0-3.md#back-up-the-ledger-for-every-cutover-or-replacement).
      Prepare and test the fallback reader before switching.
 2. Stop the source container with `compose_server stop server` or
    `docker stop "$old_container_name"` and confirm it exited. Start the
-   staged image at the intended origin with the approved database and
-   Operator token digest. Follow the [startup migration policy](#startup-migrations).
+   staged image at the intended HTTPS origin with the approved database
+   and [code-only Server configuration](#prepare-the-code-only-server-configuration).
+   Follow the [startup migration policy](#startup-migrations).
    When switching from a local archive to a published image, use the
    Compose startup steps above for the replacement.
 3. Check container readiness and authenticated Operator access. For a fresh
@@ -812,10 +863,13 @@ docker exec "$container_name" azami server check-ready
    Worker state.
 4. If the replacement fails, capture its logs and stop it. For the
    public cutover, follow [the cutover rollback procedure](upgrade-v0-0-3.md#roll-back-deliberately)
-   using the preserved Ledger and matching deployment. For development
-   builds, start the verified fallback reader for the current Ledger at
-   the same origin. For Compose, pin that fallback's image tag and
-   digest. For a local image, start the verified fallback image with the
+   using the preserved Ledger and matching deployment. For the code-only
+   migration, restore the pre-migration backup and the old build and
+   configuration as described in the
+   [migration procedure](#code-only-authentication-migration).
+   For other development replacements, start the verified fallback reader
+   for the current Ledger at the same origin. For Compose, pin that
+   fallback's image tag and digest. For a local image, start the verified fallback image with the
    matching deployment configuration. If recovery requires a backup
    restore, follow the approved restore procedure for that backup.
 

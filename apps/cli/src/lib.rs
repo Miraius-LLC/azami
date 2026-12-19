@@ -22,7 +22,7 @@ pub mod task_selection;
 pub mod task_wait;
 pub mod team_directory;
 pub mod team_messages;
-mod worker_pairing;
+mod worker_registration;
 mod worker_running;
 
 use std::{
@@ -55,11 +55,7 @@ pub use formation::{
 pub use hook_settings::HookSettingsResult;
 pub use output::{SuccessReport, service_message, setup_message, write_json};
 pub use run_member_status::format_unix_millis;
-pub use worker_pairing::{
-    EnrollmentImpact, WorkerRegistrationStatus, replacement_completed, replacement_prompt,
-    worker_join_prompt, worker_pairing_operator_prompt, write_worker_pairing,
-    write_worker_recovery,
-};
+pub use worker_registration::{write_worker_recovery, write_worker_revocation};
 pub use worker_running::{
     WorkerDisplay, WorkerDisplayEvent, WorkerNotice, worker_notices_enabled, write_worker_notice,
 };
@@ -178,7 +174,7 @@ pub enum Command {
     },
     /// Review and approve a registration from a verified device.
     Approve { server: Option<String> },
-    /// Manage the local Operator token for the configured server.
+    /// Manage the enrolled Operator credential for the configured server.
     #[command(display_order = 103)]
     Operator {
         #[command(subcommand)]
@@ -221,9 +217,7 @@ pub enum ManagedAgentRuntime {
 
 #[derive(Subcommand)]
 pub enum OperatorCommand {
-    /// Save the token from standard input, with hidden terminal input.
-    Save,
-    /// Remove the saved token for the configured server.
+    /// Remove the saved Operator credential for the configured server.
     Forget,
     /// Revoke the enrolled credential selected for this invocation.
     RevokeSelf,
@@ -356,7 +350,7 @@ pub enum WorkerCommand {
     /// Remove the owned login service, retaining enrollment and logs.
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     Uninstall,
-    /// Register a Worker with an approval code or a legacy pairing input.
+    /// Register a Worker with a live approval code.
     Join {
         server: String,
         /// Use a live approval code.
@@ -370,8 +364,6 @@ pub enum WorkerCommand {
     Recover { server: String },
     /// Import a public CA and its HTTPS origin from a trusted export file.
     TrustImport { file: PathBuf },
-    /// Issue a one-time pairing input as an Operator, authenticated via standard input.
-    Pairing { server: String },
     /// Revoke a Worker using the saved Operator credential for the HTTPS origin.
     Revoke { server: String, node: String },
 }
@@ -1260,7 +1252,8 @@ mod tests {
                 commands,
                 [
                     "azami server start --help",
-                    "azami worker pairing --help",
+                    "azami login --help",
+                    "azami approve --help",
                     "azami worker join --help",
                     "azami worker start --help",
                     "azami pane list --help",

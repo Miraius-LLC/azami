@@ -1,6 +1,6 @@
 //! Preview and commit the exact bindings of a Member recovery.
 
-use azami_formation::{MemberId, RunId, SeatBinding, ShortReference};
+use azami_formation::{MemberId, RunId, ShortReference};
 use azami_protocol::azami::v1::{
     MemberRebindCandidate, MemberRebindPreview, MemberRebindResult, PickerSeat, RebindMember,
     RegisteredRebindDelivery,
@@ -9,44 +9,9 @@ use azami_storage::{
     LedgerError, MemberRebind, RebindAuthority, RebindOutcome, RebindReferenceTarget,
 };
 use connectrpc::ConnectError;
-use hmac::{Hmac, KeyInit, Mac};
-use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
+use sha2::{Digest as _, Sha256};
 
 use super::WorkerTransport;
-use crate::observations::PaneView;
-
-#[derive(Serialize, Deserialize)]
-struct Target {
-    team: String,
-    member: String,
-    previous: String,
-    node: String,
-    target: String,
-    session: String,
-    revision: String,
-}
-
-impl Target {
-    fn decode(reference: &str) -> Option<Self> {
-        let bytes = hex::decode(reference.strip_prefix("rebind-v1-")?).ok()?;
-        let target: Self = serde_json::from_slice(&bytes).ok()?;
-        (target.reference().ok()?.as_str() == reference).then_some(target)
-    }
-
-    fn reference(&self) -> Result<String, LedgerError> {
-        let encoded = serde_json::to_vec(self).map_err(|_| LedgerError::Read)?;
-        Ok(format!("rebind-v1-{}", hex::encode(encoded)))
-    }
-
-    fn binding(&self) -> SeatBinding {
-        SeatBinding {
-            node_id: self.node.clone(),
-            pane_id: self.target.clone(),
-            session_id: self.session.clone(),
-        }
-    }
-}
 
 impl WorkerTransport {
     pub(super) async fn preview_rebind(
@@ -132,48 +97,20 @@ impl WorkerTransport {
         let owner = matches!(authority, RebindAuthority::Owner(_));
         let team = RunId(request.team_id);
         let member = MemberId(request.member_id);
-        let reference = ShortReference::parse(&request.target);
-        let mut target = if let Some(reference) = reference {
-            if owner {
-                self.storage
-                    .read_rebind_placement(&team, &authority, &member)
-                    .await
-                    .map_err(rebind_error)?;
-            }
-            let saved = self
-                .storage
-                .read_rebind_reference(&team, &member, &authority, reference)
-                .await
-                .map_err(rebind_error)?;
-            self.confirm_saved_target(&team, &member, saved)
-                .map_err(rebind_error)?
-        } else {
-            if owner {
-                self.decode_owner_reference(&request.target)
-            } else {
-                Target::decode(&request.target)
-            }
-            .filter(|target| target.team == team.0 && target.member == member.0)
-            .ok_or_else(|| rebind_error(LedgerError::TargetSessionIneligible))?
-        };
-        if owner && reference.is_none() {
+        let reference = ShortReference::parse(&request.target)
+            .ok_or_else(|| rebind_error(LedgerError::TargetSessionIneligible))?;
+        if owner {
             self.storage
                 .read_rebind_placement(&team, &authority, &member)
                 .await
                 .map_err(rebind_error)?;
-            target.session = self
-                .connections
-                .with_active_projection(&target.node, |_, projection| {
-                    let PaneView::Current(pane) = projection.pane(&target.target) else {
-                        return None;
-                    };
-                    let session = pane.observation.session.as_ref()?;
-                    (pane.revision.opaque_token() == target.revision)
-                        .then(|| session.session_id.clone())
-                })
-                .flatten()
-                .ok_or_else(|| rebind_error(LedgerError::TargetSessionIneligible))?;
         }
+        let saved = self
+            .storage
+            .read_rebind_reference(&team, &member, &authority, reference)
+            .await
+            .map_err(rebind_error)?;
+        let target = self.confirm_saved_target(saved).map_err(rebind_error)?;
         let destination = target.binding();
         let outcome = self
             .storage
@@ -188,7 +125,7 @@ impl WorkerTransport {
                     occurred_at: super::now_ms()?,
                 },
                 authority,
-                reference,
+                Some(reference),
                 async |old| {
                     let guard = self
                         .connections
@@ -209,12 +146,10 @@ impl WorkerTransport {
 
     fn confirm_saved_target(
         &self,
-        team: &RunId,
-        member: &MemberId,
-        saved: RebindReferenceTarget,
-    ) -> Result<Target, LedgerError> {
+        mut saved: RebindReferenceTarget,
+    ) -> Result<RebindReferenceTarget, LedgerError> {
         let epoch = self.rebind_epoch.as_ref().ok_or(LedgerError::Read)?;
-        let revision = self
+        saved.revision = self
             .connections
             .with_active_projection(&saved.node, |_, projection| {
                 projection
@@ -224,54 +159,8 @@ impl WorkerTransport {
             })
             .flatten()
             .ok_or(LedgerError::TargetSessionIneligible)?;
-        Ok(Target {
-            team: team.0.clone(),
-            member: member.0.clone(),
-            previous: saved.previous,
-            node: saved.node,
-            target: saved.pane,
-            session: saved.session,
-            revision,
-        })
+        Ok(saved)
     }
-
-    fn owner_reference_mac(&self, encoded: &[u8]) -> Option<Hmac<Sha256>> {
-        let mut mac = Hmac::new_from_slice(&self.hashes.client?).ok()?;
-        mac.update(b"azami-owner-coordinator-rebind-v1\0");
-        mac.update(encoded);
-        Some(mac)
-    }
-
-    fn decode_owner_reference(&self, reference: &str) -> Option<Target> {
-        let (encoded, tag) = reference
-            .strip_prefix("rebind-owner-v1-")?
-            .split_once('.')?;
-        let encoded = hex::decode(encoded).ok()?;
-        self.owner_reference_mac(&encoded)?
-            .verify_slice(&hex::decode(tag).ok()?)
-            .ok()?;
-        serde_json::from_slice(&encoded).ok()
-    }
-}
-
-pub(super) fn recorded_rebind_reference(
-    team: &str,
-    member: &MemberId,
-    previous: &str,
-    binding: &SeatBinding,
-    revision: &str,
-) -> Result<String, ConnectError> {
-    Target {
-        team: team.into(),
-        member: member.0.clone(),
-        previous: previous.into(),
-        node: binding.node_id.clone(),
-        target: binding.pane_id.clone(),
-        session: binding.session_id.clone(),
-        revision: revision.into(),
-    }
-    .reference()
-    .map_err(rebind_error)
 }
 
 pub(super) fn rebind_result(
@@ -336,7 +225,9 @@ mod tests {
 
     use azami_application::{InitialSeating, RunLifecycle, SeatingCommand};
     use azami_config::ServerCredentialLifetimes;
-    use azami_formation::{FormationDefinition, RoleId, RunStart, SeatingActor, SeatingChange};
+    use azami_formation::{
+        FormationDefinition, RoleId, RunStart, SeatBinding, SeatingActor, SeatingChange,
+    };
     use azami_storage::{MigrationMode, Storage};
 
     use super::*;
@@ -349,11 +240,7 @@ mod tests {
         let transport = WorkerTransport::new(
             Arc::clone(&storage),
             Duration::from_secs(10),
-            ServerCredentialLifetimes::resolve(None, None).unwrap(),
-            crate::config::TokenHashes {
-                client: Some([17; 32]),
-                worker: None,
-            },
+            ServerCredentialLifetimes::resolve(None).unwrap(),
         );
         let team = RunId("run:owned".into());
         RunLifecycle::new(storage)
@@ -389,26 +276,11 @@ mod tests {
                 },
                 |_| true,
             ).await.unwrap();
-        let encoded = serde_json::to_vec(&Target {
-            team: team.0.clone(),
-            member: "leader".into(),
-            previous: "previous".into(),
-            node: "node".into(),
-            target: "pane".into(),
-            session: String::new(),
-            revision: "unobserved".into(),
-        })
-        .unwrap();
-        let tag = transport.owner_reference_mac(&encoded).unwrap().finalize();
         let request = RebindMember {
             team_id: team.0,
             member_id: "leader".into(),
             command_id: "rebind".into(),
-            target: format!(
-                "rebind-owner-v1-{}.{}",
-                hex::encode(encoded),
-                hex::encode(tag.into_bytes())
-            ),
+            target: "aabbccdd".into(),
             ..Default::default()
         };
         for (owner, expected) in [
@@ -420,6 +292,17 @@ mod tests {
                 .await
                 .unwrap_err();
             let expected = rebind_error(expected);
+            assert_eq!(error.code, expected.code);
+            assert_eq!(error.message, expected.message);
+        }
+        for target in ["rebind-v1-00", "rebind-owner-v1-00.00"] {
+            let mut legacy = request.clone();
+            legacy.target = target.into();
+            let error = transport
+                .execute_rebind(legacy, RebindAuthority::Owner("owner"))
+                .await
+                .unwrap_err();
+            let expected = rebind_error(LedgerError::TargetSessionIneligible);
             assert_eq!(error.code, expected.code);
             assert_eq!(error.message, expected.message);
         }

@@ -127,7 +127,7 @@ fn staged_configuration_does_not_replace_a_concurrent_update() {
         panic!("a stale writer must not publish")
     })
     .unwrap_err();
-    let expected = if cfg!(unix) {
+    let expected = if cfg!(any(unix, windows)) {
         std::io::ErrorKind::WouldBlock
     } else {
         std::io::ErrorKind::Unsupported

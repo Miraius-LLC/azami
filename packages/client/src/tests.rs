@@ -401,19 +401,21 @@ async fn authenticates_and_negotiates_each_logical_connection() {
 }
 
 #[tokio::test]
-async fn distinguishes_legacy_member_exchange_peers_from_rejected_worker_credentials() {
-    use azami_protocol::{ENROLLMENT_CAPABILITY, MEMBER_CREDENTIAL_CAPABILITY};
+async fn distinguishes_incompatible_member_exchange_peers_from_rejected_worker_credentials() {
+    use azami_protocol::{CODE_ENROLLMENT_CAPABILITY, MEMBER_CREDENTIAL_CAPABILITY};
 
-    for (supports_exchange, expected) in [
-        (false, ClientError::ProtocolIncompatible),
-        (true, ClientError::RemoteAuthenticationRejected),
+    for (discovery, supports_exchange, expected) in [
+        (None, false, ClientError::ProtocolIncompatible),
+        (Some(false), true, ClientError::ProtocolIncompatible),
+        (Some(true), false, ClientError::ProtocolIncompatible),
+        (Some(true), true, ClientError::RemoteAuthenticationRejected),
     ] {
         let handshakes = Arc::new(AtomicUsize::new(0));
         let calls = Arc::clone(&handshakes);
         let router = Router::new()
             .route(
                 HANDSHAKE_SERVICE_HANDSHAKE_SPEC.procedure,
-                post(move |body: Bytes| {
+                post(move |headers: HeaderMap, body: Bytes| {
                     let calls = Arc::clone(&calls);
                     async move {
                         let request = HandshakeRequest::decode(&mut body.as_ref()).unwrap();
@@ -421,10 +423,18 @@ async fn distinguishes_legacy_member_exchange_peers_from_rejected_worker_credent
                         let capabilities = &request.peer.as_option().unwrap().capabilities;
                         if calls.fetch_add(1, Ordering::Relaxed) == 0 {
                             assert_eq!(capabilities, &[MEMBER_CREDENTIAL_CAPABILITY]);
+                            assert_eq!(headers[header::AUTHORIZATION], "Bearer fixture-worker");
                             return StatusCode::UNAUTHORIZED.into_response();
                         }
-                        assert_eq!(capabilities, &[ENROLLMENT_CAPABILITY]);
-                        let mut supported = vec![ENROLLMENT_CAPABILITY.to_owned()];
+                        assert_eq!(capabilities, &[CODE_ENROLLMENT_CAPABILITY]);
+                        assert!(!headers.contains_key(header::AUTHORIZATION));
+                        let Some(discovery) = discovery else {
+                            return StatusCode::UNAUTHORIZED.into_response();
+                        };
+                        let mut supported = Vec::new();
+                        if discovery {
+                            supported.push(CODE_ENROLLMENT_CAPABILITY.to_owned());
+                        }
                         if supports_exchange {
                             supported.push(MEMBER_CREDENTIAL_CAPABILITY.to_owned());
                         }

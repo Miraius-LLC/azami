@@ -723,9 +723,7 @@ impl WorkerTransport {
                                     scope.targets.push(task);
                                 }
                             }
-                            if let Err(error) =
-                                validate_recorded_intent(&scope, &placement.seat.run.0, record)
-                            {
+                            if let Err(error) = validate_recorded_intent(&scope, record) {
                                 return Ok(Err(error));
                             }
                             Ok(self.prepare_observed_scope(
@@ -1411,11 +1409,7 @@ impl WorkerTransport {
                     };
                     (admission.consume)(std::slice::from_ref(&placement))?;
                     (admission.confirm_live)()?;
-                    Ok(validate_recorded_intent(
-                        &pending.request,
-                        &placement.seat.run.0,
-                        record,
-                    ))
+                    Ok(validate_recorded_intent(&pending.request, record))
                 },
             )
             .await
@@ -2451,7 +2445,6 @@ fn unknown_command_outcome() -> ConnectError {
 
 fn validate_recorded_intent(
     scope: &RequestedEntry,
-    team: &str,
     record: RecordedMemberCommand,
 ) -> Result<WireResult, ConnectError> {
     let matches_target = |target: &str| {
@@ -2502,22 +2495,10 @@ fn validate_recorded_intent(
         }
         RecordedMemberCommand::Rebind {
             member,
-            previous_placement,
-            destination,
-            binding_revision,
-            short_reference,
+            short_reference: Some(target),
             outcome,
+            ..
         } if scope.route == Route::MemberRebind && matches_target(&member.0) => {
-            let target = match short_reference {
-                Some(reference) => reference,
-                None => super::rebind::recorded_rebind_reference(
-                    team,
-                    &member,
-                    &previous_placement,
-                    &destination,
-                    &binding_revision,
-                )?,
-            };
             let intent = Intent::MemberRebind {
                 member: &member.0,
                 target: &target,
@@ -2576,7 +2557,6 @@ mod tests {
     use std::sync::Arc;
 
     const NAMED_ORIGIN: &str = "https://named-team-filter.invalid";
-    const NAMED_PAIRING: [u8; 32] = [173; 32];
     const NAMED_WORKER_TOKEN: &str = "fixture-worker";
     const NAMED_CREDENTIAL: [u8; 32] = [
         0x49, 0xe9, 0x07, 0x71, 0x9f, 0xa5, 0x3f, 0x1b, 0x00, 0xe4, 0x3d, 0x87, 0x21, 0x62, 0x0f,
@@ -2601,19 +2581,14 @@ mod tests {
         };
         let origin = NAMED_ORIGIN;
         let credential = NAMED_CREDENTIAL;
-        storage
-            .create_worker_pairing(
-                &binding.node_id,
-                origin,
-                &NAMED_PAIRING,
-                Duration::from_secs(60),
-            )
-            .await
-            .unwrap();
-        storage
-            .redeem_worker_pairing(origin, &NAMED_PAIRING, &credential)
-            .await
-            .unwrap();
+        azami_storage::test_fixtures::seed_enrolled_worker(
+            storage,
+            &binding.node_id,
+            origin,
+            &credential,
+        )
+        .await
+        .unwrap();
         let name = TeamName::parse("same-name").unwrap();
         let definition = FormationDefinition::from_toml(
             "version = 1\nid = 'same'\ncoordinator = 'lead'\n[[roles]]\nid = 'lead'\n[[roles]]\nid = 'review'\n[[roles]]\nid = 'worker'\n"
@@ -2914,11 +2889,7 @@ mod tests {
         let transport = Arc::new(WorkerTransport::new(
             Arc::clone(&storage),
             Duration::from_secs(60),
-            azami_config::ServerCredentialLifetimes::resolve(None, None).unwrap(),
-            crate::config::TokenHashes {
-                client: None,
-                worker: None,
-            },
+            azami_config::ServerCredentialLifetimes::resolve(None).unwrap(),
         ));
         transport.connections.connect(
             &binding.node_id,
@@ -3279,19 +3250,20 @@ mod tests {
         let other = WorkerTransport::new(
             Arc::new(Storage::connect(url).await.unwrap()),
             Duration::from_secs(60),
-            azami_config::ServerCredentialLifetimes::resolve(None, None).unwrap(),
-            crate::config::TokenHashes {
-                client: None,
-                worker: None,
-            },
+            azami_config::ServerCredentialLifetimes::resolve(None).unwrap(),
         );
-        let operator = crate::worker_access::WorkerManagement::authorize(
-            crate::worker_access::WorkerPrincipal::Operator,
+        let operator = crate::workers::digest("fixture-view-revoking-operator");
+        azami_storage::test_fixtures::seed_enrolled_client(
+            &storage,
+            "fixture-client",
+            NAMED_ORIGIN,
+            &operator,
         )
+        .await
         .unwrap();
         assert!(
             other
-                .revoke(&operator, &binding.node_id, None)
+                .revoke_registered_worker(&binding.node_id, NAMED_ORIGIN, &operator)
                 .await
                 .unwrap()
         );
@@ -3350,11 +3322,7 @@ mod tests {
         let transport = WorkerTransport::new(
             Arc::new(Storage::connect("sqlite://:memory:").await.unwrap()),
             Duration::from_secs(60),
-            azami_config::ServerCredentialLifetimes::resolve(None, None).unwrap(),
-            crate::config::TokenHashes {
-                client: None,
-                worker: None,
-            },
+            azami_config::ServerCredentialLifetimes::resolve(None).unwrap(),
         );
         let slots = &transport.connections.report_wait_slots;
         let _all = slots

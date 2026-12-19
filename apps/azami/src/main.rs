@@ -17,12 +17,12 @@ mod team_messages;
 mod terminal_screen;
 mod worker_notices;
 mod worker_output;
-mod worker_pairing;
+mod worker_registration;
 mod worker_trust;
 
 use std::{
     ffi::OsString,
-    io::{self, BufRead as _, Write},
+    io::{self, Write},
     path::{Path, PathBuf},
     process::ExitCode,
 };
@@ -37,10 +37,9 @@ use azami_cli::{
 };
 use azami_client::{Client, ClientError, Credential, MemberBindingFailure};
 use azami_config::{
-    CLIENT_TOKEN_ENV, CredentialScope, CredentialSource, CredentialStore, CredentialTarget,
-    Environment, FileLayer, Invocation, Origin, RemovalStatus, Resolved, ResolvedSettings,
-    WORKER_PROVIDER_SOCKET_ENV, WorkerDeployment, load_worker_deployment, load_worker_origin,
-    resolve, resolve_worker, save_worker_origin,
+    CredentialScope, CredentialStore, CredentialTarget, Environment, FileLayer, Invocation, Origin,
+    Resolved, ResolvedSettings, WORKER_PROVIDER_SOCKET_ENV, WorkerDeployment,
+    load_worker_deployment, load_worker_origin, resolve, resolve_worker, save_worker_origin,
 };
 #[cfg(any(unix, test))]
 use azami_plugin::{SessionId, TargetId, WorkerHost};
@@ -48,7 +47,6 @@ use azami_server::{
     LedgerReaderRegistrationTimeout, ListenerConfigError, MigrationRemediation, ReadinessError,
     ReadinessStatus, StorageError,
 };
-use secrecy::{ExposeSecret as _, SecretString};
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 mod managed_claude;
@@ -565,6 +563,9 @@ async fn run(
     language_option: Option<OsString>,
     worker_output: &mut worker_output::WorkerOutput,
 ) -> Result<(), Failure> {
+    if selects_operator(&command) {
+        Failure::reject_legacy_operator_token()?;
+    }
     #[cfg(unix)]
     if matches!(command, Command::Task(TaskCommand::Create(_))) {
         reject_task_create_input()?;
@@ -581,6 +582,39 @@ async fn run(
         azami_client::formation_entry::with_invocation_deadline(deadline, work).await
     } else {
         work.await
+    }
+}
+
+fn selects_operator(command: &Command) -> bool {
+    use azami_cli::team_messages::MessageCommand;
+    use azami_cli::{PaneCommand, RunSubcommand, member_current::MemberCommand};
+
+    match command {
+        Command::Run { action } => match action {
+            RunSubcommand::List(args) => args.operator,
+            RunSubcommand::Status { operator, .. }
+            | RunSubcommand::Start { operator, .. }
+            | RunSubcommand::Rename { operator, .. }
+            | RunSubcommand::Seat { operator, .. }
+            | RunSubcommand::End { operator, .. }
+            | RunSubcommand::AbandonInput { operator, .. } => *operator,
+        },
+        Command::Member(MemberCommand::Current(args)) => args.operator,
+        Command::Member(MemberCommand::List(args)) => args.operator,
+        Command::Member(MemberCommand::Rebind(args)) => args.operator,
+        Command::Message(MessageCommand::Write(args)) => args.operator,
+        Command::Pane {
+            action: PaneCommand::List { operator, .. },
+        } => *operator,
+        Command::Task(TaskCommand::Cancel(args)) => args.member_actor().is_none(),
+        Command::Operator {
+            action: OperatorCommand::RevokeSelf,
+        }
+        | Command::Worker {
+            action: WorkerCommand::Revoke { .. },
+            ..
+        } => true,
+        _ => false,
     }
 }
 
@@ -1903,16 +1937,11 @@ fn operator_configuration() -> Result<(LocalConfig, Environment), Failure> {
 }
 
 fn configured_operator_client() -> Result<Client, Failure> {
+    Failure::reject_legacy_operator_token()?;
     let (local, environment) = operator_configuration()?;
     let settings = resolve(local.inputs(), &environment, &Invocation::default())
         .map_err(formation_configuration_failure)?;
-    operator_client(
-        &settings,
-        &CredentialStore::from_environment(),
-        None,
-        std::env::var_os(CLIENT_TOKEN_ENV),
-        true,
-    )
+    operator_client(&settings, &CredentialStore::from_environment())
 }
 
 async fn revoke_own_client(
@@ -1923,13 +1952,7 @@ async fn revoke_own_client(
     let (local, environment) = operator_configuration()?;
     let settings = resolve(local.inputs(), &environment, &Invocation::default())
         .map_err(formation_configuration_failure)?;
-    let client = operator_client(
-        &settings,
-        &CredentialStore::from_environment(),
-        None,
-        None,
-        true,
-    )?;
+    let client = operator_client(&settings, &CredentialStore::from_environment())?;
     let origin = azami_config::canonical_worker_origin(&client.origin().to_string())
         .ok_or(Failure::MissingFormationServerOrigin)?;
     let id = client
@@ -1975,11 +1998,7 @@ async fn manage_operator_credential(
     if matches!(action, OperatorCommand::RevokeSelf) {
         return revoke_own_client(output, json, language).await;
     }
-    Failure::require_local_protected_state(match action {
-        OperatorCommand::RevokeSelf => unreachable!("handled before manual credential operations"),
-        OperatorCommand::Save => "azami operator save --help",
-        OperatorCommand::Forget => "azami operator forget --help",
-    })?;
+    Failure::require_local_protected_state("azami operator forget --help")?;
     let (local, environment) = operator_configuration()?;
     let settings = resolve(local.inputs(), &environment, &Invocation::default())
         .map_err(formation_configuration_failure)?;
@@ -1988,67 +2007,25 @@ async fn manage_operator_credential(
         .ok_or(Failure::MissingFormationServerOrigin)?;
     let origin = origin.value.as_str();
     let store = CredentialStore::from_environment();
-    let (key, result) = match action {
-        OperatorCommand::RevokeSelf => unreachable!("handled before manual credential operations"),
-        OperatorCommand::Save => {
-            const SAVE_HELP: &str = "azami operator save --help";
-            let prompt = (!json).then(|| azami_cli::worker_pairing_operator_prompt(language));
-            let token =
-                worker_pairing::read_operator_credential(prompt.as_deref(), SAVE_HELP).await?;
-            if token.expose_secret().starts_with("op://") {
-                return Err(Failure::OperatorTokenInvalid {
-                    reference: true,
-                    next_command: SAVE_HELP,
-                });
-            }
-            let _lock =
-                code_enrollment::lock_operator_store(&store, origin, "azami operator save")?;
-            let saved = store.save_client(origin, token).map_err(|error| {
-                Failure::OperatorCredentialSave {
-                    error,
-                    resume: None,
-                }
-            })?;
-            let keyring_may_override = saved.source == CredentialSource::ProtectedFile;
-            let key = if keyring_may_override {
-                "cli-operator-saved-protected-file"
-            } else if saved.protected_file_cleanup == Some(RemovalStatus::Unconfirmed) {
-                "cli-operator-saved-cleanup-unconfirmed"
-            } else {
-                "cli-operator-saved"
-            };
-            (
-                key,
-                serde_json::json!({
-                    "origin": origin, "operation": "saved", "source": saved.source,
-                    "protected_file_cleanup": saved.protected_file_cleanup,
-                    "keyring_may_override": keyring_may_override
-                }),
-            )
-        }
-        OperatorCommand::Forget => {
-            let _lock =
-                code_enrollment::lock_operator_store(&store, origin, "azami operator forget")?;
-            let removal = store
-                .forget_client(origin)
-                .map_err(formation_configuration_failure)?;
-            if !removal.confirmed() {
-                return Err(Failure::OperatorCredentialForget(removal));
-            }
-            (
-                "cli-operator-forgotten",
-                serde_json::json!({
-                    "origin": origin, "operation": "forgotten", "credential_removal": removal
-                }),
-            )
-        }
-    };
+    let _lock = code_enrollment::lock_operator_store(&store, origin, "azami operator forget")?;
+    let removal = store
+        .forget_client(origin)
+        .map_err(formation_configuration_failure)?;
+    if !removal.confirmed() {
+        return Err(Failure::OperatorCredentialForget(removal));
+    }
+    let result = serde_json::json!({
+        "origin": origin, "operation": "forgotten", "credential_removal": removal
+    });
     if json {
         write_json(output, &SuccessReport { result })
     } else {
         let message = azami_cli::product_catalog(language)
             .and_then(|catalog| {
-                catalog.render(key, &[("origin", azami_i18n::MessageValue::Text(origin))])
+                catalog.render(
+                    "cli-operator-forgotten",
+                    &[("origin", azami_i18n::MessageValue::Text(origin))],
+                )
             })
             .map_err(io::Error::other)
             .map_err(Failure::OutputFailed)?;
@@ -2077,7 +2054,7 @@ fn operator_create_origin(error: Failure, action: &azami_cli::RunSubcommand) -> 
         return error;
     };
     if !matches!(
-        CredentialStore::from_environment().resolve(&target, None, None, false),
+        CredentialStore::from_environment().resolve(&target),
         Ok(Some(_))
     ) {
         return error;
@@ -2456,8 +2433,11 @@ async fn run_worker(
     language: Language,
     worker_output: &mut worker_output::WorkerOutput,
 ) -> Result<(), Failure> {
+    if matches!(action, WorkerCommand::Join { .. }) {
+        Failure::reject_legacy_operator_token()?;
+    }
     match &action {
-        WorkerCommand::Join { code, .. } if !cfg!(windows) || !code => {
+        WorkerCommand::Join { .. } if !cfg!(windows) => {
             Failure::require_local_protected_state("azami worker join --help")?;
         }
         #[cfg(not(windows))]
@@ -2481,11 +2461,7 @@ async fn run_worker(
     let ((origin_path, xdg, home), environment) = capture_config_environment(|xdg, home| {
         let origin_path = worker_origin_path(xdg.as_deref(), home.as_deref());
         if origin_path.is_none()
-            && !(cfg!(windows)
-                && matches!(
-                    action,
-                    WorkerCommand::Pairing { .. } | WorkerCommand::Revoke { .. }
-                ))
+            && !(cfg!(windows) && matches!(action, WorkerCommand::Revoke { .. }))
         {
             return Err(worker_failure(ClientError::InvalidConfiguration));
         }
@@ -2503,7 +2479,6 @@ async fn run_worker(
         server_url: match &action {
             WorkerCommand::Join { server, .. }
             | WorkerCommand::Recover { server }
-            | WorkerCommand::Pairing { server }
             | WorkerCommand::Revoke { server, .. } => {
                 // Preserve the client policy for the original CLI spelling.
                 Client::validate_endpoint(server).map_err(worker_failure)?;
@@ -2555,47 +2530,21 @@ async fn run_worker(
         | WorkerCommand::Restart
         | WorkerCommand::Uninstall => Err(Failure::InvalidArguments),
         WorkerCommand::Join {
-            replace,
-            code,
-            server,
+            replace, server, ..
         } => {
             timing()?;
-            if code {
-                return code_enrollment::register(
-                    &server,
-                    code_enrollment::Scopes::Worker,
-                    replace,
-                    json,
-                    language,
-                )
-                .await;
-            }
-            // Inspection also considers the previous configured origin. An
-            // invalid environment override cannot veto a valid explicit join.
-            let configured = resolve(local.inputs(), &environment, &Invocation::default())
-                .or_else(|_| {
-                    resolve(
-                        local.inputs(),
-                        &Environment::default(),
-                        &Invocation::default(),
-                    )
-                })
-                .map_err(worker_config_failure)?;
-            worker_pairing::join(
-                saved_origin_path()?,
-                explicit_origin()?.origin().ascii_serialization(),
-                configured
-                    .server_url
-                    .as_ref()
-                    .map(|server| server.value.origin().ascii_serialization()),
-                unary_deadline_ms,
-                (replace, json, language),
+            code_enrollment::register(
+                &server,
+                code_enrollment::Scopes::Worker,
+                replace,
+                json,
+                language,
             )
             .await
         }
         WorkerCommand::Recover { .. } => {
             let origin_path = saved_origin_path()?;
-            let _lock = worker_pairing::lock_enrollment(origin_path)?;
+            let _lock = worker_registration::lock_enrollment(origin_path)?;
             let origin = explicit_origin()?.origin().ascii_serialization();
             let client = enrolled_worker_client(&origin, unary_deadline_ms)?;
             // This authenticated handshake checks the saved credential
@@ -2611,37 +2560,13 @@ async fn run_worker(
             }
             Ok(())
         }
-        WorkerCommand::Pairing { .. } => {
-            #[cfg(not(unix))]
-            worker_trust::load(explicit_origin()?.as_str())?;
-            // This command intentionally writes the one-use secret to the terminal.
-            // Machine-readable diagnostics, logs and piped output must not carry it.
-            use std::io::IsTerminal as _;
-            if json || !io::stdout().is_terminal() {
-                return Err(Failure::WorkerPairingTerminalRequired);
-            }
-            let origin = explicit_origin()?;
-            let pairing =
-                worker_pairing::grant_pairing(origin.as_str(), unary_deadline_ms, language).await?;
-            azami_cli::write_worker_pairing(
-                io::stdout().lock(),
-                io::stderr().lock(),
-                language,
-                &pairing.node_id,
-                pairing.pairing_input.expose_secret(),
-                &origin.origin().ascii_serialization(),
-            )
-            .map_err(Failure::OutputFailed)
-        }
         WorkerCommand::Revoke { node, .. } => {
             let server = explicit_origin()?;
             #[cfg(not(unix))]
             worker_trust::load(server.as_str())?;
-            worker_pairing::revoke(server.as_str(), &node, unary_deadline_ms, json, language)
-                .await?;
+            worker_registration::revoke(server.as_str(), &node, unary_deadline_ms).await?;
             let origin = server.origin().ascii_serialization();
-            azami_cli::WorkerRegistrationStatus::Revoked
-                .write(io::stdout().lock(), json, language, &node, &origin, &[])
+            azami_cli::write_worker_revocation(io::stdout().lock(), json, language, &node, &origin)
                 .map_err(Failure::OutputFailed)
         }
         #[cfg(windows)]
@@ -3106,7 +3031,7 @@ fn enrolled_worker_client(origin: &str, unary_deadline_ms: u64) -> Result<Client
     let target =
         CredentialTarget::new(origin, CredentialScope::Worker).map_err(worker_config_failure)?;
     let credential = CredentialStore::from_environment()
-        .resolve(&target, None, None, false)
+        .resolve(&target)
         .map_err(|_| Failure::WorkerCredentialStore)?
         .ok_or(Failure::WorkerEnrollmentMissing)?;
     worker_trust::client(
@@ -3145,35 +3070,6 @@ fn apply_saved_worker_origin<'a>(
         }
     }
     Ok(())
-}
-
-fn read_credential(
-    input: impl io::BufRead,
-    next_command: &'static str,
-) -> Result<SecretString, Failure> {
-    // Keep the existing first-line read limit and UTF-8 validation order.
-    const READ_LIMIT: usize = MAX_WORKER_INPUT_BYTES + 1;
-    let mut secret = zeroize::Zeroizing::new(Vec::with_capacity(READ_LIMIT));
-    input
-        .take(READ_LIMIT as u64)
-        .read_until(b'\n', &mut secret)
-        .map_err(|_| Failure::WorkerStdinUnreadable { next_command })?;
-    let input =
-        std::str::from_utf8(&secret).map_err(|_| Failure::WorkerInputEncoding { next_command })?;
-    validate_credential(input, next_command)
-}
-
-const MAX_WORKER_INPUT_BYTES: usize = 4_096;
-
-fn validate_credential(input: &str, next_command: &'static str) -> Result<SecretString, Failure> {
-    let input = input.trim_end_matches(['\r', '\n']);
-    if input.trim().is_empty() {
-        return Err(Failure::EmptyWorkerInput { next_command });
-    }
-    if input.len() > MAX_WORKER_INPUT_BYTES {
-        return Err(Failure::WorkerInputTooLong { next_command });
-    }
-    Ok(SecretString::from(input))
 }
 
 fn worker_shutdown() -> Result<impl Future<Output = ()>, Failure> {

@@ -190,7 +190,12 @@ async fn baseline_matches_the_previous_schema_and_rejects_it_unchanged() {
                 .join(" ")
                 .replace("\"azami_message_notices\"", "azami_message_notices")
                 .replace(" ,", ",")
-                .replace(" )", ")");
+                .replace(" )", ")")
+                .replace(
+                    " pairing_digest BLOB UNIQUE, pairing_expires_at_ms INTEGER NOT NULL,",
+                    "",
+                )
+                .replace(" static_worker BLOB,", "");
         }
         definitions
     }
@@ -217,7 +222,7 @@ async fn baseline_matches_the_previous_schema_and_rejects_it_unchanged() {
             .fetch_one(&after)
             .await
             .unwrap(),
-        1
+        2
     );
     for mode in [
         MigrationMode::Explicit,
@@ -235,6 +240,81 @@ async fn baseline_matches_the_previous_schema_and_rejects_it_unchanged() {
         assert_eq!(fs::read(&previous).unwrap(), original);
         Storage::open_ledger(&url(&base), mode).await.unwrap();
     }
+}
+
+#[tokio::test]
+async fn authentication_retirement_requires_explicit_migration_on_a_baseline_ledger() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("ledger");
+    let address = url(&path);
+    let pool = connect(&address).await.unwrap();
+    let mut tx = pool.begin().await.unwrap();
+    tx.ensure_migrations_table("_sqlx_migrations")
+        .await
+        .unwrap();
+    tx.apply(
+        "_sqlx_migrations",
+        BASELINE_MIGRATIONS.iter().next().unwrap(),
+    )
+    .await
+    .unwrap();
+    sqlx::raw_sql(
+        "INSERT INTO azami_worker_registrations (node_id, origin, pairing_expires_at_ms, worker_digest, display_name)
+         VALUES ('node', 'https://fixture.example', 0, X'0505', 'Fixture');
+         INSERT INTO azami_enrollment_retired_static VALUES (X'0709');"
+    ).execute(&mut *tx).await.unwrap();
+    tx.commit().await.unwrap();
+    pool.close().await;
+
+    let original = fs::read(&path).unwrap();
+    assert_eq!(
+        Storage::open_ledger(
+            &address,
+            MigrationMode::Startup {
+                budget: crate::MIGRATION_STARTUP_BUDGET
+            }
+        )
+        .await
+        .err(),
+        Some(StorageError::Migrate(
+            Backend::Sqlite,
+            MigrationFailure::RequiresMigration
+        )),
+    );
+    assert_eq!(fs::read(&path).unwrap(), original);
+    Storage::open_ledger(&address, MigrationMode::Explicit)
+        .await
+        .unwrap();
+    let storage = Storage::open_ledger(
+        &address,
+        MigrationMode::Startup {
+            budget: crate::MIGRATION_STARTUP_BUDGET,
+        },
+    )
+    .await
+    .unwrap();
+    assert!(storage.is_reachable().await);
+    let pool = connect(&address).await.unwrap();
+    let node: (String, String, Vec<u8>, String) = sqlx::query_as(
+        "SELECT node_id, origin, worker_digest, display_name FROM azami_worker_registrations",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        node,
+        (
+            "node".into(),
+            "https://fixture.example".into(),
+            vec![5, 5],
+            "Fixture".into()
+        )
+    );
+    let retired: Vec<u8> = sqlx::query_scalar("SELECT id FROM azami_enrollment_retired_static")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(retired, [7, 9]);
 }
 
 #[tokio::test]
@@ -317,7 +397,7 @@ async fn baseline_reopens_with_updated_seed_values_after_fresh_lock_wait() {
         .fetch_all(&pool)
         .await
         .unwrap();
-    assert_eq!(versions, [20]);
+    assert_eq!(versions, [20, 21]);
     sqlx::raw_sql(
         "UPDATE azami_enrollment_control SET recovery = 1;
         UPDATE azami_message_body_usage SET bytes = 100 WHERE team = '' AND member = ''",

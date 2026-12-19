@@ -38,9 +38,13 @@ async function checked(args: string[]) {
 async function check() {
   const config = "/fixture/server.toml";
   const trust = await checked(["server", "trust-export", origin, "--config", config]);
-  // Feed a real trust document through a path inside the CLI process.
-  await Bun.write(process.env.AZAMI_ENROLLMENT_FIXTURE + "/trust.json", trust);
-  await checked(["worker", "trust-import", "/fixture/trust.json"]);
+  const trustPath = "/fixture/state/trust.json";
+  const copy = Bun.spawnSync(
+    ["docker", "exec", "-i", container, "sh", "-c", 'umask 077; cat > "$1"', "sh", trustPath],
+    { stdin: new TextEncoder().encode(trust), stdout: "ignore", stderr: "pipe" },
+  );
+  if (copy.exitCode !== 0) throw new Error("Could not stage the CA export for import");
+  await checked(["worker", "trust-import", trustPath]);
   const first = await enroll(["login", origin], ["server", "admin", "approve", "--config", config]);
   await first.complete();
   console.log("Client enrollment and protected selection succeeded");
@@ -57,7 +61,7 @@ async function check() {
   await checked(["--json", "team", "list", "--operator"]);
   console.log("Noninteractive Operator read succeeded after Server restart");
 
-  const workerRequest = await enroll(["worker", "join", origin, "--code"], ["approve", origin]);
+  const workerRequest = await enroll(["worker", "join", origin], ["approve", origin]);
   const [, node] = await workerRequest.expect(/Register Worker Node ([A-Za-z0-9:_-]+)\./);
   await workerRequest.complete();
   const worker = terminal(["worker", "start"]);
