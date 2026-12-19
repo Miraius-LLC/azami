@@ -120,6 +120,23 @@ pub trait WorkerHost: Send + Sync {
         self.native_sessions()
     }
 
+    /// Resolve a local CLI caller for same-pane recovery.
+    fn claude_reconnect(
+        &self,
+        _peer_pid: u32,
+        _lookup: bool,
+    ) -> HostFuture<'_, Result<ClaudeReconnect, ReconnectRejection>> {
+        Box::pin(std::future::ready(Err(ReconnectRejection::Unsupported)))
+    }
+
+    /// Recheck a verified replacement binding before sending its claim.
+    fn confirm_claude_reconnect<'a>(
+        &'a self,
+        _destination: &'a ReconnectDestination,
+    ) -> HostFuture<'a, bool> {
+        Box::pin(std::future::ready(false))
+    }
+
     /// Capture the session marker and process ancestry while the hook is connected.
     fn capture_claude_hook_caller<'a>(
         &'a self,
@@ -268,6 +285,21 @@ impl<T: WorkerHost + ?Sized> WorkerHost for std::sync::Arc<T> {
         (**self).native_sessions_at(target)
     }
 
+    fn claude_reconnect(
+        &self,
+        peer_pid: u32,
+        lookup: bool,
+    ) -> HostFuture<'_, Result<ClaudeReconnect, ReconnectRejection>> {
+        (**self).claude_reconnect(peer_pid, lookup)
+    }
+
+    fn confirm_claude_reconnect<'a>(
+        &'a self,
+        destination: &'a ReconnectDestination,
+    ) -> HostFuture<'a, bool> {
+        (**self).confirm_claude_reconnect(destination)
+    }
+
     fn capture_claude_hook_caller<'a>(
         &'a self,
         session: &'a str,
@@ -376,6 +408,37 @@ pub struct NativeSessionIdentity {
     pub agent_label: String,
     /// The runtime-issued session ID, as reported by the native hook.
     pub id: String,
+}
+
+/// A verified foreground conversation and the local generations that identify it.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ReconnectDestination {
+    pub identity: NativeSessionIdentity,
+    pub claude: (u32, NonZeroU64),
+    pub herdr: (u32, u32, NonZeroU64),
+}
+
+/// The local records for one older binding on the destination pane.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ReconnectSource {
+    Ended,
+    Alive,
+    Unknown,
+    DifferentHerdr,
+}
+
+/// Caller evidence from the provider. Old evidence is only needed for a write.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ClaudeReconnect {
+    pub destination: ReconnectDestination,
+    pub sources: Vec<(SessionId, ReconnectSource)>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ReconnectRejection {
+    Unsupported,
+    CallerUnverified,
+    HistoryIncomplete,
 }
 
 /// Trusted local process identities captured while a prompt hook was connected.

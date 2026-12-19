@@ -36,12 +36,28 @@ pub(crate) struct ClaudeLaunch {
     pub binding: SessionId,
     pub process: (u32, std::num::NonZeroU64),
     pub transcript: Option<crate::worker::ClaudeTranscript>,
+    pub herdr: Option<HerdrPeer>,
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct HerdrPeer {
+    pub uid: u32,
+    pub pid: u32,
+    pub start: std::num::NonZeroU64,
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[derive(Default)]
+struct LaunchHistory {
+    launches: VecDeque<ClaudeLaunch>,
+    incomplete: bool,
 }
 
 #[derive(Default)]
 pub(crate) struct ClaudeLaunches {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    history: std::sync::Mutex<VecDeque<ClaudeLaunch>>,
+    history: std::sync::Mutex<LaunchHistory>,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     clears: std::sync::Mutex<VecDeque<(ClaudeLaunch, ClaudeLaunch)>>,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -55,9 +71,63 @@ impl ClaudeLaunches {
         self.history
             .lock()
             .expect("Claude launches")
+            .launches
             .iter()
             .cloned()
             .collect()
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub(crate) fn reconnect_sources(
+        &self,
+        destination: &azami_plugin::worker::ReconnectDestination,
+    ) -> Result<
+        Vec<(SessionId, azami_plugin::worker::ReconnectSource)>,
+        azami_plugin::worker::ReconnectRejection,
+    > {
+        use crate::worker::{LaunchState, launch_state};
+        use azami_plugin::worker::{ReconnectRejection, ReconnectSource};
+
+        let history = self.history.lock().expect("Claude launches");
+        if history.incomplete {
+            return Err(ReconnectRejection::HistoryIncomplete);
+        }
+        let (uid, pid, start) = destination.herdr;
+        let expected = Some(HerdrPeer { uid, pid, start });
+        let mut sources = BTreeMap::new();
+        for launch in &history.launches {
+            if launch.target != destination.identity.target
+                || launch.binding == destination.identity.binding
+            {
+                continue;
+            }
+            let state = if launch.herdr == expected {
+                match launch_state(launch.process, uid) {
+                    LaunchState::Alive => ReconnectSource::Alive,
+                    LaunchState::Ended => ReconnectSource::Ended,
+                    LaunchState::Unknown => ReconnectSource::Unknown,
+                }
+            } else if launch.herdr.is_some() {
+                ReconnectSource::DifferentHerdr
+            } else {
+                ReconnectSource::Unknown
+            };
+            let previous = sources.entry(launch.binding.0.clone()).or_insert(state);
+            *previous = match (*previous, state) {
+                (ReconnectSource::Alive, _) | (_, ReconnectSource::Alive) => ReconnectSource::Alive,
+                (ReconnectSource::Unknown, _) | (_, ReconnectSource::Unknown) => {
+                    ReconnectSource::Unknown
+                }
+                (ReconnectSource::DifferentHerdr, _) | (_, ReconnectSource::DifferentHerdr) => {
+                    ReconnectSource::DifferentHerdr
+                }
+                _ => ReconnectSource::Ended,
+            };
+        }
+        Ok(sources
+            .into_iter()
+            .map(|(binding, state)| (SessionId(binding), state))
+            .collect())
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -69,12 +139,13 @@ impl ClaudeLaunches {
                 continue;
             }
             if let Some(session) = panes.get(pane).and_then(|pane| pane.session.as_ref()) {
-                let seen = history.iter().position(|seen| {
+                let seen = history.launches.iter().position(|seen| {
                     seen.target.0 == *pane
                         && seen.binding == session.id
                         && seen.process == stamp.process
+                        && seen.herdr == stamp.herdr
                 });
-                let previous = seen.and_then(|index| history.remove(index));
+                let previous = seen.and_then(|index| history.launches.remove(index));
                 let transcript = previous.and_then(|launch| launch.transcript).or_else(|| {
                     let [source, agent, id] =
                         serde_json::from_str::<[String; 3]>(&session.id.0).ok()?;
@@ -83,14 +154,22 @@ impl ClaudeLaunches {
                     }
                     crate::worker::observed_claude_transcript(stamp.process, &id)
                 });
-                if history.len() == MAX_LAUNCHES {
-                    history.pop_front();
+                if history.launches.len() == MAX_LAUNCHES
+                    && let Some(old) = history.launches.pop_front()
+                    && !history.incomplete
+                    && old.herdr.is_none_or(|peer| {
+                        crate::worker::launch_state(old.process, peer.uid)
+                            != crate::worker::LaunchState::Ended
+                    })
+                {
+                    history.incomplete = true;
                 }
-                history.push_back(ClaudeLaunch {
+                history.launches.push_back(ClaudeLaunch {
                     target: TargetId(pane.clone()),
                     binding: session.id.clone(),
                     process: stamp.process,
                     transcript,
+                    herdr: stamp.herdr,
                 });
             }
         }
@@ -182,6 +261,7 @@ impl ClaudeLaunches {
 #[derive(Clone, Copy)]
 struct ClaudeEvidence {
     process: (u32, std::num::NonZeroU64),
+    herdr: Option<HerdrPeer>,
     continuity_only: bool,
 }
 
@@ -652,6 +732,7 @@ async fn resolve_claude_pane(
         {
             process = Some(ClaudeEvidence {
                 process: observed.generation(),
+                herdr: observed.herdr_peer(),
                 continuity_only: observed.continuity_only,
             });
             Some(SessionObservation {
@@ -889,35 +970,45 @@ pub(crate) async fn foreground_processes(
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) async fn stamped_foreground(
+    socket: &Path,
+    target: &TargetId,
+    uid: u32,
+) -> Result<(Vec<ForegroundProcess>, Option<HerdrPeer>), NativeRouteRejection> {
+    let mut wire = Wire::connect(socket)
+        .await
+        .map_err(|_| NativeRouteRejection::ObservationUnavailable)?;
+    let peer = wire.socket.get_ref().peer_cred().ok().and_then(|peer| {
+        if peer.uid() != uid {
+            return None;
+        }
+        let pid = u32::try_from(peer.pid()?).ok()?;
+        let (start, _) = crate::worker::process_stamp(pid, uid)?;
+        Some(HerdrPeer { uid, pid, start })
+    });
+    let processes = query_foreground(&mut wire, target).await?;
+    let peer = peer.filter(|peer| {
+        crate::worker::process_stamp(peer.pid, peer.uid)
+            .is_some_and(|(current, _)| current == peer.start)
+    });
+    Ok((processes, peer))
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(crate) async fn verified_foreground(
     socket: &Path,
     target: &TargetId,
     owner: u32,
 ) -> Result<(u32, std::num::NonZeroU64), HostUnavailable> {
-    let mut wire = Wire::connect(socket).await.map_err(|_| HostUnavailable)?;
-    let peer = wire
-        .socket
-        .get_ref()
-        .peer_cred()
-        .map_err(|_| HostUnavailable)?;
     let uid = crate::worker::worker_effective_uid().ok_or(HostUnavailable)?;
-    if peer.uid() != uid {
-        return Err(HostUnavailable);
-    }
-    let pid = peer
-        .pid()
-        .and_then(|pid| u32::try_from(pid).ok())
-        .ok_or(HostUnavailable)?;
-    let (birth, _) = crate::worker::process_stamp(pid, uid).ok_or(HostUnavailable)?;
-    let processes = query_foreground(&mut wire, target)
+    let (processes, peer) = stamped_foreground(socket, target, uid)
         .await
         .map_err(|_| HostUnavailable)?;
-    if !processes.iter().any(|p| p.pid == owner)
-        || !crate::worker::process_stamp(pid, uid).is_some_and(|(current, _)| current == birth)
-    {
+    let peer = peer.ok_or(HostUnavailable)?;
+    if !processes.iter().any(|process| process.pid == owner) {
         return Err(HostUnavailable);
     }
-    Ok((pid, birth))
+    Ok((peer.pid, peer.start))
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -1093,6 +1184,72 @@ mod tests {
 
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     #[test]
+    fn an_evicted_live_launch_leaves_reconnect_history_incomplete() {
+        use crate::worker::{process_stamp, worker_effective_uid};
+        use azami_plugin::worker::{ReconnectDestination, ReconnectRejection};
+
+        let target = TargetId("pane".into());
+        let uid = worker_effective_uid().unwrap();
+        let pid = std::process::id();
+        let (start, _) = process_stamp(pid, uid).unwrap();
+        let herdr = Some(HerdrPeer { uid, pid, start });
+        let launches = ClaudeLaunches::default();
+        let old = claude_identity(&target, "old".into()).binding;
+        let reused = std::num::NonZeroU64::new(start.get().checked_add(1).unwrap()).unwrap();
+        {
+            let mut history = launches.history.lock().unwrap();
+            for (index, stamp) in std::iter::once(start)
+                .chain(std::iter::repeat_n(reused, 511))
+                .enumerate()
+            {
+                let binding = if index < 2 {
+                    old.clone()
+                } else {
+                    SessionId(index.to_string())
+                };
+                history.launches.push_back(ClaudeLaunch {
+                    target: target.clone(),
+                    binding,
+                    process: (pid, stamp),
+                    herdr,
+                    transcript: None,
+                });
+            }
+        }
+        let identity = claude_identity(&target, "replacement".into());
+        let old_destination = ReconnectDestination {
+            identity: identity.clone(),
+            claude: (pid, start),
+            herdr: (uid, pid, start),
+        };
+        let pane = PaneObservation {
+            target: target.clone(),
+            label: None,
+            session: Some(SessionObservation {
+                id: identity.binding,
+                agent_label: Some("claude".into()),
+                activity: None,
+            }),
+        };
+        launches.record(
+            &BTreeMap::from([(target.0.clone(), pane)]),
+            &BTreeMap::from([(
+                target.0,
+                ClaudeEvidence {
+                    process: (pid, start),
+                    herdr,
+                    continuity_only: false,
+                },
+            )]),
+        );
+        assert_eq!(
+            launches.reconnect_sources(&old_destination),
+            Err(ReconnectRejection::HistoryIncomplete)
+        );
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
     fn a_clear_requires_matching_end_and_start_from_the_observed_launch() {
         let launches = ClaudeLaunches::default();
         let target = TargetId("pane".into());
@@ -1102,9 +1259,15 @@ mod tests {
             binding: claude_identity(&target, session.into()).binding,
             process,
             transcript: None,
+            herdr: None,
         };
         let original = launch("old");
-        launches.history.lock().unwrap().push_back(original.clone());
+        launches
+            .history
+            .lock()
+            .unwrap()
+            .launches
+            .push_back(original.clone());
         let cleared = launch("after-clear");
         let prompt = azami_plugin::worker::ForegroundClaudePrompt {
             identity: claude_identity(&target, "after-clear".into()),
@@ -1652,6 +1815,7 @@ mod tests {
         let mut state = ClaudeReconciliation::default();
         let proof = ClaudeEvidence {
             process: (1, std::num::NonZeroU64::MIN),
+            herdr: None,
             continuity_only: false,
         };
 
@@ -1718,6 +1882,7 @@ mod tests {
                             tokio::time::sleep(Duration::from_millis(delay)).await;
                             Some(ClaudeEvidence {
                                 process: (1, std::num::NonZeroU64::MIN),
+                                herdr: None,
                                 continuity_only: false,
                             })
                         })
@@ -1749,6 +1914,7 @@ mod tests {
                             tokio::time::sleep(Duration::from_millis(delay)).await;
                             Some(ClaudeEvidence {
                                 process: (1, std::num::NonZeroU64::MIN),
+                                herdr: None,
                                 continuity_only: false,
                             })
                         })
@@ -1769,6 +1935,7 @@ mod tests {
         let mut state = ClaudeReconciliation::default();
         let proof = ClaudeEvidence {
             process: (1, std::num::NonZeroU64::MIN),
+            herdr: None,
             continuity_only: false,
         };
         state
@@ -1834,6 +2001,7 @@ mod tests {
                     assert_eq!(pane.session.as_ref().unwrap().id.0, "A");
                     Box::pin(std::future::ready(Some(ClaudeEvidence {
                         process: (1, std::num::NonZeroU64::MIN),
+                        herdr: None,
                         continuity_only: true,
                     })))
                 },

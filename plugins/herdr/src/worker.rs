@@ -9,7 +9,8 @@ use std::{
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 use azami_plugin::worker::{
-    ClaudeHookCaller, ForegroundClaudePrompt, NativeRouteRejection, NativeSocket,
+    ClaudeHookCaller, ClaudeReconnect, ForegroundClaudePrompt, NativeRouteRejection, NativeSocket,
+    ReconnectDestination, ReconnectRejection,
 };
 use azami_plugin::worker::{NativeSessionIdentity, ReceiptSessionMatch};
 use azami_plugin::{
@@ -249,6 +250,92 @@ impl WorkerHost for HerdrWorkerHost {
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn claude_reconnect(
+        &self,
+        peer_pid: u32,
+        lookup: bool,
+    ) -> HostFuture<'_, Result<ClaudeReconnect, ReconnectRejection>> {
+        Box::pin(async move {
+            let unverified = ReconnectRejection::CallerUnverified;
+            let (caller, marker) = tokio::task::spawn_blocking(move || {
+                let uid = worker_effective_uid()?;
+                let caller = capture_ancestry(peer_pid, uid)?;
+                let marker = claude_process_environment(peer_pid, |entries| {
+                    let mut markers =
+                        entries.filter_map(|entry| entry.strip_prefix(b"CLAUDE_CODE_SESSION_ID="));
+                    let first = markers.next().map(<[u8]>::to_vec);
+                    markers.next().is_none().then_some(first)
+                })??;
+                Some((caller, marker))
+            })
+            .await
+            .map_err(|_| unverified)?
+            .ok_or(unverified)?;
+            let mut destination = None;
+            for identity in self.native_sessions().await.map_err(|_| unverified)? {
+                if identity.agent_label != "claude" {
+                    continue;
+                }
+                if let Ok(observed) = resolve_claude(&self.socket, &identity.target).await
+                    && !observed.continuity_only
+                    && observed.identity == identity
+                    && caller.ancestry.contains(&observed.generation())
+                    && marker
+                        .as_ref()
+                        .is_none_or(|marker| *marker == identity.id.as_bytes())
+                    && let Some(herdr) = observed.herdr_peer()
+                {
+                    let candidate = ReconnectDestination {
+                        claude: observed.generation(),
+                        herdr: (herdr.uid, herdr.pid, herdr.start),
+                        identity,
+                    };
+                    if destination.replace(candidate).is_some() {
+                        return Err(unverified);
+                    }
+                }
+            }
+            let destination = destination.ok_or(unverified)?;
+            let sources = if lookup {
+                Vec::new()
+            } else {
+                self.launches.reconnect_sources(&destination)?
+            };
+            if process_stamp(peer_pid, destination.herdr.0)
+                .map(|(start, _)| (peer_pid, start))
+                .as_ref()
+                != caller.ancestry.first()
+                || !self.confirm_claude_reconnect(&destination).await
+            {
+                return Err(unverified);
+            }
+            Ok(ClaudeReconnect {
+                destination,
+                sources,
+            })
+        })
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn confirm_claude_reconnect<'a>(
+        &'a self,
+        destination: &'a ReconnectDestination,
+    ) -> HostFuture<'a, bool> {
+        Box::pin(async move {
+            resolve_claude(&self.socket, &destination.identity.target)
+                .await
+                .is_ok_and(|observed| {
+                    !observed.continuity_only
+                        && observed.generation() == destination.claude
+                        && observed.identity == destination.identity
+                        && observed.herdr_peer().is_some_and(|peer| {
+                            (peer.uid, peer.pid, peer.start) == destination.herdr
+                        })
+                })
+        })
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     fn capture_claude_hook_caller<'a>(
         &'a self,
         session: &'a str,
@@ -288,6 +375,7 @@ impl WorkerHost for HerdrWorkerHost {
                                     binding: prompt.identity.binding,
                                     process: (prompt.process_id, prompt.process_generation),
                                     transcript: None,
+                                    herdr: None,
                                 });
                             self.launches.refresh();
                         }
@@ -557,31 +645,36 @@ async fn capture_hook_ancestry(
     let session = session.to_owned();
     tokio::task::spawn_blocking(move || {
         let uid = worker_effective_uid()?;
-        let (start, _) = process_stamp(peer_pid, uid)?;
         if claude_process_environment(peer_pid, |entries| {
             claude_hook_session_marker(entries, &session)
         }) != Some(true)
         {
             return None;
         }
-        let mut pid = peer_pid;
-        let mut ancestry = Vec::new();
-        for _ in 0..8 {
-            if pid <= 1 {
-                break;
-            }
-            let Some((generation, parent)) = process_stamp(pid, uid) else {
-                break;
-            };
-            ancestry.push((pid, generation));
-            pid = parent;
-        }
-        (ancestry.first() == Some(&(peer_pid, start))
-            && process_stamp(peer_pid, uid).map(|(generation, _)| generation) == Some(start))
-        .then_some(ClaudeHookCaller { ancestry })
+        capture_ancestry(peer_pid, uid)
     })
     .await
     .map_err(|_| HostUnavailable)
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn capture_ancestry(peer_pid: u32, uid: u32) -> Option<ClaudeHookCaller> {
+    let (start, _) = process_stamp(peer_pid, uid)?;
+    let mut pid = peer_pid;
+    let mut ancestry = Vec::new();
+    for _ in 0..8 {
+        if pid <= 1 {
+            break;
+        }
+        let Some((generation, parent)) = process_stamp(pid, uid) else {
+            break;
+        };
+        ancestry.push((pid, generation));
+        pid = parent;
+    }
+    (ancestry.first() == Some(&(peer_pid, start))
+        && process_stamp(peer_pid, uid).map(|(generation, _)| generation) == Some(start))
+    .then_some(ClaudeHookCaller { ancestry })
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -707,6 +800,7 @@ fn continuation_anchor(
         binding: prompt.identity.binding.clone(),
         process,
         transcript: Some(target.clone()),
+        herdr: None,
     })
 }
 
@@ -907,6 +1001,32 @@ pub(crate) fn process_stamp(pid: u32, uid: u32) -> Option<(std::num::NonZeroU64,
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum LaunchState {
+    Alive,
+    Ended,
+    Unknown,
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) fn launch_state((pid, start): (u32, std::num::NonZeroU64), uid: u32) -> LaunchState {
+    if let Some((current, _)) = process_stamp(pid, uid) {
+        return if current == start {
+            LaunchState::Alive
+        } else {
+            LaunchState::Ended
+        };
+    }
+    let Some(pid) = rustix::process::Pid::from_raw(i32::try_from(pid).ok().unwrap_or(0)) else {
+        return LaunchState::Unknown;
+    };
+    match rustix::process::test_kill_process(pid) {
+        Err(rustix::io::Errno::SRCH) => LaunchState::Ended,
+        _ => LaunchState::Unknown,
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn claude_config_from_environment<'a>(
     entries: impl IntoIterator<Item = &'a [u8]>,
 ) -> Option<PathBuf> {
@@ -1051,6 +1171,7 @@ fn verify_claude_registry(
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[derive(PartialEq)]
 struct ClaudeForeground {
+    herdr: Option<crate::observation::HerdrPeer>,
     pid: u32,
     generation: std::num::NonZeroU64,
     path: Option<PathBuf>,
@@ -1068,6 +1189,10 @@ pub(crate) struct ClaudeObservation {
 impl ClaudeObservation {
     pub(crate) fn generation(&self) -> (u32, std::num::NonZeroU64) {
         (self.foreground.pid, self.foreground.generation)
+    }
+
+    pub(crate) fn herdr_peer(&self) -> Option<crate::observation::HerdrPeer> {
+        self.foreground.herdr
     }
 
     fn into_verified_prompt(
@@ -1284,8 +1409,8 @@ async fn claude_foreground(
 ) -> Result<ClaudeForeground, NativeRouteRejection> {
     use NativeRouteRejection as Rejection;
     use std::os::unix::fs::MetadataExt as _;
-    let mut candidates = crate::observation::foreground_processes(herdr, target)
-        .await?
+    let (processes, herdr) = crate::observation::stamped_foreground(herdr, target, uid).await?;
+    let mut candidates = processes
         .into_iter()
         .filter(|process| process.name == "claude" && process.pid != 0);
     let pid = candidates
@@ -1305,6 +1430,7 @@ async fn claude_foreground(
     }
     let (generation, _) = process_stamp(pid, uid).ok_or(Rejection::ProcessUnavailable)?;
     Ok(ClaudeForeground {
+        herdr,
         pid,
         generation,
         path: claude_socket(pid),
@@ -1320,7 +1446,7 @@ async fn claude_foreground(
 ) -> Result<ClaudeForeground, NativeRouteRejection> {
     use NativeRouteRejection as Rejection;
 
-    let processes = crate::observation::foreground_processes(herdr, target).await?;
+    let (processes, herdr) = crate::observation::stamped_foreground(herdr, target, uid).await?;
     if processes.is_empty() {
         return Err(Rejection::ForegroundEmpty);
     }
@@ -1339,6 +1465,7 @@ async fn claude_foreground(
     let (agent, path) = candidate.ok_or(Rejection::SocketMissing)?;
     let generation = macos_process_identity(agent.pid, &agent.name, uid)?;
     Ok(ClaudeForeground {
+        herdr,
         pid: agent.pid,
         generation,
         path,
@@ -1454,6 +1581,7 @@ mod tests {
         let observation = |version: Option<&str>, continuity_only| ClaudeObservation {
             identity: crate::observation::claude_identity(&TargetId("pane".into()), "new".into()),
             foreground: ClaudeForeground {
+                herdr: None,
                 pid: 42,
                 generation: NonZeroU64::new(5).unwrap(),
                 path: None,
@@ -1492,6 +1620,7 @@ mod tests {
                 .binding,
             process: (pid, generation),
             transcript: None,
+            herdr: None,
         };
         let identity =
             crate::observation::claude_identity(&target, "unrelated-conversation".into());
