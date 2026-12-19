@@ -45,7 +45,7 @@ async fn enrollment_routes_only_advertise_on_tls_and_separate_operator_authority
     let key = [42; 32];
     let authority = digest(operator);
     storage
-        .configure_enrollment_registry(Some(&authority), None, Some(&key), false)
+        .configure_enrollment_registry(Some(&authority), None, None, Some(&key), false)
         .await
         .unwrap();
     let transport = Arc::new(
@@ -161,38 +161,52 @@ async fn enrollment_routes_only_advertise_on_tls_and_separate_operator_authority
         .bytes()
         .await
         .unwrap();
-    assert!(
-        !approval
-            .windows(started.verification_phrase.as_ref().unwrap().len())
-            .any(|window| window == started.verification_phrase.as_ref().unwrap().as_bytes())
-    );
-    let approval: PreviewCodeEnrollmentResponse = decode_proto(&approval).unwrap();
-    let Some(preview_code_enrollment_response::Outcome::Preview(preview)) = approval.outcome else {
-        panic!("expected a preview");
-    };
-    let decision = rpc(&tls_origin, "CodeEnrollmentService/Decide")
-        .bearer_auth(operator)
-        .body(
-            encode_proto(&DecideCodeEnrollmentRequest {
-                approval_handle: preview.approval_handle,
-                decision: decide_code_enrollment_request::Decision::Approve.into(),
-                verification_phrase: started.verification_phrase,
-                ..Default::default()
-            })
-            .unwrap(),
+    let denied: PreviewCodeEnrollmentResponse = decode_proto(&approval).unwrap();
+    assert!(matches!(
+        denied.outcome,
+        Some(preview_code_enrollment_response::Outcome::Rejection(rejection))
+            if rejection.code == code_enrollment_rejection::Code::AuthorityRejected
+    ));
+    let origin = tls_origin.replacen("http://", "https://", 1);
+    let local = |request| {
+        storage.code_enrollment(
+            registry::Registry {
+                origin: &origin,
+                source: "local",
+                code_key: &key,
+                legacy_client: None,
+            },
+            request,
         )
-        .send()
-        .await
-        .unwrap()
-        .error_for_status()
-        .unwrap()
-        .bytes()
+    };
+    let Ok(Reply::Preview(preview)) = local(Operation::Preview {
+        authority,
+        code: &code,
+    })
+    .await
+    .unwrap() else {
+        panic!("expected local approval preview");
+    };
+    let phrase = started.verification_phrase.as_deref().unwrap();
+    assert!(preview.label.as_deref() != Some(phrase));
+    let decision = storage
+        .code_enrollment(
+            registry::Registry {
+                origin: &origin,
+                source: "local",
+                code_key: &key,
+                legacy_client: None,
+            },
+            Operation::Decide {
+                authority,
+                handle: &preview.handle,
+                decision: registry::Decision::Approve(phrase),
+            },
+        )
         .await
         .unwrap();
-    let decision: CodeEnrollmentResponse = decode_proto(&decision).unwrap();
     assert!(
-        matches!(decision.outcome, Some(code_enrollment_response::Outcome::Attempt(attempt))
-        if attempt.state == code_enrollment_attempt::State::Approved)
+        matches!(decision, Ok(Reply::Attempt(attempt)) if attempt.state == registry::State::Approved)
     );
 
     let complete_body = encode_proto(&CompleteCodeEnrollmentRequest {
@@ -282,7 +296,126 @@ async fn enrollment_routes_only_advertise_on_tls_and_separate_operator_authority
     let denied: PreviewCodeEnrollmentResponse = decode_proto(&denied).unwrap();
     assert!(
         matches!(denied.outcome, Some(preview_code_enrollment_response::Outcome::Rejection(rejection))
-        if rejection.code == code_enrollment_rejection::Code::AuthorityRejected)
+        if rejection.code == code_enrollment_rejection::Code::LookupRejected)
+    );
+    let revoke_context = Arc::new(WorkerTransport {
+        enrollment_origin: Some(origin.clone()),
+        local_enrollment_authority: Some(authority),
+        ..WorkerTransport::new(
+            Arc::clone(&storage),
+            Duration::from_secs(30),
+            ServerCredentialLifetimes::resolve(None, None).unwrap(),
+            crate::config::TokenHashes {
+                client: Some(authority),
+                worker: None,
+            },
+        )
+    });
+    let foreign_origin = "https://foreign.example";
+    let foreign = "node:foreign";
+    let local_node = "node:local";
+    let generation = "fixture-generation";
+    for (node, node_origin, pairing, worker) in [
+        (foreign, foreign_origin, [43; 32], [44; 32]),
+        (local_node, origin.as_str(), [45; 32], [46; 32]),
+    ] {
+        assert!(
+            storage
+                .create_worker_pairing(node, node_origin, &pairing, Duration::from_secs(60))
+                .await
+                .unwrap()
+        );
+        assert_eq!(
+            storage
+                .redeem_worker_pairing(node_origin, &pairing, &worker)
+                .await
+                .unwrap(),
+            azami_storage::WorkerPairingOutcome::Enrolled(node.into())
+        );
+        revoke_context.connections.connect_generation(
+            node,
+            generation,
+            Some(worker),
+            Default::default(),
+            vec![],
+        );
+    }
+    let invoke = |node: &str, bearer: &str| {
+        let mut headers = axum::http::HeaderMap::new();
+        headers.insert(
+            axum::http::header::AUTHORIZATION,
+            format!("Bearer {bearer}").parse().unwrap(),
+        );
+        super::super::revoke_worker(
+            axum::extract::State(Arc::clone(&revoke_context)),
+            axum::Extension(RequestOrigin(origin.clone())),
+            headers,
+            axum::extract::Path(node.to_owned()),
+        )
+    };
+    for (node, bearer) in [(local_node, operator), (foreign, candidate)] {
+        assert_eq!(
+            invoke(node, bearer).await.unwrap_err().code,
+            connectrpc::ErrorCode::PermissionDenied,
+        );
+    }
+    assert_eq!(
+        storage
+            .authenticate_worker(foreign_origin, &[44; 32])
+            .await
+            .unwrap()
+            .as_deref(),
+        Some(foreign)
+    );
+    revoke_context
+        .connections
+        .renew(foreign, generation)
+        .unwrap();
+    for _ in 0..2 {
+        assert_eq!(
+            invoke(local_node, candidate).await.unwrap(),
+            axum::http::StatusCode::NO_CONTENT
+        );
+    }
+    assert!(
+        revoke_context
+            .connections
+            .renew(local_node, generation)
+            .is_err()
+    );
+    // Exercise the public boundary even with the conflicting state that
+    // startup now refuses.
+    let conflicting = Arc::new(WorkerTransport {
+        enrollment_origin: Some(origin.clone()),
+        ..WorkerTransport::new(
+            Arc::clone(&storage),
+            Duration::from_secs(30),
+            ServerCredentialLifetimes::resolve(None, None).unwrap(),
+            crate::config::TokenHashes {
+                client: Some(digest(candidate)),
+                worker: None,
+            },
+        )
+    });
+    let id = started.attempt.effects[0].credential_id.clone().unwrap();
+    let mut bearer = axum::http::HeaderMap::new();
+    bearer.insert(
+        axum::http::header::AUTHORIZATION,
+        format!("Bearer {candidate}").parse().unwrap(),
+    );
+    assert!(
+        revoke_client(
+            State(conflicting),
+            Path(id.clone()),
+            axum::Extension(RequestOrigin(origin.clone())),
+            bearer,
+        )
+        .await
+        .is_err()
+    );
+    assert_eq!(
+        storage.enrolled_client_status(&origin, &id).await.unwrap(),
+        registry::ClientStatus::Active
     );
     tls.abort();
     plain.abort();
@@ -336,9 +469,10 @@ async fn check_replacement(lose_commit_ack: bool) {
         origin: origin.clone(),
         source: "127.0.0.1".into(),
         key,
+        legacy_client: Some(authority),
     };
     storage
-        .configure_enrollment_registry(Some(&authority), None, Some(&key), false)
+        .configure_enrollment_registry(Some(&authority), None, None, Some(&key), false)
         .await
         .unwrap();
     assert!(

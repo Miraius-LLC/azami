@@ -304,6 +304,7 @@ impl ServerFileConfig {
     }
 
     fn overlay(&mut self, newer: Self) {
+        self.enrollment_admin = newer.enrollment_admin.or(self.enrollment_admin.take());
         self.enrollment_code_key = newer
             .enrollment_code_key
             .or(self.enrollment_code_key.take());
@@ -467,29 +468,58 @@ fn write_config_atomically(
     write
 }
 
-/// Publish a staged user configuration only if its source is still current.
-/// Serialize cooperating writers on the directory so replacement of the file
-/// cannot release the lock or leave a second state file.
+/// Publish staged user configuration only if its source is still current.
+/// Unix locks the config directory. Windows uses a stable lock file in the
+/// protected LocalAppData store so replacing the config cannot release it.
 pub fn publish_user_config_if_current(
     path: &Path,
     original: Option<&str>,
     publish: impl FnOnce() -> io::Result<()>,
 ) -> io::Result<()> {
-    #[cfg(not(unix))]
+    #[cfg(not(any(unix, windows)))]
     {
         let _ = (path, original, publish);
         Err(io::Error::new(
             io::ErrorKind::Unsupported,
-            "Publishing staged configuration requires directory locking.",
+            "Publishing staged configuration requires locking.",
         ))
     }
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     {
-        let parent = path.parent().ok_or_else(|| {
-            io::Error::new(io::ErrorKind::InvalidInput, "Invalid configuration path")
+        #[cfg(unix)]
+        let _guard = {
+            let parent = path.parent().ok_or_else(|| {
+                io::Error::new(io::ErrorKind::InvalidInput, "Invalid configuration path")
+            })?;
+            let directory = fs::File::open(parent)?;
+            directory.lock()?;
+            directory
+        };
+        #[cfg(windows)]
+        let state = {
+            let path = windows_worker_state_directory().ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::NotFound,
+                    "Missing protected LocalAppData directory",
+                )
+            })?;
+            protected_file::open_directory(&path, true)
+                .map_err(io::Error::other)?
+                .ok_or_else(|| {
+                    io::Error::new(
+                        io::ErrorKind::NotFound,
+                        "Missing protected LocalAppData directory",
+                    )
+                })?
+        };
+        #[cfg(windows)]
+        let _guard = protected_file::lock_file(&state, "user-config.lock").map_err(|error| {
+            if matches!(error, CredentialError::EnrollmentBusy) {
+                io::Error::new(io::ErrorKind::WouldBlock, error)
+            } else {
+                io::Error::other(error)
+            }
         })?;
-        let directory = fs::File::open(parent)?;
-        directory.lock()?;
         let current = match fs::read_to_string(path) {
             Ok(contents) => Some(contents),
             Err(error) if error.kind() == io::ErrorKind::NotFound => None,

@@ -1246,7 +1246,7 @@ cli-error-code-enrollment-lookup-rejected = The Server could not verify this app
 cli-error-code-enrollment-requester-proof-rejected = The Server could not verify the requester.
 cli-error-code-enrollment-candidate-proof-rejected = The Server could not verify the proposed credentials.
 cli-error-code-enrollment-authority-rejected = The server refused the registration request. If replacing a Worker, check the saved credential for that server. Use the original registration command again to check its status or obtain a fresh code.
-cli-error-code-enrollment-approval-authority-rejected = For azami approve, set AZAMI_TOKEN to the initial Operator token configured for the server. The token must match client_token_sha256.
+cli-error-code-enrollment-approval-authority-rejected = Use an enrolled Operator for Worker-only approval. To approve Client access, use azami server admin approve on the server.
 cli-error-code-enrollment-intent-conflict = The stored enrollment request differs from this attempt.
 cli-error-code-enrollment-capacity = The Server has reached its enrollment capacity. Try again later.
 cli-error-code-enrollment-slow-down = Wait before repeating this enrollment operation.
@@ -1274,3 +1274,6 @@ cli-setup-review-language-override = This run uses the selected language and sav
 cli-setup-service-status = Worker service status
 cli-setup-not-running = installed but not running
 cli-setup-running = running; readiness unconfirmed
+
+cli-error-client-self-revocation-unknown = The server may have revoked this Client credential. Ask the server administrator to inspect the credential through the local administration command.
+cli-client-self-revoked = Revoked Client credential

@@ -118,14 +118,17 @@ pub fn provisioned_ca(origin: &str) -> Result<Option<CaCertificates>, crate::Tru
     let path = worker_trust_path(xdg.as_deref().map(Path::new), home.as_deref(), origin);
     #[cfg(windows)]
     {
-        for slot in path
-            .into_iter()
-            .chain(azami_config::windows_worker_trust_path(origin))
-        {
-            azami_config::confirm_worker_trust_absent(&slot)
+        if let Some(legacy) = path {
+            azami_config::confirm_worker_trust_absent(&legacy)
                 .map_err(|_| crate::TrustFailure::ProtectedStorageUnsupported)?;
         }
-        Ok(None)
+        let Some(path) = azami_config::windows_worker_trust_path(origin) else {
+            return Ok(None);
+        };
+        azami_config::load_worker_trust(&path)
+            .map_err(|_| crate::TrustFailure::Load)?
+            .map(|pem| CaCertificates::from_pem(&pem).map_err(|_| crate::TrustFailure::Load))
+            .transpose()
     }
     #[cfg(not(windows))]
     {

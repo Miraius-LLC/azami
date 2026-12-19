@@ -1,12 +1,12 @@
 ## 1. Establish server-local administration and Windows Client storage
 
-- [ ] 1.1 Implement the deployment-bound Unix administration endpoint.
+- [x] 1.1 Implement the deployment-bound Unix administration endpoint.
   Verify same-UID access on Linux and macOS, different-UID refusal,
   wrong deployment on the same host, socket replacement, and startup
   failure before Ready. Verify container exec with the release image
   service UID and no published management port. Verify the stage 1
   split between the legacy static API credential and local authority.
-- [ ] 1.2 Exercise the authority matrix for Preview, Decide,
+- [x] 1.2 Exercise the authority matrix for Preview, Decide,
   ApprovalStatus, and CancelByOperator with Worker-only, Client-only,
   and combined attempts. Include cross-origin and revoked approvers,
   Worker/Member denial, bootstrap API denial, and local administrative
@@ -24,11 +24,24 @@
   retired identifiers survive reopen. Drop a successful reset reply;
   a matching retry in the completed-reset state must confirm success
   without mutating registrations or retirement history a second time.
-- [ ] 1.3 Extend Windows Credential Manager and protected pending storage
+- [x] 1.3 Extend Windows Credential Manager and protected pending storage
   to Client-only and combined enrollment. Verify exact-origin CA,
   refusal before Complete when storage cannot be confirmed, interrupted
   promotion, selection after restart, and ordinary authenticated
   requests. Keep Unix coverage. Complete this stage before retirement.
+
+### Stage 1 Windows verification
+
+On native x86-64 Windows MSVC with Rust 1.100.1, the interactive
+standard-user run at `2dc63e84` passed the Credential Manager test and
+all six protected-state tests. The native test exercises Client-only
+and combined enrollment in separate save and resume processes, confirms
+selection at the saved origins, checks that a concurrent config change
+is refused, and checks exact-origin private CA loading and rejection
+of a corrupted matching CA. It verifies that the test credentials are
+removed. The Unix private-TLS test covers the ordinary authenticated
+Operator read, and the refused-selection test verifies that a failed
+preflight does not dispatch Complete.
 
 ## 2. Move routine commands and verification to enrolled credentials
 

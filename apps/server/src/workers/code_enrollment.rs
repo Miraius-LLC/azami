@@ -5,7 +5,7 @@ use std::{net::SocketAddr, sync::Arc};
 use axum::{
     Router,
     extract::{ConnectInfo, Path, State},
-    routing::{delete, post},
+    routing::delete,
 };
 use azami_protocol::azami::v1::{
     CancelCodeEnrollmentByOperatorRequest, CodeEnrollmentApprovalStatusRequest,
@@ -27,22 +27,19 @@ use connectrpc::{
     ConnectError, Encodable, RequestContext, Response, ServiceRequest, ServiceResult,
 };
 use sha2::{Digest as _, Sha256};
-use subtle::ConstantTimeEq as _;
 
 use super::{RequestOrigin, WorkerConnections, WorkerTransport, digest, registry_unavailable};
 
 type Result<T> = std::result::Result<T, registry::Refusal>;
 
 impl WorkerTransport {
-    pub(crate) fn recovery_router(self: Arc<Self>) -> Router {
-        Router::new()
-            .route("/enrollment/recovery-reset", post(reset))
-            .with_state(self)
-    }
-
     pub(super) fn enrollment_management(self: Arc<Self>) -> Router {
         Router::new()
             .route("/enrollment/clients/{credential}", delete(revoke_client))
+            .route(
+                "/enrollment/client-self",
+                axum::routing::get(identify_client),
+            )
             .with_state(self)
     }
 
@@ -51,6 +48,13 @@ impl WorkerTransport {
             .code_enrollment_key
             .ok_or(registry::Refusal::RegistryUnavailable)?;
         let origin = https_origin(ctx)?.to_owned();
+        if self
+            .enrollment_origin
+            .as_deref()
+            .is_some_and(|expected| expected != origin)
+        {
+            return Err(registry::Refusal::AuthorityRejected);
+        }
         let source = ctx
             .extensions()
             .get::<ConnectInfo<SocketAddr>>()
@@ -62,6 +66,7 @@ impl WorkerTransport {
             origin,
             source,
             key,
+            legacy_client: self.hashes.client,
         })
     }
 
@@ -71,7 +76,11 @@ impl WorkerTransport {
         request: Result<Operation<'_>>,
     ) -> std::result::Result<Result<Reply>, ConnectError> {
         match request.and_then(|operation| Ok((self.code_context(ctx)?, operation))) {
-            Ok((context, operation)) => context.execute(&self.storage, operation).await,
+            Ok((context, operation)) => {
+                context
+                    .execute_as(&self.storage, operation, registry::Approver::EnrolledClient)
+                    .await
+            }
             Err(refusal) => Ok(Err(refusal)),
         }
     }
@@ -101,7 +110,8 @@ impl WorkerTransport {
     }
 
     fn enrollment_authority(&self, ctx: &RequestContext) -> Result<CredentialDigest> {
-        deployment_authority(self, ctx.headers()).ok_or(registry::Refusal::AuthorityRejected)
+        self.enrolled_client_bearer(ctx.headers())
+            .ok_or(registry::Refusal::AuthorityRejected)
     }
 }
 
@@ -109,6 +119,7 @@ struct CodeContext {
     origin: String,
     source: String,
     key: CredentialDigest,
+    legacy_client: Option<CredentialDigest>,
 }
 
 impl CodeContext {
@@ -117,14 +128,26 @@ impl CodeContext {
         storage: &Storage,
         operation: Operation<'_>,
     ) -> std::result::Result<Result<Reply>, ConnectError> {
+        self.execute_as(storage, operation, registry::Approver::Bootstrap)
+            .await
+    }
+
+    async fn execute_as(
+        &self,
+        storage: &Storage,
+        operation: Operation<'_>,
+        approver: registry::Approver,
+    ) -> std::result::Result<Result<Reply>, ConnectError> {
         match storage
-            .code_enrollment(
+            .code_enrollment_as(
                 registry::Registry {
                     origin: &self.origin,
                     source: &self.source,
                     code_key: &self.key,
+                    legacy_client: self.legacy_client.as_ref(),
                 },
                 operation,
+                approver,
             )
             .await
         {
@@ -137,55 +160,71 @@ impl CodeContext {
     }
 }
 
-fn deployment_authority(
-    transport: &WorkerTransport,
-    headers: &axum::http::HeaderMap,
-) -> Option<CredentialDigest> {
-    let actual = digest(crate::bearer_token(headers)?);
-    transport
-        .hashes
-        .client
-        .filter(|expected| bool::from(expected.ct_eq(&actual)))
-}
-
-async fn reset(
-    State(transport): State<Arc<WorkerTransport>>,
-    headers: axum::http::HeaderMap,
-) -> std::result::Result<axum::http::StatusCode, ConnectError> {
-    let authority = deployment_authority(&transport, &headers).ok_or_else(|| {
-        ConnectError::permission_denied("Enrollment reset requires a fresh deployment Operator")
-    })?;
-    if !transport
-        .storage
-        .reset_enrollment_registry(&authority)
-        .await
-        .map_err(|_| registry_unavailable())?
-    {
-        return Err(ConnectError::failed_precondition(
-            "Enrollment reset requires a fresh deployment Operator",
-        ));
-    }
-    Ok(axum::http::StatusCode::NO_CONTENT)
-}
-
 async fn revoke_client(
     State(transport): State<Arc<WorkerTransport>>,
     Path(id): Path<String>,
     axum::Extension(origin): axum::Extension<RequestOrigin>,
     headers: axum::http::HeaderMap,
 ) -> std::result::Result<axum::http::StatusCode, ConnectError> {
-    let authority = deployment_authority(&transport, &headers).ok_or_else(|| {
-        ConnectError::permission_denied("Enrollment revocation requires a deployment Operator")
-    })?;
-    if !transport
+    let credential = self_credential(&transport, &origin, &headers)?;
+    let changed = transport
         .storage
-        .revoke_enrolled_client(&origin.0, &id, &authority)
+        .revoke_own_enrolled_client(&origin.0, &id, &credential)
+        .await
+        .map_err(|error| match error {
+            LedgerError::CommitUnknown => {
+                ConnectError::unavailable("Revocation outcome is unknown")
+            }
+            _ => registry_unavailable(),
+        })?;
+    if changed {
+        Ok(axum::http::StatusCode::NO_CONTENT)
+    } else {
+        Err(ConnectError::permission_denied(
+            "Client self-revocation requires its current credential",
+        ))
+    }
+}
+
+fn self_credential(
+    transport: &WorkerTransport,
+    origin: &RequestOrigin,
+    headers: &axum::http::HeaderMap,
+) -> std::result::Result<CredentialDigest, ConnectError> {
+    if transport.enrollment_origin.as_deref() != Some(origin.0.as_str()) {
+        return Err(ConnectError::permission_denied(
+            "Client origin does not match the deployment",
+        ));
+    }
+    transport
+        .enrolled_client_bearer(headers)
+        .ok_or_else(|| ConnectError::permission_denied("An enrolled Client credential is required"))
+}
+
+async fn identify_client(
+    State(transport): State<Arc<WorkerTransport>>,
+    axum::Extension(origin): axum::Extension<RequestOrigin>,
+    headers: axum::http::HeaderMap,
+) -> std::result::Result<axum::http::HeaderMap, ConnectError> {
+    let credential = self_credential(&transport, &origin, &headers)?;
+    let id = transport
+        .storage
+        .enrolled_client_id(&origin.0, &credential)
         .await
         .map_err(|_| registry_unavailable())?
-    {
-        return Err(ConnectError::not_found("Client registration is not active"));
-    }
-    Ok(axum::http::StatusCode::NO_CONTENT)
+        .ok_or_else(|| {
+            ConnectError::permission_denied("An enrolled Client credential is required")
+        })?;
+    let mut response = axum::http::HeaderMap::new();
+    response.insert(
+        axum::http::header::CACHE_CONTROL,
+        axum::http::HeaderValue::from_static("no-store"),
+    );
+    response.insert(
+        "azami-client-id",
+        id.parse().map_err(|_| registry_unavailable())?,
+    );
+    Ok(response)
 }
 
 fn https_origin(ctx: &RequestContext) -> Result<&str> {
@@ -307,7 +346,7 @@ fn complete(req: &CompleteCodeEnrollmentRequest) -> Result<Operation<'_>> {
     Ok(Operation::Complete(proof, candidates))
 }
 
-fn attempt(value: registry::Attempt) -> CodeEnrollmentAttempt {
+pub(crate) fn attempt(value: registry::Attempt) -> CodeEnrollmentAttempt {
     use code_enrollment_attempt::State;
     let state = match value.state {
         registry::State::Pending => State::Pending,

@@ -225,6 +225,8 @@ pub enum OperatorCommand {
     Save,
     /// Remove the saved token for the configured server.
     Forget,
+    /// Revoke the enrolled credential selected for this invocation.
+    RevokeSelf,
 }
 
 #[derive(Subcommand)]
@@ -301,6 +303,34 @@ pub enum ServerCommand {
     },
     /// Apply pending ledger migrations using the server's database settings.
     Migrate,
+    /// Administer the selected server through its private local socket.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    Admin {
+        #[command(subcommand)]
+        action: EnrollmentAdminCommand,
+    },
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[derive(Subcommand)]
+pub enum EnrollmentAdminCommand {
+    /// Preview and approve a live request using its verification phrase.
+    Approve,
+    /// Read the enrolled Client's current status without modifying it.
+    ClientStatus {
+        /// Canonical HTTPS origin from the self-revocation result.
+        origin: String,
+        /// Non-secret Client credential ID.
+        credential_id: String,
+    },
+    /// Revoke a Client credential belonging to this deployment.
+    RevokeClient { credential_id: String },
+    /// Revoke a Worker Node belonging to this deployment.
+    RevokeWorker { node_id: String },
+    /// Cancel a pending or approved enrollment attempt.
+    Cancel { attempt_id: String },
+    /// Reset the registry when the server is in backup recovery mode.
+    Reset,
 }
 
 #[derive(Subcommand)]

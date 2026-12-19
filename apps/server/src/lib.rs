@@ -5,6 +5,8 @@ pub use azami_storage::ReaderRenewalFailure;
 pub use azami_storage::{ConnectionFailure, MigrationRemediation, StorageError};
 
 mod config;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub mod enrollment_admin;
 pub mod formation_reads;
 mod member_status;
 mod metrics;
@@ -235,9 +237,7 @@ fn api_router(
     admission: ApiAdmission,
 ) -> Router {
     if workers.enrollment_recovery_required {
-        return workers
-            .recovery_router()
-            .layer(middleware::from_fn_with_state(admission, admit_api));
+        return Router::new();
     }
     let lifecycle = Arc::clone(&workers.lifecycle);
     let reads = authenticated_api(
@@ -661,7 +661,10 @@ async fn serve_inner(
         return Err(ListenerConfigError::PortConflict.into());
     }
     let remote = addresses.iter().any(|address| !address.ip().is_loopback());
-    if remote && (config.tls.is_none() || config.token_hashes.is_empty()) {
+    if remote
+        && (config.tls.is_none()
+            || (config.token_hashes.is_empty() && config.enrollment_admin.is_none()))
+    {
         return Err(invalid(
             "Non-loopback API listeners require TLS and bearer authentication",
         ));
@@ -674,6 +677,13 @@ async fn serve_inner(
         ),
         None => None,
     };
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    let admin = config
+        .enrollment_admin
+        .as_ref()
+        .map(|_| enrollment_admin::Endpoint::bind(&config))
+        .transpose()
+        .map_err(io::Error::other)?;
     let database_url = database_url(&mut config, remote)?;
     let enrollment_code_key = config.startup_enrollment_code_key()?;
 
@@ -716,6 +726,7 @@ async fn serve_inner(
         result = migrate_at_startup(database_url) => result?,
     };
     storage.configure_enrollment_registry(
+        config.enrollment_authority().as_ref(),
         config.token_hashes.client.as_ref(),
         config.token_hashes.worker.as_ref(),
         enrollment_code_key.as_ref(),
@@ -762,20 +773,22 @@ async fn serve_inner(
             config.token_hashes,
         )
         .with_code_enrollment(enrollment_code_key, config.enrollment_recovery_required)
+        .with_local_enrollment_authority(config.enrollment_admin.as_ref())
         .with_delivery_input_timing(config.delivery_input_timing)
         .with_formation_entry_capacity(config.formation_entry_capacity)
         .with_server_phase(phase.subscribe()),
     );
     let active_api = Arc::new(RwLock::new(()));
+    let admission = ApiAdmission {
+        reader: Arc::clone(&reader),
+        phase: phase.subscribe(),
+        active: Arc::clone(&active_api),
+    };
     let api_service = api_router(
-        workers,
+        Arc::clone(&workers),
         config.token_hashes,
         tls.is_some(),
-        ApiAdmission {
-            reader: Arc::clone(&reader),
-            phase: phase.subscribe(),
-            active: Arc::clone(&active_api),
-        },
+        admission.clone(),
     )
     .into_make_service_with_connect_info::<SocketAddr>();
     let api_server = async move {
@@ -797,6 +810,16 @@ async fn serve_inner(
     if !reader.is_current() {
         return Err(io::Error::other(LedgerError::ReaderLeaseExpired));
     }
+    let admin_server = async {
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        if let Some((endpoint, config)) = admin.as_ref().zip(config.enrollment_admin.as_ref()) {
+            return endpoint
+                .serve(config, enrollment_code_key, &storage, &workers, &admission)
+                .await;
+        }
+        std::future::pending::<io::Result<()>>().await
+    };
+    tokio::pin!(admin_server);
     phase.send_replace(ServerPhase::Ready);
     tracing::info!(%listen, %health_address, "Server listening");
     hooks.server_started.run(&ServerStarted {
@@ -812,6 +835,7 @@ async fn serve_inner(
             tokio::pin!(purge_reports, sweep_messages);
             tokio::select! {
                 result = &mut api_server => return result,
+                result = &mut admin_server => return result,
                 result = &mut probe_server => return result,
                 result = &mut signal => (result, false),
                 result = &mut renew_reader => (result, true),
@@ -861,6 +885,7 @@ async fn serve_inner(
         });
         let drained = tokio::select! {
             result = drain => result,
+            result = &mut admin_server => return result,
             result = &mut renew_reader, if !renewal_stopped => return result,
         };
         (signal_result, drained, drain_started)
