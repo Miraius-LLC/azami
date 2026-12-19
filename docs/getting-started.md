@@ -7,6 +7,9 @@ seating two Codex agents in Herdr on Linux or macOS. To add a Member from
 Windows 11 x64, follow the
 [manual Tasks guide for owned Codex](architecture/agent-and-shell-integration.md#manual-tasks-in-an-owned-codex-conversation).
 
+For a Windows Worker, follow the
+[installed Windows walkthrough](architecture/agent-and-shell-integration.md#try-the-installed-windows-worker).
+
 ## Before you start
 
 [Install Azami](#install-azami) and use matching Server, Worker, and CLI

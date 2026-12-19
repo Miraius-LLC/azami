@@ -80,6 +80,57 @@ If the pane has more than one Member placement, launch it with
 launch. The first successful selection fixes the placement until you exit.
 A restarted conversation needs a fresh seating selection.
 
+#### Try the installed Windows Worker
+
+Use the Windows x64 Azami candidate with the matching Server and coordinator
+builds. Put the extracted `azami.exe`, native Herdr and the Codex CLI on the
+standard user's PATH. The Codex CLI needs its own login for normal conversation
+use.
+
+1. Open PowerShell in a dedicated Herdr pane. For a private-CA Server, import
+   the trust bundle from your Operator with `azami worker trust-import .\trust.json`.
+   Use the HTTPS origin covered by the certificate. A Server with a publicly
+   trusted certificate needs no trust import.
+2. Replace `https://server.example.com:7420` in both commands with your
+   Server's verified HTTPS origin. If `AZAMI_TOKEN` is set, unset it in both
+   the requesting and approval terminals. Run
+   `azami worker join https://server.example.com:7420 --code`. Ask the
+   Operator to run `azami approve https://server.example.com:7420` and compare
+   the origin and verification phrase with your live terminal. Keep the
+   code and phrase out of shell history.
+3. Run `azami worker start` in that pane and leave it running. To restart it,
+   run the same command with the saved enrollment.
+4. In a dedicated pane in the same Windows Herdr session, run
+   `azami agent run codex`. On Linux or macOS, prepare a vacant agent window
+   for the coordinator on an enrolled Worker with the Herdr picker enabled.
+   Once the Windows conversation is ready, follow
+   [Create a Team from Picker](#create-a-team-from-picker) from that
+   coordinator window. Assign the Windows pane to a Member Role and keep
+   the Team ID shown by Picker.
+5. From the coordinator seat, run `azami team show --team TEAM_ID` and find
+   the Member ID for the Windows pane's Role. Create a Task for that Member
+   and keep the returned `result.task_id`.
+
+   ```sh
+   azami --json task create --team TEAM_ID --member MEMBER_ID \
+     --summary 'Calculate 2 + 2.' --acceptance 'Report the sum.' \
+     --command-id windows-first-task
+   ```
+
+6. The Windows pane receives no automatic Task notification. In the owned
+   conversation, ask Codex to use its Task list tool to find the assigned
+   Task, then use its Result tool to submit the answer for that Task ID.
+   Back in the coordinator seat, run
+   `azami task read TASK_ID --team TEAM_ID --history` and
+   `azami task close TASK_ID --team TEAM_ID`. Use `/exit` to leave the
+   Windows conversation.
+
+This workflow uses manual Task tools and issues no native input permits or
+Delivery Receipts. See the
+[Windows acceptance checks](../../openspec/changes/support-native-windows-worker/tasks.md)
+and the
+[common owned-conversation checks](../../openspec/changes/own-member-sessions/tasks.md).
+
 ## Delivery receipt hooks
 
 Run `azami hooks install` on the Worker node to register the prompt
