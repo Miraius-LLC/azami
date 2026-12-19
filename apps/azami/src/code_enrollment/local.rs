@@ -179,6 +179,11 @@ impl<K: CredentialKeyring> LocalStores<'_, K> {
             return Err(LocalError::Origin.into());
         }
         origins.check_current()?;
+        #[cfg(windows)]
+        if let Some((path, old, _)) = &origins.operator {
+            azami_config::publish_user_config_if_current(path, old.as_deref(), || Ok(()))
+                .map_err(origin_publish_error)?;
+        }
         self.check_worker_origin()
     }
 
@@ -217,15 +222,12 @@ impl<K: CredentialKeyring> LocalStores<'_, K> {
             let target = CredentialTarget::new(self.origin, scope)?;
             #[cfg(not(windows))]
             self.check_promotion(&target, &secret, scope)?;
-            match scope {
-                CredentialScope::Client => {
-                    self.store.save_client(self.origin, secret.clone())?;
-                }
-                CredentialScope::Worker => {
-                    self.store
-                        .save_enrollment(&target, Ok(secret.clone()))
-                        .map_err(|error| enrollment_save_error(error, scope))?;
-                }
+            if cfg!(not(windows)) && scope == CredentialScope::Client {
+                self.store.save_client(self.origin, secret.clone())?;
+            } else {
+                self.store
+                    .save_enrollment(&target, Ok(secret.clone()))
+                    .map_err(|error| enrollment_save_error(error, scope))?;
             }
             if !self.selects(scope, &secret)? {
                 return Err(LocalError::Store.into());
@@ -256,7 +258,7 @@ impl<K: CredentialKeyring> LocalStores<'_, K> {
                 }
             },
         };
-        if effective.as_deref() != Some(self.origin) {
+        if effective.as_deref() != Some(self.origin) || !self.selects(scope, &secret)? {
             return Err(LocalError::Origin.into());
         }
         Ok(())
@@ -382,18 +384,20 @@ impl OriginSave {
                     .map(|_| ())
                     .map_err(|error| error.error)
             })
-            .map_err(|error| {
-                if error.kind() == io::ErrorKind::WouldBlock {
-                    LocalError::Origin
-                } else {
-                    LocalError::Store
-                }
-            })?;
+            .map_err(origin_publish_error)?;
         }
         if let Some((path, origin)) = self.worker {
             save_worker_origin(&path, &origin).map_err(|_| LocalError::Store)?;
         }
         Ok(())
+    }
+}
+
+fn origin_publish_error(error: io::Error) -> LocalError {
+    if error.kind() == io::ErrorKind::WouldBlock {
+        LocalError::Origin
+    } else {
+        LocalError::Store
     }
 }
 

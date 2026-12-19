@@ -78,10 +78,18 @@ pub(crate) async fn control(tx: &mut LedgerWriteTx) -> Result<Control, LedgerErr
 pub(super) async fn configure(
     tx: &mut LedgerWriteTx,
     authority: Option<&Digest>,
+    legacy_client: Option<&Digest>,
     worker: Option<&Digest>,
     key: Option<&Digest>,
     recovery: bool,
 ) -> Result<(), LedgerError> {
+    // Reservations include active credentials and pending candidates across origins.
+    // Check even when the durable bootstrap and code-key configuration is unchanged.
+    if let Some(legacy_client) = legacy_client
+        && is_reserved(tx, legacy_client).await?
+    {
+        return Err(LedgerError::InvalidCommand);
+    }
     let previous = control(tx).await?;
     if recovery {
         if previous.recovery == 0 {
@@ -207,7 +215,7 @@ pub(super) async fn authenticate_client(
     storage: &Storage,
     origin: &str,
     digest: &Digest,
-) -> Result<bool, LedgerError> {
+) -> Result<Option<String>, LedgerError> {
     macro_rules! query {
         ($pool:expr) => {
             sqlx::query_scalar::<_, String>(
@@ -221,8 +229,59 @@ pub(super) async fn authenticate_client(
         Pool::Sqlite(pool) => query!(pool),
         Pool::Postgres(pool) => query!(pool),
     }
-    .map(|id| id.is_some())
     .map_err(|_| LedgerError::Read)
+}
+
+pub(crate) async fn active_client_id(
+    tx: &mut LedgerWriteTx,
+    origin: &str,
+    digest: &Digest,
+) -> Result<Option<String>, LedgerError> {
+    sql!(tx, |conn| sqlx::query_scalar::<_, String>(
+        "SELECT credential_id FROM azami_enrollment_clients
+         WHERE digest = $1 AND origin = $2 AND NOT revoked"
+    )
+    .bind(digest.as_slice())
+    .bind(origin)
+    .fetch_optional(conn))
+}
+
+pub(super) async fn client_is_active(
+    tx: &mut LedgerWriteTx,
+    origin: &str,
+    id: &str,
+) -> Result<bool, LedgerError> {
+    sql!(tx, |conn| sqlx::query_scalar::<_, bool>(
+        "SELECT NOT revoked FROM azami_enrollment_clients WHERE origin = $1 AND credential_id = $2"
+    )
+    .bind(origin)
+    .bind(id)
+    .fetch_optional(conn))
+    .map(|active| active == Some(true))
+}
+
+pub(super) async fn client_status(
+    storage: &Storage,
+    origin: &str,
+    id: &str,
+) -> Result<ClientStatus, LedgerError> {
+    macro_rules! query {
+        ($pool:expr) => {
+            sqlx::query_scalar::<_, bool>(
+                "SELECT revoked FROM azami_enrollment_clients WHERE origin = $1 AND credential_id = $2"
+            ).bind(origin).bind(id).fetch_optional($pool).await
+        };
+    }
+    let status = match &storage.pool {
+        Pool::Sqlite(pool) => query!(pool),
+        Pool::Postgres(pool) => query!(pool),
+    }
+    .map_err(|_| LedgerError::Read)?;
+    Ok(match status {
+        Some(false) => ClientStatus::Active,
+        Some(true) => ClientStatus::Revoked,
+        None => ClientStatus::Unknown,
+    })
 }
 
 pub(super) async fn revoke_client(
@@ -584,4 +643,17 @@ pub(super) async fn set_fixture_deadline(storage: &Storage, attempt_id: &str, ex
     .bind(expires_at_ms)
     .execute(conn));
     tx.finish(result).await.unwrap();
+}
+
+#[cfg(test)]
+pub(super) async fn clear_review_fixture_budget(storage: &Storage, credential: &Digest) {
+    let mut tx = storage.begin_ledger_write().await.unwrap();
+    let subject = hex::encode(authority_id(credential));
+    exec!(&mut tx, |conn| sqlx::query(
+        "DELETE FROM azami_enrollment_budget WHERE subject = $1"
+    )
+    .bind(&subject)
+    .execute(conn))
+    .unwrap();
+    tx.commit_confirmed().await.unwrap();
 }

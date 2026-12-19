@@ -1246,7 +1246,7 @@ cli-error-code-enrollment-lookup-rejected = サーバーが承認または登録
 cli-error-code-enrollment-requester-proof-rejected = サーバーが要求元を確認できませんでした。
 cli-error-code-enrollment-candidate-proof-rejected = サーバーが登録予定の資格情報を確認できませんでした。
 cli-error-code-enrollment-authority-rejected = サーバーが登録要求を拒否しました。Worker を置き換える場合は、そのサーバー用に保存した Worker 資格情報を確認してください。元の登録コマンドをもう一度実行し、要求の状態を確認するか、新しいコードを申請してください。
-cli-error-code-enrollment-approval-authority-rejected = サーバー設定の初期 Operator トークンを AZAMI_TOKEN に設定して azami approve を実行してください。client_token_sha256 に対応するトークンを使ってください。
+cli-error-code-enrollment-approval-authority-rejected = Worker のみの申請は登録済みの Operator で承認してください。Client 権限を含む申請はサーバー上で azami server admin approve を使ってください。
 cli-error-code-enrollment-intent-conflict = 保存済みの登録要求と今回の要求が一致しません。
 cli-error-code-enrollment-capacity = サーバーの登録枠が埋まっています。時間をおいて再実行してください。
 cli-error-code-enrollment-slow-down = 少し待ってから同じ登録操作を再実行してください。
@@ -1274,3 +1274,6 @@ cli-setup-review-language-override = 今回は選んだ言語で表示し、conf
 cli-setup-service-status = Worker サービスの状態
 cli-setup-not-running = インストール済み・未稼働
 cli-setup-running = 稼働中・準備状態は未確認
+
+cli-error-client-self-revocation-unknown = サーバーがこの Client 資格を失効させた可能性があります。サーバーの管理者にローカル管理コマンドでの照合を依頼してください。
+cli-client-self-revoked = Client 資格を失効しました

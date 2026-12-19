@@ -15,6 +15,13 @@ origin. Worker and Member bearers SHALL NOT authorize approval.
 - **THEN** the Server denies each operation without disclosing protected details or changing the attempt
 - **AND** an earlier approval handle or a request that selects only the Worker effect grants no access
 
+#### Scenario: Record elapsed expiry before a later refusal
+
+- **GIVEN** one or more attempts have passed their deadlines
+- **WHEN** an authorized request passes the target's origin and scope checks and is later refused
+- **THEN** the Server MAY mark those attempts as expired and release their digest reservations before returning the refusal
+- **AND** these changes reflect the elapsed deadlines
+
 #### Scenario: Approve a Worker and revoke an individual registration
 
 - **WHEN** an active enrolled Operator verifies and approves a Worker-only request at the Operator's origin

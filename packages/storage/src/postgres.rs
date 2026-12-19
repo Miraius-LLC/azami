@@ -1,4 +1,5 @@
 use crate::{ConnectionFailure, MigrationFailure, compatibility};
+use sha2::{Digest as _, Sha256};
 use sqlx::migrate::{Migrate, Migrator};
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgSslMode};
 use sqlx::{ConnectOptions, Connection, PgConnection, PgPool};
@@ -68,17 +69,13 @@ fn validate_postgres_test_url(
     if options.get_socket().is_some() {
         return Ok(());
     }
-    let mut hostaddr = inherited_hostaddr.and_then(|address| address.parse::<IpAddr>().ok());
     let mut explicit_host = url.has_host();
     let mut explicit_hostaddr = false;
     let mut explicit_tls_mode = false;
     for (key, value) in url.query_pairs() {
         match key.as_ref() {
             "host" => explicit_host = !value.is_empty(),
-            "hostaddr" => {
-                hostaddr = Some(value.parse().map_err(|_| InvalidUrl)?);
-                explicit_hostaddr = true;
-            }
+            "hostaddr" => explicit_hostaddr = true,
             "sslmode" | "ssl-mode" => explicit_tls_mode = true,
             _ => {}
         }
@@ -86,7 +83,7 @@ fn validate_postgres_test_url(
     if !explicit_host && !explicit_hostaddr {
         return Err(MissingEndpoint);
     }
-    let address = hostaddr.or_else(|| {
+    let address = effective_hostaddr(&url, inherited_hostaddr).or_else(|| {
         options
             .get_host()
             .trim_start_matches('[')
@@ -105,6 +102,19 @@ fn validate_postgres_test_url(
     } else {
         Err(TlsRequired)
     }
+}
+
+// SQLx exposes host and socket but has no hostaddr getter. Its last URL
+// parameter overrides the inherited address, which it ignores for Unix sockets.
+fn effective_hostaddr(url: &url::Url, inherited: Option<&str>) -> Option<IpAddr> {
+    let explicit = url
+        .query_pairs()
+        .filter(|(key, _)| key == "hostaddr")
+        .last();
+    explicit.map_or_else(
+        || inherited.and_then(|address| address.parse().ok()),
+        |(_, address)| address.parse().ok(),
+    )
 }
 
 #[cfg(test)]
@@ -236,17 +246,68 @@ pub(crate) static MIGRATIONS: Migrator = sqlx::migrate!("./tests/fixtures/pre-ba
 #[cfg(test)]
 mod admission_tests;
 
+fn ledger_options(url: &url::Url) -> Result<PgConnectOptions, ConnectionFailure> {
+    PgConnectOptions::from_url(url).map_err(|_| ConnectionFailure::InvalidConfiguration)
+}
+
+fn ledger_database(options: &PgConnectOptions) -> &str {
+    options
+        .get_database()
+        .unwrap_or_else(|| options.get_username())
+}
+
+/// Resolve the PostgreSQL Ledger's database, role and transport without opening
+/// a connection. The selector omits credentials and TLS material.
+///
+/// # Errors
+/// Rejects invalid PostgreSQL connection settings.
+pub fn postgres_ledger_selector(raw: &str) -> Result<Vec<u8>, ConnectionFailure> {
+    let url = url::Url::parse(raw).map_err(|_| ConnectionFailure::InvalidConfiguration)?;
+    let options = ledger_options(&url)?;
+    let host = options.get_host();
+    let socket = options
+        .get_socket()
+        .map(std::path::PathBuf::as_path)
+        .or_else(|| host.starts_with('/').then(|| std::path::Path::new(host)));
+    let endpoint = if let Some(socket) = socket {
+        (
+            "unix",
+            std::path::absolute(socket)
+                .map_err(|_| ConnectionFailure::InvalidConfiguration)?
+                .to_string_lossy()
+                .into_owned(),
+        )
+    } else {
+        let address = std::env::var("PGHOSTADDR").ok();
+        (
+            "tcp",
+            effective_hostaddr(&url, address.as_deref())
+                .map_or_else(|| host.to_owned(), |ip| ip.to_string()),
+        )
+    };
+    // Startup options can select a different Ledger schema. Keep only their
+    // digest in the selector, since other session options can contain secrets.
+    let startup_options = options
+        .get_options()
+        .map(|value| <[u8; 32]>::from(Sha256::digest(value)));
+    serde_json::to_vec(&(
+        endpoint,
+        options.get_port(),
+        ledger_database(&options),
+        options.get_username(),
+        startup_options,
+    ))
+    .map_err(|_| ConnectionFailure::InvalidConfiguration)
+}
+
 #[expect(
     clippy::disallowed_methods,
     reason = "The PostgreSQL adapter owns its pool."
 )]
 pub(super) async fn connect(url: &str) -> Result<PgPool, ConnectionFailure> {
-    let options: PgConnectOptions = url
-        .parse()
-        .map_err(|_| ConnectionFailure::InvalidConfiguration)?;
-    let database = options
-        .get_database()
-        .unwrap_or_else(|| options.get_username());
+    let url = url::Url::parse(url).map_err(|_| ConnectionFailure::InvalidConfiguration)?;
+    let options = ledger_options(&url)?;
+    let database = ledger_database(&options);
     // The pool retries connection refusals until its deadline and masks the
     // I/O cause. Use a single handshake to validate this deployment's settings.
     let classify = |error| connection_failure(error, &options);

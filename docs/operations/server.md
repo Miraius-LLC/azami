@@ -350,12 +350,13 @@ that will request or approve enrollment or connect to the Server.
    For an Operator Client, use `azami login https://server.example.com:7420`.
    Add `--with-worker` when the same OS account needs both credentials.
 
-   In the approving terminal, set `operator_token_file` to the protected
-   file holding the token that matches the Server's `client_token_sha256`.
-   Pass the token to the approval command for that invocation only.
+   For the first Operator, and for any request that includes Client
+   access, use [local enrollment administration](#local-enrollment-administration)
+   on the Server host. Once the Operator has enrolled, that Operator can
+   approve a Worker-only request from a client terminal.
 
    ```sh
-   AZAMI_TOKEN="$(cat "$operator_token_file")" azami approve https://server.example.com:7420
+   azami approve https://server.example.com:7420
    ```
 
    Enter the code, review the origin and each requested effect, then read
@@ -609,6 +610,44 @@ fresh deployment for work known to be needed. Avoid replaying unresolved
 Commands or Deliveries.
 After restoring a backup, wait until five minutes have elapsed since its cutoff before resuming Workers so previously displayed private Message notices cannot be sent again.
 
+### Local enrollment administration
+
+On Linux or macOS, create a canonical, absolute runtime directory with
+mode `0700`, owned by the account that runs the Server. Add the
+`enrollment_admin` table to the protected explicit deployment file.
+Set `runtime_directory` to that directory, `https_origin` to the public
+HTTPS origin used by requesters, and `bootstrap_sha256` to the 64-digit
+hexadecimal SHA-256 digest of a separate bootstrap credential. Keep the
+bootstrap configuration on the Server. Use separate credentials for
+any retained legacy Client or Worker bearer.
+
+Use the same Server account and deployment file when administering
+enrollment. An incorrect UID, deployment file, instance, or origin
+cannot administer the registry. Local processes with the same effective
+UID share this authority. Separate service UIDs are required where
+deployments need an OS-enforced account boundary.
+
+```sh
+azami server admin approve --config server.toml
+```
+
+For the release container, give UID and GID 10001 a private writable
+runtime directory, such as a tmpfs mounted with
+`uid=10001,gid=10001,mode=0700`. Keep the deployment file and TLS mounts
+read-only and use `docker exec --user 10001:10001` to run the local
+administration command inside that container. Publish only the regular
+HTTPS API. The Server fails before Ready if the private endpoint cannot
+be established.
+
+An enrolled Operator can run `azami operator revoke-self` to revoke the
+selected Client credential. If dispatch succeeded but the response could
+not be confirmed, retain the reported HTTPS origin and Client credential
+ID. The Server administrator runs
+`azami server admin client-status ORIGIN CREDENTIAL_ID --config server.toml`
+under the same Server account. The result gives the current active,
+revoked, or unknown status. Use `azami server admin revoke-client` to
+revoke another Client by its ID.
+
 ### Enrollment after Server replacement or restore
 
 Enrollment by approval code requires verified TLS and an Operator who can
@@ -635,24 +674,19 @@ recovery mode until the reset has completed. Running multiple Servers
 against a shared Ledger is outside the scope of the initial release.
 
 1. Set `enrollment_recovery_required = true` in the protected deployment
-   file before starting the replacement. Configure a fresh static
-   Operator credential and remove any static Worker credential. Keep
-   Workers stopped. The recovery deployment serves only the reset API.
-2. Over verified HTTPS, authenticate with the fresh Operator bearer and
-   send `POST /enrollment/recovery-reset`. A confirmed HTTP 204 means the
-   reset committed. A matching retry after a lost reply also returns 204.
-   The reset revokes restored Client and Worker registrations, consumes
-   pre-issued pairing inputs, and closes pending approvals. Team history
-   remains in the Ledger.
-3. Clear `enrollment_recovery_required` and restart with the same fresh
-   Operator. Startup refuses to reopen a registry awaiting reset.
-   Verify that a restored credential is refused and record the result
-   before re-enrolling devices. Provide a fresh static Worker token only
-   if the deployment still needs one.
-
-A deployment Operator can revoke a Client registration by sending
-`DELETE /enrollment/clients/{credential_id}` to its exact origin.
-Use the existing Worker revocation API for Worker Nodes.
+   file before starting the replacement. Set a fresh
+   `enrollment_admin.bootstrap_sha256` and remove any static Worker
+   credential. Keep Workers stopped.
+2. Run `azami server admin reset --config server.toml` locally. A
+   confirmed response means the reset committed. A matching retry after
+   a lost reply confirms that same reset. The reset revokes restored
+   Client and Worker registrations, consumes pre-issued pairing inputs,
+   and closes pending approvals. Team history remains in the Ledger.
+3. Clear `enrollment_recovery_required` and restart with the same
+   replacement bootstrap configuration. Startup refuses to reopen a
+   registry awaiting reset. Verify that a restored credential is refused
+   and record the result before re-enrolling devices. Previously retired
+   bootstrap authorities are refused on subsequent resets.
 
 ### Build and run from source
 
