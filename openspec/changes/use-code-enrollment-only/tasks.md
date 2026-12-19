@@ -45,7 +45,7 @@ preflight does not dispatch Complete.
 
 ## 2. Move routine commands and verification to enrolled credentials
 
-- [ ] 2.1 Exercise the shared credential resolver through ordinary CLI,
+- [x] 2.1 Exercise the shared credential resolver through ordinary CLI,
   `config explain`, setup, picker, and revoke. Verify explicit Operator
   selection with redirected stdin and JSON, Member isolation, missing
   saved credentials, exact-origin CA refusal, and no fallback from an
@@ -54,7 +54,7 @@ preflight does not dispatch Complete.
   setup does not enroll. Exercise same-origin Worker revoke, refusal
   for a different origin, administrator-only revocation of another
   Client, and self-revocation. Keep local forget separate from revocation.
-- [ ] 2.2 Verify the localhost HTTPS SQLite tutorial and upgrade
+- [x] 2.2 Verify the localhost HTTPS SQLite tutorial and upgrade
   instructions. Use independent HTTPS origins and isolate effective
   configuration, saved origin, and pending state. If sharing an
   origin, verify actual Keychain or Credential Manager isolation on
@@ -73,6 +73,21 @@ preflight does not dispatch Complete.
   stored Operator, complete, connect, revoke, and verify reconnect
   denial. Retain fresh SQLite coverage and focused fixtures. Use no
   production credential injection or test bypass.
+
+### Stage 2 verification
+
+The workspace checks at `bb60f60d` passed 1,359 ordinary tests on macOS,
+1,321 on Linux, and 65 PostgreSQL 19 tests on macOS. The private-TLS
+fixture separately verified Member isolation and exact-origin trust with
+a saved Operator on macOS and Linux. Native Windows MSVC at `f9635446`
+verified Client and combined Credential Manager selection, including
+`config explain` in a separate process.
+
+The SQLite rehearsal registered two independent HTTPS profiles and
+returned to the first deployment using its original settings, Client,
+Worker, and Ledger. The Linux checkout trial enrolled through the same
+public prompts, started the Worker, and listed its Herdr pane using the
+stored Client credential.
 
 ## 3. Retire legacy interfaces with the new Ledger baseline
 
