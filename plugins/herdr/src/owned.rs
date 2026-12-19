@@ -5,7 +5,7 @@ use std::{
     io::ErrorKind,
     num::NonZeroU64,
     os::unix::fs::MetadataExt as _,
-    sync::{Mutex, OnceLock},
+    sync::{Arc, Mutex, OnceLock},
     time::Duration,
 };
 
@@ -142,46 +142,44 @@ impl Process {
     }
 }
 
+#[derive(Clone, Copy)]
 struct Peers {
     uid: u32,
     owner: Process,
     provider: Process,
     tool: Process,
     executable: (u64, u64),
+    provider_image: (u64, u64),
 }
 
 #[cfg(target_os = "linux")]
-fn match_azami_executables(owner: u32, tool: u32, expected: (u64, u64)) -> Option<bool> {
-    let identify = |path| {
-        std::fs::metadata(path)
-            .ok()
-            .map(|file| (file.dev(), file.ino()))
-    };
-    Some(
-        identify(format!("/proc/{owner}/exe"))? == expected
-            && identify(format!("/proc/{tool}/exe"))? == expected,
-    )
+fn process_images_match(processes: [(u32, (u64, u64)); 3]) -> bool {
+    processes.into_iter().all(|(pid, expected)| {
+        std::fs::metadata(format!("/proc/{pid}/exe"))
+            .is_ok_and(|file| (file.dev(), file.ino()) == expected)
+    })
 }
 
 #[cfg(target_os = "macos")]
-fn match_azami_executables(owner: u32, tool: u32, expected: (u64, u64)) -> Option<bool> {
+fn process_images_match(processes: [(u32, (u64, u64)); 3]) -> bool {
     use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 
-    let ids = [Pid::from_u32(owner), Pid::from_u32(tool)];
-    let mut system = System::new().ok()?;
+    let ids = processes.map(|(pid, _)| Pid::from_u32(pid));
+    let Ok(mut system) = System::new() else {
+        return false;
+    };
     system.refresh_processes_specifics(
         ProcessesToUpdate::Some(&ids),
         true,
         ProcessRefreshKind::nothing().with_exe(UpdateKind::Always),
     );
-    for id in ids {
-        let executable = system.process(id)?.exe()?;
-        let file = std::fs::metadata(executable).ok()?;
-        if (file.dev(), file.ino()) != expected {
-            return Some(false);
-        }
-    }
-    Some(true)
+    ids.into_iter().zip(processes).all(|(id, (_, expected))| {
+        system
+            .process(id)
+            .and_then(sysinfo::Process::exe)
+            .and_then(|path| std::fs::metadata(path).ok())
+            .is_some_and(|file| (file.dev(), file.ino()) == expected)
+    })
 }
 
 impl Peers {
@@ -190,6 +188,7 @@ impl Peers {
         provider_pid: u32,
         tool: &UnixStream,
         executable: (u64, u64),
+        provider_image: (u64, u64),
     ) -> Option<Self> {
         let uid = worker_effective_uid()?;
         let owner = Process::from_peer(owner, uid)?;
@@ -201,6 +200,7 @@ impl Peers {
             provider,
             tool,
             executable,
+            provider_image,
         };
         peers.current().then_some(peers)
     }
@@ -210,10 +210,35 @@ impl Peers {
             self.provider.session() == Some(session) && self.tool.session() == Some(session)
         }) && self.provider.below(self.owner, self.uid)
             && self.tool.below(self.provider, self.uid)
-            && match_azami_executables(self.owner.pid, self.tool.pid, self.executable) == Some(true)
+            && process_images_match([
+                (self.owner.pid, self.executable),
+                (self.tool.pid, self.executable),
+                (self.provider.pid, self.provider_image),
+            ])
             && [self.owner, self.provider, self.tool]
                 .into_iter()
                 .all(|p| Process::read(p.pid, self.uid) == Some(p))
+    }
+}
+
+/// Recheck the same process chain and Herdr foreground at a tool boundary.
+#[derive(Clone)]
+pub struct OwnedLaunchVerifier {
+    socket: Arc<std::path::PathBuf>,
+    pane: TargetId,
+    peers: Peers,
+    herdr: (u32, NonZeroU64),
+}
+
+impl OwnedLaunchVerifier {
+    pub async fn verify(&self) -> bool {
+        timeout(
+            CHECK_BUDGET,
+            crate::observation::verified_foreground(&self.socket, &self.pane, self.peers.owner.pid),
+        )
+        .await
+        .is_ok_and(|result| result.ok() == Some(self.herdr))
+            && self.peers.current()
     }
 }
 
@@ -252,27 +277,31 @@ impl HerdrWorkerHost {
         &self,
         pane: &TargetId,
         id: [u8; 16],
-        provider_pid: u32,
+        provider: (u32, (u64, u64)),
         mut owner: UnixStream,
         mut tool: UnixStream,
-        dispatch: impl FnOnce(UnixStream, watch::Receiver<bool>) -> F + Send,
+        dispatch: impl FnOnce(UnixStream, watch::Receiver<bool>, OwnedLaunchVerifier) -> F + Send,
     ) -> Result<(), HostUnavailable>
     where
         F: std::future::Future<Output = ()> + Send,
     {
         let launches = &self.owned;
         let executable = *launches.executable.get().ok_or(HostUnavailable)?;
-        let peers = Peers::read(&owner, provider_pid, &tool, executable).ok_or(HostUnavailable)?;
-        let foreground = || async {
-            timeout(
-                CHECK_BUDGET,
-                crate::observation::verified_foreground(&self.socket, pane, peers.owner.pid),
-            )
-            .await
-            .ok()
-            .and_then(Result::ok)
+        let (provider_pid, provider_image) = provider;
+        let peers = Peers::read(&owner, provider_pid, &tool, executable, provider_image)
+            .ok_or(HostUnavailable)?;
+        let herdr = timeout(
+            CHECK_BUDGET,
+            crate::observation::verified_foreground(&self.socket, pane, peers.owner.pid),
+        )
+        .await
+        .map_err(|_| HostUnavailable)??;
+        let verifier = OwnedLaunchVerifier {
+            socket: Arc::clone(&self.socket),
+            pane: pane.clone(),
+            peers,
+            herdr,
         };
-        let herdr = foreground().await.ok_or(HostUnavailable)?;
         if !peers.current()
             || [&owner, &tool].into_iter().any(|socket| {
                 !socket
@@ -299,7 +328,7 @@ impl HerdrWorkerHost {
         .map_err(|_| HostUnavailable)?
         .map_err(|_| HostUnavailable)?;
         let mut owner_frame = [0];
-        let dispatch = dispatch(tool, registration.live.subscribe());
+        let dispatch = dispatch(tool, registration.live.subscribe(), verifier.clone());
         tokio::pin!(dispatch);
         loop {
             tokio::select! {
@@ -307,7 +336,7 @@ impl HerdrWorkerHost {
                 _ = owner.read(&mut owner_frame) => break,
                 valid = async {
                     sleep(RECHECK_INTERVAL).await;
-                    foreground().await == Some(herdr) && peers.current()
+                    verifier.verify().await
                 } => if !valid { break },
                 () = &mut dispatch => break,
             }
@@ -319,7 +348,13 @@ impl HerdrWorkerHost {
 
 #[cfg(test)]
 mod tests {
-    use std::{path::Path, sync::Arc};
+    use std::{
+        path::Path,
+        sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        },
+    };
 
     use tokio::{
         io::{AsyncBufReadExt as _, BufReader},
@@ -386,6 +421,8 @@ mod tests {
         let tool_path = root.path().join("tool.sock");
         let herdr = UnixListener::bind(&herdr_path).unwrap();
         let tool_listener = UnixListener::bind(&tool_path).unwrap();
+        let foreground = Arc::new(AtomicBool::new(true));
+        let observed_foreground = Arc::clone(&foreground);
         let server = tokio::spawn(async move {
             loop {
                 let (stream, _) = herdr.accept().await.unwrap();
@@ -394,7 +431,8 @@ mod tests {
                 wire.read_line(&mut line).await.unwrap();
                 let request: serde_json::Value = serde_json::from_str(&line).unwrap();
                 let pane = request["params"]["pane_id"].as_str().unwrap();
-                let processes = if pane == "verified" {
+                let processes = if pane == "verified" && observed_foreground.load(Ordering::SeqCst)
+                {
                     serde_json::json!([{"pid": std::process::id(), "name": "azami"}])
                 } else {
                     serde_json::json!([])
@@ -417,10 +455,21 @@ mod tests {
         )
         .unwrap();
         let mut observations = host.owned.subscribe();
-        for (pane, other_session) in [("adjacent", false), ("verified", true), ("verified", false)]
-        {
+        for (pane, other_session, wrong_image) in [
+            ("adjacent", false, false),
+            ("verified", true, false),
+            ("verified", false, true),
+            ("verified", false, false),
+        ] {
             let mut provider = provider(&tool_path, other_session);
             let provider_pid = provider.id().unwrap();
+            let image = if wrong_image {
+                "/bin/sh".into()
+            } else {
+                std::env::current_exe().unwrap()
+            };
+            let image = std::fs::metadata(image).unwrap();
+            let image = (image.dev(), image.ino());
             let (tool, _) = timeout(Duration::from_secs(5), tool_listener.accept())
                 .await
                 .unwrap()
@@ -433,12 +482,13 @@ mod tests {
                 host.track_owned_codex(
                     &TargetId(pane.into()),
                     [1; 16],
-                    provider_pid,
+                    (provider_pid, image),
                     worker,
                     tool,
-                    async move |mut tool, live| {
+                    async move |mut tool, live, verifier| {
                         assert!(*live.borrow());
-                        revocation.send(live).unwrap();
+                        assert!(verifier.verify().await);
+                        revocation.send((live, verifier)).unwrap();
                         let mut request = [0; 7];
                         tool.read_exact(&mut request).await.unwrap();
                         assert_eq!(&request, b"request");
@@ -449,7 +499,7 @@ mod tests {
                 )
                 .await
             });
-            if pane == "verified" && !other_session {
+            if pane == "verified" && !other_session && !wrong_image {
                 tokio::select! {
                     result = &mut task => panic!("valid registration ended: {result:?}"),
                     acknowledgement = owner.read_u8() => assert_eq!(acknowledgement.unwrap(), 1),
@@ -459,7 +509,10 @@ mod tests {
                     .await
                     .unwrap()
                     .unwrap();
-                let mut live = revoked.await.unwrap();
+                let (mut live, verifier) = revoked.await.unwrap();
+                assert!(*live.borrow());
+                foreground.store(false, Ordering::SeqCst);
+                assert!(!verifier.verify().await);
                 drop(owner);
                 assert!(task.await.unwrap().is_ok());
                 assert!(!*live.borrow_and_update());

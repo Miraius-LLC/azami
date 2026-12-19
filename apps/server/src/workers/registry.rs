@@ -825,9 +825,12 @@ impl WorkerConnections {
             } else {
                 ObservationFreshness::Stale
             };
-            observations.extend(node.projection.panes().map(|pane| {
+            observations.extend(node.projection.panes().filter_map(|pane| {
                 let observation = &pane.observation;
-                PickerPaneObservation {
+                if observation.owned_launch.is_some() {
+                    return None;
+                }
+                Some(PickerPaneObservation {
                     node_id: node_id.clone(),
                     pane: ObservedPane {
                         pane_id: observation.pane_id.clone(),
@@ -841,32 +844,18 @@ impl WorkerConnections {
                                 activity: session.activity.clone(),
                                 ..Default::default()
                             })
-                            .or_else(|| {
-                                observation
-                                    .owned_launch
-                                    .as_ref()
-                                    .map(|launch| ObservedSession {
-                                        session_id: launch.session(),
-                                        agent_runtime_id: Some(launch.runtime().into()),
-                                        ..Default::default()
-                                    })
-                            })
                             .into(),
                         ..Default::default()
                     }
                     .into(),
                     freshness: freshness.into(),
-                    binding_revision: (current
-                        && (observation.can_seat_or_deliver()
-                            || observation.owned_launch.is_some()))
-                    .then(|| pane.revision.opaque_token()),
-                    seating_issue: (current
-                        && !observation.can_seat_or_deliver()
-                        && observation.owned_launch.is_none())
-                    .then(identity_pending_issue)
-                    .into(),
+                    binding_revision: (current && observation.can_seat_or_deliver())
+                        .then(|| pane.revision.opaque_token()),
+                    seating_issue: (current && !observation.can_seat_or_deliver())
+                        .then(identity_pending_issue)
+                        .into(),
                     ..Default::default()
-                }
+                })
             }));
         }
         observations.sort_unstable_by(|left, right| {
@@ -888,19 +877,6 @@ impl WorkerConnections {
             match node.projection.pane(&binding.pane_id) {
                 PaneView::Current(_) if !node.has_live_connection(now) => {
                     return Err(SeatingBindingRejection::ObservationStale);
-                }
-                PaneView::Current(pane) if pane.observation.owned_launch.is_some() => {
-                    if !pane
-                        .observation
-                        .owned_launch
-                        .as_ref()
-                        .is_some_and(|launch| {
-                            launch.session() == binding.session_id
-                                && pane.revision.opaque_token() == *expected
-                        })
-                    {
-                        return Err(SeatingBindingRejection::SelectionChanged);
-                    }
                 }
                 PaneView::Current(pane) if !pane.observation.can_seat_or_deliver() => {
                     return Err(SeatingBindingRejection::IdentityPending);

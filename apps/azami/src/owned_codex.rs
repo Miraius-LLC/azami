@@ -423,9 +423,11 @@ pub(super) fn supervisor_invocation() -> Option<std::process::ExitCode> {
         let Ok(mut lifetime) = tokio::net::UnixStream::from_std(lifetime) else {
             return;
         };
-        let mut command = Command::new("codex");
+        let selected = std::env::var_os(crate::owned_mcp::CODEX_IMAGE);
+        let with_member_tools = selected.is_some();
+        let mut command = Command::new(selected.unwrap_or_else(|| "codex".into()));
+        command.env_remove(crate::owned_mcp::CODEX_IMAGE);
         command.args(["app-server", "--listen", "stdio://"]);
-        let with_member_tools = std::env::var_os(crate::owned_mcp::REFERENCE).is_some();
         if with_member_tools && crate::owned_mcp::configure_codex(&mut command).is_err() {
             return;
         }
@@ -525,7 +527,9 @@ pub(super) async fn run(json_output: bool) -> Result<(), Error> {
     let member_launch = if json_output {
         None
     } else {
-        crate::owned_mcp::Launch::from_environment().map_err(|_| Error::OwnedWorker)?
+        crate::owned_mcp::Launch::from_environment()
+            .await
+            .map_err(|_| Error::OwnedWorker)?
     };
     #[cfg(unix)]
     if let Some(launch) = &member_launch {

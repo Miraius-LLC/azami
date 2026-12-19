@@ -21,6 +21,8 @@ pub(crate) struct MemberTools {
     generation: String,
     seat: FormationEntryActor,
     live: watch::Receiver<bool>,
+    #[cfg(unix)]
+    verifier: azami_plugin_herdr::OwnedLaunchVerifier,
 }
 
 struct PendingResult<'a>(Option<&'a str>);
@@ -41,6 +43,7 @@ impl MemberTools {
         generation: String,
         selection: FormationEntryActor,
         live: watch::Receiver<bool>,
+        #[cfg(unix)] verifier: azami_plugin_herdr::OwnedLaunchVerifier,
     ) -> Result<Self, Rejection> {
         if !session_id.starts_with("owned:")
             || pane_id.is_empty()
@@ -84,13 +87,19 @@ impl MemberTools {
             generation,
             seat: seat.clone(),
             live,
+            #[cfg(unix)]
+            verifier,
         };
-        tools.ensure_live()?;
+        tools.ensure_live().await?;
         Ok(tools)
     }
 
-    fn ensure_live(&self) -> Result<(), Rejection> {
+    async fn ensure_live(&self) -> Result<(), Rejection> {
         if !*self.live.borrow() || self.live.has_changed().is_err() {
+            return Err(Rejection::Unavailable);
+        }
+        #[cfg(unix)]
+        if !self.verifier.verify().await {
             return Err(Rejection::Unavailable);
         }
         Ok(())
@@ -118,7 +127,7 @@ impl MemberTools {
             ..Default::default()
         };
         async move {
-            tools.ensure_live()?;
+            tools.ensure_live().await?;
             let prepared = tools
                 .worker
                 .clone()
@@ -132,7 +141,7 @@ impl MemberTools {
             {
                 return Err(Rejection::Unavailable);
             }
-            tools.ensure_live()?;
+            tools.ensure_live().await?;
             let mut pending = PendingResult(command_id.as_deref());
             let reply = match (prepared.execute_owned(command).await, command_id.as_deref()) {
                 (Ok(reply), _) => {
@@ -153,7 +162,7 @@ impl MemberTools {
                     });
                 }
             };
-            tools.ensure_live()?;
+            tools.ensure_live().await?;
             Ok(reply)
         }
     }
@@ -252,11 +261,14 @@ mod unix {
     #[derive(Serialize)]
     #[serde(tag = "kind", rename_all = "snake_case")]
     pub(crate) enum Hello<'a> {
+        Probe,
         Owner {
             key: &'a [u8; 32],
             id: &'a [u8; 16],
             pane: &'a str,
             provider_pid: u32,
+            provider_image: (u64, u64),
+            epoch: &'a str,
         },
         Tool {
             key: &'a [u8; 32],
@@ -406,6 +418,7 @@ fn write_frame<'a, W: tokio::io::AsyncWrite + Unpin + Send, T: serde::Serialize>
 }
 
 /// Dispatch over the exact stream whose peer the Worker already verified.
+#[cfg(unix)]
 pub(crate) async fn serve_verified(
     stream: impl tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send,
     worker: Client,
@@ -413,8 +426,12 @@ pub(crate) async fn serve_verified(
     session_id: String,
     generation: String,
     selection: FormationEntryActor,
-    live: watch::Receiver<bool>,
+    verification: (
+        watch::Receiver<bool>,
+        azami_plugin_herdr::OwnedLaunchVerifier,
+    ),
 ) -> std::io::Result<()> {
+    let (live, verifier) = verification;
     let (mut read, mut write) = tokio::io::split(stream);
     let mut lifetime = live.clone();
     let session = async move {
@@ -429,6 +446,7 @@ pub(crate) async fn serve_verified(
                     generation.clone(),
                     selection.clone(),
                     live.clone(),
+                    verifier.clone(),
                 )
                 .await
                 {
@@ -441,6 +459,9 @@ pub(crate) async fn serve_verified(
             }
             let Some(tools) = &pinned else { return Ok(()) };
             let reply = tools.clone().dispatch(request).await;
+            if !verifier.verify().await {
+                return Ok(());
+            }
             write_frame(&mut write, &reply).await?;
         }
     };
@@ -451,39 +472,74 @@ pub(crate) async fn serve_verified(
     }
 }
 #[cfg(unix)]
+async fn supported_epoch(endpoint: &std::path::Path) -> Option<String> {
+    use std::{io, time::Duration};
+    use tokio::io::AsyncReadExt as _;
+
+    tokio::time::timeout(Duration::from_millis(500), async {
+        let mut stream = connect(endpoint, Hello::Probe).await?;
+        acknowledged(&mut stream).await?;
+        let len = stream.read_u16().await? as usize;
+        if !(1..=256).contains(&len) {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        let mut bytes = vec![0; len];
+        stream.read_exact(&mut bytes).await?;
+        String::from_utf8(bytes).map_err(io::Error::other)
+    })
+    .await
+    .ok()
+    .and_then(Result::ok)
+}
+
+#[cfg(unix)]
 pub(crate) struct Launch {
     endpoint: std::path::PathBuf,
     reference: zeroize::Zeroizing<[u8; 32]>,
     pane: String,
+    epoch: String,
+    executable: std::path::PathBuf,
+    image: (u64, u64),
 }
 
 #[cfg(unix)]
 impl Launch {
-    pub(crate) fn from_environment() -> std::io::Result<Option<Self>> {
-        use std::io;
+    pub(crate) async fn from_environment() -> std::io::Result<Option<Self>> {
+        use std::{io, os::unix::fs::MetadataExt as _};
         let Ok(pane) = std::env::var("HERDR_PANE_ID") else {
             return Ok(None);
         };
         if pane.is_empty() {
             return Ok(None);
         }
-        let receipt = crate::validated_receipt_socket_path(crate::Failure::HookInstallFailed)
-            .map_err(|_| io::ErrorKind::PermissionDenied)?;
-        let endpoint = receipt.with_file_name("owned.sock");
-        if !endpoint.exists() {
+        let Ok(receipt) = crate::validated_receipt_socket_path(crate::Failure::HookInstallFailed)
+        else {
             return Ok(None);
-        }
+        };
+        let endpoint = receipt.with_file_name("owned.sock");
+        let Some(epoch) = supported_epoch(&endpoint).await else {
+            return Ok(None);
+        };
+        let Some(executable) = azami_cli::skills::executable_on_path("codex") else {
+            return Ok(None);
+        };
+        let executable = executable.canonicalize()?;
+        let metadata = executable.metadata()?;
         let mut reference = zeroize::Zeroizing::new([0_u8; 32]);
         getrandom::fill(&mut *reference).map_err(|_| io::ErrorKind::Other)?;
         Ok(Some(Self {
             endpoint,
             reference,
             pane,
+            epoch,
+            executable,
+            image: (metadata.dev(), metadata.ino()),
         }))
     }
 
     pub(crate) fn configure(&self, command: &mut tokio::process::Command) {
         command
+            .env(CODEX_IMAGE, &self.executable)
             .env(ENDPOINT, &self.endpoint)
             .env(REFERENCE, hex::encode(self.reference.as_slice()));
     }
@@ -500,6 +556,8 @@ impl Launch {
                 id,
                 pane: &self.pane,
                 provider_pid,
+                provider_image: self.image,
+                epoch: &self.epoch,
             },
         )
         .await?;
@@ -507,6 +565,9 @@ impl Launch {
         Ok(worker)
     }
 }
+
+#[cfg(unix)]
+pub(crate) const CODEX_IMAGE: &str = "AZAMI_OWNED_CODEX_IMAGE";
 
 #[cfg(unix)]
 pub(crate) fn configure_codex(command: &mut tokio::process::Command) -> std::io::Result<()> {
@@ -535,9 +596,45 @@ pub(crate) fn configure_codex(command: &mut tokio::process::Command) -> std::io:
     Ok(())
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn an_existing_socket_must_confirm_a_negotiated_generation() {
+        use tokio::{
+            io::{AsyncReadExt as _, AsyncWriteExt as _},
+            net::UnixListener,
+        };
+
+        let root = tempfile::tempdir_in("/tmp").unwrap();
+        let endpoint = root.path().join("owned.sock");
+        let listener = UnixListener::bind(&endpoint).unwrap();
+        let worker = tokio::spawn(async move {
+            for available in [false, true] {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let len = stream.read_u16().await.unwrap();
+                let mut hello = vec![0; usize::from(len)];
+                stream.read_exact(&mut hello).await.unwrap();
+                assert_eq!(hello, br#"{"kind":"probe"}"#);
+                if available {
+                    let epoch = b"negotiated-epoch";
+                    stream.write_u8(1).await.unwrap();
+                    stream
+                        .write_u16(u16::try_from(epoch.len()).unwrap())
+                        .await
+                        .unwrap();
+                    stream.write_all(epoch).await.unwrap();
+                }
+            }
+        });
+        assert_eq!(supported_epoch(&endpoint).await, None);
+        assert_eq!(
+            supported_epoch(&endpoint).await.as_deref(),
+            Some("negotiated-epoch")
+        );
+        worker.await.unwrap();
+    }
 
     #[test]
     fn codex_mcp_configuration_carries_only_environment_variable_names() {
@@ -546,6 +643,9 @@ mod tests {
             endpoint: "/tmp/fixture-owned.sock".into(),
             reference: zeroize::Zeroizing::new([78; 32]),
             pane: "fixture-pane".into(),
+            epoch: "fixture-epoch".into(),
+            executable: "/tmp/codex".into(),
+            image: (1, 2),
         };
         launch.configure(&mut command);
         configure_codex(&mut command).unwrap();

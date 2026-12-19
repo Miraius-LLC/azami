@@ -28,11 +28,14 @@ type Senders = Mutex<HashMap<Key, Option<oneshot::Sender<UnixStream>>>>;
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 enum Hello {
+    Probe,
     Owner {
         key: Key,
         id: [u8; 16],
         pane: String,
         provider_pid: u32,
+        provider_image: (u64, u64),
+        epoch: String,
     },
     Tool {
         key: Key,
@@ -107,14 +110,35 @@ async fn attach(
 ) -> io::Result<()> {
     let hello = timeout(FRAME_TIMEOUT, read_hello(&mut stream)).await??;
     match hello {
+        Hello::Probe => {
+            let epoch = owned_epoch(&generation).ok_or(io::ErrorKind::NotConnected)?;
+            timeout(FRAME_TIMEOUT, async {
+                stream.write_u8(1).await?;
+                stream
+                    .write_u16(
+                        epoch
+                            .len()
+                            .try_into()
+                            .map_err(|_| io::ErrorKind::InvalidData)?,
+                    )
+                    .await?;
+                stream.write_all(epoch.as_bytes()).await
+            })
+            .await?
+        }
         Hello::Owner {
             key,
             id,
             pane,
             provider_pid,
+            provider_image,
+            epoch,
         } => {
             if pane.is_empty() || pane.len() > 256 || provider_pid == 0 {
                 return Err(io::ErrorKind::InvalidData.into());
+            }
+            if owned_epoch(&generation).as_deref() != Some(epoch.as_str()) {
+                return Err(io::ErrorKind::NotConnected.into());
             }
             let (send, receive) = oneshot::channel();
             {
@@ -132,29 +156,17 @@ async fn attach(
                 senders: pending,
                 key,
             };
-            let (tool, epoch) = timeout(STARTUP_TIMEOUT, async {
-                let epoch = generation
-                    .wait_for(|worker| {
-                        worker
-                            .as_ref()
-                            .is_some_and(azami_client::ConnectedWorker::supports_owned_observations)
-                    })
-                    .await
-                    .ok()
-                    .and_then(|current| {
-                        current
-                            .as_ref()
-                            .map(|worker| worker.generation().to_owned())
-                    })
-                    .ok_or(io::ErrorKind::NotConnected)?;
+            let tool = timeout(STARTUP_TIMEOUT, async {
                 stream.write_all(&[1]).await?;
                 if stream.read_u8().await? != 1 {
                     return Err(io::ErrorKind::InvalidData.into());
                 }
-                let tool = receive.await.map_err(io::Error::other)?;
-                Ok::<_, io::Error>((tool, epoch))
+                receive.await.map_err(io::Error::other)
             })
             .await??;
+            if owned_epoch(&generation).as_deref() != Some(epoch.as_str()) {
+                return Err(io::ErrorKind::NotConnected.into());
+            }
             drop(reservation);
             let pane = TargetId(pane);
             let revoke = async {
@@ -166,22 +178,23 @@ async fn attach(
                     })
                     .await;
             };
-            let track = host.track_owned_codex(&pane, id, provider_pid, stream, tool, {
-                let pane = pane.clone();
-                let epoch = epoch.clone();
-                async move |stream, live| {
-                    let _ = crate::owned_mcp::serve_verified(
-                        stream,
-                        worker,
-                        pane.0,
-                        format!("owned:codex:{}", hex::encode(id)),
-                        epoch,
-                        Default::default(),
-                        live,
-                    )
-                    .await;
-                }
-            });
+            let track =
+                host.track_owned_codex(&pane, id, (provider_pid, provider_image), stream, tool, {
+                    let pane = pane.clone();
+                    let epoch = epoch.clone();
+                    async move |stream, live, verifier| {
+                        let _ = crate::owned_mcp::serve_verified(
+                            stream,
+                            worker,
+                            pane.0,
+                            format!("owned:codex:{}", hex::encode(id)),
+                            epoch,
+                            Default::default(),
+                            (live, verifier),
+                        )
+                        .await;
+                    }
+                });
             tokio::select! {
                 biased;
                 () = revoke => Ok(()),
@@ -199,4 +212,14 @@ async fn attach(
                 .map_err(|_| io::ErrorKind::BrokenPipe.into())
         }
     }
+}
+
+fn owned_epoch(
+    generation: &watch::Receiver<Option<azami_client::ConnectedWorker>>,
+) -> Option<String> {
+    generation
+        .borrow()
+        .as_ref()
+        .filter(|worker| worker.supports_owned_observations())
+        .map(|worker| worker.generation().to_owned())
 }
