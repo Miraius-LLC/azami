@@ -1454,7 +1454,7 @@ async fn seated_reads_refuse_an_unimplemented_prepare_without_fallback() {
             false,
         );
         let (status, error) = fixture.invoke_from(binary, PANE, args, None, false).await;
-        assert!(!status.success(), "{args:?}: {error}");
+        assert_eq!(status.code(), Some(13), "{args:?}: {error}");
         assert_eq!(
             error["code"], "client_protocol_incompatible",
             "{args:?}: {error}"
