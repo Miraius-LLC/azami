@@ -315,7 +315,7 @@ Server startup and migration read `/etc/azami/config.toml`, then
 `azami/config.toml` under an absolute `XDG_CONFIG_HOME` or
 `$HOME/.config`. These files contribute listener settings from the
 version 1 `[server]` table. Existing unversioned server-only files
-remain readable. See [user-file migration](../configuration.md#migrate-an-unversioned-server-only-user-file)
+remain readable. See [global TOML migration](../configuration.md#migrate-unversioned-global-toml)
 to convert an existing file to the shared format.
 
 ```toml
