@@ -545,7 +545,7 @@ pub(super) async fn run(json_output: bool) -> Result<(), Error> {
         (child, input, output)
     };
     #[cfg(windows)]
-    let (mut child, input, output) = {
+    let (child, input, output) = {
         use process_wrap::tokio::{CommandWrap, JobObject, KillOnDrop};
         let mut child = CommandWrap::from(command)
             .wrap(KillOnDrop)
@@ -608,38 +608,34 @@ pub(super) async fn run(json_output: bool) -> Result<(), Error> {
             )
             .map_err(Error::Console)?;
             output.flush().map_err(Error::Console)?;
-            if let Some(worker) = &mut worker {
-                let mut closed = [0];
-                tokio::select! {
-                    biased;
-                    _ = worker.read(&mut closed) => return Err(Error::OwnedWorker),
-                    result = interact(&mut connection, &thread, &mut output) => result?,
-                }
-            } else {
-                interact(&mut connection, &thread, &mut output).await?;
-            }
+            interact(
+                &mut connection,
+                &thread,
+                &mut output,
+                worker_disconnected(worker),
+            )
+            .await?;
         }
         Ok::<_, Error>(thread)
     }
     .await;
 
     drop(connection);
+    #[cfg(windows)]
+    finish_windows_provider(child).await?;
+    #[cfg(unix)]
     match timeout(SHUTDOWN, child.wait()).await {
         Ok(status) => {
             status.map_err(Error::Launch)?;
         }
         Err(_) => {
-            #[cfg(unix)]
             if let Some(pid) = child.id().and_then(|id| i32::try_from(id).ok()) {
                 let _ = nix::sys::signal::killpg(
                     nix::unistd::Pid::from_raw(pid),
                     nix::sys::signal::Signal::SIGKILL,
                 );
             }
-            #[cfg(unix)]
             child.kill().await.map_err(Error::Launch)?;
-            #[cfg(windows)]
-            Box::into_pin(child.kill()).await.map_err(Error::Launch)?;
         }
     }
     let thread = result?;
@@ -654,12 +650,34 @@ pub(super) async fn run(json_output: bool) -> Result<(), Error> {
     Ok(())
 }
 
+#[cfg(windows)]
+async fn finish_windows_provider(
+    mut child: Box<dyn process_wrap::tokio::ChildWrapper>,
+) -> Result<(), Error> {
+    match timeout(SHUTDOWN, child.wait()).await {
+        Ok(status) => {
+            status.map_err(Error::Launch)?;
+        }
+        Err(_) => Box::into_pin(child.kill()).await.map_err(Error::Launch)?,
+    }
+    Ok(())
+}
+
+async fn worker_disconnected(mut worker: Option<crate::owned_mcp::Stream>) {
+    if let Some(worker) = &mut worker {
+        let _ = worker.read(&mut [0]).await;
+    } else {
+        std::future::pending().await
+    }
+}
+
 async fn interact<I: AsyncWrite + Unpin, O: AsyncBufRead + Unpin>(
     connection: &mut Connection<I, O>,
     thread: &str,
     display: &mut impl Write,
+    disconnected: impl Future<Output = ()>,
 ) -> Result<(), Error> {
-    let (sender, mut input) = mpsc::channel(1);
+    let (sender, input) = mpsc::channel(1);
     std::thread::Builder::new()
         .name("codex-terminal-input".into())
         .spawn(move || {
@@ -670,18 +688,29 @@ async fn interact<I: AsyncWrite + Unpin, O: AsyncBufRead + Unpin>(
             }
         })
         .map_err(Error::Console)?;
+    interact_with_input(connection, thread, display, input, disconnected).await
+}
+
+async fn interact_with_input<I: AsyncWrite + Unpin, O: AsyncBufRead + Unpin>(
+    connection: &mut Connection<I, O>,
+    thread: &str,
+    display: &mut impl Write,
+    mut input: mpsc::Receiver<io::Result<String>>,
+    disconnected: impl Future<Output = ()>,
+) -> Result<(), Error> {
+    tokio::pin!(disconnected);
     let mut state = Interaction::default();
-    loop {
+    let result = loop {
         tokio::select! {
             biased;
+            () = &mut disconnected => break Err(Error::OwnedWorker),
             line = input.recv() => {
                 if let Some(line) = line
                     && state.input(connection, thread, &line.map_err(Error::Console)?, display).await?
                 {
                     continue;
                 }
-                let _ = timeout(SHUTDOWN, state.interrupt(connection, thread)).await;
-                return Ok(());
+                break Ok(());
             }
             signal = tokio::signal::ctrl_c() => {
                 signal.map_err(Error::Console)?;
@@ -694,13 +723,153 @@ async fn interact<I: AsyncWrite + Unpin, O: AsyncBufRead + Unpin>(
                 state.frame(connection, thread, message?, display).await?;
             }
         }
-    }
+    };
+    input.close();
+    let _ = timeout(SHUTDOWN, state.interrupt(connection, thread)).await;
+    result
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use tokio::io::{BufReader, duplex, split};
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn worker_pipe_disconnect_cancels_approval_and_reaps_provider_job() {
+        use azami_plugin_herdr::windows_owned::{Process, connect, image, listen, rendezvous};
+        use process_wrap::tokio::{CommandWrap, JobObject, KillOnDrop};
+        use tokio::sync::oneshot;
+
+        struct ApprovalDisplay {
+            bytes: Vec<u8>,
+            ready: Option<oneshot::Sender<()>>,
+        }
+
+        impl Write for ApprovalDisplay {
+            fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+                self.bytes.extend_from_slice(bytes);
+                Ok(bytes.len())
+            }
+
+            fn flush(&mut self) -> io::Result<()> {
+                if String::from_utf8_lossy(&self.bytes).contains("/approve once")
+                    && let Some(ready) = self.ready.take()
+                {
+                    let _ = ready.send(());
+                }
+                Ok(())
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let descendant_id = dir.path().join("descendant");
+        let frames = dir.path().join("frames");
+        let script = r#"
+$ErrorActionPreference = 'Stop'
+$start = [Diagnostics.ProcessStartInfo]::new('powershell.exe', '-NoProfile -NonInteractive -Command Start-Sleep 60')
+$start.UseShellExecute = $false
+$start.CreateNoWindow = $true
+$child = [Diagnostics.Process]::Start($start)
+[IO.File]::WriteAllText($env:AZAMI_FIXTURE_DESCENDANT, [string]$child.Id)
+$turn = [Console]::ReadLine() | ConvertFrom-Json
+[Console]::WriteLine(('{"id":' + $turn.id + ',"result":{"turn":{"id":"fixture-turn"}}}'))
+[Console]::WriteLine('{"id":23,"method":"item/commandExecution/requestApproval","params":{"threadId":"fixture-thread","turnId":"fixture-turn","command":"fixture command","cwd":"fixture directory"}}')
+[Console]::Out.Flush()
+[IO.File]::WriteAllLines($env:AZAMI_FIXTURE_FRAMES, @([Console]::ReadLine(), [Console]::ReadLine()))
+Start-Sleep 60
+"#;
+
+        let mut pipe = rendezvous().unwrap().into_os_string();
+        pipe.push(format!("-approval-fixture-{}", std::process::id()));
+        let pipe = std::path::PathBuf::from(pipe);
+        let listener = listen(&pipe).unwrap();
+        let executable = image(&std::env::current_exe().unwrap()).unwrap();
+        let (owner, worker) = timeout(Duration::from_secs(5), async {
+            tokio::join!(
+                async { connect(&pipe, executable).unwrap() },
+                listener.accept()
+            )
+        })
+        .await
+        .unwrap();
+
+        let mut command = Command::new("powershell.exe");
+        command
+            .args(["-NoProfile", "-NonInteractive", "-Command", script])
+            .env("AZAMI_FIXTURE_DESCENDANT", &descendant_id)
+            .env("AZAMI_FIXTURE_FRAMES", &frames)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .kill_on_drop(true);
+        let mut child = CommandWrap::from(command)
+            .wrap(KillOnDrop)
+            .wrap(JobObject)
+            .spawn()
+            .unwrap();
+        let provider = Process::open(child.id().unwrap()).unwrap();
+        let mut connection = Connection {
+            input: child.stdin().take().unwrap(),
+            output: BufReader::new(child.stdout().take().unwrap()),
+            frame: Vec::new(),
+            next_id: 0,
+        };
+        let (input, terminal) = mpsc::channel(1);
+        input.send(Ok("fixture prompt".into())).await.unwrap();
+        let (ready, approval) = oneshot::channel();
+        let mut display = ApprovalDisplay {
+            bytes: Vec::new(),
+            ready: Some(ready),
+        };
+        let (result, descendant) = timeout(Duration::from_secs(15), async {
+            tokio::join!(
+                interact_with_input(
+                    &mut connection,
+                    "fixture-thread",
+                    &mut display,
+                    terminal,
+                    worker_disconnected(Some(owner)),
+                ),
+                async {
+                    approval.await.unwrap();
+                    let pid = std::fs::read_to_string(descendant_id)
+                        .unwrap()
+                        .parse()
+                        .unwrap();
+                    let descendant = Process::open(pid).unwrap();
+                    drop(worker.unwrap());
+                    descendant
+                },
+            )
+        })
+        .await
+        .unwrap();
+        assert!(matches!(result, Err(Error::OwnedWorker)));
+        assert!(input.is_closed());
+        drop(connection);
+        finish_windows_provider(child).await.unwrap();
+        assert!(!provider.running());
+        timeout(Duration::from_secs(5), async {
+            while descendant.running() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the provider's descendant must exit with its job");
+        let frames = std::fs::read_to_string(frames).unwrap();
+        let received: Vec<Value> = frames
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(received.len(), 2);
+        assert_eq!(received[0], json!({"id":23,"result":{"decision":"cancel"}}));
+        assert_eq!(received[1]["method"], "turn/interrupt");
+        assert_eq!(
+            received[1]["params"],
+            json!({"threadId":"fixture-thread","turnId":"fixture-turn"})
+        );
+    }
 
     #[tokio::test]
     async fn starts_one_thread_before_any_prompt() {

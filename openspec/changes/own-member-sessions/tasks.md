@@ -79,6 +79,22 @@ timeout. The approval was cancelled on orderly exit and EOF. The provider
 and its descendant were gone after every case, including termination and
 timeout. The scripted provider makes no network calls.
 
+The Windows regression closes only the Worker lifetime pipe during
+approval, while terminal input and provider stdio are still open. The
+scripted provider receives a cancel reply for the pending request and
+an interrupt for the active turn. The provider stays running afterward
+so the test can verify that the shutdown deadline reaps its job and child.
+
+On the first Windows workspace run, the existing
+`unusable_matching_private_ca_is_not_treated_as_absent` test failed with
+exit 12 and `missing_local_credential`. The final run passed the same test
+with the expected exit 69. The cause is unconfirmed. If it recurs, use the
+same fixture origin and interactive logon to record credential presence
+immediately after the parent saves it
+and during the child CLI lookup. Compare the failing assertion, child
+diagnostic and exit status. Record presence only and keep credential
+values out of the output.
+
 ACP and a full Task-to-Result cycle in a real provider pane remain to be
 qualified. The acceptance checkboxes also cover those later steps.
 
