@@ -3,8 +3,8 @@ use std::{sync::Arc, time::Duration};
 use azami_agent_runtime::AgentCatalog;
 use azami_client::{
     ClientError, ConnectedWorker, ObservationContinuityLost, ObservationContinuityReason,
-    ObservationSnapshot, ObservedPane, ObservedSession, WorkerObservationOutcome,
-    WorkerObservationReport,
+    ObservationSnapshot, ObservedPane, ObservedSession, OwnedLaunchObservation,
+    OwnedLaunchProvider, WorkerObservationOutcome, WorkerObservationReport,
 };
 use azami_config::{ResolvedSettings, WorkerTiming};
 use azami_plugin::{
@@ -91,6 +91,10 @@ impl ActiveHost {
 }
 
 impl ObservationReports {
+    pub(crate) fn supports_owned_observations(&self) -> bool {
+        self.host.supports_owned_observations()
+    }
+
     pub(crate) fn for_host(
         host: Box<dyn WorkerHost>,
         connection_generation: Arc<str>,
@@ -258,6 +262,7 @@ impl ObservationReports {
                         &self.catalog,
                         observations.continuity_only(&pane.target),
                         observations.foreground_claude_launch(&pane.target),
+                        observations.owned_launch(&pane.target),
                     )
                 })
                 .collect();
@@ -273,6 +278,7 @@ impl ObservationReports {
                         &self.catalog,
                         observations.continuity_only(&pane.target),
                         observations.foreground_claude_launch(&pane.target),
+                        observations.owned_launch(&pane.target),
                     )))
                 }
                 Ok(ObservationChange::PaneRemoved(target)) => {
@@ -324,25 +330,51 @@ fn observed_pane(
     catalog: &AgentCatalog,
     continuity_only: bool,
     launch: Option<(u32, std::num::NonZeroU64)>,
+    owned: Option<azami_plugin::worker::OwnedLaunch>,
 ) -> ObservedPane {
-    let session = pane.session.as_ref().map(|session| ObservedSession {
-        session_id: session.id.0.clone(),
-        agent_runtime_id: session
-            .agent_label
-            .as_deref()
-            .and_then(|alias| catalog.resolve_herdr_alias(alias))
-            .map(|definition| definition.id.as_str().to_owned()),
-        activity: session.activity.clone(),
-        continuity_only,
-        foreground_launch: launch.and_then(foreground_launch),
-        ..ObservedSession::default()
-    });
-    ObservedPane {
+    let mut result = ObservedPane {
         pane_id: pane.target.0.clone(),
         label: pane.label.clone(),
-        session: session.into(),
         ..ObservedPane::default()
+    };
+    if let Some(owned) = owned {
+        let (provider, runtime) = match owned.provider {
+            azami_plugin::worker::OwnedLaunchProvider::Codex => {
+                (OwnedLaunchProvider::Codex, "codex")
+            }
+        };
+        let launch_id = hex::encode(owned.id);
+        result.session = ObservedSession {
+            session_id: format!("owned:{runtime}:{launch_id}"),
+            agent_runtime_id: Some(runtime.into()),
+            owned_launch: OwnedLaunchObservation {
+                launch_id,
+                provider: provider.into(),
+                ..Default::default()
+            }
+            .into(),
+            ..Default::default()
+        }
+        .into();
+        return result;
     }
+    result.session = pane
+        .session
+        .as_ref()
+        .map(|session| ObservedSession {
+            session_id: session.id.0.clone(),
+            agent_runtime_id: session
+                .agent_label
+                .as_deref()
+                .and_then(|alias| catalog.resolve_herdr_alias(alias))
+                .map(|definition| definition.id.as_str().to_owned()),
+            activity: session.activity.clone(),
+            continuity_only,
+            foreground_launch: launch.and_then(foreground_launch),
+            ..ObservedSession::default()
+        })
+        .into();
+    result
 }
 
 #[cfg(test)]
@@ -398,6 +430,62 @@ mod tests {
             initial: ObservationSnapshot { panes },
             updates: Box::new(Updates(changes.into_iter().collect())),
         }
+    }
+
+    #[tokio::test]
+    async fn owned_observation_uses_only_the_verified_pane_and_withdraws_on_loss() {
+        use azami_plugin::worker::{OwnedLaunch, OwnedLaunchProvider};
+
+        struct VerifiedOwner(bool);
+        impl ObservationUpdates for VerifiedOwner {
+            fn owned_launch(&self, target: &TargetId) -> Option<OwnedLaunch> {
+                (self.0 && target.0 == "verified").then_some(OwnedLaunch {
+                    provider: OwnedLaunchProvider::Codex,
+                    id: [0x1a; 16],
+                })
+            }
+
+            fn next(&mut self) -> HostFuture<'_, Result<ObservationChange, ContinuityLost>> {
+                self.0 = false;
+                Box::pin(ready(Ok(ObservationChange::PaneUpdated(PaneObservation {
+                    session: None,
+                    ..pane("verified", "codex")
+                }))))
+            }
+        }
+
+        let host = Box::new(FixtureHost(Mutex::new(VecDeque::from([
+            ObservationSubscription {
+                initial: ObservationSnapshot {
+                    panes: vec![pane("verified", "codex"), pane("adjacent", "codex")],
+                },
+                updates: Box::new(VerifiedOwner(true)),
+            },
+        ]))));
+        let mut reports = ObservationReports::for_host(
+            host,
+            "fixture-generation".into(),
+            Arc::new(AgentCatalog::bundled().unwrap()),
+        );
+        let ObservationPayload::Snapshot(panes) = reports.next_report().await.unwrap().payload
+        else {
+            panic!("expected a snapshot");
+        };
+        assert_eq!(panes[0].pane_id, "adjacent");
+        assert!(panes[0].session.owned_launch.as_option().is_none());
+        assert_eq!(panes[0].session.session_id, "session-adjacent");
+        assert_eq!(panes[1].pane_id, "verified");
+        assert_eq!(
+            panes[1].session.session_id,
+            format!("owned:codex:{}", "1a".repeat(16)),
+        );
+        assert!(panes[1].session.owned_launch.as_option().is_some());
+        let update = reports.next_report().await.unwrap();
+        assert_eq!(update.sequence, 2);
+        assert!(matches!(
+            update.payload, ObservationPayload::PaneUpdated(pane)
+            if pane.pane_id == "verified" && pane.session.as_option().is_none()
+        ));
     }
 
     #[tokio::test]
