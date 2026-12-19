@@ -1,5 +1,9 @@
 # Tasks
 
+**Status** Superseded by [owned Member sessions](../own-member-sessions/proposal.md).
+This change records the stock TUI experiment and its open gates.
+Use the owned-client plan for implementation and release criteria.
+
 ## 1. Qualify supported versions and implement launch
 
 - [ ] 1.1 In disposable Herdr, record exact versions and prove pre-turn TUI adoption and conditional enqueue. Freeze the native request after selecting the live target, complete an already-loaded-thread switch, `/clear`, or fork, then release the request. Require zero enqueues to both threads when the switch wins. With enqueue first, require only the original thread to receive the request, at most once. The [installed-build probe](design.md#installed-build-ordering-probe) accepted a stale enqueue after `/clear`. Keep seating and Delivery disabled until the contract passes.

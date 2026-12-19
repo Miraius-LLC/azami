@@ -1,12 +1,21 @@
-## 1. Qualify live observation before implementation
+## 1. Qualify the macOS Antigravity adapter
 
-- [ ] 1.1 With separate authorization, use an isolated, signed-in profile and two disposable panes on macOS in standalone Antigravity CLI TUI mode. Record macOS and the Antigravity CLI and Herdr versions, the launch mode, and each check's result. Validate the recorder with a fixture before launch. Observe `statusLine` and `title` independently using saved disposable conversations so the observation check requires no inference.
-- [ ] 1.2 In the same pane and PID, select B through `/resume` and independently establish that B is active, such as by matching a unique visible conversation title to a known saved ID. Keep the candidate callbacks for the switch withheld from the observer. Before any prompt in B, invoke the read-only binding check planned for production with expected ID A, then B. Record mismatch or missing observation for A and a verified binding for B in the same pane. Use the event order and check results as the pass criteria. No elapsed-time threshold can qualify the route.
-- [ ] 1.3 Use the same fixture for a delayed A callback delivered while B is selected and for A→B→A. Verify that delayed A cannot restore access while B is current, that stale B cannot override the return to A, and that A only becomes usable after fresh verification. Check a neighboring pane, process replacement and observation disconnect. Stop before Section 2 if the supported mode cannot reject A or verify B before input with the notifications withheld. Record the evidence and have a reviewer confirm the gate before enabling a real seat.
+- [ ] 1.1 With separate authorization, verify the installed Antigravity CLI
+  in an isolated profile and dedicated Herdr pane. Complete ACP v1
+  negotiation, get the ID from `session/new` before any prompt and verify
+  registration of the two launch-scoped tools.
+- [ ] 1.2 Exercise streamed responses, explicit approval and refusal,
+  interruption, and exit during approval with normal provider settings.
+  Verify the child and tool endpoint are gone and late requests are refused.
 
-## 2. Reuse the seated Member path after the gate passes
+## 2. Qualify the owned Antigravity Member
 
-- [ ] 2.1 Add the qualified provider observation and manual runtime catalog entry using existing Worker and CLI boundaries. Reuse the Windows manual workflow's binding, credential preparation, and missing/stale-observation tests where they exercise the same contract.
-- [ ] 2.2 Verify that a coordinator can seat A, create a Task, and read a manually written Result. In the same pane and PID, test a Task read and a Result write separately with both implicit and explicit seat selection. Pause each after Prepare for A has completed and before Execute. Select B, confirm it independently, and release Execute before the first prompt in B. Assert that the read returns no Task body, no Result RPC is sent, and the Ledger records zero Results from the rejected writes. Use the same fixture for a delayed A callback while B is current and A→B→A, with fresh verification required on return to A.
-- [ ] 2.3 On one Worker Node, continuously exercise native Task and Message handoffs for both Claude Code and Codex while processing the initial, repeated, and recovery attempts for Antigravity Task and Message offers. Use bounded shared offer capacity and assert that any Antigravity offer is released so later eligible offers still progress. For Antigravity, count zero input permits, zero provider submissions, and zero Receipts. Inject an Antigravity-targeted hook report at the existing Receipt intake and assert it leaves zero Receipt rows for that target. Verify the valid Claude Code and Codex Receipts on that same Node are still recorded. An Antigravity offer may be emitted before the Worker defers it.
-- [ ] 2.4 Document the qualified macOS standalone mode and manual Task and Report commands, and run the existing workspace and OpenSpec checks. Keep provider setup outside this change.
+- [ ] 2.1 Reuse the shared owner, Worker observation and picker. Complete the
+  [common acceptance](../own-member-sessions/tasks.md) on macOS with
+  Antigravity, including coordinator Task creation, Member Task list and
+  Result, coordinator read and close, and old-generation and disconnect
+  checks at read, dispatch and Ledger admission.
+- [ ] 2.2 Verify per-target deferral on a mixed Node for initial, retry,
+  recovery and Receipt paths. Eligible Claude Code Task and Message
+  Delivery and valid Receipts continue. Record the qualified mode and user
+  steps in onboarding and operations before v0.0.3.
