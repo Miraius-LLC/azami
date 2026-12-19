@@ -32,10 +32,7 @@ fn handshake(advertised: &'static str) -> Router {
         post(move |headers: HeaderMap, body: Bytes| async move {
             assert!(!headers.contains_key(AUTHORIZATION));
             let req = HandshakeRequest::decode_from_slice(&body).unwrap();
-            assert_eq!(
-                req.peer.capabilities,
-                [ENROLLMENT_CAPABILITY, CODE_ENROLLMENT_CAPABILITY],
-            );
+            assert_eq!(req.peer.capabilities, [CODE_ENROLLMENT_CAPABILITY],);
             assert!(req.worker.as_option().is_none());
             protobuf(&HandshakeResponse {
                 peer: PeerCompatibility {
@@ -75,7 +72,7 @@ async fn legacy_capability_does_not_authorize_short_code_or_legacy_redemption() 
     async fn unexpected() -> &'static str {
         panic!("capability refusal must stop before any enrollment RPC")
     }
-    let router = handshake(ENROLLMENT_CAPABILITY)
+    let router = handshake("auth.enrollment")
         .route(
             CODE_ENROLLMENT_SERVICE_START_SPEC.procedure,
             post(unexpected),

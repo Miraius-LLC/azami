@@ -728,11 +728,10 @@ impl HandshakeService for WorkerTransport {
                     || capability == azami_protocol::WORKER_ENROLLMENT_INSPECTION_CAPABILITY
             }) {
                 self.authenticate(&ctx).await?;
-            } else if !offered
-                .capabilities
-                .iter()
-                .any(|capability| capability == ENROLLMENT_CAPABILITY)
-                && crate::bearer_principal(self.hashes, ctx.headers()).is_err()
+            } else if !offered.capabilities.iter().any(|capability| {
+                capability == ENROLLMENT_CAPABILITY
+                    || capability == azami_protocol::CODE_ENROLLMENT_CAPABILITY
+            }) && crate::bearer_principal(self.hashes, ctx.headers()).is_err()
             {
                 // Negotiation carries no Run data. The ReadRunStatus route
                 // alone can use an ended coordinator credential afterward.

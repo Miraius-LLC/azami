@@ -723,9 +723,7 @@ impl WorkerTransport {
                                     scope.targets.push(task);
                                 }
                             }
-                            if let Err(error) =
-                                validate_recorded_intent(&scope, &placement.seat.run.0, record)
-                            {
+                            if let Err(error) = validate_recorded_intent(&scope, record) {
                                 return Ok(Err(error));
                             }
                             Ok(self.prepare_observed_scope(
@@ -1411,11 +1409,7 @@ impl WorkerTransport {
                     };
                     (admission.consume)(std::slice::from_ref(&placement))?;
                     (admission.confirm_live)()?;
-                    Ok(validate_recorded_intent(
-                        &pending.request,
-                        &placement.seat.run.0,
-                        record,
-                    ))
+                    Ok(validate_recorded_intent(&pending.request, record))
                 },
             )
             .await
@@ -2451,7 +2445,6 @@ fn unknown_command_outcome() -> ConnectError {
 
 fn validate_recorded_intent(
     scope: &RequestedEntry,
-    team: &str,
     record: RecordedMemberCommand,
 ) -> Result<WireResult, ConnectError> {
     let matches_target = |target: &str| {
@@ -2502,22 +2495,10 @@ fn validate_recorded_intent(
         }
         RecordedMemberCommand::Rebind {
             member,
-            previous_placement,
-            destination,
-            binding_revision,
-            short_reference,
+            short_reference: Some(target),
             outcome,
+            ..
         } if scope.route == Route::MemberRebind && matches_target(&member.0) => {
-            let target = match short_reference {
-                Some(reference) => reference,
-                None => super::rebind::recorded_rebind_reference(
-                    team,
-                    &member,
-                    &previous_placement,
-                    &destination,
-                    &binding_revision,
-                )?,
-            };
             let intent = Intent::MemberRebind {
                 member: &member.0,
                 target: &target,
