@@ -360,8 +360,10 @@ const PATHS: &[&str] = &[
     APPLY_SEATING_PLAN,
     "FormationService/SubmitReport",
     "FormationService/ListAssignmentReports",
+    BEGIN_DELIVERY_INPUT,
 ];
 const REPORT_DEFERRAL: &str = "WorkerService/ReportDeliveryDeferral";
+const BEGIN_DELIVERY_INPUT: &str = "WorkerService/BeginDeliveryInput";
 const HANDSHAKE: &str = "HandshakeService/Handshake";
 const PREPARE_CREDENTIAL: &str = "WorkerService/PrepareMemberCredential";
 const EXCHANGE_CREDENTIAL: &str = "WorkerService/ExchangeMemberCredential";
@@ -1405,22 +1407,13 @@ async fn shared_reads_distinguish_an_unseated_pane_from_a_seat_on_another_team()
     herdr.abort();
 }
 
-fn assert_route(trace: &RpcTrace, cli_new: bool, server_new: bool, legacy_body: &str) {
-    let paths = trace.take();
-    for (path, expected) in [
-        ("WorkerService/PrepareFormationEntry", cli_new),
-        ("WorkerService/ExecuteFormationEntry", cli_new && server_new),
-        (
-            "WorkerService/DiscoverMemberSeats",
-            !(cli_new && server_new),
-        ),
-        (
-            "WorkerService/ExchangeMemberCredential",
-            !(cli_new && server_new),
-        ),
-        (legacy_body, !(cli_new && server_new)),
-    ] {
-        assert_eq!(paths.contains(&path), expected, "{path}: {paths:?}");
+fn assert_shared_route(trace: &RpcTrace, standalone: &str) {
+    let calls = trace.take();
+    for path in [PREPARE_ENTRY, EXECUTE_ENTRY] {
+        assert!(calls.contains(&path), "{path}: {calls:?}");
+    }
+    for path in [DISCOVER_SEATS, EXCHANGE_CREDENTIAL, standalone] {
+        assert!(!calls.contains(&path), "{path}: {calls:?}");
     }
 }
 
@@ -4032,22 +4025,13 @@ async fn worker_display_name_follows_an_existing_seat() {
     };
     let original_seat = leader(&before);
     assert!(original_seat.get("node_display_name").is_none());
-    let preceding = std::env::var_os("AZAMI_TEST_COMPAT_DEVELOP").map(PathBuf::from);
-    let mut cases = vec![
-        (binary, "display_name = 'build-box'", Some("build-box")),
-        (binary, "display_name = 42", Some("build-box")),
-        (
-            binary,
-            r#"display_name = "build\u0000box""#,
-            Some("build-box"),
-        ),
-        (binary, "", Some("build-box")),
-        (binary, "display_name = ''", None),
-    ];
-    if let Some(old) = preceding.as_deref() {
-        cases.insert(1, (old, "display_name = 'build-box'", Some("build-box")));
-    }
-    for (worker_binary, setting, name) in cases {
+    for (setting, name) in [
+        ("display_name = 'build-box'", Some("build-box")),
+        ("display_name = 42", Some("build-box")),
+        (r#"display_name = "build\u0000box""#, Some("build-box")),
+        ("", Some("build-box")),
+        ("display_name = ''", None),
+    ] {
         let previous = operator
             .read_picker_view(azami_client::ReadPickerViewRequest::default())
             .await
@@ -4068,7 +4052,7 @@ async fn worker_display_name_follows_an_existing_seat() {
             );
         }
         std::fs::write(&config, format!("[worker]\n{setting}\n")).unwrap();
-        (worker, _) = start_worker_after(&fixture, worker_binary, &operator, Some(&previous)).await;
+        (worker, _) = start_worker_after(&fixture, binary, &operator, Some(&previous)).await;
         for args in [
             &show_args[..],
             &["member", "show"][..],
@@ -4086,32 +4070,7 @@ async fn worker_display_name_follows_an_existing_seat() {
             );
             assert_eq!(seat, original_seat, "{args:?}");
         }
-        if worker_binary != binary {
-            let old_cli = successful_member(&fixture, worker_binary, PANE, &show_args, None).await;
-            assert_eq!(leader(&old_cli), original_seat);
-            successful_member(
-                &fixture,
-                binary,
-                PANE,
-                &[
-                    "task",
-                    "create",
-                    "--team",
-                    TEAM,
-                    "--member",
-                    "reviewer",
-                    "--summary",
-                    "Read the compatibility fixture",
-                    "--acceptance",
-                    "Return the fixture result",
-                    "--command-id",
-                    "display-name-old-worker",
-                ],
-                None,
-            )
-            .await;
-        }
-        if worker_binary == binary && setting == "display_name = 'build-box'" {
+        if setting == "display_name = 'build-box'" {
             let own = successful_member(&fixture, binary, REVIEW_PANE, &show_args, None).await;
             let rows = own["result"]["contexts"][0]["result"]["member_overview"]["members"]
                 .as_array()
@@ -4128,40 +4087,6 @@ async fn worker_display_name_follows_an_existing_seat() {
     stop(&mut worker).await;
     stop(&mut fixture.server).await;
     herdr.abort();
-
-    if let Some(old) = preceding {
-        let (mut fixture, mut worker, herdr) = seated_fixture(&old, None, None).await;
-        std::fs::write(
-            fixture.directory.path().join("config/azami/worker.toml"),
-            "[worker]\ndisplay_name = 'build-box'\n",
-        )
-        .unwrap();
-        let operator = Client::new(
-            &fixture.origin,
-            4_000,
-            Credential::Client(SecretString::from(OPERATOR)),
-        )
-        .unwrap();
-        let previous = operator
-            .read_picker_view(azami_client::ReadPickerViewRequest::default())
-            .await
-            .unwrap()
-            .panes
-            .into_iter()
-            .find(|pane| pane.pane.pane_id == PANE)
-            .unwrap();
-        stop(&mut worker).await;
-        (worker, _) = start_worker_after(&fixture, binary, &operator, Some(&previous)).await;
-        let status = successful_member(&fixture, binary, PANE, &show_args, None).await;
-        assert!(leader(&status).get("node_display_name").is_none());
-        successful_member(&fixture, binary, PANE, CREATE, None).await;
-        successful_member(&fixture, binary, REVIEW_PANE, WRITE, Some(REPORT)).await;
-        let reports = successful_member(&fixture, binary, PANE, READ, None).await;
-        assert!(reports.to_string().contains(REPORT));
-        stop(&mut worker).await;
-        stop(&mut fixture.server).await;
-        herdr.abort();
-    }
 }
 
 #[tokio::test]
@@ -5080,87 +5005,76 @@ async fn history(storage: &azami_storage::Storage) -> Vec<azami_storage::LedgerE
         .unwrap()
 }
 
-async fn exercise_matrix_case(
-    bins: [&Path; 2],
-    [cli, server, worker]: [usize; 3],
-    postgres_url: Option<&str>,
-) -> (Option<i32>, serde_json::Value) {
-    let backend = if postgres_url.is_some() {
-        "postgres"
-    } else {
-        "sqlite"
-    };
-    let mut fixture = Fixture::start_with_database(bins[server], postgres_url, true).await;
-    let herdr = start_fake_herdr(&fixture.socket);
-    let operator = Client::new(
-        &fixture.origin,
-        4_000,
-        Credential::Client(SecretString::from(OPERATOR)),
-    )
-    .unwrap();
-    register_worker(&fixture, &operator).await;
-    let (mut worker_process, seats) = start_worker(&fixture, bins[worker], &operator).await;
-    let team = operator.start_run(StartRunRequest {
-        team_name: "fixture-two".into(),
-        command_id: "entry-compat".into(),
-        formation_toml: "version = 1\nid = 'entry-compat'\ncoordinator = 'lead'\n[[roles]]\nid = 'lead'\n[[roles]]\nid = 'review'\n".into(),
-        initial_seats: seats,
-        ..Default::default()
-    }).await.unwrap();
-    assert_eq!(team.run_id, TEAM);
+enum LedgerRestore<'a> {
+    Sqlite,
+    Postgres(&'a str),
+}
+
+async fn check_task_replay(
+    binary: &Path,
+    database: Option<&str>,
+    restore: Option<LedgerRestore<'_>>,
+    body: &str,
+) {
+    let (mut fixture, mut worker, herdr) = seated_fixture(binary, database, None).await;
     let trace = fixture.trace.as_ref().unwrap();
-    let (status, json) = fixture
-        .invoke_from(bins[cli], REVIEW_PANE, CREATE, None, false)
-        .await;
-    assert_eq!(
-        (status.code(), json["code"].as_str()),
-        (Some(6), Some("team_actor_required")),
-        "{backend} CLI={cli} Server={server} Worker={worker}: {json}"
-    );
-    trace.take();
-    let created = successful_member(&fixture, bins[cli], PANE, CREATE, None).await;
-    assert_eq!(created["result"]["task_id"], "task:matrix-task");
-    assert_route(
-        trace,
-        cli == 1,
-        server == 1,
-        "FormationService/CreateAssignment",
-    );
-
-    let denied = fixture
-        .invoke_from(bins[cli], PANE, WRITE, Some(REPORT), false)
-        .await;
-    assert!(!denied.0.success());
-    let denial = (denied.0.code(), denied.1["code"].clone());
-    trace.take();
-    let written = successful_member(&fixture, bins[cli], REVIEW_PANE, WRITE, Some(REPORT)).await;
-    assert_eq!(written["result"]["report_id"], "report:matrix-report");
-    assert_route(
-        trace,
-        cli == 1,
-        server == 1,
-        "FormationService/SubmitReport",
-    );
-
-    let reports = successful_member(&fixture, bins[cli], PANE, READ, None).await;
-    let rows = reports["result"]["reports"].as_array().unwrap();
-    assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0]["report_id"], "report:matrix-report");
-    assert_eq!(rows[0]["task_id"], "task:matrix-task");
-    assert_eq!(rows[0]["member_id"], "reviewer");
-    assert_eq!(rows[0]["kind"], "result");
-    assert_eq!(rows[0]["body"], REPORT);
-    assert_route(
-        trace,
-        cli == 1,
-        server == 1,
-        "FormationService/ListAssignmentReports",
-    );
-
-    let storage = azami_storage::Storage::connect(&fixture.database_url)
+    let source = azami_storage::Storage::connect(&fixture.database_url)
         .await
         .unwrap();
-    let original = history(&storage).await;
+    trace.take();
+
+    let (status, error) = fixture
+        .invoke_from(binary, REVIEW_PANE, CREATE, None, false)
+        .await;
+    assert_eq!(
+        (status.code(), error["code"].as_str()),
+        (Some(6), Some("team_actor_required"))
+    );
+    assert!(
+        !history(&source)
+            .await
+            .iter()
+            .any(|row| row.entry.command_id.as_deref() == Some("matrix-task"))
+    );
+    trace.take();
+
+    let created = successful_member(&fixture, binary, PANE, CREATE, None).await;
+    assert_eq!(created["result"]["task_id"], "task:matrix-task");
+    assert_shared_route(trace, "FormationService/CreateAssignment");
+
+    let (status, error) = fixture
+        .invoke_from(binary, PANE, WRITE, Some(body), false)
+        .await;
+    assert_eq!(
+        (status.code(), error["code"].as_str()),
+        (Some(6), Some("team_actor_required"))
+    );
+    assert!(
+        !history(&source)
+            .await
+            .iter()
+            .any(|row| row.entry.command_id.as_deref() == Some("matrix-report"))
+    );
+    trace.take();
+
+    let written = successful_member(&fixture, binary, REVIEW_PANE, WRITE, Some(body)).await;
+    assert_eq!(written["result"]["report_id"], "report:matrix-report");
+    assert_shared_route(trace, "FormationService/SubmitReport");
+
+    let reports = successful_member(&fixture, binary, PANE, READ, None).await;
+    let [report] = reports["result"]["reports"].as_array().unwrap().as_slice() else {
+        panic!("expected exactly one Result: {reports}");
+    };
+    assert_eq!(report["report_id"], "report:matrix-report");
+    assert_eq!(report["task_id"], "task:matrix-task");
+    assert_eq!(report["member_id"], "reviewer");
+    assert_eq!(report["kind"], "result");
+    assert_eq!(report["body"], body);
+    assert_shared_route(trace, "FormationService/ListAssignmentReports");
+
+    stop(&mut worker).await;
+    stop(&mut fixture.server).await;
+    let original = history(&source).await;
     for id in ["matrix-task", "matrix-report"] {
         assert!(
             original
@@ -5178,74 +5092,215 @@ async fn exercise_matrix_case(
             .count(),
         1,
     );
-    eprintln!(
-        "{backend} CLI={cli} Server={server} Worker={worker}: commands passed; route={}; denied={}; exit={:?}",
-        if cli == 1 && server == 1 {
-            "shared"
-        } else {
-            "legacy"
-        },
-        denial.1,
-        denial.0,
+
+    if let Some(restore) = restore {
+        restore_ledger(&mut fixture, restore).await;
+    }
+    let reopened = azami_storage::Storage::connect(&fixture.database_url)
+        .await
+        .unwrap();
+    assert_eq!(original, history(&reopened).await);
+    fixture.server = Fixture::spawn(fixture.directory.path(), binary, fixture.health).await;
+    let operator =
+        Client::new(&fixture.origin, 4_000, Credential::Client(OPERATOR.into())).unwrap();
+    let (mut worker, _) = start_worker(&fixture, binary, &operator).await;
+    assert_eq!(
+        reports,
+        successful_member(&fixture, binary, PANE, READ, None).await
     );
-    stop(&mut worker_process).await;
-    if [cli, server, worker] == [1, 1, 1] {
-        fixture.restart(bins[0]).await;
-        let (mut old_worker, _) = start_worker(&fixture, bins[0], &operator).await;
-        let old_reports = successful_member(&fixture, bins[0], PANE, READ, None).await;
-        assert_eq!(reports, old_reports);
-        let replayed = successful_member(&fixture, bins[0], REVIEW_PANE, WRITE, Some(REPORT)).await;
-        assert_eq!(written, replayed);
-        assert_eq!(original, history(&storage).await);
-        stop(&mut old_worker).await;
-        eprintln!(
-            "{backend} rollback: preceding Server read candidate events; Report body and Command ID replay match"
+    let replayed = successful_member(&fixture, binary, PANE, CREATE, None).await;
+    assert_eq!(replayed["actor"], created["actor"]);
+    // Delivery evidence can change as the Worker processes the original Task.
+    for field in ["task_id", "command_id"] {
+        assert_eq!(
+            replayed["result"][field], created["result"][field],
+            "{field}"
         );
     }
+    assert_eq!(
+        written,
+        successful_member(&fixture, binary, REVIEW_PANE, WRITE, Some(body)).await
+    );
+    stop(&mut worker).await;
+    stop(&mut fixture.server).await;
+    assert_eq!(original, history(&reopened).await);
+    assert_eq!(original, history(&source).await);
+    herdr.abort();
+}
+
+async fn restore_ledger(fixture: &mut Fixture, restore: LedgerRestore<'_>) {
+    let directory = fixture.directory.path();
+    let destination = match restore {
+        LedgerRestore::Sqlite => {
+            let backup = directory.join("backup.sqlite");
+            let restored = directory.join("restored.sqlite");
+            let output = Command::new("sqlite3")
+                .arg(directory.join("fixture.sqlite"))
+                .arg(format!(".backup {}", backup.display()))
+                .output()
+                .await
+                .unwrap();
+            assert!(output.status.success(), "SQLite backup failed: {output:?}");
+            std::fs::copy(backup, &restored).unwrap();
+            format!("sqlite://{}?mode=rw", restored.display())
+        }
+        LedgerRestore::Postgres(destination) => {
+            let archive = tempfile::tempfile().unwrap();
+            let mut input = archive.try_clone().unwrap();
+            let dump = Command::new("pg_dump")
+                .args([
+                    "--format=custom",
+                    "--no-owner",
+                    "--no-privileges",
+                    "--dbname",
+                    &fixture.database_url,
+                ])
+                .stdout(Stdio::from(archive))
+                .status()
+                .await
+                .unwrap();
+            assert!(dump.success(), "fixture pg_dump failed: {dump}");
+            use std::io::Seek as _;
+            input.rewind().unwrap();
+            let restored = Command::new("pg_restore")
+                .args([
+                    "--no-owner",
+                    "--no-privileges",
+                    "--exit-on-error",
+                    "--single-transaction",
+                    "--dbname",
+                    destination,
+                ])
+                .stdin(Stdio::from(input))
+                .status()
+                .await
+                .unwrap();
+            assert!(restored.success(), "fixture pg_restore failed: {restored}");
+            destination.to_owned()
+        }
+    };
+    let settings = directory.join("server.toml");
+    let original = std::fs::read_to_string(&settings).unwrap();
+    let original_database = format!("database_url = {:?}", fixture.database_url);
+    assert!(original.lines().any(|line| line == original_database));
+    std::fs::write(
+        settings,
+        original.replace(
+            &original_database,
+            &format!("database_url = {destination:?}"),
+        ),
+    )
+    .unwrap();
+    fixture.database_url = destination;
+}
+
+#[tokio::test]
+async fn same_version_task_replays_after_reopen() {
+    check_task_replay(Path::new(CURRENT), None, None, REPORT).await;
+}
+
+#[tokio::test]
+#[ignore = "requires a separate disposable PostgreSQL database"]
+async fn postgres_same_version_task_replays_after_reopen() {
+    let url = azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_TASK_REPLAY_URL").unwrap();
+    check_task_replay(Path::new(CURRENT), Some(&url), None, REPORT).await;
+}
+
+fn preceding_cutover_binary() -> PathBuf {
+    let binary = PathBuf::from(std::env::var_os("AZAMI_TEST_PRE_BASELINE_BINARY").unwrap());
+    assert!(binary.is_absolute() && binary.is_file() && binary != Path::new(CURRENT));
+    binary
+}
+
+#[tokio::test]
+#[ignore = "requires a pinned pre-baseline binary and sqlite3"]
+async fn cutover_restores_each_sqlite_backup_with_its_matching_build() {
+    let preceding = preceding_cutover_binary();
+    for (binary, body) in [
+        (Path::new(CURRENT), "Current SQLite backup."),
+        (&preceding, "Previous SQLite backup."),
+    ] {
+        check_task_replay(binary, None, Some(LedgerRestore::Sqlite), body).await;
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires a pinned pre-baseline binary, PostgreSQL backup tools, and four disposable databases"]
+async fn cutover_restores_each_postgres_backup_with_its_matching_build() {
+    let [current, current_restore, previous, previous_restore] = [
+        "AZAMI_TEST_POSTGRES_CUTOVER_CURRENT_URL",
+        "AZAMI_TEST_POSTGRES_CUTOVER_CURRENT_RESTORE_URL",
+        "AZAMI_TEST_POSTGRES_CUTOVER_PREVIOUS_URL",
+        "AZAMI_TEST_POSTGRES_CUTOVER_PREVIOUS_RESTORE_URL",
+    ]
+    .map(|variable| azami_storage::test_postgres_url(variable).unwrap());
+    assert_eq!(
+        [&current, &current_restore, &previous, &previous_restore]
+            .into_iter()
+            .collect::<std::collections::HashSet<_>>()
+            .len(),
+        4,
+        "use separate fixture databases",
+    );
+    let preceding = preceding_cutover_binary();
+    for (binary, database, destination, body) in [
+        (
+            Path::new(CURRENT),
+            &current,
+            &current_restore,
+            "Current PostgreSQL backup.",
+        ),
+        (
+            &preceding,
+            &previous,
+            &previous_restore,
+            "Previous PostgreSQL backup.",
+        ),
+    ] {
+        check_task_replay(
+            binary,
+            Some(database),
+            Some(LedgerRestore::Postgres(destination)),
+            body,
+        )
+        .await;
+    }
+}
+
+#[tokio::test]
+async fn observing_worker_without_input_capability_cannot_dispatch_input() {
+    let (mut fixture, mut worker, herdr) = credential_fixture().await;
+    let operator =
+        Client::new(&fixture.origin, 4_000, Credential::Client(OPERATOR.into())).unwrap();
+    let pairing = operator.grant_worker_pairing().await.unwrap();
+    let enrollment = Client::enroll_worker(&fixture.origin, 4_000, pairing.pairing_input)
+        .await
+        .unwrap();
+    let client = Client::new(
+        &fixture.origin,
+        4_000,
+        Credential::Worker(enrollment.credential),
+    )
+    .unwrap();
+    let observer = client
+        .connect_observing_worker(WorkerHandshake {
+            heartbeat_interval_ms: 500,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let trace = fixture.trace.as_ref().unwrap();
+    trace.take_all();
+    assert!(matches!(
+        observer
+            .begin_delivery_input("delivery:fixture", SESSION, "event:fixture")
+            .await,
+        Err(ClientError::ProtocolIncompatible)
+    ));
+    assert!(!trace.take_all().contains(&BEGIN_DELIVERY_INPUT));
+    stop(&mut worker).await;
     stop(&mut fixture.server).await;
     herdr.abort();
-    denial
-}
-
-#[tokio::test]
-#[ignore = "requires pinned preceding and candidate binaries"]
-async fn shared_entry_sqlite_process_matrix_and_rollback() {
-    exercise_process_matrix(None).await;
-}
-
-#[tokio::test]
-#[ignore = "requires pinned binaries and eight independent disposable PostgreSQL databases"]
-async fn shared_entry_postgres_process_matrix_and_rollback() {
-    let base = azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_SHARED_ENTRY_MATRIX_URL")
-        .expect("disposable PostgreSQL URL with an unused database-name prefix");
-    assert!(
-        base.ends_with("/shared_entry_matrix_"),
-        "use the dedicated matrix database prefix"
-    );
-    exercise_process_matrix(Some(&base)).await;
-}
-
-async fn exercise_process_matrix(postgres_base: Option<&str>) {
-    let old = PathBuf::from(std::env::var_os("AZAMI_TEST_COMPAT_DEVELOP").unwrap());
-    let new = PathBuf::from(std::env::var_os("AZAMI_TEST_COMPAT_CANDIDATE").unwrap());
-    let mut mismatches = Vec::new();
-    for (index, (cli, server, worker)) in (0..2)
-        .flat_map(|cli| {
-            (0..2).flat_map(move |server| (0..2).map(move |worker| (cli, server, worker)))
-        })
-        .enumerate()
-    {
-        let url = postgres_base.map(|base| format!("{base}{index}"));
-        let (exit, code) =
-            exercise_matrix_case([&old, &new], [cli, server, worker], url.as_deref()).await;
-        if exit != Some(6) || code != "team_actor_required" {
-            mismatches.push(([cli, server, worker], exit, code));
-        }
-    }
-    assert!(
-        mismatches.is_empty(),
-        "wrong-seat diagnostics differ from the preceding CLI and Server: {mismatches:?}"
-    );
 }
 
 #[tokio::test]
