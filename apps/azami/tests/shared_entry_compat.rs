@@ -131,8 +131,18 @@ impl Fixture {
     }
 
     async fn restart(&mut self, binary: &Path) {
-        stop(&mut self.server).await;
+        self.stop_server("before restart").await;
         self.server = Self::spawn(self.directory.path(), binary, self.health).await;
+    }
+
+    async fn stop_server(&mut self, context: &str) {
+        let pid = self.server.id();
+        let exit = stop_status(&mut self.server).await;
+        if !exit.as_ref().is_ok_and(|status| status.success()) {
+            let log = std::fs::read_to_string(self.directory.path().join("server-startup.log"))
+                .unwrap_or_else(|error| format!("Could not read fixture Server log: {error}"));
+            panic!("fixture Server shutdown failed ({context}, pid {pid:?}): {exit:?}\n{log}");
+        }
     }
 
     async fn spawn(path: &Path, binary: &Path, health_address: SocketAddr) -> Child {
@@ -332,14 +342,20 @@ async fn current_processes_show_member_and_operator_status() {
 }
 
 async fn stop(child: &mut Child) {
-    use rustix::process::{Pid, Signal, kill_process};
-    let pid = Pid::from_raw(child.id().unwrap().try_into().unwrap()).unwrap();
-    kill_process(pid, Signal::TERM).unwrap();
-    let status = timeout(Duration::from_secs(10), child.wait())
-        .await
-        .expect("fixture shutdown deadline")
-        .unwrap();
+    let status = stop_status(child).await.expect("stop fixture process");
     assert!(status.success(), "fixture process exited with {status}");
+}
+
+async fn stop_status(child: &mut Child) -> std::io::Result<std::process::ExitStatus> {
+    use rustix::process::{Pid, Signal, kill_process};
+    if let Some(status) = child.try_wait()? {
+        return Ok(status);
+    }
+    let pid = Pid::from_raw(child.id().unwrap().try_into().unwrap()).unwrap();
+    kill_process(pid, Signal::TERM)?;
+    timeout(Duration::from_secs(10), child.wait())
+        .await
+        .map_err(std::io::Error::other)?
 }
 
 const PATHS: &[&str] = &[
@@ -5834,7 +5850,7 @@ async fn check_open_wait_body_race(change: &'static str) {
         }
     }
     stop(&mut worker).await;
-    stop(&mut fixture.server).await;
+    fixture.stop_server(change).await;
     herdr.abort();
 }
 
