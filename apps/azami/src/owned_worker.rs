@@ -40,6 +40,10 @@ enum Hello {
         provider_pid: u32,
         provider_image: (u64, u64),
         epoch: String,
+        #[serde(default)]
+        team: String,
+        #[serde(default)]
+        member: String,
     },
     Tool {
         key: Key,
@@ -166,6 +170,8 @@ async fn attach(
             provider_pid,
             provider_image,
             epoch,
+            team,
+            member,
         } => {
             if pane.is_empty() || pane.len() > 256 || provider_pid == 0 {
                 return Err(io::ErrorKind::InvalidData.into());
@@ -211,8 +217,18 @@ async fn attach(
                     })
                     .await;
             };
-            let track =
-                host.track_owned_codex(&pane, id, (provider_pid, provider_image), stream, tool, {
+            let launch = azami_plugin::worker::OwnedLaunch {
+                provider: azami_plugin::worker::OwnedLaunchProvider::Codex,
+                id,
+                connection_generation: epoch.as_str().into(),
+            };
+            let track = host.track_owned_codex(
+                &pane,
+                launch,
+                (provider_pid, provider_image),
+                stream,
+                tool,
+                {
                     let pane = pane.clone();
                     let epoch = epoch.clone();
                     async move |stream, live, verifier| {
@@ -222,12 +238,17 @@ async fn attach(
                             pane.0,
                             format!("owned:codex:{}", hex::encode(id)),
                             epoch,
-                            Default::default(),
+                            azami_client::formation_entry::FormationEntryActor {
+                                team_id: team,
+                                member_id: member,
+                                ..Default::default()
+                            },
                             (live, verifier),
                         )
                         .await;
                     }
-                });
+                },
+            );
             tokio::select! {
                 biased;
                 () = revoke => Ok(()),

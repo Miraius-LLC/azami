@@ -7,6 +7,7 @@ use azami_protocol::azami::v1::{
 };
 use futures_util::StreamExt as _;
 
+mod owned_seating;
 mod unreadable_team;
 
 #[test]
@@ -496,12 +497,13 @@ async fn enrolled_create_rejects_replaced_or_revoked_remote_seats() {
                     } else {
                         snapshot("remote", generation, 2, "replacement-session");
                     }
-                    let guard = workers.create_observations.read().await;
+                    let guard = Arc::clone(&workers.create_observations).read_owned().await;
                     workers
                         .check_seating_bindings(&targets)
                         .map_err(|_| LedgerError::TargetSessionIneligible)?;
                     Ok((guard, false))
                 },
+                None,
             )
             .await;
         assert!(matches!(outcome, Err(LedgerError::TargetSessionIneligible)));
@@ -564,6 +566,22 @@ async fn picker_observations_confirm_an_atomic_start_and_seating() {
         pane_id: "owned".into(),
         session_id: format!("owned:codex:{launch_id}"),
     };
+    let owned_observation = || ObservedPane {
+        pane_id: owned.pane_id.clone(),
+        session: ObservedSession {
+            session_id: owned.session_id.clone(),
+            agent_runtime_id: Some("codex".into()),
+            owned_launch: OwnedLaunchObservation {
+                launch_id: launch_id.into(),
+                provider: OwnedLaunchProvider::Codex.into(),
+                ..Default::default()
+            }
+            .into(),
+            ..Default::default()
+        }
+        .into(),
+        ..Default::default()
+    };
     report(
         1,
         Report::Snapshot(Box::new(ObservationSnapshot {
@@ -571,18 +589,6 @@ async fn picker_observations_confirm_an_atomic_start_and_seating() {
                 pane("reviewer", "old-session"),
                 ObservedPane {
                     pane_id: owned.pane_id.clone(),
-                    session: ObservedSession {
-                        session_id: owned.session_id.clone(),
-                        agent_runtime_id: Some("codex".into()),
-                        owned_launch: OwnedLaunchObservation {
-                            launch_id: launch_id.into(),
-                            provider: OwnedLaunchProvider::Codex.into(),
-                            ..Default::default()
-                        }
-                        .into(),
-                        ..Default::default()
-                    }
-                    .into(),
                     ..Default::default()
                 },
                 pane("coordinator", "coordinator-session"),
@@ -650,13 +656,13 @@ async fn picker_observations_confirm_an_atomic_start_and_seating() {
     let initial: ReadPickerViewResponse =
         connectrpc::codec::decode_proto(&response.bytes().await.unwrap()).unwrap();
     assert!(initial.seating.as_option().is_none());
-    assert!(
-        initial
-            .panes
-            .iter()
-            .all(|entry| entry.pane.pane_id != owned.pane_id)
-    );
-    let (_, owned_revision) = connections.owned_revision(&owned).unwrap();
+    let unverified = initial
+        .panes
+        .iter()
+        .find(|entry| entry.pane.pane_id == owned.pane_id)
+        .unwrap();
+    assert!(unverified.pane.session.as_option().is_none());
+    assert!(unverified.binding_revision.is_none());
     let pending = initial
         .panes
         .iter()
@@ -724,22 +730,6 @@ async fn picker_observations_confirm_an_atomic_start_and_seating() {
             },
         ))
         .to_json();
-    let owned_seat = SeatAdd {
-        role_id: "reviewer".into(),
-        member_id: "owned-member".into(),
-        target: SeatTarget {
-            node_id: owned.node_id,
-            pane_id: owned.pane_id,
-            session_id: owned.session_id,
-            binding_revision: owned_revision,
-            ..Default::default()
-        }
-        .into(),
-        ..Default::default()
-    };
-    let owned_start = start(vec![owned_seat.clone()]).send().await.unwrap();
-    assert_eq!(owned_start.status(), StatusCode::BAD_REQUEST);
-    assert_eq!(owned_start.bytes().await.unwrap(), pending_error_json);
     let pending_start = start(vec![pending_seat.clone()]).send().await.unwrap();
     assert_eq!(pending_start.status(), StatusCode::BAD_REQUEST);
     assert_eq!(pending_start.bytes().await.unwrap(), pending_error_json);
@@ -873,8 +863,8 @@ async fn picker_observations_confirm_an_atomic_start_and_seating() {
         .unwrap();
     let vacated: ReadPickerViewResponse =
         connectrpc::codec::decode_proto(&response.bytes().await.unwrap()).unwrap();
-    for (command_id, seat) in [("seat-pending", pending_seat), ("seat-owned", owned_seat)] {
-        let rejected = unary(
+    let apply = async |command_id: &str, seat: SeatAdd| {
+        unary(
             FORMATION_SERVICE_APPLY_SEATING_PLAN_SPEC.procedure,
             "fixture-operator",
         )
@@ -893,17 +883,78 @@ async fn picker_observations_confirm_an_atomic_start_and_seating() {
         )
         .send()
         .await
+        .unwrap()
+    };
+    let rejected = apply("seat-pending", pending_seat).await;
+    assert_eq!(rejected.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(rejected.bytes().await.unwrap(), pending_error_json);
+
+    report(4, Report::PaneUpdated(Box::new(owned_observation())));
+    let response = read(Some(run.0.clone()), "fixture-operator")
+        .await
+        .error_for_status()
         .unwrap();
-        assert_eq!(rejected.status(), StatusCode::BAD_REQUEST);
-        assert_eq!(rejected.bytes().await.unwrap(), pending_error_json);
-    }
+    let observed: ReadPickerViewResponse =
+        connectrpc::codec::decode_proto(&response.bytes().await.unwrap()).unwrap();
+    let selected = observed
+        .panes
+        .iter()
+        .find(|entry| entry.pane.pane_id == owned.pane_id)
+        .unwrap();
+    assert_eq!(selected.pane.session.session_id, owned.session_id);
+    assert_eq!(
+        selected.pane.session.agent_runtime_id.as_deref(),
+        Some("codex")
+    );
+    let revision = selected.binding_revision.clone().unwrap();
+    assert_eq!(connections.owned_revision(&owned).unwrap().1, revision);
+    let seat = |pane: String, role: &str| SeatAdd {
+        role_id: role.into(),
+        member_id: "owned-member".into(),
+        target: SeatTarget {
+            node_id: owned.node_id.clone(),
+            pane_id: pane,
+            session_id: owned.session_id.clone(),
+            binding_revision: revision.clone(),
+            ..Default::default()
+        }
+        .into(),
+        ..Default::default()
+    };
+    assert_eq!(
+        apply("seat-adjacent-as-owned", seat("unbound".into(), "reviewer"))
+            .await
+            .status(),
+        StatusCode::BAD_REQUEST
+    );
+    let lead = apply(
+        "seat-owned-as-coordinator",
+        seat(owned.pane_id.clone(), "coordinator"),
+    )
+    .await;
+    assert_eq!(lead.status(), StatusCode::BAD_REQUEST);
+    assert!(
+        lead.text()
+            .await
+            .unwrap()
+            .contains("target_session_ineligible")
+    );
     assert_eq!(
         storage.read_run_events(&run).await.unwrap().len(),
         event_count
     );
+    apply("seat-owned", seat(owned.pane_id.clone(), "reviewer"))
+        .await
+        .error_for_status()
+        .unwrap();
+    let projected = lifecycle.load_run(&run).await.unwrap().unwrap();
+    assert_eq!(
+        projected.seat_binding(&azami_formation::MemberId("owned-member".into())),
+        Some(&owned)
+    );
 
     report(
-        4,
+        5,
         Report::PaneUpdated(Box::new(pane("unbound", "codex-session"))),
     );
     let response = read(None, "fixture-operator")

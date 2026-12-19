@@ -625,6 +625,30 @@ impl RunLifecycle {
         intent_digest: Option<[u8; 32]>,
         binding_is_current: impl FnMut(&SeatBinding) -> bool + Send,
     ) -> Result<LedgerCommandResult, RunCommandError> {
+        self.seat_with_admission(
+            command,
+            principal,
+            revision,
+            changes,
+            intent_digest,
+            azami_storage::SeatingAdmission::new(binding_is_current),
+        )
+        .await
+    }
+
+    /// Applies a plan with an additional final check for owned targets.
+    ///
+    /// # Errors
+    /// Rejects incompatible, stale or unauthorized seating.
+    pub async fn seat_with_admission(
+        &self,
+        command: &RunCommand<'_>,
+        principal: &RunPrincipal,
+        revision: &[usize],
+        changes: &[SeatingChange],
+        intent_digest: Option<[u8; 32]>,
+        admission: azami_storage::SeatingAdmission<'_>,
+    ) -> Result<LedgerCommandResult, RunCommandError> {
         let actor = self
             .authorize_command(command, principal, RunIntent::Seat)
             .await?;
@@ -639,7 +663,7 @@ impl RunLifecycle {
                 revision,
                 changes,
                 (intent_digest, principal.placement_event()),
-                binding_is_current,
+                admission,
             )
             .await?)
     }
@@ -659,7 +683,7 @@ impl RunLifecycle {
         revision: &[usize],
         changes: &[SeatingChange],
         intent_digest: [u8; 32],
-        binding_is_current: impl FnMut(&SeatBinding) -> bool + Send,
+        admission: azami_storage::SeatingAdmission<'_>,
         confirm_actor: impl FnOnce() -> Result<(), LedgerError> + Send,
     ) -> Result<LedgerCommandResult, RunCommandError> {
         let roles = changes
@@ -692,13 +716,7 @@ impl RunLifecycle {
         entries[0].actor.expected_placement_event = principal.placement_event().map(str::to_owned);
         Ok(self
             .storage
-            .append_role_add_command(
-                &entries,
-                &actor,
-                revision,
-                binding_is_current,
-                confirm_actor,
-            )
+            .append_role_add_with_admission(&entries, &actor, revision, admission, confirm_actor)
             .await?)
     }
 

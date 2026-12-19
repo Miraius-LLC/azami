@@ -127,7 +127,7 @@ impl MemberTools {
                 pane_id: pane_id.clone(),
                 session_id: session_id.clone(),
                 payload_digest: intent.payload_digest().to_vec(),
-                owned_actor: selection.into(),
+                owned_actor: selection.clone().into(),
                 owned_generation: generation.clone(),
                 ..Default::default()
             })
@@ -139,6 +139,8 @@ impl MemberTools {
         if seat.team_id.is_empty()
             || seat.member_id.is_empty()
             || seat.placement_event_id.is_empty()
+            || (!selection.team_id.is_empty() && seat.team_id != selection.team_id)
+            || (!selection.member_id.is_empty() && seat.member_id != selection.member_id)
         {
             return Err(Rejection::Unavailable);
         }
@@ -341,6 +343,10 @@ mod local {
             provider_pid: u32,
             provider_image: (u64, u64),
             epoch: &'a str,
+            #[serde(skip_serializing_if = "str::is_empty")]
+            team: &'a str,
+            #[serde(skip_serializing_if = "str::is_empty")]
+            member: &'a str,
         },
         Tool {
             key: &'a [u8; 32],
@@ -617,10 +623,22 @@ pub(crate) struct Launch {
     epoch: String,
     executable: std::path::PathBuf,
     image: (u64, u64),
+    selection: FormationEntryActor,
 }
 
 impl Launch {
-    pub(crate) async fn from_environment() -> std::io::Result<Option<Self>> {
+    pub(crate) async fn from_environment(
+        selection: FormationEntryActor,
+    ) -> std::io::Result<Option<Self>> {
+        let require_seat = !selection.team_id.is_empty();
+        let resolved = Self::for_supported_worker(selection).await?;
+        if require_seat && resolved.is_none() {
+            return Err(std::io::ErrorKind::NotConnected.into());
+        }
+        Ok(resolved)
+    }
+
+    async fn for_supported_worker(selection: FormationEntryActor) -> std::io::Result<Option<Self>> {
         use std::io;
         let Ok(pane) = std::env::var("HERDR_PANE_ID") else {
             return Ok(None);
@@ -662,6 +680,7 @@ impl Launch {
             epoch,
             executable,
             image,
+            selection,
         }))
     }
 
@@ -692,6 +711,8 @@ impl Launch {
                 provider_pid,
                 provider_image: self.image,
                 epoch: &self.epoch,
+                team: &self.selection.team_id,
+                member: &self.selection.member_id,
             },
         )
         .await?;
@@ -829,6 +850,11 @@ mod tests {
             epoch: "fixture-epoch".into(),
             executable: "/tmp/codex".into(),
             image: (1, 2),
+            selection: FormationEntryActor {
+                team_id: "fixture-team".into(),
+                member_id: "fixture-member".into(),
+                ..Default::default()
+            },
         };
         launch.configure(&mut command);
         configure_codex(&mut command).unwrap();
@@ -841,6 +867,12 @@ mod tests {
         assert_eq!(args[0], "-c");
         assert!(!args[1].contains("fixture-owned.sock"));
         assert!(!args[1].contains("4e4e4e4e"));
+        for id in [&launch.selection.team_id, &launch.selection.member_id] {
+            assert!(!args[1].contains(id));
+            assert!(!command.as_std().get_envs().any(|(_, value)| {
+                value.is_some_and(|value| value.to_string_lossy().contains(id))
+            }));
+        }
         let config: toml::Value = toml::from_str(args[1]).unwrap();
         let server = &config["mcp_servers"]["azami_member"];
         assert_eq!(server["args"].as_array().unwrap()[0].as_str(), Some(TOOL));

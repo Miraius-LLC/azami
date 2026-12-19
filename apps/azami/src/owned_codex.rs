@@ -468,7 +468,10 @@ pub(super) fn supervisor_invocation() -> Option<std::process::ExitCode> {
     Some(ExitCode::FAILURE)
 }
 
-pub(super) async fn run(json_output: bool) -> Result<(), Error> {
+pub(super) async fn run(
+    json_output: bool,
+    #[cfg(unix)] selection: azami_client::formation_entry::FormationEntryActor,
+) -> Result<(), Error> {
     use std::io::IsTerminal as _;
 
     // JSON mode is the pre-prompt qualification entry. It exits before reading
@@ -480,10 +483,12 @@ pub(super) async fn run(json_output: bool) -> Result<(), Error> {
     getrandom::fill(&mut random).map_err(|_| Error::Startup)?;
     let generation = hex::encode(random);
 
+    #[cfg(windows)]
+    let selection = azami_client::formation_entry::FormationEntryActor::default();
     let member_launch = if json_output {
         None
     } else {
-        crate::owned_mcp::Launch::from_environment()
+        crate::owned_mcp::Launch::from_environment(selection)
             .await
             .map_err(|_| Error::OwnedWorker)?
     };

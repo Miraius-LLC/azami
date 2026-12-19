@@ -199,8 +199,8 @@ use azami_plugin::{
     HostUnavailable, TargetId,
     worker::{
         ContinuityLost, HostFuture, ObservationChange, ObservationSnapshot,
-        ObservationSubscription, ObservationUpdates, OwnedLaunch, OwnedLaunchProvider,
-        PaneObservation, Submission, SubmissionOutcome, WorkerHost,
+        ObservationSubscription, ObservationUpdates, OwnedLaunch, PaneObservation, Submission,
+        SubmissionOutcome, WorkerHost,
     },
 };
 use serde::Deserialize;
@@ -254,7 +254,7 @@ impl WindowsOwnedHost {
     pub async fn track_owned_codex<F>(
         &self,
         pane: &TargetId,
-        id: [u8; 16],
+        launch: OwnedLaunch,
         provider: (u32, (u64, u64)),
         mut owner: OwnedPipe,
         mut tool: OwnedPipe,
@@ -288,13 +288,7 @@ impl WindowsOwnedHost {
                     if panes.contains_key(&pane.0) {
                         return false;
                     }
-                    panes.insert(
-                        pane.0.clone(),
-                        OwnedLaunch {
-                            provider: OwnedLaunchProvider::Codex,
-                            id,
-                        },
-                    );
+                    panes.insert(pane.0.clone(), launch);
                     true
                 })
             {
