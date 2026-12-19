@@ -99,22 +99,22 @@ database.
 
 ## 3. Retire legacy interfaces with the new Ledger baseline
 
-- [ ] 3.1 Preserve the SQLite 0020 and PostgreSQL 0016 baselines. Apply
+- [x] 3.1 Preserve the SQLite 0020 and PostgreSQL 0016 baselines. Apply
   the approved authentication removals in SQLite 0021 and PostgreSQL
   0017. Compare retained schema and seeds and verify the bootstrap
   retirement history, credential reopen and reset behavior on both
   backends. Verify startup refuses a baseline-only Ledger before an
   explicit migration. Fresh initialization copies no prior
   registration, attempt, or result.
-- [ ] 3.2 Remove pairing issuance and redemption, its capability and
-  TTL, static Worker authentication, manual token save/input, the
+- [x] 3.2 Remove pairing issuance and redemption, its capability and
+  TTL, static Client and Worker authentication, manual token save/input, the
   environment credential source, both legacy rebind formats and result
   reconstruction, and legacy ordinary API use. Add the typed retired
   environment diagnostic. Move Member exchange's rejection probe off
   `auth.enrollment` while preserving remote authentication rejection
   versus incompatible peer. Regenerate bindings and verify anonymous
   code discovery and foreground Worker negotiation.
-- [ ] 3.3 Gate removal on the stage 2 positive paths plus negative checks
+- [x] 3.3 Gate removal on the stage 2 positive paths plus negative checks
   on the matching fresh SQLite deployment and PostgreSQL 19 release
   image. After Ready, approve and complete the first Client code and
   confirm saved credential selection before the first authenticated
@@ -136,3 +136,38 @@ database.
   no secret output, and normal behavior when unset. Rehearse rollback
   with the original deployment set and reconcile superseded specs before
   archiving.
+
+### Stage 3 verification
+
+Before removing the pairing RPC, the current-enrollment H1 router fixture
+exercised native capability refusal and late Receipts on SQLite and
+PostgreSQL 19. The protocol check confirmed the committed bindings after
+removing the legacy service. The Client and Server tests exercised Member
+exchange on current, rejecting, and incompatible peers and kept the
+short-reference rebind and result lookup cases.
+
+On Linux, `cargo xtask check --postgres` passed 1,299 ordinary tests,
+one preflight, and 68 integration tests against disposable PostgreSQL
+19.0 with the `c0b39afa` code.
+The two backup-restore rehearsals passed on that code. They reopened
+the SQLite and PostgreSQL backups with their matching builds, including
+the migration history before the new baseline. The archived pre-baseline
+build was `2e4b3f58`. The current PostgreSQL Ledger reopened after
+`pg_dump` and `pg_restore`, which compact the physical positions of
+dropped columns. The migration checks covered explicit upgrade from
+SQLite 0020 and PostgreSQL 0016 and retention of the registered Worker
+and retired-bootstrap records. macOS passed 1,337 tests with
+`cargo xtask check` at `f2233b0b`.
+
+The Linux arm64 release image built at `b8a136c2` ran with PostgreSQL
+19.0 and the image's service UID. It refused retired Server settings
+before Ready and rejected requests to both former pairing endpoints.
+The smoke used private CA trust and public terminal prompts to enroll
+the first Client, restarted the Server, verified saved credential
+selection and an ordinary Operator read, then enrolled, connected,
+revoked, and refused reconnect for a Worker.
+
+Native x86-64 Windows MSVC at `b80679e3` passed all 907 ordinary
+tests, including the refusal of legacy inputs, the native enrollment
+resume cases, and the stale-configuration refusal. The check used an
+interactive standard-user session and ran the resulting `azami.exe`.
