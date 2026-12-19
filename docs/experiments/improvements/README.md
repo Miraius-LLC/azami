@@ -145,6 +145,7 @@ for the source format.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-19 | cli | Qualify targetless held Task waits after integration | In progress | The post-integration latency, request cost, and explicit drain comparison is preregistered. | [Record](../cli/open-task-wait-qualification.md) |
 | 2026-12-15 | server | Screen client recovery during a development Server handoff | In progress | Check the first client-only change against the previous 66-operation replacement screen. | [Record](../server/develop-server-swap-stage-one.md) |
 
 ## Stopped
