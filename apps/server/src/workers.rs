@@ -40,27 +40,25 @@ use azami_formation::{
     RoleId, Run, RunId,
 };
 use azami_protocol::{
-    ENROLLMENT_CAPABILITY, ENROLLMENT_CREDENTIAL_HEADER, MEMBER_CREDENTIAL_CAPABILITY,
-    MEMBER_CREDENTIAL_HEADER, MEMBER_PREPARATION_HEADER, PICKER_VIEW_CAPABILITY,
-    WORKER_CONNECTION_CAPABILITY, WORKER_DELIVERY_INPUT_CAPABILITY,
+    MEMBER_CREDENTIAL_CAPABILITY, MEMBER_CREDENTIAL_HEADER, MEMBER_PREPARATION_HEADER,
+    PICKER_VIEW_CAPABILITY, WORKER_CONNECTION_CAPABILITY, WORKER_DELIVERY_INPUT_CAPABILITY,
     WORKER_DELIVERY_OFFERS_CAPABILITY, WORKER_DELIVERY_PAYLOAD_SIZE_CAPABILITY,
     WORKER_DELIVERY_RECEIPTS_CAPABILITY, WORKER_DELIVERY_REOFFER_CAPABILITY,
     WORKER_OBSERVATIONS_CAPABILITY,
     azami::v1::{
         BeginDeliveryInputRequest, BeginDeliveryInputResponse, BindDeliverySessionRequest,
-        BindDeliverySessionResponse, EnrollRequest, EnrollResponse, Enrollment,
-        EnrollmentRejection, EnrollmentScope, EnrollmentService, EnrollmentServiceExt,
-        ExchangeMemberCredentialRequest, ExchangeMemberCredentialResponse, HandshakeRejection,
-        HandshakeRequest, HandshakeResponse, HandshakeService, HandshakeServiceExt,
-        MemberCredentialBinding, MemberCredentialRevision, PeerCompatibility, ReceiptSource,
-        ReceiptStage, RecordDeliveryReceiptRequest, RecordDeliveryReceiptResponse,
-        ReportDeliveryDeferralRequest, ReportDeliveryDeferralResponse, ReportObservationsRequest,
-        ReportObservationsResponse, SubscribeDeliveriesRequest, WorkerConnection,
-        WorkerHeartbeatRequest, WorkerHeartbeatResponse, WorkerService, WorkerServiceExt,
-        enroll_response, enrollment_rejection, handshake_rejection, handshake_response,
+        BindDeliverySessionResponse, ExchangeMemberCredentialRequest,
+        ExchangeMemberCredentialResponse, HandshakeRejection, HandshakeRequest, HandshakeResponse,
+        HandshakeService, HandshakeServiceExt, MemberCredentialBinding, MemberCredentialRevision,
+        PeerCompatibility, ReceiptSource, ReceiptStage, RecordDeliveryReceiptRequest,
+        RecordDeliveryReceiptResponse, ReportDeliveryDeferralRequest,
+        ReportDeliveryDeferralResponse, ReportObservationsRequest, ReportObservationsResponse,
+        SubscribeDeliveriesRequest, WorkerConnection, WorkerHeartbeatRequest,
+        WorkerHeartbeatResponse, WorkerService, WorkerServiceExt, handshake_rejection,
+        handshake_response,
     },
 };
-use azami_storage::{LedgerError, Storage, WorkerPairingOutcome};
+use azami_storage::{LedgerError, Storage};
 use connectrpc::{Encodable, RequestContext, Response, ServiceRequest, ServiceResult};
 use secrecy::{ExposeSecret as _, SecretString};
 use sha2::{Digest as _, Sha256};
@@ -337,7 +335,6 @@ impl WorkerTransport {
 
     pub(crate) fn router(self: Arc<Self>, tls: bool) -> Router {
         let service = HandshakeServiceExt::register(Arc::clone(&self), connectrpc::Router::new());
-        let service = EnrollmentServiceExt::register(Arc::clone(&self), service);
         let service = WorkerServiceExt::register(Arc::clone(&self), service);
         let enable_codes = tls && self.code_enrollment_key.is_some();
         let service = if enable_codes {
@@ -349,15 +346,8 @@ impl WorkerTransport {
             service
         }
         .into_axum_service();
-        let manager = crate::authenticated_api(
-            Router::new()
-                .route("/worker/pairing", axum::routing::post(grant_pairing))
-                .with_state(Arc::clone(&self)),
-            self.hashes,
-        );
         let router = Router::new()
             .route_service("/azami.v1.HandshakeService/Handshake", service.clone())
-            .route_service("/azami.v1.EnrollmentService/Enroll", service.clone())
             .merge(
                 Router::new()
                     .route(
@@ -377,40 +367,9 @@ impl WorkerTransport {
             router
         };
         with_request_origin(
-            router
-                .route_service("/azami.v1.WorkerService/{method}", service)
-                .merge(manager),
+            router.route_service("/azami.v1.WorkerService/{method}", service),
             tls,
         )
-    }
-
-    pub(crate) async fn grant_pairing(
-        &self,
-        _: &WorkerManagement,
-        origin: &str,
-        authority: &[u8; 32],
-    ) -> Result<(String, SecretString), ConnectError> {
-        let node_id = random_identifier()?;
-        let pairing = SecretString::from(random_identifier()?);
-        let created = self
-            .storage
-            .create_worker_pairing_with_authority(
-                &node_id,
-                origin,
-                &digest(pairing.expose_secret()),
-                self.lifetimes.worker_pairing_link(),
-                Some(
-                    self.local_enrollment_authority
-                        .as_ref()
-                        .unwrap_or(authority),
-                ),
-            )
-            .await
-            .map_err(|_| registry_unavailable())?;
-        if !created {
-            return Err(registry_unavailable());
-        }
-        Ok((node_id, pairing))
     }
 
     pub(crate) async fn revoke(
@@ -662,7 +621,6 @@ fn worker_peer(
     delivery_receipts_supported: bool,
 ) -> PeerCompatibility {
     let mut capabilities = vec![
-        ENROLLMENT_CAPABILITY.to_owned(),
         WORKER_CONNECTION_CAPABILITY.to_owned(),
         WORKER_OBSERVATIONS_CAPABILITY.to_owned(),
         azami_protocol::WORKER_OBSERVATION_CONTINUITY_CAPABILITY.to_owned(),
@@ -728,10 +686,11 @@ impl HandshakeService for WorkerTransport {
                     || capability == azami_protocol::WORKER_ENROLLMENT_INSPECTION_CAPABILITY
             }) {
                 self.authenticate(&ctx).await?;
-            } else if !offered.capabilities.iter().any(|capability| {
-                capability == ENROLLMENT_CAPABILITY
-                    || capability == azami_protocol::CODE_ENROLLMENT_CAPABILITY
-            }) && crate::bearer_principal(self.hashes, ctx.headers()).is_err()
+            } else if !offered
+                .capabilities
+                .iter()
+                .any(|capability| capability == azami_protocol::CODE_ENROLLMENT_CAPABILITY)
+                && crate::bearer_principal(self.hashes, ctx.headers()).is_err()
             {
                 // Negotiation carries no Run data. The ReadRunStatus route
                 // alone can use an ended coordinator credential afterward.
@@ -834,56 +793,6 @@ impl HandshakeService for WorkerTransport {
             .into();
         }
         Response::ok(response)
-    }
-}
-
-impl EnrollmentService for WorkerTransport {
-    async fn enroll<'a>(
-        &'a self,
-        ctx: RequestContext,
-        request: ServiceRequest<'_, EnrollRequest>,
-    ) -> ServiceResult<impl Encodable<EnrollResponse> + Send + use<'a>> {
-        let (origin, pairing) = request_credential(&ctx)?;
-        let reject = |code: enrollment_rejection::Code| {
-            Response::new(EnrollResponse {
-                outcome: Some(enroll_response::Outcome::Rejection(Box::new(
-                    EnrollmentRejection {
-                        code: code.into(),
-                        ..EnrollmentRejection::default()
-                    },
-                ))),
-                ..EnrollResponse::default()
-            })
-        };
-        if request.to_owned_message().scope != EnrollmentScope::Worker {
-            return Ok(reject(enrollment_rejection::Code::ScopeMismatch));
-        }
-        let credential = SecretString::from(random_identifier()?);
-        let mut header = HeaderValue::from_str(credential.expose_secret())
-            .map_err(|_| registry_unavailable())?;
-        header.set_sensitive(true);
-        let _admission = self.admission.lock().await;
-        let redemption = self
-            .storage
-            .redeem_worker_pairing(origin, &pairing, &digest(credential.expose_secret()))
-            .await
-            .map_err(|_| registry_unavailable())?;
-        use enrollment_rejection::Code;
-        let node_id = match redemption {
-            WorkerPairingOutcome::Enrolled(node) => node,
-            WorkerPairingOutcome::Invalid => return Ok(reject(Code::PairingInvalid)),
-            WorkerPairingOutcome::Expired => return Ok(reject(Code::PairingExpired)),
-            WorkerPairingOutcome::Revoked => return Ok(reject(Code::PairingRevoked)),
-        };
-        Ok(Response::new(EnrollResponse {
-            outcome: Some(enroll_response::Outcome::Enrolled(Box::new(Enrollment {
-                scope: EnrollmentScope::Worker.into(),
-                node_id: Some(node_id),
-                ..Enrollment::default()
-            }))),
-            ..EnrollResponse::default()
-        })
-        .with_header(ENROLLMENT_CREDENTIAL_HEADER, header))
     }
 }
 
@@ -1818,38 +1727,6 @@ fn delivery_receipt_error(error: DeliveryReceiptError) -> ConnectError {
     }
 }
 
-async fn grant_pairing(
-    axum::extract::State(transport): axum::extract::State<Arc<WorkerTransport>>,
-    headers: HeaderMap,
-    axum::Extension(origin): axum::Extension<RequestOrigin>,
-) -> Result<axum::response::Response, ConnectError> {
-    use axum::response::IntoResponse as _;
-    let principal = crate::bearer_principal(transport.hashes, &headers).map_err(|_| {
-        ConnectError::permission_denied("Worker management requires a deployment Operator")
-    })?;
-    let manager = worker_manager(&principal)?;
-    let authority = transport.hashes.client.ok_or_else(registry_unavailable)?;
-    let (node, pairing) = transport
-        .grant_pairing(&manager, &origin.0, &authority)
-        .await?;
-    let mut secret =
-        HeaderValue::from_str(pairing.expose_secret()).map_err(|_| registry_unavailable())?;
-    secret.set_sensitive(true);
-    let node = HeaderValue::from_str(&node).map_err(|_| registry_unavailable())?;
-    Ok((
-        axum::http::StatusCode::CREATED,
-        [
-            (ENROLLMENT_CREDENTIAL_HEADER, secret),
-            ("azami-worker-node", node),
-            (
-                header::CACHE_CONTROL.as_str(),
-                HeaderValue::from_static("no-store"),
-            ),
-        ],
-    )
-        .into_response())
-}
-
 async fn revoke_worker(
     axum::extract::State(transport): axum::extract::State<Arc<WorkerTransport>>,
     axum::Extension(origin): axum::Extension<RequestOrigin>,
@@ -1937,7 +1814,7 @@ pub(crate) fn with_request_origin(router: Router, tls: bool) -> Router {
 }
 
 pub(crate) fn request_credential(ctx: &RequestContext) -> Result<(&str, [u8; 32]), ConnectError> {
-    let rejected = || ConnectError::unauthenticated("Worker or pairing credential required");
+    let rejected = || ConnectError::unauthenticated("Worker credential required");
     let origin = ctx
         .extensions()
         .get::<RequestOrigin>()

@@ -1533,17 +1533,8 @@ async fn measure_replacement_drain(database_url: Option<&str>) {
             for (slot, binary) in binaries.into_iter().enumerate() {
                 let server = ReceiptServerProcess::start(binary, &config).await;
                 let stream = if hold {
-                    let operator = Client::new(
-                        &origin,
-                        RPC_DEADLINE_MS,
-                        Credential::Client("test-operator".into()),
-                    )
-                    .unwrap();
-                    let pairing = operator.grant_worker_pairing().await.unwrap();
                     let enrollment =
-                        Client::enroll_worker(&origin, RPC_DEADLINE_MS, pairing.pairing_input)
-                            .await
-                            .unwrap();
+                        enrolled_worker::register(&database_url, &origin, "test-operator").await;
                     let client = Client::new(
                         &origin,
                         RPC_DEADLINE_MS,

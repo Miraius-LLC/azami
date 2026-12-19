@@ -17,12 +17,12 @@ mod team_messages;
 mod terminal_screen;
 mod worker_notices;
 mod worker_output;
-mod worker_pairing;
+mod worker_registration;
 mod worker_trust;
 
 use std::{
     ffi::OsString,
-    io::{self, BufRead as _, Write},
+    io::{self, Write},
     path::{Path, PathBuf},
     process::ExitCode,
 };
@@ -47,7 +47,6 @@ use azami_server::{
     LedgerReaderRegistrationTimeout, ListenerConfigError, MigrationRemediation, ReadinessError,
     ReadinessStatus, StorageError,
 };
-use secrecy::{ExposeSecret as _, SecretString};
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 mod managed_claude;
@@ -2438,7 +2437,7 @@ async fn run_worker(
         Failure::reject_legacy_operator_token()?;
     }
     match &action {
-        WorkerCommand::Join { code, .. } if !cfg!(windows) || !code => {
+        WorkerCommand::Join { .. } if !cfg!(windows) => {
             Failure::require_local_protected_state("azami worker join --help")?;
         }
         #[cfg(not(windows))]
@@ -2462,11 +2461,7 @@ async fn run_worker(
     let ((origin_path, xdg, home), environment) = capture_config_environment(|xdg, home| {
         let origin_path = worker_origin_path(xdg.as_deref(), home.as_deref());
         if origin_path.is_none()
-            && !(cfg!(windows)
-                && matches!(
-                    action,
-                    WorkerCommand::Pairing { .. } | WorkerCommand::Revoke { .. }
-                ))
+            && !(cfg!(windows) && matches!(action, WorkerCommand::Revoke { .. }))
         {
             return Err(worker_failure(ClientError::InvalidConfiguration));
         }
@@ -2484,7 +2479,6 @@ async fn run_worker(
         server_url: match &action {
             WorkerCommand::Join { server, .. }
             | WorkerCommand::Recover { server }
-            | WorkerCommand::Pairing { server }
             | WorkerCommand::Revoke { server, .. } => {
                 // Preserve the client policy for the original CLI spelling.
                 Client::validate_endpoint(server).map_err(worker_failure)?;
@@ -2536,47 +2530,21 @@ async fn run_worker(
         | WorkerCommand::Restart
         | WorkerCommand::Uninstall => Err(Failure::InvalidArguments),
         WorkerCommand::Join {
-            replace,
-            code,
-            server,
+            replace, server, ..
         } => {
             timing()?;
-            if code {
-                return code_enrollment::register(
-                    &server,
-                    code_enrollment::Scopes::Worker,
-                    replace,
-                    json,
-                    language,
-                )
-                .await;
-            }
-            // Inspection also considers the previous configured origin. An
-            // invalid environment override cannot veto a valid explicit join.
-            let configured = resolve(local.inputs(), &environment, &Invocation::default())
-                .or_else(|_| {
-                    resolve(
-                        local.inputs(),
-                        &Environment::default(),
-                        &Invocation::default(),
-                    )
-                })
-                .map_err(worker_config_failure)?;
-            worker_pairing::join(
-                saved_origin_path()?,
-                explicit_origin()?.origin().ascii_serialization(),
-                configured
-                    .server_url
-                    .as_ref()
-                    .map(|server| server.value.origin().ascii_serialization()),
-                unary_deadline_ms,
-                (replace, json, language),
+            code_enrollment::register(
+                &server,
+                code_enrollment::Scopes::Worker,
+                replace,
+                json,
+                language,
             )
             .await
         }
         WorkerCommand::Recover { .. } => {
             let origin_path = saved_origin_path()?;
-            let _lock = worker_pairing::lock_enrollment(origin_path)?;
+            let _lock = worker_registration::lock_enrollment(origin_path)?;
             let origin = explicit_origin()?.origin().ascii_serialization();
             let client = enrolled_worker_client(&origin, unary_deadline_ms)?;
             // This authenticated handshake checks the saved credential
@@ -2592,34 +2560,11 @@ async fn run_worker(
             }
             Ok(())
         }
-        WorkerCommand::Pairing { .. } => {
-            #[cfg(not(unix))]
-            worker_trust::load(explicit_origin()?.as_str())?;
-            // This command intentionally writes the one-use secret to the terminal.
-            // Machine-readable diagnostics, logs and piped output must not carry it.
-            use std::io::IsTerminal as _;
-            if json || !io::stdout().is_terminal() {
-                return Err(Failure::WorkerPairingTerminalRequired);
-            }
-            let origin = explicit_origin()?;
-            let pairing =
-                worker_pairing::grant_pairing(origin.as_str(), unary_deadline_ms, language).await?;
-            azami_cli::write_worker_pairing(
-                io::stdout().lock(),
-                io::stderr().lock(),
-                language,
-                &pairing.node_id,
-                pairing.pairing_input.expose_secret(),
-                &origin.origin().ascii_serialization(),
-            )
-            .map_err(Failure::OutputFailed)
-        }
         WorkerCommand::Revoke { node, .. } => {
             let server = explicit_origin()?;
             #[cfg(not(unix))]
             worker_trust::load(server.as_str())?;
-            worker_pairing::revoke(server.as_str(), &node, unary_deadline_ms, json, language)
-                .await?;
+            worker_registration::revoke(server.as_str(), &node, unary_deadline_ms).await?;
             let origin = server.origin().ascii_serialization();
             azami_cli::WorkerRegistrationStatus::Revoked
                 .write(io::stdout().lock(), json, language, &node, &origin, &[])
@@ -3126,35 +3071,6 @@ fn apply_saved_worker_origin<'a>(
         }
     }
     Ok(())
-}
-
-fn read_credential(
-    input: impl io::BufRead,
-    next_command: &'static str,
-) -> Result<SecretString, Failure> {
-    // Keep the existing first-line read limit and UTF-8 validation order.
-    const READ_LIMIT: usize = MAX_WORKER_INPUT_BYTES + 1;
-    let mut secret = zeroize::Zeroizing::new(Vec::with_capacity(READ_LIMIT));
-    input
-        .take(READ_LIMIT as u64)
-        .read_until(b'\n', &mut secret)
-        .map_err(|_| Failure::WorkerStdinUnreadable { next_command })?;
-    let input =
-        std::str::from_utf8(&secret).map_err(|_| Failure::WorkerInputEncoding { next_command })?;
-    validate_credential(input, next_command)
-}
-
-const MAX_WORKER_INPUT_BYTES: usize = 4_096;
-
-fn validate_credential(input: &str, next_command: &'static str) -> Result<SecretString, Failure> {
-    let input = input.trim_end_matches(['\r', '\n']);
-    if input.trim().is_empty() {
-        return Err(Failure::EmptyWorkerInput { next_command });
-    }
-    if input.len() > MAX_WORKER_INPUT_BYTES {
-        return Err(Failure::WorkerInputTooLong { next_command });
-    }
-    Ok(SecretString::from(input))
 }
 
 fn worker_shutdown() -> Result<impl Future<Output = ()>, Failure> {

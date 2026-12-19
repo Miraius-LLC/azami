@@ -354,7 +354,7 @@ pub enum WorkerCommand {
     /// Remove the owned login service, retaining enrollment and logs.
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     Uninstall,
-    /// Register a Worker with an approval code or a legacy pairing input.
+    /// Register a Worker with a live approval code.
     Join {
         server: String,
         /// Use a live approval code.
@@ -368,8 +368,6 @@ pub enum WorkerCommand {
     Recover { server: String },
     /// Import a public CA and its HTTPS origin from a trusted export file.
     TrustImport { file: PathBuf },
-    /// Issue a one-time pairing input as an Operator, authenticated via standard input.
-    Pairing { server: String },
     /// Revoke a Worker using the saved Operator credential for the HTTPS origin.
     Revoke { server: String, node: String },
 }
@@ -1258,7 +1256,8 @@ mod tests {
                 commands,
                 [
                     "azami server start --help",
-                    "azami worker pairing --help",
+                    "azami login --help",
+                    "azami approve --help",
                     "azami worker join --help",
                     "azami worker start --help",
                     "azami pane list --help",

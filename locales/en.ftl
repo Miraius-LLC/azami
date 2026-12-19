@@ -206,7 +206,8 @@ cli-heading-options = Options
 cli-example =
     Getting started (help shows required settings and arguments):
       azami server start --help
-      azami worker pairing --help
+      azami login --help
+      azami approve --help
       azami worker join --help
       azami worker start --help
       azami pane list --help

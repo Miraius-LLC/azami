@@ -622,7 +622,7 @@ fn executable_and_server_help_are_available() {
         (&["--version"][..], &["azami"][..]),
         (
             &["worker", "--help"][..],
-            &["join", "pairing", "revoke"][..],
+            &["join", "recover", "revoke"][..],
         ),
         (
             &["server", "--help"][..],
@@ -2680,7 +2680,6 @@ fn worker_commands_reject_invalid_origins_before_connecting() {
         for args in [
             #[cfg(unix)]
             &["worker", "--config", "worker.toml", "join", origin][..],
-            &["worker", "pairing", origin][..],
             &["worker", "revoke", origin, "abcd"][..],
         ] {
             let output = fixture.azami().arg("--json").args(args).output().unwrap();
@@ -2708,80 +2707,6 @@ fn worker_commands_reject_invalid_origins_before_connecting() {
             .unwrap();
         assert_eq!(output.status.code(), Some(2), "{output:?}");
     }
-}
-
-#[test]
-fn empty_worker_input_is_actionable_without_connecting() {
-    use std::io::Write as _;
-    use std::process::Stdio;
-
-    let fixture = ServerConfigFixture::new("empty-worker-input");
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    listener.set_nonblocking(true).unwrap();
-    let origin = format!("http://{}", listener.local_addr().unwrap());
-    for (action, help) in [
-        #[cfg(unix)]
-        ("join", "azami worker join --help"),
-        ("revoke", "azami worker revoke --help"),
-    ] {
-        for (input, json, language) in [
-            ("", false, "ja"),
-            ("\r\n", true, "ja"),
-            (" \t \n", false, "en"),
-        ] {
-            let mut command = fixture.azami();
-            command
-                .env("HOME", fixture.0.join("home"))
-                .args(["--lang", language]);
-            if json {
-                command.arg("--json");
-            }
-            command.args(["worker", action, &origin]);
-            if action == "revoke" {
-                command.arg("abcd");
-            }
-            let mut child = command
-                .stdin(Stdio::piped())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .spawn()
-                .unwrap();
-            child
-                .stdin
-                .take()
-                .unwrap()
-                .write_all(input.as_bytes())
-                .unwrap();
-            let output = child.wait_with_output().unwrap();
-            assert_eq!(output.status.code(), Some(2), "{output:?}");
-            assert!(output.stdout.is_empty(), "{output:?}");
-            let diagnostic = String::from_utf8(output.stderr).unwrap();
-            if json {
-                let value: serde_json::Value = serde_json::from_str(&diagnostic).unwrap();
-                assert_eq!(value["code"], "worker_input_empty");
-                assert_eq!(value["retry_safe"], true);
-                assert_eq!(value["next_commands"], serde_json::json!([help]));
-                assert!(
-                    value["message"]
-                        .as_str()
-                        .unwrap()
-                        .contains("input is empty")
-                );
-            } else {
-                let message = if language == "en" {
-                    "The input is empty."
-                } else {
-                    "入力が空です"
-                };
-                assert!(diagnostic.contains(message), "{diagnostic}");
-                assert!(diagnostic.contains(help), "{diagnostic}");
-            }
-        }
-    }
-    assert_eq!(
-        listener.accept().unwrap_err().kind(),
-        std::io::ErrorKind::WouldBlock
-    );
 }
 
 #[cfg(unix)]
@@ -2864,7 +2789,7 @@ fn worker_start_and_join_reject_invalid_timing_before_using_credentials() {
 
 #[tokio::test]
 async fn client_entries_send_the_resolved_origin_and_unary_budget() {
-    use std::{io::Write as _, process::Stdio, time::Duration};
+    use std::{process::Stdio, time::Duration};
 
     use tokio::{
         io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader},
@@ -2902,24 +2827,23 @@ async fn client_entries_send_the_resolved_origin_and_unary_budget() {
         });
         let mut command = fixture.azami();
         if worker {
-            // The explicit origin must win even if the environment input is invalid.
-            command.args(["worker", "--config", "worker.toml", "join", &origin]);
+            // The explicit origin wins over the different configured origin.
+            let target =
+                azami_config::CredentialTarget::new(&origin, azami_config::CredentialScope::Worker)
+                    .unwrap();
+            azami_config::CredentialStore::new(
+                Some(fixture.0.join("data/azami/credentials")),
+                azami_config::OsKeyring,
+            )
+            .save_enrollment(&target, Ok("fixture-worker".into()))
+            .unwrap();
+            command.args(["worker", "--config", "worker.toml", "recover", &origin]);
             command.env("AZAMI_SERVER_URL", "invalid-origin");
         } else {
             command.args(["team", "close", "--operator", "--team", "fixture-run"]);
         }
-        let mut child = tokio::task::spawn_blocking(move || {
-            let mut child = command
-                .stdin(Stdio::piped())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .spawn()
-                .unwrap();
-            if worker {
-                writeln!(child.stdin.take().unwrap(), "fixture-pairing").unwrap();
-            }
-            child.wait_with_output().unwrap()
-        });
+        let mut child =
+            tokio::task::spawn_blocking(move || command.stdin(Stdio::null()).output().unwrap());
 
         let exchange = timeout(Duration::from_secs(5), async {
             let (mut stream, _) = listener.accept().await.unwrap();
@@ -2962,6 +2886,7 @@ async fn client_entries_send_the_resolved_origin_and_unary_budget() {
             output = &mut child => panic!("the client exited before the fixture reply: {:?}", output.unwrap()),
         }
 
+        drop(listener);
         let output = child.await.unwrap();
         assert!(
             !output.status.success(),
@@ -3571,7 +3496,6 @@ mod worker_connection {
 
     // Synthetic credentials and their SHA-256 digests for this server fixture.
     const OPERATOR: &str = "local-operator";
-    const LEGACY_WORKER: &str = "legacy-worker";
     const OPERATOR_DIGEST: &str =
         "e89ea0f9ebb9513d9e60a9155fcd81ba6704ff8a473b65257f36a28b6785f472";
 
@@ -3683,7 +3607,7 @@ mod worker_connection {
     }
 
     #[tokio::test]
-    async fn operator_cli_and_pairing_rpc_reopen_a_ledger_at_a_native_path() {
+    async fn operator_cli_and_worker_rpc_reopen_a_ledger_at_a_native_path() {
         use std::process::Stdio;
 
         use tokio::io::{AsyncBufReadExt as _, BufReader};
@@ -3755,8 +3679,8 @@ mod worker_connection {
             None
         };
 
-        // The CLI requires nonzero ports and a pairing is bound to its origin.
-        // A bind collision on either start gets a fresh address and pairing.
+        // A registered Worker is bound to its origin. A port collision on
+        // either start gets a fresh address and registration.
         let mut restarted = None;
         for _ in 0..3 {
             let listeners = ServerListeners::reserve();
@@ -3768,24 +3692,22 @@ mod worker_connection {
             else {
                 continue;
             };
-            let operator =
-                Client::new(&origin, 4_000, Credential::Client(OPERATOR.into())).unwrap();
-            let pairing = operator.grant_worker_pairing().await.unwrap();
+            let enrolled = super::enrolled_worker::register(&database_url, &origin, OPERATOR).await;
             server.kill().await.unwrap();
             if let Some((server, stdout)) = start(listen, health_port).await {
-                restarted = Some((server, stdout, origin, pairing));
+                restarted = Some((server, stdout, origin, enrolled));
                 break;
             }
         }
-        let (mut server, _stdout, origin, pairing) =
+        let (mut server, _stdout, origin, enrolled) =
             restarted.expect("Server ports were taken in all three startup attempts");
 
-        // The original pairing can only be redeemed if the reopened Ledger
-        // still contains the record written before restarting the Server.
-        let enrolled = Client::enroll_worker(&origin, 4_000, pairing.pairing_input)
+        let worker = Client::new(&origin, 4_000, Credential::Worker(enrolled.credential))
+            .unwrap()
+            .connect_worker(report())
             .await
             .unwrap();
-        assert_eq!(enrolled.node_id, pairing.node_id);
+        assert_eq!(worker.node_id(), enrolled.node_id);
         let saved = super::fixture_operator::FixtureOperator::save(&cli.0, &origin, OPERATOR);
         let list = || {
             let mut process = tokio::process::Command::from(cli.azami());
@@ -4189,456 +4111,67 @@ mod worker_connection {
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn lost_worker_management_responses_offer_operation_specific_recovery() {
-        use super::pairing_terminal::{Terminal, finish};
-        use secrecy::ExposeSecret as _;
+    async fn worker_revoke_reconciles_a_lost_response_with_the_saved_operator() {
         use std::process::Stdio;
-        use tokio::io::AsyncWriteExt as _;
 
-        let fixture = ServerFixture::new("worker-management-response-loss");
+        let fixture = ServerFixture::new("worker-revocation-response-loss");
         let server = fixture.start().await;
         let proxy = response_loss::Proxy::start(fixture.listeners.api_address()).await;
         let origin = &proxy.origin;
-        let drop_pairing = proxy.drop_next("POST /worker/pairing ".into());
-        let mut pairing = fixture.directory.azami();
-        pairing.args(["--lang", "en", "worker", "pairing", origin]);
-        let output = tokio::task::spawn_blocking(move || {
-            let mut terminal = Terminal::new();
-            let mut child = pairing
-                .stdin(terminal.slave.try_clone().unwrap())
-                .stdout(terminal.slave.try_clone().unwrap())
-                .stderr(Stdio::piped())
-                .spawn()
-                .unwrap();
-            terminal.wait_hidden(&mut child);
-            terminal.send(format!("{OPERATOR}\n").as_bytes());
-            let output = finish(child);
-            terminal.assert_restored();
-            assert!(terminal.output().is_empty());
-            output
-        })
-        .await
-        .unwrap();
-        assert_eq!(output.status.code(), Some(9), "{output:?}");
-        let stderr = String::from_utf8(output.stderr).unwrap();
-        assert!(stderr.contains("Any unseen pairing input expires on the server."));
-        assert!(stderr.contains("azami worker pairing --help"));
-        assert!(!stderr.contains(OPERATOR));
-        assert!(drop_pairing.await.unwrap().starts_with("HTTP/1.1 201"));
-
-        let operator = Client::new(origin, 4_000, Credential::Client(OPERATOR.into())).unwrap();
-        let pairing = operator.grant_worker_pairing().await.unwrap();
-        let invoke = |args: &[&str], input: &str| {
-            let mut command = fixture.directory.azami();
-            command.args(["--lang", "en", "--json"]).args(args);
-            let input = format!("{input}\n");
+        let enrolled =
+            super::enrolled_worker::register(&fixture.database_url, origin, OPERATOR).await;
+        let _saved =
+            super::fixture_operator::FixtureOperator::save(&fixture.directory.0, origin, OPERATOR);
+        let node_id = enrolled.node_id.as_str();
+        let invoke = || {
+            let mut command = tokio::process::Command::from(fixture.directory.azami());
             async move {
-                let mut child = tokio::process::Command::from(command)
+                let mut child = command
+                    .args([
+                        "--lang", "en", "--json", "worker", "revoke", origin, node_id,
+                    ])
                     .stdin(Stdio::piped())
                     .stdout(Stdio::piped())
                     .stderr(Stdio::piped())
                     .kill_on_drop(true)
                     .spawn()
                     .unwrap();
-                child
-                    .stdin
-                    .take()
-                    .unwrap()
-                    .write_all(input.as_bytes())
+                let stdin = child.stdin.take().unwrap();
+                let output = timeout(Duration::from_secs(10), child.wait_with_output())
                     .await
+                    .expect("revocation should never wait for stdin")
                     .unwrap();
-                timeout(Duration::from_secs(10), child.wait_with_output())
-                    .await
-                    .unwrap()
-                    .unwrap()
+                drop(stdin);
+                output
             }
         };
-        let drop_enroll = proxy.drop_next("POST /azami.v1.EnrollmentService/Enroll ".into());
-        let join_args = ["worker", "join", origin];
-        let pairing_input = pairing.pairing_input.expose_secret();
-        let output = invoke(&join_args, pairing_input).await;
-        assert_eq!(output.status.code(), Some(9), "{output:?}");
-        assert!(output.stdout.is_empty());
-        let stderr = String::from_utf8(output.stderr).unwrap();
-        assert!(!stderr.contains(pairing_input));
-        let report: serde_json::Value = serde_json::from_str(&stderr).unwrap();
-        assert_eq!(report["code"], "client_outcome_unknown");
-        assert_eq!(report["retry_safe"], false);
-        assert_eq!(
-            report["next_commands"],
-            serde_json::json!(["azami worker revoke --help", "azami worker recover --help"])
-        );
-        assert!(
-            report["message"]
-                .as_str()
-                .unwrap()
-                .contains("Do not reuse the pairing input")
-        );
-        assert!(drop_enroll.await.unwrap().starts_with("HTTP/1.1 200"));
-        assert!(!fixture.directory.0.join("data/azami/credentials").exists());
-        assert!(!fixture.directory.0.join("xdg/azami/worker-origin").exists());
-        assert_eq!(
-            Client::enroll_worker(origin, 4_000, pairing.pairing_input.clone())
-                .await
-                .err(),
-            Some(ClientError::WorkerPairingInvalid)
-        );
-
-        let drop_revoke =
-            proxy.drop_next(format!("DELETE /worker/registrations/{} ", pairing.node_id));
-        let revoke_args = ["worker", "revoke", origin, &pairing.node_id];
-        let output = invoke(&revoke_args, OPERATOR).await;
+        let drop_response = proxy.drop_next(format!(
+            "DELETE /worker/registrations/{} ",
+            enrolled.node_id
+        ));
+        let output = invoke().await;
         assert_eq!(output.status.code(), Some(9), "{output:?}");
         let stderr = String::from_utf8(output.stderr).unwrap();
         assert!(!stderr.contains(OPERATOR));
-        let report: serde_json::Value = serde_json::from_str(&stderr).unwrap();
-        assert_eq!(report["code"], "client_outcome_unknown");
-        assert_eq!(report["retry_safe"], false);
-        assert_eq!(report["next_commands"][0], "azami worker revoke --help");
+        let diagnostic: serde_json::Value = serde_json::from_str(&stderr).unwrap();
+        assert_eq!(diagnostic["code"], "client_outcome_unknown");
+        assert_eq!(diagnostic["retry_safe"], false);
+        assert_eq!(diagnostic["next_commands"][0], "azami worker revoke --help");
         assert!(
-            report["message"]
+            diagnostic["message"]
                 .as_str()
                 .unwrap()
                 .contains("Revoking the same Node twice is safe")
         );
-        assert!(drop_revoke.await.unwrap().starts_with("HTTP/1.1 204"));
-        let output = invoke(&revoke_args, OPERATOR).await;
+        assert!(drop_response.await.unwrap().starts_with("HTTP/1.1 204"));
+        let output = invoke().await;
         assert!(output.status.success(), "{output:?}");
-
-        let fresh = operator.grant_worker_pairing().await.unwrap();
-        let output = invoke(&join_args, fresh.pairing_input.expose_secret()).await;
-        assert!(output.status.success(), "{output:?}");
-        let result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-        assert_eq!(result["result"]["node_id"], fresh.node_id);
-        assert!(fixture.directory.0.join("xdg/azami/worker-origin").exists());
+        let client = Client::new(origin, 4_000, Credential::Worker(enrolled.credential)).unwrap();
+        assert_eq!(
+            client.connect_worker(report()).await.err(),
+            Some(ClientError::RemoteAuthenticationRejected)
+        );
         server.abort();
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn pairing_rejection_explains_stdin_token_without_echoing_it() {
-        use super::pairing_terminal::{Terminal, finish};
-        use std::{io::Write as _, process::Stdio};
-
-        let fixture = ServerFixture::new("pairing-rejection-guidance");
-        let server = fixture.start().await;
-        let origin = fixture.origin.clone();
-        tokio::task::spawn_blocking(move || {
-            for (language, token, source, reference) in [
-                (
-                    "en",
-                    "synthetic-operator-denied",
-                    "The server rejected the Operator token supplied on standard input",
-                    false,
-                ),
-                (
-                    "en",
-                    "op://placeholder/never-echo",
-                    "The Operator token supplied on standard input was not sent",
-                    true,
-                ),
-                (
-                    "ja",
-                    "op://placeholder/never-echo",
-                    "標準入力で渡された Operator トークンはサーバーに送信されませんでした",
-                    true,
-                ),
-                (
-                    "ja",
-                    "synthetic-operator-denied",
-                    "サーバーが標準入力で渡された Operator トークンを拒否しました",
-                    false,
-                ),
-            ] {
-                let mut terminal = Terminal::new();
-                let mut child = fixture
-                    .directory
-                    .azami()
-                    .args(["--lang", language, "worker", "pairing", &origin])
-                    .stdin(Stdio::piped())
-                    .stdout(terminal.slave.try_clone().unwrap())
-                    .stderr(Stdio::piped())
-                    .spawn()
-                    .unwrap();
-                writeln!(child.stdin.take().unwrap(), "{token}").unwrap();
-                let output = finish(child);
-                assert_eq!(output.status.code(), Some(12), "{output:?}");
-                assert!(terminal.output().is_empty());
-                let guidance = String::from_utf8(output.stderr).unwrap();
-                assert!(guidance.contains(source), "{guidance}");
-                assert_eq!(guidance.contains("1Password"), reference, "{guidance}");
-                assert!(!guidance.contains(token), "{guidance}");
-                assert!(!guidance.contains("never-echo"), "{guidance}");
-                assert!(
-                    guidance.contains("azami worker pairing --help"),
-                    "{guidance}"
-                );
-                assert!(!guidance.contains("azami worker join"), "{guidance}");
-            }
-        })
-        .await
-        .unwrap();
-        server.abort();
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn pairing_hides_tty_stdin_and_restores_it_on_rejection_and_interrupt() {
-        use super::pairing_terminal::{Terminal, finish};
-        use rustix::process::{Pid, Signal, kill_process};
-        use std::process::Stdio;
-
-        let fixture = ServerFixture::new("pairing-hidden-operator-input");
-        let server = fixture.start().await;
-        tokio::task::spawn_blocking(move || {
-            for interrupt in [false, true] {
-                let mut terminal = Terminal::new();
-                let mut child = fixture
-                    .directory
-                    .azami()
-                    .args(["--lang", "en", "worker", "pairing", &fixture.origin])
-                    .stdin(terminal.slave.try_clone().unwrap())
-                    .stdout(terminal.slave.try_clone().unwrap())
-                    .stderr(Stdio::piped())
-                    .spawn()
-                    .unwrap();
-                terminal.wait_hidden(&mut child);
-                terminal.send(b"synthetic-operator-denied");
-                if interrupt {
-                    let pid = Pid::from_raw(i32::try_from(child.id()).unwrap()).unwrap();
-                    kill_process(pid, Signal::INT).unwrap();
-                } else {
-                    terminal.send(b"\n");
-                }
-                let output = finish(child);
-                terminal.assert_restored();
-                assert!(terminal.output().is_empty());
-                assert_eq!(
-                    output.status.code(),
-                    Some(if interrupt { 130 } else { 12 }),
-                    "{output:?}"
-                );
-                let guidance = String::from_utf8(output.stderr).unwrap();
-                assert!(guidance.contains("input is hidden"), "{guidance}");
-                assert!(
-                    !guidance.contains("synthetic-operator-denied"),
-                    "{guidance}"
-                );
-                let expected = if interrupt {
-                    "No request was sent"
-                } else {
-                    "The server rejected the Operator token"
-                };
-                assert!(guidance.contains(expected), "{guidance}");
-                assert!(
-                    guidance.contains("azami worker pairing --help"),
-                    "{guidance}"
-                );
-            }
-        })
-        .await
-        .unwrap();
-        server.abort();
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn pairing_terminal_output_and_terminal_or_pipe_join_preserve_enrollment() {
-        use super::pairing_terminal::{Terminal, finish};
-        use std::{io::Write as _, os::unix::fs::PermissionsExt as _, process::Stdio};
-
-        for (language, terminal_input, json) in [
-            ("en", true, false),
-            ("ja", true, false),
-            ("en", false, true),
-        ] {
-            let fixture =
-                ServerFixture::new(&format!("pairing-presentation-{language}-{terminal_input}"));
-            let server = fixture.start().await;
-            let mut pairing = fixture.directory.azami();
-            pairing.args(["--lang", language, "worker", "pairing", &fixture.origin]);
-            let origin = fixture.origin.clone();
-            let (node, input) = tokio::task::spawn_blocking(move || {
-                let mut terminal = Terminal::new();
-                let mut child = pairing
-                    .stdin(Stdio::piped())
-                    .stdout(terminal.slave.try_clone().unwrap())
-                    .stderr(Stdio::piped())
-                    .spawn()
-                    .unwrap();
-                let mut input = child.stdin.take().unwrap();
-                writeln!(input, "{OPERATOR}").unwrap();
-                writeln!(input, "unused-second-line").unwrap();
-                let output = finish(child);
-                drop(input);
-                assert!(output.status.success());
-                let result = terminal.output();
-                let lines: Vec<_> = result.lines().collect();
-                assert_eq!(lines.len(), 3);
-                assert!(lines[0].starts_with("Node ID: "));
-                assert_eq!(
-                    lines[1],
-                    if language == "en" {
-                        "Pairing input:"
-                    } else {
-                        "ペアリング入力:"
-                    }
-                );
-                assert!(!lines[2].is_empty());
-                let guidance = String::from_utf8(output.stderr).unwrap();
-                assert!(guidance.contains(&format!("azami worker join '{}'", origin)));
-                assert!(!guidance.contains(OPERATOR));
-                assert!(!guidance.contains(lines[2]));
-                (
-                    lines[0].strip_prefix("Node ID: ").unwrap().to_owned(),
-                    lines[2].to_owned(),
-                )
-            })
-            .await
-            .unwrap();
-            let mut join = fixture.directory.azami();
-            join.args(["--lang", language, "worker", "join", &fixture.origin]);
-            if json {
-                join.arg("--json");
-            }
-            join.env("HOME", fixture.directory.0.join("home"));
-            let join_node = node.clone();
-            let join_origin = fixture.origin.clone();
-            let input_for_join = input.clone();
-            tokio::task::spawn_blocking(move || {
-                let mut terminal = Terminal::new();
-                join.stdout(Stdio::piped()).stderr(Stdio::piped());
-                let mut child = if terminal_input {
-                    join.stdin(terminal.slave.try_clone().unwrap())
-                        .spawn()
-                        .unwrap()
-                } else {
-                    join.stdin(Stdio::piped()).spawn().unwrap()
-                };
-                if terminal_input {
-                    terminal.wait_hidden(&mut child);
-                    terminal.send(format!("{input_for_join}\n").as_bytes());
-                } else {
-                    writeln!(child.stdin.take().unwrap(), "{input_for_join}").unwrap();
-                }
-                let output = finish(child);
-                assert!(output.status.success());
-                let stdout = String::from_utf8(output.stdout).unwrap();
-                assert!(!stdout.contains(&input_for_join));
-                if json {
-                    let value: serde_json::Value = serde_json::from_str(&stdout).unwrap();
-                    assert_eq!(value, serde_json::json!({"result":{"status":"enrolled","node_id":join_node,"server_url":join_origin}}));
-                } else {
-                    assert!(stdout.contains(&join_node) && stdout.contains(&join_origin));
-                    assert!(stdout.contains(if language == "ja" { "登録しました" } else { "Enrolled" }));
-                }
-                let stderr = String::from_utf8(output.stderr).unwrap();
-                assert!(!stderr.contains(&input_for_join));
-                if terminal_input {
-                    terminal.assert_restored();
-                    assert!(terminal.output().is_empty());
-                    assert!(stderr.contains(if language == "en" {
-                        "input is hidden"
-                    } else {
-                        "入力は表示されません"
-                    }));
-                } else {
-                    assert!(stderr.is_empty());
-                }
-            })
-            .await
-            .unwrap();
-            let credentials = fixture.directory.0.join("data/azami/credentials");
-            let saved: Vec<_> = std::fs::read_dir(&credentials)
-                .unwrap()
-                .map(|entry| {
-                    let path = entry.unwrap().path();
-                    assert_eq!(path.metadata().unwrap().permissions().mode() & 0o777, 0o600);
-                    (path.clone(), std::fs::read(path).unwrap())
-                })
-                .collect();
-            assert!(!saved.is_empty());
-            assert_eq!(
-                credentials.metadata().unwrap().permissions().mode() & 0o777,
-                0o700
-            );
-            // Reuse is rejected without replacing the already enrolled credential.
-            let mut rejected = fixture.directory.azami();
-            rejected.args(["worker", "join", &fixture.origin, "--replace"]);
-            let reused_input = input.clone();
-            tokio::task::spawn_blocking(move || {
-                let mut child = rejected
-                    .stdin(Stdio::piped())
-                    .stdout(Stdio::piped())
-                    .stderr(Stdio::piped())
-                    .spawn()
-                    .unwrap();
-                writeln!(child.stdin.take().unwrap(), "{reused_input}").unwrap();
-                let output = finish(child);
-                assert_eq!(output.status.code(), Some(12));
-                assert!(
-                    !String::from_utf8(output.stderr)
-                        .unwrap()
-                        .contains(&reused_input)
-                );
-            })
-            .await
-            .unwrap();
-            for (path, before) in saved {
-                assert_eq!(std::fs::read(path).unwrap(), before);
-            }
-            let connected = fixture
-                .worker_client()
-                .connect_worker(report())
-                .await
-                .unwrap();
-            let mut revoke = fixture.directory.azami();
-            revoke.args([
-                "--lang",
-                language,
-                "worker",
-                "revoke",
-                &fixture.origin,
-                connected.node_id(),
-            ]);
-            revoke.env("HOME", fixture.directory.0.join("home"));
-            if json {
-                revoke.arg("--json");
-            }
-            let revoke_origin = fixture.origin.clone();
-            tokio::task::spawn_blocking(move || {
-                // Both the first revocation and its no-op retry report the same state.
-                for _ in 0..2 {
-                    let mut child = revoke
-                        .stdin(Stdio::piped())
-                        .stdout(Stdio::piped())
-                        .stderr(Stdio::piped())
-                        .spawn()
-                        .unwrap();
-                    writeln!(child.stdin.take().unwrap(), "{OPERATOR}").unwrap();
-                    let output = finish(child);
-                    assert!(output.status.success());
-                    let stdout = String::from_utf8(output.stdout).unwrap();
-                    assert!(!stdout.contains(OPERATOR) && !stdout.contains(&input));
-                    if json {
-                        let value: serde_json::Value = serde_json::from_str(&stdout).unwrap();
-                        assert_eq!(value, serde_json::json!({"result":{"status":"revoked","node_id":node,"server_url":revoke_origin}}));
-                    } else {
-                        let expected = if language == "ja" {
-                            format!("{revoke_origin} に Worker Node {node} の有効な登録はありません。\n")
-                        } else {
-                            format!("No active Worker registration remains for Node {node} on {revoke_origin}.\n")
-                        };
-                        assert_eq!(stdout, expected);
-                    }
-                    assert!(output.stderr.is_empty());
-                }
-            })
-            .await
-            .unwrap();
-            server.abort();
-            assert!(server.await.unwrap_err().is_cancelled());
-        }
     }
 
     #[tokio::test]
@@ -4661,176 +4194,6 @@ mod worker_connection {
         server.abort();
         assert!(server.await.unwrap_err().is_cancelled());
         assert_reserved();
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn worker_join_requires_confirmation_or_replace_before_redeeming_pairing() {
-        use super::pairing_terminal::{Terminal, finish};
-        use secrecy::ExposeSecret as _;
-        use std::{io::Write as _, process::Stdio};
-
-        let fixture = ServerFixture::new("join-replacement");
-        let server = fixture.start().await;
-        let operator =
-            Client::new(&fixture.origin, 4_000, Credential::Client(OPERATOR.into())).unwrap();
-        let original = operator.grant_worker_pairing().await.unwrap();
-        let piped_join = |flags: &[&str], input: Option<SecretString>| {
-            let mut command = fixture.directory.azami();
-            command
-                .env("HOME", &fixture.directory.0)
-                .args(["worker", "join", &fixture.origin])
-                .args(flags);
-            tokio::task::spawn_blocking(move || {
-                let mut child = command
-                    .stdin(Stdio::piped())
-                    .stdout(Stdio::piped())
-                    .stderr(Stdio::piped())
-                    .spawn()
-                    .unwrap();
-                let mut writer = child.stdin.take().unwrap();
-                if let Some(input) = input {
-                    writeln!(writer, "{}", input.expose_secret()).unwrap();
-                }
-                // The pipe is still open. A blocked join must exit without reading it.
-                finish(child)
-            })
-        };
-        assert!(
-            piped_join(&[], Some(original.pairing_input))
-                .await
-                .unwrap()
-                .status
-                .success()
-        );
-        let previous_worker = fixture.worker_client();
-
-        let blocked = piped_join(&["--json"], None).await.unwrap();
-        assert_eq!(blocked.status.code(), Some(78), "{blocked:?}");
-        assert!(blocked.stdout.is_empty());
-        let diagnostic: serde_json::Value = serde_json::from_slice(&blocked.stderr).unwrap();
-        assert_eq!(diagnostic["code"], "worker_replacement_required");
-        assert_eq!(diagnostic["retry_safe"], false);
-        assert_eq!(
-            diagnostic["next_commands"],
-            serde_json::json!(["azami worker join --help", "azami worker recover --help"]),
-        );
-        assert_eq!(
-            diagnostic["previous_enrollments"],
-            serde_json::json!([{"origin":fixture.origin,"node_id":original.node_id,"team_seat_counts":{}}]),
-        );
-        assert!(
-            diagnostic["message"]
-                .as_str()
-                .unwrap()
-                .contains(&original.node_id)
-        );
-        assert!(
-            diagnostic["message"]
-                .as_str()
-                .unwrap()
-                .contains("no active Team seats")
-        );
-
-        let next = operator.grant_worker_pairing().await.unwrap();
-        for approve in [false, true] {
-            let mut command = fixture.directory.azami();
-            command.env("HOME", &fixture.directory.0).args([
-                "--lang",
-                "en",
-                "worker",
-                "join",
-                &fixture.origin,
-            ]);
-            let pairing = next.pairing_input.clone();
-            let old_node = original.node_id.clone();
-            tokio::task::spawn_blocking(move || {
-                let mut terminal = Terminal::new();
-                let mut diagnostics = Terminal::new();
-                let mut child = command
-                    .stdin(terminal.slave.try_clone().unwrap())
-                    .stderr(diagnostics.slave.try_clone().unwrap())
-                    .stdout(Stdio::piped())
-                    .spawn()
-                    .unwrap();
-                let context =
-                    diagnostics.wait_output(&mut child, "Replace the existing enrollment?");
-                assert!(context.contains(&old_node));
-                if approve {
-                    terminal.send(b"yes\n");
-                    diagnostics.wait_output(&mut child, "Paste the pairing input");
-                    terminal.send(format!("{}\n", pairing.expose_secret()).as_bytes());
-                    let output = finish(child);
-                    assert!(output.status.success(), "{output:?}");
-                    assert!(diagnostics.output().contains("azami worker revoke"));
-                } else {
-                    terminal.send(b"\n");
-                    let output = finish(child);
-                    assert_eq!(output.status.code(), Some(78), "{output:?}");
-                    let guidance = diagnostics.output();
-                    assert!(guidance.contains("--replace"));
-                    assert!(!guidance.contains("Paste the pairing input"));
-                }
-                terminal.assert_restored();
-                assert!(terminal.output().is_empty());
-            })
-            .await
-            .unwrap();
-            let current = fixture
-                .worker_client()
-                .inspect_worker_enrollment()
-                .await
-                .unwrap();
-            assert_eq!(
-                current.node_id,
-                if approve {
-                    &next.node_id
-                } else {
-                    &original.node_id
-                }
-                .as_str()
-            );
-        }
-
-        let last = operator.grant_worker_pairing().await.unwrap();
-        let replaced = piped_join(&["--json", "--replace"], Some(last.pairing_input))
-            .await
-            .unwrap();
-        assert!(replaced.status.success(), "{replaced:?}");
-        assert!(replaced.stderr.is_empty());
-        let result: serde_json::Value = serde_json::from_slice(&replaced.stdout).unwrap();
-        assert_eq!(result["result"]["status"], "enrolled");
-        assert_eq!(result["result"]["node_id"], last.node_id);
-        assert_eq!(result["result"]["server_url"], fixture.origin);
-        assert_eq!(
-            result["result"]["previous_enrollments"][0]["node_id"],
-            next.node_id
-        );
-        assert!(
-            result["result"]["cleanup"]
-                .as_str()
-                .unwrap()
-                .contains("azami worker revoke")
-        );
-        assert_eq!(
-            fixture
-                .worker_client()
-                .inspect_worker_enrollment()
-                .await
-                .unwrap()
-                .node_id,
-            last.node_id
-        );
-        assert_eq!(
-            previous_worker
-                .inspect_worker_enrollment()
-                .await
-                .unwrap()
-                .node_id,
-            original.node_id,
-            "join must leave old Node revocation to the Operator",
-        );
-        server.abort();
     }
 
     fn report() -> WorkerHandshake {
@@ -5431,7 +4794,7 @@ mod worker_connection {
         let worker = Client::new(
             &fixture.origin,
             4_000,
-            Credential::Worker(enrollment.credential),
+            Credential::Worker(enrollment.credential.clone()),
         )
         .unwrap();
         let worker = worker.connect_observing_worker(report()).await.unwrap();
@@ -5531,31 +4894,18 @@ mod worker_connection {
         assert!(active.contains(r#""seated_roles":2"#), "{active}");
         assert!(active.contains(r#""ledger_sequence":3"#), "{active}");
 
-        #[cfg(unix)]
-        {
-            let mut join = fixture.directory.azami();
-            join.env("HOME", &fixture.directory.0).args([
-                "--json",
-                "worker",
-                "join",
-                &fixture.origin,
-            ]);
-            let blocked = tokio::task::spawn_blocking(move || join.output().unwrap())
-                .await
-                .unwrap();
-            assert_eq!(blocked.status.code(), Some(78), "{blocked:?}");
-            let diagnostic: serde_json::Value = serde_json::from_slice(&blocked.stderr).unwrap();
-            assert_eq!(
-                diagnostic["previous_enrollments"][0]["team_seat_counts"][run],
-                2
-            );
-            let message = diagnostic["message"].as_str().unwrap();
-            assert!(
-                message.contains(&format!("Team {run}, seats on this Node: 2.")),
-                "{message}"
-            );
-            assert!(!message.contains("session-0"), "{message}");
-        }
+        let inspection = Client::new(
+            &fixture.origin,
+            4_000,
+            Credential::Worker(enrollment.credential),
+        )
+        .unwrap()
+        .inspect_worker_enrollment()
+        .await
+        .unwrap();
+        assert_eq!(inspection.teams.len(), 1);
+        assert_eq!(inspection.teams[0].run_id, run);
+        assert_eq!(inspection.teams[0].seat_count, 2);
 
         let other_enrollment = fixture.enroll_worker().await;
         let other_worker = Client::new(
@@ -12357,123 +11707,14 @@ mod worker_connection {
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn worker_join_reports_confirmed_node_when_credential_save_fails() {
-        use super::pairing_terminal::{Terminal, finish};
-        use secrecy::ExposeSecret as _;
-        use std::{fs, os::unix::fs::PermissionsExt as _, process::Stdio};
-
-        let fixture = ServerFixture::new("worker-credential-save-failure");
-        let server = fixture.start().await;
-        let operator = Client::new(
-            &fixture.origin,
-            4_000,
-            Credential::Client(SecretString::from(OPERATOR)),
-        )
-        .unwrap();
-        let pairing = operator.grant_worker_pairing().await.unwrap();
-        let mut join = fixture.directory.azami();
-        join.args(["--json", "worker", "join", &fixture.origin]);
-        let credentials = fixture.directory.0.join("data/azami/credentials");
-        let input = pairing.pairing_input.clone();
-        let output = tokio::task::spawn_blocking(move || {
-            let mut terminal = Terminal::new();
-            let mut child = join
-                .stdin(terminal.slave.try_clone().unwrap())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .spawn()
-                .unwrap();
-            terminal.wait_hidden(&mut child);
-            // Preflight saw no store. The save must now refuse this unsafe directory.
-            fs::create_dir_all(&credentials).unwrap();
-            fs::set_permissions(&credentials, fs::Permissions::from_mode(0o755)).unwrap();
-            terminal.send(format!("{}\n", input.expose_secret()).as_bytes());
-            let output = finish(child);
-            terminal.assert_restored();
-            assert!(terminal.output().is_empty());
-            assert_eq!(fs::read_dir(credentials).unwrap().count(), 0);
-            output
-        })
-        .await
-        .unwrap();
-        assert_eq!(output.status.code(), Some(78));
-        assert!(output.stdout.is_empty());
-        let stderr = std::str::from_utf8(&output.stderr).unwrap();
-        assert!(!stderr.contains(pairing.pairing_input.expose_secret()));
-        assert!(!stderr.contains(OPERATOR));
-        let report: serde_json::Value = serde_json::from_str(stderr).unwrap();
-        assert_eq!(report["code"], "worker_credential_save_failed");
-        assert_eq!(report["retry_safe"], false);
-        assert_eq!(report["node_id"], pairing.node_id);
-        assert_eq!(
-            report["next_commands"],
-            serde_json::json!([format!(
-                "azami worker revoke {} {}",
-                azami_cli::quote_shell_word(&fixture.origin),
-                azami_cli::quote_shell_word(&pairing.node_id),
-            )])
-        );
-        assert_eq!(
-            Client::enroll_worker(&fixture.origin, 4_000, pairing.pairing_input)
-                .await
-                .err(),
-            Some(ClientError::WorkerPairingInvalid),
-        );
-        let revoke = report["next_commands"][0].as_str().unwrap();
-        let args = revoke.strip_prefix("azami ").unwrap();
-        let mut revoke = fixture.directory.azami_at(std::path::Path::new("/bin/sh"));
-        revoke.args([
-            "-c",
-            &format!("exec \"$1\" --lang en {args}"),
-            "revoke",
-            env!("CARGO_BIN_EXE_azami"),
-        ]);
-        let output = tokio::task::spawn_blocking(move || {
-            let mut terminal = Terminal::new();
-            let mut child = revoke
-                .stdin(terminal.slave.try_clone().unwrap())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .spawn()
-                .unwrap();
-            terminal.wait_hidden(&mut child);
-            terminal.send(format!("{OPERATOR}\n").as_bytes());
-            let output = finish(child);
-            terminal.assert_restored();
-            assert!(terminal.output().is_empty());
-            output
-        })
-        .await
-        .unwrap();
-        assert!(output.status.success(), "{output:?}");
-        let stdout = std::str::from_utf8(&output.stdout).unwrap();
-        let stderr = std::str::from_utf8(&output.stderr).unwrap();
-        assert!(stderr.contains("Paste the Operator token and press Enter (input is hidden)"));
-        for text in [stdout, stderr] {
-            assert!(!text.contains(OPERATOR));
-        }
-        let storage = azami_storage::Storage::connect(&fixture.database_url)
-            .await
-            .unwrap();
-        assert!(
-            !storage
-                .revoke_worker_registration(&pairing.node_id)
-                .await
-                .unwrap()
-        );
-        server.abort();
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn worker_recovers_origin_after_pairing_was_consumed() {
+    async fn worker_recovers_origin_with_a_registered_credential() {
         worker_recovers_origin(None).await;
     }
 
     #[cfg(unix)]
     #[tokio::test]
     #[ignore = "requires the disposable PostgreSQL service supplied by CI"]
-    async fn postgres_worker_recovers_origin_after_pairing_was_consumed() {
+    async fn postgres_worker_recovers_origin_with_a_registered_credential() {
         let database_url =
             azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_WORKER_RECOVERY_URL")
                 .expect("the PostgreSQL check requires an isolated database URL");
@@ -12482,61 +11723,24 @@ mod worker_connection {
 
     #[cfg(unix)]
     async fn worker_recovers_origin(database_url: Option<&str>) {
-        use secrecy::ExposeSecret as _;
-        use std::{io::Write as _, process::Stdio};
-
         let fixture = ServerFixture::with_database_url("worker-recover-origin", database_url);
         let server = fixture.start().await;
-        let operator = Client::new(
+        let operator =
+            Client::new(&fixture.origin, 4_000, Credential::Client(OPERATOR.into())).unwrap();
+        let enrollment = fixture.enroll_worker().await;
+        let origin_path = fixture.directory.0.join("xdg/azami/worker-origin");
+        let target = azami_config::CredentialTarget::new(
             &fixture.origin,
-            4_000,
-            Credential::Client(SecretString::from(OPERATOR)),
+            azami_config::CredentialScope::Worker,
         )
         .unwrap();
-        let pairing = operator.grant_worker_pairing().await.unwrap();
-        let origin_path = fixture.directory.0.join("xdg/azami/worker-origin");
-        std::fs::create_dir_all(origin_path.parent().unwrap()).unwrap();
-
-        let mut join = fixture.directory.azami();
-        join.args(["worker", "join", &fixture.origin]);
-        let input = pairing.pairing_input.clone();
-        let join_origin_path = origin_path.clone();
-        let failed = tokio::task::spawn_blocking(move || {
-            let mut child = join
-                .stdin(Stdio::piped())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .spawn()
-                .unwrap();
-            let staging = join_origin_path.with_extension(format!("new-{}", child.id()));
-            std::fs::create_dir(&staging).unwrap();
-            writeln!(child.stdin.take().unwrap(), "{}", input.expose_secret()).unwrap();
-            let output = child.wait_with_output().unwrap();
-            std::fs::remove_dir(staging).unwrap();
-            output
-        })
-        .await
+        azami_config::CredentialStore::new(
+            Some(fixture.directory.0.join("data/azami/credentials")),
+            azami_config::OsKeyring,
+        )
+        .save_enrollment(&target, Ok(enrollment.credential))
         .unwrap();
-        assert_eq!(failed.status.code(), Some(78), "{failed:?}");
-        super::assert_failure(
-            &failed.stderr,
-            "worker_origin_save_failed",
-            false,
-            &format!(
-                "azami worker recover {}",
-                azami_cli::quote_shell_word(&fixture.origin)
-            ),
-        );
-        assert!(failed.stdout.is_empty());
-        let diagnostic = std::str::from_utf8(&failed.stderr).unwrap();
-        assert!(diagnostic.contains(&pairing.node_id));
-        assert!(!diagnostic.contains(pairing.pairing_input.expose_secret()));
-        assert_eq!(
-            Client::enroll_worker(&fixture.origin, 4_000, pairing.pairing_input)
-                .await
-                .err(),
-            Some(ClientError::WorkerPairingInvalid),
-        );
+        assert!(!origin_path.exists());
         for (options, expected) in [
             (
                 &["--lang", "en"][..],
@@ -12576,10 +11780,10 @@ mod worker_connection {
                 .await
                 .unwrap()
                 .node_id(),
-            pairing.node_id,
+            enrollment.node_id,
         );
 
-        operator.revoke_worker(&pairing.node_id).await.unwrap();
+        operator.revoke_worker(&enrollment.node_id).await.unwrap();
         std::fs::remove_file(&origin_path).unwrap();
         let mut recover = fixture.directory.azami();
         recover.args(["worker", "recover", &fixture.origin]);
@@ -12592,7 +11796,7 @@ mod worker_connection {
     }
 
     #[tokio::test]
-    async fn worker_enrollment_is_operator_only_single_use_and_survives_server_restart() {
+    async fn registered_worker_generations_survive_server_restart_and_revocation_fences_them() {
         let fixture = ServerFixture::new("worker-connection");
         let first_server = fixture.start().await;
         let operator = Client::new(
@@ -12602,27 +11806,25 @@ mod worker_connection {
         )
         .unwrap();
         assert_eq!(operator.connect().await, Ok(1));
-        let unprivileged = Client::new(
-            &fixture.origin,
-            1_000,
-            Credential::Worker(SecretString::from(LEGACY_WORKER)),
-        )
-        .unwrap();
-        assert_eq!(
-            unprivileged.grant_worker_pairing().await.err(),
-            Some(ClientError::RemoteAuthenticationRejected)
-        );
-        let revoked = operator.grant_worker_pairing().await.unwrap();
-        operator.revoke_worker(&revoked.node_id).await.unwrap();
-        assert_eq!(
-            Client::enroll_worker(&fixture.origin, 1_000, revoked.pairing_input)
-                .await
-                .err(),
-            Some(ClientError::WorkerPairingRevoked)
-        );
-        let link = operator.grant_worker_pairing().await.unwrap();
+        let enrollment = fixture.enroll_worker().await;
         #[cfg(unix)]
-        let new_client = {
+        {
+            let target = azami_config::CredentialTarget::new(
+                &fixture.origin,
+                azami_config::CredentialScope::Worker,
+            )
+            .unwrap();
+            azami_config::CredentialStore::new(
+                Some(fixture.directory.0.join("data/azami/credentials")),
+                azami_config::OsKeyring,
+            )
+            .save_enrollment(&target, Ok(enrollment.credential.clone()))
+            .unwrap();
+            azami_config::save_worker_origin(
+                &fixture.directory.0.join("xdg/azami/worker-origin"),
+                &fixture.origin,
+            )
+            .unwrap();
             fixture.directory.write(
                 "invalid-worker.toml",
                 "[worker]\nreconnect_initial_delay_ms = 2000\nreconnect_max_delay_ms = 100\n",
@@ -12644,35 +11846,6 @@ mod worker_connection {
                 "long-heartbeat.toml",
                 "[worker]\nheartbeat_interval_ms = 20000\n",
             );
-            let mut join = fixture.directory.azami();
-            join.args([
-                "worker",
-                "--config",
-                "long-heartbeat.toml",
-                "join",
-                &fixture.origin,
-            ]);
-            let input = link.pairing_input.clone();
-            let joined = tokio::task::spawn_blocking(move || {
-                use secrecy::ExposeSecret as _;
-                use std::{io::Write as _, process::Stdio};
-                let mut command = join
-                    .stdin(Stdio::piped())
-                    .stdout(Stdio::piped())
-                    .stderr(Stdio::piped())
-                    .spawn()
-                    .unwrap();
-                writeln!(command.stdin.take().unwrap(), "{}", input.expose_secret()).unwrap();
-                command.wait_with_output().unwrap()
-            })
-            .await
-            .unwrap();
-            assert!(joined.status.success(), "{joined:?}");
-            assert!(
-                String::from_utf8_lossy(&joined.stdout).contains(&fixture.origin),
-                "{joined:?}"
-            );
-            assert!(joined.stderr.is_empty(), "{joined:?}");
             let mut start = fixture.directory.azami();
             start.args(["worker", "start", "--config", "long-heartbeat.toml"]);
             let rejected = tokio::task::spawn_blocking(move || start.output().unwrap())
@@ -12685,36 +11858,24 @@ mod worker_connection {
                 false,
                 "azami worker --help",
             );
-            || fixture.worker_client()
-        };
+        }
+        #[cfg(unix)]
+        let new_client = || fixture.worker_client();
         #[cfg(not(unix))]
-        let new_client = {
-            let enrollment =
-                Client::enroll_worker(&fixture.origin, 1_000, link.pairing_input.clone())
-                    .await
-                    .unwrap();
-            let origin = &fixture.origin;
-            move || {
-                Client::new(
-                    origin,
-                    1_000,
-                    Credential::Worker(enrollment.credential.clone()),
-                )
-                .unwrap()
-            }
+        let new_client = || {
+            Client::new(
+                &fixture.origin,
+                1_000,
+                Credential::Worker(enrollment.credential.clone()),
+            )
+            .unwrap()
         };
-        assert_eq!(
-            Client::enroll_worker(&fixture.origin, 1_000, link.pairing_input)
-                .await
-                .err(),
-            Some(ClientError::WorkerPairingInvalid)
-        );
 
         let client = new_client();
         let first = client.connect_worker(report()).await.unwrap();
         let mut first_stream = first.subscribe_deliveries().await.unwrap();
         first.heartbeat().await.unwrap();
-        assert_eq!(first.node_id(), link.node_id);
+        assert_eq!(first.node_id(), enrollment.node_id);
         let replacement = client.connect_worker(report()).await.unwrap();
         assert_eq!(replacement.node_id(), first.node_id());
         assert_ne!(first.generation(), replacement.generation());
@@ -12733,10 +11894,10 @@ mod worker_connection {
         assert!(first_server.await.unwrap_err().is_cancelled());
         let second_server = fixture.start().await;
         let reconnected = new_client().connect_worker(report()).await.unwrap();
-        assert_eq!(reconnected.node_id(), link.node_id);
+        assert_eq!(reconnected.node_id(), enrollment.node_id);
         assert_ne!(reconnected.generation(), replacement.generation());
         assert_eq!(
-            unprivileged.revoke_worker(&link.node_id).await,
+            client.revoke_worker(&enrollment.node_id).await,
             Err(ClientError::RemoteAuthenticationRejected)
         );
         let reconnected_stream = reconnected.subscribe_deliveries().await.unwrap();
@@ -12760,7 +11921,7 @@ mod worker_connection {
         .resolve()
         .unwrap();
         let (first_node, first_generation) = run_worker_once(&new_client(), timing).await;
-        assert_eq!(first_node, link.node_id);
+        assert_eq!(first_node, enrollment.node_id);
         assert_ne!(first_generation, reconnected.generation());
 
         let (second_node, second_generation) = run_worker_once(&new_client(), timing).await;
@@ -12769,8 +11930,8 @@ mod worker_connection {
 
         let current = client.connect_worker(report()).await.unwrap();
         let mut reconnected_stream = current.subscribe_deliveries().await.unwrap();
-        operator.revoke_worker(&link.node_id).await.unwrap();
-        operator.revoke_worker(&link.node_id).await.unwrap();
+        operator.revoke_worker(&enrollment.node_id).await.unwrap();
+        operator.revoke_worker(&enrollment.node_id).await.unwrap();
         assert!(
             timeout(Duration::from_secs(1), reconnected_stream.receive())
                 .await
@@ -12819,16 +11980,7 @@ mod worker_connection {
     async fn worker_connect_latency() {
         let fixture = ServerFixture::new("worker-connect-latency");
         let server = fixture.start().await;
-        let operator = Client::new(
-            &fixture.origin,
-            1_000,
-            Credential::Client(SecretString::from(OPERATOR)),
-        )
-        .unwrap();
-        let link = operator.grant_worker_pairing().await.unwrap();
-        let enrolled = Client::enroll_worker(&fixture.origin, 1_000, link.pairing_input)
-            .await
-            .unwrap();
+        let enrolled = fixture.enroll_worker().await;
         let client = Client::new(
             &fixture.origin,
             1_000,

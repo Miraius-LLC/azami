@@ -87,7 +87,7 @@ fn missing_role_addition_guides_the_caller_to_update_the_server() {
 #[test]
 fn renders_localized_terminal_and_canonical_json_from_the_same_failure() {
     let failure = Failure::Worker {
-        error: ClientError::WorkerPairingExpired,
+        error: ClientError::RemoteAuthenticationRejected,
         retry_command: None,
     };
     let english = failure.report();
@@ -96,14 +96,10 @@ fn renders_localized_terminal_and_canonical_json_from_the_same_failure() {
     assert_eq!(japanese.exit_code, english.exit_code);
     assert_eq!(japanese.retry_safe, english.retry_safe);
     assert_eq!(japanese.next_commands, english.next_commands);
-    assert_eq!(english.code, "client_worker_pairing_expired");
+    assert_eq!(english.code, "client_authentication_failed");
     assert_eq!(english.next_commands, ["azami worker join --help"]);
-    assert!(
-        japanese
-            .message
-            .contains("ペアリング入力の期限が切れました")
-    );
-    assert!(english.message.contains("pairing input expired"));
+    assert!(japanese.message.contains("資格情報"));
+    assert!(english.message.contains("credential"));
 
     let mut output = Vec::new();
     crate::write_json(&mut output, &english).unwrap();
@@ -695,10 +691,6 @@ fn catalogs_require_the_messages_used_by_cli_failures() {
         ClientError::EndpointRejected,
         ClientError::TlsFailed,
         ClientError::AuthenticationFailed,
-        ClientError::WorkerPairingInvalid,
-        ClientError::WorkerPairingExpired,
-        ClientError::WorkerPairingRevoked,
-        ClientError::WorkerPairingScopeMismatch,
         ClientError::MemberCredentialRejected,
         ClientError::ProtocolIncompatible,
         ClientError::ServerErrorUnknown,
