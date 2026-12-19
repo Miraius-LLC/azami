@@ -37,6 +37,7 @@ async fn contract(url: &str) {
     storage.migrate(MigrationMode::Explicit).await.unwrap();
     let _reader = storage.register_ledger_reader().await.unwrap();
     verify_saved_stock_placement(&storage).await;
+    verify_stock_execute_loses_its_prepared_scope(&storage).await;
     for (scenario, loss) in [
         ("withdraw", Loss::Withdrawal),
         ("replace", Loss::Replacement),
@@ -53,6 +54,134 @@ async fn contract(url: &str) {
     }
 }
 
+async fn verify_stock_execute_loses_its_prepared_scope(storage: &Arc<Storage>) {
+    let token = "stock-prepare-fixture-worker";
+    let credential = super::super::super::digest(token);
+    let (lifecycle, binding, _) = named_team_fixture_with_session(
+        storage,
+        true,
+        "legacy-native-id",
+        "stock-prepare",
+        credential,
+    )
+    .await;
+    let transport = WorkerTransport::new(
+        Arc::clone(storage),
+        Duration::from_secs(60),
+        azami_config::ServerCredentialLifetimes::resolve(None).unwrap(),
+    );
+    connect(&transport, &binding.node_id, GENERATION);
+    let _subscription = transport
+        .connections
+        .subscribe(&binding.node_id, GENERATION)
+        .unwrap();
+    let ctx = fixture_context(token);
+    let observation = |sequence, runtime: Option<&str>| {
+        snapshot(
+            GENERATION,
+            sequence,
+            vec![ObservedPane {
+                pane_id: binding.pane_id.clone(),
+                session: ObservedSession {
+                    session_id: binding.session_id.clone(),
+                    agent_runtime_id: runtime.map(str::to_owned),
+                    ..Default::default()
+                }
+                .into(),
+                ..Default::default()
+            }],
+        )
+    };
+    observe(&transport, &ctx, observation(1, None)).await;
+    let team = RunId("run:stock-prepare-review".into());
+    let assigned = TaskId("task:stock-prepare-assigned".into());
+    lifecycle
+        .create_task(
+            &RunCommand {
+                run: &team,
+                command_id: "stock-prepare-assigned",
+                occurred_at: 2,
+            },
+            &RunPrincipal::Member {
+                placement_event: None,
+                run: team.clone(),
+                member: MemberId("another".into()),
+                role: RoleId("lead".into()),
+                binding: SeatBinding {
+                    pane_id: "third".into(),
+                    session_id: "third".into(),
+                    ..binding.clone()
+                },
+            },
+            Task {
+                id: assigned.clone(),
+                member: MemberId("actor".into()),
+                summary: "Only the current Member may read this Task".into(),
+                touching: vec![],
+                acceptance: vec!["Verify the prepared scope".into()],
+            },
+        )
+        .await
+        .unwrap();
+
+    let request = || {
+        WireCommand::ListTasks(Box::new(ReadInboxRequest {
+            run_id: team.0.clone(),
+            open_only: true,
+            ..Default::default()
+        }))
+    };
+    let prepare = async || {
+        let scope = Intent::TaskList {
+            open_only: true,
+            cursor: None,
+        };
+        let ready = transport
+            .prepare_formation_scope(
+                &ctx,
+                PrepareFormationEntryRequest {
+                    version: 1,
+                    route: i32::from(scope.route() as u8).into(),
+                    team_id: team.0.clone(),
+                    pane_id: binding.pane_id.clone(),
+                    session_id: binding.session_id.clone(),
+                    payload_digest: scope.payload_digest().to_vec(),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        let proof = ready.headers[FORMATION_PREPARATION_HEADER]
+            .to_str()
+            .unwrap()
+            .to_owned();
+        let entry = transport
+            .formation_preparations
+            .lock()
+            .unwrap()
+            .inspect(&proof, Instant::now())
+            .unwrap();
+        (entry, proof)
+    };
+    let (entry, proof) = prepare().await;
+    let response = transport
+        .execute_prepared_read(request(), entry, &proof)
+        .await
+        .unwrap();
+    let Some(WireResult::TaskList(inboxes)) = response.body.result else {
+        panic!("the original scope must list the assigned Task");
+    };
+    assert_eq!(inboxes.contexts[0].entries[0].assignment_id, assigned.0);
+    let (entry, proof) = prepare().await;
+    observe(&transport, &ctx, observation(2, Some("codex"))).await;
+    let refused = transport
+        .execute_prepared_read(request(), entry, &proof)
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code, connectrpc::ErrorCode::PermissionDenied);
+    assert!(!String::from_utf8_lossy(&refused.to_json()).contains(&assigned.0));
+}
+
 async fn verify_saved_stock_placement(storage: &Arc<Storage>) {
     const STOCK: &str = r#"["herdr:codex","codex","existing-thread"]"#;
     const TOKEN: &str = "stored-stock-codex-worker";
@@ -65,14 +194,7 @@ async fn verify_saved_stock_placement(storage: &Arc<Storage>) {
         Duration::from_secs(60),
         azami_config::ServerCredentialLifetimes::resolve(None).unwrap(),
     );
-    let mut headers = axum::http::HeaderMap::new();
-    headers.insert(
-        axum::http::header::AUTHORIZATION,
-        format!("Bearer {TOKEN}").parse().unwrap(),
-    );
-    let mut extensions = axum::http::Extensions::new();
-    extensions.insert(super::super::super::RequestOrigin(NAMED_ORIGIN.into()));
-    let ctx = RequestContext::new(headers).with_extensions(extensions);
+    let ctx = fixture_context(TOKEN);
     connect(&transport, &binding.node_id, GENERATION);
     let _subscription = transport
         .connections
@@ -431,6 +553,17 @@ async fn verify_retired_receipts(
     }
 }
 
+fn fixture_context(token: &str) -> RequestContext {
+    let mut headers = axum::http::HeaderMap::new();
+    headers.insert(
+        axum::http::header::AUTHORIZATION,
+        format!("Bearer {token}").parse().unwrap(),
+    );
+    let mut extensions = axum::http::Extensions::new();
+    extensions.insert(super::super::super::RequestOrigin(NAMED_ORIGIN.into()));
+    RequestContext::new(headers).with_extensions(extensions)
+}
+
 const OLD_LAUNCH: &str = "0123456789abcdef0123456789abcdef";
 const NEW_LAUNCH: &str = "fedcba9876543210fedcba9876543210";
 const GENERATION: &str = "owned-result-generation";
@@ -577,14 +710,7 @@ async fn owned_task_fixture(storage: &Arc<Storage>, scenario: &str) -> OwnedTask
         Duration::from_secs(60),
         azami_config::ServerCredentialLifetimes::resolve(None).unwrap(),
     );
-    let mut headers = axum::http::HeaderMap::new();
-    headers.insert(
-        axum::http::header::AUTHORIZATION,
-        format!("Bearer {token}").parse().unwrap(),
-    );
-    let mut extensions = axum::http::Extensions::new();
-    extensions.insert(super::super::super::RequestOrigin(NAMED_ORIGIN.into()));
-    let ctx = RequestContext::new(headers).with_extensions(extensions);
+    let ctx = fixture_context(&token);
 
     connect(&transport, &binding.node_id, GENERATION);
     let subscription = transport
