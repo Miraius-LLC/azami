@@ -23,8 +23,8 @@ For the public v0.0.3 [upgrade](upgrade-v0-0-3.md), use a fresh Ledger and
 matching server, Worker, and CLI builds. Archive the old deployment first.
 Reuse a development Ledger only when the replacement build explicitly supports it.
 Verify a backup before switching and use a separate empty database if
-reuse is uncertain. Startup recognizes existing Ledgers from their migration
-versions and checksums.
+reuse is uncertain. Startup checks the migration version, checksum, and
+required baseline schema before opening an existing Ledger.
 
 For a development Server-only replacement with approved Ledger reuse:
 
@@ -113,7 +113,11 @@ azami server migrate --config server.toml
 azami server start --config server.toml
 ```
 
-### Apply coordinator guide migrations
+### Coordinator guide migrations in earlier development builds
+
+Use the following procedure with the original development build and its
+Ledger. From v0.0.3, initialize the baseline at a separate empty
+destination.
 
 SQLite migration 0016 rebuilds the Message notice table. PostgreSQL
 migration 0012 replaces its Message foreign key with a command-result
