@@ -16,3 +16,4 @@
 - [0014 — Keep checks and shipping outside Azami core](0014-keep-checks-and-shipping-outside-core.md)
 - [0015 — Own managed agent processes in Azami (proposed)](0015-own-managed-agent-processes.md)
 - [0016 — Native Windows Worker (proposed)](0016-native-windows-worker.md)
+- [0017 — Own Codex and Antigravity Member conversations (proposed)](0017-own-member-sessions.md)

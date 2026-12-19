@@ -1,24 +1,30 @@
 ## Why
 
-Antigravity CLI users can read Azami's bundled role guides now. Completing a Task as a seated Member also requires Azami to verify which conversation is active in the calling pane before it releases Team work or records a Report.
+Antigravity users can read Azami's role guides. Completing a Task as a Member
+also requires a verified conversation. A standalone callback may arrive
+after the user changes conversations.
 
 ## What Changes
 
-- Qualify the macOS standalone Antigravity CLI TUI before enabling a manual Member seat. A conversation switch must invalidate the previous seat before the first prompt in the new conversation.
-- Support listing and reading Tasks and submitting Reports through the existing seated CLI. Manual Message reads and writes for Antigravity are outside this phase. The coordinator uses the existing seating, assignment, and Report workflow.
-- Keep automatic Delivery unavailable for the Antigravity Member while preserving Claude Code and Codex Task and Message Delivery on the same Node.
+- Qualify the Azami-owned Antigravity conversation on macOS in native Herdr
+  through the official ACP v1 stdio entry.
+- Use the shared Task list and Result tools and existing coordinator
+  workflow. Preserve eligible automatic Delivery on a mixed Node.
 
 ## Capabilities
 
 ### New Capabilities
 
-None.
+None. [The shared change](../own-member-sessions/proposal.md) owns the
+common launch and authorization contract.
 
 ### Modified Capabilities
 
-- `member-identity`: Require current, pane-bound Antigravity conversation evidence for manual Member operations.
-- `message-delivery`: Exclude manual-only Antigravity targets before input authorization and keep other targets eligible.
+- `member-identity` — Qualify a live owned Antigravity session for manual work.
+- `message-delivery` — Apply the shared manual-only policy to Antigravity.
 
 ## Impact
 
-The work affects provider observation, the runtime catalog, and Worker route selection. It reuses the existing Member credential exchange and seated commands. It adds no Server RPC, Ledger migration, provider credential, or automatic Delivery route. A live qualification gate precedes implementation.
+The Antigravity adapter and platform acceptance extend the shared owner
+and Member operations. No Antigravity-specific credential, Server RPC,
+Ledger migration or automatic Delivery route is planned.
