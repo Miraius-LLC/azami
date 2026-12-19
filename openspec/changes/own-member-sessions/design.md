@@ -93,9 +93,9 @@ where it can supply the required checks. Do not make terminal output,
 provider hooks, arbitrary environment selectors, or a copied socket path
 an authority source.
 
-Generate a fresh nonreusable launch ID. Publish it in the existing opaque
-session identity with the provider and conversation ID. Keep the raw
-provider ID in the local owner for addressing. Publish the candidate only
+Generate a fresh nonreusable launch ID. Publish it with the provider kind
+in the existing opaque session identity. Keep the conversation ID in the
+local owner for addressing. Publish the candidate only
 after the provider has returned the conversation and the Worker has
 verified the live owner, pane and tool channel. The picker continues to
 select the existing Node / pane / opaque session and Server revision.
