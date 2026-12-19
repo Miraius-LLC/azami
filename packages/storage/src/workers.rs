@@ -66,6 +66,28 @@ pub(super) async fn require_worker_on_connection(
     Ok(())
 }
 
+pub(crate) async fn insert_enrolled_worker(
+    transaction: &mut LedgerWriteTx,
+    node: &str,
+    origin: &str,
+    digest: &[u8; 32],
+) -> Result<(), LedgerError> {
+    query_worker_connection!(transaction.connection(), |connection| async {
+        sqlx::query(
+            "INSERT INTO azami_worker_registrations
+                 (node_id, origin, worker_digest, pairing_expires_at_ms)
+             VALUES ($1, $2, $3, 0)",
+        )
+        .bind(node)
+        .bind(origin)
+        .bind(digest.as_slice())
+        .execute(connection)
+        .await
+        .map(|_| ())
+    })
+    .map_err(|_| LedgerError::Write)
+}
+
 /// A redacted failure to access durable Worker registrations.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WorkerRegistryError;

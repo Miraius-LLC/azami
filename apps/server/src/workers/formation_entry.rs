@@ -2557,7 +2557,6 @@ mod tests {
     use std::sync::Arc;
 
     const NAMED_ORIGIN: &str = "https://named-team-filter.invalid";
-    const NAMED_PAIRING: [u8; 32] = [173; 32];
     const NAMED_WORKER_TOKEN: &str = "fixture-worker";
     const NAMED_CREDENTIAL: [u8; 32] = [
         0x49, 0xe9, 0x07, 0x71, 0x9f, 0xa5, 0x3f, 0x1b, 0x00, 0xe4, 0x3d, 0x87, 0x21, 0x62, 0x0f,
@@ -2582,19 +2581,14 @@ mod tests {
         };
         let origin = NAMED_ORIGIN;
         let credential = NAMED_CREDENTIAL;
-        storage
-            .create_worker_pairing(
-                &binding.node_id,
-                origin,
-                &NAMED_PAIRING,
-                Duration::from_secs(60),
-            )
-            .await
-            .unwrap();
-        storage
-            .redeem_worker_pairing(origin, &NAMED_PAIRING, &credential)
-            .await
-            .unwrap();
+        azami_storage::test_fixtures::seed_enrolled_worker(
+            &storage,
+            &binding.node_id,
+            origin,
+            &credential,
+        )
+        .await
+        .unwrap();
         let name = TeamName::parse("same-name").unwrap();
         let definition = FormationDefinition::from_toml(
             "version = 1\nid = 'same'\ncoordinator = 'lead'\n[[roles]]\nid = 'lead'\n[[roles]]\nid = 'review'\n[[roles]]\nid = 'worker'\n"
