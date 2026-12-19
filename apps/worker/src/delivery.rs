@@ -138,26 +138,7 @@ async fn report_offer_deferral(
     worker: &ConnectedWorker,
     request: ReportDeliveryDeferralRequest,
 ) -> Result<Option<String>, ClientError> {
-    let fallback = (request.admission_event_id.is_empty()
-        && request.non_submission.as_option().is_some_and(|details| {
-            details.reason.as_known() == Some(DeliveryNonSubmissionReason::DeadlineExpired)
-        }))
-    .then(|| ReportDeliveryDeferralRequest {
-        command_id: request.command_id.clone(),
-        delivery_id: request.delivery_id.clone(),
-        reason: DeliveryDeferralReason::ObservationUnavailable.into(),
-        ..Default::default()
-    });
-    // Only a definitive reader-gate refusal permits sending a different record.
-    let result = match (worker.report_delivery_deferral(request).await, fallback) {
-        (Err(error @ ClientError::RunRejected(_)), Some(fallback))
-            if error.code() == "ledger_event_kind_unavailable" =>
-        {
-            worker.report_delivery_deferral(fallback).await
-        }
-        (result, _) => result,
-    };
-    match result {
+    match worker.report_delivery_deferral(request).await {
         Ok(event_id) => Ok(Some(event_id)),
         Err(error) if delivery_refused(&error) => {
             crate::diagnostics::emit(
@@ -3405,13 +3386,8 @@ printf '%s\n' '{"id":2,"result":{}}'
             );
             // No eligible route, with session queue and deadline-expired detail.
             let deadline = delivery_deferral_request(b"\x20\x03\x32\x04\x08\x01\x10\x01");
-            // Observation unavailable, with no admission or non-submission detail.
-            let fallback = delivery_deferral_request(b"\x20\x04");
-            for (responses, expected) in [
-                (vec![deferral_ack()], vec![deadline.clone()]),
-                (vec![reader_gate, deferral_ack()], vec![deadline, fallback]),
-            ] {
-                let (worker, server) = connect_fixture_worker(responses).await;
+            for response in [deferral_ack(), reader_gate] {
+                let (worker, server) = connect_fixture_worker(vec![response]).await;
                 let offer = offer();
                 let gate = DeliveryInputGate::for_offer(&offer, "generation");
                 handle_offer_with(
@@ -3433,7 +3409,7 @@ printf '%s\n' '{"id":2,"result":{}}'
                     .await
                     .expect("an expired route probe must report a deferral")
                     .unwrap();
-                assert_eq!(bodies, expected);
+                assert_eq!(bodies.as_slice(), std::slice::from_ref(&deadline));
             }
         }
 

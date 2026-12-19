@@ -111,12 +111,12 @@
 
 ## 9. Ledger writers (K)
 
-- [ ] 9.1 After H2/H3, inventory the remaining native writer substitutions.
+- [x] 9.1 After H2/H3, inventory the remaining native writer substitutions.
   Remove only those used solely for older readers. Verify Registry and
   Reader lease enforcement, reoffer on activation, committed evidence
   before input permission, current deferrals, and delayed Receipt
   correlation.
-- [ ] 9.2 Reopen populated SQLite and PostgreSQL fixtures with record
+- [x] 9.2 Reopen populated SQLite and PostgreSQL fixtures with record
   shapes already produced by the baseline. Verify decoding and the same
   observable outcomes. Preserve the decoders and the separate
   Report/seating/Delivery/observation codec follow-up.
