@@ -204,6 +204,7 @@ impl VerifiedReconnect {
                 destination: ContinuationBinding {
                     pane_id: destination.identity.target.0,
                     session_id: destination.identity.binding.0,
+                    ..Default::default()
                 }
                 .into(),
                 sources: self
@@ -212,6 +213,7 @@ impl VerifiedReconnect {
                     .map(|(session_id, evidence)| Source {
                         session_id,
                         evidence: evidence.into(),
+                        ..Default::default()
                     })
                     .collect(),
                 ..Default::default()
