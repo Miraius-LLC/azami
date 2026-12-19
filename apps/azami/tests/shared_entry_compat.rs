@@ -4362,8 +4362,7 @@ async fn transient_notice_worker_entry() {
         return;
     };
     use azami_protocol::azami::v1::{
-        DeliveryAction, DeliveryDeferralReason, DeliveryRecoveryOutcome,
-        ReportDeliveryDeferralRequest, ReportDeliveryRecoveryRequest,
+        DeliveryAction, DeliveryRecoveryOutcome, ReportDeliveryRecoveryRequest,
     };
     let target =
         azami_config::CredentialTarget::new(&origin, azami_config::CredentialScope::Worker)
@@ -4403,21 +4402,13 @@ async fn transient_notice_worker_entry() {
                 .await
                 .map(|_| ()),
             Some(DeliveryAction::FencedHandOff) => {
+                use azami_worker::OfferDeferralReason;
                 let reason = if offer.notice_attempt > 0 {
-                    DeliveryDeferralReason::ObservationUnavailable
+                    OfferDeferralReason::ObservationUnavailable
                 } else {
-                    DeliveryDeferralReason::NoEligibleNativeRoute
+                    OfferDeferralReason::NoEligibleRoute
                 };
-                worker
-                    .report_delivery_deferral(ReportDeliveryDeferralRequest {
-                        command_id: format!("worker-deferred:{}", offer.delivery_id),
-                        delivery_id: offer.delivery_id,
-                        reason: reason.into(),
-                        notice_retry_attempt: offer.notice_attempt,
-                        ..Default::default()
-                    })
-                    .await
-                    .map(|_| ())
+                reason.report(worker, offer).await
             }
             _ => Ok(()),
         },

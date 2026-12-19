@@ -285,7 +285,7 @@ matching late hook evidence for an admitted Delivery once, and rejects
 it for a Delivery without admission.
 
 An isolated Herdr session on Linux and macOS still accepted ordinary
-terminal input in the stock pane after the picker excluded it. The
+terminal input in the stock pane after the picker excluded it from seating. The
 candidate CLI refused work from that pane on both platforms. The
 previous CLI was also refused on Linux. A scripted App Server reused its
 native conversation ID and received a distinct verified launch and
