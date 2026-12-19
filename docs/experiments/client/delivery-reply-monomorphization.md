@@ -1,0 +1,189 @@
++++
+date = "2026-12-19"
+topic = "client"
+trial_kind = "size"
+title = "Share type-independent Delivery RPC retry work"
+status = "On hold"
+reason = "The release and dist symbol survey identifies a candidate. Implementation and paired measurements await review of the preregistration."
+revisit_when = "After review, compare the pinned Linux release and dist Azami builds and apply the registered size, build-cost, and correctness criteria."
++++
+
+# Share type-independent Delivery RPC retry work
+
+## Preregistration
+
+### Question and candidate
+
+Can a shared retry decision and delay reduce the linked Delivery RPC
+code in the dist executable? The earlier symbol survey found 8 symbols
+and 24,064 bytes in release and 4 symbols and 67,052 bytes in dist for the
+normalized `delivery_reply` closure group. A group can merge different
+closure sites, and inlining can move code to other groups. Treat these
+measurements as a lead, and establish a new baseline for this trial.
+[Release and dist symbol survey](../check/azami-release-monomorphization.md#mono-watch-profiles)
+
+At `packages/client/src/lib.rs:1275`, callers send typed RPC requests and
+receive a typed response or an Event ID. Try one split at
+`packages/client/src/lib.rs:2843`. Move the retry decision and delay out of
+`with_one_retry` into a concrete async helper taking the absolute deadline
+and whether the first result was `Unavailable`. Keep the typed await,
+response extraction, and optional second attempt in the existing generic
+wrapper. Retain the concrete deadline, call-options, and error helpers,
+and keep `delivery_rpc_error` as the Delivery classifier. Both Delivery
+and Worker observation already use `with_one_retry`, so verify both
+callers. Keep the generated stubs and public signatures. Use the current
+Rust types and add only the helper needed for sharing. Consider another
+standard-library type only when it expresses the behavior more clearly
+or makes the same boundary useful to other callers. Judge the change
+by emitted code and behavior. The compiler may inline the helper again.
+[Delivery caller](../../../packages/client/src/lib.rs#L1275)
+[Retry helper](../../../packages/client/src/lib.rs#L2843)
+
+### Behavior to preserve
+
+- Compute one deadline from the unary budget capped by the enclosing
+  invocation deadline. Both attempts use that deadline, including
+  `timeout_at` and the remaining timeout in the RPC call options.
+- Retry only `ClientError::Unavailable`, once, after the existing 25 ms
+  delay and only when the remaining budget exceeds that delay. Reuse the
+  original request, Command ID and connection generation. Preserve the
+  second result and cancellation behavior.
+- Preserve local `DeadlineExceeded`, the Delivery-specific RPC rejection
+  codes and recovery actions, and the existing fallback RPC mapping.
+  Preserve the observation caller's own error mapping and outcome.
+  Keep typed success responses and the empty Event ID refusal.
+- Preserve the single-attempt input admission path. Its missing or
+  uncertain response still requires reconciliation. Keep the separate
+  backoff path outside this change.
+
+### Inputs and commands
+
+Baseline A is clean `480a306634f11c607fc27ac4a575d4f75d457ba3`. Pin
+candidate B after review and record its exact commit and source diff
+before running the build. Use the locked checkout as the build fixture,
+with the same lockfile, workspace features, paths, target and arguments
+for A and B. Record each input commit, lockfile SHA-256, and the SHA-256
+and reported revision of every unstripped ELF. The candidate commit and
+binary digests are pending.
+
+Use one x86-64 GNU/Linux development host, Rust and Cargo 1.100.1, and
+mono-watch v0.1.1. Use the shared heavy-check queue with one isolated
+build at a time, eight Cargo jobs, a fixed CPU affinity across samples,
+cached dependency downloads and a fresh target for each build. Disable
+incremental compilation, compiler wrappers and extra Rust flags. Check
+available CPU and memory, disk space, kernel and tool versions and
+permission to count user-mode instructions. Record VM and CPU details,
+affinity, queue wait, colocated activity and load with each pair. Expect
+no competing heavy workload. Record deviations and withhold timing
+conclusions on pairs with materially different load.
+
+For each profile (`release` or `dist`), build the same executable with
+the workspace defaults, including Thin LTO and one codegen unit for
+dist. Set `CARGO_TARGET_DIR` to a new directory on the same build
+filesystem for every sample and use a primed Cargo source cache:
+
+```sh
+{
+    time -p env CARGO_INCREMENTAL=0 perf stat -x, -e instructions:u \
+        -o "$sample_perf_log" -- \
+        cargo build --locked --offline --profile "$profile" --timings \
+            -p azami --bin azami -j 8
+} > "$sample_build_log" 2>&1
+```
+
+Record whole-build user-mode retired instructions and elapsed wall
+seconds for this command. Keep Cargo unit timings for diagnosis. If
+the counter is unavailable, record that outcome and use the same Cargo
+command without perf for the size evidence. Time is descriptive for
+any cohort with incompatible counter or load conditions.
+
+Scan each executable with the
+[registered mono-watch command](../check/azami-release-monomorphization.md#mono-watch-profile-survey-conditions),
+using its revision, profile and fixed crate list from Cargo metadata.
+Keep the full JSON and compare by exact normalized group name within
+each profile. Count and sum bytes for `delivery_reply`, `with_one_retry`,
+and any new helper. Report individual groups, and report a subtotal
+only for distinct addresses when attribution can be established.
+An absent group can reflect inlining. Check callers and the new helper
+before treating a name change as a reduction. Record the ELF `.text`
+and file bytes. Compare normalized verification outputs and exit codes.
+Normalize only scratch paths, revision labels, and timestamps or reported
+durations outside the assertions.
+
+Run `cargo test --locked -p azami-client --lib` on both revisions outside
+the timed builds. With the same loopback RPC scenarios on both sides,
+check typed success for Bind and Event IDs, identical request data and
+one retry on Unavailable, insufficient retry budget, exhaustion of the
+original deadline, unchanged rejection classification, observation
+reporting, and no automatic retry of input admission. Reuse existing
+tests where they assert these outcomes. Register any needed fixture
+parameters and digest before running it, and run the same assertions on
+both revisions. Compare RPC counts, request IDs and error classifications
+directly.
+
+### Samples and decision rule
+
+Run one untimed baseline warm-up per profile to prime the download
+cache before measured builds. A sample is one fresh-target build and
+its resulting ELF. Collect two A/A pairs and three A/B pairs per
+profile in the order A/A, A/B, B/A, A/A, A/B. Keep each pair together
+in the queue and alternate the order of the two profiles across rounds.
+Reread the first baseline and candidate ELF in each profile with
+mono-watch and require identical JSON per ELF. These repeated reads
+check the analyzer. The fresh A/A builds measure build variation.
+
+Allow up to 100 minutes of execution per profile, excluding waiting for
+the shared queue, and up to 12 minutes per build. Keep all attempted
+pairs, including failed, interrupted and invalid runs. If a sample is
+interrupted or has mismatched inputs or competing heavy load, record the
+reason and repeat the full pair once within the budget. Stop on a
+correctness regression or unexplained A/A output or size difference.
+Record an incomplete cohort as inconclusive. Report the pair values,
+median paired differences, and largest absolute A/A difference per
+metric and profile. The sample supports a local size decision and
+descriptive build-cost comparisons. Runtime RPC latency and other
+compilers or platforms are outside the claim.
+
+Adopt only if the behavior checks pass, all three dist pairs save at
+least 8 KiB of `.text` and exceed the largest dist A/A size difference,
+and release `.text` does not grow beyond its A/A spread in any pair.
+The 8 KiB floor is a practical whole-binary gain for adding the helper,
+about one eighth of the earlier dist group. Check the changed symbol
+groups and emitted callers for evidence that the retry work is shared.
+Treat a shift in named attribution alone as inconclusive.
+
+A build-instruction increase across all three pairs in either profile
+that exceeds both its A/A spread and 1% of the paired baseline is a
+reason to leave the change on hold. If instructions are unavailable,
+leave build cost unresolved and report any wall-time tradeoff separately.
+A consistent wall-time regression beyond both A/A spread and 5% in
+comparable load conditions also leaves the change on hold pending
+explanation. Smaller differences or mixed signs are inconclusive. Do
+not adopt on copy counts, line counts, or build time alone.
+
+Preserve sample logs, ELF hashes, scan JSON, fixture details and the
+attempt journal in durable evidence storage. Record the manifest SHA-256
+and access instructions here, then verify that the trial's temporary
+processes and build artifacts were cleaned up.
+
+## Conditions
+
+Actual machine conditions and candidate revision are pending.
+
+## Results
+
+Not measured. No candidate implementation, build, or sample exists for
+this trial. No raw records or digests have been created.
+
+## Decision
+
+On hold pending review of the preregistration. The earlier profile
+survey gives a source lead. Machine dependence for the proposed change
+is undetermined.
+
+## Revisit conditions
+
+After preregistration review, freeze the one candidate and run the
+matched Linux release and dist Azami builds above. Apply the registered
+`.text` threshold, A/A spread, build-cost checks and unchanged RPC
+behavior before deciding whether to adopt.
