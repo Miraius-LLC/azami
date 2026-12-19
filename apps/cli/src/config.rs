@@ -12,7 +12,8 @@ use azami_config::{
     CLIENT_TOKEN_ENV, ConfigError, ConfigExplanation, ConfigFile, CredentialScope, CredentialStore,
     CredentialTarget, Environment, Execution, ExplainedSetting, ExplainedSource, Invocation,
     PublicValue, ResolveInputs, SYSTEM_CONFIG_PATH, SourceKind, SystemConfig, UserConfig,
-    diagnostic_path, load_repository_config, load_system_config, load_user_config, resolve, user_home_from,
+    diagnostic_path, load_repository_config, load_system_config, load_user_config, resolve,
+    user_home_from,
 };
 use azami_i18n::{
     ConfiguredLanguage, LanguageSource, ResolvedLanguage, resolve_native_language_with_source,
