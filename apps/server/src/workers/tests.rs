@@ -4283,29 +4283,60 @@ async fn member_discovery_rejects_observation_changes_during_storage_read() {
 
 #[tokio::test]
 async fn deferred_capacity_burst_recovers_once_on_the_same_connection() {
-    deferred_capacity_burst("sqlite://:memory:", false, 7, false).await;
+    deferred_capacity_burst("sqlite://:memory:", false, 7, RecoveryCompletion::Normal).await;
 }
 
 #[tokio::test]
 async fn deferred_successor_without_outcome_does_not_block_the_same_connection() {
-    deferred_capacity_burst("sqlite://:memory:", true, 7, false).await;
+    deferred_capacity_burst("sqlite://:memory:", true, 7, RecoveryCompletion::Normal).await;
 }
 
 #[tokio::test]
 async fn deferred_candidates_after_a_completed_page_are_not_stranded() {
-    deferred_capacity_burst("sqlite://:memory:", false, 39, false).await;
+    deferred_capacity_burst("sqlite://:memory:", false, 39, RecoveryCompletion::Normal).await;
 }
 
 #[tokio::test]
 async fn deferred_ready_commit_survives_check_expiry_on_the_same_connection() {
-    deferred_capacity_burst("sqlite://:memory:", false, 7, true).await;
+    deferred_capacity_burst(
+        "sqlite://:memory:",
+        false,
+        7,
+        RecoveryCompletion::ExpireCheck,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn sqlite_recovery_cancellation_waits_for_the_node_gate() {
+    deferred_capacity_burst(
+        "sqlite://:memory:",
+        false,
+        7,
+        RecoveryCompletion::Disconnect,
+    )
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable PostgreSQL service"]
+async fn postgres_recovery_cancellation_waits_for_the_node_gate() {
+    let url = azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_URL").unwrap();
+    deferred_capacity_burst(&url, false, 7, RecoveryCompletion::Disconnect).await;
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RecoveryCompletion {
+    Normal,
+    ExpireCheck,
+    Disconnect,
 }
 
 async fn deferred_capacity_burst(
     database_url: &str,
     leave_first_unresolved: bool,
     task_count: usize,
-    expire_during_commit: bool,
+    completion: RecoveryCompletion,
 ) {
     use azami_application::{InitialSeating, RunCommand, SeatingCommand};
     use azami_formation::{
@@ -4329,10 +4360,15 @@ async fn deferred_capacity_burst(
             },
         )
     };
-    let node = "deferred-capacity-node";
+    let suffix = if completion == RecoveryCompletion::Disconnect {
+        "-disconnect"
+    } else {
+        ""
+    };
+    let node = &format!("deferred-capacity-node{suffix}");
     let origin = "https://deferred-capacity.example";
-    let pairing = digest("deferred-capacity-pairing-fixture");
-    let credential = digest("deferred-capacity-fixture");
+    let pairing = digest(&format!("deferred-capacity-pairing-fixture{suffix}"));
+    let credential = digest(&format!("deferred-capacity-fixture{suffix}"));
     assert!(
         storage
             .create_worker_pairing(node, origin, &pairing, Duration::from_secs(60))
@@ -4348,7 +4384,7 @@ async fn deferred_capacity_burst(
     );
 
     let before = make_transport();
-    let run = RunId("deferred-capacity-run".into());
+    let run = RunId(format!("deferred-capacity-run{suffix}"));
     let member = MemberId("coordinator-member".into());
     let role = RoleId("lead".into());
     let binding = SeatBinding {
@@ -4364,7 +4400,7 @@ async fn deferred_capacity_burst(
         .start_with_seating(
             &SeatingCommand {
                 run: &run,
-                command_id: "deferred-capacity-start",
+                command_id: &format!("deferred-capacity-start{suffix}"),
                 occurred_at: 1,
                 actor: &operator,
             },
@@ -4446,7 +4482,7 @@ id = 'lead'
     };
     let _subscription = connect(generation, true);
     for i in 0..task_count {
-        let command = format!("burst-{i}");
+        let command = format!("burst{suffix}-{i}");
         let delivery = DeliveryId(format!("delivery:{command}"));
         before
             .lifecycle
@@ -4464,7 +4500,7 @@ id = 'lead'
                     binding: binding.clone(),
                 },
                 Task {
-                    id: TaskId(format!("task:{i}")),
+                    id: TaskId(format!("task:{i}{suffix}")),
                     member: member.clone(),
                     summary: format!("Task {i}"),
                     touching: vec![],
@@ -4481,7 +4517,7 @@ id = 'lead'
                     node,
                     &DeliveryCommand {
                         delivery: &delivery,
-                        command_id: &format!("defer-{i}"),
+                        command_id: &format!("defer{suffix}-{i}"),
                         occurred_at: 3,
                     },
                     generation,
@@ -4497,7 +4533,7 @@ id = 'lead'
                     node,
                     &DeliveryCommand {
                         delivery: &delivery,
-                        command_id: &format!("received-{i}"),
+                        command_id: &format!("received{suffix}-{i}"),
                         occurred_at: 3,
                     },
                     None,
@@ -4617,7 +4653,53 @@ id = 'lead'
                 )
                 .await
         };
-        if expire_during_commit && i == 0 {
+        if completion == RecoveryCompletion::Disconnect {
+            let gate = before.connections.authorization_gate(node);
+            let guard = gate.lock().await;
+            let mut observations = before
+                .connections
+                .recovery_observations(node, generation)
+                .unwrap();
+            let committed = Arc::new(tokio::sync::Notify::new());
+            let resume = Arc::new(tokio::sync::Notify::new());
+            *before.connections.recovery_commit_pause.lock().unwrap() =
+                Some((Arc::clone(&committed), resume));
+            let mut recovery = Box::pin(complete());
+            tokio::time::timeout(Duration::from_secs(5), async {
+                tokio::select! {
+                    result = &mut recovery => panic!("recovery completed before cancellation: {result:?}"),
+                    () = committed.notified() => {}
+                }
+            }).await.unwrap();
+            drop(recovery);
+            assert!(before.connections.renew(node, generation).is_err());
+            assert!(
+                observations.has_changed().is_ok(),
+                "the gate retains the generation"
+            );
+            let events = storage.read_run_events(&run).await.unwrap();
+            assert_eq!(
+                events
+                    .iter()
+                    .filter(|event| matches!(
+                        event.entry.event.transition,
+                        RunTransition::RegisterDeliverySuccessor { .. }
+                    ))
+                    .count(),
+                1
+            );
+            drop(guard);
+            assert!(
+                tokio::time::timeout(Duration::from_secs(5), observations.changed())
+                    .await
+                    .unwrap()
+                    .is_err()
+            );
+            assert_eq!(storage.read_run_events(&run).await.unwrap(), events);
+            reader.retire().await.unwrap();
+            return;
+        }
+        if completion == RecoveryCompletion::ExpireCheck && i == 0 {
             let committed = Arc::new(tokio::sync::Notify::new());
             let resume = Arc::new(tokio::sync::Notify::new());
             *before.connections.recovery_commit_pause.lock().unwrap() =
@@ -4955,7 +5037,7 @@ id = 'lead'
 #[ignore = "requires a disposable PostgreSQL service"]
 async fn postgres_deferred_capacity_burst_recovers_once() {
     let url = azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_URL").unwrap();
-    deferred_capacity_burst(&url, false, 7, false).await;
+    deferred_capacity_burst(&url, false, 7, RecoveryCompletion::Normal).await;
 }
 
 #[tokio::test]
