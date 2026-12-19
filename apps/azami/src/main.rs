@@ -2946,7 +2946,15 @@ async fn run_worker(
                     .await;
             }
             #[cfg(any(target_os = "macos", target_os = "linux"))]
-            let _owned_relay = owned_worker::start(&receipt_socket, native_host);
+            let _owned_relay = owned_worker::start(
+                &receipt_socket,
+                native_host,
+                |_, _, mut tool, _| async move {
+                    // Until scoped dispatch is installed, the first tool
+                    // request closes the verified stream.
+                    let _ = tokio::io::AsyncReadExt::read_u8(&mut tool).await;
+                },
+            );
             #[cfg(unix)]
             let (active, generation) =
                 tokio::sync::watch::channel::<Option<azami_client::ConnectedWorker>>(None);

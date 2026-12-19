@@ -73,6 +73,7 @@ impl Launches {
             launches: self,
             pane: pane.clone(),
             launch,
+            live: watch::channel(true).0,
         })
     }
 }
@@ -81,10 +82,12 @@ struct Registration<'a> {
     launches: &'a Launches,
     pane: TargetId,
     launch: OwnedLaunch,
+    live: watch::Sender<bool>,
 }
 
 impl Drop for Registration<'_> {
     fn drop(&mut self) {
+        self.live.send_replace(false);
         self.launches.panes.send_if_modified(|panes| {
             if panes.get(&self.pane.0) != Some(&self.launch) {
                 return false;
@@ -225,17 +228,24 @@ impl HerdrWorkerHost {
     /// from the MCP adapter after initialization on the provider's stdio.
     /// The launch ID and provider PID are claims until the kernel peer,
     /// process ancestry, session and Herdr foreground checks agree.
+    /// After its ACK, the dispatcher is the only tool stream reader. It
+    /// must keep its work within the dispatch future. Loss of the owner
+    /// drops that future and closes its stream.
     ///
     /// # Errors
     /// The selected pane, process chain or connections could not be verified.
-    pub async fn track_owned_codex(
+    pub async fn track_owned_codex<F>(
         &self,
         pane: &TargetId,
         id: [u8; 16],
         provider_pid: u32,
         mut owner: UnixStream,
         mut tool: UnixStream,
-    ) -> Result<(), HostUnavailable> {
+        dispatch: impl FnOnce(UnixStream, watch::Receiver<bool>) -> F + Send,
+    ) -> Result<(), HostUnavailable>
+    where
+        F: std::future::Future<Output = ()> + Send,
+    {
         if !self.owned.enabled.load(Ordering::Acquire) {
             return Err(HostUnavailable);
         }
@@ -260,7 +270,7 @@ impl HerdrWorkerHost {
         {
             return Err(HostUnavailable);
         }
-        let _registration = launches.publish(
+        let registration = launches.publish(
             pane,
             OwnedLaunch {
                 provider: OwnedLaunchProvider::Codex,
@@ -269,23 +279,29 @@ impl HerdrWorkerHost {
             peers.owner,
             peers.uid,
         )?;
-        timeout(CHECK_BUDGET, owner.write_all(&[1]))
-            .await
-            .map_err(|_| HostUnavailable)?
-            .map_err(|_| HostUnavailable)?;
+        timeout(CHECK_BUDGET, async {
+            owner.write_all(&[1]).await?;
+            tool.write_all(&[1]).await
+        })
+        .await
+        .map_err(|_| HostUnavailable)?
+        .map_err(|_| HostUnavailable)?;
         let mut owner_frame = [0];
-        let mut tool_frame = [0];
+        let dispatch = dispatch(tool, registration.live.subscribe());
+        tokio::pin!(dispatch);
         loop {
             tokio::select! {
                 biased;
-                _ = owner.read(&mut owner_frame) => return Ok(()),
-                _ = tool.read(&mut tool_frame) => return Ok(()),
+                _ = owner.read(&mut owner_frame) => break,
                 valid = async {
                     sleep(RECHECK_INTERVAL).await;
                     foreground().await == Some(herdr) && peers.current()
-                } => if !valid { return Ok(()) },
+                } => if !valid { break },
+                () = &mut dispatch => break,
             }
         }
+        drop(registration);
+        Ok(())
     }
 }
 
@@ -304,13 +320,21 @@ mod tests {
 
     #[test]
     fn owned_process_fixture() {
-        use std::io::Read as _;
+        use std::io::{Read as _, Write as _};
 
         let Some(path) = std::env::var_os("OWNED_TEST_TOOL_SOCKET") else {
             return;
         };
         if std::env::var_os("OWNED_TEST_TOOL_PROCESS").is_some() {
             let mut tool = std::os::unix::net::UnixStream::connect(path).unwrap();
+            let mut received = [0];
+            if tool.read(&mut received).unwrap() == 1 {
+                assert_eq!(received, [1]);
+                tool.write_all(b"request").unwrap();
+                let mut reply = [0; 5];
+                tool.read_exact(&mut reply).unwrap();
+                assert_eq!(&reply, b"reply");
+            }
             assert_eq!(tool.read(&mut [0]).unwrap(), 0);
             return;
         }
@@ -388,9 +412,27 @@ mod tests {
                 .unwrap();
             let (mut owner, worker) = UnixStream::pair().unwrap();
             let host = Arc::clone(&host);
+            let (exchanged, exchange) = tokio::sync::oneshot::channel();
+            let (revocation, revoked) = tokio::sync::oneshot::channel();
             let mut task = tokio::spawn(async move {
-                host.track_owned_codex(&TargetId(pane.into()), [1; 16], provider_pid, worker, tool)
-                    .await
+                host.track_owned_codex(
+                    &TargetId(pane.into()),
+                    [1; 16],
+                    provider_pid,
+                    worker,
+                    tool,
+                    async move |mut tool, live| {
+                        assert!(*live.borrow());
+                        revocation.send(live).unwrap();
+                        let mut request = [0; 7];
+                        tool.read_exact(&mut request).await.unwrap();
+                        assert_eq!(&request, b"request");
+                        tool.write_all(b"reply").await.unwrap();
+                        exchanged.send(()).unwrap();
+                        std::future::pending::<()>().await;
+                    },
+                )
+                .await
             });
             if pane == "verified" && !other_session {
                 tokio::select! {
@@ -398,8 +440,14 @@ mod tests {
                     acknowledgement = owner.read_u8() => assert_eq!(acknowledgement.unwrap(), 1),
                 }
                 assert_eq!(observations.borrow_and_update()[pane].id, [1; 16]);
+                timeout(Duration::from_secs(5), exchange)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                let mut live = revoked.await.unwrap();
                 drop(owner);
                 assert!(task.await.unwrap().is_ok());
+                assert!(!*live.borrow_and_update());
                 observations.changed().await.unwrap();
             } else {
                 assert!(task.await.unwrap().is_err());

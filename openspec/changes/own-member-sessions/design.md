@@ -101,9 +101,12 @@ knows the provider conversation and has confirmed the MCP connection.
 The Worker checks both kernel peers, their process generations and
 executable identities, the provider's ancestry, the shared process session,
 and the launcher's foreground membership at the configured Herdr endpoint.
-Both sockets carry lifetime signals. They carry no credentials or Task
-operations. Break either connection or lose the verified pane to withdraw
-the observation. A launcher process cannot register again after withdrawal.
+The Worker acknowledges both sockets after verification. The launcher
+socket carries lifetime signals. The dispatcher owns the verified tool
+socket after that ACK and carries the typed requests and replies on it.
+Neither socket carries a Server credential. Break either connection or
+lose the verified pane to withdraw the observation and close the dispatcher.
+A launcher process cannot register again after withdrawal.
 
 Generate a fresh nonreusable launch ID. Publish it with the provider kind
 in the existing opaque session identity. Keep the conversation ID in the
