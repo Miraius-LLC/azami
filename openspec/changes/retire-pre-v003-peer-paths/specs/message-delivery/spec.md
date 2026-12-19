@@ -10,9 +10,14 @@ input when an earlier outcome is unknown.
 
 #### Scenario: An offer cannot authorize input
 
-- **WHEN** an offer is unfenced, its generation or destination is stale, or its admission has not been recorded
-- **THEN** the Worker does not input its contents
-- **AND** the attempt is not reported as a successful handoff
+- **WHEN** the Worker receives an unfenced native offer or detects a stale generation or destination
+- **THEN** it makes no Bind or BeginDeliveryInput call and does not dispatch to the provider
+- **AND** the Ledger records no new admission
+
+#### Scenario: Input admission is not recorded
+
+- **WHEN** an eligible fenced offer cannot obtain committed admission
+- **THEN** the Worker does not dispatch to the provider or report a successful handoff
 
 #### Scenario: A new generation recovers an earlier Delivery
 
@@ -34,7 +39,7 @@ simple deferrals SHALL remain readable.
 
 - **WHEN** recovery or a cancellation notice is due
 - **THEN** a matching Worker with current destination evidence can receive the eligible offer
-- **AND** missing or changed evidence does not permit input to a stale destination
+- **AND** missing capabilities or ineligible destination evidence do not produce a new reservation or input-capable offer for that route
 - **AND** manual continuation and correlation of already accepted input remain available
 
 #### Scenario: Payload exceeds the native route limit

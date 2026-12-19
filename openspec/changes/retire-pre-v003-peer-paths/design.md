@@ -49,16 +49,20 @@ before its body is returned.
 
 ### Check for the overview where its data is required (F)
 
-Full status using the overview requires both the existing compatibility
-signal and the corresponding response. Apply the rule at the owning read
-boundary, covering shared and independent calls that consume the full
-overview. In
-[the client status read](../../../packages/client/src/lib.rs), the
-recipient-only response already has a separate field contract. Preserve
-that contract and any narrow identity lookup with no overview consumer.
-A current overview can have limited visibility or unavailable
-observation. Requiring populated rows or treating a missing overview as
-an empty Team would change those meanings.
+| Status consumer | Compatibility and response checks |
+| --- | --- |
+| Independent full status, including Operator and supported non-Unix calls | Require the overview capability from the existing Handshake and the overview field in the status response. |
+| Shared full status for a seated Unix caller | Use the existing Prepare/Execute route contract. Require the overview field in the Execute status result for the prepared scope. The shared route carries its own compatibility signal. |
+| Recipient-only lookup | Require the recipient field under the existing scope rules. |
+| Operator Team name-to-ID lookup | Keep the existing requested-name and returned-ID validation. The overview is unused. |
+
+Keep each check at its consumer or route boundary. The independent
+[client status read](../../../packages/client/src/lib.rs) also serves
+narrow requests. The
+[shared entry](../../../apps/server/src/workers/formation_entry.rs) uses
+its existing Prepare and Execute exchange without an extra Handshake.
+A present overview can describe limited visibility, no current
+observation, a stale observation, or a closed Team.
 
 ### Validate supplied seating intent before mutation (G)
 
@@ -74,24 +78,34 @@ change the identity used for replay.
 
 ### Match capabilities to native input (H1–H3)
 
-Use the existing Worker negotiation and Subscribe checks for the actual
-mode. Verify the advertised capability set separately for each native
-input route. Offers, input admission, and fenced reoffer are required
-where the route uses them. Recovery, cancellation, and payload-size
-handling must have their current capabilities wherever those behaviors
-are used. Refuse an unsupported native mode before an offer can lead to
-input. A generation or an observation alone never establishes input
-authority. A global minimum for all Worker connections would exclude
-observation-only or manual connections.
+Use the existing native-input connect path and advertised capabilities.
+The common Subscribe checks the authenticated Node, current generation,
+and existing readiness and subscription conditions. It also serves Unix
+connections that only forward Receipts, including observation-only and
+no-observation connections. Their negotiated observation and heartbeat
+remain available. Windows generation-only continues without Subscribe.
+The existing wire request is enough to open the common stream.
 
-At the [Server Worker boundary](../../../apps/server/src/workers.rs)
-and [offer registry](../../../apps/server/src/workers/registry.rs), use
-the negotiated generation to reserve and deliver the fenced offer. Keep
-the generation check at input admission and keep recovery tied to the
-already recorded outcome. A missing capability cannot justify an
-unfenced offer or reclassifying a required recovery, cancellation, or
-size outcome into a legacy success. Existing destination checks, receipt
-correlation and simple deferral remain relevant even with matching peers.
+Before reserving or dispatching native input, check the destination and
+the negotiated capabilities for the current generation at the
+[Server admission and Bind boundary](../../../apps/server/src/workers.rs)
+and [offer registry](../../../apps/server/src/workers/registry.rs).
+Native input requires offers, input admission, and fenced reoffer
+support. A native route that calls Bind also requires Delivery Receipt
+capability, which the Bind RPC checks on the current generation.
+Recovery, cancellation notices, and payload-size handling check their
+own existing capabilities where used. Missing support on one route
+leaves the common stream and unrelated eligible routes available.
+
+On Server-side incompatibility, keep the existing typed refusal or
+reasoned deferral and make no new native reservation or input-capable
+offer for that attempt. At the Worker offer boundary, discard a
+non-fenced or otherwise ineligible native offer before Bind,
+BeginDeliveryInput, or provider dispatch. No new admission is recorded.
+Keep the generation check and commit-before-input order for eligible
+offers. Recovery and valid late Receipt forwarding remain tied to the
+original attempt and Receipt ID, including after a Receipt-only reconnect
+without native input capability.
 
 ### Keep reader gates and retire only old-reader write substitutions (K)
 

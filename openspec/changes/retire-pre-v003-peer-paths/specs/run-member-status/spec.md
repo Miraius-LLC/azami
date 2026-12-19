@@ -2,15 +2,30 @@
 
 ### Requirement: Preserve baseline compatibility
 
-Current full status reads that consume the overview SHALL require
-`formation.run-member-status` and the overview field. Base status fields
-and stored records SHALL retain their meanings. Recipient-only reads SHALL
-use the recipient field and SHALL NOT require a full overview.
+Independent full status SHALL check the existing Handshake for
+`formation.run-member-status` and require the response's overview field.
+Shared full status SHALL require the overview field through its existing
+Prepare/Execute route contract, without an extra Handshake. Recipient-only
+reads SHALL validate the recipient field. Operator Team name resolution
+SHALL retain its existing name and ID checks. Stored records and base
+status fields SHALL retain their meanings.
 
-#### Scenario: Full status peer support is missing
+#### Scenario: An independent full status peer lacks support
 
-- **WHEN** a full status read needs the overview and the peer lacks the capability or omits the field
+- **WHEN** an independent full status read needs the overview and the peer lacks the capability or omits the field
 - **THEN** the read returns typed protocol incompatibility without rendering a reduced status as success
+
+#### Scenario: A seated Unix caller reads shared full status
+
+- **WHEN** a current Prepare/Execute route supplies the overview for the selected scope
+- **THEN** the read succeeds without requiring the independent capability in Prepare or adding a Handshake
+- **AND** a missing overview in Execute returns typed protocol incompatibility
+
+#### Scenario: An Operator resolves a Team name
+
+- **WHEN** the independent lookup only resolves a Team name to its ID
+- **THEN** the requested name and returned ID remain subject to the existing checks
+- **AND** a missing overview does not prevent a successful lookup
 
 #### Scenario: Current status has limited evidence or visibility
 
