@@ -5619,7 +5619,9 @@ mod worker_connection {
                 ("task list", 7, 2),
                 ("member show", 9, 3),
                 ("team show", 5, 2),
-                ("team show --operator", 1, 1),
+                // A registered Client is verified on negotiation and at the
+                // ordinary read boundary. Neither lookup opens a Ledger transaction.
+                ("team show --operator", 3, 1),
                 ("task wait", 14, 5),
             ];
             if keep_active {
