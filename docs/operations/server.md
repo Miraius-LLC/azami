@@ -148,10 +148,13 @@ preserve Team data, registered credentials, and retired bootstrap history.
    migration at the approved deployment Ledger. After it succeeds,
    start the candidate and verify readiness and authenticated access.
 
-To roll back the migration, stop the candidate and restore the final
-pre-migration backup. Restart the old build with its original launch
-configuration and the restored Ledger. Reconcile writes after the backup
-cutoff using the [restore procedure](#restore-a-ledger-backup).
+Follow [Restore a Ledger backup](#restore-a-ledger-backup) for the
+entire rollback. Stop the candidate Server and Workers and suspend
+automatic restarts before restoring the final pre-migration backup.
+Keep Workers disconnected while checking readiness with the old build
+and its original launch configuration on the restored Ledger. Compare
+Command IDs and receiver-side evidence for writes after the backup cutoff.
+Reconnect Workers only after the restore procedure's conditions are met.
 
 #### Prepare the code-only Server configuration
 
