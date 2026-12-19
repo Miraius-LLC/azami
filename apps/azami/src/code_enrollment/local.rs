@@ -217,17 +217,12 @@ impl<K: CredentialKeyring> LocalStores<'_, K> {
             let target = CredentialTarget::new(self.origin, scope)?;
             #[cfg(not(windows))]
             self.check_promotion(&target, &secret, scope)?;
-            match scope {
-                #[cfg(not(windows))]
-                CredentialScope::Client => {
-                    self.store.save_client(self.origin, secret.clone())?;
-                }
-                #[allow(unreachable_patterns)]
-                _ => {
-                    self.store
-                        .save_enrollment(&target, Ok(secret.clone()))
-                        .map_err(|error| enrollment_save_error(error, scope))?;
-                }
+            if cfg!(not(windows)) && scope == CredentialScope::Client {
+                self.store.save_client(self.origin, secret.clone())?;
+            } else {
+                self.store
+                    .save_enrollment(&target, Ok(secret.clone()))
+                    .map_err(|error| enrollment_save_error(error, scope))?;
             }
             if !self.selects(scope, &secret)? {
                 return Err(LocalError::Store.into());

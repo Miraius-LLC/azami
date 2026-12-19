@@ -671,11 +671,12 @@ impl<K: CredentialKeyring> CredentialStore<K> {
         }
 
         #[cfg(windows)]
-        return self
-            .keyring
-            .read(target)?
-            .map(|secret| resolved(secret, CredentialSource::Keyring))
-            .transpose();
+        {
+            self.keyring
+                .read(target)?
+                .map(|secret| resolved(secret, CredentialSource::Keyring))
+                .transpose()
+        }
 
         #[cfg(not(windows))]
         {
