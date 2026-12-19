@@ -156,14 +156,17 @@ impl Fixture {
             .kill_on_drop(true)
             .spawn()
             .unwrap();
-        let readiness = timeout(Duration::from_secs(10), async {
+        let probe = async {
             while !ready(health_address).await {
-                if let Some(status) = server.try_wait().unwrap() {
-                    return Err(status);
-                }
                 sleep(Duration::from_millis(50)).await;
             }
-            Ok(())
+        };
+        let readiness = timeout(Duration::from_secs(10), async {
+            tokio::select! {
+                biased;
+                status = server.wait() => Err(status.expect("wait for fixture Server")),
+                () = probe => Ok(()),
+            }
         })
         .await;
         if !matches!(readiness, Ok(Ok(()))) {
