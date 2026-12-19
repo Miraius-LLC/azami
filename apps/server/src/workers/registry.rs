@@ -738,7 +738,7 @@ impl WorkerConnections {
             let PaneView::Current(pane) = projection.pane(&binding.pane_id) else {
                 return None;
             };
-            let launch = pane.observation.owned_launch.as_ref()?;
+            let launch = pane.observation.owned_codex()?;
             (binding.session_id == launch.session())
                 .then(|| (generation.to_owned(), pane.revision.opaque_token()))
         })
@@ -830,7 +830,25 @@ impl WorkerConnections {
             observations.extend(node.projection.panes().filter_map(|pane| {
                 let observation = &pane.observation;
                 if observation.owned_launch.is_some() {
-                    return None;
+                    let launch = observation.owned_codex().filter(|_| current)?;
+                    return Some(PickerPaneObservation {
+                        node_id: node_id.clone(),
+                        pane: ObservedPane {
+                            pane_id: observation.pane_id.clone(),
+                            label: observation.label.clone(),
+                            session: ObservedSession {
+                                session_id: launch.session(),
+                                agent_runtime_id: Some(launch.runtime().into()),
+                                ..Default::default()
+                            }
+                            .into(),
+                            ..Default::default()
+                        }
+                        .into(),
+                        freshness: freshness.into(),
+                        binding_revision: Some(pane.revision.opaque_token()),
+                        ..Default::default()
+                    });
                 }
                 Some(PickerPaneObservation {
                     node_id: node_id.clone(),
@@ -879,6 +897,14 @@ impl WorkerConnections {
             match node.projection.pane(&binding.pane_id) {
                 PaneView::Current(_) if !node.has_live_connection(now) => {
                     return Err(SeatingBindingRejection::ObservationStale);
+                }
+                PaneView::Current(pane) if pane.observation.owned_launch.is_some() => {
+                    if !pane.observation.owned_codex().is_some_and(|launch| {
+                        binding.session_id == launch.session()
+                            && pane.revision.opaque_token() == *expected
+                    }) {
+                        return Err(SeatingBindingRejection::SelectionChanged);
+                    }
                 }
                 PaneView::Current(pane) if !pane.observation.can_seat_or_deliver() => {
                     return Err(SeatingBindingRejection::IdentityPending);
@@ -2307,15 +2333,75 @@ mod tests {
                     .is_none()
             );
         }
+        let binding = SeatBinding {
+            node_id: "node".into(),
+            pane_id: "pane".into(),
+            session_id,
+        };
+        let old = connections.owned_revision(&binding).unwrap().1;
+        assert_eq!(
+            connections.check_seating_bindings(&[(binding.clone(), old.clone())]),
+            Ok(())
+        );
         send("current", 2, Report::PaneRemovedId("pane".into())).unwrap();
         assert_eq!(
             send("current", 1, snapshot(owned)).unwrap_err().code,
             ErrorCode::Aborted,
         );
-        assert!(matches!(
-            connections.nodes()["node"].projection.pane("pane"),
-            PaneView::Unavailable,
-        ));
+        assert!(connections.picker_observations().is_empty());
+        assert!(connections.owned_revision(&binding).is_none());
+        assert!(
+            connections
+                .check_seating_bindings(&[(binding.clone(), old.clone())])
+                .is_err()
+        );
+
+        let replacement_id = "5c87d0b41f0a4b4ab14f319034f03a1f";
+        let replacement = SeatBinding {
+            session_id: format!("owned:codex:{replacement_id}"),
+            ..binding.clone()
+        };
+        let replacement_observation = snapshot(ObservedSession {
+            session_id: replacement.session_id.clone(),
+            agent_runtime_id: Some("codex".into()),
+            owned_launch: OwnedLaunchObservation {
+                launch_id: replacement_id.into(),
+                provider: OwnedLaunchProvider::Codex.into(),
+                ..Default::default()
+            }
+            .into(),
+            ..Default::default()
+        });
+        send("current", 3, replacement_observation.clone()).unwrap();
+        let fresh = connections.owned_revision(&replacement).unwrap().1;
+        assert_ne!(fresh, old);
+        assert!(
+            connections
+                .check_seating_bindings(&[(binding, fresh.clone())])
+                .is_err()
+        );
+        assert!(
+            connections
+                .check_seating_bindings(&[(replacement.clone(), old)])
+                .is_err()
+        );
+        assert_eq!(
+            connections.check_seating_bindings(&[(replacement.clone(), fresh.clone())]),
+            Ok(())
+        );
+        connect("next", true);
+        assert!(connections.picker_observations().is_empty());
+        assert!(
+            connections
+                .check_seating_bindings(&[(replacement, fresh)])
+                .is_err()
+        );
+        assert_eq!(
+            send("current", 4, replacement_observation)
+                .unwrap_err()
+                .code,
+            ErrorCode::FailedPrecondition
+        );
     }
 
     #[tokio::test]

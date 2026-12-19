@@ -294,7 +294,8 @@ async fn run_invocation(
             &invocation.command,
             Ok(Some(Command::Agent {
                 action: azami_cli::AgentCommand::Run {
-                    runtime: azami_cli::ManagedAgentRuntime::Codex
+                    runtime: azami_cli::ManagedAgentRuntime::Codex,
+                    ..
                 }
             }))
         );
@@ -1367,23 +1368,50 @@ async fn run_command(
             action:
                 azami_cli::AgentCommand::Run {
                     runtime: azami_cli::ManagedAgentRuntime::Claude,
+                    team,
+                    member: _,
                 },
-        } => managed_claude::run()
-            .await
-            .map_err(|error| Failure::AgentLaunch {
-                diagnostic: error.to_string(),
-            }),
+        } => {
+            if team.is_some() {
+                return Err(Failure::InvalidArguments);
+            }
+            managed_claude::run()
+                .await
+                .map_err(|error| Failure::AgentLaunch {
+                    diagnostic: error.to_string(),
+                })
+        }
         #[cfg(any(target_os = "macos", target_os = "linux", windows))]
         Command::Agent {
             action:
                 azami_cli::AgentCommand::Run {
                     runtime: azami_cli::ManagedAgentRuntime::Codex,
+                    #[cfg(unix)]
+                    team,
+                    #[cfg(unix)]
+                    member,
                 },
-        } => owned_codex::run(json)
+        } => {
+            #[cfg(unix)]
+            let selection = azami_client::formation_entry::FormationEntryActor {
+                team_id: team.unwrap_or_default(),
+                member_id: member.unwrap_or_default(),
+                ..Default::default()
+            };
+            #[cfg(unix)]
+            if json && !selection.team_id.is_empty() {
+                return Err(Failure::InvalidArguments);
+            }
+            owned_codex::run(
+                json,
+                #[cfg(unix)]
+                selection,
+            )
             .await
             .map_err(|error| Failure::AgentLaunch {
                 diagnostic: error.to_string(),
-            }),
+            })
+        }
         Command::Help { .. } => Err(Failure::InvalidArguments),
         Command::Hooks {
             action: azami_cli::HooksCommand::Install { agent },

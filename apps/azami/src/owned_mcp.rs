@@ -127,7 +127,7 @@ impl MemberTools {
                 pane_id: pane_id.clone(),
                 session_id: session_id.clone(),
                 payload_digest: intent.payload_digest().to_vec(),
-                owned_actor: selection.into(),
+                owned_actor: selection.clone().into(),
                 owned_generation: generation.clone(),
                 ..Default::default()
             })
@@ -139,6 +139,8 @@ impl MemberTools {
         if seat.team_id.is_empty()
             || seat.member_id.is_empty()
             || seat.placement_event_id.is_empty()
+            || (!selection.team_id.is_empty() && seat.team_id != selection.team_id)
+            || (!selection.member_id.is_empty() && seat.member_id != selection.member_id)
         {
             return Err(Rejection::Unavailable);
         }
@@ -338,6 +340,10 @@ mod unix {
             provider_pid: u32,
             provider_image: (u64, u64),
             epoch: &'a str,
+            #[serde(skip_serializing_if = "str::is_empty")]
+            team: &'a str,
+            #[serde(skip_serializing_if = "str::is_empty")]
+            member: &'a str,
         },
         Tool {
             key: &'a [u8; 32],
@@ -608,11 +614,23 @@ pub(crate) struct Launch {
     epoch: String,
     executable: std::path::PathBuf,
     image: (u64, u64),
+    selection: FormationEntryActor,
 }
 
 #[cfg(unix)]
 impl Launch {
-    pub(crate) async fn from_environment() -> std::io::Result<Option<Self>> {
+    pub(crate) async fn from_environment(
+        selection: FormationEntryActor,
+    ) -> std::io::Result<Option<Self>> {
+        let require_seat = !selection.team_id.is_empty();
+        let resolved = Self::for_supported_worker(selection).await?;
+        if require_seat && resolved.is_none() {
+            return Err(std::io::ErrorKind::NotConnected.into());
+        }
+        Ok(resolved)
+    }
+
+    async fn for_supported_worker(selection: FormationEntryActor) -> std::io::Result<Option<Self>> {
         use std::io;
         let Ok(pane) = std::env::var("HERDR_PANE_ID") else {
             return Ok(None);
@@ -643,6 +661,7 @@ impl Launch {
             epoch,
             executable,
             image,
+            selection,
         }))
     }
 
@@ -667,6 +686,8 @@ impl Launch {
                 provider_pid,
                 provider_image: self.image,
                 epoch: &self.epoch,
+                team: &self.selection.team_id,
+                member: &self.selection.member_id,
             },
         )
         .await?;
