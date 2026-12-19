@@ -666,15 +666,50 @@ async fn validate_and_apply(
     if !include_str!("postgres/baseline_catalog.txt")
         .lines()
         .all(|entry| {
-            let exists = actual
-                .binary_search_by(|actual| actual.as_str().cmp(entry))
-                .is_ok();
-            let retired = entry.contains(r#""static_worker""#)
-                || entry.contains(r#""pairing_digest""#)
-                || entry.contains(r#""pairing_expires_at_ms""#)
-                || entry.contains(r#""azami_worker_registrations_pairing_digest_key""#)
-                || entry.contains(r#""azami_worker_registrations_pairing_expires_at_ms_not_null""#);
-            exists == !(current && retired)
+            let exists = |expected: &str| {
+                actual
+                    .binary_search_by(|entry| entry.as_str().cmp(expected))
+                    .is_ok()
+            };
+            if !current {
+                return exists(entry);
+            }
+            let mut fields = entry.splitn(4, ", ");
+            let (Some(r#"["column""#), Some(table), Some(position), Some(definition)) =
+                (fields.next(), fields.next(), fields.next(), fields.next())
+            else {
+                let retired = entry.contains(r#""azami_worker_registrations_pairing_digest_key""#)
+                    || entry
+                        .contains(r#""azami_worker_registrations_pairing_expires_at_ms_not_null""#);
+                return exists(entry) != retired;
+            };
+            // pg_dump removes the holes left by DROP COLUMN. Compare retained
+            // columns in their logical order on both upgraded and restored Ledgers.
+            let new_position = match (table, position) {
+                (r#""azami_enrollment_control""#, "4") => "3",
+                (r#""azami_enrollment_control""#, "5") => "4",
+                (r#""azami_worker_registrations""#, "5") => "3",
+                (r#""azami_worker_registrations""#, "6") => "4",
+                (r#""azami_worker_registrations""#, "7") => "5",
+                (r#""azami_enrollment_control""#, "3")
+                | (r#""azami_worker_registrations""#, "3" | "4") => {
+                    let prefix = format!(r#"["column", {table}, "#);
+                    let name = definition
+                        .split_once(", ")
+                        .map_or(definition, |(name, _)| name);
+                    let field = format!("{name}, ");
+                    return !actual.iter().any(|entry| {
+                        entry
+                            .strip_prefix(&prefix)
+                            .and_then(|column| column.split_once(", "))
+                            .is_some_and(|(_, definition)| definition.starts_with(&field))
+                    });
+                }
+                _ => return exists(entry),
+            };
+            exists(&format!(
+                r#"["column", {table}, {new_position}, {definition}"#
+            ))
         })
     {
         return Err(MigrationFailure::IncompleteSchema);
