@@ -36,7 +36,9 @@ Otherwise record a hold. Record wall time without using it to decide.
 ## Reproduction
 
 Use [the probe source](fixtures/ledger-replay/replay_measurement.rs) in
-each revision. In a disposable checkout, place it at
+the revisions recorded for this experiment. The probe uses the Ledger
+fixture writer available at those revisions. In a disposable checkout,
+place it at
 `packages/storage/src/ledger/v1/replay_measurement.rs` and append
 `#[cfg(test)] mod replay_measurement;` to
 `packages/storage/src/ledger/v1.rs` as a two-line declaration. Build the
