@@ -2677,11 +2677,7 @@ fn worker_commands_reject_invalid_origins_before_connecting() {
         "https://private-value@example.com",
         "https://example.com:0",
     ] {
-        for args in [
-            #[cfg(unix)]
-            &["worker", "--config", "worker.toml", "join", origin][..],
-            &["worker", "revoke", origin, "abcd"][..],
-        ] {
+        let assert_rejected = |args: &[&str]| {
             let output = fixture.azami().arg("--json").args(args).output().unwrap();
             assert_eq!(output.status.code(), Some(10), "{args:?}: {output:?}");
             assert!(output.stdout.is_empty(), "{output:?}");
@@ -2691,7 +2687,10 @@ fn worker_commands_reject_invalid_origins_before_connecting() {
                 "{diagnostic}"
             );
             assert!(!diagnostic.contains("private-value"), "{diagnostic}");
-        }
+        };
+        #[cfg(unix)]
+        assert_rejected(&["worker", "--config", "worker.toml", "join", origin]);
+        assert_rejected(&["worker", "revoke", origin, "abcd"]);
     }
     #[cfg(unix)]
     for origin in [
