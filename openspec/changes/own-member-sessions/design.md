@@ -93,6 +93,18 @@ where it can supply the required checks. Do not make terminal output,
 provider hooks, arbitrary environment selectors, or a copied socket path
 an authority source.
 
+The Unix foreground Worker keeps one local rendezvous beside its protected
+receipt socket. The launcher reserves a private random reference before
+provider initialization. Its MCP adapter joins on a separate connection
+after stdio initialization. The launcher marks the launch ready after it
+knows the provider conversation and has confirmed the MCP connection.
+The Worker checks both kernel peers, their process generations and
+executable identities, the provider's ancestry, the shared process session,
+and the launcher's foreground membership at the configured Herdr endpoint.
+Both sockets carry lifetime signals. They carry no credentials or Task
+operations. Break either connection or lose the verified pane to withdraw
+the observation. A launcher process cannot register again after withdrawal.
+
 Generate a fresh nonreusable launch ID. Publish it with the provider kind
 in the existing opaque session identity. Keep the conversation ID in the
 local owner for addressing. Publish the candidate only

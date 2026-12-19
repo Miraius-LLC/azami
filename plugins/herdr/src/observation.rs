@@ -203,21 +203,38 @@ struct ClaudeReconciliation {
 
 #[cfg(test)]
 async fn observe(socket: Arc<PathBuf>) -> Result<ObservationSubscription, HostUnavailable> {
-    observe_with_launches(socket, Arc::default()).await
+    observe_with_launches(
+        socket,
+        Arc::default(),
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        None,
+    )
+    .await
 }
 
 pub(crate) async fn observe_with_launches(
     socket: Arc<PathBuf>,
     launches: Arc<ClaudeLaunches>,
+    #[cfg(any(target_os = "linux", target_os = "macos"))] owned: Option<
+        tokio::sync::watch::Receiver<crate::owned::PaneLaunches>,
+    >,
 ) -> Result<ObservationSubscription, HostUnavailable> {
-    subscribe(socket, launches)
-        .await
-        .map(Updates::into_subscription)
+    subscribe(
+        socket,
+        launches,
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        owned,
+    )
+    .await
+    .map(Updates::into_subscription)
 }
 
 async fn subscribe(
     socket: Arc<PathBuf>,
     launches: Arc<ClaudeLaunches>,
+    #[cfg(any(target_os = "linux", target_os = "macos"))] mut owned: Option<
+        tokio::sync::watch::Receiver<crate::owned::PaneLaunches>,
+    >,
 ) -> Result<Updates, HostUnavailable> {
     let deadline = Instant::now() + OBSERVATION_SNAPSHOT_BUDGET;
     let (stream, mut current) = tokio::time::timeout_at(deadline, async {
@@ -245,6 +262,13 @@ async fn subscribe(
         socket,
         launches,
         #[cfg(any(target_os = "linux", target_os = "macos"))]
+        reported_owned: owned
+            .as_mut()
+            .map(|watch| watch.borrow_and_update().clone())
+            .unwrap_or_default(),
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        owned,
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         reported_continuity: continuity_only.clone(),
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         reported_claude: claude.evidence.clone(),
@@ -268,6 +292,10 @@ struct Updates {
     launches: Arc<ClaudeLaunches>,
     stream: Wire,
     current: Panes,
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    owned: Option<tokio::sync::watch::Receiver<crate::owned::PaneLaunches>>,
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    reported_owned: crate::owned::PaneLaunches,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     claude: ClaudeReconciliation,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -341,9 +369,32 @@ impl Updates {
         self.reconcile_at = Instant::now() + QUIET_RECONCILIATION_INTERVAL;
         Ok(())
     }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn owned_updates(&mut self) {
+        let Some(watch) = &mut self.owned else {
+            return;
+        };
+        let current = watch.borrow_and_update();
+        if *current == self.reported_owned {
+            return;
+        }
+        for (id, pane) in &self.current {
+            if current.get(id) != self.reported_owned.get(id) {
+                self.pending
+                    .push_back(ObservationChange::PaneUpdated(pane.clone()));
+            }
+        }
+        self.reported_owned.clone_from(&current);
+    }
 }
 
 impl ObservationUpdates for Updates {
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn owned_launch(&self, target: &TargetId) -> Option<azami_plugin::worker::OwnedLaunch> {
+        self.reported_owned.get(&target.0).copied()
+    }
+
     fn continuity_only(&self, target: &TargetId) -> bool {
         self.reported_continuity.contains(&target.0)
     }
@@ -360,6 +411,8 @@ impl ObservationUpdates for Updates {
                 return Err(lost);
             }
             loop {
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
+                self.owned_updates();
                 if let Some(change) = self.pending.pop_front() {
                     #[cfg(any(target_os = "linux", target_os = "macos"))]
                     {
@@ -393,15 +446,28 @@ impl ObservationUpdates for Updates {
                     }
                     return Ok(change);
                 }
-                if !self.needs_refresh
-                    && let Err(lost) = tokio::select! {
+                if !self.needs_refresh {
+                    #[cfg(any(target_os = "linux", target_os = "macos"))]
+                    let owned_changed = async {
+                        if let Some(watch) = &mut self.owned
+                            && watch.changed().await.is_ok()
+                        {
+                            return;
+                        }
+                        std::future::pending::<()>().await;
+                    };
+                    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+                    let owned_changed = std::future::pending::<()>();
+                    let result = tokio::select! {
                         event = self.stream.event() => event,
                         () = self.launches.changed.notified() => Ok(()),
-                        () = tokio::time::sleep_until(self.reconcile_at) => Ok(())
+                        () = tokio::time::sleep_until(self.reconcile_at) => Ok(()),
+                        () = owned_changed => continue,
+                    };
+                    if let Err(lost) = result {
+                        self.ended = Some(lost);
+                        return Err(lost);
                     }
-                {
-                    self.ended = Some(lost);
-                    return Err(lost);
                 }
                 self.refresh().await?;
             }
@@ -816,6 +882,49 @@ pub(crate) async fn foreground_processes(
     socket: &Path,
     target: &TargetId,
 ) -> Result<Vec<ForegroundProcess>, NativeRouteRejection> {
+    let mut wire = Wire::connect(socket)
+        .await
+        .map_err(|_| NativeRouteRejection::ObservationUnavailable)?;
+    query_foreground(&mut wire, target).await
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) async fn verified_foreground(
+    socket: &Path,
+    target: &TargetId,
+    owner: u32,
+) -> Result<(u32, std::num::NonZeroU64), HostUnavailable> {
+    let mut wire = Wire::connect(socket).await.map_err(|_| HostUnavailable)?;
+    let peer = wire
+        .socket
+        .get_ref()
+        .peer_cred()
+        .map_err(|_| HostUnavailable)?;
+    let uid = crate::worker::worker_effective_uid().ok_or(HostUnavailable)?;
+    if peer.uid() != uid {
+        return Err(HostUnavailable);
+    }
+    let pid = peer
+        .pid()
+        .and_then(|pid| u32::try_from(pid).ok())
+        .ok_or(HostUnavailable)?;
+    let (birth, _) = crate::worker::process_stamp(pid, uid).ok_or(HostUnavailable)?;
+    let processes = query_foreground(&mut wire, target)
+        .await
+        .map_err(|_| HostUnavailable)?;
+    if !processes.iter().any(|p| p.pid == owner)
+        || !crate::worker::process_stamp(pid, uid).is_some_and(|(current, _)| current == birth)
+    {
+        return Err(HostUnavailable);
+    }
+    Ok((pid, birth))
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+async fn query_foreground(
+    wire: &mut Wire,
+    target: &TargetId,
+) -> Result<Vec<ForegroundProcess>, NativeRouteRejection> {
     #[derive(Deserialize)]
     struct Response {
         process_info: ProcessInfo,
@@ -825,9 +934,6 @@ pub(crate) async fn foreground_processes(
         pane_id: String,
         foreground_processes: Vec<ForegroundProcess>,
     }
-    let mut wire = Wire::connect(socket)
-        .await
-        .map_err(|_| NativeRouteRejection::ObservationUnavailable)?;
     wire.request("process", "pane.process_info", json!({"pane_id": target.0}))
         .await
         .map_err(|_| NativeRouteRejection::ObservationUnavailable)?;
@@ -1195,6 +1301,39 @@ mod tests {
     ) -> (ObservationSubscription, Wire) {
         let (observed, subscription) = tokio::join!(observe(path), subscribe(listener, label));
         (observed.unwrap(), subscription)
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[tokio::test]
+    async fn owner_channel_changes_emit_updates_without_a_herdr_event() {
+        use azami_plugin::worker::{OwnedLaunch, OwnedLaunchProvider};
+
+        timeout(Duration::from_secs(5), async {
+            let directory = tempfile::tempdir_in("/tmp").unwrap();
+            let path = Arc::new(directory.path().join("herdr.sock"));
+            let listener = UnixListener::bind(path.as_ref()).unwrap();
+            let (send, receive) = tokio::sync::watch::channel(BTreeMap::new());
+            let (mut subscription, _stream) = tokio::join!(
+                observe_with_launches(path, Arc::default(), Some(receive)),
+                subscribe(&listener, "fixture"),
+            );
+            let subscription = subscription.as_mut().unwrap();
+            let target = TargetId("w1:p1".into());
+            let launch = OwnedLaunch {
+                provider: OwnedLaunchProvider::Codex,
+                id: [1; 16],
+            };
+            send.send_replace(BTreeMap::from([(target.0.clone(), launch)]));
+            assert!(matches!(subscription.updates.next().await.unwrap(),
+                ObservationChange::PaneUpdated(pane) if pane.target == target));
+            assert_eq!(subscription.updates.owned_launch(&target), Some(launch));
+            send.send_replace(BTreeMap::new());
+            assert!(matches!(subscription.updates.next().await.unwrap(),
+                ObservationChange::PaneUpdated(pane) if pane.target == target));
+            assert_eq!(subscription.updates.owned_launch(&target), None);
+        })
+        .await
+        .unwrap();
     }
 
     #[tokio::test]

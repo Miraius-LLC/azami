@@ -56,6 +56,8 @@ impl HerdrWorkerProvider {
         Ok(HerdrWorkerHost {
             socket,
             launches: Arc::default(),
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            owned: Arc::default(),
         })
     }
 }
@@ -160,8 +162,10 @@ fn connect_socket(path: &Path) -> rustix::io::Result<()> {
 
 /// A local Herdr host with a fixed socket path.
 pub struct HerdrWorkerHost {
-    socket: Arc<PathBuf>,
+    pub(crate) socket: Arc<PathBuf>,
     launches: Arc<crate::observation::ClaudeLaunches>,
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub(crate) owned: Arc<crate::owned::Launches>,
 }
 
 impl HerdrWorkerHost {
@@ -190,7 +194,17 @@ impl WorkerHost for HerdrWorkerHost {
         Box::pin(crate::observation::observe_with_launches(
             Arc::clone(&self.socket),
             Arc::clone(&self.launches),
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            self.supports_owned_observations()
+                .then(|| self.owned.subscribe()),
         ))
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn supports_owned_observations(&self) -> bool {
+        self.owned
+            .enabled
+            .load(std::sync::atomic::Ordering::Acquire)
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -868,7 +882,7 @@ fn transcript_records(
 }
 
 #[cfg(target_os = "linux")]
-fn process_stamp(pid: u32, uid: u32) -> Option<(std::num::NonZeroU64, u32)> {
+pub(crate) fn process_stamp(pid: u32, uid: u32) -> Option<(std::num::NonZeroU64, u32)> {
     use std::os::unix::fs::MetadataExt as _;
 
     let dir = PathBuf::from(format!("/proc/{pid}"));
@@ -883,7 +897,7 @@ fn process_stamp(pid: u32, uid: u32) -> Option<(std::num::NonZeroU64, u32)> {
 }
 
 #[cfg(target_os = "macos")]
-fn process_stamp(pid: u32, uid: u32) -> Option<(std::num::NonZeroU64, u32)> {
+pub(crate) fn process_stamp(pid: u32, uid: u32) -> Option<(std::num::NonZeroU64, u32)> {
     use proc_pidinfo::{Pid, ProcBSDInfo, proc_pidinfo};
 
     i32::try_from(pid).ok()?;
@@ -1334,7 +1348,7 @@ async fn claude_foreground(
 }
 
 #[cfg(target_os = "macos")]
-fn worker_effective_uid() -> Option<u32> {
+pub(crate) fn worker_effective_uid() -> Option<u32> {
     use proc_pidinfo::{ProcBSDInfo, proc_pidinfo_self};
 
     let info = proc_pidinfo_self::<ProcBSDInfo>().ok()??;
@@ -1379,7 +1393,7 @@ fn macos_process_identity(
 }
 
 #[cfg(target_os = "linux")]
-fn worker_effective_uid() -> Option<u32> {
+pub(crate) fn worker_effective_uid() -> Option<u32> {
     use std::os::unix::fs::MetadataExt as _;
     Some(std::fs::metadata("/proc/self").ok()?.uid())
 }

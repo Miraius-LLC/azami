@@ -3,6 +3,8 @@
 
 #[cfg(unix)]
 mod observation;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod owned;
 #[cfg(unix)]
 mod worker;
 
