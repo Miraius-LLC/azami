@@ -5,7 +5,7 @@ apply some additive migrations on a recognized existing Ledger. The
 [v0.0.3 cutover decision](../../../docs/adr/0013-fresh-ledger-release-cutover.md)
 moves both the public deployment and daily development to a new Ledger.
 The existing
-[startup guard](../guard-ledger-startup/specs/run-ledger/spec.md)
+[startup guard](../archive/2026-12-19-guard-ledger-startup/specs/run-ledger/spec.md)
 describes the preceding chain. This change supplies the startup and
 explicit migration rules for the new baseline.
 

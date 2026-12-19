@@ -2864,8 +2864,7 @@ async fn recorded_range(
     const RECORDED: &str =
         "SELECT run_id, first_sequence, last_sequence FROM azami_ledger_command_results
          WHERE command_id = $1";
-    const LEGACY: &str = "SELECT run_id, sequence AS first_sequence, sequence AS last_sequence
-         FROM azami_ledger_events WHERE command_id = $1 LIMIT 2";
+    const EXISTS: &str = "SELECT EXISTS (SELECT 1 FROM azami_ledger_events WHERE command_id = $1)";
 
     macro_rules! lookup {
         ($connection:expr) => {{
@@ -2874,26 +2873,23 @@ async fn recorded_range(
                 .fetch_optional(&mut *$connection)
                 .await
                 .map_err(|_| LedgerError::Read)?;
-            if recorded.is_some() {
-                return Ok(recorded);
+            if recorded.is_none()
+                && sqlx::query_scalar(EXISTS)
+                    .bind(command)
+                    .fetch_one($connection)
+                    .await
+                    .map_err(|_| LedgerError::Read)?
+            {
+                return Err(LedgerError::CommandConflict);
             }
-            sqlx::query_as(LEGACY)
-                .bind(command)
-                .fetch_all($connection)
-                .await
-                .map_err(|_| LedgerError::Read)?
+            Ok(recorded)
         }};
     }
 
-    // Older ledgers recorded command IDs on events without batch boundaries.
-    let legacy: Vec<CommandRange> = match connection {
+    match connection {
         LedgerConnection::Sqlite(connection) => lookup!(connection),
         LedgerConnection::Postgres(connection) => lookup!(connection),
-    };
-    if legacy.len() > 1 {
-        return Err(LedgerError::CommandConflict);
     }
-    Ok(legacy.into_iter().next())
 }
 
 type WorkerCredential<'a> = (&'a str, &'a [u8; 32]);
