@@ -1007,13 +1007,19 @@ async fn herdr_action(
 fn bundled_manifest() -> Option<PathBuf> {
     let executable = std::env::current_exe().ok()?;
     let bin = executable.parent()?;
-    [bin.parent()?.join("share/azami/herdr"), bin.join("popup")]
-        .into_iter()
-        .chain(
-            bin.parent()
-                .and_then(Path::parent)
-                .map(|root| root.join("plugins/herdr/popup")),
-        )
+    let directories = [bin.parent()?.join("share/azami/herdr"), bin.join("popup")].into_iter();
+    // Cargo can place development binaries outside the checkout. Keep the
+    // build machine's checkout path out of optimized distribution binaries.
+    #[cfg(debug_assertions)]
+    let directories = directories
+        .chain([Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/herdr/popup")]);
+    #[cfg(not(debug_assertions))]
+    let directories = directories.chain(
+        bin.parent()
+            .and_then(Path::parent)
+            .map(|root| root.join("plugins/herdr/popup")),
+    );
+    directories
         .map(|directory| directory.join("herdr-plugin.toml"))
         .find_map(|manifest| manifest.canonicalize().ok().filter(|path| path.is_file()))
 }

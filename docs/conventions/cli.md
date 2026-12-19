@@ -230,7 +230,7 @@ and Member reports.
 | --- | ---: | --- | --- |
 | `client_deadline_exceeded`, `client_unavailable` | 7, 8 respectively | Only when the CLI can repeat the original operation | Use the supplied retry command when `retry_safe` is true. For a start or seating write with no confirmed result, `retry_safe` is false and the CLI supplies `azami team show --team` with the affected Team ID. For a connection or picker read failure, follow the command-specific help or configuration guidance supplied with the diagnostic. |
 | `client_ledger_reader_deadline_exceeded`, `client_ledger_reader_unavailable` | 7, 8 respectively | Yes | The Server refused the request before processing because it could not confirm Ledger read access. Use the supplied retry command. |
-| `client_outcome_unknown` | 9 | No | Follow the supplied command-specific guidance before submitting another write. See [Report recovery](#report-recovery) or [Worker pairing, enrollment and revocation](#setup-and-remote-access) when applicable. |
+| `client_outcome_unknown` | 9 | No | Follow the supplied command-specific guidance before submitting another write. See [Report recovery](#report-recovery) or [Worker enrollment and revocation](#setup-and-remote-access) when applicable. |
 | `client_endpoint_rejected`, `client_tls_failed` | 10, 11 respectively | No | Use `azami config explain` to inspect the resolved origin and settings. |
 | `client_authentication_failed` | 12 | No | For Operator and Team command diagnostics, use `azami config explain`. For Member connection enrollment guidance, see `azami worker join --help`. |
 | `client_protocol_incompatible`, `client_server_error_unknown` | 13, 14 respectively | No | Check the installed client with `azami --version`. If Role addition is unavailable, ask the Operator to update the server before sending the request again. |
@@ -536,10 +536,12 @@ and diagnostics. The `completion` command, `doctor`, and the setup flag
   and links human preparation through `azami help setup`. Check planned commands only when implemented.
 - Check that the distribution supplies one `azami` executable with `server` and `worker` subcommands. Verify the web UI entry point when it ships.
 - Exercise each declared failure kind, checking the enum code, retry safety, next commands, and exit code.
-- Compare a failing check with timeout and resource exhaustion, and verify retries reuse the candidate and work item.
-- Submit heavy work beyond a node's concurrency limit and verify the server queues the excess.
 - Parse JSON-mode output for representative success and failure cases.
-- Check the clap definitions for secret-bearing argv fields and exercise both stdin and environment token input.
+- Check the clap definitions for secret-bearing arguments. Verify that
+  retired stdin token options are rejected and that enrollment and Operator
+  commands refuse `AZAMI_TOKEN` with either a nonempty or an empty value.
+  Exercise live approval-code enrollment and confirm that subsequent commands
+  use the saved credential for the selected origin.
 - Verify configuration precedence and origin reporting with fixtures for all registered configuration layers and check the location reported for an unknown TOML key.
 - Exercise each install target and verify that ordinary plugin installation preserves the explicit enablement step.
 - Check manifest fixtures for required declarations, filter policies, and the bundled plugins' hook contract.

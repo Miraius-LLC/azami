@@ -39,13 +39,14 @@ The [release roadmap](docs/roadmap/v0-0-3.md) gives the scope and order.
   [Antigravity checks](openspec/changes/support-antigravity-manual-members/tasks.md) · [Owned Member checks](openspec/changes/own-member-sessions/tasks.md)
 - [ ] Close when Codex Members use Azami-owned conversations on macOS and Windows and stock Codex seats are retired.
   [Owned Member checks](openspec/changes/own-member-sessions/tasks.md) · [ADR 0017](docs/adr/0017-own-member-sessions.md)
-- [ ] Close when all three stages of [code-only enrollment](openspec/changes/use-code-enrollment-only/tasks.md) pass
-  and the fresh-Ledger cutover accepts only code enrollment and saved credentials.
-- [ ] Close when v0.0.3 cuts over to the fresh SQLite and PostgreSQL baselines with matching builds and the remaining [legacy compatibility cleanup](docs/reviews/compat-cleanup-stage-2-plan.md) is complete.
-  [Ledger baseline checks](openspec/changes/archive/2026-12-19-establish-v003-ledger-baseline/tasks.md) · [ADR 0013](docs/adr/0013-fresh-ledger-release-cutover.md)
+- [ ] Close when the [fresh-Ledger release cutover](docs/operations/upgrade-v0-0-3.md) verifies the new destination, matching builds, and code enrollment on the new origin.
+- [ ] Close when the [local compatibility cleanup](docs/reviews/compat-cleanup-stage-2-plan.md#retain-and-why) can retire old Delivery markers, managed Worker host/child protocols, hook execution, and service definitions after draining old Workers and pending Receipts.
+- [ ] Close when existing unversioned global TOML is migrated with the same effective settings and unmigrated files receive an actionable diagnostic. See [configuration migration](docs/configuration.md#migrate-unversioned-global-toml).
 - [ ] Close when v0.0.3 ships stock Claude Code seats with the documented [conversation-switch limits](openspec/changes/fence-claude-conversation-attachments/design.md) and recovery steps.
 
 ## Later releases
+
+- [ ] Close when the v0.0.3 stable tag becomes the plugin compatibility baseline and the temporary [comparison override](docs/release.md) is removed.
 
 - [ ] Track zbus 6 support in the Linux Secret Service provider. Close when the provider moves to zbus 6 and the three RustSec ignores can be removed.
 - [ ] Record live acceptance for `azami setup` and approval-code registration
