@@ -277,6 +277,16 @@ impl WorkerTransport {
         self
     }
 
+    fn enrolled_client_bearer(&self, headers: &HeaderMap) -> Option<[u8; 32]> {
+        use subtle::ConstantTimeEq as _;
+        let credential = digest(crate::bearer_token(headers)?);
+        (!self
+            .hashes
+            .client
+            .is_some_and(|legacy| bool::from(legacy.ct_eq(&credential))))
+        .then_some(credential)
+    }
+
     pub(crate) async fn enrolled_operator(
         &self,
         headers: &HeaderMap,
@@ -1853,7 +1863,9 @@ async fn revoke_worker(
         if transport.enrollment_origin.as_deref() != Some(origin.0.as_str()) {
             return Err(denied());
         }
-        let credential = digest(crate::bearer_token(&headers).ok_or_else(denied)?);
+        let credential = transport
+            .enrolled_client_bearer(&headers)
+            .ok_or_else(denied)?;
         if transport
             .storage
             .enrolled_client_id(&origin.0, &credential)

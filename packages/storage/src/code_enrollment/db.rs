@@ -78,10 +78,18 @@ pub(crate) async fn control(tx: &mut LedgerWriteTx) -> Result<Control, LedgerErr
 pub(super) async fn configure(
     tx: &mut LedgerWriteTx,
     authority: Option<&Digest>,
+    legacy_client: Option<&Digest>,
     worker: Option<&Digest>,
     key: Option<&Digest>,
     recovery: bool,
 ) -> Result<(), LedgerError> {
+    // Reservations include active credentials and pending candidates across origins.
+    // Check even when the durable bootstrap and code-key configuration is unchanged.
+    if let Some(legacy_client) = legacy_client
+        && is_reserved(tx, legacy_client).await?
+    {
+        return Err(LedgerError::InvalidCommand);
+    }
     let previous = control(tx).await?;
     if recovery {
         if previous.recovery == 0 {

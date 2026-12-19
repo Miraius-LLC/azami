@@ -66,6 +66,7 @@ impl WorkerTransport {
             origin,
             source,
             key,
+            legacy_client: self.hashes.client,
         })
     }
 
@@ -109,8 +110,7 @@ impl WorkerTransport {
     }
 
     fn enrollment_authority(&self, ctx: &RequestContext) -> Result<CredentialDigest> {
-        crate::bearer_token(ctx.headers())
-            .map(digest)
+        self.enrolled_client_bearer(ctx.headers())
             .ok_or(registry::Refusal::AuthorityRejected)
     }
 }
@@ -119,6 +119,7 @@ struct CodeContext {
     origin: String,
     source: String,
     key: CredentialDigest,
+    legacy_client: Option<CredentialDigest>,
 }
 
 impl CodeContext {
@@ -143,6 +144,7 @@ impl CodeContext {
                     origin: &self.origin,
                     source: &self.source,
                     code_key: &self.key,
+                    legacy_client: self.legacy_client.as_ref(),
                 },
                 operation,
                 approver,
@@ -194,8 +196,8 @@ fn self_credential(
             "Client origin does not match the deployment",
         ));
     }
-    crate::bearer_token(headers)
-        .map(digest)
+    transport
+        .enrolled_client_bearer(headers)
         .ok_or_else(|| ConnectError::permission_denied("An enrolled Client credential is required"))
 }
 

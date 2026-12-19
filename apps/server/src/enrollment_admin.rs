@@ -13,7 +13,10 @@ use azami_storage::{
     LedgerError, Storage,
     code_enrollment::{self as enrollment, ClientStatus, Digest, Reply},
 };
+use hmac::{Hmac, KeyInit as _, Mac as _};
+use secrecy::ExposeSecret as _;
 use serde::{Deserialize, Serialize};
+use sha2::Sha256;
 use tokio::{
     io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader},
     net::{UnixListener, UnixStream},
@@ -82,17 +85,20 @@ pub enum Error {
     UnsafeEndpoint,
     #[error("The selected enrollment deployment or instance could not be verified")]
     WrongInstance,
+    #[error("The preview endpoint changed. Start the approval again and review a fresh preview.")]
+    ApprovalEndpointChanged,
     #[error("The enrollment administration exchange failed")]
     Connection(#[source] io::Error),
     #[error("The enrollment administration response did not arrive")]
     ResponseLost,
 }
 
-#[derive(Serialize, Deserialize, Eq, PartialEq)]
+#[derive(Clone, Serialize, Deserialize, Eq, PartialEq)]
 struct Identity {
     origin: String,
     instance: String,
     deployment: PathBuf,
+    ledger: Digest,
     device: u64,
     inode: u64,
 }
@@ -112,10 +118,12 @@ pub(crate) struct Endpoint {
 }
 
 impl Endpoint {
-    pub(crate) fn bind(config: &EnrollmentAdmin, deployment: Option<&Path>) -> Result<Self, Error> {
-        let deployment = deployment_path(deployment)?;
+    pub(crate) fn bind(config: &crate::Config) -> Result<Self, Error> {
+        let deployment = deployment_path(config.deployment_file())?;
+        let admin = admin_config(config)?;
+        let ledger = ledger_identity(config, admin)?;
         let uid = nix::unistd::geteuid().as_raw();
-        let directory = config.runtime_directory.clone();
+        let directory = admin.runtime_directory.clone();
         verify_directory(&directory, uid)?;
         let lock = OpenOptions::new()
             .read(true)
@@ -139,9 +147,10 @@ impl Endpoint {
         let setup = (|| {
             let metadata = socket_metadata(&socket, uid)?;
             let identity = Identity {
-                origin: config.origin.clone(),
+                origin: admin.origin.clone(),
                 instance: uuid::Uuid::new_v4().to_string(),
                 deployment,
+                ledger,
                 device: metadata.dev(),
                 inode: metadata.ino(),
             };
@@ -151,8 +160,17 @@ impl Endpoint {
                 .mode(0o600)
                 .open(&instance)
                 .map_err(Error::Connection)?;
+            // The directory is private, and the file was created exclusively.
+            // Normalize the mode even when a restrictive umask was inherited.
+            use std::os::unix::fs::PermissionsExt as _;
+            file.set_permissions(fs::Permissions::from_mode(0o600))
+                .map_err(Error::Connection)?;
             file.write_all(&encode(&identity)?)
                 .map_err(Error::Connection)?;
+            drop(file);
+            if identity_file(&instance, uid)? != identity {
+                return Err(Error::WrongInstance);
+            }
             Ok(identity)
         })();
         let identity = match setup {
@@ -222,44 +240,120 @@ impl Drop for Endpoint {
 }
 
 pub async fn request(config: &crate::Config, request: Request) -> Result<Response, Error> {
-    let deployment = deployment_path(config.deployment_file())?;
-    let config = config
+    SelectedEndpoint::select(config)?.request(request).await
+}
+
+/// The local deployment and process used for one approval exchange.
+pub struct SelectedEndpoint {
+    config_path: PathBuf,
+    identity: Identity,
+    directory: PathBuf,
+    uid: u32,
+}
+
+impl SelectedEndpoint {
+    pub fn select(config: &crate::Config) -> Result<Self, Error> {
+        let config_path = std::path::absolute(
+            config
+                .deployment_file()
+                .ok_or(Error::MissingConfiguration)?,
+        )
+        .map_err(Error::Connection)?;
+        let deployment = deployment_path(Some(&config_path))?;
+        let admin = admin_config(config)?;
+        let uid = nix::unistd::geteuid().as_raw();
+        let directory = admin.runtime_directory.clone();
+        verify_directory(&directory, uid)?;
+        let identity = identity_file(&directory.join(IDENTITY), uid)?;
+        if identity.origin != admin.origin
+            || identity.deployment != deployment
+            || identity.ledger != ledger_identity(config, admin)?
+        {
+            return Err(Error::WrongInstance);
+        }
+        Ok(Self {
+            config_path,
+            identity,
+            directory,
+            uid,
+        })
+    }
+
+    pub async fn request(&self, request: Request) -> Result<Response, Error> {
+        let config =
+            crate::Config::load(Some(&self.config_path), None, None).map_err(Error::Connection)?;
+        let current = Self::select(&config)?;
+        if current.identity != self.identity || current.directory != self.directory {
+            return Err(Error::WrongInstance);
+        }
+        let socket = self.directory.join(SOCKET);
+        let matches_socket = || -> Result<bool, Error> {
+            let metadata = socket_metadata(&socket, self.uid)?;
+            Ok(metadata.dev() == self.identity.device && metadata.ino() == self.identity.inode)
+        };
+        if !matches_socket()? {
+            return Err(Error::WrongInstance);
+        }
+        let mut stream = timeout(DEADLINE, UnixStream::connect(&socket))
+            .await
+            .map_err(|_| Error::WrongInstance)?
+            .map_err(Error::Connection)?;
+        if !stream.peer_cred().is_ok_and(|peer| peer.uid() == self.uid) || !matches_socket()? {
+            return Err(Error::WrongInstance);
+        }
+        let remote = timeout(DEADLINE, read_frame::<Identity>(&mut stream))
+            .await
+            .map_err(|_| Error::WrongInstance)??;
+        if self.identity != remote {
+            return Err(Error::WrongInstance);
+        }
+        let frame = encode(&Frame {
+            identity: self.identity.clone(),
+            request,
+        })?;
+        timeout(DEADLINE, stream.write_all(&frame))
+            .await
+            .map_err(|_| Error::ResponseLost)?
+            .map_err(|_| Error::ResponseLost)?;
+        timeout(DEADLINE, read_frame(&mut stream))
+            .await
+            .map_err(|_| Error::ResponseLost)?
+            .map_err(|_| Error::ResponseLost)
+    }
+}
+
+fn admin_config(config: &crate::Config) -> Result<&EnrollmentAdmin, Error> {
+    config
         .enrollment_admin
         .as_ref()
-        .ok_or(Error::MissingConfiguration)?;
-    let uid = nix::unistd::geteuid().as_raw();
-    verify_directory(&config.runtime_directory, uid)?;
-    let socket = config.runtime_directory.join(SOCKET);
-    let identity = identity_file(&config.runtime_directory.join(IDENTITY), uid)?;
-    let matches_socket = || -> Result<bool, Error> {
-        let metadata = socket_metadata(&socket, uid)?;
-        Ok(metadata.dev() == identity.device && metadata.ino() == identity.inode)
-    };
-    if identity.origin != config.origin || identity.deployment != deployment || !matches_socket()? {
-        return Err(Error::WrongInstance);
+        .ok_or(Error::MissingConfiguration)
+}
+
+fn ledger_identity(config: &crate::Config, admin: &EnrollmentAdmin) -> Result<Digest, Error> {
+    let url = config
+        .database_url
+        .as_ref()
+        .map_or(crate::config::DEFAULT_DATABASE_URL, |url| {
+            url.expose_secret()
+        });
+    // Bind the effective Ledger selector without putting database credentials in
+    // either frame. A relative SQLite path also depends on the working directory.
+    let mut mac = Hmac::<Sha256>::new_from_slice(&admin.bootstrap).expect("fixed HMAC key");
+    mac.update(b"azami local enrollment deployment\0");
+    mac.update(&(url.len() as u64).to_be_bytes());
+    mac.update(url.as_bytes());
+    mac.update(&[u8::from(config.enrollment_recovery_required)]);
+    if let Some(path) = url
+        .strip_prefix("sqlite://")
+        .or_else(|| url.strip_prefix("sqlite:"))
+    {
+        let path = path.split('?').next().unwrap_or_default();
+        if path != ":memory:" && Path::new(path).is_relative() {
+            let cwd = std::env::current_dir().map_err(Error::Connection)?;
+            mac.update(cwd.as_os_str().as_encoded_bytes());
+        }
     }
-    let mut stream = timeout(DEADLINE, UnixStream::connect(&socket))
-        .await
-        .map_err(|_| Error::WrongInstance)?
-        .map_err(Error::Connection)?;
-    if !stream.peer_cred().is_ok_and(|peer| peer.uid() == uid) || !matches_socket()? {
-        return Err(Error::WrongInstance);
-    }
-    let remote = timeout(DEADLINE, read_frame::<Identity>(&mut stream))
-        .await
-        .map_err(|_| Error::WrongInstance)??;
-    if identity != remote {
-        return Err(Error::WrongInstance);
-    }
-    let frame = encode(&Frame { identity, request })?;
-    timeout(DEADLINE, stream.write_all(&frame))
-        .await
-        .map_err(|_| Error::ResponseLost)?
-        .map_err(|_| Error::ResponseLost)?;
-    timeout(DEADLINE, read_frame(&mut stream))
-        .await
-        .map_err(|_| Error::ResponseLost)?
-        .map_err(|_| Error::ResponseLost)
+    Ok(mac.finalize().into_bytes().into())
 }
 
 fn deployment_path(path: Option<&Path>) -> Result<PathBuf, Error> {
@@ -396,6 +490,7 @@ async fn execute(
                 origin,
                 source: "local",
                 code_key,
+                legacy_client: None,
             },
             operation,
         )
@@ -413,7 +508,9 @@ fn change(result: Result<bool, LedgerError>) -> Response {
     use enrollment::Refusal;
     match result {
         Ok(true) => Response::Changed,
-        Ok(false) => Response::Refused(Refusal::AuthorityRejected),
+        Ok(false) | Err(LedgerError::RunActorRequired) => {
+            Response::Refused(Refusal::AuthorityRejected)
+        }
         Err(LedgerError::CommitUnknown) => Response::OutcomeUnknown,
         Err(_) => Response::Refused(Refusal::RegistryUnavailable),
     }
@@ -447,12 +544,15 @@ mod tests {
         let config = configuration(&directory, "server.toml", origin);
         let admin = config.enrollment_admin.as_ref().unwrap();
         assert!(matches!(
-            Endpoint::bind(admin, config.deployment_file()),
+            Endpoint::bind(&config),
             Err(Error::UnsafeEndpoint)
         ));
         fs::set_permissions(&runtime, fs::Permissions::from_mode(0o700)).unwrap();
-        let endpoint = Endpoint::bind(admin, config.deployment_file()).unwrap();
-        assert!(Endpoint::bind(admin, config.deployment_file()).is_err());
+        let endpoint = Endpoint::bind(&config).unwrap();
+        assert!(Endpoint::bind(&config).is_err());
+        let identity_metadata = fs::metadata(runtime.join(IDENTITY)).unwrap();
+        assert_eq!(identity_metadata.mode() & 0o777, 0o600);
+        assert_eq!(identity_metadata.uid(), nix::unistd::geteuid().as_raw());
 
         let url = format!(
             "sqlite://{}?mode=rwc",
@@ -487,13 +587,20 @@ mod tests {
         let candidate = [24; 32];
         let proof = [25; 32];
         storage
-            .configure_enrollment_registry(Some(&admin.bootstrap), None, Some(&code_key), false)
+            .configure_enrollment_registry(
+                Some(&admin.bootstrap),
+                None,
+                None,
+                Some(&code_key),
+                false,
+            )
             .await
             .unwrap();
         let registry = || enrollment::Registry {
             origin,
             source: "fixture",
             code_key: &code_key,
+            legacy_client: None,
         };
         let Ok(Reply::Started(started)) = storage
             .code_enrollment(
@@ -522,29 +629,44 @@ mod tests {
                 request(&other, lookup()).await,
                 Err(Error::WrongInstance)
             ));
+            let config_path = directory.join("server.toml");
+            let original = fs::read_to_string(&config_path).unwrap();
             let other_origin = configuration(&directory, "server.toml", "https://other.example");
             assert!(matches!(
                 request(&other_origin, lookup()).await,
                 Err(Error::WrongInstance)
             ));
+            fs::write(&config_path, &original).unwrap();
             assert!(matches!(
                 request(&config, lookup()).await.unwrap(),
                 Response::ClientStatus(ClientStatus::Unknown),
             ));
-            let Response::Preview(preview) = request(
-                &config,
-                Request::Preview {
-                    code: started.code.unwrap(),
-                },
-            )
-            .await
-            .unwrap() else {
+            let selected = SelectedEndpoint::select(&config).unwrap();
+            let Response::Preview(preview) = selected
+                .request(Request::Preview {
+                    code: started.code.clone().unwrap(),
+                })
+                .await
+                .unwrap()
+            else {
                 panic!("expected a Client preview")
             };
-            assert!(matches!(request(&config, Request::Decide {
-                handle: preview.handle,
-                phrase: started.phrase,
-            }).await.unwrap(), Response::Attempt(attempt) if attempt.state == enrollment::State::Approved));
+            let decide = || Request::Decide {
+                handle: preview.handle.clone(),
+                phrase: started.phrase.clone(),
+            };
+            fs::write(
+                &config_path,
+                format!("database_url = 'sqlite://different.db'\n{original}"),
+            )
+            .unwrap();
+            assert!(matches!(
+                selected.request(decide()).await,
+                Err(Error::WrongInstance)
+            ));
+            fs::write(&config_path, original).unwrap();
+            assert!(matches!(selected.request(decide()).await.unwrap(),
+                Response::Attempt(attempt) if attempt.state == enrollment::State::Approved));
             let Ok(Reply::Completed { attempt, .. }) = storage
                 .code_enrollment(
                     registry(),
@@ -600,12 +722,24 @@ mod tests {
                 Err(Error::WrongInstance)
             ));
             drop(replacement);
+            (selected, preview.handle)
         };
-        tokio::select! {
-            () = checks => {},
+        let (selected, approval_handle) = tokio::select! {
+            result = checks => result,
             result = serve => panic!("local endpoint stopped: {result:?}"),
-        }
+        };
         drop(endpoint);
+        let replacement = Endpoint::bind(&config).unwrap();
+        assert!(matches!(
+            selected
+                .request(Request::Decide {
+                    handle: approval_handle,
+                    phrase: None,
+                })
+                .await,
+            Err(Error::WrongInstance)
+        ));
+        drop(replacement);
         assert!(!runtime.join(SOCKET).exists());
         assert!(!runtime.join(IDENTITY).exists());
     }

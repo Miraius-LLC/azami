@@ -363,6 +363,19 @@ impl Storage {
                     return Err(LedgerError::RunActorRequired);
                 }
             }
+            if let Some(origin) = origin {
+                let recorded = query_worker_connection!(transaction.connection(), |connection| {
+                    sqlx::query_scalar::<_, String>(
+                        "SELECT origin FROM azami_worker_registrations WHERE node_id = $1"
+                    )
+                    .bind(node_id)
+                    .fetch_optional(connection)
+                })
+                .map_err(|_| LedgerError::Write)?;
+                if recorded.as_deref().is_some_and(|recorded| recorded != origin) {
+                    return Err(LedgerError::RunActorRequired);
+                }
+            }
             let changed = query_worker_connection!(transaction.connection(), |connection| {
                 sqlx::query_scalar::<_, String>(
                     "UPDATE azami_worker_registrations

@@ -681,7 +681,7 @@ async fn serve_inner(
     let admin = config
         .enrollment_admin
         .as_ref()
-        .map(|admin| enrollment_admin::Endpoint::bind(admin, config.deployment_file()))
+        .map(|_| enrollment_admin::Endpoint::bind(&config))
         .transpose()
         .map_err(io::Error::other)?;
     let database_url = database_url(&mut config, remote)?;
@@ -727,6 +727,7 @@ async fn serve_inner(
     };
     storage.configure_enrollment_registry(
         config.enrollment_authority().as_ref(),
+        config.token_hashes.client.as_ref(),
         config.token_hashes.worker.as_ref(),
         enrollment_code_key.as_ref(),
         config.enrollment_recovery_required,
