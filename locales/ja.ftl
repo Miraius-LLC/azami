@@ -507,7 +507,6 @@ cli-task-wait-timeout-open = 最後の確認では未完了の Task がありま
 cli-task-wait-timeout-unchecked = 未完了の Task を確認する前に待機の期限に達しました。
 cli-task-wait-coordinator = Task の指定を省けるのは現在のコーディネーターです。この席から待つには、報告を読める Task を指定してください。
 cli-task-wait-invalid-cursor = 続きの印が選んだ待機方法、Team、Member または報告の種類と一致しません。元の待機で使うか、--after を外してやり直してください。
-cli-task-wait-unsupported = この Server は Task を指定しない待機に対応していません。Task を指定して待つか、管理者に Server の更新を頼んでください。
 cli-task-wait-review-and-close = 結果を確認し、閉じてよければ実行してください。
 cli-task-wait-read-on = Task を開いたまま続きを読む場合は、次を実行してください。
 cli-error-task-wait-interrupted = Task の報告待機を中断しました。

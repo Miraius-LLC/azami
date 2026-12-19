@@ -799,6 +799,7 @@ impl RpcTrace {
                                 let (label, code) = match status {
                                     503 => ("Service Unavailable", "unavailable"),
                                     504 => ("Gateway Timeout", "deadline_exceeded"),
+                                    400 => ("Bad Request", "invalid_argument"),
                                     403 => ("Forbidden", "permission_denied"),
                                     412 => ("Precondition Failed", "failed_precondition"),
                                     501 => ("Not Implemented", "unimplemented"),
@@ -5557,6 +5558,65 @@ async fn exercise_process_matrix(postgres_base: Option<&str>) {
         let url = postgres_base.map(|base| format!("{base}{index}"));
         exercise_matrix_case([&old, &new], [cli, server, worker], url.as_deref()).await;
     }
+}
+
+#[tokio::test]
+async fn task_wait_refuses_unsupported_shared_paths_without_switching_modes() {
+    let binary = Path::new(CURRENT);
+    let (mut fixture, mut worker, herdr) = credential_fixture().await;
+    successful_member(&fixture, binary, PANE, CREATE, None).await;
+    successful_member(&fixture, binary, REVIEW_PANE, WRITE, Some(REPORT)).await;
+    let trace = fixture.trace.as_ref().unwrap();
+    const EXPLICIT: &[&str] = &[
+        "task",
+        "wait",
+        "task:matrix-task",
+        "--team",
+        TEAM,
+        "--timeout",
+        "2",
+    ];
+    const OPEN: &[&str] = &["task", "wait", "--team", TEAM, "--timeout", "2"];
+    let unimplemented = Refusal {
+        status: 501,
+        message: "route unavailable",
+    };
+    for (args, refusal) in [
+        (EXPLICIT, unimplemented),
+        (OPEN, unimplemented),
+        (
+            OPEN,
+            Refusal {
+                status: 400,
+                message: "Invalid Formation command scope",
+            },
+        ),
+    ] {
+        trace.take_all();
+        trace.refuse(PREPARE_ENTRY, refusal, false);
+        let (status, error) = fixture.invoke_from(binary, PANE, args, None, false).await;
+        assert_eq!(status.code(), Some(13), "{args:?}: {error}");
+        assert_eq!(error["code"], "client_protocol_incompatible");
+        assert_eq!(error["retry_safe"], false);
+        assert_eq!(trace.take_all(), [PREPARE_ENTRY], "{args:?}");
+    }
+    for args in [EXPLICIT, OPEN] {
+        let result = successful_member(&fixture, binary, PANE, args, None).await;
+        assert_eq!(result["result"]["report_id"], "report:matrix-report");
+        assert_eq!(result["result"]["body"], REPORT);
+        let calls = trace.take_all();
+        assert!(
+            calls.contains(&PREPARE_ENTRY) && calls.contains(&EXECUTE_ENTRY),
+            "{calls:?}"
+        );
+        assert!(
+            !calls.contains(&"FormationService/ListAssignmentReports"),
+            "{calls:?}"
+        );
+    }
+    stop(&mut worker).await;
+    stop(&mut fixture.server).await;
+    herdr.abort();
 }
 
 #[tokio::test]

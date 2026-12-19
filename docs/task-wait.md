@@ -22,9 +22,8 @@ If Azami cannot save the position, it prints a notice on stderr. Use the
 displayed `--after` continuation command to avoid reading the same Report again.
 If your HOME is writable by other users, set `XDG_STATE_HOME` to a safe absolute
 path outside HOME to restore automatic continuation. Use a directory you own
-whose path cannot be changed by other users. An older Server can also cause a
-Report to repeat. A new conversation with a new seat binding starts
-from the beginning. After a restart that restores the binding, use
+whose path cannot be changed by other users. A new conversation with a
+new seat binding starts from the beginning. After a restart that restores the binding, use
 `--after=0` to replay.
 Use `--after=0` to replay from the beginning without updating the saved
 position. An explicit `--after` continues independently of the local
@@ -36,6 +35,10 @@ Timeout keeps exit 7. The all-open wait considers Teams with more than 16
 open Tasks and returns one match at a time.
 
 ## Wait for named Tasks
+
+On Unix, both wait modes use the prepared Report reader. If the Server
+lacks that support, wait returns `client_protocol_incompatible` (exit 13).
+Use matching CLI and Server builds to continue.
 
 Supply explicit Task IDs from any verified seat authorized to read their
 Reports. Use `--team` to narrow a multi-seat caller.
