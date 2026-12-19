@@ -268,11 +268,10 @@ order.
 ### Separate credentials from settings
 
 Following [ADR 0003](../../../docs/adr/0003-protocol-transport-and-auth.md#authentication-and-remote-access),
-keep credentials outside shared TOML and argv. For explicit one-shot
-client use, a requested standard-input token takes precedence over
-`AZAMI_TOKEN`. Non-interactive clients use those inputs. Interactive
-clients can fall back to the saved credential. Worker startup uses its
-saved Worker credential.
+keep credentials outside shared TOML and argv. Client and Worker
+credentials are saved after enrollment and selected by origin and scope.
+The code-only cutover rejects the retired environment input when an
+invocation selects Operator authority or requests registration.
 
 Worker startup and Member commands on that Node select the explicitly
 resolved server URL first. With no configured URL, both use the origin

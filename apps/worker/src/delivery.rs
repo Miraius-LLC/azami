@@ -32,7 +32,7 @@ pub(crate) enum OfferRejection {
 pub(crate) fn validate_received_offer(offer: &Delivery) -> Result<(), OfferRejection> {
     match offer.action.as_known() {
         Some(DeliveryAction::Reconcile) => return Ok(()),
-        Some(DeliveryAction::HandOff | DeliveryAction::CheckRecovery) => {}
+        Some(DeliveryAction::FencedHandOff | DeliveryAction::CheckRecovery) => {}
         _ => return Err(OfferRejection::Action),
     }
     if offer.delivery_id.is_empty()
@@ -125,7 +125,7 @@ pub(crate) async fn defer_capacity_offer(
     if offer.action.as_known() == Some(DeliveryAction::CheckRecovery) {
         return report_recovery(worker, offer, RecoveryOutcome::AtCapacity).await;
     }
-    if offer.action.as_known() != Some(DeliveryAction::HandOff) {
+    if offer.action.as_known() != Some(DeliveryAction::FencedHandOff) {
         return Ok(());
     }
     if !DeliveryFrame::is_valid_id(&offer.delivery_id) {
@@ -138,26 +138,7 @@ async fn report_offer_deferral(
     worker: &ConnectedWorker,
     request: ReportDeliveryDeferralRequest,
 ) -> Result<Option<String>, ClientError> {
-    let fallback = (request.admission_event_id.is_empty()
-        && request.non_submission.as_option().is_some_and(|details| {
-            details.reason.as_known() == Some(DeliveryNonSubmissionReason::DeadlineExpired)
-        }))
-    .then(|| ReportDeliveryDeferralRequest {
-        command_id: request.command_id.clone(),
-        delivery_id: request.delivery_id.clone(),
-        reason: DeliveryDeferralReason::ObservationUnavailable.into(),
-        ..Default::default()
-    });
-    // Only a definitive reader-gate refusal permits sending a different record.
-    let result = match (worker.report_delivery_deferral(request).await, fallback) {
-        (Err(error @ ClientError::RunRejected(_)), Some(fallback))
-            if error.code() == "ledger_event_kind_unavailable" =>
-        {
-            worker.report_delivery_deferral(fallback).await
-        }
-        (result, _) => result,
-    };
-    match result {
+    match worker.report_delivery_deferral(request).await {
         Ok(event_id) => Ok(Some(event_id)),
         Err(error) if delivery_refused(&error) => {
             crate::diagnostics::emit(
@@ -226,7 +207,7 @@ fn deferral_request(
         OfferDeferralReason::AtCapacity => DeliveryDeferralReason::WorkerAtCapacity,
         OfferDeferralReason::PayloadTooLarge => DeliveryDeferralReason::PayloadTooLarge,
     };
-    if offer.action.as_known() != Some(DeliveryAction::HandOff)
+    if offer.action.as_known() != Some(DeliveryAction::FencedHandOff)
         || offer.expected_session_id.is_empty()
     {
         return Err(ClientError::ProtocolIncompatible);
@@ -267,7 +248,7 @@ impl DeliveryInputGate {
         Self {
             delivery_id: offer.delivery_id.clone(),
             connection_generation: connection_generation.to_owned(),
-            open: AtomicBool::new(offer.action.as_known() == Some(DeliveryAction::HandOff)),
+            open: AtomicBool::new(offer.action.as_known() == Some(DeliveryAction::FencedHandOff)),
             closed: tokio::sync::Notify::new(),
             admission_started: AtomicBool::new(false),
         }
@@ -1011,8 +992,8 @@ pub mod native_input {
         let recovery_check = offer.action.as_known() == Some(DeliveryAction::CheckRecovery);
         match offer.action.as_known() {
             Some(DeliveryAction::CheckRecovery) => {}
-            Some(DeliveryAction::Reconcile) => return Ok(()),
-            Some(DeliveryAction::HandOff) => {}
+            Some(DeliveryAction::Reconcile | DeliveryAction::HandOff) => return Ok(()),
+            Some(DeliveryAction::FencedHandOff) => {}
             _ => return Err(ClientError::ProtocolIncompatible),
         }
         let target = TargetId(offer.pane_id.clone());
@@ -1195,12 +1176,9 @@ pub mod native_input {
                 crate::diagnostics::Priority::Cause,
                 format_args!("{diagnostic}"),
             );
-            if worker.supports_payload_size_deferral() {
-                return OfferDeferralReason::PayloadTooLarge
-                    .report(worker, offer)
-                    .await;
-            }
-            return Ok(());
+            return OfferDeferralReason::PayloadTooLarge
+                .report(worker, offer)
+                .await;
         }
         if recovery_check {
             return report_recovery(worker, offer, RecoveryOutcome::Ready).await;
@@ -2568,7 +2546,10 @@ pub mod native_input {
         use azami_plugin::{HostUnavailable, ObservationSubscription, worker::NativeSocket};
 
         use super::*;
-        use crate::delivery::tests::{append_fixture_field, connect_fixture_worker};
+        use crate::delivery::tests::{
+            FIXTURE_DELIVERY_CAPABILITIES, append_fixture_field, connect_fixture_worker,
+            connect_fixture_worker_with_capabilities,
+        };
 
         #[tokio::test(start_paused = true)]
         async fn closing_the_input_gate_interrupts_admission_backoff() {
@@ -2941,7 +2922,7 @@ pub mod native_input {
 
         fn offer() -> Delivery {
             let mut offer = Delivery {
-                action: DeliveryAction::HandOff.into(),
+                action: DeliveryAction::FencedHandOff.into(),
                 delivery_id: "delivery".into(),
                 run_id: "run:fixture".into(),
                 member_id: "reviewer".into(),
@@ -2952,6 +2933,63 @@ pub mod native_input {
             };
             offer.message.get_or_insert_default().body = "assignment body".into();
             offer
+        }
+
+        #[tokio::test]
+        async fn unfenced_offer_cannot_bind_admit_or_submit_native_input() {
+            let (worker, server) = connect_fixture_worker(vec![bind_ack(), admit()]).await;
+            let dir = tempfile::tempdir().unwrap();
+            let program = queue_fixture(dir.path());
+            let host = Host {
+                agent: "codex",
+                socket: None,
+                changes: AtomicUsize::new(0),
+                replace_after_selection: false,
+                failed_lookups: 0,
+                lookup_delay: Duration::ZERO,
+            };
+            let catalog = runtime_catalog(Language::English).unwrap();
+            let current = offer();
+            let gate = DeliveryInputGate::for_offer(&current, worker.generation());
+            let mut old = current.clone();
+            old.action = DeliveryAction::HandOff.into();
+            assert!(matches!(
+                validate_received_offer(&old),
+                Err(OfferRejection::Action)
+            ));
+            assert!(!DeliveryInputGate::for_offer(&old, worker.generation()).is_open());
+            assert!(validate_received_offer(&current).is_ok());
+
+            handle_offer_with(
+                &host,
+                &catalog,
+                &worker,
+                &gate,
+                old,
+                Duration::from_secs(3),
+                async |_, _| panic!("an unfenced offer must not select a native route"),
+            )
+            .await
+            .unwrap();
+            assert!(gate.is_open());
+            assert!(!dir.path().join("transcript").exists());
+
+            handle_offer_with(
+                &host,
+                &catalog,
+                &worker,
+                &gate,
+                current,
+                Duration::from_secs(3),
+                async |_, _| Ok(unpinned_queue(program.clone())),
+            )
+            .await
+            .unwrap();
+            let requests = server.await.unwrap();
+            assert_eq!(requests.len(), 2);
+            assert_eq!(requests[1], begin_input_request(false));
+            let transcript = std::fs::read_to_string(dir.path().join("transcript")).unwrap();
+            assert_eq!(transcript.lines().count(), 1);
         }
 
         #[tokio::test]
@@ -3156,7 +3194,7 @@ printf '%s\n' '{"id":2,"result":{}}'
                     lookup_delay: Duration::ZERO,
                 };
                 let (send, mut logs) = tokio::sync::mpsc::unbounded_channel();
-                crate::diagnostics::with_sink(
+                let result = crate::diagnostics::with_sink(
                     move |_, log| send.send(log).unwrap(),
                     handle_offer_with(
                         &host,
@@ -3168,8 +3206,15 @@ printf '%s\n' '{"id":2,"result":{}}'
                         async |_, _| Ok(unpinned_queue(program.clone())),
                     ),
                 )
-                .await
-                .unwrap();
+                .await;
+                if recorded {
+                    assert_eq!(result, Ok(()));
+                } else {
+                    let refusal = result.unwrap_err();
+                    assert_eq!(refusal, ClientError::DeliveryPayloadSizeUnsupported);
+                    assert_eq!(refusal.code(), "client_protocol_incompatible");
+                    assert_eq!(refusal.exit_code(), 13);
+                }
                 assert_eq!(server.await.unwrap().len(), if recorded { 2 } else { 0 });
                 assert!(!dir.path().join("transcript").exists());
                 let line = logs.try_recv().unwrap();
@@ -3205,20 +3250,31 @@ printf '%s\n' '{"id":2,"result":{}}'
 
         #[tokio::test]
         async fn recovery_checks_never_bind_admit_or_submit_native_input() {
-            for (available, oversized, invalid) in [
-                (false, false, false),
-                (true, false, false),
-                (true, true, false),
-                (false, false, true),
+            use buffa::Message as _;
+
+            for (available, oversized, invalid, size_supported) in [
+                (false, false, false, true),
+                (true, false, false, true),
+                (true, true, false, true),
+                (false, false, true, true),
+                (true, true, false, false),
             ] {
                 let directory = tempfile::tempdir().unwrap();
                 let program = queue_fixture(directory.path());
-                let (worker, server) = connect_fixture_worker(vec![(
+                let response = (
                     "/azami.v1.WorkerService/ReportDeliveryRecovery",
                     "200 OK",
                     "application/proto",
                     b"\x0a\x05check".to_vec(),
-                )])
+                );
+                let mut capabilities = FIXTURE_DELIVERY_CAPABILITIES.to_vec();
+                if size_supported {
+                    capabilities.push("worker.delivery-payload-size");
+                }
+                let (worker, server) = connect_fixture_worker_with_capabilities(
+                    size_supported.then_some(response).into_iter().collect(),
+                    &capabilities,
+                )
                 .await;
                 let mut offer = offer();
                 offer.action = DeliveryAction::CheckRecovery.into();
@@ -3230,6 +3286,7 @@ printf '%s\n' '{"id":2,"result":{}}'
                     offer.delivery_id = "invalid\nframe".into();
                 }
                 let gate = DeliveryInputGate::for_offer(&offer, "generation");
+                let delivery_id = offer.delivery_id.clone();
                 let host = Host {
                     agent: "codex",
                     socket: None,
@@ -3238,7 +3295,7 @@ printf '%s\n' '{"id":2,"result":{}}'
                     failed_lookups: 0,
                     lookup_delay: Duration::ZERO,
                 };
-                handle_offer_with(
+                let result = handle_offer_with(
                     &host,
                     &runtime_catalog(Language::English).unwrap(),
                     &worker,
@@ -3251,9 +3308,31 @@ printf '%s\n' '{"id":2,"result":{}}'
                             .ok_or(NativeRouteRejection::NoEligibleRoute)
                     },
                 )
-                .await
-                .unwrap();
-                server.await.unwrap();
+                .await;
+                if size_supported {
+                    assert_eq!(result, Ok(()));
+                    let requests = server.await.unwrap();
+                    let [body] = requests.as_slice() else {
+                        panic!("expected exactly one recovery report");
+                    };
+                    let report = ReportDeliveryRecoveryRequest::decode_from_slice(body).unwrap();
+                    assert_eq!(report.delivery_id, delivery_id);
+                    assert_eq!(report.check_id, "check");
+                    assert_eq!(report.connection_generation, "generation");
+                    let expected = if oversized {
+                        RecoveryOutcome::PayloadTooLarge
+                    } else if invalid {
+                        RecoveryOutcome::InvalidIdentity
+                    } else if available {
+                        RecoveryOutcome::Ready
+                    } else {
+                        RecoveryOutcome::Unavailable
+                    };
+                    assert_eq!(report.outcome.as_known(), Some(expected));
+                } else {
+                    assert_eq!(result, Err(ClientError::DeliveryPayloadSizeUnsupported));
+                    assert!(server.await.unwrap().is_empty());
+                }
                 assert!(
                     !directory.path().join("transcript").exists(),
                     "readiness must not run queue input"
@@ -3307,13 +3386,8 @@ printf '%s\n' '{"id":2,"result":{}}'
             );
             // No eligible route, with session queue and deadline-expired detail.
             let deadline = delivery_deferral_request(b"\x20\x03\x32\x04\x08\x01\x10\x01");
-            // Observation unavailable, with no admission or non-submission detail.
-            let fallback = delivery_deferral_request(b"\x20\x04");
-            for (responses, expected) in [
-                (vec![deferral_ack()], vec![deadline.clone()]),
-                (vec![reader_gate, deferral_ack()], vec![deadline, fallback]),
-            ] {
-                let (worker, server) = connect_fixture_worker(responses).await;
+            for response in [deferral_ack(), reader_gate] {
+                let (worker, server) = connect_fixture_worker(vec![response]).await;
                 let offer = offer();
                 let gate = DeliveryInputGate::for_offer(&offer, "generation");
                 handle_offer_with(
@@ -3335,7 +3409,7 @@ printf '%s\n' '{"id":2,"result":{}}'
                     .await
                     .expect("an expired route probe must report a deferral")
                     .unwrap();
-                assert_eq!(bodies, expected);
+                assert_eq!(bodies.as_slice(), std::slice::from_ref(&deadline));
             }
         }
 
@@ -4905,7 +4979,7 @@ pub(super) mod tests {
     #[test]
     fn reportable_deferrals_keep_the_same_command_on_retry() {
         let offer = Delivery {
-            action: DeliveryAction::HandOff.into(),
+            action: DeliveryAction::FencedHandOff.into(),
             delivery_id: "delivery-1".into(),
             expected_session_id: "session-1".into(),
             ..Default::default()
@@ -4940,7 +5014,7 @@ pub(super) mod tests {
     #[test]
     fn deferral_rejects_an_offer_without_an_expected_session_or_handoff_action() {
         let mut offer = Delivery {
-            action: DeliveryAction::HandOff.into(),
+            action: DeliveryAction::FencedHandOff.into(),
             ..Default::default()
         };
         assert!(matches!(
@@ -4973,7 +5047,7 @@ pub(super) mod tests {
         DeliveryInputGate::for_offer(
             &Delivery {
                 delivery_id: "delivery".into(),
-                action: DeliveryAction::HandOff.into(),
+                action: DeliveryAction::FencedHandOff.into(),
                 ..Delivery::default()
             },
             "generation",
@@ -5078,22 +5152,32 @@ pub(super) mod tests {
         message.extend(value);
     }
 
+    pub(crate) const FIXTURE_DELIVERY_CAPABILITIES: &[&str] = &[
+        "worker.connection-generation",
+        "worker.delivery-receipts",
+        "worker.delivery-offers",
+        "worker.delivery-input",
+        "worker.delivery-reoffer",
+        "worker.delivery_recovery",
+        "worker.coordinator-guide",
+    ];
+
     pub(crate) async fn connect_fixture_worker(
         responses: Vec<(&'static str, &'static str, &'static str, Vec<u8>)>,
+    ) -> (ConnectedWorker, tokio::task::JoinHandle<Vec<Vec<u8>>>) {
+        connect_fixture_worker_with_capabilities(responses, FIXTURE_DELIVERY_CAPABILITIES).await
+    }
+
+    pub(crate) async fn connect_fixture_worker_with_capabilities(
+        responses: Vec<(&'static str, &'static str, &'static str, Vec<u8>)>,
+        capabilities: &[&str],
     ) -> (ConnectedWorker, tokio::task::JoinHandle<Vec<Vec<u8>>>) {
         use std::io::{BufRead, BufReader, Read, Write};
 
         // A loopback Connect fixture returns real protobuf ACKs without
         // exposing a constructor for permits in the client API.
         let mut peer = vec![0x08, 1, 0x10, 1];
-        for capability in [
-            "worker.connection-generation",
-            "worker.delivery-receipts",
-            "worker.delivery-offers",
-            "worker.delivery-input",
-            "worker.delivery_recovery",
-            "worker.coordinator-guide",
-        ] {
+        for capability in capabilities {
             append_fixture_field(&mut peer, 0x1a, capability.as_bytes());
         }
         let mut handshake = vec![0x10, 1];
@@ -5284,7 +5368,7 @@ pub(super) mod tests {
         )
         .await;
         let offer = || Delivery {
-            action: DeliveryAction::HandOff.into(),
+            action: DeliveryAction::FencedHandOff.into(),
             delivery_id: "overflow".into(),
             expected_session_id: "session".into(),
             ..Delivery::default()
@@ -6590,7 +6674,7 @@ pub mod hook_receipts {
         socket: UnixListener,
         path: PathBuf,
         uid: u32,
-        _lock: File,
+        lock: File,
     }
 
     impl Listener {
@@ -6628,7 +6712,7 @@ pub mod hook_receipts {
                 socket,
                 path: path.to_owned(),
                 uid,
-                _lock: lock,
+                lock,
             };
             fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
             Ok(listener)
@@ -6718,6 +6802,9 @@ pub mod hook_receipts {
             let _ = remove_if_present(&self.path.with_file_name(PROVIDER_SOCKET));
             let _ = remove_if_present(&self.path.with_file_name(PROVIDER_SOCKET_PENDING));
             let _ = fs::remove_file(&self.path);
+            // A child can retain an inherited descriptor until exec. Release
+            // the lock after removing the endpoint, even with that copy open.
+            let _ = self.lock.unlock();
         }
     }
 
@@ -7118,6 +7205,9 @@ pub mod hook_receipts {
                 Some(provider_socket.as_path())
             );
 
+            // Model a child that inherited the lock descriptor and has not
+            // reached exec yet. The Worker still owns the listener lifecycle.
+            let inherited_lock = listener.lock.try_clone().unwrap();
             let (send, mut received) = tokio::sync::mpsc::unbounded_channel();
             let service = tokio::spawn(listener.serve(
                 Duration::from_secs(3),
@@ -7166,6 +7256,7 @@ pub mod hook_receipts {
                 .write_all(provider_socket.as_os_str().as_bytes())
                 .unwrap();
             assert_eq!(active_provider_socket(&path).unwrap(), None);
+            drop(inherited_lock);
             fs::remove_file(provider_record).unwrap();
             fs::remove_file(root.path().join("hooks/receipt.lock")).unwrap();
             fs::remove_dir(root.path().join("hooks")).unwrap();

@@ -415,6 +415,11 @@ fn setup_stops_if_the_input_terminal_disconnects_on_the_checklist_or_review() {
 #[test]
 #[cfg(unix)]
 fn setup_handles_a_shared_pty_disconnect_during_registration_inspection() {
+    use azami_config::{
+        CredentialScope, CredentialStore, CredentialTarget, ExposeSecret as _, OsKeyring,
+        SecretString,
+    };
+    use core::mem::DropGuard;
     use std::net::TcpListener;
 
     use rustix::event::{PollFd, PollFlags, Timespec, poll};
@@ -435,10 +440,17 @@ fn setup_handles_a_shared_pty_disconnect_during_registration_inspection() {
         }
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let origin = format!("https://{}", listener.local_addr().unwrap());
+        let credentials =
+            CredentialStore::new(Some(root.path().join("data/azami/credentials")), OsKeyring);
+        credentials
+            .save_client(&origin, SecretString::from("fixture-operator-token"))
+            .unwrap();
+        let _cleanup = DropGuard::new((), |()| {
+            let _ = credentials.forget_client(&origin);
+        });
         let (mut terminal, mut child) = spawn_setup(
             env(root.path(), &["codex"])
                 .env("AZAMI_SERVER_URL", &origin)
-                .env("AZAMI_TOKEN", "fixture-operator-token")
                 .args(["--lang", "en", "setup", "--agent", "codex"]),
         );
         terminal.wait_output(&mut child, "Esc Cancel");
@@ -481,7 +493,12 @@ fn setup_handles_a_shared_pty_disconnect_during_registration_inspection() {
         if broken_hooks {
             assert_eq!(fs::read_to_string(settings).unwrap(), "not JSON");
         }
-        assert!(!root.path().join("data/azami/credentials").exists());
+        let client = CredentialTarget::new(&origin, CredentialScope::Client).unwrap();
+        let selected = credentials.resolve(&client).unwrap().unwrap();
+        assert_eq!(selected.secret.expose_secret(), "fixture-operator-token");
+        let worker = CredentialTarget::new(&origin, CredentialScope::Worker).unwrap();
+        assert!(credentials.resolve(&worker).unwrap().is_none());
+        assert!(credentials.pending_enrollment(&origin).unwrap().is_none());
     }
 }
 
@@ -598,8 +615,20 @@ fn review_can_cancel_a_checked_install_and_changed_language_without_writing() {
 #[cfg(unix)]
 fn non_interactive_herdr_link_preserves_explicit_enablement_and_converges() {
     let root = setup_root();
+    let compiled = Path::new(env!("CARGO_BIN_EXE_azami"));
+    let executable = if cfg!(debug_assertions) {
+        // Keep all executable-relative manifest candidates inside the fixture.
+        let standalone_bin = root.path().join("standalone/bin");
+        fs::create_dir_all(&standalone_bin).unwrap();
+        let executable = standalone_bin.join("azami");
+        fs::copy(compiled, &executable).unwrap();
+        executable
+    } else {
+        compiled.to_path_buf()
+    };
+    let setup_command = || setup_env(Command::new(&executable), root.path(), &[]);
     let run = || {
-        env(root.path(), &[])
+        setup_command()
             .args(["setup", "-y", "--json"])
             .output()
             .unwrap()
@@ -643,6 +672,12 @@ esac
     let step = &first["steps"][0];
     assert_eq!(step["component"], "herdr_plugin");
     assert_eq!(step["outcome"], "disabled", "{step}");
+    let checkout_manifest = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../plugins/herdr/popup/herdr-plugin.toml")
+        .canonicalize()
+        .unwrap();
+    let linked_manifest = fs::read_to_string(root.path().join("home/manifest")).unwrap();
+    assert_eq!(Path::new(linked_manifest.trim_end()), checkout_manifest);
     let next = step["next_command"].as_str().unwrap();
     assert!(
         next.starts_with("herdr plugin link ") && next.ends_with(" --enabled"),
@@ -654,7 +689,7 @@ esac
         fs::read_to_string(root.path().join("home/herdr-operations")).unwrap(),
         "--disabled\n"
     );
-    let mut command = env(root.path(), &[]);
+    let mut command = setup_command();
     let (mut terminal, mut child) = spawn_setup(command.args(["--lang", "en", "setup"]));
     terminal.wait_output(&mut child, "Esc Cancel");
     review(&mut terminal, &mut child, "en");
@@ -683,8 +718,7 @@ esac
     )
     .unwrap();
     fs::remove_file(root.path().join("home/source")).unwrap();
-    let (mut terminal, mut child) =
-        spawn_setup(env(root.path(), &[]).args(["--lang", "en", "setup"]));
+    let (mut terminal, mut child) = spawn_setup(setup_command().args(["--lang", "en", "setup"]));
     terminal.wait_output(&mut child, "Esc Cancel");
     review(&mut terminal, &mut child, "en");
     terminal.send(b"\r");
@@ -1686,21 +1720,16 @@ fn setup_keeps_its_selected_language_for_the_final_error() {
 
 #[test]
 #[cfg(unix)]
-fn interactive_setup_guides_loopback_http_to_legacy_pairing() {
+fn interactive_setup_guides_loopback_http_to_the_https_trial() {
     use std::{io::ErrorKind, net::TcpListener};
 
     for (language, cancel, prompt, guidance) in [
-        (
-            "en",
-            "Esc Cancel",
-            "Server HTTPS URL",
-            "follow the legacy pairing steps",
-        ),
+        ("en", "Esc Cancel", "Server HTTPS URL", "HTTPS SQLite trial"),
         (
             "ja",
             "Esc 中止",
             "Server の HTTPS URL",
-            "従来のペアリング手順に従ってください",
+            "HTTPS を使う SQLite の試し方",
         ),
     ] {
         let root = setup_root();
@@ -1763,10 +1792,7 @@ fn non_interactive_setup_omits_code_commands_for_loopback_http() {
         serde_json::json!(["azami setup"])
     );
     let message = diagnostic["message"].as_str().unwrap();
-    assert!(
-        message.contains("follow the legacy pairing steps"),
-        "{message}"
-    );
+    assert!(message.contains("HTTPS SQLite trial"), "{message}");
     assert!(message.contains("docs/getting-started.md"), "{message}");
     assert!(root.path().join("home/.claude/settings.json").is_file());
     assert!(!root.path().join("data/azami/credentials").exists());
@@ -1841,10 +1867,12 @@ fn non_interactive_setup_never_probes_the_registered_server() {
     credentials
         .save_enrollment(&worker, Ok(SecretString::from("fixture-worker-credential")))
         .unwrap();
+    credentials
+        .save_client(&origin, SecretString::from("fixture-client-credential"))
+        .unwrap();
     let prepare = || {
         let output = env(root.path(), &["claude"])
             .env("AZAMI_SERVER_URL", &origin)
-            .env(azami_config::CLIENT_TOKEN_ENV, "fixture-client-credential")
             .args(["setup", "--yes", "--json", "--agent", "claude"])
             .output()
             .unwrap();
@@ -1857,6 +1885,7 @@ fn non_interactive_setup_never_probes_the_registered_server() {
     assert_eq!(server.accept().unwrap_err().kind(), ErrorKind::WouldBlock);
     drop(server);
     prepare();
+    credentials.forget_client(&origin).unwrap();
 }
 
 #[test]

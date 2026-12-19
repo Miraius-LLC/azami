@@ -36,16 +36,11 @@ use sha2::{Digest as _, Sha256};
 
 use crate::{
     WorkerConnections,
-    config::TokenHashes,
     formation_reads::wire_deferral_reason,
     workers::{SeatingBindingRejection, TaskOfferDispatch},
 };
 
-pub(crate) fn router(
-    lifecycle: Arc<RunLifecycle>,
-    workers: Arc<WorkerConnections>,
-    hashes: TokenHashes,
-) -> Router {
+pub(crate) fn router(lifecycle: Arc<RunLifecycle>, workers: Arc<WorkerConnections>) -> Router {
     let start = FORMATION_SERVICE_START_RUN_SPEC;
     let rename = FORMATION_SERVICE_RENAME_TEAM_SPEC;
     let view = FORMATION_SERVICE_READ_PICKER_VIEW_SPEC;
@@ -66,7 +61,7 @@ pub(crate) fn router(
                     move |context, request| {
                         let lifecycle = Arc::clone(&lifecycle);
                         let workers = Arc::clone(&workers);
-                        async move { start_run(&lifecycle, &workers, hashes, context, request).await }
+                        async move { start_run(&lifecycle, &workers, context, request).await }
                     }
                 }),
             )
@@ -77,7 +72,7 @@ pub(crate) fn router(
                     let lifecycle = Arc::clone(&lifecycle);
                     move |context, request| {
                         let lifecycle = Arc::clone(&lifecycle);
-                        async move { rename_team(&lifecycle, hashes, context, request).await }
+                        async move { rename_team(&lifecycle, context, request).await }
                     }
                 }),
             )
@@ -90,7 +85,7 @@ pub(crate) fn router(
                     move |context, request| {
                         let lifecycle = Arc::clone(&lifecycle);
                         let workers = Arc::clone(&workers);
-                        async move { read_picker_view(&lifecycle, &workers, hashes, context, request).await }
+                        async move { read_picker_view(&lifecycle, &workers, context, request).await }
                     }
                 }),
             )
@@ -101,7 +96,7 @@ pub(crate) fn router(
                     let lifecycle = Arc::clone(&lifecycle);
                     move |context, request| {
                         let lifecycle = Arc::clone(&lifecycle);
-                        async move { end_run(&lifecycle, hashes, context, request).await }
+                        async move { end_run(&lifecycle, context, request).await }
                     }
                 }),
             )
@@ -114,7 +109,7 @@ pub(crate) fn router(
                     move |context, request| {
                         let lifecycle = Arc::clone(&lifecycle);
                         let workers = Arc::clone(&workers);
-                        async move { abandon_delivery_input(&lifecycle, &workers, hashes, context, request).await }
+                        async move { abandon_delivery_input(&lifecycle, &workers, context, request).await }
                     }
                 }),
             )
@@ -127,7 +122,7 @@ pub(crate) fn router(
                     move |context, request| {
                         let lifecycle = Arc::clone(&lifecycle);
                         let workers = Arc::clone(&workers);
-                        async move { create_task(&lifecycle, &workers, hashes, context, request).await }
+                        async move { create_task(&lifecycle, &workers, context, request).await }
                     }
                 }),
             )
@@ -138,7 +133,7 @@ pub(crate) fn router(
                     let lifecycle = Arc::clone(&lifecycle);
                     move |context, request| {
                         let lifecycle = Arc::clone(&lifecycle);
-                        async move { cancel_task(&lifecycle, hashes, context, request).await }
+                        async move { cancel_task(&lifecycle, context, request).await }
                     }
                 }),
             )
@@ -151,7 +146,7 @@ pub(crate) fn router(
                     move |context, request| {
                         let lifecycle = Arc::clone(&lifecycle);
                         let workers = Arc::clone(&workers);
-                        async move { submit_report(&lifecycle, &workers, hashes, context, request).await }
+                        async move { submit_report(&lifecycle, &workers, context, request).await }
                     }
                 }),
             )
@@ -162,7 +157,7 @@ pub(crate) fn router(
                     let lifecycle = Arc::clone(&lifecycle);
                     let workers = Arc::clone(&workers);
                     async move {
-                        apply_seating_plan(&lifecycle, &workers, hashes, context, request).await
+                        apply_seating_plan(&lifecycle, &workers, context, request).await
                     }
                 }),
             )
@@ -182,7 +177,6 @@ pub(crate) fn router(
 async fn start_run(
     lifecycle: &RunLifecycle,
     workers: &WorkerConnections,
-    hashes: TokenHashes,
     context: RequestContext,
     request: StartRunRequest,
 ) -> ServiceResult<StartRunResponse> {
@@ -197,7 +191,7 @@ async fn start_run(
         None
     };
     let principal = if worker_create.is_none() {
-        Some(authenticate_run_principal(hashes, &context).await?)
+        Some(authenticate_run_principal(&context).await?)
     } else {
         None
     };
@@ -384,11 +378,10 @@ fn start_response(run: &Run) -> Result<StartRunResponse, ConnectError> {
 
 async fn rename_team(
     lifecycle: &RunLifecycle,
-    hashes: TokenHashes,
     context: RequestContext,
     request: RenameTeamRequest,
 ) -> ServiceResult<RenameTeamResponse> {
-    let principal = require_run_operator(hashes, &context).await?;
+    let principal = require_run_operator(&context).await?;
     rename_team_with_authority(lifecycle, &principal, request, || Ok(()), None).await
 }
 
@@ -460,7 +453,6 @@ pub(crate) fn member_pane_inventory(workers: &WorkerConnections) -> ListMemberPa
 async fn read_picker_view(
     lifecycle: &RunLifecycle,
     workers: &WorkerConnections,
-    hashes: TokenHashes,
     context: RequestContext,
     mut request: ReadPickerViewRequest,
 ) -> ServiceResult<ReadPickerViewResponse> {
@@ -518,7 +510,7 @@ async fn read_picker_view(
     if request.worker_create_command_id.is_some() {
         return Err(worker_create_denied());
     }
-    let principal = authenticate_run_principal(hashes, &context).await?;
+    let principal = authenticate_run_principal(&context).await?;
     let named = if let Some(name) = request.team_name.take() {
         if request.run_id.is_some() {
             return Err(ConnectError::invalid_argument("invalid_arguments"));
@@ -710,11 +702,10 @@ fn expected_seating_revision(
 async fn create_task(
     lifecycle: &RunLifecycle,
     workers: &WorkerConnections,
-    hashes: TokenHashes,
     context: RequestContext,
     request: CreateAssignmentRequest,
 ) -> ServiceResult<CreateAssignmentResponse> {
-    let principal = authenticate_run_principal(hashes, &context).await?;
+    let principal = authenticate_run_principal(&context).await?;
     create_task_with_authority(lifecycle, workers, principal, request, None).await
 }
 
@@ -750,7 +741,7 @@ pub(super) async fn create_task_with_authority(
     };
     let reserve = |destination: &SeatBinding, previous_generation: Option<&str>| {
         let reserved = workers.reserve_task_offer(destination, previous_generation)?;
-        let capability = (reserved.generation.clone(), reserved.fenced);
+        let capability = (reserved.generation.clone(), true);
         reservation = Some((reserved, destination.clone()));
         Ok(capability)
     };
@@ -863,7 +854,7 @@ pub(super) fn task_offer(
             ..Default::default()
         }
         .into(),
-        action: DeliveryAction::HandOff.into(),
+        action: DeliveryAction::FencedHandOff.into(),
         ..Default::default()
     }
 }
@@ -923,11 +914,10 @@ pub(crate) async fn close_task_with_authority(
 
 async fn cancel_task(
     lifecycle: &RunLifecycle,
-    hashes: TokenHashes,
     context: RequestContext,
     request: CancelAssignmentRequest,
 ) -> ServiceResult<CancelAssignmentResponse> {
-    let principal = require_run_operator(hashes, &context).await?;
+    let principal = require_run_operator(&context).await?;
     cancel_task_with_authority(lifecycle, principal, request, None).await
 }
 
@@ -998,11 +988,10 @@ pub(crate) async fn cancel_task_with_authority(
 async fn submit_report(
     lifecycle: &RunLifecycle,
     workers: &WorkerConnections,
-    hashes: TokenHashes,
     context: RequestContext,
     request: SubmitReportRequest,
 ) -> ServiceResult<SubmitReportResponse> {
-    let principal = authenticate_run_principal(hashes, &context).await?;
+    let principal = authenticate_run_principal(&context).await?;
     submit_report_with_authority(lifecycle, principal, request, None, workers).await
 }
 
@@ -1062,11 +1051,10 @@ pub(super) async fn submit_report_with_authority(
 async fn apply_seating_plan(
     lifecycle: &RunLifecycle,
     workers: &WorkerConnections,
-    hashes: TokenHashes,
     context: RequestContext,
     request: ApplySeatingPlanRequest,
 ) -> ServiceResult<ApplySeatingPlanResponse> {
-    let principal = authenticate_run_principal(hashes, &context).await?;
+    let principal = authenticate_run_principal(&context).await?;
     let run = RunId(request.run_id);
     let role_add = request
         .seating_intent
@@ -1221,12 +1209,10 @@ fn role_add_intent(intent: &[u8], run: &RunId) -> Result<Option<RoleAddIntent>, 
 // still go through the same authorization and observation checks on first use.
 fn seating_intent_digest(intent: &[u8]) -> Result<[u8; 32], ConnectError> {
     if intent.len() > 64 * 1024
-        || !(intent.starts_with(b"[1,") || intent.starts_with(b"[2,"))
+        || !intent.starts_with(b"[2,")
         || std::str::from_utf8(intent).is_err()
     {
-        return Err(ConnectError::invalid_argument(
-            "Invalid seating intent encoding",
-        ));
+        return Err(ConnectError::invalid_argument("invalid_arguments"));
     }
     Ok(Sha256::digest(intent).into())
 }
@@ -1310,11 +1296,10 @@ fn seating_changes(
 
 async fn end_run(
     lifecycle: &RunLifecycle,
-    hashes: TokenHashes,
     context: RequestContext,
     request: EndRunRequest,
 ) -> ServiceResult<EndRunResponse> {
-    let principal = require_run_operator(hashes, &context).await?;
+    let principal = require_run_operator(&context).await?;
     end_run_with_authority(lifecycle, &principal, request, None).await
 }
 
@@ -1346,11 +1331,10 @@ pub(crate) async fn end_run_with_authority(
 async fn abandon_delivery_input(
     lifecycle: &RunLifecycle,
     workers: &WorkerConnections,
-    hashes: TokenHashes,
     context: RequestContext,
     request: AbandonDeliveryInputRequest,
 ) -> ServiceResult<AbandonDeliveryInputResponse> {
-    let principal = authenticate_run_principal(hashes, &context).await?;
+    let principal = authenticate_run_principal(&context).await?;
     let run = explicit_team_id(request.run_id)?;
     let delivery = lifecycle
         .abandon_delivery_input(
@@ -1381,26 +1365,20 @@ async fn abandon_delivery_input(
     }))
 }
 
-async fn require_run_operator(
-    hashes: TokenHashes,
-    context: &RequestContext,
-) -> Result<RunPrincipal, ConnectError> {
-    match crate::bearer_principal(hashes, context.headers()) {
-        Ok(principal @ RunPrincipal::Operator { .. }) => Ok(principal),
-        Ok(_) => Err(ledger_error(LedgerError::RunActorRequired)),
-        Err(_) => crate::workers_for_member(context.extensions())
-            .map_err(crate::workers::MemberAuthFailure::rpc_error)?
-            .enrolled_operator(context.headers(), context.extensions())
-            .await
-            .map_err(crate::workers::MemberAuthFailure::rpc_error),
-    }
+async fn require_run_operator(context: &RequestContext) -> Result<RunPrincipal, ConnectError> {
+    crate::workers_for_member(context.extensions())
+        .map_err(crate::workers::MemberAuthFailure::rpc_error)?
+        .enrolled_operator(context.headers(), context.extensions())
+        .await
+        .map_err(crate::workers::MemberAuthFailure::rpc_error)
 }
 
 async fn authenticate_run_principal(
-    hashes: TokenHashes,
     context: &RequestContext,
 ) -> Result<azami_application::RunPrincipal, ConnectError> {
-    crate::authenticated_principal(hashes, context.headers(), context.extensions())
+    crate::workers_for_member(context.extensions())
+        .map_err(crate::workers::MemberAuthFailure::rpc_error)?
+        .context_principal(context.headers(), context.extensions(), false)
         .await
         .map_err(crate::workers::MemberAuthFailure::rpc_error)
 }
@@ -1417,7 +1395,7 @@ fn run_epoch_ms(time: SystemTime) -> Result<i64, ConnectError> {
 fn authorization_error(error: RunAuthorizationError) -> ConnectError {
     match error {
         RunAuthorizationError::Denied => {
-            ConnectError::permission_denied("The caller cannot perform this Run operation")
+            ConnectError::permission_denied("The caller cannot perform this Team operation")
         }
         RunAuthorizationError::RunEnded => ledger_error(LedgerError::RunEnded),
         RunAuthorizationError::SourceFormationMismatch => {
@@ -1427,7 +1405,7 @@ fn authorization_error(error: RunAuthorizationError) -> ConnectError {
 }
 
 fn run_not_found() -> ConnectError {
-    ConnectError::not_found("The Run does not exist")
+    ConnectError::not_found("The Team does not exist")
 }
 
 fn load_error(error: LoadRunError) -> ConnectError {
@@ -1437,7 +1415,7 @@ fn load_error(error: LoadRunError) -> ConnectError {
     match error {
         LoadRunError::Authorization(error) => authorization_error(error),
         LoadRunError::Ledger(error) => ledger_error(error),
-        LoadRunError::InvalidHistory(_) => ConnectError::internal("The Run could not be loaded"),
+        LoadRunError::InvalidHistory(_) => ConnectError::internal("The Team could not be loaded"),
     }
 }
 
@@ -1540,7 +1518,7 @@ pub(crate) fn ledger_error(error: LedgerError) -> ConnectError {
         | LedgerError::EventKindUnavailable
         | LedgerError::SeatBindingChanged
         | LedgerError::TargetSessionIneligible => ConnectError::failed_precondition(error.code()),
-        _ => ConnectError::internal("The Run operation could not be recorded"),
+        _ => ConnectError::internal("The Team operation could not be recorded"),
     }
 }
 
@@ -1895,8 +1873,19 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn run_rpcs_validate_seating_and_record_one_end_for_the_operator() {
+        seating_intent_contract("sqlite://:memory:").await;
+    }
+
+    #[tokio::test]
+    #[ignore = "requires a dedicated disposable PostgreSQL database supplied by CI"]
+    async fn postgres_run_rpcs_validate_seating_and_record_one_end_for_the_operator() {
+        let url = azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_STAGE_B_URL").unwrap();
+        seating_intent_contract(&url).await;
+    }
+
+    async fn seating_intent_contract(url: &str) {
         const FORMATION: &str = "version = 1\nid = 'team'\ncoordinator = 'coordinator'\n[[roles]]\nid = 'coordinator'\n[[roles]]\nid = 'reviewer'\n[[roles]]\nid = 'tester'\n";
-        let storage = Arc::new(Storage::connect("sqlite://:memory:").await.unwrap());
+        let storage = Arc::new(Storage::connect(url).await.unwrap());
         storage.migrate(MigrationMode::Explicit).await.unwrap();
         let _reader = storage.register_ledger_reader().await.unwrap();
         let lifecycle = Arc::new(RunLifecycle::new(Arc::clone(&storage)));
@@ -1940,18 +1929,27 @@ pub(crate) mod tests {
             )
             .await
             .unwrap();
-        let hashes = TokenHashes {
-            client: Some(Sha256::digest("fixture-operator").into()),
-            worker: Some(Sha256::digest("fixture-worker").into()),
-        };
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let origin = format!("http://{}", listener.local_addr().unwrap());
-        let connections = Arc::new(WorkerConnections::new(std::time::Duration::from_secs(5)));
-        let server = tokio::spawn(async move {
-            axum::serve(listener, router(lifecycle, connections, hashes))
-                .await
-                .unwrap()
-        });
+        azami_storage::test_fixtures::seed_enrolled_client(
+            &storage,
+            "fixture-client",
+            &origin,
+            &Sha256::digest("fixture-operator").into(),
+        )
+        .await
+        .unwrap();
+        let workers = Arc::new(crate::workers::WorkerTransport::new(
+            Arc::clone(&storage),
+            std::time::Duration::from_secs(5),
+            azami_config::ServerCredentialLifetimes::resolve(None).unwrap(),
+        ));
+        let router = crate::workers::with_request_origin(
+            router(lifecycle, Arc::clone(&workers.connections)),
+            false,
+        )
+        .layer(axum::Extension(workers));
+        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
         let http = reqwest::Client::builder().no_proxy().build().unwrap();
         let rejected_start_id = "reserved-start";
         let rejected_start = http
@@ -2021,23 +2019,24 @@ pub(crate) mod tests {
 
         assert_eq!(
             request("fixture-worker").send().await.unwrap().status(),
-            reqwest::StatusCode::FORBIDDEN
+            reqwest::StatusCode::UNAUTHORIZED
         );
         assert_eq!(
             storage.read_run_events(&run).await.unwrap().len(),
             start.sequences.len()
         );
 
-        let seat_request = |request: ApplySeatingPlanRequest| {
+        let seat_request_as = |request: ApplySeatingPlanRequest, bearer| {
             http.post(format!(
                 "{origin}{}",
                 FORMATION_SERVICE_APPLY_SEATING_PLAN_SPEC.procedure
             ))
-            .bearer_auth("fixture-operator")
+            .bearer_auth(bearer)
             .header("content-type", "application/proto")
             .header("connect-protocol-version", "1")
             .body(connectrpc::codec::encode_proto(&request).unwrap())
         };
+        let seat_request = |request| seat_request_as(request, "fixture-operator");
         let target = SeatBinding {
             node_id: "missing-node".into(),
             pane_id: "missing-pane".into(),
@@ -2124,6 +2123,24 @@ pub(crate) mod tests {
             }],
             ..Default::default()
         };
+        // Keep the no-envelope path above and verify the supplied current intent
+        // through both the mutating RPC and the picker command lookup.
+        let current_intent = br#"[2,[],["reviewer"],[]]"#.to_vec();
+        let request_to_vacate = ApplySeatingPlanRequest {
+            seating_intent: Some(current_intent.clone()),
+            ..request_to_vacate
+        };
+        let legacy_intent = br#"[1,[],["reviewer"],[]]"#.to_vec();
+        let legacy_request = ApplySeatingPlanRequest {
+            seating_intent: Some(legacy_intent.clone()),
+            ..request_to_vacate.clone()
+        };
+        let before = storage.read_run_events(&run).await.unwrap();
+        let rejected = seat_request(legacy_request.clone()).send().await.unwrap();
+        assert_eq!(rejected.status(), reqwest::StatusCode::BAD_REQUEST);
+        assert!(rejected.text().await.unwrap().contains("invalid_arguments"));
+        assert_eq!(storage.read_run_events(&run).await.unwrap(), before);
+
         // The matching replay reaches the ledger before freshness checks.
         for _ in 0..2 {
             let response = seat_request(request_to_vacate.clone())
@@ -2136,6 +2153,86 @@ pub(crate) mod tests {
             storage.read_run_events(&run).await.unwrap().len(),
             start.sequences.len() + 2
         );
+
+        let lookup = |intent: Vec<u8>, bearer| {
+            http.post(format!("{origin}/azami.v1.FormationService/ReadPickerView"))
+                .bearer_auth(bearer)
+                .header("content-type", "application/proto")
+                .header("connect-protocol-version", "1")
+                .body(
+                    connectrpc::codec::encode_proto(&ReadPickerViewRequest {
+                        run_id: Some(run.0.clone()),
+                        seating_command_id: Some("seat-fixture".into()),
+                        seating_intent: Some(intent),
+                        ..Default::default()
+                    })
+                    .unwrap(),
+                )
+                .send()
+        };
+        let response = lookup(current_intent.clone(), "fixture-operator")
+            .await
+            .unwrap();
+        assert!(response.status().is_success());
+        let view: ReadPickerViewResponse =
+            connectrpc::codec::decode_proto(&response.bytes().await.unwrap()).unwrap();
+        assert_eq!(
+            view.committed_seating_run_id.as_deref(),
+            Some(run.0.as_str())
+        );
+        assert!(view.seating.is_set());
+        assert!(
+            !view
+                .seating
+                .seats
+                .iter()
+                .any(|seat| seat.role_id == "reviewer")
+        );
+        assert!(view.seating.role_ids.iter().any(|role| role == "reviewer"));
+
+        let committed = storage.read_run_events(&run).await.unwrap();
+        let wrong_actor = seat_request_as(request_to_vacate.clone(), "fixture-worker")
+            .send()
+            .await
+            .unwrap();
+        assert!(!wrong_actor.status().is_success());
+        let rejected = seat_request(legacy_request).send().await.unwrap();
+        assert_eq!(rejected.status(), reqwest::StatusCode::BAD_REQUEST);
+        assert!(rejected.text().await.unwrap().contains("invalid_arguments"));
+        let rejected = lookup(legacy_intent, "fixture-operator").await.unwrap();
+        assert_eq!(rejected.status(), reqwest::StatusCode::BAD_REQUEST);
+        assert!(rejected.text().await.unwrap().contains("invalid_arguments"));
+        let conflict = seat_request(ApplySeatingPlanRequest {
+            seating_intent: Some(br#"[2,[],["tester"],[]]"#.to_vec()),
+            ..request_to_vacate.clone()
+        })
+        .send()
+        .await
+        .unwrap();
+        assert!(
+            conflict
+                .text()
+                .await
+                .unwrap()
+                .contains("ledger_command_conflict")
+        );
+        assert!(
+            !lookup(current_intent.clone(), "fixture-worker")
+                .await
+                .unwrap()
+                .status()
+                .is_success()
+        );
+        let replay = lookup(current_intent, "fixture-operator").await.unwrap();
+        assert!(replay.status().is_success());
+        let replay: ReadPickerViewResponse =
+            connectrpc::codec::decode_proto(&replay.bytes().await.unwrap()).unwrap();
+        assert_eq!(
+            replay.committed_seating_run_id.as_deref(),
+            Some(run.0.as_str())
+        );
+        assert_eq!(replay.seating, view.seating);
+        assert_eq!(storage.read_run_events(&run).await.unwrap(), committed);
 
         for _ in 0..2 {
             let response = request("fixture-operator").send().await.unwrap();
@@ -2158,10 +2255,9 @@ pub(crate) mod tests {
 
 #[cfg(test)]
 #[test]
-fn stage_one_seating_intent_is_distinct_from_legacy_replay() {
-    let legacy = seating_intent_digest(br#"[1,[],[],[]]"#).unwrap();
+fn seating_intent_accepts_only_the_current_seating_plan_encoding() {
+    assert!(seating_intent_digest(br#"[1,[],[],[]]"#).is_err());
     let current = seating_intent_digest(br#"[2,[],[],[]]"#).unwrap();
-    assert_ne!(legacy, current);
     assert_eq!(current, seating_intent_digest(br#"[2,[],[],[]]"#).unwrap());
     assert!(seating_intent_digest(br#"[3,[],[],[]]"#).is_err());
 }

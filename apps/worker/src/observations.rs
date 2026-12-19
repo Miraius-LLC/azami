@@ -123,7 +123,9 @@ pub(crate) async fn check_local_member_binding(
     let session = host
         .member_binding_at(target, Some(expected))
         .await
-        .map_err(|_| ClientError::MemberBinding(MemberBindingFailure::ObservationUnavailable))?;
+        .map_err(|_| {
+            ClientError::MemberBinding(MemberBindingFailure::ObservationUnavailable(None))
+        })?;
     match session.as_ref() {
         Some(session) if session == expected => Ok(()),
         Some(_) => Err(ClientError::MemberBinding(

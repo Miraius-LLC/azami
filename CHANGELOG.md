@@ -4,11 +4,20 @@
 
 ## Unreleased
 
+- **Locate Member observation failures.** The CLI identifies whether the local Herdr read, Server preparation, or Server execution lacked the observation.
+
+### Theme
+
+- **Upgrade the Server, Workers, and CLI together.** Start v0.0.3 on a fresh SQLite or PostgreSQL Ledger. The Server checks the baseline, migration checksums, and schema before accepting an existing Ledger and refuses pre-baseline Ledgers without changing them. Keep the prior database, build, and configuration together for access or rollback. See the [cutover guide](docs/operations/upgrade-v0-0-3.md).
+- **Enroll with live approval codes over HTTPS.** Use [setup or the standalone registration commands](docs/getting-started.md#register-with-a-live-approval-code) for Operator access, Worker access, or both. Requests that include Operator access require a Server administrator. Enrolled Operators can approve Worker-only requests. Ordinary commands use credentials saved for the selected Server. Approval codes replace Worker pairing and static credentials. You no longer enter or save an Operator token by hand. If `AZAMI_TOKEN` is set, even to an empty value, Operator and enrollment commands reject it with `legacy_operator_token_configured`. Unset it in the new profile.
+- **Explain when an older Server cannot run a command.** The CLI reports a typed incompatibility error such as `client_protocol_incompatible` when the Server lacks the required command support.
+- **Explain why Delivery is waiting for Worker support.** When the Server defers Delivery because a Worker lacks a required capability, it records the reason.
+
+### Progress
+
 - **Keep Member Message preparation working through observation refreshes.** When the Worker refreshes evidence for the same session, the CLI retries preparation within the original deadline. A different session still requires checking the seat.
 
 - **Register a Worker on native Windows.** On Windows 11 x64, `azami worker join SERVER --code` registers a Worker with an approval code, keeps its credential in Windows Credential Manager, and resumes an interrupted registration. `azami worker start` runs the Worker in the foreground and keeps the same Node across restarts. Delivery, Receipts, and seat observation on Windows come in later stages. See [ADR 0016](docs/adr/0016-native-windows-worker.md).
-
-- **Initialize a verified empty SQLite Ledger within the remaining startup time.** Server startup uses the time left after it acquires the write lock.
 
 - **See Member seats first in `team show`.** The terminal view lists Member seats before Receipt history, so long-running Teams show who sits where without scrolling. JSON output is unchanged.
 - **Get the right next step for an untrusted Worker config directory.** The systemd external-ancestor diagnostic tells you to ask an administrator when the unit is already registered, and to choose a trusted `XDG_CONFIG_HOME` before registering.
@@ -21,13 +30,16 @@
 
 - **Set up a machine interactively**: `azami setup` detects Claude Code, Codex, Herdr, and the Worker service, and shows one checklist with everything checked. It writes nothing until you confirm the review screen. Choose the display language on the first screen and save it to your user configuration. Use `--yes` for unattended setup of the local plan and `--agent` to limit setup to one provider. Each failed part reports what it tried, why it failed, and the command to retry it.
 - **Stop setup when input closes.** `azami setup` stops with `setup_input_closed` (exit 2) if input ends or the terminal disconnects, and keeps the exit status of any earlier setup failure. At the Server URL or role prompt, press Ctrl+D on an empty line to cancel.
-- **Register with a live approval code**: `azami login SERVER`, `azami worker join SERVER --code`, and `azami approve SERVER` register an Operator or a Worker over verified HTTPS. `azami login SERVER --with-worker` registers both with one approval. Only the requesting terminal shows the matching phrase, and the approver types it. Interrupted registration resumes from the original command. See [getting started](docs/getting-started.md#register-with-a-live-approval-code). Run `azami server migrate` with the server's database settings before starting this version against an existing database.
 - **Continue from setup into registration**: Interactive setup offers registration for the roles that are not yet registered on the chosen Server and shows why a role cannot be registered.
 - **Select the Herdr session during setup**: Setup and the Worker honor `HERDR_SESSION` and can use Herdr 0.9.5's named `main` session when the unnamed socket is unavailable.
-- **Start with setup**: The getting-started and Worker guides point to `azami setup` for local preparation and explain how to register with an HTTPS Server or try a local SQLite Server.
-- **Trust a private CA for one Server**: `azami server trust-export SERVER` writes the public CA certificate and the Server origin. `azami worker trust-import FILE` stores it with the same protection as credentials. Pairing, joining, recovery, registration, and ordinary commands use it for that origin only.
+- **Trust a private CA for one Server**: `azami server trust-export SERVER` writes the public CA certificate and the Server origin. `azami worker trust-import FILE` stores it with the same protection as credentials. Registration, recovery, and ordinary commands use it for that origin only.
 - **See the Azami logo**: Interactive setup and the Herdr picker show the thistle mark in the brand colors, falling back to one line in narrow terminals and plain text without color support.
 - **Install receipt hooks for one agent**: `azami hooks install --agent claude|codex` installs only the selected agent's hooks.
+
+### Improvements
+
+- **Check pending Tasks before switching Claude Code conversations.** In a stock Claude Code pane, let Member commands finish before `/clear` or `/resume`. Pending input can miss the intended conversation or arrive if you return to the original one. After a switch, `member show` can still display the earlier seat. The display alone cannot confirm which conversation Claude Code has selected. A missing Receipt does not establish that input was never sent. See [the checks for each role and how to reconcile an uncertain Result](docs/seated-run-commands.md#switching-claude-code-conversations).
+- **Restart a Worker when a child still holds its Receipt lock descriptor.** The old Worker releases its lock after cleaning up the Receipt socket, so a surviving child does not keep the replacement Worker from starting.
 - **Identify overlong Worker receipt socket paths.** Claude Code-only setup and attempts to start, restart, or enable a managed Worker report `worker_receipt_socket_path_too_long` with the path and how to shorten it. `worker status` still shows the service state.
 - **Retry after a Delivery input lease refusal**: `delivery_input_lease_active` is retry-safe and reports about how many seconds to wait before running the same command again.
 - **Keep Task wait timeouts accurate**: `task wait` reports `task_wait_timeout` only when its own deadline ends, and keeps `client_deadline_exceeded` for earlier preparation or server deadlines.
@@ -36,12 +48,11 @@
 - **Confirm seat recovery with eight digits**: Rebind previews show a reference valid for five minutes. After a Server replacement, the same reference works once the Worker verifies the same session again.
 
 - **Refresh the Worker PATH on reinstall**: Run `azami worker install` from the intended terminal to save PATH for the next Worker start. Run `azami worker restart` to apply it to a running Worker.
-- **Use eight-digit Message and Task references**: From a verified seat, read a private Message or read, wait for, or report on a Task with a unique short ID. Native notices and Task Delivery instructions use short commands when the recipient Team and reference are unambiguous. Full IDs continue to work. Run `azami server migrate` with the server's database settings before starting this version against an existing database.
+- **Use eight-digit Message and Task references**: From a verified seat, read a private Message or read, wait for, or report on a Task with a unique short ID. Native notices and Task Delivery instructions use short commands when the recipient Team and reference are unambiguous. Full IDs continue to work.
 - **Keep native delivery notices short**: Claude Code Message notices show the sender and a read command. Verified Codex input can include Message bodies up to 2 KiB. Both abbreviate long generated sender IDs in the notice. Message and Task notices use compact Delivery markers.
 - **Keep Task Report reads working through Worker reconnection**: `task read` and `task wait` recover a temporarily missing session observation for the same authorized seat within the original deadline. Task creation, closure, cancellation, and Message submission refused before recording can be retried when the observation returns. A different session still requires checking the seat.
 - **Keep the reason a Team command was waiting.** When preparation reaches its original deadline while waiting for the Worker to see your session, the command still reports that observation is unavailable and keeps `retry_safe: true` in JSON.
 
-- **Save the Operator token once**: Run `azami operator save` from a terminal to store the Operator token for the configured server, and `azami operator forget` to remove it. Saved tokens are used only when the command runs from a terminal. An explicit `AZAMI_TOKEN` still takes precedence. See [configuration](docs/configuration.md).
 - **Rebind a Member to its new conversation**: `member rebind MEMBER [TARGET]` keeps the same Member, Role, and Tasks when its agent conversation changed in the same pane. Without a target it lists verified candidates.
 - **Recover a coordinator seat as the owning Operator**: `member rebind --operator` restores a lost coordinator seat and carries pending private Message notices forward once.
 - **Clean up verified skill backups**: `skills install` removes backups that exactly match a previously bundled revision and keeps edited, interrupted, or unknown ones.
@@ -55,8 +66,7 @@
 - **Wait for every open Task**: `task wait --team TEAM` without Task IDs returns the next Report on any open Task of the Team, including Tasks created during the wait.
 - **Fewer server requests for seated commands**: Team and pane lists, Task close and cancel, and Team rename and close use one connection and two requests. See the counts for [lists](docs/experiments/cli/seated-list-entry.md), [Task changes](docs/experiments/cli/seated-task-completion-entry.md), and [Team changes](docs/experiments/cli/seated-team-mutation-entry.md).
 - **Name every selected pane awaiting its first turn**: When Team creation or `member add` stops because agent sessions are pending, it lists the affected panes before making any changes. Leave those panes untouched and ask a person to complete the first turn in each one.
-- **Separate migration timeouts from required migrations**: `ledger_migration_timeout` reports a Ledger lock wait or an insufficient startup budget and suggests retrying with the same settings. `ledger_migration_required` keeps pointing to backup and explicit migration.
-- **Retire RPCs over two releases**: A Server accepts its own CLI release and the previous one. See [ADR 0003](docs/adr/0003-protocol-transport-and-auth.md#rpc-and-request-retirement).
+- **Separate migration timeouts from required migrations**: `ledger_migration_timeout` reports a Ledger lock wait or an insufficient startup budget and suggests retrying with the same settings.
 - **Require PostgreSQL 19**: The PostgreSQL backend supports PostgreSQL 19 only. See the [server guide](docs/operations/server.md).
 
 - **Reduce database work for private Messages**: Seated `message read` and `message write` use the shared command entry and skip redundant credential and seat lookups.
@@ -87,14 +97,13 @@
 
 - **Deliver to Claude Code alongside MCP and language servers**: On macOS the Worker selects one verified Claude socket even when other processes share its foreground group. Native deferral logs identify the Delivery, and Message write receipts show how to check notice status.
 
-- **Create a Team from an enrolled pane**: Use the machine's saved Worker enrollment to seat the first Members without an Operator token or a separate server address.
+- **Create a Team from an enrolled pane**: Use the machine's saved Worker enrollment to seat the first Members without Operator credentials or a separate server address.
 - **Clarify explicit Operator setup**: When the server address is missing, Team creation with `--operator` shows a command using the address saved for the Worker. Operator credentials are still required.
 - **Shorten the first Task walkthrough**: Follow the [getting-started guide](docs/getting-started.md) to register a machine, seat two panes, and read the first Result.
 - **Reuse the CLI built by nextest**: Check rendered English and Japanese help without a separate Cargo build.
 - **Wait through a brief server replacement**: In-flight Team and Task commands wait for the server to return when it is safe to continue, using the same seat and Command ID where applicable. The outgoing Server finishes admitted commands before disconnecting Workers and keeps readiness probes responsive during the drain. The [isolated TLS run](docs/experiments/server/develop-server-swap-stage-one.md#drain-gaps-tls) passed all 67 operations. Deployment trust and a compatible fallback still need qualification.
 - **Retry Member credentials during server replacement**: A temporary refusal before command dispatch restarts credential preparation for the same seat within the existing deadline. A pending Task wait also resumes when the Worker temporarily loses its observations.
-- **Open matching development Ledgers**: Server startup initializes an empty destination, reopens a Ledger with matching Azami migration versions and checksums, and explains refusals before applying migrations. The public v0.0.3 cutover still starts on a separate fresh Ledger.
-- **Send private Messages across Teams**: Use `message write` to contact another Team’s coordinator and `message read` to retrieve the body from the authorized seat. A native notice can announce availability without including the body. An uncertain send can be looked up with its original Command ID. Server startup adds the Message tables to compatible development Ledgers.
+- **Send private Messages across Teams**: Use `message write` to contact another Team’s coordinator and `message read` to retrieve the body from the authorized seat. A native notice can announce availability without including the body. An uncertain send can be looked up with its original Command ID.
 - **Distinguish sending a Message from looking one up**: If `message write` combines a Command ID with a destination or body, the refusal confirms that nothing was sent and shows how to send or look up the Message.
 - **Explain Team creation from an enrolled pane**: Team creation help and installed skills show how to start from an enrolled agent pane, seat the coordinator, and use private Messages across Teams.
 - **Explain Team and Worker refusals**: Distinguish Ledger reads, unusable target seats, and Worker retirement stages. Ask the Operator to check readiness where the server runs, inside its container when applicable. Keep Task reconciliation outcomes unknown when the caller’s authority cannot be verified.
@@ -106,9 +115,8 @@
 - **Explain Member seat verification failures**: Identify missing pane context, unavailable observation, changed bindings, and an expired preparation or unconfirmed response. Keep safe Report retries tied to the same Command ID and stdin, distinguish managed and manual Worker checks, and keep unknown or foreign seats opaque.
 - **Explain why delivery is waiting**: Worker status shows the admission stage during confirmation and reports closed admission during shutdown. Task and Team status distinguish common deferrals, retain base recovery reasons for older clients, and suggest the next step. See the [Ledger rollback conditions](docs/operations/server.md#roll-back-detailed-delivery-deferrals).
 - **Separate Task creation from Delivery**: `task create` keeps the recorded Task ID even when Delivery dispatch or retry reservation cannot be confirmed, with Team inspection guidance.
-- **Explain local input failures**: Distinguish empty, unreadable, and invalid UTF-8 Report bodies, and give specific guidance for Worker credential input, pairing output, and malformed Node IDs while preserving error codes, exit statuses, and retry safety.
+- **Explain local input failures**: Distinguish empty, unreadable, and invalid UTF-8 Report bodies and give specific guidance for malformed Node IDs while preserving error codes, exit statuses, and retry safety.
 - **Confirm Worker recovery and hook removal**: Show the verified Worker enrollment and saved server origin, confirm the final state of a revoked registration, and report receipt hook removal, absence, or preservation per provider. JSON output remains compatible.
-- **Breaking deployment change**: Start v0.0.3 with a fresh Ledger and matching server, Worker, and CLI builds. Archive the v0.0.2 Ledger with its matching deployment.
 
 - **Open managed Worker delivery with any server URL form**: A managed Worker enrolled with a trailing slash in the server URL now opens delivery. Before, the service compared the same server address in two different forms, blocking delivery and intermittently failing seat checks.
 - **Respect Codex skill settings**: Read linked Codex settings and skip disabled roles on default installs, including legacy copies, with warnings that identify the setting and line.
@@ -122,7 +130,7 @@
 - **Help grouped by object**: Short `-h` and detailed `--help` in English and Japanese, `azami help OBJECT`, `-v, --version`, a closing section for agents, and human setup behind `azami help setup`. A check fails when removed commands remain in docs, help or skills.
 - **Explain the delivered Task workflow**: Each Task tells the Member how to check scope, report actual results or blockers, and ask the coordinator for help when reporting is unavailable.
 - **List active Teams**: `team list` shows the same Operator's active Teams across machines and filters by machine ID.
-- **Inspect Member work in Team status**: Show each Member's Task, latest report, cancellation and pane observation with receipt age. Activity is evidence, not a stalled-work verdict; older JSON and servers remain readable.
+- **Inspect Member work in Team status**: Show each Member's Task, latest report, cancellation and pane observation with receipt age. Use the displayed activity as evidence when investigating a stalled Task.
 - **Use coordinator seats for Team operations**: Coordinators create, show and close Teams and fill several vacant Roles atomically with `member add`, without Operator credentials. New Role creation remains planned.
 - **Infer and discover Member seats**: `member show` lists verified active seats; omitted selectors resolve only to one verified seat, pinned through execution and recovery.
 - **Reserve Member selector names on the server**: Reject new Member IDs `self` and `coordinator` regardless of case. Historical seats and authorized retries of committed commands remain usable.
@@ -139,9 +147,7 @@
 - **Explain unsafe Worker directory permissions.** When a service directory is writable by other users, Worker state is accessible to others, or a parent of the configuration directory is unsafe, Azami identifies the path and explains how to fix it (`service_directory_writable`, `service_directory_not_private`, or `service_configuration_ancestor_unsafe`).
 - **Wait for Task reports**: Add bounded `task wait` with optional progress wake-up and resumable per-Task observation. Continue from the latest fully read page and retain idle backoff when no new reports arrive.
 - **Preserve old agent skills**: Updates and uninstall keep whole directories in timestamped backups and protect edited or foreign skills.
-- **Update saved Client credentials to keyring 4**: Follow the [v0.0.3 upgrade guide](docs/operations/upgrade-v0-0-3.md) to set up the new Operator token and enroll Workers.
 - **Guide the first Team setup**: A delegated coordinator uses the configured Operator credential to start a named Team. If the credential is unavailable, the skill gives the Operator one complete command to run.
-- **Clarify Worker enrollment**: Label the pairing input, show a secret-free join command, hide terminal input for pairing, join, and revoke, and explain how to recover when the server response is lost.
 - **Read waiting Tasks in batches**: `task wait` reads up to eight Tasks per request and rechecks every Task within five seconds while idle. After a Task is rejected, the suggested command resumes the rest without repeating consumed Progress.
 - **Explain Delivery outcomes and oversized input**: Distinguish recorded outcomes from input refusals, show where to inspect oversized Codex input, and point to Team records before any resend.
 - **Identify recorded Team creation**: When printing the result fails, `team create` keeps the Team ID and shows how to read it instead of suggesting another create. Adding a Role explains when the server must be updated first.

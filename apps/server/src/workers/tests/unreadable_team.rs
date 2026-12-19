@@ -31,33 +31,18 @@ async fn isolate_unreadable_team(database_url: &str) {
         .await
         .unwrap();
     let _reader = storage.register_ledger_reader().await.unwrap();
-    let hashes = crate::config::TokenHashes {
-        client: None,
-        worker: None,
-    };
     let transport = Arc::new(WorkerTransport::new(
         Arc::clone(&storage),
         Duration::from_secs(30),
-        ServerCredentialLifetimes::resolve(None, None).unwrap(),
-        hashes,
+        ServerCredentialLifetimes::resolve(None).unwrap(),
     ));
     let node = "unreadable-team-worker";
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let origin = &format!("http://{}", listener.local_addr().unwrap());
     let credential = digest("unreadable-team-fixture");
-    assert!(
-        storage
-            .create_worker_pairing(node, origin, &[37; 32], Duration::from_secs(30))
-            .await
-            .unwrap()
-    );
-    assert_eq!(
-        storage
-            .redeem_worker_pairing(origin, &[37; 32], &credential)
-            .await
-            .unwrap(),
-        WorkerPairingOutcome::Enrolled(node.into())
-    );
+    azami_storage::test_fixtures::seed_enrolled_worker(&storage, node, origin, &credential)
+        .await
+        .unwrap();
     let broken = RunId("run:unreadable-aaa".into());
     let healthy = RunId("run:unreadable-zzz".into());
     let role = RoleId("lead".into());
@@ -118,7 +103,7 @@ async fn isolate_unreadable_team(database_url: &str) {
         if run == &healthy {
             transport
                 .lifecycle
-                .report(
+                .report_with_body(
                     &RunCommand {
                         run,
                         command_id: "write-result",
@@ -128,6 +113,7 @@ async fn isolate_unreadable_team(database_url: &str) {
                     &task,
                     ReportId("report:result".into()),
                     ReportKind::Result,
+                    "Fixture report",
                 )
                 .await
                 .unwrap();
@@ -152,7 +138,9 @@ async fn isolate_unreadable_team(database_url: &str) {
             WORKER_OBSERVATIONS_CAPABILITY,
             WORKER_DELIVERY_OFFERS_CAPABILITY,
             WORKER_DELIVERY_INPUT_CAPABILITY,
+            WORKER_DELIVERY_RECEIPTS_CAPABILITY,
             WORKER_DELIVERY_REOFFER_CAPABILITY,
+            azami_protocol::WORKER_DELIVERY_RECOVERY_CAPABILITY,
         ]
         .map(str::to_owned)
         .to_vec(),

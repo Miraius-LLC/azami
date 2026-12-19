@@ -63,6 +63,7 @@ for the source format.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-19 | client | Share type-independent Delivery RPC retry work | Declined | All dist pairs saved 128 bytes of .text against the registered 8 KiB floor. The Delivery reply symbol group was unchanged and both ELF files grew. | [Record](../client/delivery-reply-monomorphization.md) |
 | 2026-12-18 | check | Compare SSD and APFS RAM-backed SQLite test Ledgers | Declined | RAM shortened the four tests by 4.1% in paired median and increased median end-to-end time from 0.485 s to 2.211 s. | [Record](../check/sqlite-test-ramdisk.md#results) |
 | 2026-12-18 | check | Count SQLite sync work on SSD under production load | Declined | Both SSD passes counted 1,380 fsync calls and zero full or data-only syncs, with aggregate sync shares below 8%. | [Record](../check/sqlite-test-ramdisk.md#ssd-sync-count-follow-up) |
 | 2026-12-16 | storage | Compare PostgreSQL 19 TOAST codecs on ordered Ledger reads | Declined | The bundled LZ4 default cut warm synthetic history execution from 28.745 to 17.547 ms. Keep the upstream default without adding a codec override or rewriting stored Events. | [Record](../storage/postgresql-19-fit.md#ordered-history) |
@@ -77,6 +78,7 @@ for the source format.
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
 | 2026-12-19 | check | Survey monomorphization in the Azami release binary | On hold | The release baseline finds repeated JSON writer symbols and plausible RPC duplication, but does not isolate substantial code that a type-independent split would remove. | [Record](../check/azami-release-monomorphization.md#baseline) |
+| 2026-12-19 | check | Survey retained function copies in release and dist builds | On hold | The Linux profile pair prioritizes Delivery RPC retries for a source trial. The survey verifies symbol counts and sizes only. | [Record](../check/azami-release-monomorphization.md#mono-watch-profiles) |
 | 2026-12-18 | server | Observe Member reads during a Server replacement | On hold | One Server-only replacement completed every read. The trial did not exercise writes, Worker-only replacement, or fallback. | [Record](../server/operational-replacement-acceptance.md#results) |
 | 2026-12-18 | server | Qualify independent Server and managed Worker replacements | On hold | Cycle 1 had a Worker-window read failure. Cycle 2 had no read failures, with required operational effects and fallback still unobserved. | [Record](../server/operational-replacement-acceptance.md#preregistration) |
 | 2026-12-18 | worker | Observe steady-state Member read deadlines | On hold | No Team show probe timed out. The Member seat lacked permission to sample successful Team Directory reads. | [Record](../worker/managed-reconnect-stages.md#steady-state-read-probes) |
@@ -188,6 +190,8 @@ No recorded trials.
 ## Revisit conditions
 
 - **Survey monomorphization in the Azami release binary** — Profile generic copies and IR in azami-client on the same Linux release entry point, then compare one established candidate with matched A/A and A/B samples. ([Record](../check/azami-release-monomorphization.md#baseline))
+- **Survey retained function copies in release and dist builds** — Compare a single Delivery RPC split against matched release and dist baselines with the existing client tests. ([Record](../check/azami-release-monomorphization.md#mono-watch-profiles))
+- **Share type-independent Delivery RPC retry work** — Use matched Linux release and dist Azami builds when source or emitted-code inspection identifies substantial duplicated retry work. Keep the registered size, build-cost, and correctness criteria. ([Record](../client/delivery-reply-monomorphization.md))
 - **Compare SSD and APFS RAM-backed SQLite test Ledgers** — Repeat the same test pass if sync becomes a materially larger share or a shared RAM volume can amortize its setup cost within the measured check. ([Record](../check/sqlite-test-ramdisk.md#results))
 - **Count SQLite sync work on SSD under production load** — Reopen if the same SSD pass shows expensive syncs or an aggregate sync share of at least 10%. ([Record](../check/sqlite-test-ramdisk.md#ssd-sync-count-follow-up))
 - **Observe Member reads during a Server replacement** — Repeat with paired Server-only and Worker-only windows and compare effects and Receipts by identity. ([Record](../server/operational-replacement-acceptance.md#results))

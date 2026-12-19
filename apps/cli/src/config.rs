@@ -9,10 +9,10 @@ use std::{
 };
 
 use azami_config::{
-    CLIENT_TOKEN_ENV, ConfigError, ConfigExplanation, ConfigFile, CredentialScope, CredentialStore,
-    CredentialTarget, Environment, Execution, ExplainedSetting, ExplainedSource, Invocation,
-    PublicValue, ResolveInputs, SYSTEM_CONFIG_PATH, SourceKind, SystemConfig, UserConfig,
-    diagnostic_path, load_repository_config, load_system_config, load_user_config, resolve,
+    ConfigError, ConfigExplanation, ConfigFile, CredentialScope, CredentialStore, CredentialTarget,
+    Environment, Execution, ExplainedSetting, ExplainedSource, Invocation, PublicValue,
+    ResolveInputs, SYSTEM_CONFIG_PATH, SourceKind, SystemConfig, UserConfig, diagnostic_path,
+    load_repository_config, load_system_config, load_user_config, resolve, user_home_from,
 };
 use azami_i18n::{
     ConfiguredLanguage, LanguageSource, ResolvedLanguage, resolve_native_language_with_source,
@@ -56,19 +56,16 @@ impl LocalConfig {
 pub fn explain_config(
     json: bool,
     language_option: Option<OsString>,
-    stdin_is_terminal: bool,
     mut output: impl Write,
 ) -> Result<(), Failure> {
+    Failure::reject_legacy_operator_token()?;
     let directory = env::current_dir().map_err(|error| Failure::InvalidConfiguration {
         diagnostic: format!("Cannot locate the working directory ({}).", error.kind()),
     })?;
     let xdg = env::var_os("XDG_CONFIG_HOME");
-    let home = env::var_os("HOME");
-    let local = LocalConfig::load(
-        xdg.as_deref().map(Path::new),
-        home.as_deref().map(Path::new),
-    )
-    .map_err(invalid_config)?;
+    let home = user_home_from(|key| env::var_os(key));
+    let local = LocalConfig::load(xdg.as_deref().map(Path::new), home.as_deref())
+        .map_err(invalid_config)?;
     let repository = repository_root(&directory)?
         .map(load_repository_config)
         .transpose()
@@ -100,12 +97,7 @@ pub fn explain_config(
         let target = CredentialTarget::new(server.value.as_str(), CredentialScope::Client)
             .map_err(invalid_config)?;
         explanation.credential_source = CredentialStore::from_environment()
-            .resolve(
-                &target,
-                None,
-                env::var_os(CLIENT_TOKEN_ENV),
-                stdin_is_terminal,
-            )
+            .resolve(&target)
             .map_err(invalid_config)?
             .map(|credential| credential.source);
     }

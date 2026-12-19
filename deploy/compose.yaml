@@ -19,6 +19,8 @@ services:
         read_only: true
         bind:
           create_host_path: false
+    tmpfs:
+      - /run/azami/admin:uid=10001,gid=10001,mode=0700
     ports:
       - target: ${AZAMI_API_PORT:-7420}
         published: "${AZAMI_API_PUBLISHED_PORT:-7420}"

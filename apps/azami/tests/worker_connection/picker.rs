@@ -384,11 +384,18 @@ pub(super) async fn exercise(
             Some("")
         );
     } else {
+        let _saved = crate::fixture_operator::FixtureOperator::save(
+            &fixture.directory.0,
+            &fixture.origin,
+            super::OPERATOR,
+        );
         let mut command = fixture.directory.azami();
-        command
-            .env("AZAMI_SERVER_URL", &fixture.origin)
-            .env(azami_config::CLIENT_TOKEN_ENV, super::OPERATOR)
-            .args(["message", "write", "--all", "--operator"]);
+        command.env("AZAMI_SERVER_URL", &fixture.origin).args([
+            "message",
+            "write",
+            "--all",
+            "--operator",
+        ]);
         let output = tokio::process::Command::from(command)
             .stdin(File::open(fixture.directory.0.join("formation.toml")).unwrap())
             .output()

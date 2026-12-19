@@ -1,16 +1,6 @@
 use std::time::{Duration, Instant};
 
 use azami_config::ServerCredentialLifetimes;
-use azami_server::worker_access::{WorkerManagement, WorkerPrincipal};
-
-#[test]
-fn only_the_operator_can_manage_workers() {
-    assert!(WorkerManagement::authorize(WorkerPrincipal::Operator).is_some());
-    assert!(WorkerManagement::authorize(WorkerPrincipal::CoordinatorMember).is_none());
-    assert!(WorkerManagement::authorize(WorkerPrincipal::Member).is_none());
-    assert!(WorkerManagement::authorize(WorkerPrincipal::Worker).is_none());
-}
-
 #[test]
 fn a_return_to_the_same_observed_binding_does_not_revive_old_bearers() {
     use azami_server::observations::{
@@ -49,7 +39,7 @@ fn a_return_to_the_same_observed_binding_does_not_revive_old_bearers() {
         ObservationReport::Snapshot(vec![pane(&a), pane(&b)]),
     );
     let now = Instant::now();
-    let lifetimes = ServerCredentialLifetimes::resolve(None, None).unwrap();
+    let lifetimes = ServerCredentialLifetimes::resolve(None).unwrap();
     let mut credentials = MemberCredentials::default();
     let mut issue = |seat: &MemberBinding| {
         let authorization = PendingMemberCredential::prepare("node", seat, &projection)
@@ -135,7 +125,7 @@ fn member_authorization_expires_and_recovery_preserves_the_member() {
     assert!(PendingMemberCredential::prepare("node-2", &binding, &projection).is_none());
 
     let now = Instant::now();
-    let lifetimes = ServerCredentialLifetimes::resolve(Some(10), None).unwrap();
+    let lifetimes = ServerCredentialLifetimes::resolve(Some(10)).unwrap();
     let issue = |projection: &ObservationProjection, now: Instant| {
         PendingMemberCredential::prepare("node-1", &binding, projection)
             .unwrap()
@@ -264,7 +254,7 @@ async fn issued_member_credentials_can_apply_seating_within_the_repository_scope
         ActiveRepositorySeat, MemberBinding, MemberCredentials, PendingMemberCredential,
         authorize_repository_read,
     };
-    use azami_storage::{MigrationMode, Storage, WorkerPairingOutcome};
+    use azami_storage::{MigrationMode, Storage};
     use secrecy::SecretString;
 
     let node = "node-1";
@@ -343,7 +333,7 @@ async fn issued_member_credentials_can_apply_seating_within_the_repository_scope
     ).await.unwrap();
     let binding = MemberBinding::from_run(&initial.projection, &lead, "placement").unwrap();
     let now = Instant::now();
-    let lifetimes = ServerCredentialLifetimes::resolve(Some(10), None).unwrap();
+    let lifetimes = ServerCredentialLifetimes::resolve(Some(10)).unwrap();
     let authorization = PendingMemberCredential::prepare(node, &binding, &observations)
         .unwrap()
         .confirm(node, &binding, &binding, &observations, now, lifetimes)
@@ -362,25 +352,9 @@ async fn issued_member_credentials_can_apply_seating_within_the_repository_scope
         use sha2::{Digest as _, Sha256};
         Sha256::digest(worker_credential.expose_secret().as_bytes()).into()
     };
-    let pairing_digest = [1; 32];
-    assert!(
-        storage
-            .create_worker_pairing(
-                node,
-                origin,
-                &pairing_digest,
-                std::time::Duration::from_secs(60)
-            )
-            .await
-            .unwrap()
-    );
-    assert_eq!(
-        storage
-            .redeem_worker_pairing(origin, &pairing_digest, &worker_digest)
-            .await
-            .unwrap(),
-        WorkerPairingOutcome::Enrolled(node.to_owned())
-    );
+    azami_storage::test_fixtures::seed_enrolled_worker(&storage, node, origin, &worker_digest)
+        .await
+        .unwrap();
     let changes = [SeatingChange::Add {
         role: reviewer.clone(),
         member: reviewer_member.clone(),

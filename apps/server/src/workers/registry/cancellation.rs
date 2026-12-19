@@ -82,7 +82,7 @@ impl DeliveryRecovery {
                 member_id: candidate.member.0,
                 pane_id: candidate.destination.pane_id,
                 expected_session_id: candidate.destination.session_id,
-                action: DeliveryAction::HandOff.into(),
+                action: DeliveryAction::FencedHandOff.into(),
                 purpose: DeliveryPurpose::TaskCancellation.into(),
                 message: Message {
                     message_id: format!("message:{}", candidate.delivery.0),
