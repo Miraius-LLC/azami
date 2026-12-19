@@ -320,7 +320,7 @@ to inspect the Task. A withdrawn launch cannot recover access.
 
 | Option | Benefit | Cost and release effect |
 | --- | --- | --- |
-| Manual on owned seats for v0.0.3 (recommended) | Qualifies ownership, permissions and authorized work without needing a new Delivery sender. Windows and Antigravity can use the same flow. | Existing Codex users ask their Member to check Tasks themselves. Label the manual path clearly and defer Codex automatic handoff. The existing native Delivery and Receipt acceptance still runs on eligible Claude Code seats. |
+| Manual on owned seats for v0.0.3 (selected) | Qualifies ownership, permissions and authorized work without needing a new Delivery sender. Windows and Antigravity can use the same flow. | Existing Codex users ask their Member to check Tasks themselves. Label the manual path clearly and defer Codex automatic handoff. The existing native Delivery and Receipt acceptance still runs on eligible Claude Code seats. |
 | Rebuild automatic Delivery on the owned Codex connection before v0.0.3 | Retains automatic handoff for users who move to the new client. | Requires a separate reviewed design and qualification. Order launch invalidation and human turns or drafts with input acceptance in the owner. Reuse the one-time permit, original Delivery identity, correlated turn-start Receipt and uncertain-outcome recovery. Prove no input during disconnection or expired lease, and no duplicate input after response loss. This work would gate release. |
 
 Either option retires stock Codex authority and automatic input on all

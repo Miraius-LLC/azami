@@ -20,7 +20,7 @@ Result.
   Retire Member access and automatic Delivery for independently launched
   Codex TUIs on all platforms. Preserve eligible Claude Code routes.
 - Qualify Windows Codex, macOS Codex, and macOS Antigravity before v0.0.3.
-  The proposed first release is manual. Automatic Delivery into an owned
+  The first release is manual only. Automatic Delivery into an owned
   conversation requires separate acceptance and a release decision.
 
 ## Capabilities
