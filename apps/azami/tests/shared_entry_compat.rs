@@ -2418,8 +2418,20 @@ async fn check_message_send(database: Option<&str>) {
 
 #[tokio::test]
 async fn task_writes_keep_their_dispatch_and_reconciliation_boundaries() {
+    check_task_write_boundaries(None).await;
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable PostgreSQL database"]
+async fn postgres_task_writes_keep_their_dispatch_and_reconciliation_boundaries() {
+    let database =
+        azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_TASK_WRITE_BOUNDARIES_URL").unwrap();
+    check_task_write_boundaries(Some(&database)).await;
+}
+
+async fn check_task_write_boundaries(database: Option<&str>) {
     let binary = Path::new(CURRENT);
-    let (mut fixture, mut worker, herdr) = credential_fixture().await;
+    let (mut fixture, mut worker, herdr) = seated_fixture(binary, database, None).await;
     let storage = azami_storage::Storage::connect(&fixture.database_url)
         .await
         .unwrap();
@@ -2444,6 +2456,15 @@ async fn task_writes_keep_their_dispatch_and_reconciliation_boundaries() {
             0,
         ),
         ("execute-pending", EXECUTE_ENTRY, RpcFault::Interrupted, 9),
+        (
+            "prepare-unsupported",
+            PREPARE_ENTRY,
+            RpcFault::Refuse(Refusal {
+                status: 501,
+                message: "route unavailable",
+            }),
+            13,
+        ),
         (
             "execute-committed",
             EXECUTE_ENTRY,
@@ -2492,6 +2513,53 @@ async fn task_writes_keep_their_dispatch_and_reconciliation_boundaries() {
             );
             assert_eq!(exit.code(), Some(expected), "{kind}/{label}: {outcome}");
             assert_eq!(count, usize::from(expected == 0), "{kind}/{label}");
+            let calls = trace.take_all();
+            if route == PREPARE_ENTRY {
+                if expected == 13 {
+                    assert_eq!(calls, [PREPARE_ENTRY], "{kind}/{label}");
+                } else {
+                    assert_eq!(
+                        calls,
+                        [PREPARE_ENTRY, PREPARE_ENTRY, EXECUTE_ENTRY],
+                        "{kind}/{label}"
+                    );
+                }
+            }
+            if expected == 9 {
+                assert!(outcome.to_string().contains(command_id), "{outcome}");
+            }
+            if expected == 13 {
+                assert_eq!(outcome["code"], "client_protocol_incompatible");
+            }
+            if label == "execute-committed" {
+                let recorded = history(&storage).await;
+                let replay = successful_member(&fixture, binary, pane, &args, body).await;
+                assert_eq!(replay["result"], outcome["result"]);
+                let wrong_pane = if pane == PANE { REVIEW_PANE } else { PANE };
+                let (status, error) = fixture
+                    .invoke_from(binary, wrong_pane, &args, body, false)
+                    .await;
+                assert!(!status.success(), "{error}");
+                let mut changed = args.clone();
+                let changed_body = if kind == "create" {
+                    let summary = changed.iter().position(|arg| *arg == "--summary").unwrap();
+                    changed[summary + 1] = "A different intent";
+                    None
+                } else {
+                    Some("A different report body")
+                };
+                let (status, error) = fixture
+                    .invoke_from(binary, pane, &changed, changed_body, false)
+                    .await;
+                assert!(!status.success(), "{error}");
+                assert_eq!(history(&storage).await, recorded);
+                if kind != "create" {
+                    let mut read = READ.to_vec();
+                    read[5] = &task_id;
+                    let records = successful_member(&fixture, binary, PANE, &read, None).await;
+                    assert_eq!(records["result"]["reports"][0]["body"], REPORT);
+                }
+            }
         }
     }
     stop(&mut worker).await;
@@ -5313,7 +5381,7 @@ async fn exercise_matrix_case(
     bins: [&Path; 2],
     [cli, server, worker]: [usize; 3],
     postgres_url: Option<&str>,
-) -> (Option<i32>, serde_json::Value) {
+) {
     let backend = if postgres_url.is_some() {
         "postgres"
     } else {
@@ -5338,6 +5406,30 @@ async fn exercise_matrix_case(
     }).await.unwrap();
     assert_eq!(team.run_id, TEAM);
     let trace = fixture.trace.as_ref().unwrap();
+    if cli == 1 && server == 0 {
+        let storage = azami_storage::Storage::connect(&fixture.database_url)
+            .await
+            .unwrap();
+        let before = history(&storage).await;
+        trace.take();
+        for (pane, args, body) in [
+            (PANE, CREATE, None),
+            (REVIEW_PANE, WRITE, Some(REPORT)),
+            (PANE, READ, None),
+        ] {
+            let (status, error) = fixture
+                .invoke_from(bins[cli], pane, args, body, false)
+                .await;
+            assert_eq!(status.code(), Some(13), "{error}");
+            assert_eq!(error["code"], "client_protocol_incompatible");
+            assert_eq!(trace.take(), [PREPARE_ENTRY]);
+        }
+        assert_eq!(history(&storage).await, before);
+        stop(&mut worker_process).await;
+        stop(&mut fixture.server).await;
+        herdr.abort();
+        return;
+    }
     let (status, json) = fixture
         .invoke_from(bins[cli], REVIEW_PANE, CREATE, None, false)
         .await;
@@ -5359,8 +5451,8 @@ async fn exercise_matrix_case(
     let denied = fixture
         .invoke_from(bins[cli], PANE, WRITE, Some(REPORT), false)
         .await;
-    assert!(!denied.0.success());
-    let denial = (denied.0.code(), denied.1["code"].clone());
+    let denial = (denied.0.code(), denied.1["code"].as_str());
+    assert_eq!(denial, (Some(6), Some("team_actor_required")), "{denied:?}");
     trace.take();
     let written = successful_member(&fixture, bins[cli], REVIEW_PANE, WRITE, Some(REPORT)).await;
     assert_eq!(written["result"]["report_id"], "report:matrix-report");
@@ -5371,31 +5463,20 @@ async fn exercise_matrix_case(
         "FormationService/SubmitReport",
     );
 
-    let reports = if cli == 1 && server == 0 {
-        let (status, error) = fixture
-            .invoke_from(bins[cli], PANE, READ, None, false)
-            .await;
-        assert_eq!(status.code(), Some(13), "{error}");
-        assert_eq!(error["code"], "client_protocol_incompatible");
-        assert_eq!(trace.take(), [PREPARE_ENTRY]);
-        None
-    } else {
-        let reports = successful_member(&fixture, bins[cli], PANE, READ, None).await;
-        let rows = reports["result"]["reports"].as_array().unwrap();
-        assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0]["report_id"], "report:matrix-report");
-        assert_eq!(rows[0]["task_id"], "task:matrix-task");
-        assert_eq!(rows[0]["member_id"], "reviewer");
-        assert_eq!(rows[0]["kind"], "result");
-        assert_eq!(rows[0]["body"], REPORT);
-        assert_route(
-            trace,
-            cli == 1,
-            server == 1,
-            "FormationService/ListAssignmentReports",
-        );
-        Some(reports)
-    };
+    let reports = successful_member(&fixture, bins[cli], PANE, READ, None).await;
+    let rows = reports["result"]["reports"].as_array().unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["report_id"], "report:matrix-report");
+    assert_eq!(rows[0]["task_id"], "task:matrix-task");
+    assert_eq!(rows[0]["member_id"], "reviewer");
+    assert_eq!(rows[0]["kind"], "result");
+    assert_eq!(rows[0]["body"], REPORT);
+    assert_route(
+        trace,
+        cli == 1,
+        server == 1,
+        "FormationService/ListAssignmentReports",
+    );
 
     let storage = azami_storage::Storage::connect(&fixture.database_url)
         .await
@@ -5425,7 +5506,7 @@ async fn exercise_matrix_case(
         } else {
             "legacy"
         },
-        denial.1,
+        denial.1.unwrap(),
         denial.0,
     );
     stop(&mut worker_process).await;
@@ -5433,7 +5514,7 @@ async fn exercise_matrix_case(
         fixture.restart(bins[0]).await;
         let (mut old_worker, _) = start_worker(&fixture, bins[0], &operator).await;
         let old_reports = successful_member(&fixture, bins[0], PANE, READ, None).await;
-        assert_eq!(reports.unwrap(), old_reports);
+        assert_eq!(reports, old_reports);
         let replayed = successful_member(&fixture, bins[0], REVIEW_PANE, WRITE, Some(REPORT)).await;
         assert_eq!(written, replayed);
         assert_eq!(original, history(&storage).await);
@@ -5444,7 +5525,6 @@ async fn exercise_matrix_case(
     }
     stop(&mut fixture.server).await;
     herdr.abort();
-    denial
 }
 
 #[tokio::test]
@@ -5468,7 +5548,6 @@ async fn shared_entry_postgres_process_matrix_and_rollback() {
 async fn exercise_process_matrix(postgres_base: Option<&str>) {
     let old = PathBuf::from(std::env::var_os("AZAMI_TEST_COMPAT_DEVELOP").unwrap());
     let new = PathBuf::from(std::env::var_os("AZAMI_TEST_COMPAT_CANDIDATE").unwrap());
-    let mut mismatches = Vec::new();
     for (index, (cli, server, worker)) in (0..2)
         .flat_map(|cli| {
             (0..2).flat_map(move |server| (0..2).map(move |worker| (cli, server, worker)))
@@ -5476,16 +5555,8 @@ async fn exercise_process_matrix(postgres_base: Option<&str>) {
         .enumerate()
     {
         let url = postgres_base.map(|base| format!("{base}{index}"));
-        let (exit, code) =
-            exercise_matrix_case([&old, &new], [cli, server, worker], url.as_deref()).await;
-        if exit != Some(6) || code != "team_actor_required" {
-            mismatches.push(([cli, server, worker], exit, code));
-        }
+        exercise_matrix_case([&old, &new], [cli, server, worker], url.as_deref()).await;
     }
-    assert!(
-        mismatches.is_empty(),
-        "wrong-seat diagnostics differ from the preceding CLI and Server: {mismatches:?}"
-    );
 }
 
 #[tokio::test]

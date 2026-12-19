@@ -659,8 +659,6 @@ async fn run_with_context(
 ) -> Result<(), Failure> {
     let mut binding = None;
     #[cfg(unix)]
-    let mut report_input = None;
-    #[cfg(unix)]
     if let Command::Member(azami_cli::member_current::MemberCommand::Rebind(args)) = &command {
         return formation_entry::rebind_member(args, &mut binding, json, language).await;
     }
@@ -669,15 +667,7 @@ async fn run_with_context(
         return Ok(());
     }
     #[cfg(unix)]
-    if formation_entry::dispatch_single_task(
-        &mut command,
-        &mut binding,
-        &mut report_input,
-        json,
-        language,
-    )
-    .await?
-    {
+    if formation_entry::dispatch_single_task(&mut command, &mut binding, json, language).await? {
         return Ok(());
     }
     command = match command {
@@ -784,9 +774,11 @@ async fn run_with_context(
         None
     };
     let actor = match &mut command {
+        #[cfg(not(unix))]
         Command::Task(TaskCommand::Create(args)) => Some(&mut args.actor),
         Command::Task(TaskCommand::Reports(args)) => Some(&mut args.actor),
         Command::Task(TaskCommand::Wait(args)) => Some(&mut args.actor),
+        #[cfg(not(unix))]
         Command::Task(TaskCommand::Write(args)) => Some(&mut args.actor),
         _ => None,
     };
@@ -877,6 +869,7 @@ async fn run_with_context(
         _ => {}
     }
     let inferred = match &mut command {
+        #[cfg(not(unix))]
         Command::Task(TaskCommand::Write(args)) if args.task.is_empty() => {
             Some((&args.actor, &mut args.task))
         }
@@ -929,12 +922,7 @@ async fn run_with_context(
         json,
         language,
         language_option,
-        FormationDispatch {
-            binding,
-            #[cfg(unix)]
-            report_input,
-            wait,
-        },
+        FormationDispatch { binding, wait },
         worker_output,
     )
     .await;
@@ -1037,8 +1025,6 @@ fn publish_selected_output(
 
 struct FormationDispatch {
     binding: Option<MemberConnectionBinding>,
-    #[cfg(unix)]
-    report_input: Option<String>,
     wait: Option<TaskWaitPreparation>,
 }
 
@@ -1056,12 +1042,7 @@ async fn run_command(
         recorded,
         checkpoint,
     } = output;
-    let FormationDispatch {
-        mut binding,
-        #[cfg(unix)]
-        report_input,
-        wait,
-    } = formation;
+    let FormationDispatch { mut binding, wait } = formation;
     match command {
         Command::Message(_) | Command::Task(TaskCommand::List(_)) => Err(Failure::InvalidArguments),
         Command::Member(azami_cli::member_current::MemberCommand::Current(args)) => {
@@ -1310,60 +1291,14 @@ async fn run_command(
                 .await?;
             Ok(())
         }
+        #[cfg(not(unix))]
         Command::Task(TaskCommand::Create(args)) => {
             let client = configured_member_client(&args.actor, &mut binding).await?;
             *recorded = Some(args.execute(&client, &mut *output, json, language).await?);
             Ok(())
         }
         #[cfg(unix)]
-        Command::Task(TaskCommand::Write(args)) => {
-            let actor = args.actor.clone();
-            let configuration = MemberConfiguration::capture()?;
-            let settings = configuration.resolve()?;
-            *recorded = Some(
-                args.execute_with(
-                    async |request| {
-                        use std::time::Duration;
-
-                        Client::submit_report_with_member(
-                            request,
-                            Duration::from_millis(
-                                settings.non_replayable_unary_deadline_ms().get(),
-                            ),
-                            Duration::from_millis(settings.unary_deadline_ms.value.get()),
-                            async || {
-                                configured_member_connection(
-                                    &actor,
-                                    &configuration,
-                                    &settings,
-                                    &mut binding,
-                                )
-                                .await
-                            },
-                            |failure| match failure {
-                                Failure::MemberConnection(error) => *error,
-                                Failure::MemberPreparationTimedOut { .. } => {
-                                    ClientError::DeadlineExceeded
-                                }
-                                _ => ClientError::MemberCredentialRejected,
-                            },
-                            Failure::MemberConnection,
-                        )
-                        .await
-                    },
-                    report_input.map_or_else(
-                        || Box::new(io::stdin().lock()) as Box<dyn io::Read>,
-                        |body| Box::new(io::Cursor::new(body)),
-                    ),
-                    &mut *output,
-                    json,
-                    language,
-                )
-                .await?,
-            );
-            Ok(())
-        }
-        #[cfg(not(unix))]
+        Command::Task(TaskCommand::Create(_)) => Err(formation_entry::incompatible()),
         Command::Task(TaskCommand::Write(_)) => Err(Failure::MemberConnection(
             ClientError::MemberCredentialRejected,
         )),

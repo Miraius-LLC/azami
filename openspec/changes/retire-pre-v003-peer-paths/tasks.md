@@ -8,11 +8,11 @@
 
 ## 2. Seated writes (E2)
 
-- [ ] 2.1 Coordinate with the mixed-version fixture replacement so it no
+- [x] 2.1 Coordinate with the mixed-version fixture replacement so it no
   longer requires retired success. If E1 changes the same selector, land
   E1 first. Exercise the real shared entry with matching peers and verify
   the independent Operator paths.
-- [ ] 2.2 Replace old-success assertions with RPC traces showing zero
+- [x] 2.2 Replace old-success assertions with RPC traces showing zero
   mutation calls after Prepare refusal. Check one stdin read, outcome
   unknown with the original ID, and same-ID replay with unchanged body.
   Assert no Event growth for a wrong seat or changed intent on SQLite and
