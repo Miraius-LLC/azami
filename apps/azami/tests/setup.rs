@@ -615,8 +615,20 @@ fn review_can_cancel_a_checked_install_and_changed_language_without_writing() {
 #[cfg(unix)]
 fn non_interactive_herdr_link_preserves_explicit_enablement_and_converges() {
     let root = setup_root();
+    let compiled = Path::new(env!("CARGO_BIN_EXE_azami"));
+    let executable = if cfg!(debug_assertions) {
+        // Keep all executable-relative manifest candidates inside the fixture.
+        let standalone_bin = root.path().join("standalone/bin");
+        fs::create_dir_all(&standalone_bin).unwrap();
+        let executable = standalone_bin.join("azami");
+        fs::copy(compiled, &executable).unwrap();
+        executable
+    } else {
+        compiled.to_path_buf()
+    };
+    let setup_command = || setup_env(Command::new(&executable), root.path(), &[]);
     let run = || {
-        env(root.path(), &[])
+        setup_command()
             .args(["setup", "-y", "--json"])
             .output()
             .unwrap()
@@ -660,6 +672,12 @@ esac
     let step = &first["steps"][0];
     assert_eq!(step["component"], "herdr_plugin");
     assert_eq!(step["outcome"], "disabled", "{step}");
+    let checkout_manifest = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../plugins/herdr/popup/herdr-plugin.toml")
+        .canonicalize()
+        .unwrap();
+    let linked_manifest = fs::read_to_string(root.path().join("home/manifest")).unwrap();
+    assert_eq!(Path::new(linked_manifest.trim_end()), checkout_manifest);
     let next = step["next_command"].as_str().unwrap();
     assert!(
         next.starts_with("herdr plugin link ") && next.ends_with(" --enabled"),
@@ -671,7 +689,7 @@ esac
         fs::read_to_string(root.path().join("home/herdr-operations")).unwrap(),
         "--disabled\n"
     );
-    let mut command = env(root.path(), &[]);
+    let mut command = setup_command();
     let (mut terminal, mut child) = spawn_setup(command.args(["--lang", "en", "setup"]));
     terminal.wait_output(&mut child, "Esc Cancel");
     review(&mut terminal, &mut child, "en");
@@ -700,8 +718,7 @@ esac
     )
     .unwrap();
     fs::remove_file(root.path().join("home/source")).unwrap();
-    let (mut terminal, mut child) =
-        spawn_setup(env(root.path(), &[]).args(["--lang", "en", "setup"]));
+    let (mut terminal, mut child) = spawn_setup(setup_command().args(["--lang", "en", "setup"]));
     terminal.wait_output(&mut child, "Esc Cancel");
     review(&mut terminal, &mut child, "en");
     terminal.send(b"\r");
