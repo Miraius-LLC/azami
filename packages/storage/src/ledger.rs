@@ -26,6 +26,7 @@ pub use cancellation::CancellationOffer;
 pub mod continuation;
 mod enrolled_seats;
 pub(super) mod rebind;
+pub mod reconnect;
 use enrolled_seats::occupied_panes;
 pub use message_notices::MessageNoticeOffer;
 mod recovery;
