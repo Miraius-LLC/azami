@@ -741,15 +741,16 @@ mod tests {
         assert_ne!(bad_code, 0);
     }
 
-    #[test]
-    fn unconfirmed_operator_forget_fails_an_otherwise_successful_trial() {
+    fn finish_trial_after_operator_forget(forget_exit: i32) -> Value {
         let root = tempfile::tempdir().unwrap();
         fs::create_dir(root.path().join("work")).unwrap();
         let origin = "https://localhost:34567";
         let cli = root.path().join("azami");
         fs::write(
             &cli,
-            "#!/bin/sh\n[ \"$*\" = '--json operator forget' ] && [ \"$AZAMI_SERVER_URL\" = 'https://localhost:34567' ] || exit 2\nexit 78\n",
+            format!(
+                "#!/bin/sh\n[ \"$*\" = '--json operator forget' ] && [ \"$AZAMI_SERVER_URL\" = '{origin}' ] || exit 2\nexit {forget_exit}\n",
+            ),
         )
         .unwrap();
         fs::set_permissions(&cli, fs::Permissions::from_mode(0o700)).unwrap();
@@ -765,14 +766,43 @@ mod tests {
             provider_socket: None,
             operator_enrollment: Some((cli, origin.into())),
         };
-        assert_eq!(trial.finish(&Ok(())).unwrap(), 1);
+        let mut child = trial.command("/bin/sh");
+        child.args(["-c", "exit 0"]);
+        let child = trial
+            .processes
+            .spawn(&mut child, "fixture", None, false, false)
+            .unwrap();
+        // The first cleanup still owns this exited child and must reap it.
+        assert_eq!(
+            trial.processes.wait(child, Duration::from_secs(5)).unwrap(),
+            0
+        );
+        let exit = trial.finish(&Ok(())).unwrap();
+        assert!(trial.processes.code(child).is_err());
         let result: Value =
             serde_json::from_slice(&fs::read(root.path().join("result.json")).unwrap()).unwrap();
+        assert_eq!(result["exit"], exit);
         assert_eq!(result["operator_origin"], origin);
+        assert_eq!(result["stages"][0]["name"], "operator_forget");
+        assert_eq!(result["stages"][0]["exit"], forget_exit);
+        assert_eq!(result["cleanup"]["remaining_pids"], json!([]));
+        result
+    }
+
+    #[test]
+    fn successful_operator_forget_after_reaping_child_preserves_trial_success() {
+        let result = finish_trial_after_operator_forget(0);
+        assert_eq!(result["operator_cleanup"], "cleared");
+        assert_eq!(result["cleanup"]["signal_failed"], false);
+        assert_eq!(result["exit"], 0);
+    }
+
+    #[test]
+    fn unconfirmed_operator_forget_fails_an_otherwise_successful_trial() {
+        let result = finish_trial_after_operator_forget(78);
         assert_eq!(result["operator_cleanup"], "unconfirmed");
         assert!(result["operator_cleanup_action"].is_string());
-        assert_eq!(result["stages"][0]["exit"], 78);
-        assert_eq!(result["cleanup"]["remaining_pids"], json!([]));
+        assert_eq!(result["exit"], 1);
     }
 
     #[test]

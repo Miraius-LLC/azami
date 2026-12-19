@@ -313,7 +313,7 @@ impl Processes {
             }
         };
         for signal in [Signal::SIGTERM, Signal::SIGKILL] {
-            for owned in &self.children {
+            for owned in self.children.iter().filter(|child| child.held) {
                 let pid = owned.child.id();
                 let sent = signal_held_group(
                     owned.held,
