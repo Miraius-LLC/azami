@@ -66,11 +66,11 @@ observation, a stale observation, or a closed Team.
 
 ### Validate supplied seating intent before mutation (G)
 
-Use the version 2 envelope emitted by
+Use the version 2 seating-plan envelope emitted by
 [the CLI's seating workflows](../../../apps/cli/src/formation.rs).
-Check all callers of the seating mutation, including the picker,
-and distinguish routes with no supplied envelope from a supplied
-version 1 envelope. Reject version 1 even on a replay attempt at
+Check all callers of the seating mutation, including the picker.
+Preserve the separate version 3 Role-add envelope and routes without
+a supplied envelope. Reject version 1 even on a replay attempt at
 [the Server entry](../../../apps/server/src/run_commands.rs). Leave
 stored digests intact and keep the existing actor and intent checks on
 same-ID requests. Normalizing old bytes into a current intent would

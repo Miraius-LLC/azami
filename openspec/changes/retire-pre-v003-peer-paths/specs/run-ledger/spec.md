@@ -2,10 +2,12 @@
 
 ### Requirement: Accept current supplied seating intent only
 
-When a seating mutation carries an intent envelope, the Server SHALL
-accept only the current version 2 format. Unsupported intent or actor
-mismatch SHALL be refused before a mutation. The Ledger SHALL preserve
-existing stored digests and current same-ID replay.
+When a seating plan carries a supplied intent envelope, the Server SHALL
+accept only version 2 for ordinary seating plans. The separate version 3
+Role-add envelope and operations without a supplied intent retain their
+existing behavior. The Server SHALL refuse unsupported intent or actor
+mismatch before a mutation. The Ledger SHALL preserve stored digests
+and current same-ID replay.
 
 #### Scenario: Current seating is retried with the same identity
 
