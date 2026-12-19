@@ -1,12 +1,12 @@
 ## 1. Establish server-local administration and Windows Client storage
 
-- [ ] 1.1 Implement the deployment-bound Unix administration endpoint.
+- [x] 1.1 Implement the deployment-bound Unix administration endpoint.
   Verify same-UID access on Linux and macOS, different-UID refusal,
   wrong deployment on the same host, socket replacement, and startup
   failure before Ready. Verify container exec with the release image
   service UID and no published management port. Verify the stage 1
   split between the legacy static API credential and local authority.
-- [ ] 1.2 Exercise the authority matrix for Preview, Decide,
+- [x] 1.2 Exercise the authority matrix for Preview, Decide,
   ApprovalStatus, and CancelByOperator with Worker-only, Client-only,
   and combined attempts. Include cross-origin and revoked approvers,
   Worker/Member denial, bootstrap API denial, and local administrative
