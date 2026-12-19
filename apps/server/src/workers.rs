@@ -1216,6 +1216,13 @@ impl WorkerService for WorkerTransport {
         let request = request.to_owned_message();
         self.connections
             .require_receipt_connection(&node, &request.connection_generation, true)?;
+        if request.session_id.starts_with("owned:")
+            || azami_storage::is_stock_codex_session(&request.session_id)
+        {
+            return Err(ConnectError::failed_precondition(
+                "delivery_receipt_evidence_invalid",
+            ));
+        }
         let delivery = DeliveryId(request.delivery_id);
         let command = DeliveryCommand {
             command_id: &request.command_id,
