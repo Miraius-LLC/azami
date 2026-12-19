@@ -1720,6 +1720,54 @@ fn setup_keeps_its_selected_language_for_the_final_error() {
 
 #[test]
 #[cfg(unix)]
+fn pty_wait_collects_diagnostic_after_child_exits() {
+    use rustix::event::{PollFd, PollFlags, Timespec, poll};
+    use std::time::Duration;
+
+    let mut terminal = pairing_terminal::Terminal::new();
+    let mut child = Command::new("/bin/sh")
+        .args([
+            "-c",
+            "read -r release || exit 1; printf '%s\n' enrollment_https_required 'retry_safe: false' >&2; exit 2",
+        ])
+        .stdin(Stdio::piped())
+        .stderr(terminal.slave.try_clone().unwrap())
+        .spawn()
+        .unwrap();
+    let mut release = child.stdin.take().unwrap();
+    terminal.send(b"http://127.0.0.1:8080\r");
+    assert_eq!(
+        poll(
+            &mut [PollFd::new(&terminal.master, PollFlags::IN)],
+            Some(&Timespec {
+                tv_sec: 10,
+                tv_nsec: 0,
+            }),
+        )
+        .unwrap(),
+        1,
+        "wait for the URL echo before releasing the diagnostic"
+    );
+
+    let output = terminal.wait_output_for_with_status(
+        &mut child,
+        "retry_safe: false",
+        Duration::from_secs(10),
+        |child| {
+            // The reader has drained the echo. Make the diagnostic and exit arrive together.
+            release.write_all(b"\n")?;
+            child.wait().map(Some)
+        },
+    );
+    assert_eq!(child.wait().unwrap().code(), Some(2));
+    assert_eq!(
+        output,
+        "http://127.0.0.1:8080\nenrollment_https_required\nretry_safe: false\n"
+    );
+}
+
+#[test]
+#[cfg(unix)]
 fn interactive_setup_guides_loopback_http_to_the_https_trial() {
     use std::{io::ErrorKind, net::TcpListener};
 
