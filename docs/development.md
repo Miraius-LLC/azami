@@ -231,7 +231,9 @@ from a coordinator seat and retries the same command. Use
 `AZAMI_TEST_POSTGRES_SEATED_LIST_URL` for the shared-entry seated lists.
 `AZAMI_TEST_POSTGRES_TASK_COMPLETION_URL` supplies the shared-entry Task
 close and cancel process fixture. Use `AZAMI_TEST_POSTGRES_TASK_REPLAY_URL`
-for Task and Result replay after restarting matching processes.
+for Task and Result replay after restarting matching processes. Set the
+required `AZAMI_TEST_POSTGRES_TASK_WRITE_BOUNDARIES_URL` to a separate, empty
+database for the Task write dispatch and reconciliation fixture.
 Use `AZAMI_TEST_POSTGRES_TEAM_MUTATION_URL`
 for shared-entry Team rename and close. Use `AZAMI_TEST_POSTGRES_OPEN_WAIT_URL`
 for the Team-wide Task wait fixture. Use `AZAMI_TEST_POSTGRES_ANNOUNCEMENT_URL`
