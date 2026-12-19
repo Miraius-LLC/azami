@@ -49,8 +49,8 @@ impl TrialError {
             Self::Stage(stage) if stage.starts_with("herdr") || stage.starts_with("pane") => {
                 "Check the installed Herdr version and its command help. Keep all status/inspection commands scoped to the printed private HOME/XDG and named session; never query the main session."
             }
-            Self::Stage(stage) if stage.contains("pairing") || stage.contains("join") => {
-                "Check docs/getting-started.md, Enroll and start a Worker, and result.json stage exits. Do not print pairing output or credential files; rerun with a new private trial."
+            Self::Stage(stage) if stage.contains("enrollment") => {
+                "Check docs/getting-started.md, Enroll and start a Worker, and result.json stage exits. Do not print enrollment output or credential files; rerun with a new private trial."
             }
             Self::Stage(_) => {
                 "Check result.json stage exits and the private server.toml paths/ports; see docs/getting-started.md, Start a local server. Raw child output is intentionally not retained."
@@ -75,6 +75,7 @@ struct Trial {
     herdr: PathBuf,
     session: String,
     provider_socket: Option<PathBuf>,
+    enrolled_operator: Option<(PathBuf, String)>,
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -141,8 +142,9 @@ impl Trial {
         }
         let root = tempfile::Builder::new()
             .prefix("azt-")
-            .tempdir_in("/tmp")?
-            .keep();
+            .tempdir_in("/var/tmp")?
+            .keep()
+            .canonicalize()?;
         fs::set_permissions(&root, fs::Permissions::from_mode(0o700))?;
         for dir in [
             "home", "config", "data", "state", "cache", "run", "tmp", "work", "cargo",
@@ -167,6 +169,7 @@ impl Trial {
             herdr,
             session,
             provider_socket: None,
+            enrolled_operator: None,
         })
     }
 
@@ -344,21 +347,47 @@ impl Trial {
     }
 
     fn exercise(&mut self, binary: &Path) -> Result<()> {
-        let mut entropy = Zeroizing::new([0_u8; 32]);
-        getrandom::fill(entropy.as_mut()).map_err(|_| TrialError::Stage("random_token"))?;
-        let token = Zeroizing::new(
-            entropy
-                .iter()
-                .map(|b| format!("{b:02x}"))
-                .collect::<String>(),
-        );
+        let mut bootstrap = Zeroizing::new([0_u8; 32]);
+        getrandom::fill(bootstrap.as_mut()).map_err(|_| TrialError::Stage("random_bootstrap"))?;
         let api = TcpListener::bind("127.0.0.1:0")?;
         let health = TcpListener::bind("127.0.0.1:0")?;
         let address = api.local_addr()?;
         let health_port = health.local_addr()?.port();
-        let origin = format!("http://{address}");
+        let origin = format!("https://localhost:{}", address.port());
         let config = self.root.join("server.toml");
-        write_private(&config, format!("listen = \"{address}\"\nhealth_port = {health_port}\ndatabase_url = \"sqlite://{}/ledger.db?mode=rwc\"\nclient_token_sha256 = \"{}\"\n", self.root.display(), hex(&Sha256::digest(token.as_bytes()))).as_bytes())?;
+        let key = self.root.join("key.pem");
+        let cert = self.root.join("cert.pem");
+        let admin = self.root.join("run/admin");
+        fs::create_dir(&admin)?;
+        let mut cmd = self.command(&tool("openssl")?);
+        cmd.args([
+            "req",
+            "-x509",
+            "-newkey",
+            "rsa:2048",
+            "-nodes",
+            "-days",
+            "1",
+            "-subj",
+            "/CN=localhost",
+            "-addext",
+            "subjectAltName=DNS:localhost",
+            "-keyout",
+        ])
+        .arg(&key)
+        .arg("-out")
+        .arg(&cert);
+        self.checked(&mut cmd, "localhost_tls", None, false)?;
+        let settings = format!(
+            "listen = \"{address}\"\nhealth_port = {health_port}\ndatabase_url = \"sqlite://{}/ledger.db?mode=rwc\"\ntls_cert = {:?}\ntls_key = {:?}\ntls_ca = {:?}\n[enrollment_admin]\nruntime_directory = {:?}\nhttps_origin = {origin:?}\nbootstrap_sha256 = {:?}\n",
+            self.root.display(),
+            cert,
+            key,
+            cert,
+            admin,
+            hex(bootstrap.as_ref())
+        );
+        write_private(&config, settings.as_bytes())?;
         drop((api, health));
         let mut cmd = self.command(binary);
         cmd.args(["server", "start", "--config"]).arg(&config);
@@ -382,24 +411,29 @@ impl Trial {
             Ok(code == 0)
         })?;
         let mut cmd = self.command(binary);
-        cmd.args(["worker", "pairing", &origin]);
-        let pairing_output = self.checked(&mut cmd, "pairing", Some(token.as_bytes()), true)?;
-        let text = std::str::from_utf8(&pairing_output)
-            .map_err(|_| TrialError::Stage("pairing_format"))?;
-        let lines: Vec<_> = text.lines().collect();
-        if lines.len() != 2 || lines.iter().any(|s| s.trim().is_empty()) {
-            return Err(TrialError::Stage("pairing_format"));
-        }
-        let node = lines[0].trim().to_owned();
+        cmd.args(["server", "trust-export", &origin, "--config"])
+            .arg(&config);
+        let trust = self.checked(&mut cmd, "enrollment_trust_export", None, false)?;
+        let trust_file = self.root.join("trust.json");
+        write_private(&trust_file, &trust)?;
         let mut cmd = self.command(binary);
-        cmd.args(["worker", "join", &origin]);
-        self.checked(
-            &mut cmd,
-            "worker_join",
-            Some(lines[1].trim().as_bytes()),
-            false,
-        )?;
-        drop(pairing_output);
+        cmd.args(["worker", "trust-import"]).arg(&trust_file);
+        self.checked(&mut cmd, "enrollment_trust_import", None, false)?;
+
+        let mut cmd = self.command(&tool("bun")?);
+        cmd.arg(self.repo.join(".config/trial/register.ts"))
+            .arg(binary)
+            .arg(&origin)
+            .arg(&config);
+        let enrolled = self.checked(&mut cmd, "code_enrollment", None, false)?;
+        let node = std::str::from_utf8(&enrolled)
+            .map_err(|_| TrialError::Stage("enrollment_node"))?
+            .trim()
+            .to_owned();
+        if node.is_empty() || node.lines().count() != 1 {
+            return Err(TrialError::Stage("enrollment_node"));
+        }
+        self.enrolled_operator = Some((binary.to_owned(), origin.clone()));
         // Runtime has no inherited Herdr selector. Named session, HOME and XDG
         // are private before the server starts, not merely checked afterward.
         let mut cmd = self.herdr();
@@ -467,8 +501,7 @@ impl Trial {
             }
             let mut cmd = trial.command(binary);
             cmd.args(["--json", "pane", "list"])
-                .env("AZAMI_SERVER_URL", &origin)
-                .env("AZAMI_TOKEN", token.as_str());
+                .env("AZAMI_SERVER_URL", &origin);
             let (code, output) = trial.call(
                 &mut cmd,
                 "pane_read",
@@ -498,6 +531,24 @@ impl Trial {
     }
 
     fn finish(&mut self, outcome: &Result<()>) -> Result<u8> {
+        let credential_removed = if let Some((binary, origin)) = self.enrolled_operator.take() {
+            let mut cmd = self.command(&binary);
+            cmd.args(["--json", "operator", "forget"])
+                .env("AZAMI_SERVER_URL", origin);
+            // An unavailable keyring can be unconfirmed even when the file was
+            // cleared. Preserve that diagnostic in the stage exit.
+            self.call(
+                &mut cmd,
+                "operator_forget",
+                None,
+                false,
+                Duration::from_secs(5),
+                false,
+            )
+            .is_ok_and(|(code, _)| code == 0)
+        } else {
+            true
+        };
         let cleanup: Cleanup = self.processes.cleanup();
         // The session is private to this fresh root. Remove its saved state only
         // after successful process cleanup; never remove a live provider's files.
@@ -527,7 +578,7 @@ impl Trial {
         };
         let result = json!({"exit": exit, "stages": self.stages, "build": self.identity, "failure": outcome.as_ref().err().map(ToString::to_string), "next_action": outcome.as_ref().err().map(TrialError::guidance),
             "processes": self.processes.children(), "cleanup": cleanup, "session": self.session, "session_removed": session_removed,
-            "interrupt_count": SIGNAL_COUNT.load(Ordering::SeqCst)});
+            "interrupt_count": SIGNAL_COUNT.load(Ordering::SeqCst), "operator_cleanup_confirmed": credential_removed});
         write_private(
             &self.root.join("result.json"),
             &serde_json::to_vec_pretty(&result).map_err(io::Error::other)?,
@@ -640,6 +691,7 @@ mod tests {
             herdr: PathBuf::new(),
             session: "fixture".into(),
             provider_socket: None,
+            enrolled_operator: None,
         };
         let cargo = PathBuf::from(std::env::var_os("CARGO").unwrap());
         let bin = cargo.parent().unwrap();

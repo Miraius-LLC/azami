@@ -325,7 +325,7 @@ a combined registration through the Server's local endpoint, connects the Worker
 that the CLI lists that pane on the enrolled Node. It does not launch agents,
 install hooks, replace installed binaries, or operate the main Herdr session.
 
-Each invocation retains a private `/tmp/azt-*` directory with dedicated HOME,
+Each invocation retains a private `/var/tmp/azt-*` directory with dedicated HOME,
 XDG config/data/state/cache/runtime, temporary files and build output. Runtime
 children receive only these paths, a system PATH, shell and locale settings;
 existing Azami/Herdr overrides and agent credentials are not inherited. Build
