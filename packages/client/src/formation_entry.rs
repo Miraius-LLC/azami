@@ -231,7 +231,10 @@ impl Client {
                         candidates(found);
                     }
                 }
-                return Err(self.classify_formation_read_error(error));
+                return Err(self.classify_formation_read_error(
+                    error,
+                    Some(MemberObservationStage::ServerPrepare),
+                ));
             }
         };
         let (headers, scope, _) = reply.into_owned_parts();
@@ -278,13 +281,16 @@ impl Client {
                 .await
                 .map_err(|_| ClientError::DeadlineExceeded)?;
             match reply {
-                Err(error) => match self.classify_formation_read_error(error.clone()) {
+                Err(error) => match self.classify_formation_read_error(
+                    error.clone(),
+                    Some(MemberObservationStage::ServerPrepare),
+                ) {
                     // Preparation cannot dispatch the caller's command. Its
                     // temporary infrastructure failures are safe to revisit.
                     failure @ (ClientError::Unavailable
                     | ClientError::LedgerReaderUnavailable
                     | ClientError::MemberBinding(
-                        MemberBindingFailure::ObservationUnavailable,
+                        MemberBindingFailure::ObservationUnavailable(_),
                     )) => Err(failure),
                     _ => Ok(Err(error)),
                 },
@@ -294,11 +300,17 @@ impl Client {
         .await
     }
 
-    pub(super) fn classify_formation_read_error(&self, error: ConnectError) -> ClientError {
+    pub(super) fn classify_formation_read_error(
+        &self,
+        error: ConnectError,
+        observation_stage: Option<MemberObservationStage>,
+    ) -> ClientError {
         if error.code == ErrorCode::Unavailable
             && error.message.as_deref() == Some(azami_protocol::MEMBER_OBSERVATION_UNAVAILABLE)
         {
-            ClientError::MemberBinding(MemberBindingFailure::ObservationUnavailable)
+            ClientError::MemberBinding(MemberBindingFailure::ObservationUnavailable(
+                observation_stage,
+            ))
         } else if transient_connect_failure(&error) || response_interrupted(&error) {
             ClientError::Unavailable
         } else if let Some(cursor) = super::RunRejection::exact(
@@ -483,7 +495,9 @@ impl PreparedFormationEntry {
                 && error.code == ErrorCode::Unavailable
                 && error.message.as_deref() == Some(azami_protocol::MEMBER_OBSERVATION_UNAVAILABLE)
             {
-                return ClientError::MemberBinding(MemberBindingFailure::ObservationUnavailable);
+                return ClientError::MemberBinding(MemberBindingFailure::ObservationUnavailable(
+                    Some(MemberObservationStage::ServerExecute),
+                ));
             }
             if let Some(failure) = rejected_proof(&error, self.issuer.as_ref()) {
                 return failure;
@@ -508,7 +522,10 @@ impl PreparedFormationEntry {
             } else if write {
                 self.owner.classify_ledger_write_rpc_error(error, report)
             } else {
-                self.owner.classify_formation_read_error(error)
+                self.owner.classify_formation_read_error(
+                    error,
+                    Some(MemberObservationStage::ServerExecute),
+                )
             };
             // A typed Run rejection is a definite refusal, even if the
             // caller can repeat the command after the lease expires.
@@ -629,8 +646,12 @@ impl PreparedReportReader {
             if error.code == ErrorCode::Internal && self.response_failed.load(Ordering::Relaxed) {
                 return ClientError::Unavailable;
             }
-            rejected_proof(&error, self.issuer.as_ref())
-                .unwrap_or_else(|| self.owner.classify_formation_read_error(error))
+            rejected_proof(&error, self.issuer.as_ref()).unwrap_or_else(|| {
+                self.owner.classify_formation_read_error(
+                    error,
+                    Some(MemberObservationStage::ServerExecute),
+                )
+            })
         })?
         .into_owned()
         .result
@@ -867,7 +888,9 @@ mod tests {
         assert!(matches!(
             result,
             Err(ClientError::MemberBinding(
-                MemberBindingFailure::ObservationUnavailable
+                MemberBindingFailure::ObservationUnavailable(Some(
+                    MemberObservationStage::ServerPrepare
+                ))
             ))
         ));
         assert_eq!(calls, 2);

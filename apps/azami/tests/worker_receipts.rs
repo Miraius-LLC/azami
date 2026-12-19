@@ -1344,7 +1344,7 @@ async fn replacement_fixture_member(
             match exchange.prepare_member_credential(binding.clone()).await {
                 Err(
                     ClientError::Unavailable
-                    | ClientError::MemberBinding(MemberBindingFailure::ObservationUnavailable),
+                    | ClientError::MemberBinding(MemberBindingFailure::ObservationUnavailable(_)),
                 ) => {
                     // Subscription opens before the initial observation is recorded.
                     tokio::time::sleep(Duration::from_millis(20)).await;

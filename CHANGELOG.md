@@ -4,6 +4,8 @@
 
 ## Unreleased
 
+- **Locate Member observation failures.** The CLI identifies whether the local Herdr read, Server preparation, or Server execution lacked the observation.
+
 ### Theme
 
 - **Upgrade the Server, Workers, and CLI together.** Start v0.0.3 on a fresh SQLite or PostgreSQL Ledger. The Server checks the baseline, migration checksums, and schema before accepting an existing Ledger and refuses pre-baseline Ledgers without changing them. Keep the prior database, build, and configuration together for access or rollback. See the [cutover guide](docs/operations/upgrade-v0-0-3.md).
