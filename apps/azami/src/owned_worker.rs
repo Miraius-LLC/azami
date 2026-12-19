@@ -14,7 +14,7 @@ use serde::Deserialize;
 use tokio::{
     io::{AsyncReadExt as _, AsyncWriteExt as _},
     net::UnixStream,
-    sync::oneshot,
+    sync::{oneshot, watch},
     task::JoinSet,
     time::timeout,
 };
@@ -43,7 +43,15 @@ pub(super) fn socket_path(receipt: &Path) -> PathBuf {
     receipt.with_file_name("owned.sock")
 }
 
-pub(super) fn start(receipt: &Path, host: Arc<HerdrWorkerHost>) -> Option<JoinSet<()>> {
+pub(super) fn start<D, F>(
+    receipt: &Path,
+    host: Arc<HerdrWorkerHost>,
+    dispatch: D,
+) -> Option<JoinSet<()>>
+where
+    D: Fn(TargetId, [u8; 16], UnixStream, watch::Receiver<bool>) -> F + Clone + Send + 'static,
+    F: std::future::Future<Output = ()> + Send + 'static,
+{
     let listener = crate::managed_worker::Socket::bind(socket_path(receipt)).ok()?;
     host.enable_owned_observations();
     let mut relay = JoinSet::new();
@@ -56,7 +64,8 @@ pub(super) fn start(receipt: &Path, host: Arc<HerdrWorkerHost>) -> Option<JoinSe
                     if let Ok(stream) = accepted {
                         let pending = Arc::clone(&pending);
                         let host = Arc::clone(&host);
-                        connections.spawn(async move { let _ = attach(stream, &pending, &host).await; });
+                        let dispatch = dispatch.clone();
+                        connections.spawn(async move { let _ = attach(stream, &pending, &host, dispatch).await; });
                     }
                 }
                 _ = connections.join_next(), if !connections.is_empty() => {}
@@ -90,11 +99,15 @@ async fn read_hello(socket: &mut UnixStream) -> io::Result<Hello> {
     serde_json::from_slice(&bytes).map_err(io::Error::other)
 }
 
-async fn attach(
+async fn attach<F>(
     mut stream: UnixStream,
     pending: &Senders,
     host: &HerdrWorkerHost,
-) -> io::Result<()> {
+    dispatch: impl FnOnce(TargetId, [u8; 16], UnixStream, watch::Receiver<bool>) -> F + Send,
+) -> io::Result<()>
+where
+    F: std::future::Future<Output = ()> + Send,
+{
     let hello = timeout(FRAME_TIMEOUT, read_hello(&mut stream)).await??;
     match hello {
         Hello::Owner {
@@ -131,9 +144,13 @@ async fn attach(
             })
             .await??;
             drop(reservation);
-            host.track_owned_codex(&TargetId(pane), id, provider_pid, stream, tool)
-                .await
-                .map_err(io::Error::other)
+            let pane = TargetId(pane);
+            host.track_owned_codex(&pane, id, provider_pid, stream, tool, {
+                let pane = pane.clone();
+                move |stream, live| dispatch(pane, id, stream, live)
+            })
+            .await
+            .map_err(io::Error::other)
         }
         Hello::Tool { key } => {
             let send = pending
