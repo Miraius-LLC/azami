@@ -631,7 +631,7 @@ proptest! {
 }
 
 #[tokio::test]
-async fn older_commands_keep_unambiguous_results_and_reject_ambiguous_ones() {
+async fn baseline_commands_reject_missing_ranges_even_for_one_event() {
     let (_directory, url, storage) = ledger().await;
     storage.append_run_event(&start()).await.unwrap();
     for member in ["original", "later"] {
@@ -648,11 +648,9 @@ async fn older_commands_keep_unambiguous_results_and_reject_ambiguous_ones() {
         .await
         .unwrap();
     let retry = [seat("retry", Some("legacy"), "original")];
-    let result = storage.append_run_command(&retry).await.unwrap();
-    assert_eq!(result.sequences, [2]);
     assert_eq!(
-        result.projection.occupant(&RoleId("lead".into())),
-        Some(&MemberId("original".into()))
+        storage.append_run_command(&retry).await,
+        Err(LedgerError::CommandConflict)
     );
 
     sqlx::query("UPDATE azami_ledger_events SET command_id = 'legacy' WHERE event_id = 'later'")

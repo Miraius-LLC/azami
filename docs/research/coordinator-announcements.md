@@ -30,7 +30,7 @@ Source reviewed at `6e8eb417`. Source and specification review only.
   columns. The current native notice includes reply guidance.
   [RPC](../../apps/server/src/workers/team_messages.rs#L45) ·
   [Replay](../../domain/formation/src/run.rs#L825) ·
-  [Storage](../../packages/storage/migrations/postgres/0005_team_messages.sql#L11) ·
+  [Storage](../../packages/storage/tests/fixtures/pre-baseline/postgres/0005_team_messages.sql#L11) ·
   [Notice test](../../apps/worker/src/delivery.rs#L3019)
 
 ## Proposed minimum

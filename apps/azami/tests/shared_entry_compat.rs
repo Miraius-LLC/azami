@@ -147,24 +147,32 @@ impl Fixture {
         if !release {
             command.arg("start");
         }
+        let log_path = path.join("server-startup.log");
+        let log = std::fs::File::create(&log_path).expect("create fixture Server log");
         let mut server = command
             .stdin(Stdio::null())
-            .stdout(Stdio::null())
+            .stdout(Stdio::from(log))
             .stderr(Stdio::inherit())
             .kill_on_drop(true)
             .spawn()
             .unwrap();
-        timeout(Duration::from_secs(10), async {
+        let probe = async {
             while !ready(health_address).await {
-                assert!(
-                    server.try_wait().unwrap().is_none(),
-                    "fixture Server exited"
-                );
                 sleep(Duration::from_millis(50)).await;
             }
+        };
+        let readiness = timeout(Duration::from_secs(10), async {
+            tokio::select! {
+                biased;
+                status = server.wait() => Err(status.expect("wait for fixture Server")),
+                () = probe => Ok(()),
+            }
         })
-        .await
-        .expect("fixture Server ready");
+        .await;
+        if !matches!(readiness, Ok(Ok(()))) {
+            let log = std::fs::read_to_string(&log_path).expect("read fixture Server log");
+            panic!("fixture Server did not become ready: {readiness:?}\n{log}");
+        }
         server
     }
 

@@ -3,10 +3,7 @@ use azami_formation::{
     RunId, RunStart, RunTransition, SeatBinding, SeatingActor, SeatingChange, Task, TaskId,
     TeamName,
 };
-use azami_storage::{
-    LedgerActor, LedgerError, MigrationFailure, MigrationMode, NewLedgerEvent, Storage,
-    StorageError, TeamRename,
-};
+use azami_storage::{LedgerActor, LedgerError, MigrationMode, NewLedgerEvent, Storage, TeamRename};
 use sqlx::{Connection, PgConnection, SqliteConnection};
 
 struct Fixture {
@@ -60,10 +57,15 @@ impl Fixture {
     }
 
     async fn with_storage(directory: tempfile::TempDir, storage: Storage) -> Self {
-        Self::with_run(directory, storage, RunId("run".into())).await
+        Self::with_run(directory, storage, RunId("run".into()), None).await
     }
 
-    async fn with_run(directory: tempfile::TempDir, storage: Storage, run: RunId) -> Self {
+    async fn with_run(
+        directory: tempfile::TempDir,
+        storage: Storage,
+        run: RunId,
+        name: Option<TeamName>,
+    ) -> Self {
         let _reader = storage.register_ledger_reader().await.unwrap();
         let fixture = Self {
             _directory: directory,
@@ -92,7 +94,7 @@ impl Fixture {
                 "start",
                 LedgerActor::default(),
                 RunTransition::StartWithSeating {
-                    name: None,
+                    name,
                     start,
                     operator_id: "operator".into(),
                     communication_tag: None,
@@ -187,13 +189,6 @@ fn member_actor(member: &MemberId, role: &str, binding: &SeatBinding) -> LedgerA
     }
 }
 
-// The old migrator recorded this generation floor alongside the SQLx history.
-const PRE_NAMING_GENERATION: &str = "CREATE TABLE azami_ledger_compatibility (
-        singleton BIGINT PRIMARY KEY NOT NULL CHECK (singleton = 1),
-        minimum_generation BIGINT NOT NULL CHECK (minimum_generation > 0)
-    );
-    INSERT INTO azami_ledger_compatibility VALUES (1, 1);";
-
 const PRE_NAMING_ASSIGNMENT: &str = r#"
     INSERT INTO azami_ledger_events
         (event_id, run_id, assignment_id, event_type, schema_version, occurred_at,
@@ -207,17 +202,19 @@ const PRE_NAMING_ASSIGNMENT: &str = r#"
     SELECT command_id, run_id, sequence, sequence FROM azami_ledger_events WHERE event_id = 'assign';
 "#;
 
-async fn resume_active_team_from_develop_ledger(url: &str) {
-    let previous = Storage::connect(url).await.unwrap();
+async fn resume_active_team_from_baseline(url: &str) {
+    let previous = Storage::open_ledger(url, MigrationMode::Explicit)
+        .await
+        .unwrap();
     let f = Fixture::with_run(
         tempfile::tempdir().unwrap(),
         previous,
         RunId("run:pre-naming-team".into()),
+        Some(TeamName::parse("baseline-team").unwrap()),
     )
     .await;
     let reader = f.storage.register_ledger_reader().await.unwrap();
-    // Seed the keyed Event with the previous writer's envelope before the
-    // restart table exists. The current writer requires the migrated schema.
+    // Seed an active keyed Task before reopening the current baseline.
     if url.starts_with("sqlite:") {
         let mut old = SqliteConnection::connect(url).await.unwrap();
         sqlx::raw_sql(PRE_NAMING_ASSIGNMENT)
@@ -255,6 +252,9 @@ async fn resume_active_team_from_develop_ledger(url: &str) {
             task: task.clone(),
         },
     );
+    let mut new_task = f.create_task();
+    new_task.event_id = "task-after-reopen".into();
+    new_task.command_id = Some("task-after-reopen".into());
     reader.retire().await.unwrap();
     drop(reader);
     let Fixture {
@@ -270,21 +270,6 @@ async fn resume_active_team_from_develop_ledger(url: &str) {
     let startup = MigrationMode::Startup {
         budget: std::time::Duration::from_secs(10),
     };
-    assert!(matches!(
-        Storage::open_ledger(url, startup).await,
-        Err(StorageError::Migrate(
-            _,
-            MigrationFailure::RequiresMigration
-        ))
-    ));
-    let still_previous = Storage::connect(url).await.unwrap();
-    assert_eq!(still_previous.read_run_events(&run).await.unwrap(), before);
-    still_previous
-        .migrate(MigrationMode::Explicit)
-        .await
-        .unwrap();
-    drop(still_previous);
-
     let replacement = Storage::open_ledger(url, startup).await.unwrap();
     let reference = replacement
         .task_delivery_reference(&run, &task, &MemberId("worker".into()), &worker_binding)
@@ -296,12 +281,43 @@ async fn resume_active_team_from_develop_ledger(url: &str) {
     assert_eq!(replacement.read_run_events(&run).await.unwrap(), before);
     let teams = replacement.read_team_directory_snapshot().await.unwrap();
     let team = teams.iter().find(|team| team.id() == &run).unwrap();
-    assert!(team.name().is_none());
+    assert_eq!(
+        team.name(),
+        Some(&TeamName::parse("baseline-team").unwrap())
+    );
     assert!(!team.task(&task).unwrap().is_closed());
-    replacement
-        .append_bound_member_command(&report, &worker_binding)
+    let recorded = replacement
+        .append_bound_member_report(&report, &worker_binding, "baseline report body")
         .await
         .unwrap();
+    let another_connection = Storage::open_ledger(url, startup).await.unwrap();
+    assert_eq!(
+        another_connection
+            .append_bound_member_report(&report, &worker_binding, "baseline report body")
+            .await
+            .unwrap(),
+        recorded,
+    );
+    let after_report = another_connection.read_run_events(&run).await.unwrap();
+    assert_eq!(after_report.len(), before.len() + 1);
+    let mut other_actor = report.clone();
+    other_actor.actor.member = Some(MemberId("lead".into()));
+    assert!(
+        another_connection
+            .append_bound_member_report(&other_actor, &lead_binding, "baseline report body")
+            .await
+            .is_err()
+    );
+    assert!(
+        another_connection
+            .append_bound_member_report(&report, &worker_binding, "different intent")
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        another_connection.read_run_events(&run).await.unwrap(),
+        after_report
+    );
     replacement
         .append_bound_member_command(&close, &lead_binding)
         .await
@@ -330,7 +346,10 @@ async fn resume_active_team_from_develop_ledger(url: &str) {
     assert_eq!(after[before.len() + 1].entry.event, close.event);
     assert!(matches!(
         &after.last().unwrap().entry.event.transition,
-        RunTransition::TeamRenamed { previous: None, .. }
+        RunTransition::TeamRenamed {
+            previous: Some(_),
+            ..
+        }
     ));
     let history: Vec<_> = after
         .iter()
@@ -347,32 +366,115 @@ async fn resume_active_team_from_develop_ledger(url: &str) {
             .unwrap(),
         after
     );
+    let task_range = another_connection
+        .append_bound_member_command(&new_task, &lead_binding)
+        .await
+        .unwrap();
+    assert_eq!(
+        replacement
+            .append_bound_member_command(&new_task, &lead_binding)
+            .await
+            .unwrap(),
+        task_range,
+    );
+    let mut new_task_result = report.clone();
+    new_task_result.event_id = "report-new-task-after-reopen".into();
+    new_task_result.command_id = Some("report-new-task-after-reopen".into());
+    new_task_result.event.transition = RunTransition::RecordReport {
+        task: TaskId("assignment".into()),
+        report: Report {
+            id: ReportId("new-task-result".into()),
+            kind: ReportKind::Result,
+            by: MemberId("worker".into()),
+        },
+    };
+    another_connection
+        .append_bound_member_report(
+            &new_task_result,
+            &worker_binding,
+            "completed after reopening",
+        )
+        .await
+        .unwrap();
+    let mut close_new_task = close.clone();
+    close_new_task.event_id = "close-new-task-after-reopen".into();
+    close_new_task.command_id = Some("close-new-task-after-reopen".into());
+    close_new_task.event.transition = RunTransition::CloseTask {
+        by: MemberId("lead".into()),
+        task: TaskId("assignment".into()),
+    };
+    another_connection
+        .append_bound_member_command(&close_new_task, &lead_binding)
+        .await
+        .unwrap();
+
+    let mut end = close.clone();
+    end.event_id = "end-after-reopen".into();
+    end.command_id = Some("end-after-reopen".into());
+    end.actor = LedgerActor::default();
+    end.event.transition = RunTransition::End;
+    another_connection
+        .append_run_end(&end, &operator, None)
+        .await
+        .unwrap();
+    let reserved = "SELECT COUNT(*) FROM azami_active_team_names WHERE name = 'continuing-team'";
+    let reservations: i64 = if url.starts_with("sqlite:") {
+        let mut connection = SqliteConnection::connect(url).await.unwrap();
+        sqlx::query_scalar(reserved)
+            .fetch_one(&mut connection)
+            .await
+            .unwrap()
+    } else {
+        let mut connection = PgConnection::connect(url).await.unwrap();
+        sqlx::query_scalar(reserved)
+            .fetch_one(&mut connection)
+            .await
+            .unwrap()
+    };
+    assert_eq!(reservations, 0);
+
+    let remove_range =
+        "DELETE FROM azami_ledger_command_results WHERE command_id = 'report-after-restart'";
+    if url.starts_with("sqlite:") {
+        let mut fixture = SqliteConnection::connect(url).await.unwrap();
+        sqlx::query(remove_range)
+            .execute(&mut fixture)
+            .await
+            .unwrap();
+    } else {
+        let mut fixture = PgConnection::connect(url).await.unwrap();
+        sqlx::query(remove_range)
+            .execute(&mut fixture)
+            .await
+            .unwrap();
+    }
+    let before_refusal = another_connection.read_run_events(&run).await.unwrap();
+    assert_eq!(
+        another_connection
+            .append_bound_member_report(&report, &worker_binding, "baseline report body")
+            .await,
+        Err(LedgerError::CommandConflict)
+    );
+    assert_eq!(
+        another_connection.read_run_events(&run).await.unwrap(),
+        before_refusal
+    );
     reader.retire().await.unwrap();
 }
 
 #[tokio::test]
-async fn sqlite_admission_resumes_active_team_from_develop_ledger() {
+async fn sqlite_admission_resumes_active_team_from_baseline() {
     let directory = tempfile::tempdir().unwrap();
     let url = format!(
         "sqlite://{}?mode=rwc",
         directory.path().join("ledger.db").display()
     );
-    let mut connection = SqliteConnection::connect(&url).await.unwrap();
-    sqlx::migrate!("./migrations/sqlite")
-        .run_to(7, &mut connection)
-        .await
-        .unwrap();
-    sqlx::raw_sql(PRE_NAMING_GENERATION)
-        .execute(&mut connection)
-        .await
-        .unwrap();
-    connection.close().await.unwrap();
-    resume_active_team_from_develop_ledger(&url).await;
+    resume_active_team_from_baseline(&url).await;
 }
 
 #[tokio::test]
 #[ignore = "requires the disposable PostgreSQL service supplied by CI"]
-async fn postgres_admission_resumes_active_team_from_develop_ledger() {
+async fn postgres_admission_resumes_active_team_from_baseline() {
     let url = azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_URL").unwrap();
     let mut control = PgConnection::connect(&url).await.unwrap();
     sqlx::query("CREATE SCHEMA azami_admission_team_contract")
@@ -383,17 +485,7 @@ async fn postgres_admission_resumes_active_team_from_develop_ledger() {
     isolated
         .query_pairs_mut()
         .append_pair("options", "-csearch_path=azami_admission_team_contract");
-    let mut connection = PgConnection::connect(isolated.as_str()).await.unwrap();
-    sqlx::migrate!("./migrations/postgres")
-        .run_to(3, &mut connection)
-        .await
-        .unwrap();
-    sqlx::raw_sql(PRE_NAMING_GENERATION)
-        .execute(&mut connection)
-        .await
-        .unwrap();
-    connection.close().await.unwrap();
-    resume_active_team_from_develop_ledger(isolated.as_str()).await;
+    resume_active_team_from_baseline(isolated.as_str()).await;
     sqlx::query("DROP SCHEMA azami_admission_team_contract CASCADE")
         .execute(&mut control)
         .await
