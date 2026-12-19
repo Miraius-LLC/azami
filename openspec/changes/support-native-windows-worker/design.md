@@ -2,11 +2,12 @@
 
 ## Context
 
-Native MSVC checks already exercise shared logic. Windows-specific protected
-files, saved Worker credentials, and live Member observation still need
-implementations at their current boundaries. A native Herdr trial verified
-three explicit inputs against Codex prompt hooks. The replacement Codex
-process kept the same pane and terminal IDs and had a new PID and session.
+Native MSVC checks already exercise shared logic. The Windows implementation
+of approved-code enrollment and foreground Worker restart has landed.
+Live Member observation still needs a verified provider signal. An earlier
+native Herdr trial verified three explicit inputs against Codex prompt hooks.
+The replacement Codex process kept the same pane and terminal IDs and had a
+new PID and session.
 A second pane kept its own process and session. The trial compared the hook's
 process ancestry, session payload and local transcript. Herdr `pane.get`
 exposed no Codex session ID in that trial. The Azami Receipt path was untested. A Herdr pipe probe matched the server PID and found DACL
@@ -21,8 +22,14 @@ in the elevated trial. Standard-user tests remain necessary.
 - Preserve existing Server, RPC, capability negotiation, and Ledger shapes.
   If an upstream input contract needs an Azami wire or Ledger change, propose
   that change separately before using it.
-- Complete this change when stages 1–3 pass. A subsequent OpenSpec change
-  would own stage 4, conditional automatic input and Delivery Receipts.
+- Keep this change open until stages 1–3 pass. Stage 1 has landed, with
+  sign-out and sign-in and the full public-root TLS exercise still to verify.
+  Enrollment and restart alone leave users without a way to complete a Task
+  as a Windows Member. Resume stages 2 and 3 when the live identity check
+  passes. Publish the Windows WinGet package only after the manual Member
+  workflow passes on the installable build.
+- A subsequent OpenSpec change would own stage 4, conditional automatic
+  input and Delivery Receipts.
 - Defer Task Scheduler, Job Object supervision, picker, automated setup,
   a second provider, ARM64, saved Windows Operator credentials, and pacman.
 
@@ -112,16 +119,34 @@ new binding and rejection of the old binding before any state-changing
 operation. If the available signal cannot prove those cases, stop stage 2
 and record the missing upstream evidence.
 
+**Stage 2.1 stopped at the same-process thread switch.** In a standard-user
+Windows 11 logon with native Herdr 0.9.5 and Codex CLI 0.179.0, `/new`
+changed the active thread from A to B. The pane, Codex PID and creation time,
+and Herdr pane revision stayed the same. The normally approved
+`SessionStart` hook reported A when the first prompt was blocked before
+inference. Before any prompt in B, Herdr exposed no thread ID and the last
+hook signal still identified A. Codex's status screen confirmed the switch
+for the trial. The screen is pane output and cannot authorize a seat.
+No model calls were made.
+
+Keep stages 2 and 3 on hold until Codex provides a live signal tied to the
+running TUI. A switch notification must invalidate the prior thread before
+input, or a read-only query must report the thread currently selected in that
+TUI. The stage 2.1 checks must then pass, including rejection of late
+signals. [Codex issue #52907](https://github.com/openai/codex/issues/52907)
+
 Use native Herdr's existing JSONL named pipe and the current provider
 observation boundary. Obtain the endpoint from configuration or the intended
 Herdr session and treat environment identifiers as selectors. Use a local
 pipe, the OS-reported server PID, process creation time and logon identity to
 pin the live Herdr endpoint. Refuse a different logon, including a second
-logon of the same account. Herdr's account DACL alone is insufficient for
-this check. Same-logon verification prevents mixing live observations and
-endpoints across logons. It does not isolate the saved bearer between logons of
-the same Windows account. For any Azami-owned pipe, use a logon-SID access check, reject
-remote clients, and verify OS-reported peer identity before admitting work.
+logon of the same account. In the stage 2.1 trial, the raw Herdr pipe
+answered a read from a different logon of the same account. Azami's
+same-logon rejection and the different-user case were untested. Same-logon
+verification prevents mixing live observations and endpoints across logons.
+The saved bearer belongs to the Windows account and is shared across its
+logons. For any Azami-owned pipe, use a logon-SID access check, reject remote
+clients, and verify OS-reported peer identity before admitting work.
 Reuse the existing local IPC boundary. The manual path reads Herdr directly
 and adds no local broker. [Microsoft named pipe access rules](https://learn.microsoft.com/en-us/windows/win32/ipc/named-pipe-security-and-access-rights)
 
@@ -307,8 +332,9 @@ Herdr's process detection and the spike's successful pane writes establish
 a workable terminal path. Both can coexist with a race on session replacement.
 Stage 2 therefore depends on a verified live provider signal for authorization,
 and stage 4 depends on a stronger, conditional input operation. Stage 3
-can ship the manual workflow before stage 4. The later automatic input
-release must rerun the WinGet upgrade check with an already-installed hook.
+depends on the accepted manual workflow from stage 2 and can ship before
+stage 4. The later automatic input release must rerun the WinGet upgrade
+check with an already-installed hook.
 
 ## Stage acceptance and size
 
