@@ -1,8 +1,34 @@
 use std::path::Path;
 
+#[cfg(windows)]
+type FixtureKeyring = azami_config::OsKeyring;
+
+// A Unix fixture can prepare the protected-file store without writing the
+// real user's keychain. The child CLI still resolves its normal saved source.
+#[cfg(not(windows))]
+struct FixtureKeyring;
+
+#[cfg(not(windows))]
+impl azami_config::CredentialKeyring for FixtureKeyring {
+    fn read(
+        &self,
+        _: &azami_config::CredentialTarget,
+    ) -> Result<Option<azami_config::SecretString>, azami_config::KeyringError> {
+        Ok(None)
+    }
+
+    fn write(
+        &self,
+        _: &azami_config::CredentialTarget,
+        _: &azami_config::SecretString,
+    ) -> Result<(), azami_config::KeyringError> {
+        Err(azami_config::KeyringError::Unavailable)
+    }
+}
+
 /// Hold a disposable saved Client credential for the fixture's exact origin.
 pub struct FixtureOperator {
-    store: azami_config::CredentialStore,
+    store: azami_config::CredentialStore<FixtureKeyring>,
     target: azami_config::CredentialTarget,
 }
 
@@ -34,10 +60,12 @@ impl FixtureOperator {
     }
 
     pub fn save(root: &Path, origin: &str, bearer: &str) -> Self {
-        let store = azami_config::CredentialStore::new(
-            Some(root.join("data/azami/credentials")),
-            azami_config::OsKeyring,
-        );
+        #[cfg(not(windows))]
+        let keyring = FixtureKeyring;
+        #[cfg(windows)]
+        let keyring = azami_config::OsKeyring;
+        let store =
+            azami_config::CredentialStore::new(Some(root.join("data/azami/credentials")), keyring);
         let target =
             azami_config::CredentialTarget::new(origin, azami_config::CredentialScope::Client)
                 .unwrap();

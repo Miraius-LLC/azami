@@ -180,7 +180,7 @@ jobs:
           test "$(curl "${request[@]}" --oauth2-bearer retired-fixture \
             --output /dev/null --write-out '%{http_code}' "$endpoint")" = 401
           mise install bun
-          AZAMI_ENROLLMENT_FIXTURE="$fixture" mise exec bun -- bun .config/release/check-server-enrollment.ts \
+          mise exec bun -- bun .config/release/check-server-enrollment.ts \
             azami-smoke-api https://localhost:8320
 
           # The Compose grace period allows cleanup if the shutdown check fails.
