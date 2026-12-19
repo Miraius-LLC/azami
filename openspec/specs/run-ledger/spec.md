@@ -167,8 +167,6 @@ or history changes. They SHALL initialize an empty destination, reopen a
 matching baseline, or refuse it. A matching Ledger SHALL contain every
 object in the backend's required baseline schema, including objects
 first used by runtime operations, and satisfy the seed checks.
-Startup checks the required objects and migration history. Extra objects
-added manually to a matching Ledger are outside this check.
 
 #### Scenario: Initialize an empty Ledger
 
@@ -181,6 +179,7 @@ added manually to a matching Ledger are outside this check.
 
 - **WHEN** history contains exactly the successful baseline record with the expected number and checksum and the required schema is present
 - **THEN** startup opens the Ledger and explicit migration verifies it without reapplying the baseline
+- **AND** the check covers required objects and migration history. Extra objects added manually to a matching Ledger are outside the check.
 - **AND** recorded Teams, Tasks, Messages, and results remain available
 
 #### Scenario: Refuse a previous or incomplete database
