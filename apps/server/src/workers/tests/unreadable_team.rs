@@ -118,7 +118,7 @@ async fn isolate_unreadable_team(database_url: &str) {
         if run == &healthy {
             transport
                 .lifecycle
-                .report(
+                .report_with_body(
                     &RunCommand {
                         run,
                         command_id: "write-result",
@@ -128,6 +128,7 @@ async fn isolate_unreadable_team(database_url: &str) {
                     &task,
                     ReportId("report:result".into()),
                     ReportKind::Result,
+                    "Fixture report",
                 )
                 .await
                 .unwrap();

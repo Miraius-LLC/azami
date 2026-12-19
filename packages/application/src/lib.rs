@@ -179,7 +179,12 @@ impl RunLifecycle {
         initial: InitialSeating,
         binding_is_current: impl FnMut(&SeatBinding) -> bool + Send,
     ) -> Result<LedgerCommandResult, LedgerError> {
-        self.start_with_optional_name(command, initial, None, None, binding_is_current)
+        use sha2::{Digest, Sha256};
+
+        let digest = Sha256::digest(command.run.0.as_bytes());
+        let name = azami_formation::TeamName::parse(&hex::encode(&digest[..16]))
+            .map_err(|_| LedgerError::InvalidCommand)?;
+        self.start_named_with_seating(command, initial, name, None, binding_is_current)
             .await
     }
 
@@ -195,26 +200,8 @@ impl RunLifecycle {
         placement_event: Option<&str>,
         binding_is_current: impl FnMut(&SeatBinding) -> bool + Send,
     ) -> Result<LedgerCommandResult, LedgerError> {
-        self.start_with_optional_name(
-            command,
-            initial,
-            Some(name),
-            placement_event,
-            binding_is_current,
-        )
-        .await
-    }
-
-    async fn start_with_optional_name(
-        &self,
-        command: &SeatingCommand<'_>,
-        initial: InitialSeating,
-        name: Option<azami_formation::TeamName>,
-        placement_event: Option<&str>,
-        binding_is_current: impl FnMut(&SeatBinding) -> bool + Send,
-    ) -> Result<LedgerCommandResult, LedgerError> {
         let header = RunTransition::StartWithSeating {
-            name,
+            name: Some(name),
             start: initial.start,
             operator_id: initial.operator_id,
             communication_tag: initial.communication_tag,

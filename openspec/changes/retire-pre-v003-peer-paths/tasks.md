@@ -131,6 +131,17 @@
   rollback uses the old build and old backup as a pair. Apply the
   cutover procedure separately from these checks.
 
+## 11. First-deployment Report and seating replay (L2)
+
+- [x] 11.1 Remove the retired Report and seating codecs from the current
+  runtime Ledger. Refuse each retired form without rewriting rows.
+  Keep Report v2 facts, named starts, current seating and handover,
+  and the existing Delivery record formats.
+- [x] 11.2 Read populated SQLite and PostgreSQL baseline Ledgers produced
+  by the first fresh-Ledger build. Compare Report facts and bodies, both
+  seating plan versions, Role-add and attributed handover, and unchanged
+  command ranges. Document how to read archived Ledgers.
+
 ## Workflow follow-up
 
 - When archiving, apply the overview delta after its originating

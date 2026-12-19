@@ -463,22 +463,6 @@ impl RunLifecycle {
         }
     }
 
-    /// Records the authenticated assignee's report under the shared Run policy.
-    ///
-    /// # Errors
-    /// Returns a typed error if authorization, Run loading, or the ledger write fails.
-    pub async fn report(
-        &self,
-        command: &RunCommand<'_>,
-        principal: &RunPrincipal,
-        task: &TaskId,
-        id: ReportId,
-        kind: ReportKind,
-    ) -> Result<LedgerCommandResult, RunCommandError> {
-        self.record_report(command, principal, task, id, kind, None)
-            .await
-    }
-
     /// Records a Member report with text stored under the ledger retention policy.
     ///
     /// # Errors
@@ -493,25 +477,16 @@ impl RunLifecycle {
         kind: ReportKind,
         body: &str,
     ) -> Result<LedgerCommandResult, RunCommandError> {
-        self.record_report(command, principal, task, id, kind, Some(body))
-            .await
-    }
-
-    async fn record_report(
-        &self,
-        command: &RunCommand<'_>,
-        principal: &RunPrincipal,
-        task: &TaskId,
-        id: ReportId,
-        kind: ReportKind,
-        body: Option<&str>,
-    ) -> Result<LedgerCommandResult, RunCommandError> {
-        self.write_member_command(command, principal, RunIntent::Report { task }, body, |by| {
-            RunTransition::RecordReport {
+        self.write_member_command(
+            command,
+            principal,
+            RunIntent::Report { task },
+            Some(body),
+            |by| RunTransition::RecordReport {
                 task: task.clone(),
                 report: Report { id, kind, by },
-            }
-        })
+            },
+        )
         .await
     }
 

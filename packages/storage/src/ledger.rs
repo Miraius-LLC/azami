@@ -2313,7 +2313,7 @@ fn transition_fields(transition: &RunTransition) -> (&'static str, Option<&TaskI
             (GatedEventKind::RunStartedWithName.name(), None)
         }
         RunTransition::StartWithSeating { name: None, .. } => {
-            (GatedEventKind::RunStartedWithCommunication.name(), None)
+            ("run_started_with_communication", None)
         }
         RunTransition::TeamRenamed { .. } => (GatedEventKind::TeamRenamed.name(), None),
         RunTransition::MemberRebound { .. } => (GatedEventKind::MemberRebound.name(), None),
@@ -2713,6 +2713,9 @@ async fn append(
             entry.actor.session_id.as_deref(),
         ),
     };
+    if matches!(transition, RunTransition::RecordReport { .. }) && content.is_none() {
+        return Err(LedgerError::InvalidCommand);
+    }
     let facts = match transition {
         RunTransition::DeferDelivery {
             delivery,
@@ -3771,9 +3774,7 @@ async fn project_command(
     if entries.len() == 1
         && matches!(
             first.event.transition,
-            RunTransition::SeatMember { .. }
-                | RunTransition::RecordDeliveryReceipt { .. }
-                | RunTransition::DeferDelivery { .. }
+            RunTransition::RecordDeliveryReceipt { .. } | RunTransition::DeferDelivery { .. }
         )
     {
         let projection = replay_delivery_projection(&history)?;
@@ -4400,6 +4401,9 @@ impl EventRow {
     }
 
     fn decode(self) -> Result<LedgerEvent, LedgerError> {
+        if self.event_type == report_content::KIND && self.schema_version == SCHEMA_VERSION {
+            return Err(LedgerError::UnsupportedSchemaVersion(self.schema_version));
+        }
         let (transition, report_body_digest, seating_intent_digest) = match self.schema_version {
             SCHEMA_VERSION => (self.decode_event_facts()?, None, None),
             ENROLLED_CREATE_VERSION
@@ -4501,6 +4505,7 @@ impl EventRow {
                 task,
                 successor,
             },
+            (_, RunTransition::HandoverTask { .. }) => return Err(LedgerError::InvalidEvent),
             (_, transition) => transition,
         };
         let (kind, task) = transition_fields(&transition);
@@ -4603,8 +4608,6 @@ async fn advance_credential_snapshot(
         matches!(
             stored.entry.event.transition,
             RunTransition::IssueTask { .. }
-                | RunTransition::HandoverTask { .. }
-                | RunTransition::AcknowledgeTask { .. }
                 | RunTransition::RecordReport { .. }
                 | RunTransition::CloseTask { .. }
         )
@@ -4969,13 +4972,7 @@ mod core_contract {
             .migrate(crate::MigrationMode::Explicit)
             .await
             .unwrap();
-        let payload = include_str!("../tests/fixtures/ledger-v1.jsonl")
-            .lines()
-            .next()
-            .unwrap();
-        let RunTransition::Start(start) = v1::decode(payload).unwrap() else {
-            panic!("the fixture starts a Run");
-        };
+        let start = v1::fixture_start();
         let run = RunId("ledger-core".into());
         let role = RoleId("worker".into());
         let member = MemberId("SeLf".into());
@@ -5022,7 +5019,7 @@ mod core_contract {
                 "start",
                 "start",
                 RunTransition::StartWithSeating {
-                    name: None,
+                    name: Some(azami_formation::TeamName::parse("ledger-core").unwrap()),
                     start,
                     operator_id: "operator".into(),
                     communication_tag: None,
@@ -5822,29 +5819,36 @@ async fn worker_delivery_fence_contract(storage: Storage) {
     // Seed the reader gates and Run without enabling the incomplete PostgreSQL
     // server capability or depending on the seating and registry ports.
     for (kind, version) in [
-        (GatedEventKind::DeliveryRegistered, SCHEMA_VERSION),
-        (GatedEventKind::DeliveryCapacityDeferred, SCHEMA_VERSION),
+        (GatedEventKind::DeliveryRegistered.name(), SCHEMA_VERSION),
         (
-            GatedEventKind::DeliveryFencedOfferReserved,
+            GatedEventKind::DeliveryCapacityDeferred.name(),
+            SCHEMA_VERSION,
+        ),
+        (
+            GatedEventKind::DeliveryFencedOfferReserved.name(),
             FENCED_OFFER_VERSION,
         ),
-        (GatedEventKind::DeliverySessionBound, NATIVE_BIND_VERSION),
-        (GatedEventKind::DeliveryInputAdmitted, SCHEMA_VERSION),
-        (GatedEventKind::DeliveryInputNotSent, SCHEMA_VERSION),
-        (GatedEventKind::DeliveryDeferred, SCHEMA_VERSION),
-        (GatedEventKind::DeliveryOfferReserved, SCHEMA_VERSION),
+        (
+            GatedEventKind::DeliverySessionBound.name(),
+            NATIVE_BIND_VERSION,
+        ),
+        (GatedEventKind::DeliveryInputAdmitted.name(), SCHEMA_VERSION),
+        (GatedEventKind::DeliveryInputNotSent.name(), SCHEMA_VERSION),
+        (GatedEventKind::DeliveryDeferred.name(), SCHEMA_VERSION),
+        (GatedEventKind::DeliveryOfferReserved.name(), SCHEMA_VERSION),
+        (report_content::KIND, report_content::VERSION),
     ] {
         const ADD_GATE: &str = "INSERT INTO azami_ledger_active_events
             (event_type, schema_version) VALUES ($1, $2) ON CONFLICT DO NOTHING";
         match write.connection() {
             LedgerConnection::Sqlite(conn) => sqlx::query(ADD_GATE)
-                .bind(kind.name())
+                .bind(kind)
                 .bind(version)
                 .execute(conn)
                 .await
                 .map(|_| ()),
             LedgerConnection::Postgres(conn) => sqlx::query(ADD_GATE)
-                .bind(kind.name())
+                .bind(kind)
                 .bind(version)
                 .execute(conn)
                 .await
@@ -5852,13 +5856,7 @@ async fn worker_delivery_fence_contract(storage: Storage) {
         }
         .unwrap();
     }
-    let first = include_str!("../tests/fixtures/ledger-v1.jsonl")
-        .lines()
-        .next()
-        .unwrap();
-    let RunTransition::Start(start) = v1::decode(first).unwrap() else {
-        panic!("fixture starts a Run");
-    };
+    let start = v1::fixture_start();
     let operator = SeatingActor::Operator {
         operator_id: "operator".into(),
     };
@@ -5867,7 +5865,7 @@ async fn worker_delivery_fence_contract(storage: Storage) {
             "worker-fence-start",
             LedgerActor::default(),
             RunTransition::StartWithSeating {
-                name: None,
+                name: Some(azami_formation::TeamName::parse("worker-fence").unwrap()),
                 start,
                 operator_id: "operator".into(),
                 communication_tag: None,
@@ -5933,10 +5931,17 @@ async fn worker_delivery_fence_contract(storage: Storage) {
         task("worker-fence-next", "next"),
     ];
     for entry in progress {
-        storage
-            .append_bound_member_command(&entry, &binding)
-            .await
-            .unwrap();
+        if matches!(entry.event.transition, RunTransition::RecordReport { .. }) {
+            storage
+                .append_bound_member_report(&entry, &binding, "Fixture report")
+                .await
+                .unwrap();
+        } else {
+            storage
+                .append_bound_member_command(&entry, &binding)
+                .await
+                .unwrap();
+        }
         let expected = credential_fixture_snapshot(&storage.read_run_events(&run).await.unwrap());
         let mut transaction = storage.begin_ledger_write().await.unwrap();
         for (snapshot, sequence) in &checkpoints {
@@ -6363,13 +6368,7 @@ async fn rejected_ledger_writes_wait_for_writer_rollback() {
                 transition,
             },
         };
-        let payload = include_str!("../tests/fixtures/ledger-v1.jsonl")
-            .lines()
-            .next()
-            .unwrap();
-        let RunTransition::Start(start) = v1::decode(payload).unwrap() else {
-            panic!("the fixture starts a Run");
-        };
+        let start = v1::fixture_start();
         storage
             .append_seating_command(
                 &[
@@ -6378,7 +6377,7 @@ async fn rejected_ledger_writes_wait_for_writer_rollback() {
                         "start",
                         LedgerActor::default(),
                         RunTransition::StartWithSeating {
-                            name: None,
+                            name: Some(azami_formation::TeamName::parse("pg-worker").unwrap()),
                             start,
                             operator_id: "operator".into(),
                             communication_tag: None,
@@ -6481,7 +6480,7 @@ async fn rejected_ledger_writes_wait_for_writer_rollback() {
             },
         );
         storage
-            .append_bound_member_command(&report, &binding)
+            .append_bound_member_report(&report, &binding, "Fixture result")
             .await
             .unwrap();
         let close = |command, task| {
@@ -6616,19 +6615,45 @@ async fn replays_a_version_one_end_with_tagged_actor() {
         unreachable!();
     };
 
-    let start = include_str!("../tests/fixtures/ledger-v1.jsonl")
-        .lines()
-        .next()
+    let _reader = storage.register_ledger_reader().await.unwrap();
+    let actor = SeatingActor::Operator {
+        operator_id: "owning-operator".into(),
+    };
+    let entry = NewLedgerEvent {
+        event_id: "start".into(),
+        occurred_at: 0,
+        source_at: None,
+        actor: LedgerActor::default(),
+        node_id: None,
+        command_id: Some("start".into()),
+        causation_id: None,
+        event: RunEvent {
+            run: RunId("run".into()),
+            transition: RunTransition::StartWithSeating {
+                name: Some(azami_formation::TeamName::parse("ended").unwrap()),
+                start: v1::fixture_start(),
+                operator_id: "owning-operator".into(),
+                communication_tag: None,
+                source_run: None,
+                seats: 1,
+            },
+        },
+    };
+    let mut seat = entry.clone();
+    seat.event_id = "seat".into();
+    seat.event.transition = RunTransition::ChangeSeat(SeatingChange::Add {
+        role: RoleId("lead".into()),
+        member: MemberId("lead".into()),
+        binding: SeatBinding {
+            node_id: "node".into(),
+            pane_id: "pane".into(),
+            session_id: "session".into(),
+        },
+    });
+    storage
+        .append_seating_command(&[entry, seat], &actor, None, |_| true)
+        .await
         .unwrap();
-    sqlx::query(
-        "INSERT INTO azami_ledger_events
-         (event_id, run_id, event_type, schema_version, occurred_at, transition)
-         VALUES ('start', 'run', 'run_started', 1, 0, ?)",
-    )
-    .bind(start)
-    .execute(pool)
-    .await
-    .unwrap();
     let end = v1::encode(&RunTransition::End).unwrap();
     assert_eq!(end, r#"{"run_ended":{}}"#);
     sqlx::query(
@@ -6643,7 +6668,7 @@ async fn replays_a_version_one_end_with_tagged_actor() {
     .unwrap();
     let records = storage.read_run_events(&RunId("run".into())).await.unwrap();
     assert_eq!(
-        records[1].seating_actor,
+        records[2].seating_actor,
         Some(SeatingActor::Operator {
             operator_id: "owning-operator".into(),
         }),

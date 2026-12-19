@@ -19,7 +19,6 @@ const RENEWAL_RETRY_DELAY: Duration = Duration::from_millis(250);
 #[derive(Clone, Copy)]
 pub(super) enum GatedEventKind {
     DeliveryFencedOfferReserved,
-    RunStartedWithCommunication,
     RunStartedWithName,
     TeamRenamed,
     RunEnded,
@@ -57,8 +56,7 @@ pub(super) enum GatedEventKind {
 }
 
 impl GatedEventKind {
-    const ALL: [Self; 32] = [
-        Self::RunStartedWithCommunication,
+    const ALL: [Self; 31] = [
         Self::RunStartedWithName,
         Self::TeamRenamed,
         Self::RunEnded,
@@ -96,7 +94,6 @@ impl GatedEventKind {
         match self {
             Self::RunStartedWithName => "run_started_with_name",
             Self::TeamRenamed => "team_renamed",
-            Self::RunStartedWithCommunication => "run_started_with_communication",
             Self::RunEnded => "run_ended",
             Self::RunRolesAdded => "run_roles_added",
             Self::SeatingPlanApplied => "seating_plan_applied",
