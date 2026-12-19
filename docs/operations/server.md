@@ -23,8 +23,8 @@ For the public v0.0.3 [upgrade](upgrade-v0-0-3.md), use a fresh Ledger and
 matching server, Worker, and CLI builds. Archive the old deployment first.
 Reuse a development Ledger only when the replacement build explicitly supports it.
 Verify a backup before switching and use a separate empty database if
-reuse is uncertain. Startup recognizes existing Ledgers from their migration
-versions and checksums.
+reuse is uncertain. Startup checks the migration version, checksum, and
+required baseline schema before opening an existing Ledger.
 
 For a development Server-only replacement with approved Ledger reuse:
 
@@ -65,39 +65,42 @@ For the historical in-place upgrade and restore policy, use the
 
 ### Startup migrations
 
-Startup can apply declared, bounded additive migrations, such as new tables
-or nullable columns. Preserve existing Ledger records. Stop incompatible
-writers before applying a contract change. Use an explicit migration when
-required by the new build, and verify the backup before that operation.
-See [storage policy](../adr/0013-fresh-ledger-release-cutover.md) and
-[migration mechanics](../adr/0005-storage-and-speed.md#migrations-and-version-compatibility).
+The v0.0.3 Server initializes SQLite baseline 0020 or PostgreSQL baseline
+0016 on a separate empty destination. Startup and explicit migration
+verify the current baseline before opening it. An earlier, unrelated or
+incomplete database is refused without altering its schema or records.
+See the [Ledger cutover decision](../adr/0013-fresh-ledger-release-cutover.md)
+before replacing an existing deployment.
 
-The Server sets an 11-second deadline for database connection, lock waits,
-migration checks, and migration SQL. PostgreSQL applies the remaining time to
-lock and statement timeouts. SQLite applies it to busy waits. SQLite startup
-skips the combined plan estimate only if it finds no migration history,
-compatibility metadata, or other user schema object in the same transaction
-after `BEGIN IMMEDIATE`. PostgreSQL startup and existing SQLite Ledgers still
-check the combined estimate. Explicit migration keeps its existing policy.
+Startup uses one 11-second deadline for database connection, locks,
+checks, and baseline SQL. PostgreSQL checks that its baseline estimate
+fits the remaining time and applies the remaining time to lock and
+statement timeouts. SQLite inspects the destination after
+`BEGIN IMMEDIATE` and uses the remaining time for inspection and SQL.
+Explicit migration performs the same locked checks without the startup
+deadline.
 
-If the deadline expires before commit begins, or a plan subject to the
-combined estimate cannot fit, startup logs `ledger_migration_timeout` and
-stays unready. The Server awaits rollback after a pre-commit failure. Once
-SQLite begins commit, the Server waits for its result and uses that result to
-decide whether startup can continue. These waits finish outside the startup
-deadline. Check database availability and contention before retrying startup.
-For rollback, use the approved Ledger for that build and follow the
-[cutover recovery procedure](upgrade-v0-0-3.md#roll-back-deliberately).
+If the deadline expires before commit begins, startup awaits rollback,
+reports `ledger_migration_timeout`, and stays unready. Once commit or
+rollback begins, the Server awaits the result outside the deadline. If
+a commit acknowledgment is lost, the Server checks the same destination
+under the migration lock on a new connection or the next invocation.
+Follow the [cutover recovery procedure](upgrade-v0-0-3.md#roll-back-deliberately)
+to return to the previous Ledger and its original build.
+
 When startup or explicit migration reports
 `ledger_unavailable`, use its `cause` and retry guidance to check the Ledger
 connection. See [failure codes and recovery](../conventions/cli.md#failure-codes-and-recovery).
 
 For `ledger_unrecognized`, check the configured file or schema and preserve
 the existing data. To start a fresh Ledger, select a new SQLite file path
-or an empty PostgreSQL schema. PostgreSQL uses the current schema from the
-configured search path.
-For `ledger_generation_incompatible`, use the Server release that wrote the
-newer history. For `ledger_history_invalid`, verify the database setting and
+or an empty PostgreSQL schema. PostgreSQL pins the selected schema for
+initialization and runtime. In the standard default search path an
+accessible same-named role schema takes precedence over `public`. If an
+explicitly selected schema is missing or inaccessible, correct the
+connection settings before retrying.
+For `ledger_generation_incompatible`, open the old Ledger with the Server
+release that wrote it. Select a separate empty destination for v0.0.3. For `ledger_history_invalid`, verify the database setting and
 recover from a verified backup if the history has changed. SQLite performs
 normal journal recovery when opening a database.
 
@@ -110,7 +113,11 @@ azami server migrate --config server.toml
 azami server start --config server.toml
 ```
 
-### Apply coordinator guide migrations
+### Coordinator guide migrations in earlier development builds
+
+Use the following procedure with the original development build and its
+Ledger. From v0.0.3, initialize the baseline at a separate empty
+destination.
 
 SQLite migration 0016 rebuilds the Message notice table. PostgreSQL
 migration 0012 replaces its Message foreign key with a command-result
