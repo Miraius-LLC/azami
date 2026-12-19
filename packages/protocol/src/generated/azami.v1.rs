@@ -25488,6 +25488,15 @@ pub struct PrepareFormationEntryRequest {
         PrepareTeamMessage,
         ::buffa::Inline<PrepareTeamMessage>,
     >,
+    /// Exact authorized selection for the current owned launch.
+    ///
+    /// Field 12: `owned_actor`
+    pub owned_actor: ::buffa::MessageField<
+        FormationEntryActor,
+        ::buffa::Inline<FormationEntryActor>,
+    >,
+    /// Field 13: `owned_generation`
+    pub owned_generation: ::buffa::alloc::string::String,
     /// Field 23: `operator_message`
     pub operator_message: bool,
     #[doc(hidden)]
@@ -25507,6 +25516,8 @@ impl ::core::fmt::Debug for PrepareFormationEntryRequest {
             .field("reconcile_only", &self.reconcile_only)
             .field("team_name", &self.team_name)
             .field("message_write", &self.message_write)
+            .field("owned_actor", &self.owned_actor)
+            .field("owned_generation", &self.owned_generation)
             .field("operator_message", &self.operator_message)
             .finish()
     }
@@ -25592,6 +25603,19 @@ impl ::buffa::Message for PrepareFormationEntryRequest {
                 += 1u64 + ::buffa::encoding::varint_len(inner_size as u64) as u64
                     + inner_size as u64;
         }
+        if self.owned_actor.is_set() {
+            let __slot = __cache.reserve();
+            let inner_size = self.owned_actor.compute_size(__cache);
+            __cache.set(__slot, inner_size);
+            size
+                += 1u64 + ::buffa::encoding::varint_len(inner_size as u64) as u64
+                    + inner_size as u64;
+        }
+        if !self.owned_generation.is_empty() {
+            size
+                += 1u64
+                    + ::buffa::types::string_encoded_len(&self.owned_generation) as u64;
+        }
         if self.operator_message {
             size += 2u64 + ::buffa::types::BOOL_ENCODED_LEN as u64;
         }
@@ -25645,6 +25669,17 @@ impl ::buffa::Message for PrepareFormationEntryRequest {
                 buf,
             );
             self.message_write.write_to(__cache, buf);
+        }
+        if self.owned_actor.is_set() {
+            ::buffa::types::put_len_delimited_header(
+                12u32,
+                u64::from(__cache.consume_next()),
+                buf,
+            );
+            self.owned_actor.write_to(__cache, buf);
+        }
+        if !self.owned_generation.is_empty() {
+            ::buffa::types::put_string_field(13u32, &self.owned_generation, buf);
         }
         if self.operator_message {
             ::buffa::types::put_bool_field(23u32, self.operator_message, buf);
@@ -25754,6 +25789,24 @@ impl ::buffa::Message for PrepareFormationEntryRequest {
                     ctx,
                 )?;
             }
+            12u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::Message::merge_length_delimited(
+                    self.owned_actor.get_or_insert_default(),
+                    buf,
+                    ctx,
+                )?;
+            }
+            13u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(&mut self.owned_generation, buf)?;
+            }
             23u32 => {
                 ::buffa::encoding::check_wire_type(
                     tag,
@@ -25780,6 +25833,8 @@ impl ::buffa::Message for PrepareFormationEntryRequest {
         self.reconcile_only = false;
         self.team_name = ::core::option::Option::None;
         self.message_write = ::buffa::MessageField::none();
+        self.owned_actor = ::buffa::MessageField::none();
+        self.owned_generation.clear();
         self.operator_message = false;
         self.__buffa_unknown_fields.clear();
     }
@@ -78763,6 +78818,14 @@ pub mod __buffa {
             pub message_write: ::buffa::MessageFieldView<
                 super::super::__buffa::view::PrepareTeamMessageView<'a>,
             >,
+            /// Exact authorized selection for the current owned launch.
+            ///
+            /// Field 12: `owned_actor`
+            pub owned_actor: ::buffa::MessageFieldView<
+                super::super::__buffa::view::FormationEntryActorView<'a>,
+            >,
+            /// Field 13: `owned_generation`
+            pub owned_generation: &'a str,
             /// Field 23: `operator_message`
             pub operator_message: bool,
             pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
@@ -78893,6 +78956,38 @@ pub mod __buffa {
                             }
                         }
                     }
+                    12u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        let __sub_ctx = ctx.descend()?;
+                        let sub = ::buffa::types::borrow_bytes(&mut cur)?;
+                        match view.owned_actor.as_mut() {
+                            Some(existing) => {
+                                ::buffa::MessageView::merge_into_view(
+                                    existing,
+                                    sub,
+                                    __sub_ctx,
+                                )?
+                            }
+                            None => {
+                                view.owned_actor = ::buffa::MessageFieldView::set(
+                                    <super::super::__buffa::view::FormationEntryActorView as ::buffa::MessageView>::decode_view_ctx(
+                                        sub,
+                                        __sub_ctx,
+                                    )?,
+                                );
+                            }
+                        }
+                    }
+                    13u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        view.owned_generation = ::buffa::types::borrow_str(&mut cur)?;
+                    }
                     23u32 => {
                         ::buffa::encoding::check_wire_type(
                             tag,
@@ -78959,6 +79054,16 @@ pub mod __buffa {
                         }
                         None => ::buffa::MessageField::none(),
                     },
+                    owned_actor: match self.owned_actor.as_option() {
+                        Some(v) => {
+                            ::buffa::MessageField::<
+                                super::super::FormationEntryActor,
+                                ::buffa::Inline<super::super::FormationEntryActor>,
+                            >::some(v.to_owned_from_source(__buffa_src)?)
+                        }
+                        None => ::buffa::MessageField::none(),
+                    },
+                    owned_generation: self.owned_generation.to_string(),
                     operator_message: self.operator_message,
                     __buffa_unknown_fields: self
                         .__buffa_unknown_fields
@@ -79030,6 +79135,20 @@ pub mod __buffa {
                         += 1u64 + ::buffa::encoding::varint_len(inner_size as u64) as u64
                             + inner_size as u64;
                 }
+                if self.owned_actor.is_set() {
+                    let __slot = __cache.reserve();
+                    let inner_size = self.owned_actor.compute_size(__cache);
+                    __cache.set(__slot, inner_size);
+                    size
+                        += 1u64 + ::buffa::encoding::varint_len(inner_size as u64) as u64
+                            + inner_size as u64;
+                }
+                if !self.owned_generation.is_empty() {
+                    size
+                        += 1u64
+                            + ::buffa::types::string_encoded_len(&self.owned_generation)
+                                as u64;
+                }
                 if self.operator_message {
                     size += 2u64 + ::buffa::types::BOOL_ENCODED_LEN as u64;
                 }
@@ -79088,6 +79207,17 @@ pub mod __buffa {
                         buf,
                     );
                     self.message_write.write_to(__cache, buf);
+                }
+                if self.owned_actor.is_set() {
+                    ::buffa::types::put_len_delimited_header(
+                        12u32,
+                        u64::from(__cache.consume_next()),
+                        buf,
+                    );
+                    self.owned_actor.write_to(__cache, buf);
+                }
+                if !self.owned_generation.is_empty() {
+                    ::buffa::types::put_string_field(13u32, &self.owned_generation, buf);
                 }
                 if self.operator_message {
                     ::buffa::types::put_bool_field(23u32, self.operator_message, buf);
@@ -79257,6 +79387,22 @@ pub mod __buffa {
                 super::super::__buffa::view::PrepareTeamMessageView<'_>,
             > {
                 &self.0.reborrow().message_write
+            }
+            /// Exact authorized selection for the current owned launch.
+            ///
+            /// Field 12: `owned_actor`
+            #[must_use]
+            pub fn owned_actor(
+                &self,
+            ) -> &::buffa::MessageFieldView<
+                super::super::__buffa::view::FormationEntryActorView<'_>,
+            > {
+                &self.0.reborrow().owned_actor
+            }
+            /// Field 13: `owned_generation`
+            #[must_use]
+            pub fn owned_generation(&self) -> &'_ str {
+                self.0.reborrow().owned_generation
             }
             /// Field 23: `operator_message`
             #[must_use]

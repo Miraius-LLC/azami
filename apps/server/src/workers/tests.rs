@@ -5401,6 +5401,7 @@ async fn prepared_write_and_revocation(storage: Storage) {
                         credential: (origin.as_str(), &credential),
                         consume: &consume,
                         confirm_live: &live,
+                        commit_gate: None,
                         record_outcome: &|outcome| {
                             assert_eq!(outcome, MemberWriteOutcome::Committed)
                         },

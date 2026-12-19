@@ -371,6 +371,8 @@ async fn retire_replaced_worker(connections: &WorkerConnections, reply: &Result<
     }) = reply
     {
         let _observations = connections.create_observations.write().await;
+        let gate = connections.authorization_gate(&worker.node_id);
+        let _gate = gate.lock().await;
         connections.revoke_credential(&worker.node_id, &worker.credential);
     }
 }

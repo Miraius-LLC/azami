@@ -174,6 +174,10 @@ pub(super) struct PreparedEntry {
 }
 
 impl PreparedEntry {
+    fn is_owned(&self) -> bool {
+        self.binding.session_id.starts_with("owned:")
+    }
+
     fn same_scope(&self, current: &Self) -> bool {
         self.request == current.request
             && self.origin == current.origin
@@ -477,6 +481,12 @@ impl WorkerTransport {
         request: PrepareFormationEntryRequest,
     ) -> Result<Response<PrepareFormationEntryResponse>, ConnectError> {
         let scope = RequestedEntry::try_from(&request).map_err(EntryError::rpc_error)?;
+        if request.session_id.starts_with("owned:")
+            || request.owned_actor.as_option().is_some()
+            || !request.owned_generation.is_empty()
+        {
+            return self.prepare_owned_scope(ctx, request, scope).await;
+        }
         if request.operator_message {
             return self.prepare_operator_scope(ctx, request, scope).await;
         }
@@ -803,6 +813,89 @@ impl WorkerTransport {
             }
         }
         .map_err(preparation_storage_error)?
+    }
+
+    async fn prepare_owned_scope(
+        &self,
+        ctx: &RequestContext,
+        request: PrepareFormationEntryRequest,
+        mut scope: RequestedEntry,
+    ) -> Result<Response<PrepareFormationEntryResponse>, ConnectError> {
+        let Some(actor) = request.owned_actor.into_option() else {
+            return Err(EntryError::Rejected.rpc_error());
+        };
+        let task = match (scope.route, scope.targets.as_slice()) {
+            (Route::TaskList, []) => None,
+            (Route::TaskWrite, [task]) => Some(azami_formation::TaskId(task.clone())),
+            _ => return Err(EntryError::Rejected.rpc_error()),
+        };
+        let selecting = actor.placement_event_id.is_empty();
+        if request.owned_generation.is_empty()
+            || (selecting && scope.route != Route::TaskList)
+            || (!selecting && (actor.team_id.is_empty() || actor.member_id.is_empty()))
+            || scope.team.as_deref().unwrap_or_default() != actor.team_id
+            || request.team_name.is_some()
+            || request.operator_message
+            || scope.reconcile_only
+        {
+            return Err(EntryError::Rejected.rpc_error());
+        }
+        let (origin, digest) = request_credential(ctx)?;
+        let binding = SeatBinding {
+            node_id: self.authenticate_credential(origin, &digest).await?,
+            pane_id: request.pane_id,
+            session_id: request.session_id,
+        };
+        let team = (!actor.team_id.is_empty()).then_some(RunId(actor.team_id));
+        let matches_member = |run: &azami_formation::Run,
+                              member: &azami_formation::MemberId,
+                              role: &azami_formation::RoleId| {
+            (actor.member_id.is_empty() || member.0 == actor.member_id)
+                && role != &run.start_facts().definition.coordinator
+                && task.as_ref().is_none_or(|task| {
+                    run.task(task)
+                        .is_some_and(|task| &task.task().member == member)
+                })
+        };
+        self.storage
+            .with_member_entry_authority(
+                MemberEntryQuery {
+                    binding: &binding,
+                    team: team.as_ref(),
+                    team_name: None,
+                    authorize: Some(MemberEntryAuthorization::Require(&matches_member)),
+                    allow_ended_coordinator: false,
+                    infer_task: false,
+                },
+                (origin, &digest),
+                placement_access(scope.route),
+                false,
+                |_, _| true,
+                |placements, _, _| {
+                    let [placement] = placements.as_slice() else {
+                        return Err(LedgerError::SeatBindingChanged);
+                    };
+                    if !selecting && placement.event_id != actor.placement_event_id {
+                        return Err(LedgerError::SeatBindingChanged);
+                    }
+                    let observation = self
+                        .connections
+                        .owned_revision(&binding)
+                        .filter(|(generation, _)| generation == &request.owned_generation)
+                        .ok_or(LedgerError::SeatBindingChanged)?;
+                    scope.team = Some(placement.seat.run.0.clone());
+                    Ok(self.prepare_observed_scope(
+                        scope,
+                        placements,
+                        origin,
+                        digest,
+                        &binding,
+                        observation,
+                    ))
+                },
+            )
+            .await
+            .map_err(preparation_storage_error)?
     }
 
     fn prepare_observed_scope(
@@ -1452,10 +1545,32 @@ impl WorkerTransport {
             binding: pending.binding.clone(),
         };
         let correlation = super::random_identifier()?;
-        let recheck_observation = || {
-            discovery_revision(&self.connections, &pending.binding)
-                .filter(|current| current == &pending.observation)
-                .ok_or(LedgerError::SeatBindingChanged)
+        let owned = pending.is_owned();
+        let commit_gate = owned.then(|| {
+            self.connections
+                .authorization_gate(&pending.binding.node_id)
+        });
+        let recheck_observation = || self.confirm_entry_live(pending);
+        let owned_task = if owned {
+            let WireCommand::WriteTask(request) = &command else {
+                return Err(EntryError::Rejected.rpc_error());
+            };
+            if request.kind.as_known() != Some(azami_protocol::azami::v1::ReportKind::Result) {
+                return Err(EntryError::Rejected.rpc_error());
+            }
+            Some(azami_formation::TaskId(request.assignment_id.clone()))
+        } else {
+            None
+        };
+        let owned_assignee = |run: &azami_formation::Run,
+                              member: &azami_formation::MemberId,
+                              role: &azami_formation::RoleId| {
+            member == &seat.member
+                && role != &run.start_facts().definition.coordinator
+                && owned_task.as_ref().is_some_and(|task| {
+                    run.task(task)
+                        .is_some_and(|task| &task.task().member == member)
+                })
         };
         let consume = |placements: &[MemberPlacement]| {
             let result = (|| {
@@ -1493,7 +1608,7 @@ impl WorkerTransport {
             query: MemberEntryQuery {
                 binding: &pending.binding,
                 team_name: None,
-                authorize: None,
+                authorize: owned.then_some(MemberEntryAuthorization::Require(&owned_assignee)),
                 team: team.as_ref(),
                 allow_ended_coordinator: false,
                 infer_task: false,
@@ -1501,6 +1616,7 @@ impl WorkerTransport {
             credential: (origin, digest),
             consume: &consume,
             confirm_live: &confirm_live,
+            commit_gate,
             record_outcome: &record_outcome,
         };
 
@@ -1731,9 +1847,12 @@ fn read_scope<'a>(
 
 impl WorkerTransport {
     pub(super) fn confirm_entry_live(&self, pending: &PreparedEntry) -> Result<(), LedgerError> {
-        if discovery_revision(&self.connections, &pending.binding).as_ref()
-            == Some(&pending.observation)
-        {
+        let revision = if pending.is_owned() {
+            self.connections.owned_revision(&pending.binding)
+        } else {
+            discovery_revision(&self.connections, &pending.binding)
+        };
+        if revision.as_ref() == Some(&pending.observation) {
             Ok(())
         } else {
             Err(LedgerError::SeatBindingChanged)
@@ -1744,6 +1863,9 @@ impl WorkerTransport {
         &self,
         pending: &PreparedEntry,
     ) -> Result<(), LedgerError> {
+        if pending.is_owned() {
+            return self.confirm_entry_live(pending);
+        }
         match self.formation_observation(&pending.binding) {
             Ok(Some(observation)) if observation == pending.observation => Ok(()),
             // A matching session with newer evidence still requires a fresh proof.
@@ -1935,7 +2057,8 @@ impl WorkerTransport {
                 placement,
                 if single_team { &consume } else { &live },
             );
-            scope.proof_access = single_team.then(|| placement_access(route));
+            scope.proof_access =
+                (single_team && !pending.is_owned()).then(|| placement_access(route));
             scope
         };
         let result = match command {
@@ -2015,8 +2138,15 @@ impl WorkerTransport {
                         Some(view_scope(placement)),
                     )
                     .await;
-                    let response = self.finish_prepared_attempt(&pending, token, response)?;
-                    contexts.push(response.body);
+                    let mut response = self
+                        .finish_prepared_attempt(&pending, token, response)?
+                        .body;
+                    if pending.is_owned() {
+                        response
+                            .entries
+                            .retain(|entry| entry.assignee_member_id == placement.seat.member.0);
+                    }
+                    contexts.push(response);
                 }
                 live().map_err(prepared_observation_error)?;
                 WireResult::TaskList(Box::new(azami_protocol::azami::v1::FormationEntryInboxes {
@@ -2125,6 +2255,19 @@ impl WorkerTransport {
                 .with_header(header::CACHE_CONTROL, HeaderValue::from_static("no-store")));
             }
             _ => return Err(EntryError::Rejected.rpc_error()),
+        };
+        let gate = pending.is_owned().then(|| {
+            self.connections
+                .authorization_gate(&pending.binding.node_id)
+        });
+        let _guard = match &gate {
+            Some(gate) => {
+                let guard = gate.lock().await;
+                self.confirm_entry_live(&pending)
+                    .map_err(prepared_observation_error)?;
+                Some(guard)
+            }
+            None => None,
         };
         Ok(Response::new(ExecuteFormationEntryResponse {
             result: Some(result),
@@ -2588,11 +2731,30 @@ mod tests {
         storage: &Arc<Storage>,
         include_review: bool,
     ) -> (RunLifecycle, SeatBinding, TeamName) {
+        named_team_fixture_with_session(
+            storage,
+            include_review,
+            "current",
+            "named-team",
+            NAMED_PAIRING,
+            NAMED_CREDENTIAL,
+        )
+        .await
+    }
+
+    async fn named_team_fixture_with_session(
+        storage: &Arc<Storage>,
+        include_review: bool,
+        session: &str,
+        namespace: &str,
+        pairing: [u8; 32],
+        credential: [u8; 32],
+    ) -> (RunLifecycle, SeatBinding, TeamName) {
         let lifecycle = RunLifecycle::new(Arc::clone(storage));
         let binding = SeatBinding {
-            node_id: "named-team-filter".into(),
+            node_id: format!("{namespace}-filter"),
             pane_id: "current".into(),
-            session_id: "current".into(),
+            session_id: session.into(),
         };
         let other = SeatBinding {
             pane_id: "other".into(),
@@ -2600,33 +2762,32 @@ mod tests {
             ..binding.clone()
         };
         let origin = NAMED_ORIGIN;
-        let credential = NAMED_CREDENTIAL;
         storage
-            .create_worker_pairing(
-                &binding.node_id,
-                origin,
-                &NAMED_PAIRING,
-                Duration::from_secs(60),
-            )
+            .create_worker_pairing(&binding.node_id, origin, &pairing, Duration::from_secs(60))
             .await
             .unwrap();
         storage
-            .redeem_worker_pairing(origin, &NAMED_PAIRING, &credential)
+            .redeem_worker_pairing(origin, &pairing, &credential)
             .await
             .unwrap();
-        let name = TeamName::parse("same-name").unwrap();
+        let name = TeamName::parse(if namespace == "named-team" {
+            "same-name"
+        } else {
+            namespace
+        })
+        .unwrap();
         let definition = FormationDefinition::from_toml(
             "version = 1\nid = 'same'\ncoordinator = 'lead'\n[[roles]]\nid = 'lead'\n[[roles]]\nid = 'review'\n[[roles]]\nid = 'worker'\n"
         ).unwrap();
         for (id, role, seats_lead) in [
-            ("run:named-team-lead", "lead", true),
-            ("run:named-team-review", "review", false),
+            (format!("run:{namespace}-lead"), "lead", true),
+            (format!("run:{namespace}-review"), "review", false),
         ] {
             if !seats_lead && !include_review {
                 continue;
             }
             let operator = SeatingActor::Operator {
-                operator_id: id.into(),
+                operator_id: id.clone(),
             };
             let mut seats = vec![
                 SeatingChange::Add {
@@ -2654,8 +2815,8 @@ mod tests {
             lifecycle
                 .start_named_with_seating(
                     &SeatingCommand {
-                        run: &RunId(id.into()),
-                        command_id: id,
+                        run: &RunId(id.clone()),
+                        command_id: &id,
                         occurred_at: 1,
                         actor: &operator,
                     },
@@ -2667,7 +2828,7 @@ mod tests {
                             policy_version: "1".into(),
                             enrolled_create: None,
                         },
-                        operator_id: id.into(),
+                        operator_id: id.clone(),
                         communication_tag: None,
                         source_run: None,
                         seats,
@@ -2680,6 +2841,408 @@ mod tests {
                 .unwrap();
         }
         (lifecycle, binding, name)
+    }
+
+    #[tokio::test]
+    async fn sqlite_owned_tools_pin_the_assignee_and_order_result_withdrawal() {
+        let directory = std::env::var_os("AZAMI_TEST_WORKER_SQLITE_DIR")
+            .map_or_else(tempfile::tempdir, tempfile::tempdir_in)
+            .unwrap();
+        let url = format!(
+            "sqlite://{}?mode=rwc",
+            directory.path().join("owned.sqlite").display()
+        );
+        owned_tools_authority(&url).await;
+    }
+
+    #[tokio::test]
+    #[ignore = "requires the disposable PostgreSQL service supplied by CI"]
+    async fn postgres_owned_tools_pin_the_assignee_and_order_result_withdrawal() {
+        let url = azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_URL").unwrap();
+        owned_tools_authority(&url).await;
+    }
+
+    async fn owned_tools_authority(url: &str) {
+        use azami_protocol::azami::v1::{
+            InboxEntryKind, ObservationSnapshot, ObservedPane, ObservedSession,
+            OwnedLaunchObservation, OwnedLaunchProvider, ReadInboxRequest, ReportKind,
+            ReportObservationsRequest, SubmitReportRequest, WorkerResources,
+        };
+
+        const TOKEN: &str = "fixture-owned-tools-worker";
+        let credential = super::super::digest(TOKEN);
+        const LAUNCH: &str = "0123456789abcdef0123456789abcdef";
+        let storage = Arc::new(Storage::connect(url).await.unwrap());
+        storage.migrate(MigrationMode::Explicit).await.unwrap();
+        let _reader = storage.register_ledger_reader().await.unwrap();
+        let (lifecycle, binding, _) = named_team_fixture_with_session(
+            &storage,
+            true,
+            &format!("owned:codex:{LAUNCH}"),
+            "owned-tools",
+            [174; 32],
+            credential,
+        )
+        .await;
+        let team = RunId("run:owned-tools-review".into());
+        let other_team = RunId("run:owned-tools-lead".into());
+        for (run, suffix, member, coordinator, coordinator_binding) in [
+            (
+                &team,
+                "owned-assigned",
+                "actor",
+                "another",
+                SeatBinding {
+                    pane_id: "third".into(),
+                    session_id: "third".into(),
+                    ..binding.clone()
+                },
+            ),
+            (
+                &team,
+                "owned-other-member",
+                "assignee",
+                "another",
+                SeatBinding {
+                    pane_id: "third".into(),
+                    session_id: "third".into(),
+                    ..binding.clone()
+                },
+            ),
+            (
+                &other_team,
+                "owned-other-team",
+                "actor",
+                "actor",
+                binding.clone(),
+            ),
+        ] {
+            lifecycle
+                .create_task(
+                    &RunCommand {
+                        run,
+                        command_id: suffix,
+                        occurred_at: 2,
+                    },
+                    &RunPrincipal::Member {
+                        placement_event: None,
+                        run: run.clone(),
+                        member: MemberId(coordinator.into()),
+                        role: RoleId("lead".into()),
+                        binding: coordinator_binding,
+                    },
+                    Task {
+                        id: TaskId(format!("task:{suffix}")),
+                        member: MemberId(member.into()),
+                        summary: "Fixture".into(),
+                        touching: vec![],
+                        acceptance: vec!["Check the fixture".into()],
+                    },
+                )
+                .await
+                .unwrap();
+        }
+        let transport = WorkerTransport::new(
+            Arc::clone(&storage),
+            Duration::from_secs(60),
+            azami_config::ServerCredentialLifetimes::resolve(None, None).unwrap(),
+            crate::config::TokenHashes {
+                client: None,
+                worker: None,
+            },
+        );
+        transport.connections.connect(
+            &binding.node_id,
+            "generation",
+            WorkerResources::default(),
+            vec![
+                azami_protocol::WORKER_OBSERVATIONS_CAPABILITY.into(),
+                azami_protocol::WORKER_OWNED_OBSERVATIONS_CAPABILITY.into(),
+            ],
+        );
+        let observations = |sequence, panes| ReportObservationsRequest {
+            connection_generation: "generation".into(),
+            sequence,
+            report: Some(
+                ObservationSnapshot {
+                    panes,
+                    ..Default::default()
+                }
+                .into(),
+            ),
+            ..Default::default()
+        };
+        transport
+            .connections
+            .report_observations(
+                &binding.node_id,
+                observations(
+                    1,
+                    vec![ObservedPane {
+                        pane_id: binding.pane_id.clone(),
+                        session: ObservedSession {
+                            session_id: binding.session_id.clone(),
+                            agent_runtime_id: Some("codex".into()),
+                            owned_launch: OwnedLaunchObservation {
+                                launch_id: LAUNCH.into(),
+                                provider: OwnedLaunchProvider::Codex.into(),
+                                ..Default::default()
+                            }
+                            .into(),
+                            ..Default::default()
+                        }
+                        .into(),
+                        ..Default::default()
+                    }],
+                ),
+            )
+            .unwrap();
+        let placements = storage
+            .with_member_entry(
+                MemberEntryQuery {
+                    binding: &binding,
+                    team: Some(&team),
+                    team_name: None,
+                    authorize: None,
+                    allow_ended_coordinator: false,
+                    infer_task: false,
+                },
+                (NAMED_ORIGIN, &credential),
+                Ok,
+            )
+            .await
+            .unwrap();
+        let [place] = placements.as_slice() else {
+            panic!("expected one Member")
+        };
+        let actor = FormationEntryActor {
+            team_id: team.0.clone(),
+            member_id: place.seat.member.0.clone(),
+            placement_event_id: place.event_id.clone(),
+            ..Default::default()
+        };
+        let mut headers = axum::http::HeaderMap::new();
+        headers.insert(
+            axum::http::header::AUTHORIZATION,
+            format!("Bearer {TOKEN}").parse().unwrap(),
+        );
+        let mut extensions = axum::http::Extensions::new();
+        extensions.insert(super::super::RequestOrigin(NAMED_ORIGIN.into()));
+        let ctx = RequestContext::new(headers).with_extensions(extensions);
+        let prepare = async |intent: Intent<'_>,
+                             target: Option<&str>,
+                             command: &str,
+                             actor: FormationEntryActor| {
+            transport
+                .prepare_formation_scope(
+                    &ctx,
+                    PrepareFormationEntryRequest {
+                        version: 1,
+                        route: i32::from(intent.route() as u8).into(),
+                        team_id: actor.team_id.clone(),
+                        pane_id: binding.pane_id.clone(),
+                        session_id: binding.session_id.clone(),
+                        command_id: command.into(),
+                        target_ids: target.into_iter().map(str::to_owned).collect(),
+                        payload_digest: intent.payload_digest().to_vec(),
+                        owned_actor: actor.into(),
+                        owned_generation: "generation".into(),
+                        ..Default::default()
+                    },
+                )
+                .await
+        };
+        let extract = |prepared: Response<PrepareFormationEntryResponse>| {
+            let proof = prepared.headers[FORMATION_PREPARATION_HEADER]
+                .to_str()
+                .unwrap()
+                .to_owned();
+            let pending = transport
+                .formation_preparations
+                .lock()
+                .unwrap()
+                .inspect(&proof, Instant::now())
+                .unwrap();
+            (pending, proof)
+        };
+        let list = Intent::TaskList {
+            cursor: None,
+            open_only: true,
+        };
+        assert!(
+            prepare(
+                list,
+                None,
+                "",
+                FormationEntryActor {
+                    placement_event_id: "stale".into(),
+                    ..actor.clone()
+                }
+            )
+            .await
+            .is_err()
+        );
+        let (pending, proof) = extract(prepare(list, None, "", actor.clone()).await.unwrap());
+        let response = transport
+            .execute_prepared_read(
+                WireCommand::ListTasks(Box::new(ReadInboxRequest {
+                    run_id: team.0.clone(),
+                    open_only: true,
+                    ..Default::default()
+                })),
+                pending,
+                &proof,
+            )
+            .await
+            .unwrap();
+        let Some(WireResult::TaskList(listed)) = response.body.result else {
+            panic!("expected a Task list")
+        };
+        let [inbox] = listed.contexts.as_slice() else {
+            panic!("expected one Team")
+        };
+        assert_eq!(inbox.entries.len(), 1);
+        assert_eq!(
+            inbox.entries[0].kind.as_known(),
+            Some(InboxEntryKind::AssignmentIssued)
+        );
+        assert_eq!(inbox.entries[0].assignment_id, "task:owned-assigned");
+
+        let report = |task| Intent::TaskWrite {
+            task: Some(task),
+            kind: ReportKind::Result,
+            body: b"owned result",
+        };
+        let before = storage.read_run_events(&team).await.unwrap();
+        for task in ["task:owned-other-member", "task:owned-other-team"] {
+            assert!(
+                prepare(report(task), Some(task), "owned-denied", actor.clone())
+                    .await
+                    .is_err()
+            );
+        }
+        assert_eq!(storage.read_run_events(&team).await.unwrap(), before);
+
+        let task = "task:owned-assigned";
+        let command = |command_id: &str| {
+            WireCommand::WriteTask(Box::new(SubmitReportRequest {
+                command_id: command_id.into(),
+                assignment_id: task.into(),
+                body: "owned result".into(),
+                kind: ReportKind::Result.into(),
+                ..Default::default()
+            }))
+        };
+        let (pending, proof) = extract(
+            prepare(report(task), Some(task), "owned-committed", actor.clone())
+                .await
+                .unwrap(),
+        );
+        let gate = transport.connections.authorization_gate(&binding.node_id);
+        let (at_commit, release_commit) = storage.pause_owned_commit_completion();
+        storage.lose_next_prepared_commit_acknowledgement();
+        let write = transport.execute_prepared_write(
+            command("owned-committed"),
+            &pending,
+            &proof,
+            NAMED_ORIGIN,
+            &credential,
+        );
+        let check_gate = async {
+            at_commit.await.unwrap();
+            assert!(
+                gate.try_lock().is_err(),
+                "withdrawal must wait for completion"
+            );
+            release_commit.send(()).unwrap();
+        };
+        let (lost, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(write, check_gate)
+        })
+        .await
+        .unwrap();
+        let lost = lost.unwrap_err();
+        assert_eq!(
+            lost.message.as_deref(),
+            Some(LedgerError::CommitUnknown.code())
+        );
+        let committed = storage.read_run_events(&team).await.unwrap();
+        let [new] = &committed[before.len()..] else {
+            panic!("exactly one Result event")
+        };
+        let body = storage
+            .read_report_bodies(&team, &[new.sequence])
+            .await
+            .unwrap();
+        assert_eq!(
+            body.get(&new.sequence).map(String::as_str),
+            Some("owned result")
+        );
+
+        let (pending, proof) = extract(
+            prepare(report(task), Some(task), "owned-withdrawn", actor.clone())
+                .await
+                .unwrap(),
+        );
+        let gate = transport.connections.authorization_gate(&binding.node_id);
+        let guard = gate.lock().await;
+        let write = transport.execute_prepared_write(
+            command("owned-withdrawn"),
+            &pending,
+            &proof,
+            NAMED_ORIGIN,
+            &credential,
+        );
+        let withdraw = async {
+            loop {
+                if transport
+                    .formation_preparations
+                    .lock()
+                    .unwrap()
+                    .inspect(&proof, Instant::now())
+                    .is_none()
+                {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+            transport
+                .connections
+                .report_observations(&binding.node_id, observations(2, Vec::new()))
+                .unwrap();
+            drop(guard);
+        };
+        let (attempt, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(write, withdraw)
+        })
+        .await
+        .unwrap();
+        assert!(attempt.is_err());
+        assert_eq!(storage.read_run_events(&team).await.unwrap(), committed);
+        for (command, written) in [("owned-committed", true), ("owned-withdrawn", false)] {
+            let stored = storage
+                .with_member_command_reconciliation(
+                    MemberEntryQuery {
+                        binding: &binding,
+                        team: Some(&team),
+                        team_name: None,
+                        authorize: None,
+                        allow_ended_coordinator: false,
+                        infer_task: false,
+                    },
+                    (NAMED_ORIGIN, &credential),
+                    command,
+                    Ok,
+                )
+                .await
+                .unwrap();
+            assert_eq!(stored.is_some(), written, "{command}");
+        }
+        assert!(
+            prepare(report(task), Some(task), "owned-committed", actor)
+                .await
+                .is_err()
+        );
     }
 
     #[tokio::test]

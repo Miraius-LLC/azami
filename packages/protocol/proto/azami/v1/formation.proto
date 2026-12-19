@@ -1624,6 +1624,9 @@ message PrepareFormationEntryRequest {
   bool reconcile_only = 9;
   optional string team_name = 10;
   PrepareTeamMessage message_write = 11;
+  // Exact authorized selection for the current owned launch.
+  FormationEntryActor owned_actor = 12;
+  string owned_generation = 13;
   bool operator_message = 23;
 }
 

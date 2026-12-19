@@ -57,11 +57,17 @@ mod managed_worker;
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
 mod owned_codex;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
+mod owned_mcp;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 mod owned_worker;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 mod worker_service;
 
 fn main() -> ExitCode {
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    if let Some(code) = owned_mcp::invocation() {
+        return code;
+    }
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     if let Some(code) = owned_codex::supervisor_invocation() {
         return code;
@@ -2945,19 +2951,54 @@ async fn run_worker(
                     })
                     .await;
             }
-            #[cfg(any(target_os = "macos", target_os = "linux"))]
-            let _owned_relay = owned_worker::start(
-                &receipt_socket,
-                native_host,
-                |_, _, mut tool, _| async move {
-                    // Until scoped dispatch is installed, the first tool
-                    // request closes the verified stream.
-                    let _ = tokio::io::AsyncReadExt::read_u8(&mut tool).await;
-                },
-            );
             #[cfg(unix)]
             let (active, generation) =
                 tokio::sync::watch::channel::<Option<azami_client::ConnectedWorker>>(None);
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            let _owned_relay = {
+                let worker = client.clone();
+                let generation = generation.clone();
+                owned_worker::start(&receipt_socket, native_host, move |pane, id, tool, live| {
+                    let worker = worker.clone();
+                    let mut generation = generation.clone();
+                    async move {
+                        let Some(epoch) = generation
+                            .borrow()
+                            .as_ref()
+                            .filter(|connected| connected.supports_owned_observations())
+                            .map(|connected| connected.generation().to_owned())
+                        else {
+                            return;
+                        };
+                        let old_generation = epoch.clone();
+                        let revoked =
+                            async move {
+                                loop {
+                                    if generation.borrow().as_ref().is_none_or(|current| {
+                                        current.generation() != old_generation
+                                    }) || generation.changed().await.is_err()
+                                    {
+                                        return;
+                                    }
+                                }
+                            };
+                        let dispatch = owned_mcp::serve_verified(
+                            tool,
+                            worker,
+                            pane.0,
+                            format!("owned:codex:{}", hex::encode(id)),
+                            epoch.clone(),
+                            Default::default(),
+                            live,
+                        );
+                        tokio::select! {
+                            biased;
+                            _ = revoked => {}
+                            _ = dispatch => {}
+                        }
+                    }
+                })
+            };
             #[cfg(unix)]
             let continuation = azami_worker::continuation::ContinuationIngress::default();
             let receive_receipt = async || {

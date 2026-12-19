@@ -81,11 +81,19 @@ impl Backend {
     }
 }
 
+#[cfg(feature = "test-fixtures")]
+type OwnedCommitPause = (
+    tokio::sync::oneshot::Sender<()>,
+    tokio::sync::oneshot::Receiver<()>,
+);
+
 /// An open database for this deployment.
 pub struct Storage {
     pool: Pool,
     #[cfg(feature = "test-fixtures")]
     lose_prepared_commit_ack: std::sync::atomic::AtomicBool,
+    #[cfg(feature = "test-fixtures")]
+    pause_owned_commit: std::sync::Mutex<Option<OwnedCommitPause>>,
 }
 
 enum Pool {
@@ -132,6 +140,8 @@ impl Storage {
             pool,
             #[cfg(feature = "test-fixtures")]
             lose_prepared_commit_ack: std::sync::atomic::AtomicBool::new(false),
+            #[cfg(feature = "test-fixtures")]
+            pause_owned_commit: std::sync::Mutex::default(),
         }
     }
 
@@ -156,6 +166,24 @@ impl Storage {
     pub fn lose_next_prepared_commit_acknowledgement(&self) {
         self.lose_prepared_commit_ack
             .store(true, std::sync::atomic::Ordering::Release);
+    }
+
+    /// Pause the next owned Result after the database completes its commit.
+    #[cfg(feature = "test-fixtures")]
+    #[doc(hidden)]
+    pub fn pause_owned_commit_completion(
+        &self,
+    ) -> (
+        tokio::sync::oneshot::Receiver<()>,
+        tokio::sync::oneshot::Sender<()>,
+    ) {
+        let (complete, wait_completed) = tokio::sync::oneshot::channel();
+        let (resume, wait_resume) = tokio::sync::oneshot::channel();
+        *self
+            .pause_owned_commit
+            .lock()
+            .expect("owned commit fixture") = Some((complete, wait_resume));
+        (wait_completed, resume)
     }
 
     /// Check whether this pool can complete a read-only query.

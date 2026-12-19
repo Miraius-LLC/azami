@@ -357,12 +357,15 @@ pub fn placement_event_id<'a>(history: &'a [LedgerEvent], member: &MemberId) -> 
     })
 }
 
-/// Work the Server may perform synchronously under the existing writer fence.
+/// Server authorization performed under the existing writer fence.
 pub struct MemberWriteAdmission<'a> {
     pub query: MemberEntryQuery<'a>,
     pub credential: (&'a str, &'a [u8; 32]),
     pub consume: &'a (dyn Fn(&[MemberPlacement]) -> Result<(), LedgerError> + Sync),
     pub confirm_live: &'a (dyn Fn() -> Result<(), LedgerError> + Sync),
+    /// For an attachment-bound Result, order final authorization and completion
+    /// against withdrawal at the Server's Node gate.
+    pub commit_gate: Option<std::sync::Arc<tokio::sync::Mutex<()>>>,
     pub record_outcome: &'a (dyn Fn(MemberWriteOutcome) + Sync),
 }
 

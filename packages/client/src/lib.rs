@@ -993,6 +993,11 @@ fn filter_worker_observations(
 }
 
 impl ConnectedWorker {
+    /// Whether both peers negotiated the current owned-launch observations.
+    pub fn supports_owned_observations(&self) -> bool {
+        self.owned_observations_supported
+    }
+
     pub fn node_id(&self) -> &str {
         &self.node_id
     }
