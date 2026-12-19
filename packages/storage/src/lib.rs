@@ -97,6 +97,8 @@ pub struct Storage {
     lose_prepared_commit_ack: std::sync::atomic::AtomicBool,
     #[cfg(feature = "test-fixtures")]
     pause_owned_commit: std::sync::Mutex<Option<OwnedCommitPause>>,
+    #[cfg(feature = "test-fixtures")]
+    pause_owned_before_gate: std::sync::Mutex<Option<OwnedCommitPause>>,
 }
 
 enum Pool {
@@ -145,6 +147,8 @@ impl Storage {
             lose_prepared_commit_ack: std::sync::atomic::AtomicBool::new(false),
             #[cfg(feature = "test-fixtures")]
             pause_owned_commit: std::sync::Mutex::default(),
+            #[cfg(feature = "test-fixtures")]
+            pause_owned_before_gate: std::sync::Mutex::default(),
         }
     }
 
@@ -180,12 +184,31 @@ impl Storage {
         tokio::sync::oneshot::Receiver<()>,
         tokio::sync::oneshot::Sender<()>,
     ) {
+        Self::pause_owned_write(&self.pause_owned_commit)
+    }
+
+    /// Pause an owned Result with its rows staged, before taking the Node gate.
+    #[cfg(feature = "test-fixtures")]
+    #[doc(hidden)]
+    pub fn pause_owned_result_before_gate(
+        &self,
+    ) -> (
+        tokio::sync::oneshot::Receiver<()>,
+        tokio::sync::oneshot::Sender<()>,
+    ) {
+        Self::pause_owned_write(&self.pause_owned_before_gate)
+    }
+
+    #[cfg(feature = "test-fixtures")]
+    fn pause_owned_write(
+        slot: &std::sync::Mutex<Option<OwnedCommitPause>>,
+    ) -> (
+        tokio::sync::oneshot::Receiver<()>,
+        tokio::sync::oneshot::Sender<()>,
+    ) {
         let (complete, wait_completed) = tokio::sync::oneshot::channel();
         let (resume, wait_resume) = tokio::sync::oneshot::channel();
-        *self
-            .pause_owned_commit
-            .lock()
-            .expect("owned commit fixture") = Some((complete, wait_resume));
+        *slot.lock().expect("owned commit fixture") = Some((complete, wait_resume));
         (wait_completed, resume)
     }
 

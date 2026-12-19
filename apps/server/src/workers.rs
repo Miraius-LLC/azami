@@ -138,6 +138,8 @@ pub(crate) struct WorkerTransport {
     members: Mutex<MemberCredentials>,
     formation_preparations: Mutex<formation_entry::FormationPreparations>,
     #[cfg(test)]
+    before_owned_task_list_release: Mutex<Option<formation_entry::OwnedTaskListReleasePause>>,
+    #[cfg(test)]
     before_message_observation_recheck: Mutex<Option<fn(&WorkerConnections)>>,
     managed_launches: Mutex<managed_restart::ManagedLaunches>,
     lifetimes: ServerCredentialLifetimes,
@@ -163,6 +165,8 @@ impl WorkerTransport {
             connections: Arc::new(WorkerConnections::new(lease_timeout)),
             members: Mutex::default(),
             formation_preparations: Mutex::default(),
+            #[cfg(test)]
+            before_owned_task_list_release: Mutex::default(),
             #[cfg(test)]
             before_message_observation_recheck: Mutex::default(),
             managed_launches: Mutex::default(),
