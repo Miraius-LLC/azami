@@ -37,10 +37,10 @@ use azami_cli::{
 };
 use azami_client::{Client, ClientError, Credential, MemberBindingFailure};
 use azami_config::{
-    CLIENT_TOKEN_ENV, CredentialScope, CredentialSource, CredentialStore, CredentialTarget,
-    Environment, FileLayer, Invocation, Origin, RemovalStatus, Resolved, ResolvedSettings,
-    WORKER_PROVIDER_SOCKET_ENV, WorkerDeployment, load_worker_deployment, load_worker_origin,
-    resolve, resolve_worker, save_worker_origin,
+    CredentialScope, CredentialSource, CredentialStore, CredentialTarget, Environment, FileLayer,
+    Invocation, Origin, RemovalStatus, Resolved, ResolvedSettings, WORKER_PROVIDER_SOCKET_ENV,
+    WorkerDeployment, load_worker_deployment, load_worker_origin, resolve, resolve_worker,
+    save_worker_origin,
 };
 #[cfg(any(unix, test))]
 use azami_plugin::{SessionId, TargetId, WorkerHost};
@@ -565,6 +565,9 @@ async fn run(
     language_option: Option<OsString>,
     worker_output: &mut worker_output::WorkerOutput,
 ) -> Result<(), Failure> {
+    if selects_operator(&command) {
+        Failure::reject_legacy_operator_token()?;
+    }
     #[cfg(unix)]
     if matches!(command, Command::Task(TaskCommand::Create(_))) {
         reject_task_create_input()?;
@@ -581,6 +584,39 @@ async fn run(
         azami_client::formation_entry::with_invocation_deadline(deadline, work).await
     } else {
         work.await
+    }
+}
+
+fn selects_operator(command: &Command) -> bool {
+    use azami_cli::team_messages::MessageCommand;
+    use azami_cli::{PaneCommand, RunSubcommand, member_current::MemberCommand};
+
+    match command {
+        Command::Run { action } => match action {
+            RunSubcommand::List(args) => args.operator,
+            RunSubcommand::Status { operator, .. }
+            | RunSubcommand::Start { operator, .. }
+            | RunSubcommand::Rename { operator, .. }
+            | RunSubcommand::Seat { operator, .. }
+            | RunSubcommand::End { operator, .. }
+            | RunSubcommand::AbandonInput { operator, .. } => *operator,
+        },
+        Command::Member(MemberCommand::Current(args)) => args.operator,
+        Command::Member(MemberCommand::List(args)) => args.operator,
+        Command::Member(MemberCommand::Rebind(args)) => args.operator,
+        Command::Message(MessageCommand::Write(args)) => args.operator,
+        Command::Pane {
+            action: PaneCommand::List { operator, .. },
+        } => *operator,
+        Command::Task(TaskCommand::Cancel(args)) => args.member_actor().is_none(),
+        Command::Operator {
+            action: OperatorCommand::RevokeSelf,
+        }
+        | Command::Worker {
+            action: WorkerCommand::Revoke { .. },
+            ..
+        } => true,
+        _ => false,
     }
 }
 
@@ -1903,16 +1939,11 @@ fn operator_configuration() -> Result<(LocalConfig, Environment), Failure> {
 }
 
 fn configured_operator_client() -> Result<Client, Failure> {
+    Failure::reject_legacy_operator_token()?;
     let (local, environment) = operator_configuration()?;
     let settings = resolve(local.inputs(), &environment, &Invocation::default())
         .map_err(formation_configuration_failure)?;
-    operator_client(
-        &settings,
-        &CredentialStore::from_environment(),
-        None,
-        std::env::var_os(CLIENT_TOKEN_ENV),
-        true,
-    )
+    operator_client(&settings, &CredentialStore::from_environment())
 }
 
 async fn revoke_own_client(
@@ -1923,13 +1954,7 @@ async fn revoke_own_client(
     let (local, environment) = operator_configuration()?;
     let settings = resolve(local.inputs(), &environment, &Invocation::default())
         .map_err(formation_configuration_failure)?;
-    let client = operator_client(
-        &settings,
-        &CredentialStore::from_environment(),
-        None,
-        None,
-        true,
-    )?;
+    let client = operator_client(&settings, &CredentialStore::from_environment())?;
     let origin = azami_config::canonical_worker_origin(&client.origin().to_string())
         .ok_or(Failure::MissingFormationServerOrigin)?;
     let id = client
@@ -2077,7 +2102,7 @@ fn operator_create_origin(error: Failure, action: &azami_cli::RunSubcommand) -> 
         return error;
     };
     if !matches!(
-        CredentialStore::from_environment().resolve(&target, None, None, false),
+        CredentialStore::from_environment().resolve(&target),
         Ok(Some(_))
     ) {
         return error;
@@ -2456,6 +2481,9 @@ async fn run_worker(
     language: Language,
     worker_output: &mut worker_output::WorkerOutput,
 ) -> Result<(), Failure> {
+    if matches!(action, WorkerCommand::Join { .. }) {
+        Failure::reject_legacy_operator_token()?;
+    }
     match &action {
         WorkerCommand::Join { code, .. } if !cfg!(windows) || !code => {
             Failure::require_local_protected_state("azami worker join --help")?;
@@ -3106,7 +3134,7 @@ fn enrolled_worker_client(origin: &str, unary_deadline_ms: u64) -> Result<Client
     let target =
         CredentialTarget::new(origin, CredentialScope::Worker).map_err(worker_config_failure)?;
     let credential = CredentialStore::from_environment()
-        .resolve(&target, None, None, false)
+        .resolve(&target)
         .map_err(|_| Failure::WorkerCredentialStore)?
         .ok_or(Failure::WorkerEnrollmentMissing)?;
     worker_trust::client(

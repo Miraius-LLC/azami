@@ -257,13 +257,7 @@ async fn operator_missing(origin: &str, inspection: Inspection) -> Result<bool, 
     };
     let settings = resolve(local.inputs(), &environment, &invocation)
         .map_err(crate::formation_configuration_failure)?;
-    match azami_cli::operator_client(
-        &settings,
-        &CredentialStore::from_environment(),
-        None,
-        None,
-        true,
-    ) {
+    match azami_cli::operator_client(&settings, &CredentialStore::from_environment()) {
         Ok(_) if matches!(inspection, Inspection::Local) => Ok(false),
         Ok(client) => client
             .connect()

@@ -170,6 +170,7 @@ pub(crate) async fn register(
     json: bool,
     language: Language,
 ) -> std::result::Result<(), Failure> {
+    Failure::reject_legacy_operator_token()?;
     #[cfg(not(windows))]
     {
         Failure::require_local_protected_state(if scopes == Scopes::Worker {
@@ -284,6 +285,7 @@ pub(crate) async fn approve(
     json: bool,
     language: Language,
 ) -> std::result::Result<(), Failure> {
+    Failure::reject_legacy_operator_token()?;
     #[cfg(not(any(unix, windows)))]
     Failure::require_local_protected_state("azami approve --help")?;
     let next = server.map_or_else(
@@ -304,7 +306,7 @@ pub(crate) async fn approve(
         let store = CredentialStore::from_environment();
         let target = CredentialTarget::new(client.origin(), CredentialScope::Client)?;
         let operator = store
-            .resolve(&target, None, None, true)?
+            .resolve(&target)?
             .ok_or(Error::MissingOperatorCredential)?;
         review_approval(
             &RemoteApproval {
