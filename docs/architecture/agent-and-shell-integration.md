@@ -88,21 +88,39 @@ use.
    the trust bundle from your Operator with `azami worker trust-import .\trust.json`.
    Use the HTTPS origin covered by the certificate. A Server with a publicly
    trusted certificate needs no trust import.
-2. Run `azami worker join https://server.example.com:7420 --code`. Ask the
+2. Replace `https://server.example.com:7420` in both commands with your
+   Server's verified HTTPS origin. If `AZAMI_TOKEN` is set, unset it in both
+   the requesting and approval terminals. Run
+   `azami worker join https://server.example.com:7420 --code`. Ask the
    Operator to run `azami approve https://server.example.com:7420` and compare
    the origin and verification phrase with your live terminal. Keep the
    code and phrase out of shell history.
 3. Run `azami worker start` in that pane and leave it running. To restart it,
    run the same command with the saved enrollment.
-4. In a dedicated pane in the same Herdr session, run `azami agent run codex`.
-   After the conversation is ready, a coordinator on Linux or macOS can seat
-   it as a Member from the Formation picker and
-   [create a Task](../getting-started.md#send-one-task-and-read-the-result) for it.
-5. In the owned conversation, ask Codex to list its assigned Tasks and submit
-   the Result for the selected Task. The coordinator can run
+4. In a dedicated pane in the same Windows Herdr session, run
+   `azami agent run codex`. On Linux or macOS, prepare a vacant agent window
+   for the coordinator on an enrolled Worker with the Herdr picker enabled.
+   Once the Windows conversation is ready, follow
+   [Create a Team from Picker](#create-a-team-from-picker) from that
+   coordinator window. Assign the Windows pane to a Member Role and keep
+   the Team ID shown by Picker.
+5. From the coordinator seat, run `azami team show --team TEAM_ID` and find
+   the Member ID for the Windows pane's Role. Create a Task for that Member
+   and keep the returned `result.task_id`.
+
+   ```sh
+   azami --json task create --team TEAM_ID --member MEMBER_ID \
+     --summary 'Calculate 2 + 2.' --acceptance 'Report the sum.' \
+     --command-id windows-first-task
+   ```
+
+6. The Windows pane receives no automatic Task notification. In the owned
+   conversation, ask Codex to use its Task list tool to find the assigned
+   Task, then use its Result tool to submit the answer for that Task ID.
+   Back in the coordinator seat, run
    `azami task read TASK_ID --team TEAM_ID --history` and
-   `azami task close TASK_ID --team TEAM_ID` from their seat. Use `/exit` to
-   leave the conversation.
+   `azami task close TASK_ID --team TEAM_ID`. Use `/exit` to leave the
+   Windows conversation.
 
 This workflow uses manual Task tools and issues no native input permits or
 Delivery Receipts. See the
