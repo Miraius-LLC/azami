@@ -257,7 +257,7 @@ impl WorkerHost for HerdrWorkerHost {
     ) -> HostFuture<'_, Result<ClaudeReconnect, ReconnectRejection>> {
         Box::pin(async move {
             let unverified = ReconnectRejection::CallerUnverified;
-            let (caller, marker) = tokio::task::spawn_blocking(move || {
+            let (caller, marker, uid) = tokio::task::spawn_blocking(move || {
                 let uid = worker_effective_uid()?;
                 let caller = capture_ancestry(peer_pid, uid)?;
                 let marker = claude_process_environment(peer_pid, |entries| {
@@ -266,14 +266,28 @@ impl WorkerHost for HerdrWorkerHost {
                     let first = markers.next().map(<[u8]>::to_vec);
                     markers.next().is_none().then_some(first)
                 })??;
-                Some((caller, marker))
+                Some((caller, marker, uid))
             })
             .await
             .map_err(|_| unverified)?
             .ok_or(unverified)?;
             let mut destination = None;
+            let mut unsupported = false;
             for identity in self.native_sessions().await.map_err(|_| unverified)? {
                 if identity.agent_label != "claude" {
+                    if let Ok((foreground, Some(_))) =
+                        crate::observation::stamped_foreground(&self.socket, &identity.target, uid)
+                            .await
+                        && foreground.iter().any(|process| {
+                            caller.ancestry.iter().any(|(pid, start)| {
+                                *pid == process.pid
+                                    && process_stamp(*pid, uid)
+                                        .is_some_and(|(current, _)| current == *start)
+                            })
+                        })
+                    {
+                        unsupported = true;
+                    }
                     continue;
                 }
                 if let Ok(observed) = resolve_claude(&self.socket, &identity.target).await
@@ -295,7 +309,12 @@ impl WorkerHost for HerdrWorkerHost {
                     }
                 }
             }
-            let destination = destination.ok_or(unverified)?;
+            let rejected = if unsupported {
+                ReconnectRejection::Unsupported
+            } else {
+                unverified
+            };
+            let destination = destination.ok_or(rejected)?;
             let sources = if lookup {
                 Vec::new()
             } else {
@@ -1574,6 +1593,18 @@ mod tests {
     use azami_plugin::{SessionId, TargetId};
 
     use super::*;
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn reconnect_exit_requires_a_live_generation_or_positive_absence() {
+        let pid = std::process::id();
+        let uid = worker_effective_uid().unwrap();
+        let (birth, _) = process_stamp(pid, uid).unwrap();
+        assert_eq!(launch_state((pid, birth), uid), LaunchState::Alive);
+        let reused = NonZeroU64::new(birth.get().checked_add(1).unwrap()).unwrap();
+        assert_eq!(launch_state((pid, reused), uid), LaunchState::Ended);
+        assert_eq!(launch_state((pid, birth), uid ^ 1), LaunchState::Unknown);
+    }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]

@@ -4157,7 +4157,9 @@ async fn same_pane_reconnect_contract(storage: Storage) {
 #[test]
 fn sqlite_same_pane_reconnect_moves_one_placement_without_replaying_input() {
     run_message_contract(|| async {
-        let directory = tempfile::tempdir().unwrap();
+        let directory = std::env::var_os("AZAMI_TEST_WORKER_SQLITE_DIR")
+            .map_or_else(tempfile::tempdir, tempfile::tempdir_in)
+            .unwrap();
         let path = directory.path().join("reconnect.db");
         let storage = Storage::connect(&format!("sqlite://{}?mode=rwc", path.display()))
             .await
