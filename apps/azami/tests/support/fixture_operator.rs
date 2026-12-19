@@ -50,7 +50,7 @@ impl FixtureOperator {
         {
             azami_storage::test_fixtures::seed_enrolled_client(
                 &storage,
-                "fixture-client",
+                &format!("client:{}", hex::encode(digest)),
                 origin,
                 &digest,
             )

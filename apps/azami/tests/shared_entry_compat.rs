@@ -42,6 +42,7 @@ mod fixture_operator;
 
 struct Fixture {
     operator_credential: fixture_operator::FixtureOperator,
+    operator_bearer: String,
     archived_binary: bool,
     directory: TempDir,
     origin: String,
@@ -122,15 +123,23 @@ impl Fixture {
         )
         .unwrap();
         let socket = path.join("herdr.sock");
-        if !archived_binary {
-            // Prepare the fixture before the Server's startup budget starts.
-            fixture_operator::FixtureOperator::register(&database_url, &origin, OPERATOR).await;
-        }
+        let operator_bearer = if archived_binary {
+            OPERATOR.to_owned()
+        } else {
+            // Some cases share a disposable PostgreSQL database while running
+            // at different origins. Each needs its own enrolled credential.
+            let mut entropy = [0_u8; 32];
+            getrandom::fill(&mut entropy).unwrap();
+            let bearer = hex::encode(entropy);
+            fixture_operator::FixtureOperator::register(&database_url, &origin, &bearer).await;
+            bearer
+        };
         drop((api, health));
-        let operator = fixture_operator::FixtureOperator::save(path, &origin, OPERATOR);
+        let operator = fixture_operator::FixtureOperator::save(path, &origin, &operator_bearer);
         let server = Self::spawn(path, binary, health_address).await;
         Self {
             operator_credential: operator,
+            operator_bearer,
             archived_binary,
             directory,
             origin,
@@ -1339,8 +1348,12 @@ async fn rejected_member_exchange_reprepares_only_the_original_seat() {
         Change::RefuseTwice,
     ] {
         let (mut fixture, mut worker, herdr) = credential_fixture().await;
-        let operator =
-            Client::new(&fixture.origin, 4_000, Credential::Client(OPERATOR.into())).unwrap();
+        let operator = Client::new(
+            &fixture.origin,
+            4_000,
+            Credential::Client(fixture.operator_bearer.as_str().into()),
+        )
+        .unwrap();
         let trace = fixture.trace.as_ref().unwrap();
         trace.take();
         let (reached, paused) = tokio::sync::oneshot::channel();
@@ -1471,7 +1484,7 @@ async fn shared_reads_distinguish_an_unseated_pane_from_a_seat_on_another_team()
     let operator = Client::new(
         &fixture.origin,
         4_000,
-        Credential::Client(SecretString::from(OPERATOR)),
+        Credential::Client(fixture.operator_bearer.as_str().into()),
     )
     .unwrap();
     register_worker(&fixture).await;
@@ -1776,8 +1789,12 @@ async fn check_seated_lists(database: Option<&str>) {
             .unwrap(),
     );
     let lifecycle = RunLifecycle::new(Arc::clone(&store));
-    let operator =
-        Client::new(&fixture.origin, 4_000, Credential::Client(OPERATOR.into())).unwrap();
+    let operator = Client::new(
+        &fixture.origin,
+        4_000,
+        Credential::Client(fixture.operator_bearer.as_str().into()),
+    )
+    .unwrap();
     let worker_target =
         azami_config::CredentialTarget::new(&fixture.origin, azami_config::CredentialScope::Worker)
             .unwrap();
@@ -2266,7 +2283,7 @@ async fn check_message_send(database: Option<&str>) {
     let operator = Client::new(
         &fixture.origin,
         4_000,
-        Credential::Client(SecretString::from(OPERATOR)),
+        Credential::Client(fixture.operator_bearer.as_str().into()),
     )
     .unwrap();
     let destination = [
@@ -2663,8 +2680,12 @@ async fn message_notice_session_change_is_visible_to_the_sender() {
 
     let binary = Path::new(CURRENT);
     let (mut fixture, mut worker, herdr) = credential_fixture().await;
-    let operator =
-        Client::new(&fixture.origin, 4_000, Credential::Client(OPERATOR.into())).unwrap();
+    let operator = Client::new(
+        &fixture.origin,
+        4_000,
+        Credential::Client(fixture.operator_bearer.as_str().into()),
+    )
+    .unwrap();
     let storage = azami_storage::Storage::connect(&fixture.database_url)
         .await
         .unwrap();
@@ -2999,8 +3020,12 @@ async fn check_announcement_entry(database: Option<&str>) {
     const TEXT: &str = "Fixture maintenance announcement";
     let binary = Path::new(CURRENT);
     let (mut fixture, mut worker, herdr) = seated_fixture(binary, database, None).await;
-    let operator =
-        Client::new(&fixture.origin, 4_000, Credential::Client(OPERATOR.into())).unwrap();
+    let operator = Client::new(
+        &fixture.origin,
+        4_000,
+        Credential::Client(fixture.operator_bearer.as_str().into()),
+    )
+    .unwrap();
     let pane = operator
         .read_picker_view(Default::default())
         .await
@@ -3407,8 +3432,12 @@ async fn team_mutation_samples(
     let mut results = Vec::new();
     let mut fixture = Fixture::start_with_database(server, database, true).await;
     let herdr = start_fake_herdr(&fixture.socket);
-    let operator =
-        Client::new(&fixture.origin, 4_000, Credential::Client(OPERATOR.into())).unwrap();
+    let operator = Client::new(
+        &fixture.origin,
+        4_000,
+        Credential::Client(fixture.operator_bearer.as_str().into()),
+    )
+    .unwrap();
     register_worker(&fixture).await;
     let (mut worker, seats) = start_worker(&fixture, server, &operator).await;
     let trace = fixture.trace.as_ref().unwrap();
@@ -3712,7 +3741,7 @@ async fn check_message_reads(database: Option<&str>) {
     let operator = Client::new(
         &fixture.origin,
         4_000,
-        Credential::Client(SecretString::from(OPERATOR)),
+        Credential::Client(fixture.operator_bearer.as_str().into()),
     )
     .unwrap();
     for (pane, args) in [(REVIEW_PANE, exact.as_slice()), (PANE, lookup.as_slice())] {
@@ -3883,8 +3912,12 @@ async fn wait_for_worker_observation_gap(operator: &Client, pane: &str) {
 async fn message_reads_and_lookup_reprepare_during_worker_replacement() {
     let binary = Path::new(CURRENT);
     let (mut fixture, mut worker, herdr) = credential_fixture().await;
-    let operator =
-        Client::new(&fixture.origin, 4_000, Credential::Client(OPERATOR.into())).unwrap();
+    let operator = Client::new(
+        &fixture.origin,
+        4_000,
+        Credential::Client(fixture.operator_bearer.as_str().into()),
+    )
+    .unwrap();
     successful_member(&fixture, binary, PANE, CREATE, None).await;
     let (message, command) = seed_message(&fixture, binary).await;
 
@@ -3927,8 +3960,12 @@ async fn message_reads_and_lookup_reprepare_during_worker_replacement() {
 async fn unauthorized_prepared_reads_are_refused_during_worker_replacement() {
     let binary = Path::new(CURRENT);
     let (mut fixture, mut worker, herdr) = credential_fixture().await;
-    let operator =
-        Client::new(&fixture.origin, 4_000, Credential::Client(OPERATOR.into())).unwrap();
+    let operator = Client::new(
+        &fixture.origin,
+        4_000,
+        Credential::Client(fixture.operator_bearer.as_str().into()),
+    )
+    .unwrap();
     successful_member(&fixture, binary, PANE, CREATE, None).await;
     let (_, command) = seed_message(&fixture, binary).await;
 
@@ -3975,8 +4012,12 @@ async fn a_known_session_change_refuses_message_reads_and_lookups_before_searchi
 
     let binary = Path::new(CURRENT);
     let (mut fixture, mut worker, herdr) = credential_fixture().await;
-    let operator =
-        Client::new(&fixture.origin, 4_000, Credential::Client(OPERATOR.into())).unwrap();
+    let operator = Client::new(
+        &fixture.origin,
+        4_000,
+        Credential::Client(fixture.operator_bearer.as_str().into()),
+    )
+    .unwrap();
     let (message, command) = seed_message(&fixture, binary).await;
     let foreign = successful_member(
         &fixture,
@@ -4108,8 +4149,12 @@ async fn a_known_session_change_refuses_message_reads_and_lookups_before_searchi
 async fn rebind_preview_rejects_an_unseated_target_during_worker_replacement() {
     let binary = Path::new(CURRENT);
     let (mut fixture, mut worker, herdr) = credential_fixture().await;
-    let operator =
-        Client::new(&fixture.origin, 4_000, Credential::Client(OPERATOR.into())).unwrap();
+    let operator = Client::new(
+        &fixture.origin,
+        4_000,
+        Credential::Client(fixture.operator_bearer.as_str().into()),
+    )
+    .unwrap();
     let trace = fixture.trace.as_ref().unwrap();
     let (arrived, resume) = trace.pause_execute();
     let preview = ["member", "rebind", "reviewer", "--team", TEAM];
@@ -4275,7 +4320,7 @@ async fn seat_fixture(
     let operator = Client::new(
         &fixture.origin,
         4_000,
-        Credential::Client(SecretString::from(OPERATOR)),
+        Credential::Client(fixture.operator_bearer.as_str().into()),
     )
     .unwrap();
     register_worker(&fixture).await;
@@ -4301,7 +4346,7 @@ async fn worker_display_name_follows_an_existing_seat() {
     let operator = Client::new(
         &fixture.origin,
         4_000,
-        Credential::Client(SecretString::from(OPERATOR)),
+        Credential::Client(fixture.operator_bearer.as_str().into()),
     )
     .unwrap();
     let show_args = ["team", "show", "--team", TEAM];
@@ -4642,7 +4687,7 @@ async fn prepared_wait_reader_denies_body_after_team_ends() {
     let operator = Client::new(
         &fixture.origin,
         4_000,
-        Credential::Client(SecretString::from(OPERATOR)),
+        Credential::Client(fixture.operator_bearer.as_str().into()),
     )
     .unwrap();
     operator
@@ -4684,7 +4729,7 @@ async fn check_wait_replacement(all_open: bool) {
     let operator = Client::new(
         &fixture.origin,
         4_000,
-        Credential::Client(SecretString::from(OPERATOR)),
+        Credential::Client(fixture.operator_bearer.as_str().into()),
     )
     .unwrap();
     successful_member(&fixture, binary, PANE, CREATE, None).await;
@@ -4847,15 +4892,19 @@ async fn pending_open_wait_refuses_a_closed_team_without_repreparing() {
             result = &mut wait => panic!("wait exited before the held read: {result:?}"),
             reached = held => reached.unwrap(),
         }
-        Client::new(&fixture.origin, 4_000, Credential::Client(OPERATOR.into()))
-            .unwrap()
-            .end_run(azami_client::EndRunRequest {
-                run_id: TEAM.into(),
-                command_id: "end-before-held-open-wait".into(),
-                ..Default::default()
-            })
-            .await
-            .unwrap();
+        Client::new(
+            &fixture.origin,
+            4_000,
+            Credential::Client(fixture.operator_bearer.as_str().into()),
+        )
+        .unwrap()
+        .end_run(azami_client::EndRunRequest {
+            run_id: TEAM.into(),
+            command_id: "end-before-held-open-wait".into(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
         trace.take();
         release_held.send(()).unwrap();
         timeout(Duration::from_secs(3), &mut wait).await.unwrap()
@@ -5410,8 +5459,12 @@ async fn check_task_replay(
     }
     assert_eq!(original, history(&reopened).await);
     fixture.server = Fixture::spawn(fixture.directory.path(), binary, fixture.health).await;
-    let operator =
-        Client::new(&fixture.origin, 4_000, Credential::Client(OPERATOR.into())).unwrap();
+    let operator = Client::new(
+        &fixture.origin,
+        4_000,
+        Credential::Client(fixture.operator_bearer.as_str().into()),
+    )
+    .unwrap();
     let (mut worker, _) = start_worker(&fixture, binary, &operator).await;
     assert_eq!(
         reports,
@@ -6090,7 +6143,7 @@ async fn open_task_wait_matches_with_the_reader_registry_full() {
     let operator = Client::new(
         &fixture.origin,
         4_000,
-        Credential::Client(SecretString::from(OPERATOR)),
+        Credential::Client(fixture.operator_bearer.as_str().into()),
     )
     .unwrap();
     let (mut worker, _) = start_worker(&fixture, binary, &operator).await;
@@ -6343,8 +6396,12 @@ async fn check_coordinator_recovery(database: Option<&str>) {
 
     let binary = Path::new(CURRENT);
     let (mut fixture, mut worker, herdr) = seated_fixture(binary, database, None).await;
-    let operator =
-        Client::new(&fixture.origin, 4_000, Credential::Client(OPERATOR.into())).unwrap();
+    let operator = Client::new(
+        &fixture.origin,
+        4_000,
+        Credential::Client(fixture.operator_bearer.as_str().into()),
+    )
+    .unwrap();
     let storage = azami_storage::Storage::connect(&fixture.database_url)
         .await
         .unwrap();
@@ -6419,7 +6476,9 @@ async fn check_coordinator_recovery(database: Option<&str>) {
                 .success()
         );
     }
-    fixture.operator_credential.replace(OPERATOR);
+    fixture
+        .operator_credential
+        .replace(&fixture.operator_bearer);
     let (success, candidate) = fixture.invoke(binary, &preview).await;
     assert!(success, "{candidate}");
     assert_eq!(candidate["actor"]["mode"], "operator");
@@ -6796,8 +6855,12 @@ async fn check_member_rebind(database: Option<&str>) {
             .await
             .unwrap(),
     );
-    let operator =
-        Client::new(&fixture.origin, 4_000, Credential::Client(OPERATOR.into())).unwrap();
+    let operator = Client::new(
+        &fixture.origin,
+        4_000,
+        Credential::Client(fixture.operator_bearer.as_str().into()),
+    )
+    .unwrap();
     successful_member(&fixture, binary, PANE, CREATE, None).await;
     let (message, _) = seed_message(&fixture, binary).await;
     let read = ["message", "read", &message, "--team", TEAM];
@@ -7307,7 +7370,7 @@ async fn enrolled_worker_starts_without_herdr_and_publishes_no_seats() {
     let operator = Client::new(
         &fixture.origin,
         4_000,
-        Credential::Client(SecretString::from(OPERATOR)),
+        Credential::Client(fixture.operator_bearer.as_str().into()),
     )
     .unwrap();
     register_worker(&fixture).await;
@@ -7551,8 +7614,12 @@ async fn managed_claude_live_parent_can_claim_after_server_replacement() {
         "running"
     );
     fixture.restart(binary).await;
-    let operator =
-        Client::new(&fixture.origin, 4_000, Credential::Client(OPERATOR.into())).unwrap();
+    let operator = Client::new(
+        &fixture.origin,
+        4_000,
+        Credential::Client(fixture.operator_bearer.as_str().into()),
+    )
+    .unwrap();
     timeout(Duration::from_secs(10), async {
         loop {
             let view = operator.read_picker_view(Default::default()).await.unwrap();
@@ -7732,8 +7799,12 @@ async fn managed_claude_transfer_rejects_an_unexpired_proof_from_the_old_seat() 
     let claim = relay_managed_claude(&mut parent, ManagedClaudePhase::Exited, 0).await;
     assert_eq!(claim.phase, "claimed");
 
-    let operator =
-        Client::new(&fixture.origin, 4_000, Credential::Client(OPERATOR.into())).unwrap();
+    let operator = Client::new(
+        &fixture.origin,
+        4_000,
+        Credential::Client(fixture.operator_bearer.as_str().into()),
+    )
+    .unwrap();
     let observe = async |expected: &str| {
         timeout(Duration::from_secs(3), async {
             loop {
@@ -7962,8 +8033,12 @@ async fn prepare_short_task_hides_another_assignees_full_id() {
         Credential::Worker(credential.secret),
     )
     .unwrap();
-    let operator =
-        Client::new(&fixture.origin, 4_000, Credential::Client(OPERATOR.into())).unwrap();
+    let operator = Client::new(
+        &fixture.origin,
+        4_000,
+        Credential::Client(fixture.operator_bearer.as_str().into()),
+    )
+    .unwrap();
     let session = operator
         .read_picker_view(Default::default())
         .await
@@ -8066,8 +8141,12 @@ async fn missing_full_task_id_is_reported_only_for_a_verified_coordinator() {
 async fn a_short_task_reference_cannot_follow_a_seat_to_another_team() {
     let binary = Path::new(CURRENT);
     let (mut fixture, mut worker, herdr) = credential_fixture().await;
-    let operator =
-        Client::new(&fixture.origin, 4_000, Credential::Client(OPERATOR.into())).unwrap();
+    let operator = Client::new(
+        &fixture.origin,
+        4_000,
+        Credential::Client(fixture.operator_bearer.as_str().into()),
+    )
+    .unwrap();
     let first = format!("assign-1234abcd{}", "a".repeat(24));
     let second = format!("assign-1234abcd{}", "b".repeat(24));
     let create = async |team: &str, id: &str| {
@@ -8230,7 +8309,7 @@ async fn prepared_report_reads_resume_after_a_worker_disconnect_before_execute()
     let operator = Client::new(
         &fixture.origin,
         4_000,
-        Credential::Client(SecretString::from(OPERATOR)),
+        Credential::Client(fixture.operator_bearer.as_str().into()),
     )
     .unwrap();
     successful_member(&fixture, binary, PANE, CREATE, None).await;
@@ -8374,7 +8453,7 @@ async fn report_read_waits_for_a_missing_session_without_retrying_a_different_se
     let operator = Client::new(
         &fixture.origin,
         4_000,
-        Credential::Client(SecretString::from(OPERATOR)),
+        Credential::Client(fixture.operator_bearer.as_str().into()),
     )
     .unwrap();
     successful_member(&fixture, binary, PANE, CREATE, None).await;
@@ -8456,7 +8535,7 @@ async fn prepared_writes_refused_during_worker_disconnect_are_safe_to_retry() {
     let operator = Client::new(
         &fixture.origin,
         4_000,
-        Credential::Client(SecretString::from(OPERATOR)),
+        Credential::Client(fixture.operator_bearer.as_str().into()),
     )
     .unwrap();
     let storage = azami_storage::Storage::connect(&fixture.database_url)
@@ -8695,7 +8774,7 @@ async fn same_session_revision_change_requires_a_new_proof_and_directory_require
     let operator = Client::new(
         &fixture.origin,
         4_000,
-        Credential::Client(SecretString::from(OPERATOR)),
+        Credential::Client(fixture.operator_bearer.as_str().into()),
     )
     .unwrap();
     successful_member(&fixture, binary, PANE, CREATE, None).await;
