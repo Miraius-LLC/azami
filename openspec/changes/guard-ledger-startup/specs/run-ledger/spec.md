@@ -2,6 +2,9 @@
 
 ### Requirement: Recognize the Ledger before startup changes
 
+For the pre-v0.0.3 migration chain, the policies below govern startup
+and explicit migration. The v0.0.3 baseline has its own admission rules.
+
 Server startup and explicit migration SHALL initialize an empty destination or
 verify an existing Ledger's migration versions and checksums under the
 migration lock. The Server SHALL refuse unrecognized, mismatched, or newer
@@ -30,14 +33,14 @@ recovery.
 
 #### Scenario: A permitted migration plan exceeds the remaining startup time
 
-- **WHEN** the upper time bound of an otherwise permitted PostgreSQL or existing SQLite migration plan exceeds the remaining startup time
+- **WHEN** the upper time bound of an otherwise permitted pre-baseline PostgreSQL or existing SQLite migration plan exceeds the remaining startup time
 - **THEN** the Server reports `ledger_migration_timeout` with exit status 1 and stays unready
 - **AND** the diagnostic identifies the plan's time bound and reports the JSON cause `startup_budget_insufficient`
 - **AND** the original startup command is offered as retry-safe when it can be represented safely
 
 #### Scenario: Initialize a fresh SQLite Ledger within the startup deadline
 
-- **WHEN** SQLite startup finds no migration history, compatibility metadata, or other user schema object in the transaction opened by `BEGIN IMMEDIATE`
+- **WHEN** SQLite startup on the pre-baseline chain finds no migration history, compatibility metadata, or other user schema object in the transaction opened by `BEGIN IMMEDIATE`
 - **THEN** it skips the combined plan estimate and uses the same deadline for the lock, inspection, and SQL
 - **AND** migration policy, transaction support, history checksums, and compatibility generation remain checked
 - **AND** if the deadline expires before commit begins, startup awaits rollback and remains unready
