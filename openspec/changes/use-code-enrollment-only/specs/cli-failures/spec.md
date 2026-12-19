@@ -1,0 +1,67 @@
+## ADDED Requirements
+
+### Requirement: Explain failures of enrolled credentials
+
+Diagnostics for supported operations SHALL retain established failure
+classifications and distinguish missing credentials, remote rejection, and
+unverified Member seats. They SHALL disclose no credential values.
+
+#### Scenario: No local Operator credential
+
+- **WHEN** an Operator invocation finds no enrolled credential at its resolved origin
+- **THEN** the CLI retains `client_authentication_failed` and exit 12 and guides the caller to code enrollment
+
+#### Scenario: Remote rejection
+
+- **WHEN** the Server rejects an enrolled credential
+- **THEN** guidance identifies the remote rejection without displaying the credential or claiming it was absent locally
+
+#### Scenario: Lose the result of Worker revocation
+
+- **WHEN** revocation is interrupted while waiting for the Server or the response is lost
+- **THEN** guidance says revocation may have completed and directs the Operator to repeat it for the same origin and Node
+
+#### Scenario: Interrupt or lose the result of code enrollment
+
+- **WHEN** the Worker bearer or its origin cannot be saved, or completion may have run without returning its result
+- **THEN** guidance directs the requester to resume the same attempt and distinguishes that action from recovering an already stored bearer
+- **AND** it discloses no bearer, code, or verification phrase
+
+#### Scenario: Cancel hidden enrollment input
+
+- **WHEN** a code or verification-phrase prompt is interrupted before dispatch
+- **THEN** Azami restores the terminal, sends no decision, and does not expose the input
+
+#### Scenario: Read from a terminal without a seat
+
+- **WHEN** a Member read has no local pane context or discovery verifies no current seats for that pane
+- **THEN** Azami explains that the terminal has no verified Member seat
+- **AND** if the command supports an Operator form, it offers that form to an authorized Operator
+- **AND** own-seat `member show` directs the caller to a seated pane, while Operator guidance for inspecting another Member requires explicit Team and non-self Member targets
+- **AND** Operator guidance for `team show` and `member list` requires an explicit Team
+- **AND** for a Member-only read it directs the caller to a seated pane
+- **AND** observation failures and failures to match an explicit Team after discovery retain their own diagnostic scope
+- **AND** a verified unseated pane with an explicit Team still receives unseated guidance, while an observed seat on a different Team remains an ordinary selection miss
+
+### Requirement: Diagnose a retired Operator environment input
+
+An invocation that selects an Operator credential or starts enrollment
+SHALL reject the presence of `AZAMI_TOKEN` with a typed non-retryable
+migration diagnostic before credential selection, input, RPC dispatch,
+or protected-state changes. The diagnostic SHALL direct the user to unset
+the variable and use code enrollment or an existing enrolled account.
+It SHALL NOT display the value. Help, version, and offline role guides
+SHALL remain accessible.
+
+#### Scenario: Protect the caller's choice of Operator credential
+
+- **GIVEN** an enrolled Client credential is stored and `AZAMI_TOKEN` is present, including an empty value
+- **WHEN** an affected invocation runs
+- **THEN** it returns the migration diagnostic in human or JSON output and makes no request with either credential
+
+## REMOVED Requirements
+
+### Requirement: Explain credential failure provenance
+
+**Reason**: The v0.0.3 cutover removes the pairing and manual bearer paths described by this requirement.
+**Migration**: The enrolled-credential requirement retains the diagnostics for supported operations and covers code-enrollment recovery.
