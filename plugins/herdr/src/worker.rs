@@ -664,13 +664,15 @@ async fn capture_hook_ancestry(
     let session = session.to_owned();
     tokio::task::spawn_blocking(move || {
         let uid = worker_effective_uid()?;
+        let (start, _) = process_stamp(peer_pid, uid)?;
         if claude_process_environment(peer_pid, |entries| {
             claude_hook_session_marker(entries, &session)
         }) != Some(true)
         {
             return None;
         }
-        capture_ancestry(peer_pid, uid)
+        let caller = capture_ancestry(peer_pid, uid)?;
+        (caller.ancestry.first() == Some(&(peer_pid, start))).then_some(caller)
     })
     .await
     .map_err(|_| HostUnavailable)
@@ -1285,7 +1287,7 @@ async fn resolve_claude_at(
         .map_err(|_| Rejection::WorkerIdentityUnavailable)?
         .uid();
 
-    let observed = claude_foreground(herdr, target, root, uid).await?;
+    let mut observed = claude_foreground(herdr, target, root, uid).await?;
     let pid = observed.pid;
     let (config, registration, modified) = tokio::task::spawn_blocking(move || {
         let config = process_config(pid).ok_or(Rejection::ObservationUnavailable)?;
@@ -1320,7 +1322,14 @@ async fn resolve_claude_at(
     } else {
         None
     };
-    if claude_foreground(herdr, target, root, uid).await? != observed {
+    let mut confirmed = claude_foreground(herdr, target, root, uid).await?;
+    if confirmed.herdr != observed.herdr {
+        // Delivery can still use the verified Claude socket. Reconnect has
+        // no Herdr generation when the foreground reads disagree.
+        observed.herdr = None;
+        confirmed.herdr = None;
+    }
+    if confirmed != observed {
         return Err(Rejection::ForegroundChanged);
     }
     let path = observed.path.clone();
