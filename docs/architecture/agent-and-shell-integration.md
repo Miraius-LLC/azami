@@ -434,6 +434,35 @@ only after that CLI cutover and Member identity support. Automated filesystem/CL
 checks do not establish real-provider discovery, explicit activation, or seated
 workflow acceptance; those require separate disposable-provider trials before release.
 
+### Read a role guide in Antigravity CLI
+
+With `azami` on your PATH, run `azami skills show member` or
+`azami skills show coordinator` directly in a regular shell. Both commands
+read the bundled guide offline. You can also ask Antigravity CLI to run one
+and summarize it. Reading a guide grants no seat or credentials.
+
+The planned manual Member workflow targets the macOS standalone Antigravity
+CLI TUI and covers Task reads and Report writes.
+
+If you want a reusable slash command, create
+`.agents/skills/azami-member-guide/SKILL.md` in your workspace with this
+content:
+
+```markdown
+---
+name: azami-member-guide
+description: Read the Azami Member role guide on request.
+---
+
+When the user invokes this skill, run `azami skills show member` and
+summarize the guide. Stop after explaining it. Do not claim a seat, run a
+Team command, or request credentials.
+```
+
+Run `/skills reload` in Antigravity CLI and invoke `/azami-member-guide`.
+Use the direct command above for the coordinator guide. See
+[Antigravity CLI skill discovery](https://antigravity.google/docs/skills/#antigravity-cli).
+
 ## Automatic recovery of deferred Task handoffs
 
 For a compatible server and Worker, transient pre-input deferrals (capacity,
