@@ -3193,6 +3193,15 @@ mod tests {
             NAMED_ORIGIN,
             &credential,
         );
+        let coordinator_pane = ObservedPane {
+            pane_id: "third".into(),
+            session: ObservedSession {
+                session_id: "third".into(),
+                ..Default::default()
+            }
+            .into(),
+            ..Default::default()
+        };
         let withdraw = async {
             loop {
                 if transport
@@ -3208,7 +3217,7 @@ mod tests {
             }
             transport
                 .connections
-                .report_observations(&binding.node_id, observations(2, Vec::new()))
+                .report_observations(&binding.node_id, observations(2, vec![coordinator_pane]))
                 .unwrap();
             drop(guard);
         };
@@ -3243,6 +3252,50 @@ mod tests {
                 .await
                 .is_err()
         );
+
+        // Use the same authorized Task history operation as the Coordinator CLI.
+        let request = ListAssignmentReportsRequest {
+            run_id: team.0.clone(),
+            assignment_id: task.into(),
+            ..Default::default()
+        };
+        let intent = Intent::TaskRead {
+            task: Some(task),
+            after: 0,
+            page_size: 0,
+            latest: false,
+        };
+        let coordinator = transport
+            .prepare_formation_scope(
+                &ctx,
+                PrepareFormationEntryRequest {
+                    version: 1,
+                    route: i32::from(intent.route() as u8).into(),
+                    team_id: team.0.clone(),
+                    pane_id: "third".into(),
+                    session_id: "third".into(),
+                    target_ids: vec![task.into()],
+                    payload_digest: intent.payload_digest().to_vec(),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        let (pending, proof) = extract(coordinator);
+        let page = transport
+            .execute_prepared_read(WireCommand::ReadTask(Box::new(request)), pending, &proof)
+            .await
+            .unwrap();
+        let Some(WireResult::TaskReports(page)) = page.body.result else {
+            panic!("expected the Coordinator's Report history");
+        };
+        let [report] = page.reports.as_slice() else {
+            panic!("expected only the original Result")
+        };
+        assert_eq!(report.report_id, "report:owned-committed");
+        assert_eq!(report.kind.as_known(), Some(ReportKind::Result));
+        assert_eq!(report.body.as_deref(), Some("owned result"));
+        assert_eq!(storage.read_run_events(&team).await.unwrap(), committed);
     }
 
     #[tokio::test]
