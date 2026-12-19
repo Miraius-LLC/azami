@@ -348,7 +348,10 @@ impl OwnedLaunchVerifier {
     }
 }
 
-async fn verify_initial(mut check: impl AsyncFnMut() -> io::Result<bool>) -> io::Result<()> {
+async fn verify_initial<F>(mut check: impl FnMut() -> F + Send) -> io::Result<()>
+where
+    F: std::future::Future<Output = io::Result<bool>> + Send,
+{
     timeout(CHECK_BUDGET, async {
         if check().await? {
             return Ok(());
@@ -549,14 +552,14 @@ mod tests {
         const PROVIDER: u32 = 20;
         let started = Instant::now();
         let mut snapshots = [first, second].into_iter();
-        let result = verify_initial(async || {
+        let result = verify_initial(|| {
             let pid = snapshots.next().expect("at most two foreground checks");
             let info = PaneProcessInfo {
                 pane_id: "fixture-pane".into(),
                 shell_pid: 10,
                 foreground_processes: vec![Foreground { pid }],
             };
-            Ok(info.provider_is_foreground(PROVIDER))
+            std::future::ready(Ok(info.provider_is_foreground(PROVIDER)))
         })
         .await;
         assert_eq!(snapshots.len(), 0, "one fresh foreground check is required");
@@ -581,7 +584,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn initial_verification_refuses_other_mismatches_immediately() {
         let started = Instant::now();
-        let result = verify_initial(async || Err(denied())).await;
+        let result = verify_initial(|| std::future::ready(Err(denied()))).await;
         assert_eq!(result.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
         assert_eq!(started.elapsed(), Duration::ZERO);
     }
