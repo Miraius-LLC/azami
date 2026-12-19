@@ -61,9 +61,26 @@ The isolated macOS foreground Worker also passed the pre-prompt
 connection, observation and withdrawal check with zero model
 connections. This trial did not load a managed LaunchAgent.
 
-Windows terminal interaction and approval, turn-driven descendant
-cleanup, Windows owned observation, and ACP remain to be qualified. A
-full Task-to-Result cycle in a real provider pane remains to be qualified.
+On Windows 11 x64, a standard-user interactive logon ran Azami in an
+isolated Herdr 0.9.5 pane with Codex CLI 0.179.0. Before the first prompt,
+the real App Server returned a thread ID and registered the two tools.
+The Worker verified the named-pipe and process chain and sent the typed
+owned observation to a disposable protocol peer. It offered no automatic
+Delivery, input or Receipt capabilities. The loopback model endpoint
+accepted zero connections. Two live fixture pipes answered raw reads
+and were refused by peer verification before an Azami request was sent:
+one belonged to another logon of the same account, and one to a
+different Windows account.
+
+A separate native Windows run used a scripted App Server to exercise
+terminal input, response display, approval, refusal, interruption, exit
+during approval, terminal EOF, abrupt owner termination and startup
+timeout. The approval was cancelled on orderly exit and EOF. The provider
+and its descendant were gone after every case, including termination and
+timeout. The scripted provider makes no network calls.
+
+ACP and a full Task-to-Result cycle in a real provider pane remain to be
+qualified. The acceptance checkboxes also cover those later steps.
 
 ## 2. Integrate seating and authorization
 

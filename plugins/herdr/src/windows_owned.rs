@@ -1,0 +1,576 @@
+//! Windows process and named-pipe evidence for owned launches.
+
+use std::{io, path::Path};
+
+use interprocess::os::windows::{
+    named_pipe::{
+        PipeListenerOptions,
+        pipe_mode::Bytes,
+        tokio::{PipeListener, PipeStream},
+    },
+    security_descriptor::SecurityDescriptor,
+};
+use widestring::U16CString;
+use winsafe::{
+    ConvertSidToStringSid, HFILE, HPROCESS, HPROCESSLIST, TokenInfo, co, guard::CloseHandleGuard,
+};
+
+pub type OwnedPipe = PipeStream<Bytes, Bytes>;
+pub type OwnedListener = PipeListener<Bytes, Bytes>;
+
+struct Logon {
+    authentication: winsafe::LUID,
+    sid: String,
+}
+
+fn denied() -> io::Error {
+    io::ErrorKind::PermissionDenied.into()
+}
+
+fn logon(process: &HPROCESS) -> io::Result<Logon> {
+    let token = process
+        .OpenProcessToken(co::TOKEN::QUERY)
+        .map_err(|_| denied())?;
+    let TokenInfo::Statistics(statistics) = token
+        .GetTokenInformation(co::TOKEN_INFORMATION_CLASS::Statistics)
+        .map_err(|_| denied())?
+    else {
+        return Err(denied());
+    };
+    let TokenInfo::LogonSid(groups) = token
+        .GetTokenInformation(co::TOKEN_INFORMATION_CLASS::LogonSid)
+        .map_err(|_| denied())?
+    else {
+        return Err(denied());
+    };
+    let [group] = groups.Groups() else {
+        return Err(denied());
+    };
+    Ok(Logon {
+        authentication: statistics.AuthenticationId,
+        sid: ConvertSidToStringSid(group.Sid().ok_or_else(denied)?).map_err(|_| denied())?,
+    })
+}
+
+fn local_pipe(path: &Path) -> io::Result<&str> {
+    let name = path.to_str().ok_or_else(denied)?;
+    if !name.starts_with(r"\\.\pipe\") {
+        return Err(denied());
+    }
+    Ok(name)
+}
+
+/// Select the local rendezvous for this Windows logon.
+pub fn rendezvous() -> io::Result<std::path::PathBuf> {
+    let local = logon(&HPROCESS::GetCurrentProcess())?;
+    let id = local.authentication;
+    Ok(format!(
+        r"\\.\pipe\azami-owned-{:08x}-{:08x}",
+        id.high_part(),
+        id.low_part()
+    )
+    .into())
+}
+
+/// Listen locally with a DACL scoped to this Windows logon.
+pub fn listen(path: &Path) -> io::Result<OwnedListener> {
+    let local = logon(&HPROCESS::GetCurrentProcess())?;
+    let dacl =
+        U16CString::from_str(format!("D:P(A;;GA;;;{})", local.sid)).map_err(io::Error::other)?;
+    PipeListenerOptions::new()
+        .path(local_pipe(path)?)
+        .security_descriptor(Some(SecurityDescriptor::deserialize(&dacl)?))
+        .create_tokio_duplex::<Bytes>()
+}
+
+/// Pin the identity of a verified peer with a process handle.
+pub struct Process {
+    pub pid: u32,
+    pub birth: u64,
+    handle: Mutex<CloseHandleGuard<HPROCESS>>,
+}
+
+impl Process {
+    pub fn open(pid: u32) -> io::Result<Self> {
+        let handle = HPROCESS::OpenProcess(
+            co::PROCESS::QUERY_LIMITED_INFORMATION | co::PROCESS::SYNCHRONIZE,
+            false,
+            pid,
+        )
+        .map_err(|_| denied())?;
+        let actual = logon(&handle)?;
+        let local = logon(&HPROCESS::GetCurrentProcess())?;
+        if actual.authentication != local.authentication || actual.sid != local.sid {
+            return Err(denied());
+        }
+        let (creation, _, _, _) = handle.GetProcessTimes().map_err(|_| denied())?;
+        let process = Self {
+            pid,
+            birth: creation.into(),
+            handle: Mutex::new(handle),
+        };
+        if !process.running() {
+            return Err(denied());
+        }
+        Ok(process)
+    }
+
+    pub fn peer(pipe: &OwnedPipe) -> io::Result<Self> {
+        let pid = pipe.peer_process_id()?;
+        let process = Self::open(pid)?;
+        if pipe.peer_process_id()? != pid {
+            return Err(denied());
+        }
+        Ok(process)
+    }
+
+    pub fn running(&self) -> bool {
+        self.handle
+            .lock()
+            .expect("process handle")
+            .WaitForSingleObject(Some(0))
+            == Ok(co::WAIT::TIMEOUT)
+    }
+
+    pub fn image(&self) -> io::Result<(u64, u64)> {
+        if !self.running() {
+            return Err(denied());
+        }
+        let executable = self
+            .handle
+            .lock()
+            .expect("process handle")
+            .QueryFullProcessImageName(co::PROCESS_NAME::WIN32)
+            .map_err(|_| denied())?;
+        image(Path::new(&executable))
+    }
+}
+
+/// Identify an opened image by volume and file index.
+pub fn image(path: &Path) -> io::Result<(u64, u64)> {
+    let (file, _) = HFILE::CreateFile(
+        path.to_str().ok_or_else(denied)?,
+        co::GENERIC::READ,
+        Some(co::FILE_SHARE::READ | co::FILE_SHARE::WRITE | co::FILE_SHARE::DELETE),
+        None,
+        co::DISPOSITION::OPEN_EXISTING,
+        co::FILE_ATTRIBUTE::NORMAL,
+        None,
+        None,
+        None,
+    )
+    .map_err(|_| denied())?;
+    let entry = file.GetFileInformationByHandle().map_err(|_| denied())?;
+    Ok((u64::from(entry.dwVolumeSerialNumber), entry.nFileIndex()))
+}
+
+/// Connect to a pipe on this machine and verify its server before use.
+pub fn connect(path: &Path, expected_image: (u64, u64)) -> io::Result<OwnedPipe> {
+    use std::os::windows::{fs::OpenOptionsExt as _, io::OwnedHandle};
+
+    const OVERLAPPED: u32 = 0x4000_0000;
+    const SECURITY_IDENTIFICATION: u32 = 0x0001_0000;
+    // A listening pipe cannot act as the client even before peer verification.
+    let handle = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .custom_flags(OVERLAPPED)
+        .security_qos_flags(SECURITY_IDENTIFICATION)
+        .open(local_pipe(path)?)?;
+    let pipe = OwnedPipe::try_from(OwnedHandle::from(handle)).map_err(|error| {
+        error
+            .cause
+            .unwrap_or_else(|| io::ErrorKind::InvalidData.into())
+    })?;
+    if Process::peer(&pipe)?.image()? != expected_image {
+        return Err(denied());
+    }
+    Ok(pipe)
+}
+
+use std::{
+    collections::{BTreeMap, VecDeque},
+    path::PathBuf,
+    sync::{Arc, Mutex, OnceLock},
+    time::Duration,
+};
+
+use azami_plugin::{
+    HostUnavailable, TargetId,
+    worker::{
+        ContinuityLost, HostFuture, ObservationChange, ObservationSnapshot,
+        ObservationSubscription, ObservationUpdates, OwnedLaunch, OwnedLaunchProvider,
+        PaneObservation, Submission, SubmissionOutcome, WorkerHost,
+    },
+};
+use serde::Deserialize;
+use tokio::{
+    io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader},
+    sync::watch,
+    time::{sleep, timeout},
+};
+
+type Panes = BTreeMap<String, OwnedLaunch>;
+const CHECK_BUDGET: Duration = Duration::from_millis(500);
+
+/// A foreground Windows provider that reports verified owned launches only.
+pub struct WindowsOwnedHost {
+    herdr: PathBuf,
+    herdr_image: (u64, u64),
+    azami_image: (u64, u64),
+    panes: watch::Sender<Panes>,
+    used: Mutex<BTreeMap<u32, u64>>,
+}
+
+impl WindowsOwnedHost {
+    /// Keep the configured Herdr image as the identity expected on its pipe.
+    pub fn new(socket: &Path, executable: &Path) -> io::Result<Self> {
+        let name = socket.to_str().ok_or_else(denied)?;
+        let herdr = if socket.is_absolute() && !name.starts_with(r"\\") {
+            PathBuf::from(format!(r"\\.\pipe\{name}"))
+        } else {
+            local_pipe(socket)?;
+            socket.to_owned()
+        };
+        Ok(Self {
+            herdr,
+            herdr_image: image(executable)?,
+            azami_image: image(&std::env::current_exe()?)?,
+            panes: watch::Sender::default(),
+            used: Mutex::default(),
+        })
+    }
+
+    /// Verify each peer before processing any claimed launch data.
+    pub fn verify_azami(&self, stream: &OwnedPipe) -> io::Result<Process> {
+        let peer = Process::peer(stream)?;
+        if peer.image()? != self.azami_image {
+            return Err(denied());
+        }
+        Ok(peer)
+    }
+
+    /// Publish while the verified pane, owner, tool and process chain all hold.
+    pub async fn track_owned_codex<F>(
+        &self,
+        pane: &TargetId,
+        id: [u8; 16],
+        provider: (u32, (u64, u64)),
+        mut owner: OwnedPipe,
+        mut tool: OwnedPipe,
+        dispatch: impl FnOnce(OwnedPipe, watch::Receiver<bool>, OwnedLaunchVerifier) -> F + Send,
+    ) -> io::Result<()>
+    where
+        F: std::future::Future<Output = ()> + Send,
+    {
+        let verifier = OwnedLaunchVerifier(Arc::new(Ownership {
+            pane: pane.clone(),
+            herdr: self.herdr.clone(),
+            herdr_image: self.herdr_image,
+            herdr_generation: OnceLock::new(),
+            azami_image: self.azami_image,
+            provider_image: provider.1,
+            owner: self.verify_azami(&owner)?,
+            provider: Process::open(provider.0)?,
+            tool: self.verify_azami(&tool)?,
+        }));
+        if !verifier.verify().await {
+            return Err(denied());
+        }
+        let owner_process = &verifier.0.owner;
+        {
+            let mut used = self.used.lock().expect("owned launch registrations");
+            used.retain(|&pid, birth| {
+                Process::open(pid).is_ok_and(|process| process.birth == *birth)
+            });
+            if used.get(&owner_process.pid) == Some(&owner_process.birth)
+                || !self.panes.send_if_modified(|panes| {
+                    if panes.contains_key(&pane.0) {
+                        return false;
+                    }
+                    panes.insert(
+                        pane.0.clone(),
+                        OwnedLaunch {
+                            provider: OwnedLaunchProvider::Codex,
+                            id,
+                        },
+                    );
+                    true
+                })
+            {
+                return Err(denied());
+            }
+            used.insert(owner_process.pid, owner_process.birth);
+        }
+        let (live, lifetime) = watch::channel(true);
+        let _registration = core::mem::DropGuard::new((), |()| {
+            live.send_replace(false);
+            self.panes.send_modify(|panes| {
+                panes.remove(&pane.0);
+            });
+        });
+        timeout(CHECK_BUDGET, async {
+            owner.write_u8(1).await?;
+            tool.write_u8(1).await
+        })
+        .await??;
+        let dispatch = dispatch(tool, lifetime, verifier.clone());
+        tokio::pin!(dispatch);
+        let mut byte = [0];
+        loop {
+            tokio::select! {
+                biased;
+                _ = owner.read(&mut byte) => return Ok(()),
+                () = &mut dispatch => return Ok(()),
+                current = async {
+                    sleep(Duration::from_secs(1)).await;
+                    verifier.verify().await
+                } => if !current { return Ok(()); },
+            }
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct OwnedLaunchVerifier(Arc<Ownership>);
+
+struct Ownership {
+    pane: TargetId,
+    herdr: PathBuf,
+    herdr_image: (u64, u64),
+    herdr_generation: OnceLock<(u32, u64)>,
+    azami_image: (u64, u64),
+    provider_image: (u64, u64),
+    owner: Process,
+    provider: Process,
+    tool: Process,
+}
+
+impl OwnedLaunchVerifier {
+    pub async fn verify(&self) -> bool {
+        timeout(CHECK_BUDGET, self.0.verify())
+            .await
+            .is_ok_and(|result| result.is_ok())
+    }
+}
+
+#[derive(Deserialize)]
+struct PaneReply {
+    id: String,
+    result: PaneResult,
+}
+
+#[derive(Deserialize)]
+struct PaneResult {
+    #[serde(rename = "type")]
+    kind: String,
+    process_info: PaneProcessInfo,
+}
+
+#[derive(Deserialize)]
+struct PaneProcessInfo {
+    pane_id: String,
+    shell_pid: u32,
+    foreground_processes: Vec<Foreground>,
+}
+
+#[derive(Deserialize)]
+struct Foreground {
+    pid: u32,
+}
+
+impl Ownership {
+    async fn verify(&self) -> io::Result<()> {
+        let mut pipe = connect(&self.herdr, self.herdr_image)?;
+        let herdr = Process::peer(&pipe)?;
+        let generation = (herdr.pid, herdr.birth);
+        if *self.herdr_generation.get_or_init(|| generation) != generation {
+            return Err(denied());
+        }
+        let request = serde_json::json!({
+            "id": "owned-pane", "method": "pane.process_info", "params": {"pane_id": self.pane.0}
+        });
+        pipe.write_all(format!("{request}\n").as_bytes()).await?;
+        let mut bytes = Vec::new();
+        BufReader::new(pipe)
+            .take(64 * 1024)
+            .read_until(b'\n', &mut bytes)
+            .await?;
+        let reply: PaneReply = serde_json::from_slice(&bytes)?;
+        let info = reply.result.process_info;
+        if reply.id != "owned-pane"
+            || reply.result.kind != "pane_process_info"
+            || info.pane_id != self.pane.0
+            || !info
+                .foreground_processes
+                .iter()
+                .any(|entry| entry.pid == self.provider.pid)
+            || !herdr.running()
+            || self.owner.image()? != self.azami_image
+            || self.tool.image()? != self.azami_image
+            || self.provider.image()? != self.provider_image
+        {
+            return Err(denied());
+        }
+        let shell = Process::open(info.shell_pid)?;
+        let ids = [&shell, &self.owner, &self.provider, &self.tool];
+        let mut snapshot = HPROCESSLIST::CreateToolhelp32Snapshot(co::TH32CS::SNAPPROCESS, None)
+            .map_err(|_| denied())?;
+        let parents: BTreeMap<_, _> = snapshot
+            .iter_processes()
+            .map(|entry| entry.map(|entry| (entry.th32ProcessID, entry.th32ParentProcessID)))
+            .collect::<Result<_, _>>()
+            .map_err(|_| denied())?;
+        if !ids
+            .windows(2)
+            .all(|pair| descends(&parents, pair[1], pair[0]))
+            || !ids.iter().all(|process| process.running())
+        {
+            return Err(denied());
+        }
+        Ok(())
+    }
+}
+
+fn descends(parents: &BTreeMap<u32, u32>, child: &Process, ancestor: &Process) -> bool {
+    let mut pid = child.pid;
+    let mut birth = child.birth;
+    for _ in 0..16 {
+        let Some(parent) = parents.get(&pid).copied() else {
+            return false;
+        };
+        if parent == pid {
+            return false;
+        }
+        let Ok(process) = Process::open(parent) else {
+            return false;
+        };
+        if process.birth > birth {
+            return false;
+        }
+        if process.pid == ancestor.pid {
+            return process.birth == ancestor.birth;
+        }
+        pid = parent;
+        birth = process.birth;
+    }
+    false
+}
+
+struct Changes {
+    current: Panes,
+    receiver: watch::Receiver<Panes>,
+    queued: VecDeque<ObservationChange>,
+}
+
+fn observation(pane: &str) -> PaneObservation {
+    PaneObservation {
+        target: TargetId(pane.to_owned()),
+        label: None,
+        session: None,
+    }
+}
+
+impl ObservationUpdates for Changes {
+    fn owned_launch(&self, target: &TargetId) -> Option<OwnedLaunch> {
+        self.current.get(&target.0).copied()
+    }
+
+    fn next(&mut self) -> HostFuture<'_, Result<ObservationChange, ContinuityLost>> {
+        Box::pin(async {
+            while self.queued.is_empty() {
+                self.receiver
+                    .changed()
+                    .await
+                    .map_err(|_| ContinuityLost::Disconnected)?;
+                let current = self.receiver.borrow_and_update().clone();
+                self.queued.extend(
+                    self.current
+                        .keys()
+                        .filter(|pane| !current.contains_key(*pane))
+                        .map(|pane| ObservationChange::PaneRemoved(TargetId(pane.clone()))),
+                );
+                self.queued.extend(
+                    current
+                        .iter()
+                        .filter(|(pane, launch)| self.current.get(*pane) != Some(*launch))
+                        .map(|(pane, _)| ObservationChange::PaneUpdated(observation(pane))),
+                );
+                self.current = current;
+            }
+            self.queued.pop_front().ok_or(ContinuityLost::Disconnected)
+        })
+    }
+}
+
+impl WorkerHost for WindowsOwnedHost {
+    fn observe(&self) -> HostFuture<'_, Result<ObservationSubscription, HostUnavailable>> {
+        let receiver = self.panes.subscribe();
+        let current = receiver.borrow().clone();
+        let panes = current.keys().map(|pane| observation(pane)).collect();
+        Box::pin(std::future::ready(Ok(ObservationSubscription {
+            initial: ObservationSnapshot { panes },
+            updates: Box::new(Changes {
+                current,
+                receiver,
+                queued: VecDeque::new(),
+            }),
+        })))
+    }
+
+    fn supports_owned_observations(&self) -> bool {
+        true
+    }
+
+    fn submit<'a>(&'a self, _: Submission<'a>) -> HostFuture<'a, SubmissionOutcome> {
+        Box::pin(std::future::ready(SubmissionOutcome::Unavailable))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn matching_pipe_endpoints_pin_the_same_process_and_image() {
+        let mut path = rendezvous().unwrap().into_os_string();
+        path.push(format!("-fixture-{}", std::process::id()));
+        let path = PathBuf::from(path);
+        let listener = listen(&path).unwrap();
+        let executable = std::env::current_exe().unwrap();
+        let expected = image(&executable).unwrap();
+        timeout(Duration::from_secs(5), async {
+            let reject = async {
+                assert_eq!(
+                    connect(&path, (0, 0)).unwrap_err().kind(),
+                    io::ErrorKind::PermissionDenied
+                );
+            };
+            let (_, server) = tokio::join!(reject, listener.accept());
+            drop(server.unwrap());
+        })
+        .await
+        .unwrap();
+        let (client, server) = timeout(Duration::from_secs(5), async {
+            tokio::join!(
+                async { connect(&path, expected).unwrap() },
+                listener.accept()
+            )
+        })
+        .await
+        .unwrap();
+        let server = server.unwrap();
+        let server = Process::peer(&server).unwrap();
+        let client = Process::peer(&client).unwrap();
+        assert_eq!(server.pid, std::process::id());
+        assert_eq!(client.pid, server.pid);
+        assert_eq!(client.birth, server.birth);
+        assert_eq!(client.image().unwrap(), expected);
+    }
+
+    #[test]
+    fn remote_pipe_paths_are_rejected_before_connection() {
+        assert!(local_pipe(Path::new(r"\\remote\pipe\azami")).is_err());
+        assert!(local_pipe(Path::new(r"\\.\pipe\azami")).is_ok());
+    }
+}

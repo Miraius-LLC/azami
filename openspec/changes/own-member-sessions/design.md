@@ -114,6 +114,14 @@ Neither socket carries a Server credential. Break either connection or
 lose the verified pane to withdraw the observation and close the dispatcher.
 A launcher process cannot register again after withdrawal.
 
+On Windows, the foreground Worker uses a local named pipe restricted to
+the Windows logon SID. Both endpoints verify the peer PID, logon and
+executable before accepting launch data. The Worker checks the configured
+Herdr pipe against its server process and verifies the provider and owner
+against the pane's native process chain. The launcher keeps the provider
+and its descendants in its kill-on-close Job Object. A foreground Worker
+can report typed owned observations without opening a Delivery subscription.
+
 A managed Unix delivery child uses the same rendezvous. It pins the
 installed executable's identity after matching its contents to the
 child image authenticated by the host. The host stops the old child

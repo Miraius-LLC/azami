@@ -3,17 +3,21 @@
 use std::{
     collections::HashMap,
     io,
-    path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::Duration,
 };
 
+use crate::owned_mcp::Stream;
 use azami_plugin::TargetId;
+#[cfg(unix)]
 use azami_plugin_herdr::HerdrWorkerHost;
+#[cfg(windows)]
+use azami_plugin_herdr::windows_owned::WindowsOwnedHost as HerdrWorkerHost;
 use serde::Deserialize;
+#[cfg(unix)]
+use std::path::{Path, PathBuf};
 use tokio::{
     io::{AsyncReadExt as _, AsyncWriteExt as _},
-    net::UnixStream,
     sync::{oneshot, watch},
     task::JoinSet,
     time::timeout,
@@ -23,7 +27,7 @@ const FRAME_LIMIT: u16 = 1024;
 const FRAME_TIMEOUT: Duration = Duration::from_secs(2);
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(30);
 type Key = [u8; 32];
-type Senders = Mutex<HashMap<Key, Option<oneshot::Sender<UnixStream>>>>;
+type Senders = Mutex<HashMap<Key, Option<oneshot::Sender<Stream>>>>;
 
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -42,10 +46,12 @@ enum Hello {
     },
 }
 
+#[cfg(unix)]
 pub(super) fn socket_path(receipt: &Path) -> PathBuf {
     receipt.with_file_name("owned.sock")
 }
 
+#[cfg(unix)]
 pub(super) fn start_dispatch(
     receipt: &Path,
     executable: &std::fs::File,
@@ -55,6 +61,31 @@ pub(super) fn start_dispatch(
 ) -> Option<JoinSet<()>> {
     let listener = crate::managed_worker::Socket::bind(socket_path(receipt)).ok()?;
     host.enable_owned_observations(executable).ok()?;
+    Some(dispatch(listener, host, worker, generation))
+}
+
+#[cfg(windows)]
+pub(super) fn start_windows_dispatch(
+    host: Arc<HerdrWorkerHost>,
+    worker: azami_client::Client,
+    generation: watch::Receiver<Option<azami_client::ConnectedWorker>>,
+) -> io::Result<JoinSet<()>> {
+    let path = azami_plugin_herdr::windows_owned::rendezvous()?;
+    let listener = azami_plugin_herdr::windows_owned::listen(&path)?;
+    Ok(dispatch(listener, host, worker, generation))
+}
+
+#[cfg(unix)]
+type Listener = crate::managed_worker::Socket;
+#[cfg(windows)]
+type Listener = azami_plugin_herdr::windows_owned::OwnedListener;
+
+fn dispatch(
+    listener: Listener,
+    host: Arc<HerdrWorkerHost>,
+    worker: azami_client::Client,
+    generation: watch::Receiver<Option<azami_client::ConnectedWorker>>,
+) -> JoinSet<()> {
     let mut relay = JoinSet::new();
     relay.spawn(async move {
         let mut connections = JoinSet::new();
@@ -74,7 +105,7 @@ pub(super) fn start_dispatch(
             }
         }
     });
-    Some(relay)
+    relay
 }
 
 struct Pending<'a> {
@@ -91,7 +122,7 @@ impl Drop for Pending<'_> {
     }
 }
 
-async fn read_hello(socket: &mut UnixStream) -> io::Result<Hello> {
+async fn read_hello(socket: &mut Stream) -> io::Result<Hello> {
     let length = socket.read_u16().await?;
     if length == 0 || length > FRAME_LIMIT {
         return Err(io::ErrorKind::InvalidData.into());
@@ -102,12 +133,14 @@ async fn read_hello(socket: &mut UnixStream) -> io::Result<Hello> {
 }
 
 async fn attach(
-    mut stream: UnixStream,
+    mut stream: Stream,
     pending: &Senders,
     host: &HerdrWorkerHost,
     worker: azami_client::Client,
     mut generation: watch::Receiver<Option<azami_client::ConnectedWorker>>,
 ) -> io::Result<()> {
+    #[cfg(windows)]
+    host.verify_azami(&stream)?;
     let hello = timeout(FRAME_TIMEOUT, read_hello(&mut stream)).await??;
     match hello {
         Hello::Probe => {
@@ -220,6 +253,6 @@ fn owned_epoch(
     generation
         .borrow()
         .as_ref()
-        .filter(|worker| worker.supports_owned_observations())
+        .filter(|worker| worker.supports_observations() && worker.supports_owned_observations())
         .map(|worker| worker.generation().to_owned())
 }
