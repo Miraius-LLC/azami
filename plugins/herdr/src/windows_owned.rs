@@ -207,7 +207,7 @@ use serde::Deserialize;
 use tokio::{
     io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader},
     sync::watch,
-    time::{sleep, timeout},
+    time::{Instant, sleep, sleep_until, timeout, timeout_at},
 };
 
 type Panes = BTreeMap<String, OwnedLaunch>;
@@ -265,6 +265,7 @@ impl WindowsOwnedHost {
     where
         F: std::future::Future<Output = ()> + Send,
     {
+        let deadline = Instant::now() + CHECK_BUDGET;
         let verifier = OwnedLaunchVerifier(Arc::new(Ownership {
             pane: pane.clone(),
             herdr: self.herdr.clone(),
@@ -276,7 +277,7 @@ impl WindowsOwnedHost {
             provider: Process::open(provider.0)?,
             tool: self.verify_azami(&tool)?,
         }));
-        verify_initial(|| verifier.0.verify()).await?;
+        verify_initial(deadline, || verifier.0.verify()).await?;
         let owner_process = &verifier.0.owner;
         {
             let mut used = self.used.lock().expect("owned launch registrations");
@@ -285,7 +286,7 @@ impl WindowsOwnedHost {
             });
             if used.get(&owner_process.pid) == Some(&owner_process.birth)
                 || !self.panes.send_if_modified(|panes| {
-                    if panes.contains_key(&pane.0) {
+                    if check_deadline(deadline).is_err() || panes.contains_key(&pane.0) {
                         return false;
                     }
                     panes.insert(pane.0.clone(), launch);
@@ -303,11 +304,16 @@ impl WindowsOwnedHost {
                 panes.remove(&pane.0);
             });
         });
-        timeout(CHECK_BUDGET, async {
-            owner.write_u8(1).await?;
-            tool.write_u8(1).await
-        })
-        .await??;
+        tokio::select! {
+            biased;
+            () = sleep_until(deadline) => return Err(io::ErrorKind::TimedOut.into()),
+            result = async {
+                check_deadline(deadline)?;
+                owner.write_u8(1).await?;
+                check_deadline(deadline)?;
+                tool.write_u8(1).await
+            } => result?,
+        }
         let dispatch = dispatch(tool, lifetime, verifier.clone());
         tokio::pin!(dispatch);
         let mut byte = [0];
@@ -344,20 +350,34 @@ impl OwnedLaunchVerifier {
     pub async fn verify(&self) -> bool {
         timeout(CHECK_BUDGET, self.0.verify())
             .await
-            .is_ok_and(|result| result.is_ok_and(|foreground| foreground))
+            .is_ok_and(|result| matches!(result, Ok(ForegroundEvidence::Provider)))
     }
 }
 
-async fn verify_initial<F>(mut check: impl FnMut() -> F + Send) -> io::Result<()>
+fn check_deadline(deadline: Instant) -> io::Result<()> {
+    if Instant::now() >= deadline {
+        return Err(io::ErrorKind::TimedOut.into());
+    }
+    Ok(())
+}
+
+async fn verify_initial<F>(deadline: Instant, mut check: impl FnMut() -> F + Send) -> io::Result<()>
 where
-    F: std::future::Future<Output = io::Result<bool>> + Send,
+    F: std::future::Future<Output = io::Result<ForegroundEvidence>> + Send,
 {
-    timeout(CHECK_BUDGET, async {
-        if check().await? {
-            return Ok(());
+    timeout_at(deadline, async {
+        check_deadline(deadline)?;
+        let initial = check().await?;
+        check_deadline(deadline)?;
+        match initial {
+            ForegroundEvidence::Provider => return Ok(()),
+            ForegroundEvidence::ShellOnly => sleep(HERDR_FOREGROUND_CACHE_INTERVAL).await,
+            ForegroundEvidence::Other => return Err(denied()),
         }
-        sleep(HERDR_FOREGROUND_CACHE_INTERVAL).await;
-        if !check().await? {
+        check_deadline(deadline)?;
+        let refreshed = check().await?;
+        check_deadline(deadline)?;
+        if refreshed != ForegroundEvidence::Provider {
             return Err(denied());
         }
         Ok(())
@@ -390,17 +410,32 @@ struct Foreground {
     pid: u32,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ForegroundEvidence {
+    Provider,
+    ShellOnly,
+    Other,
+}
+
 impl PaneProcessInfo {
-    fn provider_is_foreground(&self, provider: u32) -> bool {
-        self.foreground_processes
+    fn foreground_evidence(&self, provider: u32) -> ForegroundEvidence {
+        if self
+            .foreground_processes
             .iter()
             .any(|entry| entry.pid == provider)
+        {
+            ForegroundEvidence::Provider
+        } else if matches!(self.foreground_processes.as_slice(), [shell] if shell.pid == self.shell_pid)
+        {
+            ForegroundEvidence::ShellOnly
+        } else {
+            ForegroundEvidence::Other
+        }
     }
 }
 
 impl Ownership {
-    // Ok(false) means that every check except foreground membership passed.
-    async fn verify(&self) -> io::Result<bool> {
+    async fn verify(&self) -> io::Result<ForegroundEvidence> {
         let mut pipe = connect(&self.herdr, self.herdr_image)?;
         let herdr = Process::peer(&pipe)?;
         let generation = (herdr.pid, herdr.birth);
@@ -444,7 +479,7 @@ impl Ownership {
         {
             return Err(denied());
         }
-        Ok(info.provider_is_foreground(self.provider.pid))
+        Ok(info.foreground_evidence(self.provider.pid))
     }
 }
 
@@ -546,20 +581,24 @@ impl WorkerHost for WindowsOwnedHost {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tokio::time::Instant;
+    const SHELL_PID: u32 = 10;
+    const PROVIDER_PID: u32 = 20;
+
+    fn foreground(pids: &[u32]) -> ForegroundEvidence {
+        PaneProcessInfo {
+            pane_id: "fixture-pane".into(),
+            shell_pid: SHELL_PID,
+            foreground_processes: pids.iter().map(|&pid| Foreground { pid }).collect(),
+        }
+        .foreground_evidence(PROVIDER_PID)
+    }
 
     async fn verify_initial_foreground(first: u32, second: u32) -> io::Result<()> {
-        const PROVIDER: u32 = 20;
         let started = Instant::now();
         let mut snapshots = [first, second].into_iter();
-        let result = verify_initial(|| {
+        let result = verify_initial(started + CHECK_BUDGET, || {
             let pid = snapshots.next().expect("at most two foreground checks");
-            let info = PaneProcessInfo {
-                pane_id: "fixture-pane".into(),
-                shell_pid: 10,
-                foreground_processes: vec![Foreground { pid }],
-            };
-            std::future::ready(Ok(info.provider_is_foreground(PROVIDER)))
+            std::future::ready(Ok(foreground(&[pid])))
         })
         .await;
         assert_eq!(snapshots.len(), 0, "one fresh foreground check is required");
@@ -570,23 +609,81 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn initial_verification_accepts_provider_after_cached_shell() {
-        verify_initial_foreground(10, 20).await.unwrap();
+        verify_initial_foreground(SHELL_PID, PROVIDER_PID)
+            .await
+            .unwrap();
     }
 
     #[tokio::test(start_paused = true)]
     async fn initial_verification_refuses_provider_still_absent_after_refresh() {
         assert_eq!(
-            verify_initial_foreground(10, 10).await.unwrap_err().kind(),
+            verify_initial_foreground(SHELL_PID, SHELL_PID)
+                .await
+                .unwrap_err()
+                .kind(),
             io::ErrorKind::PermissionDenied
         );
     }
 
     #[tokio::test(start_paused = true)]
+    async fn initial_verification_refuses_other_foreground_lists_without_waiting() {
+        for pids in [&[][..], &[30], &[SHELL_PID, 30]] {
+            let started = Instant::now();
+            let mut calls = 0;
+            let result = verify_initial(started + CHECK_BUDGET, || {
+                calls += 1;
+                std::future::ready(Ok(foreground(pids)))
+            })
+            .await;
+            assert_eq!(result.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+            assert_eq!(calls, 1);
+            assert_eq!(started.elapsed(), Duration::ZERO);
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn initial_verification_refuses_other_mismatches_immediately() {
         let started = Instant::now();
-        let result = verify_initial(|| std::future::ready(Err(denied()))).await;
+        let result =
+            verify_initial(started + CHECK_BUDGET, || std::future::ready(Err(denied()))).await;
         assert_eq!(result.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
         assert_eq!(started.elapsed(), Duration::ZERO);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn initial_verification_refuses_identity_lost_during_cache_wait() {
+        let started = Instant::now();
+        let mut checks = [Ok(foreground(&[SHELL_PID])), Err(denied())].into_iter();
+        let error = verify_initial(started + CHECK_BUDGET, || {
+            std::future::ready(checks.next().expect("at most two checks"))
+        })
+        .await
+        .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+        assert_eq!(checks.len(), 0);
+        assert!(started.elapsed() >= HERDR_FOREGROUND_CACHE_INTERVAL);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn initial_verification_refuses_a_late_success_from_synchronous_recheck() {
+        let deadline = Instant::now() + CHECK_BUDGET;
+        let mut calls = 0;
+        let error = verify_initial(deadline, || {
+            calls += 1;
+            let evidence = if calls == 1 {
+                foreground(&[SHELL_PID])
+            } else {
+                // Resume the clock for the non-yielding inspection.
+                tokio::time::resume();
+                std::thread::sleep(CHECK_BUDGET);
+                foreground(&[PROVIDER_PID])
+            };
+            std::future::ready(Ok(evidence))
+        })
+        .await
+        .unwrap_err();
+        assert_eq!(calls, 2);
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
     }
 
     #[tokio::test]
