@@ -95,6 +95,12 @@ impl FixtureOperator {
 
 impl Drop for FixtureOperator {
     fn drop(&mut self) {
+        #[cfg(not(windows))]
         let _ = self.store.forget_client(self.target.origin().as_str());
+        #[cfg(windows)]
+        {
+            use azami_config::CredentialKeyring as _;
+            let _ = azami_config::OsKeyring.forget(&self.target);
+        }
     }
 }
