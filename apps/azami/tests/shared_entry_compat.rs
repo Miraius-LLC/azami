@@ -1153,7 +1153,7 @@ async fn register_worker(fixture: &Fixture) {
         .unwrap();
 }
 
-// Exercise the archived binary over its own wire contract only for rollback.
+// Exercise pinned historical Servers over their own wire contract.
 async fn archived_worker_credential(fixture: &Fixture) -> SecretString {
     async fn post(
         origin: &str,
@@ -5601,7 +5601,8 @@ async fn check_first_deployment_server(database: &str) {
     };
     use azami_formation::{MemberId, Run, RunId, RunTransition, SeatingActor};
     use azami_protocol::azami::v1::WorkerCreateSource;
-    use azami_storage::test_fixtures::fixture_active_event_versions;
+    use azami_storage::test_fixtures::{fixture_active_event_versions, seed_enrolled_client};
+    use sha2::{Digest as _, Sha256};
 
     let previous = first_deployment_binary();
     let version = Command::new(&previous)
@@ -5621,16 +5622,19 @@ async fn check_first_deployment_server(database: &str) {
     let activated = fixture_active_event_versions(&source).await.unwrap();
     assert!(activated.contains(&("run_started_with_communication".into(), 1)));
 
-    let operator =
-        Client::new(&fixture.origin, 4_000, Credential::Client(OPERATOR.into())).unwrap();
-    let pairing = operator.grant_worker_pairing().await.unwrap();
-    let enrolled = Client::enroll_worker(&fixture.origin, 4_000, pairing.pairing_input)
+    let worker_credential = archived_worker_credential(&fixture).await;
+    let mut entropy = [0_u8; 32];
+    getrandom::fill(&mut entropy).unwrap();
+    let bearer = hex::encode(entropy);
+    let digest = Sha256::digest(bearer.as_bytes()).into();
+    seed_enrolled_client(&source, "first-deployment-client", &fixture.origin, &digest)
         .await
         .unwrap();
+    let operator = Client::new(&fixture.origin, 4_000, Credential::Client(bearer.into())).unwrap();
     let client = Client::new(
         &fixture.origin,
         4_000,
-        Credential::Worker(enrolled.credential),
+        Credential::Worker(worker_credential),
     )
     .unwrap()
     .with_delivery_offers();
@@ -5644,6 +5648,7 @@ async fn check_first_deployment_server(database: &str) {
         )
         .await
         .unwrap();
+    let node = worker.node_id().to_owned();
     let subscription = worker.subscribe_deliveries().await.unwrap();
     let pane = |pane_id: &str, session_id: &str, launch: &str| ObservedPane {
         pane_id: pane_id.into(),
@@ -5686,7 +5691,7 @@ async fn check_first_deployment_server(database: &str) {
             role_id: "lead".into(),
             member_id: "deployment-lead".into(),
             target: SeatTarget {
-                node_id: enrolled.node_id.clone(),
+                node_id: node.clone(),
                 pane_id: "old-pane".into(),
                 session_id: "old-session".into(),
                 binding_revision: original.binding_revision.clone().unwrap(),
@@ -5761,7 +5766,7 @@ async fn check_first_deployment_server(database: &str) {
     assert_eq!(
         before[2].seating_actor,
         Some(SeatingActor::EnrolledWorker {
-            node_id: enrolled.node_id.clone()
+            node_id: node.clone()
         })
     );
     let projection = Run::replay(
@@ -5772,12 +5777,31 @@ async fn check_first_deployment_server(database: &str) {
     )
     .unwrap();
     let create_facts = projection.start_facts().enrolled_create.as_ref().unwrap();
-    assert_eq!(create_facts.node_id, enrolled.node_id);
+    assert_eq!(create_facts.node_id, node);
     assert_eq!(create_facts.pane_id, "old-pane");
     assert_eq!(create_facts.intent_digest, [37; 32]);
 
     drop(subscription);
-    fixture.restart(Path::new(CURRENT)).await;
+    fixture.stop_server("before authentication migration").await;
+    let directory = fixture.directory.path();
+    let config = directory.join("server.toml");
+    let contents = std::fs::read_to_string(&config).unwrap();
+    let archived_setting = format!("client_token_sha256 = '{OPERATOR_DIGEST}'\n");
+    assert!(contents.contains(&archived_setting));
+    std::fs::write(&config, contents.replace(&archived_setting, "")).unwrap();
+    let candidate = Path::new(CURRENT);
+    let migration = fixture_command(directory, candidate)
+        .args(["server", "--config"])
+        .arg(&config)
+        .arg("migrate")
+        .output()
+        .await
+        .unwrap();
+    assert!(
+        migration.status.success(),
+        "fixture migration failed: {migration:?}"
+    );
+    fixture.server = Fixture::spawn(directory, candidate, fixture.health).await;
     let current = operator.read_run_status(read).await.unwrap();
     assert_eq!(current.run_id, status.run_id);
     assert_eq!(current.team_name, status.team_name);
@@ -5829,7 +5853,7 @@ async fn check_first_deployment_server(database: &str) {
         .unwrap();
     assert_eq!(
         (&*seat.node_id, &*seat.pane_id, &*seat.session_id),
-        (&*enrolled.node_id, "new-pane", "new-session")
+        (&*node, "new-pane", "new-session")
     );
     fixture.stop_server("after candidate replay").await;
 }
