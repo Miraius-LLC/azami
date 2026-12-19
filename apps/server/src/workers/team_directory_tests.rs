@@ -10,6 +10,8 @@ use azami_protocol::azami::v1::{
 };
 use connectrpc::codec::{decode_proto, encode_proto};
 
+mod delivery_recovery;
+
 struct Fixture {
     transport: Arc<WorkerTransport>,
     origin: String,
@@ -26,7 +28,11 @@ impl Drop for Fixture {
 
 impl Fixture {
     async fn new() -> Self {
-        let storage = Arc::new(Storage::connect("sqlite://:memory:").await.unwrap());
+        Self::with_database("sqlite://:memory:").await
+    }
+
+    async fn with_database(url: &str) -> Self {
+        let storage = Arc::new(Storage::connect(url).await.unwrap());
         storage
             .migrate(azami_storage::MigrationMode::Explicit)
             .await
@@ -34,23 +40,26 @@ impl Fixture {
         let reader = storage.register_ledger_reader().await.unwrap();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let origin = format!("http://{}", listener.local_addr().unwrap());
-        storage
-            .create_worker_pairing("node", &origin, &[17; 32], Duration::from_secs(60))
-            .await
-            .unwrap();
-        storage
-            .redeem_worker_pairing(&origin, &[17; 32], &digest("directory-worker"))
-            .await
-            .unwrap();
-        let hashes = crate::config::TokenHashes {
-            client: Some(digest("directory-operator")),
-            worker: None,
-        };
+        azami_storage::test_fixtures::seed_enrolled_worker(
+            &storage,
+            "node",
+            &origin,
+            &digest("directory-worker"),
+        )
+        .await
+        .unwrap();
+        azami_storage::test_fixtures::seed_enrolled_client(
+            &storage,
+            "fixture-client",
+            &origin,
+            &digest("directory-operator"),
+        )
+        .await
+        .unwrap();
         let transport = Arc::new(WorkerTransport::new(
             storage,
             Duration::from_secs(30),
-            ServerCredentialLifetimes::resolve(None, None).unwrap(),
-            hashes,
+            ServerCredentialLifetimes::resolve(None).unwrap(),
         ));
         transport.connections.connect(
             "node",
@@ -60,9 +69,11 @@ impl Fixture {
         );
         let router = Arc::clone(&transport)
             .router(false)
-            .merge(crate::authenticated_api(
-                crate::formation_reads::router(Arc::clone(&transport.lifecycle)),
-                hashes,
+            .merge(super::with_request_origin(
+                crate::authenticated_api(crate::formation_reads::router(Arc::clone(
+                    &transport.lifecycle,
+                ))),
+                false,
             ))
             .layer(axum::Extension(Arc::clone(&transport)));
         let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
@@ -1103,6 +1114,7 @@ async fn notice_observation_gap(replace_generation: bool) {
                 WORKER_OBSERVATIONS_CAPABILITY,
                 WORKER_DELIVERY_OFFERS_CAPABILITY,
                 WORKER_DELIVERY_INPUT_CAPABILITY,
+                WORKER_DELIVERY_RECEIPTS_CAPABILITY,
                 WORKER_DELIVERY_REOFFER_CAPABILITY,
             ]
             .into_iter()

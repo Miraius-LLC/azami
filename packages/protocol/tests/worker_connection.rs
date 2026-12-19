@@ -1,9 +1,9 @@
 use azami_protocol::WORKER_CONNECTION_CAPABILITY;
 use azami_protocol::azami::v1::{
-    Delivery, DeliveryAction, DeliveryReceipt, EnrollRequest, EnrollResponse, EnrollmentScope,
-    HandshakeRequest, HandshakeResponse, PeerCompatibility, ReceiptSource, ReceiptStage,
-    RecordDeliveryReceiptRequest, SubscribeDeliveriesRequest, WorkerConnection, WorkerHandshake,
-    WorkerHeartbeatRequest, WorkerResources, enroll_response, handshake_response,
+    Delivery, DeliveryAction, DeliveryReceipt, HandshakeRequest, HandshakeResponse,
+    PeerCompatibility, ReceiptSource, ReceiptStage, RecordDeliveryReceiptRequest,
+    SubscribeDeliveriesRequest, WorkerConnection, WorkerHandshake, WorkerHeartbeatRequest,
+    WorkerResources, handshake_response,
 };
 use buffa::{Message, MessageField};
 
@@ -12,36 +12,23 @@ fn roundtrip<T: Message + Default>(message: &T) -> T {
 }
 
 #[test]
-fn pairing_confirmation_keeps_scope_and_node_binding() {
-    let request = EnrollRequest {
-        scope: EnrollmentScope::Worker.into(),
+fn omitted_worker_fields_stay_unset_on_decode() {
+    let request = roundtrip(&HandshakeRequest {
+        peer: PeerCompatibility {
+            version: 1,
+            minimum_supported_version: 1,
+            ..Default::default()
+        }
+        .into(),
         ..Default::default()
-    };
-    let response = EnrollResponse {
-        outcome: Some(enroll_response::Outcome::Enrolled(Box::new(
-            azami_protocol::azami::v1::Enrollment {
-                scope: request.scope,
-                node_id: Some("node-1".to_owned()),
-                ..Default::default()
-            },
-        ))),
-        ..Default::default()
-    };
-
-    assert_eq!(roundtrip(&request), request);
-    assert_eq!(roundtrip(&response), response);
-}
-
-#[test]
-fn a_legacy_peer_omits_worker_extensions() {
-    // HandshakeRequest containing PeerCompatibility { version: 1,
-    // minimum_supported_version: 1 }, produced before Worker fields existed.
-    let request = HandshakeRequest::decode_from_slice(&[0x0a, 4, 8, 1, 16, 1])
-        .expect("decode legacy handshake");
-    assert_eq!(request.peer.as_option().expect("peer").version, 1);
+    });
+    let peer = request.peer.as_option().expect("peer");
+    assert_eq!(peer.version, 1);
+    assert_eq!(peer.minimum_supported_version, 1);
+    assert!(peer.capabilities.is_empty());
     assert!(request.worker.is_unset());
-    let stream =
-        SubscribeDeliveriesRequest::decode_from_slice(&[]).expect("decode legacy stream request");
+
+    let stream = roundtrip(&SubscribeDeliveriesRequest::default());
     assert!(stream.connection_generation.is_none());
 }
 
@@ -97,9 +84,18 @@ fn reconnect_changes_transport_generation_and_preserves_receipt_identity() {
 
     let offer = Delivery {
         delivery_id: "delivery-1".to_owned(),
-        action: DeliveryAction::HandOff.into(),
+        action: DeliveryAction::FencedHandOff.into(),
         ..Default::default()
     };
+    assert_eq!(
+        roundtrip(&offer).action.as_known(),
+        Some(DeliveryAction::FencedHandOff)
+    );
+    let legacy = roundtrip(&Delivery {
+        action: DeliveryAction::HandOff.into(),
+        ..offer.clone()
+    });
+    assert_eq!(legacy.action.as_known(), Some(DeliveryAction::HandOff));
     let reconcile = roundtrip(&Delivery {
         action: DeliveryAction::Reconcile.into(),
         ..offer.clone()

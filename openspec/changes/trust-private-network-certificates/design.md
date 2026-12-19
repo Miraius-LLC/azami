@@ -1,3 +1,8 @@
+> This design records the approval-code implementation before the
+> v0.0.3 cutover. The active authority, discovery, and retirement decisions
+> are specified in [code-only enrollment](../use-code-enrollment-only/design.md)
+> and the requirements in this change.
+
 # Design
 
 ## Scope

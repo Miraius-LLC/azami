@@ -15,6 +15,12 @@ Experiments for the shared client in `packages/client`.
 
 <!-- Generated topic decisions -->
 
+## Declined
+
+| Date | Category | Title | Decision | Reason | Details |
+| --- | --- | --- | --- | --- | --- |
+| 2026-12-19 | Size | Share type-independent Delivery RPC retry work | Declined | All dist pairs saved 128 bytes of .text against the registered 8 KiB floor. The Delivery reply symbol group was unchanged and both ELF files grew. | [Record](../client/delivery-reply-monomorphization.md) |
+
 ## On hold
 
 | Date | Category | Title | Decision | Reason | Details |
@@ -23,4 +29,5 @@ Experiments for the shared client in `packages/client`.
 
 ## Revisit conditions
 
+- **Share type-independent Delivery RPC retry work** — Use matched Linux release and dist Azami builds when source or emitted-code inspection identifies substantial duplicated retry work. Keep the registered size, build-cost, and correctness criteria. ([Record](../client/delivery-reply-monomorphization.md))
 - **Compare the shared Connect client with direct stubs** — Repeat the fixed cold, warm, and recovery workloads under controlled load and compare paired median and p95 against the preregistered A/A p95. ([Record](../client/connect-latency.md#trial-record))

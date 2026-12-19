@@ -100,12 +100,7 @@ async fn foreground_notices_use_both_output_terminals_and_preserve_diagnostics_a
                 "foreground-notices-{language}-{stdout_terminal}-{stderr_terminal}-{stdin_terminal}-{json}"
             ));
             let server = fixture.start().await;
-            let operator =
-                Client::new(&fixture.origin, 1000, Credential::Client(OPERATOR.into())).unwrap();
-            let grant = operator.grant_worker_pairing().await.unwrap();
-            let enrolled = Client::enroll_worker(&fixture.origin, 1000, grant.pairing_input)
-                .await
-                .unwrap();
+            let enrolled = fixture.enroll_worker().await;
             let target = azami_config::CredentialTarget::new(
                 &fixture.origin,
                 azami_config::CredentialScope::Worker,

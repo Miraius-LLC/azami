@@ -1,4 +1,4 @@
-//! Fault injection for disposable storage fixtures.
+//! Inspection and fault injection for disposable storage fixtures.
 
 use azami_formation::{DeliveryId, MemberId, Run, RunEvent, RunId, RunTransition};
 
@@ -6,6 +6,101 @@ use crate::{
     LedgerActor, LedgerError, NewLedgerEvent, Storage,
     ledger::{LedgerConnection, append_worker_event_in_write, read_run_events_through},
 };
+
+/// Seed a fixed Node for tests of post-enrollment behavior. Router tests
+/// that exercise registration itself use the actual enrollment transaction.
+/// # Errors
+/// Returns an error if the fixture cannot insert the registered Node.
+pub async fn seed_enrolled_worker(
+    storage: &Storage,
+    node: &str,
+    origin: &str,
+    digest: &[u8; 32],
+) -> Result<(), LedgerError> {
+    let mut tx = storage.begin_ledger_write().await?;
+    let inserted = async {
+        crate::code_enrollment::db::reserve(&mut tx, digest, None).await?;
+        crate::workers::insert_enrolled_worker(&mut tx, node, origin, digest).await
+    }
+    .await;
+    tx.finish(inserted).await
+}
+
+/// Seed a registered Client for tests of post-enrollment behavior.
+/// # Errors
+/// Returns an error if the fixture cannot insert the registered credential.
+pub async fn seed_enrolled_client(
+    storage: &Storage,
+    client_id: &str,
+    origin: &str,
+    digest: &[u8; 32],
+) -> Result<(), LedgerError> {
+    let mut tx = storage.begin_ledger_write().await?;
+    let inserted = async {
+        crate::code_enrollment::db::reserve(&mut tx, digest, None).await?;
+        crate::code_enrollment::insert_enrolled_client(&mut tx, client_id, origin, digest).await
+    }
+    .await;
+    tx.finish(inserted).await
+}
+
+/// Read SQLx migration versions, checksums, and success flags without migrating.
+///
+/// # Errors
+/// Returns a Ledger error if the selected fixture has unreadable migration history.
+pub async fn fixture_migration_history(
+    storage: &Storage,
+) -> Result<Vec<(i64, Vec<u8>, bool)>, LedgerError> {
+    match &storage.pool {
+        crate::Pool::Sqlite(pool) => {
+            sqlx::query_as(crate::sqlite::MIGRATION_HISTORY_QUERY)
+                .fetch_all(pool)
+                .await
+        }
+        crate::Pool::Postgres(pool) => {
+            sqlx::query_as(crate::postgres::MIGRATION_HISTORY_QUERY)
+                .fetch_all(pool)
+                .await
+        }
+    }
+    .map_err(|_| LedgerError::Read)
+}
+
+/// Read the ordered activation pairs persisted by a Server in a fixture Ledger.
+///
+/// # Errors
+/// Returns a Ledger error if the activation rows cannot be read.
+pub async fn fixture_active_event_versions(
+    storage: &Storage,
+) -> Result<Vec<(String, i64)>, LedgerError> {
+    const SQL: &str = "SELECT event_type, schema_version
+        FROM azami_ledger_active_events ORDER BY event_type, schema_version";
+    match &storage.pool {
+        crate::Pool::Sqlite(pool) => sqlx::query_as(SQL).fetch_all(pool).await,
+        crate::Pool::Postgres(pool) => sqlx::query_as(SQL).fetch_all(pool).await,
+    }
+    .map_err(|_| LedgerError::Read)
+}
+
+/// Seed an unkeyed Event in a disposable Ledger without replaying its history.
+///
+/// Use this for malformed-history tests or a measured write workload
+/// that intentionally omits command replay. Normal tests use a command writer.
+///
+/// # Errors
+///
+/// Returns an error if the Event is keyed or its row cannot be written.
+pub async fn seed_unkeyed_event(
+    storage: &Storage,
+    entry: &NewLedgerEvent,
+) -> Result<(), LedgerError> {
+    if entry.command_id.is_some() {
+        return Err(LedgerError::InvalidCommand);
+    }
+    let mut tx = storage.begin_ledger_write().await?;
+    let outcome = append_worker_event_in_write(&mut tx, entry).await;
+    tx.finish(outcome.map(|_| ())).await
+}
 
 /// Expire a fixture reference and return its Command ID after the production sweep.
 ///
@@ -301,7 +396,7 @@ pub async fn sqlite_fixture_initialized(storage: &Storage) -> Result<bool, Ledge
             .fetch_all(pool)
             .await
             .map_err(|_| LedgerError::Read)?;
-    let mut migrations = crate::sqlite::MIGRATIONS.iter();
+    let mut migrations = crate::sqlite::BASELINE_MIGRATIONS.iter();
     let complete = history.iter().all(|(version, checksum, success)| {
         migrations.next().is_some_and(|migration| {
             *success
@@ -309,16 +404,11 @@ pub async fn sqlite_fixture_initialized(storage: &Storage) -> Result<bool, Ledge
                 && checksum.as_slice() == migration.checksum.as_ref()
         })
     }) && migrations.next().is_none();
-    let (minimum, schema): (i64, i64) = sqlx::query_as(
-        "SELECT minimum_generation,
-            (SELECT COUNT(*) FROM sqlite_schema
-             WHERE type = 'table' AND name IN ('azami_ledger_events', 'azami_ledger_readers'))
-         FROM azami_ledger_compatibility WHERE singleton = 1",
-    )
-    .fetch_one(pool)
-    .await
-    .map_err(|_| LedgerError::Read)?;
-    Ok(complete && minimum == 1 && schema == 2)
+    let schema: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM sqlite_schema
+         WHERE type = 'table' AND name IN ('azami_ledger_events', 'azami_ledger_readers', 'azami_report_content')",
+    ).fetch_one(pool).await.map_err(|_| LedgerError::Read)?;
+    Ok(complete && schema == 3)
 }
 
 /// Create a persistent SQLite fixture that allows readers to proceed during writes.

@@ -1,5 +1,7 @@
 //! Interactive requester and approver for the short-code enrollment contract.
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) mod admin;
 mod local;
 mod terminal;
 
@@ -61,8 +63,13 @@ impl Scopes {
 
 #[derive(Debug, thiserror::Error)]
 enum Error {
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[error(transparent)]
+    Administration(azami_server::enrollment_admin::Error),
     #[error("protected local state is unavailable on this platform")]
     ProtectedStorageUnsupported,
+    #[error("no saved Operator credential for this origin")]
+    MissingOperatorCredential,
     #[error(transparent)]
     Local(#[from] LocalError),
     #[error(transparent)]
@@ -95,9 +102,14 @@ impl From<CredentialError> for Error {
 impl Error {
     fn failure(self, next: String) -> Failure {
         match self {
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            Self::Administration(error) => Failure::InvalidConfiguration {
+                diagnostic: error.to_string(),
+            },
             Self::ProtectedStorageUnsupported => Failure::LocalProtectedStateUnsupported {
                 next_command: "azami login --help",
             },
+            Self::MissingOperatorCredential => Failure::MissingOperatorCredential,
             Self::Local(error) => Failure::Enrollment { error, next },
             Self::CredentialSave(error) => Failure::OperatorCredentialSave {
                 error,
@@ -132,14 +144,13 @@ pub(crate) fn lock_operator_store(
         .map_err(|error| Error::from(error).failure(next.to_owned()))
 }
 
-fn registry_client(server: &str, budget: u64, worker_only: bool) -> Result<CodeEnrollmentClient> {
+fn registry_client(server: &str, budget: u64, needs_worker: bool) -> Result<CodeEnrollmentClient> {
     let client = CodeEnrollmentClient::new(server, budget)?;
-    let (client, ca) = if cfg!(windows) && worker_only {
-        let ca = crate::worker_trust::load_for_worker(client.origin())?;
-        (client.with_worker_inspection(), ca)
+    let ca = crate::worker_trust::load(client.origin())?;
+    let client = if cfg!(windows) && needs_worker {
+        client.with_worker_inspection()
     } else {
-        let ca = crate::worker_trust::load(client.origin())?;
-        (client, ca)
+        client
     };
     match ca {
         Some(ca) => Ok(client.with_private_ca(ca)?),
@@ -159,7 +170,9 @@ pub(crate) async fn register(
     json: bool,
     language: Language,
 ) -> std::result::Result<(), Failure> {
-    if !cfg!(windows) || scopes != Scopes::Worker {
+    Failure::reject_legacy_operator_token()?;
+    #[cfg(not(windows))]
+    {
         Failure::require_local_protected_state(if scopes == Scopes::Worker {
             "azami worker join --help"
         } else {
@@ -180,7 +193,7 @@ pub(crate) async fn register(
     let run = async {
         require_terminal(json)?;
         let paths = Paths::capture()?;
-        let client = registry_client(server, paths.budget, scopes == Scopes::Worker)?;
+        let client = registry_client(server, paths.budget, scopes.worker())?;
         #[cfg(windows)]
         client.check_capabilities().await?;
         let origin = client.origin();
@@ -193,13 +206,15 @@ pub(crate) async fn register(
         };
         let _worker_lock = if scopes.worker() {
             Some(
-                crate::worker_pairing::lock_enrollment(paths.worker()?).map_err(|failure| {
-                    if matches!(failure, Failure::WorkerEnrollmentBusy) {
-                        LocalError::Busy
-                    } else {
-                        LocalError::Store
-                    }
-                })?,
+                crate::worker_registration::lock_enrollment(paths.worker()?).map_err(
+                    |failure| {
+                        if matches!(failure, Failure::WorkerEnrollmentBusy) {
+                            LocalError::Busy
+                        } else {
+                            LocalError::Store
+                        }
+                    },
+                )?,
             )
         } else {
             None
@@ -245,16 +260,7 @@ pub(crate) async fn register(
     };
     run.await.map_err(|error: Error| {
         let next = if matches!(error, Error::Registry(CodeEnrollmentError::Unsupported)) {
-            if scopes == Scopes::Worker && cfg!(windows) {
-                "azami --version".to_owned()
-            } else if scopes == Scopes::Worker {
-                origin_hint.map_or_else(
-                    || "azami worker join --help".into(),
-                    |origin| format!("azami worker join {}", azami_cli::quote_shell_word(&origin)),
-                )
-            } else {
-                "azami operator save --help".to_owned()
-            }
+            "azami --version".to_owned()
         } else if matches!(error, Error::Local(LocalError::WorkerOrigin)) {
             if cfg!(windows) {
                 "azami worker start".to_owned()
@@ -281,20 +287,9 @@ pub(crate) async fn approve(
     json: bool,
     language: Language,
 ) -> std::result::Result<(), Failure> {
-    #[cfg(not(unix))]
-    {
-        if std::env::var_os(azami_config::CLIENT_TOKEN_ENV).is_none() {
-            Failure::require_local_protected_state("azami approve --help")?;
-        }
-        let paths =
-            Paths::capture().map_err(|error| error.failure("azami approve --help".into()))?;
-        let configured = paths
-            .configured()
-            .map_err(|error| error.failure("azami approve --help".into()))?;
-        if let Some(origin) = server.or(configured.as_deref()) {
-            crate::worker_trust::load(origin)?;
-        }
-    }
+    Failure::reject_legacy_operator_token()?;
+    #[cfg(not(any(unix, windows)))]
+    Failure::require_local_protected_state("azami approve --help")?;
     let next = server.map_or_else(
         || "azami approve".to_owned(),
         |server| {
@@ -313,14 +308,14 @@ pub(crate) async fn approve(
         let store = CredentialStore::from_environment();
         let target = CredentialTarget::new(client.origin(), CredentialScope::Client)?;
         let operator = store
-            .resolve(&target, None, paths.token.clone(), true)?
-            .ok_or(CodeEnrollmentError::Connection(
-                ClientError::RemoteAuthenticationRejected,
-            ))?;
+            .resolve(&target)?
+            .ok_or(Error::MissingOperatorCredential)?;
         review_approval(
-            &client,
+            &RemoteApproval {
+                client: &client,
+                operator: &operator.secret,
+            },
             client.origin(),
-            &operator.secret,
             &Terminal { language },
         )
         .await
@@ -636,19 +631,14 @@ trait Registry {
         secret: SecretString,
         expected_node: Option<&str>,
     ) -> Result<()>;
-    async fn preview(
-        &self,
-        operator: &SecretString,
-        request: PreviewCodeEnrollmentRequest,
-    ) -> Result<CodeEnrollmentPreview>;
-    async fn decide(
-        &self,
-        operator: &SecretString,
-        request: DecideCodeEnrollmentRequest,
-    ) -> Result<CodeEnrollmentAttempt>;
+}
+
+trait ApprovalRegistry {
+    async fn preview(&self, request: PreviewCodeEnrollmentRequest)
+    -> Result<CodeEnrollmentPreview>;
+    async fn decide(&self, request: DecideCodeEnrollmentRequest) -> Result<CodeEnrollmentAttempt>;
     async fn approval_status(
         &self,
-        operator: &SecretString,
         request: CodeEnrollmentApprovalStatusRequest,
     ) -> Result<CodeEnrollmentAttempt>;
 }
@@ -686,29 +676,30 @@ impl Registry for CodeEnrollmentClient {
     ) -> Result<()> {
         local::verify_credential(self.origin(), budget, scope, secret, expected_node).await
     }
+}
 
+struct RemoteApproval<'a> {
+    client: &'a CodeEnrollmentClient,
+    operator: &'a SecretString,
+}
+
+impl ApprovalRegistry for RemoteApproval<'_> {
     async fn preview(
         &self,
-        operator: &SecretString,
         request: PreviewCodeEnrollmentRequest,
     ) -> Result<CodeEnrollmentPreview> {
-        Ok(self.preview(operator, request).await?)
+        Ok(self.client.preview(self.operator, request).await?)
     }
 
-    async fn decide(
-        &self,
-        operator: &SecretString,
-        request: DecideCodeEnrollmentRequest,
-    ) -> Result<CodeEnrollmentAttempt> {
-        Ok(self.decide(operator, request).await?)
+    async fn decide(&self, request: DecideCodeEnrollmentRequest) -> Result<CodeEnrollmentAttempt> {
+        Ok(self.client.decide(self.operator, request).await?)
     }
 
     async fn approval_status(
         &self,
-        operator: &SecretString,
         request: CodeEnrollmentApprovalStatusRequest,
     ) -> Result<CodeEnrollmentAttempt> {
-        Ok(self.approval_status(operator, request).await?)
+        Ok(self.client.approval_status(self.operator, request).await?)
     }
 }
 
@@ -955,9 +946,8 @@ fn poll_delay(server_ms: Option<u64>) -> Duration {
 }
 
 async fn review_approval(
-    registry: &impl Registry,
+    registry: &impl ApprovalRegistry,
     origin: &str,
-    operator: &SecretString,
     terminal: &impl EnrollmentTerminal,
 ) -> Result<()> {
     let code = terminal.code(origin).await?;
@@ -965,13 +955,10 @@ async fn review_approval(
         return Ok(());
     }
     let preview = registry
-        .preview(
-            operator,
-            PreviewCodeEnrollmentRequest {
-                code: code.expose_secret().to_owned(),
-                ..Default::default()
-            },
-        )
+        .preview(PreviewCodeEnrollmentRequest {
+            code: code.expose_secret().to_owned(),
+            ..Default::default()
+        })
         .await?;
     let expected = preview
         .attempt
@@ -1010,26 +997,20 @@ async fn review_approval(
     }
     let handle = preview.approval_handle;
     let attempt = match registry
-        .decide(
-            operator,
-            DecideCodeEnrollmentRequest {
-                approval_handle: handle.clone(),
-                decision: Decision::Approve.into(),
-                verification_phrase: Some(phrase.expose_secret().to_owned()),
-                ..Default::default()
-            },
-        )
+        .decide(DecideCodeEnrollmentRequest {
+            approval_handle: handle.clone(),
+            decision: Decision::Approve.into(),
+            verification_phrase: Some(phrase.expose_secret().to_owned()),
+            ..Default::default()
+        })
         .await
     {
         Err(Error::Registry(CodeEnrollmentError::Connection(ClientError::OutcomeUnknown))) => {
             registry
-                .approval_status(
-                    operator,
-                    CodeEnrollmentApprovalStatusRequest {
-                        approval_handle: handle,
-                        ..Default::default()
-                    },
-                )
+                .approval_status(CodeEnrollmentApprovalStatusRequest {
+                    approval_handle: handle,
+                    ..Default::default()
+                })
                 .await?
         }
         result => result?,

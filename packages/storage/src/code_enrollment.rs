@@ -1,6 +1,8 @@
 //! Durable short-code registration using the existing Ledger writer fence.
 
 pub(super) mod db;
+#[cfg(any(test, feature = "test-fixtures"))]
+pub(crate) use db::insert_enrolled_client;
 
 use hmac::{Hmac, KeyInit as _, Mac as _};
 use serde::{Deserialize, Serialize};
@@ -26,7 +28,7 @@ pub enum Scope {
     Worker,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[repr(i32)]
 pub enum State {
     Pending = 1,
@@ -53,7 +55,7 @@ impl State {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error, Serialize, Deserialize)]
 pub enum Refusal {
     #[error("invalid code enrollment request")]
     InvalidRequest,
@@ -77,7 +79,7 @@ pub enum Refusal {
     RegistryUnavailable,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Effect {
     pub scope: Scope,
     pub credential_id: String,
@@ -85,7 +87,7 @@ pub struct Effect {
     pub replaces_existing_node: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Attempt {
     pub id: String,
     pub origin: String,
@@ -101,6 +103,7 @@ pub struct Started {
     pub phrase: Option<String>,
 }
 
+#[derive(Serialize, Deserialize)]
 pub struct Preview {
     pub attempt: Attempt,
     pub handle: String,
@@ -151,6 +154,33 @@ pub enum Request<'a> {
     },
 }
 
+impl Request<'_> {
+    fn approval_authority(&self) -> Option<&Digest> {
+        match self {
+            Self::Preview { authority, .. }
+            | Self::Decide { authority, .. }
+            | Self::ApprovalStatus { authority, .. }
+            | Self::CancelByOperator { authority, .. } => Some(authority),
+            _ => None,
+        }
+    }
+}
+
+/// Source of enrollment review authority. Only the local server may select bootstrap.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Approver {
+    Bootstrap,
+    EnrolledClient,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ClientStatus {
+    Active,
+    Revoked,
+    Unknown,
+}
+
 pub enum Decision<'a> {
     Approve(&'a str),
     Deny,
@@ -194,6 +224,8 @@ struct Record {
     replacement: Option<String>,
     predecessor: Option<Digest>,
     authority: Option<Digest>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    approved_by_client: Option<String>,
     next_poll_at: i64,
     poll_interval: i64,
 }
@@ -280,6 +312,16 @@ impl Storage {
         registry: Registry<'_>,
         request: Request<'_>,
     ) -> Result<Verdict, LedgerError> {
+        self.code_enrollment_as(registry, request, Approver::Bootstrap)
+            .await
+    }
+
+    pub async fn code_enrollment_as(
+        &self,
+        registry: Registry<'_>,
+        request: Request<'_>,
+        approver: Approver,
+    ) -> Result<Verdict, LedgerError> {
         let mut tx = self.begin_ledger_write().await?;
         let result = async {
             let now = database_time_ms(&mut tx).await?;
@@ -290,18 +332,36 @@ impl Storage {
             {
                 return Ok(Err(Refusal::RegistryUnavailable));
             }
-            db::expire(&mut tx, now, &key_id(registry.code_key)).await?;
             let mut operation = Operation {
                 tx: &mut tx,
                 registry,
                 now,
                 control,
+                approver,
             };
+            if let Some(authority) = request.approval_authority() {
+                if !operation.approver_is_current(authority).await? {
+                    return Ok(Err(Refusal::AuthorityRejected));
+                }
+            } else {
+                db::expire(operation.tx, now, &key_id(operation.registry.code_key)).await?;
+            }
             operation.execute(request).await
         }
         .await;
         match result {
-            Ok(Ok(reply)) => {
+            Ok(Ok(reply)) => Ok(Ok(self.confirm_enrollment_write(tx, Ok(reply)).await?)),
+            other => tx.finish(other).await,
+        }
+    }
+
+    async fn confirm_enrollment_write<T>(
+        &self,
+        tx: LedgerWriteTx,
+        result: Result<T, LedgerError>,
+    ) -> Result<T, LedgerError> {
+        match result {
+            Ok(reply) => {
                 tx.commit_confirmed().await?;
                 #[cfg(feature = "test-fixtures")]
                 if self
@@ -310,7 +370,7 @@ impl Storage {
                 {
                     return Err(LedgerError::CommitUnknown);
                 }
-                Ok(Ok(reply))
+                Ok(reply)
             }
             result => tx.finish(result).await,
         }
@@ -319,19 +379,18 @@ impl Storage {
     pub async fn configure_enrollment_registry(
         &self,
         authority: Option<&Digest>,
-        worker: Option<&Digest>,
         code_key: Option<&Digest>,
         recovery: bool,
     ) -> Result<(), LedgerError> {
         let mut tx = self.begin_ledger_write().await?;
-        let result = db::configure(&mut tx, authority, worker, code_key, recovery).await;
+        let result = db::configure(&mut tx, authority, code_key, recovery).await;
         tx.finish(result).await
     }
 
     pub async fn reset_enrollment_registry(&self, authority: &Digest) -> Result<bool, LedgerError> {
         let mut tx = self.begin_ledger_write().await?;
         let result = db::reset(&mut tx, authority).await;
-        tx.finish(result).await
+        self.confirm_enrollment_write(tx, result).await
     }
 
     pub async fn revoke_enrolled_client(
@@ -352,12 +411,51 @@ impl Storage {
         tx.finish(result).await
     }
 
+    /// Resolve the exact enrolled credential rather than the shared Operator principal.
+    pub async fn enrolled_client_id(
+        &self,
+        origin: &str,
+        digest: &Digest,
+    ) -> Result<Option<String>, LedgerError> {
+        db::authenticate_client(self, origin, digest).await
+    }
+
+    pub async fn enrolled_client_status(
+        &self,
+        origin: &str,
+        id: &str,
+    ) -> Result<ClientStatus, LedgerError> {
+        db::client_status(self, origin, id).await
+    }
+
+    pub async fn revoke_own_enrolled_client(
+        &self,
+        origin: &str,
+        expected_id: &str,
+        digest: &Digest,
+    ) -> Result<bool, LedgerError> {
+        let mut tx = self.begin_ledger_write().await?;
+        let result = async {
+            if db::control(&mut tx).await?.recovery != 0
+                || db::active_client_id(&mut tx, origin, digest)
+                    .await?
+                    .as_deref()
+                    != Some(expected_id)
+            {
+                return Ok(false);
+            }
+            db::revoke_client(&mut tx, origin, expected_id).await
+        }
+        .await;
+        self.confirm_enrollment_write(tx, result).await
+    }
+
     pub async fn authenticate_enrolled_client(
         &self,
         origin: &str,
         digest: &Digest,
     ) -> Result<bool, LedgerError> {
-        db::authenticate_client(self, origin, digest).await
+        Ok(self.enrolled_client_id(origin, digest).await?.is_some())
     }
 }
 
@@ -366,6 +464,7 @@ struct Operation<'a, 'b> {
     registry: Registry<'b>,
     now: i64,
     control: db::Control,
+    approver: Approver,
 }
 
 impl Operation<'_, '_> {
@@ -388,16 +487,46 @@ impl Operation<'_, '_> {
             Request::ApprovalStatus { authority, handle } => {
                 self.review(authority, handle, None).await
             }
-            Request::CancelByOperator { authority, id } => {
-                if !self.control.authorizes(&authority) {
-                    return Ok(Err(Refusal::AuthorityRejected));
-                }
+            Request::CancelByOperator { id, .. } => {
                 let Some(row) =
                     db::lookup(self.tx, self.registry.origin, Lookup::Attempt(id)).await?
                 else {
                     return Ok(Err(Refusal::LookupRejected));
                 };
+                if !self.can_review(&row) {
+                    return Ok(Err(Refusal::LookupRejected));
+                }
+                let row = self.expire_reviewed(row).await?;
                 self.cancel(row).await
+            }
+        }
+    }
+
+    async fn expire_reviewed(&mut self, row: Row) -> Result<Row, LedgerError> {
+        db::expire(self.tx, self.now, &key_id(self.registry.code_key)).await?;
+        db::lookup(self.tx, &row.origin, Lookup::Attempt(&row.id))
+            .await?
+            .ok_or(LedgerError::InvalidEvent)
+    }
+
+    fn can_review(&self, row: &Row) -> bool {
+        self.approver == Approver::Bootstrap
+            || row
+                .record
+                .candidates
+                .iter()
+                .all(|candidate| candidate.scope == Scope::Worker)
+    }
+
+    async fn approver_is_current(&mut self, authority: &Digest) -> Result<bool, LedgerError> {
+        match self.approver {
+            Approver::Bootstrap => Ok(self.control.authorizes(authority)),
+            Approver::EnrolledClient => {
+                Ok(
+                    db::active_client_id(self.tx, self.registry.origin, authority)
+                        .await?
+                        .is_some(),
+                )
             }
         }
     }
@@ -472,8 +601,8 @@ impl Operation<'_, '_> {
             return Ok(Err(Refusal::IntentConflict));
         }
         for (_, digest) in &start.candidates {
-            if self.control.conflicts(digest)
-                || db::was_static(self.tx, digest).await?
+            if self.control.authorizes(digest)
+                || db::retired_bootstrap(self.tx, digest).await?
                 || db::is_reserved(self.tx, digest).await?
             {
                 return Ok(Err(Refusal::IntentConflict));
@@ -526,6 +655,7 @@ impl Operation<'_, '_> {
                     replacement: start.replacement,
                     predecessor,
                     authority: None,
+                    approved_by_client: None,
                     next_poll_at: self.now + POLL_INTERVAL,
                     poll_interval: POLL_INTERVAL,
                 },
@@ -572,9 +702,13 @@ impl Operation<'_, '_> {
         } else {
             None
         };
-        let Some(row) = row else {
+        let Some(row) = row.filter(|row| self.can_review(row)) else {
             return self.failed_lookup(&authority).await;
         };
+        let row = self.expire_reviewed(row).await?;
+        if row.state != State::Pending {
+            return self.failed_lookup(&authority).await;
+        }
         Ok(Ok(Reply::Preview(Preview {
             handle: handle(&authority, &row.origin, &row.id),
             label: row.record.label.clone(),
@@ -583,9 +717,6 @@ impl Operation<'_, '_> {
     }
 
     async fn review_budget(&mut self, authority: &Digest) -> Result<Option<Refusal>, LedgerError> {
-        if !self.control.authorizes(authority) {
-            return Ok(Some(Refusal::AuthorityRejected));
-        }
         let subject = hex::encode(authority_id(authority));
         if let Some(delay) =
             db::budget_delay(self.tx, db::Budget::Lookup, &subject, self.now).await?
@@ -621,9 +752,13 @@ impl Operation<'_, '_> {
         ) {
             return self.failed_lookup(&authority).await;
         }
-        let Some(mut row) = db::lookup(self.tx, origin, Lookup::Attempt(id)).await? else {
+        let Some(row) = db::lookup(self.tx, origin, Lookup::Attempt(id)).await? else {
             return self.failed_lookup(&authority).await;
         };
+        if !self.can_review(&row) {
+            return self.failed_lookup(&authority).await;
+        }
+        let mut row = self.expire_reviewed(row).await?;
         if let Some(decision) = decision
             && row.state == State::Pending
         {
@@ -644,7 +779,15 @@ impl Operation<'_, '_> {
                     }
                     row.state = State::Approved;
                     row.deadline = self.now + APPROVED_WINDOW;
-                    row.record.authority = Some(authority_id(&authority));
+                    row.record.authority = self
+                        .control
+                        .authority
+                        .as_deref()
+                        .and_then(|id| id.try_into().ok());
+                    if self.approver == Approver::EnrolledClient {
+                        row.record.approved_by_client =
+                            db::active_client_id(self.tx, origin, &authority).await?;
+                    }
                     db::save(self.tx, &row, true).await?;
                 }
                 Decision::Deny => {
@@ -746,13 +889,18 @@ impl Operation<'_, '_> {
             .as_ref()
             .map(|digest| digest.as_slice())
             != self.control.authority.as_deref()
+            || if let Some(id) = row.record.approved_by_client.as_deref() {
+                !db::client_is_active(self.tx, &row.origin, id).await?
+            } else {
+                false
+            }
         {
             row.state = State::Cancelled;
             db::close(self.tx, &row).await?;
             return Ok(Err(Refusal::AuthorityRejected));
         }
         for (_, digest) in &proofs {
-            if self.control.conflicts(digest) || db::was_static(self.tx, digest).await? {
+            if self.control.authorizes(digest) || db::retired_bootstrap(self.tx, digest).await? {
                 return Ok(Err(Refusal::IntentConflict));
             }
         }

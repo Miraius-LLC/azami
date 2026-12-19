@@ -292,19 +292,19 @@ const NON_POSTGRES_IGNORED: &[(&str, &str)] = &[
     ),
     (
         "azami::shared_entry_compat",
-        "shared_entry_interoperates_with_preceding_binaries",
+        "cutover_restores_each_sqlite_backup_with_its_matching_build",
     ),
     (
         "azami::shared_entry_compat",
-        "shared_entry_sqlite_process_matrix_and_rollback",
+        "cutover_restores_each_postgres_backup_with_its_matching_build",
     ),
     (
         "azami::shared_entry_compat",
-        "shared_entry_postgres_process_matrix_and_rollback",
+        "first_deployment_server_reopens_on_candidate_sqlite",
     ),
     (
-        "azami::cli_smoke",
-        "worker_connection::previous_cli_reads_team_after_role_additions",
+        "azami::shared_entry_compat",
+        "first_deployment_server_reopens_on_candidate_pg",
     ),
     ("azami::worker_receipts", "measure_server_replacement_drain"),
     ("azami-client", "tests::latency::connect_latency"),

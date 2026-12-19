@@ -44,11 +44,10 @@ pub use azami_protocol::azami::v1::{
     worker_retirement::Action as WorkerRetirementAction,
 };
 use azami_protocol::azami::v1::{
-    BeginDeliveryInputRequest, EnrollRequest, EnrollmentScope, EnrollmentServiceClient,
-    ExchangeMemberCredentialRequest, FormationServiceClient, HandshakeRequest, HandshakeResponse,
-    HandshakeServiceClient, PeerCompatibility, ReportObservationsRequest,
-    RetireWorkerGenerationRequest, SubscribeDeliveriesRequest, WorkerHeartbeatRequest,
-    WorkerRetirement, WorkerServiceClient, enroll_response, handshake_response::Outcome,
+    BeginDeliveryInputRequest, ExchangeMemberCredentialRequest, FormationServiceClient,
+    HandshakeRequest, HandshakeResponse, HandshakeServiceClient, PeerCompatibility,
+    ReportObservationsRequest, RetireWorkerGenerationRequest, SubscribeDeliveriesRequest,
+    WorkerHeartbeatRequest, WorkerRetirement, WorkerServiceClient, handshake_response::Outcome,
     report_observations_response,
 };
 pub use azami_protocol::azami::v1::{
@@ -59,13 +58,12 @@ pub use azami_protocol::azami::v1::{
     StatusCancellation, StatusReport,
 };
 use azami_protocol::{
-    ENROLLMENT_CAPABILITY, ENROLLMENT_CREDENTIAL_HEADER, MEMBER_CREDENTIAL_CAPABILITY,
-    MEMBER_CREDENTIAL_HEADER, MEMBER_IDENTITY_CAPABILITY, MEMBER_PREPARATION_HEADER,
-    PICKER_VIEW_CAPABILITY, WORKER_CONNECTION_CAPABILITY, WORKER_DELIVERY_INPUT_CAPABILITY,
-    WORKER_DELIVERY_OFFERS_CAPABILITY, WORKER_DELIVERY_PAYLOAD_SIZE_CAPABILITY,
-    WORKER_DELIVERY_RECEIPTS_CAPABILITY, WORKER_DELIVERY_REOFFER_CAPABILITY,
-    WORKER_OBSERVATIONS_CAPABILITY, WORKER_OWNED_OBSERVATIONS_CAPABILITY,
-    WORKER_RETIREMENT_CAPABILITY,
+    MEMBER_CREDENTIAL_CAPABILITY, MEMBER_CREDENTIAL_HEADER, MEMBER_IDENTITY_CAPABILITY,
+    MEMBER_PREPARATION_HEADER, PICKER_VIEW_CAPABILITY, WORKER_CONNECTION_CAPABILITY,
+    WORKER_DELIVERY_INPUT_CAPABILITY, WORKER_DELIVERY_OFFERS_CAPABILITY,
+    WORKER_DELIVERY_PAYLOAD_SIZE_CAPABILITY, WORKER_DELIVERY_RECEIPTS_CAPABILITY,
+    WORKER_DELIVERY_REOFFER_CAPABILITY, WORKER_OBSERVATIONS_CAPABILITY,
+    WORKER_OWNED_OBSERVATIONS_CAPABILITY, WORKER_RETIREMENT_CAPABILITY,
 };
 pub use azami_protocol::{start_run_id, valid_coordinator_guide_team_id};
 use base64::{
@@ -88,7 +86,6 @@ use secrecy::{ExposeSecret, SecretString};
 use tokio::time::{Instant, sleep, timeout_at};
 
 pub mod code_enrollment;
-pub mod enrollment;
 mod tls;
 
 pub use tls::CaCertificates;
@@ -145,10 +142,6 @@ pub enum ClientError {
     AuthenticationFailed,
     /// A remote peer definitively rejected the supplied credential.
     RemoteAuthenticationRejected,
-    WorkerPairingInvalid,
-    WorkerPairingExpired,
-    WorkerPairingRevoked,
-    WorkerPairingScopeMismatch,
     MemberCredentialRejected,
     /// The enrolled Server rejected this invocation's proof before dispatch after replacement.
     FormationIssuerChanged,
@@ -158,6 +151,8 @@ pub enum ClientError {
     ProtocolIncompatible,
     /// The server negotiated a wire version but lacks support for adding Roles.
     RoleAdditionUnsupported,
+    #[error("The peer does not support reporting an oversized Delivery payload")]
+    DeliveryPayloadSizeUnsupported,
     WorkerRetirement(WorkerRetirementRefusal),
     ServerErrorUnknown,
     RunRejected(RunRejection),
@@ -195,7 +190,7 @@ impl WorkerRetirementRefusal {
 pub enum MemberBindingFailure {
     NoPaneContext,
     ObservationMissing,
-    ObservationUnavailable,
+    ObservationUnavailable(Option<MemberObservationStage>),
     BindingChanged,
     CallerSessionMismatch,
     PreparationExpired,
@@ -204,10 +199,29 @@ pub enum MemberBindingFailure {
     VerificationTimedOut,
 }
 
+/// The known source of a temporary Member observation failure.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum MemberObservationStage {
+    LocalHerdr,
+    ServerPrepare,
+    ServerExecute,
+}
+
+impl MemberObservationStage {
+    /// Stable value used in structured CLI diagnostics.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::LocalHerdr => "local_herdr",
+            Self::ServerPrepare => "server_prepare",
+            Self::ServerExecute => "server_execute",
+        }
+    }
+}
+
 impl MemberBindingFailure {
     fn classification(self) -> ClientError {
         match self {
-            Self::ObservationUnavailable => ClientError::Unavailable,
+            Self::ObservationUnavailable(_) => ClientError::Unavailable,
             Self::PreparationTimedOut | Self::ExchangeTimedOut | Self::VerificationTimedOut => {
                 ClientError::DeadlineExceeded
             }
@@ -519,17 +533,13 @@ impl ClientError {
             Self::AuthenticationFailed | Self::RemoteAuthenticationRejected => {
                 "client_authentication_failed"
             }
-            Self::WorkerPairingInvalid => "client_worker_pairing_invalid",
-            Self::WorkerPairingExpired => "client_worker_pairing_expired",
-            Self::WorkerPairingRevoked => "client_worker_pairing_revoked",
-            Self::WorkerPairingScopeMismatch => "client_worker_pairing_scope_mismatch",
             Self::MemberCredentialRejected | Self::FormationIssuerChanged => {
                 "client_member_credential_rejected"
             }
             Self::MemberBinding(stage) => stage.classification().code(),
-            Self::ProtocolIncompatible | Self::RoleAdditionUnsupported => {
-                "client_protocol_incompatible"
-            }
+            Self::ProtocolIncompatible
+            | Self::RoleAdditionUnsupported
+            | Self::DeliveryPayloadSizeUnsupported => "client_protocol_incompatible",
             Self::WorkerRetirement(reason) => reason.code(),
             Self::ServerErrorUnknown => "client_server_error_unknown",
             Self::RunRejected(rejection) => rejection.code,
@@ -574,13 +584,10 @@ impl ClientError {
             Self::OutcomeUnknown => 9,
             Self::EndpointRejected => 10,
             Self::TlsFailed => 11,
-            Self::AuthenticationFailed
-            | Self::RemoteAuthenticationRejected
-            | Self::WorkerPairingInvalid
-            | Self::WorkerPairingExpired
-            | Self::WorkerPairingRevoked
-            | Self::WorkerPairingScopeMismatch => 12,
-            Self::ProtocolIncompatible | Self::RoleAdditionUnsupported => 13,
+            Self::AuthenticationFailed | Self::RemoteAuthenticationRejected => 12,
+            Self::ProtocolIncompatible
+            | Self::RoleAdditionUnsupported
+            | Self::DeliveryPayloadSizeUnsupported => 13,
             Self::WorkerRetirement(_) => 5,
             Self::ServerErrorUnknown => 14,
             Self::RunRejected(rejection) => rejection.exit_code,
@@ -595,17 +602,16 @@ impl ClientError {
             Self::InvalidConfiguration | Self::EndpointRejected | Self::TlsFailed => {
                 RecoveryAction::InspectConfiguration
             }
-            Self::AuthenticationFailed
-            | Self::RemoteAuthenticationRejected
-            | Self::WorkerPairingInvalid
-            | Self::WorkerPairingExpired
-            | Self::WorkerPairingRevoked
-            | Self::WorkerPairingScopeMismatch => RecoveryAction::RestoreEnrollment,
+            Self::AuthenticationFailed | Self::RemoteAuthenticationRejected => {
+                RecoveryAction::RestoreEnrollment
+            }
             Self::MemberCredentialRejected | Self::FormationIssuerChanged => {
                 RecoveryAction::RestoreMember
             }
             Self::MemberBinding(stage) => stage.classification().next_action(),
-            Self::ProtocolIncompatible => RecoveryAction::UpdateClient,
+            Self::ProtocolIncompatible | Self::DeliveryPayloadSizeUnsupported => {
+                RecoveryAction::UpdateClient
+            }
             Self::RoleAdditionUnsupported | Self::ServerErrorUnknown => {
                 RecoveryAction::CheckVersion
             }
@@ -664,18 +670,6 @@ impl ReportReader {
         .map(|response| response.into_owned())
         .map_err(|error| self.owner.classify_run_rpc_error(error))
     }
-}
-
-/// A pending Worker registration and its one-time pairing input.
-pub struct WorkerPairing {
-    pub node_id: String,
-    pub pairing_input: SecretString,
-}
-
-/// A Worker enrollment result. Store the credential before connecting the Worker.
-pub struct WorkerEnrollment {
-    pub node_id: String,
-    pub credential: SecretString,
 }
 
 /// The acknowledged input lease. It can only be consumed once by the caller.
@@ -802,6 +796,7 @@ pub struct ConnectedWorker {
     delivery_offers_supported: bool,
     delivery_payload_size_supported: bool,
     delivery_recovery_supported: bool,
+    cancellation_notices_supported: bool,
     retirement_supported: bool,
     client: WorkerServiceClient<OriginTransport>,
     delivery_transport: OriginTransport,
@@ -915,7 +910,7 @@ fn member_verification_rpc_error(error: ConnectError) -> ClientError {
             ClientError::MemberBinding(Stage::ObservationMissing)
         }
         (ErrorCode::Unavailable, Some(MEMBER_OBSERVATION_UNAVAILABLE)) => {
-            ClientError::MemberBinding(Stage::ObservationUnavailable)
+            ClientError::MemberBinding(Stage::ObservationUnavailable(None))
         }
         (ErrorCode::PermissionDenied, Some(MEMBER_OBSERVATION_CHANGED)) => {
             ClientError::MemberBinding(Stage::BindingChanged)
@@ -1338,13 +1333,28 @@ impl ConnectedWorker {
         self.delivery_payload_size_supported
     }
 
+    /// Whether both peers support non-submitting Delivery recovery checks.
+    pub const fn supports_delivery_recovery(&self) -> bool {
+        self.delivery_recovery_supported
+    }
+
+    /// Whether both peers support Task cancellation notices.
+    pub const fn supports_cancellation_notices(&self) -> bool {
+        self.cancellation_notices_supported
+    }
+
     /// Report a read-only readiness check; this never consumes input admission.
     pub async fn report_delivery_recovery(
         &self,
         mut request: azami_protocol::azami::v1::ReportDeliveryRecoveryRequest,
     ) -> Result<String, ClientError> {
-        if !self.delivery_recovery_supported {
+        if !self.supports_delivery_recovery() {
             return Err(ClientError::ProtocolIncompatible);
+        }
+        if request.outcome.as_known() == Some(DeliveryRecoveryOutcome::PayloadTooLarge)
+            && !self.supports_payload_size_deferral()
+        {
+            return Err(ClientError::DeliveryPayloadSizeUnsupported);
         }
         request.connection_generation.clone_from(&self.generation);
         self.delivery_command(async |client, options| {
@@ -1365,10 +1375,13 @@ impl ConnectedWorker {
     ) -> Result<String, ClientError> {
         if !self.delivery_offers_supported
             || (request.non_submission.as_option().is_some() && !self.delivery_input_supported)
-            || (request.reason.as_known() == Some(DeliveryDeferralReason::PayloadTooLarge)
-                && !self.supports_payload_size_deferral())
         {
             return Err(ClientError::ProtocolIncompatible);
+        }
+        if request.reason.as_known() == Some(DeliveryDeferralReason::PayloadTooLarge)
+            && !self.supports_payload_size_deferral()
+        {
+            return Err(ClientError::DeliveryPayloadSizeUnsupported);
         }
         request.connection_generation.clone_from(&self.generation);
         self.delivery_command(async |client, options| {
@@ -1512,6 +1525,14 @@ impl ManagedLaunchChannel {
     }
 }
 
+fn valid_enrolled_client_id(id: &str) -> bool {
+    id.strip_prefix("credential:").is_some_and(is_hex_id)
+}
+
+fn is_hex_id(id: &str) -> bool {
+    !id.is_empty() && id.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
 impl Client {
     /// Open a channel using the saved Worker credential without owning the delivery subscription.
     pub async fn managed_launch_channel(&self) -> Result<ManagedLaunchChannel, ClientError> {
@@ -1594,40 +1615,49 @@ impl Client {
         .await
     }
 
-    /// Ask the server to create a one-time Worker pairing input as the Operator.
-    pub async fn grant_worker_pairing(&self) -> Result<WorkerPairing, ClientError> {
-        let response = self
-            .worker_management(Method::POST, "/worker/pairing")
-            .await?;
-        if response.status() != StatusCode::CREATED {
-            return Err(ClientError::ProtocolIncompatible);
-        }
-        let header = |name: &str| {
-            response
-                .headers()
-                .get(name)
-                .and_then(|value| value.to_str().ok())
-                .filter(|value| !value.is_empty())
-                .ok_or(ClientError::ProtocolIncompatible)
-        };
-        Ok(WorkerPairing {
-            node_id: header("azami-worker-node")?.to_owned(),
-            pairing_input: SecretString::from(header(ENROLLMENT_CREDENTIAL_HEADER)?),
-        })
-    }
-
     /// Check the Node ID syntax accepted by the Worker revocation endpoint.
     pub fn is_worker_node_id(node_id: &str) -> bool {
-        !node_id.is_empty() && node_id.bytes().all(|byte| byte.is_ascii_hexdigit())
+        is_hex_id(node_id.strip_prefix("node:").unwrap_or(node_id))
     }
 
-    /// Revoke both the outstanding pairing and issued credential for this Node.
+    /// Revoke the issued credential for this Node.
     pub async fn revoke_worker(&self, node_id: &str) -> Result<(), ClientError> {
         if !Self::is_worker_node_id(node_id) {
             return Err(ClientError::InvalidConfiguration);
         }
         let response = self
             .worker_management(Method::DELETE, &format!("/worker/registrations/{node_id}"))
+            .await?;
+        if response.status() != StatusCode::NO_CONTENT {
+            return Err(ClientError::ProtocolIncompatible);
+        }
+        Ok(())
+    }
+
+    /// Resolve the Client ID for the presented enrolled credential.
+    pub async fn enrolled_client_id(&self) -> Result<String, ClientError> {
+        let response = self
+            .worker_management(Method::GET, "/enrollment/client-self")
+            .await?;
+        if response.status() != StatusCode::OK {
+            return Err(ClientError::ProtocolIncompatible);
+        }
+        response
+            .headers()
+            .get("azami-client-id")
+            .and_then(|value| value.to_str().ok())
+            .filter(|id| valid_enrolled_client_id(id))
+            .map(str::to_owned)
+            .ok_or(ClientError::ProtocolIncompatible)
+    }
+
+    /// Revoke only the live Client credential presented on this call.
+    pub async fn revoke_own_client(&self, id: &str) -> Result<(), ClientError> {
+        if !valid_enrolled_client_id(id) {
+            return Err(ClientError::InvalidConfiguration);
+        }
+        let response = self
+            .worker_management(Method::DELETE, &format!("/enrollment/clients/{id}"))
             .await?;
         if response.status() != StatusCode::NO_CONTENT {
             return Err(ClientError::ProtocolIncompatible);
@@ -1671,97 +1701,6 @@ impl Client {
             }
             StatusCode::SERVICE_UNAVAILABLE => Err(ClientError::OutcomeUnknown),
             _ => Ok(response),
-        }
-    }
-
-    /// Exchange a one-time Worker pairing input for a credential without replaying enrollment.
-    pub async fn enroll_worker(
-        origin: &str,
-        unary_deadline_ms: u64,
-        pairing: SecretString,
-    ) -> Result<WorkerEnrollment, ClientError> {
-        Self::new(origin, unary_deadline_ms, Credential::Worker(pairing))?
-            .redeem_worker_pairing()
-            .await
-    }
-
-    /// Redeem the supplied Worker pairing credential over this connection's trust.
-    pub async fn redeem_worker_pairing(&self) -> Result<WorkerEnrollment, ClientError> {
-        let client = self;
-        let deadline = deadline_after(client.unary_budget)?;
-        let (transport, config, bearer) = client.prepare()?;
-        let handshake = HandshakeServiceClient::new(transport.clone(), config.clone());
-        let (_, peer) = client
-            .negotiate(
-                &handshake,
-                &bearer,
-                deadline,
-                Some(ENROLLMENT_CAPABILITY),
-                None,
-                &[],
-            )
-            .await?;
-        if !peer
-            .peer
-            .capabilities
-            .iter()
-            .any(|id| id == WORKER_CONNECTION_CAPABILITY)
-        {
-            return Err(ClientError::ProtocolIncompatible);
-        }
-        let enrollment = EnrollmentServiceClient::new(transport, config);
-        let response = timeout_at(
-            deadline,
-            enrollment.enroll_with_options(
-                EnrollRequest {
-                    scope: EnrollmentScope::Worker.into(),
-                    ..Default::default()
-                },
-                call_options(&bearer, deadline)?,
-            ),
-        )
-        .await
-        .map_err(|_| ClientError::OutcomeUnknown)?
-        .map_err(|error| {
-            let unsent = connect_failed_before_dispatch(&error);
-            let failure = client.classify_rpc_error(error);
-            if !unsent && (failure.retry_safe() || failure == ClientError::ServerErrorUnknown) {
-                ClientError::OutcomeUnknown
-            } else {
-                failure
-            }
-        })?;
-        let (headers, response, _) = response.into_owned_parts();
-        match response.outcome {
-            Some(enroll_response::Outcome::Enrolled(enrollment))
-                if enrollment.scope == EnrollmentScope::Worker =>
-            {
-                let node_id = enrollment
-                    .node_id
-                    .filter(|id| !id.is_empty())
-                    .ok_or(ClientError::OutcomeUnknown)?;
-                let credential = headers
-                    .get(ENROLLMENT_CREDENTIAL_HEADER)
-                    .and_then(|value| value.to_str().ok())
-                    .filter(|value| !value.is_empty())
-                    .map(SecretString::from)
-                    .ok_or(ClientError::OutcomeUnknown)?;
-                Ok(WorkerEnrollment {
-                    node_id,
-                    credential,
-                })
-            }
-            Some(enroll_response::Outcome::Rejection(rejection)) => {
-                use azami_protocol::azami::v1::enrollment_rejection::Code;
-                Err(match rejection.code.as_known() {
-                    Some(Code::PairingInvalid) => ClientError::WorkerPairingInvalid,
-                    Some(Code::PairingExpired) => ClientError::WorkerPairingExpired,
-                    Some(Code::PairingRevoked) => ClientError::WorkerPairingRevoked,
-                    Some(Code::ScopeMismatch) => ClientError::WorkerPairingScopeMismatch,
-                    _ => ClientError::OutcomeUnknown,
-                })
-            }
-            _ => Err(ClientError::OutcomeUnknown),
         }
     }
 
@@ -1854,19 +1793,20 @@ impl Client {
         })
         .await;
         if negotiated == Err(ClientError::RemoteAuthenticationRejected) {
-            // Older peers verify enrolled Workers only when opening a
-            // generation. Use their enrollment discovery to tell unsupported
-            // peers apart from a rejected credential on a supporting peer.
-            let (_, peer) = self
-                .negotiate(
-                    &handshake,
-                    &bearer,
-                    deadline,
-                    Some(ENROLLMENT_CAPABILITY),
-                    None,
-                    &[],
-                )
-                .await?;
+            // Anonymous discovery on the same transport identifies the peer
+            // without resending the refused bearer or opening a generation.
+            let peer = code_enrollment::discover_code_peer(&handshake, deadline)
+                .await
+                .map_err(|error| match error {
+                    code_enrollment::CodeEnrollmentError::Connection(
+                        ClientError::RemoteAuthenticationRejected,
+                    )
+                    | code_enrollment::CodeEnrollmentError::Refused { .. }
+                    | code_enrollment::CodeEnrollmentError::Unsupported => {
+                        ClientError::ProtocolIncompatible
+                    }
+                    code_enrollment::CodeEnrollmentError::Connection(failure) => failure,
+                })?;
             if !peer.peer.capabilities.iter().any(|id| id == capability) {
                 return Err(ClientError::ProtocolIncompatible);
             }
@@ -1916,18 +1856,6 @@ impl Client {
         &self,
         report: WorkerHandshake,
     ) -> Result<ConnectedWorker, ClientError> {
-        let deadline = deadline_after(self.unary_budget)?;
-        let (transport, config, bearer) = self.prepare()?;
-        let handshake = HandshakeServiceClient::new(transport, config);
-        self.negotiate(
-            &handshake,
-            &bearer,
-            deadline,
-            Some(WORKER_CONNECTION_CAPABILITY),
-            None,
-            &[ENROLLMENT_CAPABILITY],
-        )
-        .await?;
         self.connect_worker_with_capabilities(report, &[]).await
     }
 
@@ -2043,13 +1971,16 @@ impl Client {
                     .capabilities
                     .iter()
                     .any(|capability| capability == azami_protocol::WORKER_CONTINUATION_CAPABILITY),
-            delivery_input_supported: optional_capabilities
-                .contains(&WORKER_DELIVERY_INPUT_CAPABILITY)
-                && response
-                    .peer
-                    .capabilities
-                    .iter()
-                    .any(|capability| capability == WORKER_DELIVERY_INPUT_CAPABILITY),
+            delivery_input_supported: azami_protocol::WORKER_NATIVE_INPUT_CAPABILITIES.iter().all(
+                |capability| {
+                    capabilities.contains(capability)
+                        && response
+                            .peer
+                            .capabilities
+                            .iter()
+                            .any(|peer| peer == capability)
+                },
+            ),
             late_receipts_supported: response
                 .peer
                 .capabilities
@@ -2076,6 +2007,11 @@ impl Client {
                 .contains(&azami_protocol::WORKER_DELIVERY_RECOVERY_CAPABILITY)
                 && response.peer.capabilities.iter().any(|capability| {
                     capability == azami_protocol::WORKER_DELIVERY_RECOVERY_CAPABILITY
+                }),
+            cancellation_notices_supported: optional_capabilities
+                .contains(&azami_protocol::WORKER_CANCELLATION_NOTICE_CAPABILITY)
+                && response.peer.capabilities.iter().any(|capability| {
+                    capability == azami_protocol::WORKER_CANCELLATION_NOTICE_CAPABILITY
                 }),
             delivery_payload_size_supported: optional_capabilities
                 .contains(&WORKER_DELIVERY_PAYLOAD_SIZE_CAPABILITY)
@@ -2430,26 +2366,46 @@ impl Client {
         &self,
         request: ReadRunStatusRequest,
     ) -> Result<ReadRunStatusResponse, ClientError> {
+        self.read_status(request, true).await
+    }
+
+    /// Resolve an Operator's Team name without consuming the member overview.
+    pub async fn resolve_team_id(&self, name: &str) -> Result<String, ClientError> {
+        let status = self
+            .read_status(
+                ReadRunStatusRequest {
+                    team_name: Some(name.to_owned()),
+                    ..Default::default()
+                },
+                false,
+            )
+            .await?;
+        if status.team_name.as_deref() != Some(name) || !status.run_id.starts_with("run:") {
+            return Err(ClientError::ProtocolIncompatible);
+        }
+        Ok(status.run_id)
+    }
+
+    async fn read_status(
+        &self,
+        request: ReadRunStatusRequest,
+        require_overview: bool,
+    ) -> Result<ReadRunStatusResponse, ClientError> {
+        let require_overview = require_overview && !request.message_recipients_only;
+        let capability = azami_protocol::RUN_MEMBER_STATUS_CAPABILITY;
+        let required = require_overview.then_some(capability);
+        let optional = if require_overview {
+            &[][..]
+        } else {
+            &[capability][..]
+        };
         self.retry_unary(ReplayPolicy::ReadOnly, async |deadline| {
             let (transport, config, bearer) = self.prepare()?;
             let handshake = HandshakeServiceClient::new(transport.clone(), config.clone());
-            let (_, peer) = self
-                .negotiate(
-                    &handshake,
-                    &bearer,
-                    deadline,
-                    None,
-                    None,
-                    &[azami_protocol::RUN_MEMBER_STATUS_CAPABILITY],
-                )
+            self.negotiate(&handshake, &bearer, deadline, required, None, optional)
                 .await?;
-            let supported = peer
-                .peer
-                .capabilities
-                .iter()
-                .any(|capability| capability == azami_protocol::RUN_MEMBER_STATUS_CAPABILITY);
             let client = FormationServiceClient::new(transport, config);
-            let mut response = timeout_at(
+            let response = timeout_at(
                 deadline,
                 client.read_run_status_with_options(
                     request.clone(),
@@ -2458,7 +2414,7 @@ impl Client {
             )
             .await
             .map_err(|_| ClientError::DeadlineExceeded)?
-            .map_err(|error| self.classify_formation_read_error(error))?
+            .map_err(|error| self.classify_formation_read_error(error, None))?
             .into_owned();
             if request.message_recipients_only {
                 return response
@@ -2467,11 +2423,8 @@ impl Client {
                     .then_some(response)
                     .ok_or(ClientError::ProtocolIncompatible);
             }
-            if supported && response.member_overview.as_option().is_none() {
+            if require_overview && response.member_overview.is_unset() {
                 return Err(ClientError::ProtocolIncompatible);
-            }
-            if !supported {
-                response.member_overview = None.into();
             }
             Ok(response)
         })
@@ -2923,7 +2876,9 @@ async fn retry_unavailable_with_backoff<T>(
             Err(
                 error @ (ClientError::Unavailable
                 | ClientError::LedgerReaderUnavailable
-                | ClientError::MemberBinding(MemberBindingFailure::ObservationUnavailable)),
+                | ClientError::MemberBinding(MemberBindingFailure::ObservationUnavailable(
+                    _,
+                ))),
             ) => {
                 match error {
                     ClientError::LedgerReaderUnavailable => {
@@ -3060,7 +3015,9 @@ fn worker_rpc_error(error: ConnectError) -> ClientError {
 #[tokio::test(start_paused = true)]
 async fn member_observation_wait_preserves_the_reason_at_the_invocation_deadline() {
     let deadline = Instant::now() + Duration::from_millis(300);
-    let waiting = ClientError::MemberBinding(MemberBindingFailure::ObservationUnavailable);
+    let waiting = ClientError::MemberBinding(MemberBindingFailure::ObservationUnavailable(Some(
+        MemberObservationStage::ServerPrepare,
+    )));
     let result = timeout_at(
         deadline,
         retry_unavailable(deadline, async |_| Err::<(), _>(waiting)),
@@ -3437,13 +3394,16 @@ async fn a_reader_without_input_support_rejects_admission_after_binding() {
     use azami_protocol::azami::v1::{BindDeliverySessionResponse, WorkerConnection};
 
     let advertised = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let omitted = Arc::new(std::sync::Mutex::new(None));
     let router = Router::new()
         .route(
             "/azami.v1.HandshakeService/Handshake",
             post({
                 let advertised = Arc::clone(&advertised);
+                let omitted = Arc::clone(&omitted);
                 move |bytes: Bytes| {
                     let advertised = Arc::clone(&advertised);
+                    let omitted = Arc::clone(&omitted);
                     async move {
                         let request = HandshakeRequest::decode_from_slice(&bytes).unwrap();
                         advertised
@@ -3454,15 +3414,14 @@ async fn a_reader_without_input_support_rejects_admission_after_binding() {
                             peer: PeerCompatibility {
                                 version: 1,
                                 minimum_supported_version: 1,
-                                capabilities: [
-                                    WORKER_CONNECTION_CAPABILITY,
-                                    WORKER_DELIVERY_RECEIPTS_CAPABILITY,
-                                    WORKER_DELIVERY_OFFERS_CAPABILITY,
-                                    WORKER_DELIVERY_INPUT_CAPABILITY,
-                                ]
-                                .into_iter()
-                                .map(str::to_owned)
-                                .collect(),
+                                capabilities: azami_protocol::WORKER_NATIVE_INPUT_CAPABILITIES
+                                    .into_iter()
+                                    .chain([WORKER_CONNECTION_CAPABILITY])
+                                    .filter(|capability| {
+                                        Some(*capability) != *omitted.lock().unwrap()
+                                    })
+                                    .map(str::to_owned)
+                                    .collect(),
                                 ..Default::default()
                             }
                             .into(),
@@ -3548,6 +3507,22 @@ async fn a_reader_without_input_support_rejects_admission_after_binding() {
         }
     );
     assert!(!rejected.retry_safe());
+    for missing in azami_protocol::WORKER_NATIVE_INPUT_CAPABILITIES {
+        *omitted.lock().unwrap() = Some(missing);
+        let worker = client
+            .connect_input_worker(WorkerHandshake::default(), false)
+            .await
+            .unwrap();
+        assert!(
+            matches!(
+                worker
+                    .begin_delivery_input("delivery", "session", &bound)
+                    .await,
+                Err(ClientError::ProtocolIncompatible)
+            ),
+            "{missing}"
+        );
+    }
     let advertised = advertised.lock().unwrap();
     assert!(
         !advertised[0]
@@ -3565,9 +3540,48 @@ async fn a_reader_without_input_support_rejects_admission_after_binding() {
 
 #[cfg(test)]
 #[tokio::test]
-async fn run_member_status_is_optional_but_advertised_support_requires_a_response() {
+async fn status_requires_the_fields_consumed_by_each_route() {
     use axum::{Router, routing::post};
-    for (advertised, included) in [(false, false), (true, true), (true, false), (false, true)] {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    for (advertised, included, credential) in [
+        (
+            false,
+            false,
+            Credential::Client(SecretString::from("fixture")),
+        ),
+        (
+            true,
+            true,
+            Credential::Client(SecretString::from("fixture")),
+        ),
+        (
+            true,
+            false,
+            Credential::Client(SecretString::from("fixture")),
+        ),
+        (
+            false,
+            true,
+            Credential::Client(SecretString::from("fixture")),
+        ),
+        (
+            true,
+            true,
+            Credential::Member(SecretString::from("fixture")),
+        ),
+        (
+            false,
+            false,
+            Credential::Member(SecretString::from("fixture")),
+        ),
+        (
+            true,
+            false,
+            Credential::Member(SecretString::from("fixture")),
+        ),
+    ] {
+        let status_calls = Arc::new(AtomicUsize::new(0));
+        let calls = Arc::clone(&status_calls);
         let router = Router::new()
             .route(
                 "/azami.v1.HandshakeService/Handshake",
@@ -3595,54 +3609,99 @@ async fn run_member_status_is_optional_but_advertised_support_requires_a_respons
             )
             .route(
                 "/azami.v1.FormationService/ReadRunStatus",
-                post(move || async move {
-                    let response = ReadRunStatusResponse {
-                        run_id: "legacy".into(),
-                        open_assignments: 3,
-                        member_overview: included
-                            .then(|| RunMemberOverview {
-                                scope: "run".into(),
-                                ..Default::default()
-                            })
+                post(move |bytes: axum::body::Bytes| {
+                    calls.fetch_add(1, Ordering::Relaxed);
+                    async move {
+                        let request = ReadRunStatusRequest::decode_from_slice(&bytes).unwrap();
+                        let name = request.team_name.as_deref();
+                        let mut response = ReadRunStatusResponse {
+                            run_id: if name == Some("bad-id") {
+                                "bad-id"
+                            } else {
+                                "run:fixture"
+                            }
                             .into(),
-                        ..Default::default()
-                    };
-                    (
-                        [(http::header::CONTENT_TYPE, "application/proto")],
-                        response.encode_to_vec(),
-                    )
+                            open_assignments: 3,
+                            member_overview: included
+                                .then(|| RunMemberOverview {
+                                    scope: "run".into(),
+                                    ..Default::default()
+                                })
+                                .into(),
+                            ..Default::default()
+                        };
+                        if request.message_recipients_only && request.run_id == "run:recipients" {
+                            response.member_overview = None.into();
+                            response.message_recipients = Some(Default::default()).into();
+                            response
+                                .message_recipients
+                                .as_option_mut()
+                                .unwrap()
+                                .member_ids = vec!["member-fixture".into()];
+                        }
+                        if let Some(name) = name {
+                            response.member_overview = None.into();
+                            response.team_name =
+                                Some(if name == "bad-name" { "other" } else { name }.into());
+                        }
+                        (
+                            [(http::header::CONTENT_TYPE, "application/proto")],
+                            response.encode_to_vec(),
+                        )
+                    }
                 }),
             );
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-        let client = Client::new(
-            &format!("http://{addr}"),
-            5000,
-            Credential::Client(SecretString::from("fixture")),
-        )
-        .unwrap();
+        let client = Client::new(&format!("http://{addr}"), 5000, credential).unwrap();
         let response = client
             .read_run_status(ReadRunStatusRequest {
-                run_id: "legacy".into(),
+                run_id: "run:fixture".into(),
                 ..Default::default()
             })
             .await;
-        if advertised && !included {
-            assert!(matches!(response, Err(ClientError::ProtocolIncompatible)));
-        } else {
+        assert_eq!(
+            status_calls.load(Ordering::Relaxed),
+            usize::from(advertised)
+        );
+        if advertised && included {
             let response = response.unwrap();
             assert_eq!(response.open_assignments, 3);
-            assert_eq!(response.member_overview.as_option().is_some(), advertised);
+            assert_eq!(response.member_overview.scope, "run");
+        } else {
+            assert_eq!(response.unwrap_err(), ClientError::ProtocolIncompatible);
         }
         let recipients = client
             .read_run_status(ReadRunStatusRequest {
-                run_id: "legacy".into(),
+                run_id: "run:fixture".into(),
                 message_recipients_only: true,
                 ..Default::default()
             })
             .await;
         assert!(matches!(recipients, Err(ClientError::ProtocolIncompatible)));
+        let recipients = client
+            .read_run_status(ReadRunStatusRequest {
+                run_id: "run:recipients".into(),
+                message_recipients_only: true,
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(recipients.message_recipients.member_ids, ["member-fixture"]);
+        assert!(recipients.member_overview.is_unset());
+        if matches!(client.credential, Credential::Client(_)) {
+            assert_eq!(
+                client.resolve_team_id("fixture").await.unwrap(),
+                "run:fixture"
+            );
+            for name in ["bad-name", "bad-id"] {
+                assert_eq!(
+                    client.resolve_team_id(name).await.unwrap_err(),
+                    ClientError::ProtocolIncompatible
+                );
+            }
+        }
         server.abort();
     }
 }

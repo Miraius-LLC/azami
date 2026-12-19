@@ -44,6 +44,8 @@ async fn offer_deferrals_distinguish_observation_loss_from_a_binding_change() {
             WORKER_OBSERVATIONS_CAPABILITY.into(),
             WORKER_DELIVERY_OFFERS_CAPABILITY.into(),
             WORKER_DELIVERY_INPUT_CAPABILITY.into(),
+            WORKER_DELIVERY_REOFFER_CAPABILITY.into(),
+            WORKER_DELIVERY_RECEIPTS_CAPABILITY.into(),
         ],
     );
     let mut subscription = connections.subscribe("node", "generation").unwrap();
@@ -374,21 +376,10 @@ async fn enrolled_create_rejects_replaced_or_revoked_remote_seats() {
     let workers = WorkerConnections::new(Duration::from_secs(30));
     let origin = "https://fixture.example";
     let source_digest = [12; 32];
-    for (node, pairing, credential) in [
-        ("source", [11; 32], source_digest),
-        ("remote", [21; 32], [22; 32]),
-    ] {
-        storage
-            .create_worker_pairing(node, origin, &pairing, Duration::from_secs(30))
+    for (node, credential) in [("source", source_digest), ("remote", [22; 32])] {
+        azami_storage::test_fixtures::seed_enrolled_worker(&storage, node, origin, &credential)
             .await
             .unwrap();
-        assert_eq!(
-            storage
-                .redeem_worker_pairing(origin, &pairing, &credential)
-                .await
-                .unwrap(),
-            WorkerPairingOutcome::Enrolled(node.into())
-        );
     }
     let connect = |node: &str, generation: &str| {
         workers.connect(
@@ -604,14 +595,29 @@ async fn picker_observations_confirm_an_atomic_start_and_seating() {
         })),
     );
 
-    let hashes = crate::config::TokenHashes {
-        client: Some(Sha256::digest("fixture-operator").into()),
-        worker: Some(Sha256::digest("fixture-worker").into()),
-    };
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let origin = format!("http://{}", listener.local_addr().unwrap());
-    let router =
-        crate::run_commands::router(Arc::clone(&lifecycle), Arc::clone(&connections), hashes);
+    azami_storage::test_fixtures::seed_enrolled_client(
+        &storage,
+        "fixture-client",
+        &origin,
+        &digest("fixture-operator"),
+    )
+    .await
+    .unwrap();
+    let transport = Arc::new(WorkerTransport {
+        connections: Arc::clone(&connections),
+        ..WorkerTransport::new(
+            Arc::clone(&storage),
+            Duration::from_secs(30),
+            ServerCredentialLifetimes::resolve(None).unwrap(),
+        )
+    });
+    let router = with_request_origin(
+        crate::run_commands::router(Arc::clone(&lifecycle), Arc::clone(&connections)),
+        false,
+    )
+    .layer(axum::Extension(transport));
     let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
     let http = reqwest::Client::builder().no_proxy().build().unwrap();
     let unary = |path: &str, token: &str| {
@@ -635,7 +641,7 @@ async fn picker_observations_confirm_an_atomic_start_and_seating() {
     };
     assert_eq!(
         read(None, "fixture-worker").await.status(),
-        StatusCode::FORBIDDEN
+        StatusCode::UNAUTHORIZED
     );
     let response = read(None, "fixture-operator")
         .await
@@ -924,7 +930,6 @@ fn worker_peer_omits_member_exchange_for_an_unsupported_ledger() {
     assert_eq!(
         peer.capabilities,
         [
-            ENROLLMENT_CAPABILITY,
             WORKER_CONNECTION_CAPABILITY,
             WORKER_OBSERVATIONS_CAPABILITY,
             azami_protocol::WORKER_OWNED_OBSERVATIONS_CAPABILITY,
@@ -964,32 +969,22 @@ async fn verified_worker_binding_exchanges_a_member_credential_for_handlers() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let origin = format!("http://{}", listener.local_addr().unwrap());
     let worker = "worker-credential-fixture";
-    storage
-        .create_worker_pairing(
-            "node",
-            &origin,
-            &[1; 32],
-            std::time::Duration::from_secs(60),
-        )
+    azami_storage::test_fixtures::seed_enrolled_worker(&storage, "node", &origin, &digest(worker))
         .await
         .unwrap();
-    assert_eq!(
-        storage
-            .redeem_worker_pairing(&origin, &[1; 32], &digest(worker))
-            .await
-            .unwrap(),
-        WorkerPairingOutcome::Enrolled("node".into()),
-    );
     let operator_credential = "fixture-client-credential";
-    let hashes = crate::config::TokenHashes {
-        client: Some(digest(operator_credential)),
-        worker: None,
-    };
+    azami_storage::test_fixtures::seed_enrolled_client(
+        &storage,
+        "fixture-client",
+        &origin,
+        &digest(operator_credential),
+    )
+    .await
+    .unwrap();
     let transport = Arc::new(WorkerTransport::new(
         storage,
         Duration::from_secs(30),
-        ServerCredentialLifetimes::resolve(None, None).unwrap(),
-        hashes,
+        ServerCredentialLifetimes::resolve(None).unwrap(),
     ));
     let run = RunId("run:member-fixture".into());
     let member = MemberId("member".into());
@@ -1051,6 +1046,8 @@ async fn verified_worker_binding_exchanges_a_member_credential_for_handlers() {
             WORKER_OBSERVATIONS_CAPABILITY.into(),
             WORKER_DELIVERY_OFFERS_CAPABILITY.into(),
             WORKER_DELIVERY_INPUT_CAPABILITY.into(),
+            WORKER_DELIVERY_REOFFER_CAPABILITY.into(),
+            WORKER_DELIVERY_RECEIPTS_CAPABILITY.into(),
         ]
     };
     transport.connections.connect(
@@ -1068,26 +1065,22 @@ async fn verified_worker_binding_exchanges_a_member_credential_for_handlers() {
         role: role.clone(),
         binding: binding.clone(),
     };
-    let probe = crate::authenticated_api(
-        Router::new().route(
-            "/principal",
-            axum::routing::get(
-                move |axum::Extension(principal): axum::Extension<RunPrincipal>| {
-                    let expected = expected.clone();
-                    async move {
-                        assert_eq!(principal, expected);
-                        StatusCode::NO_CONTENT
-                    }
-                },
-            ),
+    let probe = crate::authenticated_api(Router::new().route(
+        "/principal",
+        axum::routing::get(
+            move |axum::Extension(principal): axum::Extension<RunPrincipal>| {
+                let expected = expected.clone();
+                async move {
+                    assert_eq!(principal, expected);
+                    StatusCode::NO_CONTENT
+                }
+            },
         ),
-        hashes,
-    )
+    ))
     .layer(axum::Extension(Arc::clone(&transport)));
     let (_phase, phase) = tokio::sync::watch::channel(crate::ServerPhase::Ready);
     let router = crate::api_router(
         Arc::clone(&transport),
-        hashes,
         false,
         crate::ApiAdmission {
             reader,
@@ -2553,30 +2546,15 @@ async fn replacement_server_reoffers_delivery(database_url: &str) {
         WorkerTransport::new(
             Arc::clone(&storage),
             Duration::from_secs(30),
-            ServerCredentialLifetimes::resolve(None, None).unwrap(),
-            crate::config::TokenHashes {
-                client: None,
-                worker: None,
-            },
+            ServerCredentialLifetimes::resolve(None).unwrap(),
         )
     };
     let node = "upgrade-redelivery-node";
     let origin = "https://upgrade-redelivery.example";
-    let pairing = digest("upgrade-redelivery-pairing-fixture");
     let credential = digest("upgrade-redelivery-fixture");
-    assert!(
-        storage
-            .create_worker_pairing(node, origin, &pairing, Duration::from_secs(60))
-            .await
-            .unwrap()
-    );
-    assert_eq!(
-        storage
-            .redeem_worker_pairing(origin, &pairing, &credential)
-            .await
-            .unwrap(),
-        WorkerPairingOutcome::Enrolled(node.into())
-    );
+    azami_storage::test_fixtures::seed_enrolled_worker(&storage, node, origin, &credential)
+        .await
+        .unwrap();
 
     let before = make_transport();
     let run = RunId("upgrade-redelivery-run".into());
@@ -2733,6 +2711,8 @@ id = 'lead'
             WORKER_DELIVERY_REOFFER_CAPABILITY,
             WORKER_DELIVERY_OFFERS_CAPABILITY,
             WORKER_DELIVERY_INPUT_CAPABILITY,
+            WORKER_DELIVERY_RECEIPTS_CAPABILITY,
+            azami_protocol::WORKER_DELIVERY_RECOVERY_CAPABILITY,
         ]
         .into_iter()
         .map(str::to_owned)
@@ -2865,6 +2845,10 @@ id = 'lead'
         .unwrap()
         .unwrap();
     assert_eq!(next.delivery_id, following.0);
+    assert_eq!(
+        next.action.as_known(),
+        Some(azami_protocol::azami::v1::DeliveryAction::FencedHandOff)
+    );
     wait_for_recovery_admission(&after.connections, &mut recovery).await;
     *after.connections.recovery_clock.lock().unwrap() = Some(clock + admission_wait);
     let last_offer = tokio::time::timeout(Duration::from_secs(2), recovery.next())
@@ -3003,22 +2987,22 @@ async fn wait_for_recovery_admission(
 
 #[tokio::test]
 async fn receipt_rpc_replays_an_existing_receipt_after_reconnect() {
-    delivery_worker_rpc(DeliveryWorkerRpcCase::Receipt).await;
+    delivery_worker_rpc(DeliveryWorkerRpcCase::Receipt, "sqlite://:memory:").await;
 }
 
 #[tokio::test]
 async fn deferral_rpc_requires_the_original_admission_and_replays_it_once() {
-    delivery_worker_rpc(DeliveryWorkerRpcCase::NoInput).await;
+    delivery_worker_rpc(DeliveryWorkerRpcCase::NoInput, "sqlite://:memory:").await;
 }
 
 #[tokio::test]
 async fn input_rpc_distinguishes_assignment_closure_from_run_end() {
-    delivery_worker_rpc(DeliveryWorkerRpcCase::Closure).await;
+    delivery_worker_rpc(DeliveryWorkerRpcCase::Closure, "sqlite://:memory:").await;
 }
 
 #[tokio::test]
 async fn compact_receipts_require_the_registered_bind_admission_for_either_id() {
-    delivery_worker_rpc(DeliveryWorkerRpcCase::CompactReceipt).await;
+    delivery_worker_rpc(DeliveryWorkerRpcCase::CompactReceipt, "sqlite://:memory:").await;
 }
 
 enum DeliveryWorkerRpcCase {
@@ -3028,7 +3012,7 @@ enum DeliveryWorkerRpcCase {
     Closure,
 }
 
-async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase) {
+async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase, url: &str) {
     use azami_application::{InitialSeating, RunCommand, SeatingCommand};
     use azami_formation::{
         FormationDefinition, ReportId, ReportKind, RoleId, RunEvent, RunStart, RunTransition,
@@ -3039,39 +3023,30 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase) {
     };
     use azami_storage::{LedgerActor, MigrationMode, NewLedgerEvent};
 
-    let storage = Arc::new(Storage::connect("sqlite://:memory:").await.unwrap());
+    let storage = Arc::new(Storage::connect(url).await.unwrap());
     storage.migrate(MigrationMode::Explicit).await.unwrap();
     let _reader = storage.register_ledger_reader().await.unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let origin = format!("http://{}", listener.local_addr().unwrap());
     let credential = "fixture-receipt-worker";
+    let authority = digest("fixture-handshake-bootstrap");
+    let key = [42; 32];
     storage
-        .create_worker_pairing(
-            "node",
-            &origin,
-            &[1; 32],
-            std::time::Duration::from_secs(60),
-        )
+        .configure_enrollment_registry(Some(&authority), Some(&key), false)
         .await
         .unwrap();
-    storage
-        .redeem_worker_pairing(&origin, &[1; 32], &digest(credential))
-        .await
-        .unwrap();
+    let node =
+        enroll_handshake_fixture_worker(&storage, &origin, &key, authority, credential).await;
     let transport = Arc::new(WorkerTransport::new(
         Arc::clone(&storage),
         Duration::from_secs(30),
-        ServerCredentialLifetimes::resolve(None, None).unwrap(),
-        crate::config::TokenHashes {
-            client: None,
-            worker: None,
-        },
+        ServerCredentialLifetimes::resolve(None).unwrap(),
     ));
     let run = RunId("run".into());
     let member = MemberId("member".into());
     let role = RoleId("coordinator".into());
     let binding = SeatBinding {
-        node_id: "node".into(),
+        node_id: node.clone(),
         pane_id: "pane".into(),
         session_id: "session".into(),
     };
@@ -3141,7 +3116,7 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase) {
                 transition: RunTransition::RegisterDelivery {
                     delivery: delivery.clone(),
                     task: task.clone(),
-                    destination: binding,
+                    destination: binding.clone(),
                 },
             },
         }])
@@ -3153,14 +3128,15 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase) {
             occurred_at: 3,
             source_at: None,
             actor: LedgerActor::default(),
-            node_id: Some("node".into()),
+            node_id: Some(node.clone()),
             command_id: Some("reserve-offer".into()),
             causation_id: None,
             event: RunEvent {
                 run: run.clone(),
-                transition: RunTransition::ReserveDeliveryOffer {
+                transition: RunTransition::ReserveFencedDeliveryOffer {
                     delivery: delivery.clone(),
                     generation: "before".into(),
+                    previous_generation: None,
                 },
             },
         }])
@@ -3172,7 +3148,7 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase) {
     let bind_event_id = transport
         .lifecycle
         .bind_delivery_session_with_credential(
-            ("node", Some((&origin, &digest(credential)))),
+            (&node, Some((&origin, &digest(credential)))),
             &DeliveryCommand {
                 command_id: "bind",
                 delivery: &delivery,
@@ -3257,7 +3233,7 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase) {
         )
     };
     transport.connections.connect(
-        "node",
+        &node,
         "before",
         WorkerResources::default(),
         vec![
@@ -3292,7 +3268,7 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase) {
         begin("session").await.unwrap().status(),
         StatusCode::BAD_REQUEST
     );
-    let _subscription = transport.connections.subscribe("node", "before").unwrap();
+    let _subscription = transport.connections.subscribe(&node, "before").unwrap();
     assert_eq!(
         begin("different-session").await.unwrap().status(),
         StatusCode::BAD_REQUEST
@@ -3301,7 +3277,7 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase) {
         transport
             .connections
             .report_observations(
-                "node",
+                &node,
                 ReportObservationsRequest {
                     connection_generation: "before".into(),
                     sequence,
@@ -3334,12 +3310,13 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase) {
         };
         transport
             .lifecycle
-            .report(
+            .report_with_body(
                 &command("result"),
                 &coordinator,
                 &task,
                 ReportId("result".into()),
                 ReportKind::Result,
+                "Fixture report",
             )
             .await
             .unwrap();
@@ -3375,7 +3352,7 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase) {
         transport
             .lifecycle
             .record_delivery_receipt(
-                "node",
+                &node,
                 &late_receipt("received-after-end"),
                 None,
                 DeliveryReceiptEvidence::PaneHandoff,
@@ -3384,7 +3361,7 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase) {
             .unwrap();
         let snapshot = transport
             .current_member_seat(
-                "node",
+                &node,
                 MemberCredentialBinding {
                     run_id: run.0.clone(),
                     member_id: member.0,
@@ -3399,7 +3376,7 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase) {
         transport
             .lifecycle
             .record_delivery_receipt(
-                "node",
+                &node,
                 &late_receipt("turn-started-after-end"),
                 None,
                 DeliveryReceiptEvidence::AgentHook(DeliveryHookEvidence {
@@ -3470,14 +3447,14 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase) {
     let retirement = |action| {
         transport
             .connections
-            .update_retirement("node", "before", "switch", action)
+            .update_retirement(&node, "before", "switch", action)
             .unwrap();
     };
     retirement(Action::Pause);
     assert!(matches!(
         transport.connections.reserve_task_offer(
             &SeatBinding {
-                node_id: "node".into(),
+                node_id: node.clone(),
                 pane_id: "pane".into(),
                 session_id: "session".into(),
             },
@@ -3599,14 +3576,14 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase) {
     }
     if compact {
         let outsider = "fixture-unrelated-worker";
-        storage
-            .create_worker_pairing("outsider", &origin, &[2; 32], Duration::from_secs(60))
-            .await
-            .unwrap();
-        storage
-            .redeem_worker_pairing(&origin, &[2; 32], &digest(outsider))
-            .await
-            .unwrap();
+        azami_storage::test_fixtures::seed_enrolled_worker(
+            &storage,
+            "outsider",
+            &origin,
+            &digest(outsider),
+        )
+        .await
+        .unwrap();
         transport
             .connections
             .connect("outsider", "before", WorkerResources::default(), Vec::new());
@@ -3689,7 +3666,7 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase) {
 
     transport
         .connections
-        .connect("node", "after", WorkerResources::default(), Vec::new());
+        .connect(&node, "after", WorkerResources::default(), Vec::new());
     let expired_receipt = received("before").await.unwrap();
     let expired_bind = http
         .post(format!(
@@ -3754,29 +3731,28 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase) {
 }
 
 #[tokio::test]
-async fn the_wrong_scope_does_not_consume_a_worker_pairing_link() {
-    let storage = Arc::new(Storage::connect("sqlite://:memory:").await.unwrap());
-    storage
-        .migrate(azami_storage::MigrationMode::Explicit)
-        .await
-        .unwrap();
+async fn retired_pairing_routes_refuse_legacy_wire_requests() {
+    let storage = Arc::new(
+        Storage::open_ledger("sqlite://:memory:", azami_storage::MigrationMode::Explicit)
+            .await
+            .unwrap(),
+    );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let origin = format!("http://{}", listener.local_addr().unwrap());
-    let fixture_input = "scope-test-pairing-input";
-    storage
-        .create_worker_pairing(
-            "node",
-            &origin,
-            &digest(fixture_input),
-            std::time::Duration::from_secs(60),
-        )
-        .await
-        .unwrap();
+    let credential = "fixture-registered-worker";
+    azami_storage::test_fixtures::seed_enrolled_worker(
+        &storage,
+        "node",
+        &origin,
+        &digest(credential),
+    )
+    .await
+    .unwrap();
+    let token = "retired-static-client";
     let transport = Arc::new(WorkerTransport::new(
-        storage,
+        Arc::clone(&storage),
         Duration::from_secs(10),
-        ServerCredentialLifetimes::resolve(None, None).unwrap(),
-        crate::config::TokenHashes::default(),
+        ServerCredentialLifetimes::resolve(None).unwrap(),
     ));
     let server = tokio::spawn(async move {
         axum::serve(listener, transport.router(false))
@@ -3788,35 +3764,30 @@ async fn the_wrong_scope_does_not_consume_a_worker_pairing_link() {
         .timeout(Duration::from_secs(2))
         .build()
         .unwrap();
-    use azami_protocol::azami::v1::{EnrollRequestOwnedView, EnrollResponseOwnedView};
-    let enroll = |scope: EnrollmentScope| {
-        let request = EnrollRequestOwnedView::from_owned(&EnrollRequest {
-            scope: scope.into(),
-            ..EnrollRequest::default()
-        })
-        .unwrap();
-        http.post(format!("{origin}/azami.v1.EnrollmentService/Enroll"))
-            .bearer_auth(fixture_input)
+    for path in ["/worker/pairing", "/azami.v1.EnrollmentService/Enroll"] {
+        let response = http
+            .post(format!("{origin}{path}"))
+            .bearer_auth(token)
             .header("content-type", "application/proto")
             .header("connect-protocol-version", "1")
-            .body(request.into_bytes())
-    };
-    let rejected = enroll(EnrollmentScope::Client).send().await.unwrap();
-    assert!(rejected.status().is_success());
-    let rejected = EnrollResponseOwnedView::decode(rejected.bytes().await.unwrap())
-        .unwrap()
-        .to_owned_message();
-    assert!(matches!(
-        rejected.outcome,
-        Some(enroll_response::Outcome::Rejection(rejection))
-            if rejection.code == enrollment_rejection::Code::ScopeMismatch
-    ));
-    let accepted = enroll(EnrollmentScope::Worker).send().await.unwrap();
-    assert!(accepted.status().is_success());
-    assert!(
-        accepted
-            .headers()
-            .contains_key(ENROLLMENT_CREDENTIAL_HEADER)
+            .body(vec![0x08, 0x02])
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        assert!(
+            !response
+                .headers()
+                .contains_key("azami-enrollment-credential")
+        );
+    }
+    assert_eq!(
+        storage
+            .authenticate_worker(&origin, &digest(credential))
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("node"),
     );
     server.abort();
 }
@@ -3835,25 +3806,21 @@ async fn handshake_held_before_drain_cannot_replace_an_admitted_reads_observatio
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let origin = format!("http://{}", listener.local_addr().unwrap());
     let credential = "fixture-reconnect-worker";
-    storage
-        .create_worker_pairing("node", &origin, &[51; 32], Duration::from_secs(30))
-        .await
-        .unwrap();
-    storage
-        .redeem_worker_pairing(&origin, &[51; 32], &digest(credential))
-        .await
-        .unwrap();
+    azami_storage::test_fixtures::seed_enrolled_worker(
+        &storage,
+        "node",
+        &origin,
+        &digest(credential),
+    )
+    .await
+    .unwrap();
     let (phase, view) = watch::channel(ServerPhase::Ready);
     let active = Arc::new(RwLock::new(()));
     let transport = Arc::new(
         WorkerTransport::new(
             storage,
             Duration::from_secs(30),
-            ServerCredentialLifetimes::resolve(None, None).unwrap(),
-            crate::config::TokenHashes {
-                client: None,
-                worker: None,
-            },
+            ServerCredentialLifetimes::resolve(None).unwrap(),
         )
         .with_server_phase(view.clone()),
     );
@@ -4019,22 +3986,18 @@ async fn member_discovery_during_replacement_waits_only_for_a_verified_seat() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let origin = format!("http://{}", listener.local_addr().unwrap());
     let worker_token = "member-discovery-replacement-fixture";
-    storage
-        .create_worker_pairing("node", &origin, &[51; 32], Duration::from_secs(30))
-        .await
-        .unwrap();
-    storage
-        .redeem_worker_pairing(&origin, &[51; 32], &digest(worker_token))
-        .await
-        .unwrap();
+    azami_storage::test_fixtures::seed_enrolled_worker(
+        &storage,
+        "node",
+        &origin,
+        &digest(worker_token),
+    )
+    .await
+    .unwrap();
     let transport = Arc::new(WorkerTransport::new(
         storage,
         Duration::from_secs(30),
-        ServerCredentialLifetimes::resolve(None, None).unwrap(),
-        crate::config::TokenHashes {
-            client: None,
-            worker: None,
-        },
+        ServerCredentialLifetimes::resolve(None).unwrap(),
     ));
     let binding = SeatBinding {
         node_id: "node".into(),
@@ -4181,12 +4144,7 @@ async fn member_discovery_rejects_observation_changes_during_storage_read() {
         .await
         .unwrap();
     let origin = "https://discovery.example.test";
-    storage
-        .create_worker_pairing("node", origin, &[51; 32], Duration::from_secs(60))
-        .await
-        .unwrap();
-    storage
-        .redeem_worker_pairing(origin, &[51; 32], &[52; 32])
+    azami_storage::test_fixtures::seed_enrolled_worker(&storage, "node", origin, &[52; 32])
         .await
         .unwrap();
     let lifecycle = RunLifecycle::new(storage);
@@ -4353,11 +4311,7 @@ async fn deferred_capacity_burst(
         WorkerTransport::new(
             Arc::clone(&storage),
             Duration::from_secs(30),
-            ServerCredentialLifetimes::resolve(None, None).unwrap(),
-            crate::config::TokenHashes {
-                client: None,
-                worker: None,
-            },
+            ServerCredentialLifetimes::resolve(None).unwrap(),
         )
     };
     let suffix = if completion == RecoveryCompletion::Disconnect {
@@ -4367,21 +4321,10 @@ async fn deferred_capacity_burst(
     };
     let node = &format!("deferred-capacity-node{suffix}");
     let origin = "https://deferred-capacity.example";
-    let pairing = digest(&format!("deferred-capacity-pairing-fixture{suffix}"));
     let credential = digest(&format!("deferred-capacity-fixture{suffix}"));
-    assert!(
-        storage
-            .create_worker_pairing(node, origin, &pairing, Duration::from_secs(60))
-            .await
-            .unwrap()
-    );
-    assert_eq!(
-        storage
-            .redeem_worker_pairing(origin, &pairing, &credential)
-            .await
-            .unwrap(),
-        WorkerPairingOutcome::Enrolled(node.into())
-    );
+    azami_storage::test_fixtures::seed_enrolled_worker(&storage, node, origin, &credential)
+        .await
+        .unwrap();
 
     let before = make_transport();
     let run = RunId(format!("deferred-capacity-run{suffix}"));
@@ -4445,6 +4388,7 @@ id = 'lead'
                 WORKER_DELIVERY_REOFFER_CAPABILITY,
                 WORKER_DELIVERY_OFFERS_CAPABILITY,
                 WORKER_DELIVERY_INPUT_CAPABILITY,
+                WORKER_DELIVERY_RECEIPTS_CAPABILITY,
                 azami_protocol::WORKER_DELIVERY_RECOVERY_CAPABILITY,
             ]
             .into_iter()
@@ -4741,7 +4685,7 @@ id = 'lead'
             .unwrap();
         assert_eq!(
             offer.action.as_known(),
-            Some(azami_protocol::azami::v1::DeliveryAction::HandOff)
+            Some(azami_protocol::azami::v1::DeliveryAction::FencedHandOff)
         );
         assert_eq!(offer.assignment_id, check.assignment_id);
         assert_eq!(offer.message, check.message);
@@ -4924,13 +4868,12 @@ id = 'lead'
         assert_eq!(candidates.len(), 1);
         let candidate = &candidates[0];
         assert!(handed_off.contains(&candidate.delivery.0));
-        assert!(candidate.requires_recovery_capability);
         before
             .lifecycle
             .create_task_with_fenced_delivery(
                 &RunCommand {
                     run: &run,
-                    command_id: "legacy-compatible",
+                    command_id: "original-reoffer",
                     occurred_at: 6,
                 },
                 &RunPrincipal::Member {
@@ -4941,7 +4884,7 @@ id = 'lead'
                     binding: binding.clone(),
                 },
                 Task {
-                    id: TaskId("task:legacy-compatible".into()),
+                    id: TaskId("task:original-reoffer".into()),
                     member: member.clone(),
                     summary: "Original offer".into(),
                     touching: vec![],
@@ -4960,15 +4903,14 @@ id = 'lead'
             (origin.into(), credential),
             Duration::from_millis(100),
         );
-        let original = tokio::time::timeout(Duration::from_secs(15), old_stream.next())
-            .await
-            .unwrap()
-            .unwrap()
-            .unwrap();
-        assert_eq!(
-            original.delivery_id, "delivery:legacy-compatible",
-            "old Workers skip successors but retain original reoffers"
+        let before_refusal = storage.read_run_events(&run).await.unwrap();
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), old_stream.next())
+                .await
+                .is_err(),
+            "no original or successor offer can reach a Worker without recovery capability"
         );
+        assert_eq!(storage.read_run_events(&run).await.unwrap(), before_refusal);
         assert_eq!(
             before
                 .lifecycle
@@ -4979,20 +4921,6 @@ id = 'lead'
                 .fenced_delivery_generation(&candidate.delivery),
             Some(generation)
         );
-        before
-            .lifecycle
-            .record_delivery_receipt(
-                node,
-                &DeliveryCommand {
-                    delivery: &DeliveryId(original.delivery_id),
-                    command_id: "legacy-receipt",
-                    occurred_at: 7,
-                },
-                None,
-                DeliveryReceiptEvidence::PaneHandoff,
-            )
-            .await
-            .unwrap();
         let _new_subscription = connect("replacement-generation", true);
         let mut new_stream = before.connections.recover_deliveries(
             Arc::clone(&storage),
@@ -5018,6 +4946,28 @@ id = 'lead'
             projection.delivery_root(&candidate.delivery),
             Some(&candidate.delivery)
         );
+        *before.connections.recovery_clock.lock().unwrap() = Some(clock + Duration::from_secs(181));
+        let original = tokio::time::timeout(Duration::from_secs(15), new_stream.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(original.delivery_id, "delivery:original-reoffer");
+        assert_eq!(original.expected_session_id, binding.session_id);
+        before
+            .lifecycle
+            .record_delivery_receipt(
+                node,
+                &DeliveryCommand {
+                    delivery: &DeliveryId(original.delivery_id),
+                    command_id: "original-reoffer-receipt",
+                    occurred_at: 7,
+                },
+                None,
+                DeliveryReceiptEvidence::PaneHandoff,
+            )
+            .await
+            .unwrap();
         let events = storage.read_run_events(&run).await.unwrap();
         assert_eq!(
             events
@@ -5041,17 +4991,30 @@ async fn postgres_deferred_capacity_burst_recovers_once() {
 }
 
 #[tokio::test]
+#[ignore = "requires a disposable PostgreSQL service"]
+async fn postgres_task_reoffers_require_recovery_capability() {
+    let url = azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_WORKER_RECOVERY_URL").unwrap();
+    deferred_capacity_burst(&url, true, 7, false).await;
+}
+
+#[tokio::test]
 async fn replacement_server_discovers_unreserved_cancellation_notice() {
-    cancellation_notice_worker(true).await;
+    cancellation_notice_worker("sqlite://:memory:", true).await;
 }
 
 #[tokio::test]
 async fn cancellation_notice_is_deferred_for_an_older_worker() {
-    cancellation_notice_worker(false).await;
+    cancellation_notice_worker("sqlite://:memory:", false).await;
 }
 
-async fn cancellation_notice_worker(supported: bool) {
-    let database_url = "sqlite://:memory:";
+#[tokio::test]
+#[ignore = "requires a disposable PostgreSQL service"]
+async fn postgres_cancellation_notice_is_deferred_for_an_older_worker() {
+    let url = azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_WORKER_RECOVERY_URL").unwrap();
+    cancellation_notice_worker(&url, false).await;
+}
+
+async fn cancellation_notice_worker(database_url: &str, supported: bool) {
     use azami_application::{InitialSeating, RunCommand, SeatingCommand};
     use azami_formation::{
         FormationDefinition, RoleId, RunStart, SeatBinding, SeatingActor, SeatingChange, Task,
@@ -5069,32 +5032,18 @@ async fn cancellation_notice_worker(supported: bool) {
         WorkerTransport::new(
             Arc::clone(&storage),
             Duration::from_secs(30),
-            ServerCredentialLifetimes::resolve(None, None).unwrap(),
-            crate::config::TokenHashes {
-                client: None,
-                worker: None,
-            },
+            ServerCredentialLifetimes::resolve(None).unwrap(),
         )
     };
-    let node = "upgrade-redelivery-node";
-    let origin = "https://upgrade-redelivery.example";
-    let credential = digest("upgrade-redelivery-fixture");
-    assert!(
-        storage
-            .create_worker_pairing(node, origin, &[31; 32], Duration::from_secs(60))
-            .await
-            .unwrap()
-    );
-    assert_eq!(
-        storage
-            .redeem_worker_pairing(origin, &[31; 32], &credential)
-            .await
-            .unwrap(),
-        WorkerPairingOutcome::Enrolled(node.into())
-    );
+    let node = "h3-cancellation-node";
+    let origin = "https://cancellation-fixture.example";
+    let credential = digest("h3-cancellation-fixture");
+    azami_storage::test_fixtures::seed_enrolled_worker(&storage, node, origin, &credential)
+        .await
+        .unwrap();
 
     let before = make_transport();
-    let run = RunId("upgrade-redelivery-run".into());
+    let run = RunId("h3-cancellation-run".into());
     let member = MemberId("coordinator-member".into());
     let role = RoleId("lead".into());
     let binding = SeatBinding {
@@ -5110,7 +5059,7 @@ async fn cancellation_notice_worker(supported: bool) {
         .start_with_seating(
             &SeatingCommand {
                 run: &run,
-                command_id: "upgrade-redelivery-start",
+                command_id: "h3-cancellation-start",
                 occurred_at: 1,
                 actor: &operator,
             },
@@ -5199,6 +5148,7 @@ id = 'lead'
             WORKER_DELIVERY_REOFFER_CAPABILITY,
             WORKER_DELIVERY_OFFERS_CAPABILITY,
             WORKER_DELIVERY_INPUT_CAPABILITY,
+            WORKER_DELIVERY_RECEIPTS_CAPABILITY,
         ]
         .into_iter()
         .filter(|capability| {
@@ -5248,12 +5198,25 @@ id = 'lead'
         .unwrap();
 
     if !supported {
+        let before_refusal = storage.read_run_events(&run).await.unwrap();
         assert!(
             tokio::time::timeout(Duration::from_millis(100), recovery.next())
                 .await
                 .is_err()
         );
         let projection = after.lifecycle.load_run(&run).await.unwrap().unwrap();
+        let events = storage.read_run_events(&run).await.unwrap();
+        let added = events.strip_prefix(before_refusal.as_slice()).unwrap();
+        let [deferred] = added else {
+            panic!("only the reasoned cancellation deferral may be recorded");
+        };
+        assert!(matches!(
+            deferred.entry.event.transition,
+            azami_formation::RunTransition::DeferDelivery {
+                reason: azami_formation::DeliveryDeferralReason::WorkerCancellationUnsupported,
+                ..
+            }
+        ));
         assert_eq!(
             projection.cancellation_notice_summaries()[0].state,
             "worker_cancellation_unsupported"
@@ -5306,6 +5269,8 @@ id = 'lead'
         .unwrap()
         .unwrap();
     assert_eq!(offer.delivery_id, "delivery:cancel:cancel");
+    assert_eq!(offer.pane_id, binding.pane_id);
+    assert_eq!(offer.expected_session_id, binding.session_id);
     assert_eq!(
         offer.purpose.as_known(),
         Some(azami_protocol::azami::v1::DeliveryPurpose::TaskCancellation)
@@ -5365,22 +5330,27 @@ async fn prepared_write_and_revocation(storage: Storage) {
     let origin = origin_address.as_str();
     let worker_token = "shared-entry-commit-fixture";
     let credential = digest(worker_token);
-    storage
-        .create_worker_pairing("fixture-node", origin, &[11; 32], Duration::from_secs(30))
-        .await
-        .unwrap();
-    storage
-        .redeem_worker_pairing(origin, &[11; 32], &credential)
-        .await
-        .unwrap();
+    azami_storage::test_fixtures::seed_enrolled_worker(
+        &storage,
+        "fixture-node",
+        origin,
+        &credential,
+    )
+    .await
+    .unwrap();
+    let operator = digest("fixture-revoking-operator");
+    azami_storage::test_fixtures::seed_enrolled_client(
+        &storage,
+        "fixture-revoking-client",
+        &origin_address,
+        &operator,
+    )
+    .await
+    .unwrap();
     let transport = Arc::new(WorkerTransport::new(
         Arc::new(storage),
         Duration::from_secs(30),
-        ServerCredentialLifetimes::resolve(None, None).unwrap(),
-        crate::config::TokenHashes {
-            client: None,
-            worker: None,
-        },
+        ServerCredentialLifetimes::resolve(None).unwrap(),
     ));
     let binding = SeatBinding {
         node_id: "fixture-node".into(),
@@ -5560,14 +5530,10 @@ async fn prepared_write_and_revocation(storage: Storage) {
         .unwrap();
     let revoker = tokio::spawn({
         let transport = Arc::clone(&transport);
+        let revocation_origin = origin_address.clone();
         async move {
             transport
-                .revoke(
-                    &WorkerManagement::authorize(crate::worker_access::WorkerPrincipal::Operator)
-                        .unwrap(),
-                    "fixture-node",
-                    None,
-                )
+                .revoke_registered_worker("fixture-node", &revocation_origin, &operator)
                 .await
         }
     });
@@ -5753,26 +5719,23 @@ async fn rejected_worker_display_name_write_leaves_heartbeat_and_delivery_availa
     );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let origin = format!("http://{}", listener.local_addr().unwrap());
-    for (node, pairing, credential) in [
-        ("first-node", [71; 32], "fixture-first-worker"),
-        ("second-node", [72; 32], "fixture-second-worker"),
+    for (node, credential) in [
+        ("first-node", "fixture-first-worker"),
+        ("second-node", "fixture-second-worker"),
     ] {
-        assert!(
-            storage
-                .create_worker_pairing(node, &origin, &pairing, Duration::from_secs(60))
-                .await
-                .unwrap()
-        );
-        storage
-            .redeem_worker_pairing(&origin, &pairing, &digest(credential))
-            .await
-            .unwrap();
+        azami_storage::test_fixtures::seed_enrolled_worker(
+            &storage,
+            node,
+            &origin,
+            &digest(credential),
+        )
+        .await
+        .unwrap();
     }
     let transport = Arc::new(WorkerTransport::new(
         Arc::clone(&storage),
         Duration::from_secs(30),
-        ServerCredentialLifetimes::resolve(None, None).unwrap(),
-        crate::config::TokenHashes::default(),
+        ServerCredentialLifetimes::resolve(None).unwrap(),
     ));
     transport.connections.connect_generation(
         "second-node",
@@ -5883,5 +5846,787 @@ async fn rejected_worker_display_name_write_leaves_heartbeat_and_delivery_availa
             .unwrap(),
         delivery,
     );
+    server.abort();
+}
+
+// Seed the same registered credential as code enrollment, while the router
+// tests exercise Worker authentication independently of the enrollment RPCs.
+async fn enroll_handshake_fixture_worker(
+    storage: &Storage,
+    origin: &str,
+    key: &[u8; 32],
+    authority: [u8; 32],
+    bearer: &str,
+) -> String {
+    use azami_storage::code_enrollment::{
+        Decision, Lookup, Proof, Registry, Reply, Request, Scope, Start, State,
+    };
+
+    let requester = digest(&format!("fixture-requester-{bearer}"));
+    let candidates = || vec![(Scope::Worker, digest(bearer))];
+    let request = |operation| {
+        storage.code_enrollment(
+            Registry {
+                origin,
+                source: "local",
+                code_key: key,
+            },
+            operation,
+        )
+    };
+    let Reply::Started(started) = request(Request::Start(Start {
+        id: bearer,
+        requester,
+        candidates: candidates(),
+        label: None,
+        replacement: None,
+        current_worker: None,
+    }))
+    .await
+    .unwrap()
+    .unwrap() else {
+        panic!("expected a code enrollment attempt");
+    };
+    let Reply::Preview(preview) = request(Request::Preview {
+        authority,
+        code: started.code.as_deref().unwrap(),
+    })
+    .await
+    .unwrap()
+    .unwrap() else {
+        panic!("expected a Worker approval preview");
+    };
+    assert!(matches!(request(Request::Decide {
+        authority,
+        handle: &preview.handle,
+        decision: Decision::Approve(started.phrase.as_deref().unwrap()),
+    }).await.unwrap().unwrap(), Reply::Attempt(attempt) if attempt.state == State::Approved));
+    let Reply::Completed { attempt, .. } = request(Request::Complete(
+        Proof {
+            lookup: Lookup::Attempt(&started.attempt.id),
+            requester: Some(requester),
+        },
+        candidates(),
+    ))
+    .await
+    .unwrap()
+    .unwrap() else {
+        panic!("expected a completed Worker enrollment");
+    };
+    assert_eq!(attempt.state, State::Active);
+    attempt.effects.into_iter().next().unwrap().node_id.unwrap()
+}
+
+async fn subscribe_on_test_router(
+    http: &reqwest::Client,
+    origin: &str,
+    bearer: &str,
+    generation: Option<&str>,
+) -> reqwest::Response {
+    let request = SubscribeDeliveriesRequest {
+        connection_generation: generation.map(str::to_owned),
+        ..Default::default()
+    };
+    let bytes = connectrpc::codec::encode_proto(&request).unwrap();
+    http.post(format!(
+        "{origin}/azami.v1.WorkerService/SubscribeDeliveries"
+    ))
+    .bearer_auth(bearer)
+    .header("content-type", "application/connect+proto")
+    .header("connect-protocol-version", "1")
+    .body(connectrpc::envelope::Envelope::data(bytes).encode())
+    .send()
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn native_router_requires_all_capabilities_and_preserves_late_receipts() {
+    native_router_capability_contract("sqlite://:memory:").await;
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable PostgreSQL service supplied by CI"]
+async fn postgres_native_router_requires_all_capabilities_and_preserves_late_receipts() {
+    let url =
+        azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_NATIVE_CAPABILITIES_URL").unwrap();
+    native_router_capability_contract(&url).await;
+}
+
+async fn native_router_capability_contract(url: &str) {
+    use azami_application::{InitialSeating, RunCommand, SeatingCommand};
+    use azami_formation::{
+        FormationDefinition, RoleId, RunStart, RunTransition, SeatingActor, SeatingChange, Task,
+        TaskId,
+    };
+    use azami_protocol::{
+        WORKER_NATIVE_INPUT_CAPABILITIES,
+        azami::v1::{
+            BeginDeliveryInputResponse, DeliveryAction, DeliveryReceipt, HandshakeResponse,
+            ObservationSnapshot, RecordDeliveryReceiptResponse, WorkerHandshake,
+        },
+    };
+    use connectrpc::{
+        codec::{decode_proto, encode_proto},
+        envelope::Envelope,
+    };
+
+    let storage = Arc::new(
+        Storage::open_ledger(url, azami_storage::MigrationMode::Explicit)
+            .await
+            .unwrap(),
+    );
+    let _reader = storage.register_ledger_reader().await.unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let bearer = "fixture-native-router-enrolled-worker";
+    let authority = digest("fixture-handshake-bootstrap");
+    let key = [42; 32];
+    storage
+        .configure_enrollment_registry(Some(&authority), Some(&key), false)
+        .await
+        .unwrap();
+    let node = enroll_handshake_fixture_worker(&storage, &origin, &key, authority, bearer).await;
+    let transport = Arc::new(WorkerTransport::new(
+        Arc::clone(&storage),
+        Duration::from_secs(30),
+        ServerCredentialLifetimes::resolve(None).unwrap(),
+    ));
+    let router = Arc::clone(&transport).router(false);
+    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let http = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(4))
+        .build()
+        .unwrap();
+    let post = |rpc: &str| {
+        http.post(format!("{origin}/azami.v1.{rpc}"))
+            .bearer_auth(bearer)
+            .header("content-type", "application/proto")
+            .header("connect-protocol-version", "1")
+    };
+
+    let binding = SeatBinding {
+        node_id: node.clone(),
+        pane_id: "pane".into(),
+        session_id: "session".into(),
+    };
+    let run = RunId("run:native-router-fixture".into());
+    let role = RoleId("coordinator".into());
+    let member = MemberId("member".into());
+    transport.lifecycle.start_with_seating(
+        &SeatingCommand {
+            run: &run, command_id: "start-native-router", occurred_at: 1,
+            actor: &SeatingActor::Operator { operator_id: "fixture-operator".into() },
+        },
+        InitialSeating {
+            start: RunStart {
+                definition: FormationDefinition::from_toml(
+                    "version = 1\nid = 'native-router'\ncoordinator = 'coordinator'\n[[roles]]\nid = 'coordinator'\n"
+                ).unwrap(),
+                definition_digest: "fixture-digest".into(), azami_version: "0.0.3".into(),
+                policy_version: "1".into(), enrolled_create: None,
+            },
+            operator_id: "fixture-operator".into(), communication_tag: None, source_run: None,
+            seats: vec![SeatingChange::Add {
+                role: role.clone(), member: member.clone(), binding: binding.clone(),
+            }],
+        },
+        |_| true,
+    ).await.unwrap();
+    let coordinator = RunPrincipal::Member {
+        placement_event: None,
+        run: run.clone(),
+        member: member.clone(),
+        role,
+        binding: binding.clone(),
+    };
+    let connect = async |capabilities: Vec<&str>| {
+        let reply = post("HandshakeService/Handshake")
+            .body(
+                encode_proto(&HandshakeRequest {
+                    peer: PeerCompatibility {
+                        version: 1,
+                        minimum_supported_version: 1,
+                        capabilities: capabilities
+                            .into_iter()
+                            .chain([WORKER_CONNECTION_CAPABILITY, WORKER_OBSERVATIONS_CAPABILITY])
+                            .map(str::to_owned)
+                            .collect(),
+                        ..Default::default()
+                    }
+                    .into(),
+                    worker: WorkerHandshake {
+                        heartbeat_interval_ms: 500,
+                        ..Default::default()
+                    }
+                    .into(),
+                    ..Default::default()
+                })
+                .unwrap(),
+            )
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+        let reply: HandshakeResponse = decode_proto(&reply.bytes().await.unwrap()).unwrap();
+        let worker = reply
+            .worker
+            .into_option()
+            .expect("authenticated generation");
+        assert_eq!(worker.node_id, node);
+        let generation = worker.generation;
+        let stream = subscribe_on_test_router(&http, &origin, bearer, Some(&generation)).await;
+        assert_eq!(stream.status(), StatusCode::OK);
+        for (method, request) in [
+            (
+                "WorkerHeartbeat",
+                encode_proto(&WorkerHeartbeatRequest {
+                    connection_generation: generation.clone(),
+                    ..Default::default()
+                })
+                .unwrap(),
+            ),
+            (
+                "ReportObservations",
+                encode_proto(&ReportObservationsRequest {
+                    connection_generation: generation.clone(),
+                    sequence: 1,
+                    report: Some(report_observations_request::Report::Snapshot(Box::new(
+                        ObservationSnapshot {
+                            panes: vec![ObservedPane {
+                                pane_id: binding.pane_id.clone(),
+                                session: ObservedSession {
+                                    session_id: binding.session_id.clone(),
+                                    ..Default::default()
+                                }
+                                .into(),
+                                ..Default::default()
+                            }],
+                            ..Default::default()
+                        },
+                    ))),
+                    ..Default::default()
+                })
+                .unwrap(),
+            ),
+        ] {
+            post(&format!("WorkerService/{method}"))
+                .body(request)
+                .send()
+                .await
+                .unwrap()
+                .error_for_status()
+                .unwrap();
+        }
+        (generation, stream)
+    };
+    let issue = async |command_id: &str, legacy_generation: Option<&str>| {
+        let task = TaskId(format!("task:{command_id}"));
+        let mut reservation = None;
+        transport
+            .lifecycle
+            .create_task_with_fenced_delivery(
+                &RunCommand {
+                    run: &run,
+                    command_id,
+                    occurred_at: 2,
+                },
+                &coordinator,
+                Task {
+                    id: task.clone(),
+                    member: member.clone(),
+                    summary: "Check the fixture".into(),
+                    touching: Vec::new(),
+                    acceptance: vec!["Return the Result".into()],
+                },
+                |destination, previous| {
+                    if let Some(generation) = legacy_generation {
+                        return Ok((generation.to_owned(), false));
+                    }
+                    let next = transport
+                        .connections
+                        .reserve_task_offer(destination, previous)?;
+                    let result = (next.generation.clone(), true);
+                    reservation = Some(next);
+                    Ok(result)
+                },
+            )
+            .await
+            .unwrap();
+        if let Some(reservation) = reservation {
+            let offer = crate::run_commands::task_offer(
+                &run,
+                command_id,
+                &task.0,
+                &member.0,
+                &binding,
+                "Check the fixture".into(),
+            );
+            assert!(matches!(
+                transport
+                    .connections
+                    .dispatch_task_offer(&transport.lifecycle, reservation, offer)
+                    .await,
+                super::registry::TaskOfferDispatch::Queued
+            ));
+        }
+        DeliveryId(format!("delivery:{command_id}"))
+    };
+
+    let (original_generation, mut native_stream) =
+        connect(WORKER_NATIVE_INPUT_CAPABILITIES.to_vec()).await;
+    let mut frames = Vec::new();
+    for command in ["router-admitted", "router-pending"] {
+        let delivery = issue(command, None).await;
+        let offer = loop {
+            let mut bytes = axum::body::Bytes::copy_from_slice(&frames);
+            if let Some(frame) = Envelope::decode_bytes_with_limit(&mut bytes, 1024 * 1024).unwrap()
+            {
+                assert!(!frame.is_end_stream());
+                frames = bytes.to_vec();
+                break decode_proto::<Delivery>(&frame.data).unwrap();
+            }
+            frames.extend(
+                native_stream
+                    .chunk()
+                    .await
+                    .unwrap()
+                    .expect("an input-capable offer"),
+            );
+        };
+        assert_eq!(offer.delivery_id, delivery.0);
+        assert_eq!(offer.action.as_known(), Some(DeliveryAction::FencedHandOff));
+        let projection = transport.lifecycle.load_run(&run).await.unwrap().unwrap();
+        assert_eq!(
+            projection.fenced_delivery_generation(&delivery),
+            Some(original_generation.as_str())
+        );
+    }
+    let admitted = DeliveryId("delivery:router-admitted".into());
+    let pending = DeliveryId("delivery:router-pending".into());
+    let token_digest = [7; 32];
+    let bind_request = |delivery: &DeliveryId, generation: &str| BindDeliverySessionRequest {
+        command_id: format!("bind:{}", delivery.0),
+        delivery_id: delivery.0.clone(),
+        session_id: binding.session_id.clone(),
+        native_session_id: Some("native-session".into()),
+        token_digest: token_digest.to_vec(),
+        connection_generation: generation.into(),
+        ..Default::default()
+    };
+    let bind = post("WorkerService/BindDeliverySession")
+        .body(encode_proto(&bind_request(&admitted, &original_generation)).unwrap())
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    let bind: BindDeliverySessionResponse = decode_proto(&bind.bytes().await.unwrap()).unwrap();
+    assert!(!bind.event_id.is_empty());
+    let begin = |delivery: &DeliveryId, generation: &str, event: &str| {
+        post("WorkerService/BeginDeliveryInput")
+            .body(
+                encode_proto(&BeginDeliveryInputRequest {
+                    delivery_id: delivery.0.clone(),
+                    expected_session_id: binding.session_id.clone(),
+                    connection_generation: generation.into(),
+                    bind_event_id: event.to_owned(),
+                    ..Default::default()
+                })
+                .unwrap(),
+            )
+            .send()
+    };
+    let reply = begin(&admitted, &original_generation, &bind.event_id)
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    let reply: BeginDeliveryInputResponse = decode_proto(&reply.bytes().await.unwrap()).unwrap();
+    assert!(!reply.admission_event_id.is_empty());
+
+    let legacy = issue("router-unfenced", Some(&original_generation)).await;
+    let legacy_bind = post("WorkerService/BindDeliverySession")
+        .body(encode_proto(&bind_request(&legacy, &original_generation)).unwrap())
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    let legacy_bind: BindDeliverySessionResponse =
+        decode_proto(&legacy_bind.bytes().await.unwrap()).unwrap();
+    let history = storage.read_run_events(&run).await.unwrap();
+    let refusal = begin(&legacy, &original_generation, &legacy_bind.event_id)
+        .await
+        .unwrap();
+    assert_eq!(refusal.status(), StatusCode::BAD_REQUEST);
+    let error: serde_json::Value = serde_json::from_slice(&refusal.bytes().await.unwrap()).unwrap();
+    assert_eq!(error["code"], "failed_precondition");
+    assert_eq!(
+        error["message"],
+        LedgerError::DeliveryTransition(
+            azami_formation::TransitionError::DeliveryOfferGenerationMismatch
+        )
+        .code()
+    );
+    assert_eq!(storage.read_run_events(&run).await.unwrap(), history);
+
+    // The unadmitted offer would be eligible for a fenced reoffer to a
+    // capable replacement. Capture the Ledger before any new handshake.
+    let before_reconnect = history;
+    let assert_pending = async |replacement: &str| {
+        let current = transport.lifecycle.load_run(&run).await.unwrap().unwrap();
+        assert_eq!(
+            current.fenced_delivery_generation(&pending),
+            Some(original_generation.as_str())
+        );
+        assert_eq!(
+            current.delivery_reoffer_target_for(&pending, replacement),
+            Some((&binding, original_generation.as_str())),
+        );
+    };
+    let expect_refusal = async |reply: reqwest::Response, message: &str| {
+        assert_eq!(reply.status(), StatusCode::BAD_REQUEST);
+        let error: serde_json::Value =
+            serde_json::from_slice(&reply.bytes().await.unwrap()).unwrap();
+        assert_eq!(
+            error["code"],
+            connectrpc::ErrorCode::FailedPrecondition.as_str()
+        );
+        assert_eq!(error["message"], message);
+    };
+    drop(native_stream);
+
+    for missing in WORKER_NATIVE_INPUT_CAPABILITIES {
+        let capabilities = WORKER_NATIVE_INPUT_CAPABILITIES
+            .into_iter()
+            .filter(|given| *given != missing)
+            .collect();
+        let (generation, mut stream) = connect(capabilities).await;
+        assert_ne!(generation, original_generation);
+        assert_pending(&generation).await;
+        assert!(
+            matches!(
+                transport.connections.reserve_task_offer(&binding, None),
+                Err(DeliveryDeferralReason::WorkerIncompatible)
+            ),
+            "{missing}"
+        );
+        expect_refusal(
+            begin(&pending, &generation, &bind.event_id).await.unwrap(),
+            "Worker Delivery input capability required",
+        )
+        .await;
+        if missing == WORKER_DELIVERY_RECEIPTS_CAPABILITY {
+            let reply = post("WorkerService/BindDeliverySession")
+                .body(encode_proto(&bind_request(&pending, &generation)).unwrap())
+                .send()
+                .await
+                .unwrap();
+            expect_refusal(reply, "worker_delivery_receipts_unsupported").await;
+        }
+        assert!(
+            tokio::time::timeout(Duration::from_millis(50), stream.chunk())
+                .await
+                .is_err(),
+            "common Subscribe should remain open without an offer when missing {missing}"
+        );
+        assert_eq!(
+            storage.read_run_events(&run).await.unwrap(),
+            before_reconnect,
+            "{missing}"
+        );
+    }
+
+    let (receipt_generation, mut receipt_stream) =
+        connect(vec![WORKER_DELIVERY_RECEIPTS_CAPABILITY]).await;
+    assert_pending(&receipt_generation).await;
+    assert!(
+        tokio::time::timeout(Duration::from_millis(50), receipt_stream.chunk())
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        storage.read_run_events(&run).await.unwrap(),
+        before_reconnect
+    );
+    let late = || {
+        post("WorkerService/RecordDeliveryReceipt")
+            .body(
+                encode_proto(&RecordDeliveryReceiptRequest {
+                    command_id: "fixture-late-receipt".into(),
+                    connection_generation: Some(receipt_generation.clone()),
+                    require_input_admission: true,
+                    receipt: DeliveryReceipt {
+                        delivery_id: admitted.0.clone(),
+                        stage: ReceiptStage::TurnStarted.into(),
+                        source: ReceiptSource::AgentHook.into(),
+                        ..Default::default()
+                    }
+                    .into(),
+                    hook_evidence: azami_protocol::azami::v1::DeliveryHookEvidence {
+                        session_id: "native-session".into(),
+                        token_digest: token_digest.to_vec(),
+                        ..Default::default()
+                    }
+                    .into(),
+                    ..Default::default()
+                })
+                .unwrap(),
+            )
+            .send()
+    };
+    let first: RecordDeliveryReceiptResponse = decode_proto(
+        &late()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .bytes()
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    let replay: RecordDeliveryReceiptResponse = decode_proto(
+        &late()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .bytes()
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(first.event_id, replay.event_id);
+    let after_late = storage.read_run_events(&run).await.unwrap();
+    assert_eq!(
+        &after_late[..before_reconnect.len()],
+        before_reconnect.as_slice()
+    );
+    let [event] = &after_late[before_reconnect.len()..] else {
+        panic!("expected exactly one late Receipt Event");
+    };
+    assert_eq!(
+        event.entry.command_id.as_deref(),
+        Some("fixture-late-receipt")
+    );
+    assert_eq!(event.entry.event_id, first.event_id);
+    assert!(matches!(&event.entry.event.transition,
+        RunTransition::RecordDeliveryReceipt { delivery, .. } if delivery == &admitted));
+    assert_pending(&receipt_generation).await;
+
+    issue("router-manual", None).await;
+    let current = transport.lifecycle.load_run(&run).await.unwrap().unwrap();
+    assert!(current.task(&TaskId("task:router-manual".into())).is_some());
+    let manual = storage.read_run_events(&run).await.unwrap();
+    assert!(manual[after_late.len()..].iter().all(|event| !matches!(
+        event.entry.event.transition,
+        RunTransition::ReserveFencedDeliveryOffer { .. }
+            | RunTransition::ReserveDeliveryOffer { .. }
+    )));
+    drop(receipt_stream);
+    server.abort();
+    assert!(server.await.unwrap_err().is_cancelled());
+}
+
+#[tokio::test]
+async fn sqlite_baseline_accepts_worker_modes_without_observations() {
+    baseline_accepts_worker_modes_without_observations("sqlite://:memory:").await;
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable PostgreSQL service supplied by CI"]
+async fn postgres_baseline_accepts_worker_modes_without_observations() {
+    let url = azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_WORKER_HANDSHAKE_URL").unwrap();
+    baseline_accepts_worker_modes_without_observations(&url).await;
+    delivery_worker_rpc(DeliveryWorkerRpcCase::Receipt, &url).await;
+}
+
+async fn baseline_accepts_worker_modes_without_observations(url: &str) {
+    use azami_protocol::azami::v1::{HandshakeResponse, WorkerHandshake};
+    use connectrpc::{
+        codec::{decode_proto, encode_proto},
+        envelope::Envelope,
+    };
+
+    let storage = Arc::new(
+        Storage::open_ledger(url, azami_storage::MigrationMode::Explicit)
+            .await
+            .unwrap(),
+    );
+    let _reader = storage.register_ledger_reader().await.unwrap();
+    let authority = digest("fixture-handshake-bootstrap");
+    let key = [42; 32];
+    storage
+        .configure_enrollment_registry(Some(&authority), Some(&key), false)
+        .await
+        .unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let transport = Arc::new(WorkerTransport::new(
+        Arc::clone(&storage),
+        Duration::from_secs(30),
+        ServerCredentialLifetimes::resolve(None).unwrap(),
+    ));
+    let router = Arc::clone(&transport).router(false);
+    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let http = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(4))
+        .build()
+        .unwrap();
+
+    for (suffix, operating_system, optional) in [
+        ("generation", "windows", None),
+        (
+            "no-observation",
+            "linux",
+            Some(WORKER_DELIVERY_RECEIPTS_CAPABILITY),
+        ),
+    ] {
+        let uuid = uuid::Uuid::new_v4().simple().to_string();
+        let bearer = format!("baseline-{suffix}-{uuid}");
+        let node =
+            enroll_handshake_fixture_worker(&storage, &origin, &key, authority, &bearer).await;
+        let post = |method: &str| {
+            http.post(format!("{origin}/azami.v1.{method}"))
+                .bearer_auth(&bearer)
+                .header("content-type", "application/proto")
+                .header("connect-protocol-version", "1")
+        };
+
+        let mut request = HandshakeRequest {
+            peer: PeerCompatibility {
+                version: 1,
+                minimum_supported_version: 1,
+                capabilities: optional.into_iter().map(str::to_owned).collect(),
+                ..Default::default()
+            }
+            .into(),
+            worker: WorkerHandshake {
+                heartbeat_interval_ms: 500,
+                resources: WorkerResources {
+                    operating_system: Some(operating_system.into()),
+                    ..Default::default()
+                }
+                .into(),
+                ..Default::default()
+            }
+            .into(),
+            ..Default::default()
+        };
+        let handshake = |request: &HandshakeRequest| {
+            post("HandshakeService/Handshake")
+                .body(encode_proto(request).unwrap())
+                .send()
+        };
+
+        let reply = handshake(&request).await.unwrap();
+        assert_eq!(reply.status(), StatusCode::OK);
+        let reply: HandshakeResponse = decode_proto(&reply.bytes().await.unwrap()).unwrap();
+        let Some(handshake_response::Outcome::Rejection(rejection)) = reply.outcome else {
+            panic!("a Worker missing the connection capability must be rejected");
+        };
+        assert_eq!(
+            rejection.code.as_known(),
+            Some(handshake_rejection::Code::IncompatibleVersion)
+        );
+        assert_eq!(rejection.next_command, "azami update");
+        assert!(reply.worker.is_unset());
+        assert!(
+            transport
+                .connections
+                .with_active_projection(&node, |_, _| ())
+                .is_none()
+        );
+
+        request
+            .peer
+            .as_option_mut()
+            .expect("peer")
+            .capabilities
+            .insert(0, WORKER_CONNECTION_CAPABILITY.to_owned());
+        let reply = handshake(&request)
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+        let reply: HandshakeResponse = decode_proto(&reply.bytes().await.unwrap()).unwrap();
+        let worker = reply.worker.into_option().unwrap();
+        assert_eq!(worker.node_id, node);
+        assert!(!worker.generation.is_empty());
+
+        post("WorkerService/WorkerHeartbeat")
+            .body(
+                encode_proto(&WorkerHeartbeatRequest {
+                    connection_generation: worker.generation.clone(),
+                    ..Default::default()
+                })
+                .unwrap(),
+            )
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+        let reply = subscribe_on_test_router(&http, &origin, &bearer, None).await;
+        assert_eq!(reply.status(), StatusCode::OK);
+        let mut body = reply.bytes().await.unwrap();
+        let size = body.len();
+        let terminal = Envelope::decode_bytes_with_limit(&mut body, size)
+            .unwrap()
+            .expect("one terminal envelope");
+        assert!(terminal.is_end_stream());
+        assert!(body.is_empty(), "no Delivery frames should be returned");
+        let error: serde_json::Value = serde_json::from_slice(&terminal.data).unwrap();
+        assert_eq!(
+            error["error"]["code"],
+            connectrpc::ErrorCode::FailedPrecondition.as_str()
+        );
+
+        let observation = post("WorkerService/ReportObservations")
+            .body(
+                encode_proto(&ReportObservationsRequest {
+                    connection_generation: worker.generation.clone(),
+                    sequence: 1,
+                    report: Some(report_observations_request::Report::Snapshot(Box::default())),
+                    ..Default::default()
+                })
+                .unwrap(),
+            )
+            .send()
+            .await
+            .unwrap();
+        assert!(!observation.status().is_success());
+        assert!(
+            observation
+                .text()
+                .await
+                .unwrap()
+                .contains("worker_observations_unsupported")
+        );
+        if operating_system == "linux" {
+            let stream =
+                subscribe_on_test_router(&http, &origin, &bearer, Some(&worker.generation)).await;
+            assert_eq!(stream.status(), StatusCode::OK);
+            post("WorkerService/WorkerHeartbeat")
+                .body(
+                    encode_proto(&WorkerHeartbeatRequest {
+                        connection_generation: worker.generation.clone(),
+                        ..Default::default()
+                    })
+                    .unwrap(),
+                )
+                .send()
+                .await
+                .unwrap()
+                .error_for_status()
+                .unwrap();
+            drop(stream);
+        }
+    }
     server.abort();
 }

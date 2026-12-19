@@ -84,35 +84,23 @@ pub struct ServerConfig {
 #[derive(Debug, Clone, Copy)]
 pub struct ServerCredentialLifetimes {
     member_credential: Duration,
-    worker_pairing_link: Duration,
 }
 
 impl ServerCredentialLifetimes {
     /// Apply deployment overrides within the supported bounds.
-    pub fn resolve(
-        member_credential_ttl_ms: Option<u64>,
-        worker_pairing_link_ttl_ms: Option<u64>,
-    ) -> Option<Self> {
+    pub fn resolve(member_credential_ttl_ms: Option<u64>) -> Option<Self> {
         const MAX_LIFETIME_MS: u64 = 7_200_000;
         let member_credential = member_credential_ttl_ms.unwrap_or(1_800_000);
-        let worker_pairing_link = worker_pairing_link_ttl_ms.unwrap_or(1_200_000);
-        if !(1..=MAX_LIFETIME_MS).contains(&member_credential)
-            || !(1..=MAX_LIFETIME_MS).contains(&worker_pairing_link)
-        {
+        if !(1..=MAX_LIFETIME_MS).contains(&member_credential) {
             return None;
         }
         Some(Self {
             member_credential: Duration::from_millis(member_credential),
-            worker_pairing_link: Duration::from_millis(worker_pairing_link),
         })
     }
 
     pub fn member_credential(self) -> Duration {
         self.member_credential
-    }
-
-    pub fn worker_pairing_link(self) -> Duration {
-        self.worker_pairing_link
     }
 }
 
@@ -276,6 +264,14 @@ pub(crate) fn is_public_origin(origin: &Url) -> bool {
     azami_origin::parse(origin.as_str()).is_ok()
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EnrollmentAdminConfig {
+    pub runtime_directory: PathBuf,
+    pub https_origin: String,
+    pub bootstrap_sha256: String,
+}
+
 /// Unversioned settings shared by legacy server files and explicit deployments.
 /// Only an explicit deployment can supply credential lifetimes and the Worker lease.
 #[derive(Default, Deserialize)]
@@ -289,6 +285,7 @@ pub struct ServerFileConfig {
     pub tls_ca: Option<PathBuf>,
     pub client_token_sha256: Option<String>,
     pub worker_token_sha256: Option<String>,
+    pub enrollment_admin: Option<Box<EnrollmentAdminConfig>>,
     pub enrollment_code_key: Option<String>,
     pub enrollment_recovery_required: Option<bool>,
     pub member_credential_ttl_ms: Option<u64>,
@@ -309,7 +306,8 @@ impl std::fmt::Debug for ServerFileConfig {
 
 impl ServerFileConfig {
     pub(crate) fn has_deployment_settings(&self) -> bool {
-        self.enrollment_code_key.is_some()
+        self.enrollment_admin.is_some()
+            || self.enrollment_code_key.is_some()
             || self.enrollment_recovery_required.is_some()
             || self.member_credential_ttl_ms.is_some()
             || self.formation_entry_capacity.is_some()

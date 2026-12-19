@@ -22,6 +22,7 @@ async fn loads_a_run_from_stored_start_and_seating_events() {
     );
     let storage = Arc::new(Storage::connect(&url).await.unwrap());
     storage.migrate(MigrationMode::Explicit).await.unwrap();
+    let _reader = storage.register_ledger_reader().await.unwrap();
     let lifecycle = RunLifecycle::new(Arc::clone(&storage));
     let run = RunId("run-1".into());
     let role = RoleId("coordinator".into());
@@ -40,21 +41,37 @@ async fn loads_a_run_from_stored_start_and_seating_events() {
         policy_version: "1".into(),
         enrolled_create: None,
     };
-    for (event_id, transition) in [
-        ("start", RunTransition::Start(start.clone())),
-        (
-            "seat",
-            RunTransition::SeatMember {
-                member: member.clone(),
-                role: role.clone(),
+    let actor = azami_formation::SeatingActor::Operator {
+        operator_id: "fixture".into(),
+    };
+    let binding = SeatBinding {
+        node_id: "fixture-node".into(),
+        pane_id: "fixture-pane".into(),
+        session_id: "fixture-session".into(),
+    };
+    lifecycle
+        .start_with_seating(
+            &azami_storage::SeatingCommand {
+                run: &run,
+                command_id: "start",
+                occurred_at: 0,
+                actor: &actor,
             },
-        ),
-    ] {
-        storage
-            .append_run_event(&event(&run, event_id, transition))
-            .await
-            .unwrap();
-    }
+            azami_application::InitialSeating {
+                start: start.clone(),
+                operator_id: "fixture".into(),
+                communication_tag: None,
+                source_run: None,
+                seats: vec![azami_formation::SeatingChange::Add {
+                    role: role.clone(),
+                    member: member.clone(),
+                    binding,
+                }],
+            },
+            |_| true,
+        )
+        .await
+        .unwrap();
 
     let projection = lifecycle.load_run(&run).await.unwrap().unwrap();
     assert_eq!(projection.id(), &run);
@@ -62,12 +79,22 @@ async fn loads_a_run_from_stored_start_and_seating_events() {
     assert_eq!(projection.occupant(&role), Some(&member));
 
     let incomplete_run = RunId("incomplete-run".into());
-    storage
-        .append_run_event(&event(
-            &incomplete_run,
-            "orphan-seat",
-            RunTransition::SeatMember { member, role },
-        ))
+    let mut orphan = event(
+        &incomplete_run,
+        "orphan-seat",
+        RunTransition::IssueTask {
+            by: member.clone(),
+            task: azami_formation::Task {
+                id: azami_formation::TaskId("orphan".into()),
+                member,
+                summary: "Read the orphan Task".into(),
+                touching: vec![],
+                acceptance: vec![],
+            },
+        },
+    );
+    orphan.command_id = None;
+    azami_storage::test_fixtures::seed_unkeyed_event(&storage, &orphan)
         .await
         .unwrap();
     assert!(matches!(
@@ -83,7 +110,7 @@ fn event(run: &RunId, id: &str, transition: RunTransition) -> NewLedgerEvent {
         source_at: None,
         actor: LedgerActor::default(),
         node_id: None,
-        command_id: None,
+        command_id: Some(id.into()),
         causation_id: None,
         event: RunEvent {
             run: run.clone(),
@@ -471,7 +498,7 @@ async fn commits_initial_seats_and_rejects_a_stale_plan() {
     }];
     let before_work = applied.projection.seating_revision(&transfer);
     storage
-        .append_run_event(&event(
+        .append_run_command(&[event(
             &run,
             "issue-work",
             RunTransition::IssueTask {
@@ -484,7 +511,7 @@ async fn commits_initial_seats_and_rejects_a_stale_plan() {
                     acceptance: vec!["Record the result".into()],
                 },
             },
-        ))
+        )])
         .await
         .unwrap();
     let with_work = lifecycle.load_run(&run).await.unwrap().unwrap();
@@ -690,12 +717,13 @@ async fn reopens_the_run_and_retries_commands_after_losing_the_assignment_reply(
     };
     let result_id = ReportId("result".into());
     let result = lifecycle
-        .report(
+        .report_with_body(
             &report,
             &reviewer_principal,
             &task.id,
             result_id.clone(),
             ReportKind::Result,
+            "Fixture report",
         )
         .await
         .unwrap();
@@ -719,7 +747,10 @@ async fn reopens_the_run_and_retries_commands_after_losing_the_assignment_reply(
     close.occurred_at = 4;
     close.actor.member = Some(leader);
     // Coordinator acceptance currently enters this fixture at the ledger boundary.
-    storage.append_run_event(&close).await.unwrap();
+    storage
+        .append_run_command(std::slice::from_ref(&close))
+        .await
+        .unwrap();
     let reader = storage.register_ledger_reader().await.unwrap();
     let ended = lifecycle.end(&end, &leader_principal).await.unwrap();
     assert!(ended.projection.is_ended());
@@ -739,12 +770,13 @@ async fn reopens_the_run_and_retries_commands_after_losing_the_assignment_reply(
     );
     assert_eq!(
         lifecycle
-            .report(
+            .report_with_body(
                 &report,
                 &reviewer_principal,
                 &task.id,
                 result_id,
-                ReportKind::Result
+                ReportKind::Result,
+                "Fixture report"
             )
             .await
             .unwrap(),

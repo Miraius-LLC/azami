@@ -720,7 +720,7 @@ async fn serve_connection(
                 match queued.take() {
                     Some(offer) => Ok(Some(offer)),
                     None => match subscription.as_mut() {
-                        Some(subscription) => receive_compatible_offer(subscription).await,
+                        Some(subscription) => receive_negotiated_offer(worker, subscription).await,
                         None => pending().await,
                     },
                 }
@@ -732,7 +732,7 @@ async fn serve_connection(
             Err(error) => break Err(error),
         };
         if !worker.supports_delivery_input() {
-            if offer.action.as_known() == Some(DeliveryAction::HandOff)
+            if offer.action.as_known() == Some(DeliveryAction::FencedHandOff)
                 && let Err(error) = defer_unroutable_offer(worker, offer).await
             {
                 break Err(error);
@@ -753,7 +753,7 @@ async fn serve_connection(
         };
         let interrupted = supervise_delivery(
             async || match subscription.as_mut() {
-                Some(subscription) => receive_compatible_offer(subscription).await,
+                Some(subscription) => receive_negotiated_offer(worker, subscription).await,
                 None => pending().await,
             },
             |offer| defer_capacity_offer(worker, offer),
@@ -765,7 +765,7 @@ async fn serve_connection(
         .await;
         match interrupted {
             DeliveryStep::Completed(Ok(())) => {}
-            DeliveryStep::Completed(Err(error)) if delivery_refused(&error) => {
+            DeliveryStep::Completed(Err(error)) if offer_refused(&error) => {
                 emit(
                     Priority::Routine,
                     format_args!("Delivery rejected: {error}"),
@@ -797,7 +797,7 @@ async fn serve_connection(
                         );
                         delivery
                             .or_else(|error| {
-                                if delivery_refused(&error) {
+                                if offer_refused(&error) {
                                     Ok(())
                                 } else {
                                     Err(error)
@@ -1249,6 +1249,35 @@ async fn receive_compatible_offer(
     Ok(None)
 }
 
+async fn receive_negotiated_offer(
+    worker: &ConnectedWorker,
+    subscription: &mut DeliverySubscription,
+) -> Result<Option<Delivery>, ClientError> {
+    while let Some(offer) = receive_compatible_offer(subscription).await? {
+        let required = match (offer.action.as_known(), offer.purpose.as_known()) {
+            (Some(DeliveryAction::CheckRecovery), _) if !worker.supports_delivery_recovery() => {
+                "Delivery recovery"
+            }
+            (Some(action), Some(DeliveryPurpose::TaskCancellation))
+                if action != DeliveryAction::Reconcile
+                    && !worker.supports_cancellation_notices() =>
+            {
+                "Task cancellation notices"
+            }
+            _ => return Ok(Some(offer)),
+        };
+        emit(
+            Priority::Routine,
+            format_args!("Delivery offer rejected: missing negotiated capability {required}"),
+        );
+    }
+    Ok(None)
+}
+
+fn offer_refused(error: &ClientError) -> bool {
+    *error == ClientError::DeliveryPayloadSizeUnsupported || delivery_refused(error)
+}
+
 fn is_message_notice_offer(offer: &Delivery) -> bool {
     offer.purpose.as_known() == Some(DeliveryPurpose::TeamMessage)
 }
@@ -1339,7 +1368,7 @@ fn interrupted_delivery_result(
     completed: Result<(), ClientError>,
 ) -> Result<(), ClientError> {
     if interruption.is_err_and(should_reconnect)
-        && completed.is_err_and(|error| !should_reconnect(error) && !delivery_refused(&error))
+        && completed.is_err_and(|error| !should_reconnect(error) && !offer_refused(&error))
     {
         return completed;
     }

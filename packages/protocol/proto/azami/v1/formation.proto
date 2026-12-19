@@ -23,15 +23,6 @@ service HandshakeService {
   rpc Handshake(HandshakeRequest) returns (HandshakeResponse);
 }
 
-// Exchanges a scoped pairing input for a protected credential.
-// Advertised as auth.enrollment.
-service EnrollmentService {
-  // A negotiated caller presents the pairing input as an Authorization bearer.
-  // A successful response carries the new credential in the sensitive
-  // Azami-Enrollment-Credential response header. Redact both headers.
-  rpc Enroll(EnrollRequest) returns (EnrollResponse);
-}
-
 // Streams Deliveries to Workers and accepts Receipts and observations.
 service WorkerService {
   // Open an outbound subscription from a Worker to the server.
@@ -332,38 +323,6 @@ enum EnrollmentScope {
   ENROLLMENT_SCOPE_WORKER = 2;
 }
 
-message EnrollRequest {
-  // The server validates this requested scope against the pairing input.
-  EnrollmentScope scope = 1;
-}
-
-message EnrollResponse {
-  oneof outcome {
-    Enrollment enrolled = 1;
-    EnrollmentRejection rejection = 2;
-  }
-}
-
-message Enrollment {
-  // The scope granted by the server.
-  EnrollmentScope scope = 1;
-
-  // Stable server-assigned Node ID. Present only for Worker enrollment.
-  optional string node_id = 2;
-}
-
-message EnrollmentRejection {
-  enum Code {
-    CODE_UNSPECIFIED = 0;
-    CODE_PAIRING_INVALID = 1;
-    CODE_PAIRING_EXPIRED = 2;
-    CODE_PAIRING_REVOKED = 3;
-    CODE_SCOPE_MISMATCH = 4;
-  }
-
-  Code code = 1;
-}
-
 // Compatibility information sent by a client or Worker before any other RPC.
 message HandshakeRequest {
   // The caller's supported version range and advertised capabilities.
@@ -626,7 +585,7 @@ enum DeliveryAction {
   // No action is specified. Leave the Message untouched.
   DELIVERY_ACTION_UNSPECIFIED = 0;
 
-  // Hand off a Message whose pane handoff has not occurred.
+  // Historical handoff without a wire indication of a committed fence.
   DELIVERY_ACTION_HAND_OFF = 1;
 
   // Look for evidence about the prior handoff without injecting the Message.
@@ -634,6 +593,9 @@ enum DeliveryAction {
 
   // Read native readiness without binding or submitting any input.
   DELIVERY_ACTION_CHECK_RECOVERY = 3;
+
+  // Hand off input after committing a reservation for this connection generation.
+  DELIVERY_ACTION_FENCED_HAND_OFF = 4;
 }
 
 // A server-managed handoff of an Assignment Message to an existing pane.

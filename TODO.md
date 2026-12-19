@@ -31,7 +31,22 @@ The [release roadmap](docs/roadmap/v0-0-3.md) gives the scope and order.
    people use the Azami workflow without workarounds and record the outcome.
    Record any issue that prevented completing the day.
 
+### Release work
+
+- [ ] Close when a standard Windows user can install Azami through WinGet and complete a Member Task with the native Worker.
+  [Windows Worker checks](openspec/changes/support-native-windows-worker/tasks.md) · [ADR 0016](docs/adr/0016-native-windows-worker.md)
+- [ ] Close when a macOS Antigravity Member can list Tasks and submit a Result from an Azami-owned conversation.
+  [Antigravity checks](openspec/changes/support-antigravity-manual-members/tasks.md) · [Owned Member checks](openspec/changes/own-member-sessions/tasks.md)
+- [ ] Close when Codex Members use Azami-owned conversations on macOS and Windows and stock Codex seats are retired.
+  [Owned Member checks](openspec/changes/own-member-sessions/tasks.md) · [ADR 0017](docs/adr/0017-own-member-sessions.md)
+- [ ] Close when the [fresh-Ledger release cutover](docs/operations/upgrade-v0-0-3.md) verifies the new destination, matching builds, and code enrollment on the new origin.
+- [ ] Close when the [local compatibility cleanup](docs/reviews/compat-cleanup-stage-2-plan.md#retain-and-why) can retire old Delivery markers, managed Worker host/child protocols, hook execution, and service definitions after draining old Workers and pending Receipts.
+- [ ] Close when existing unversioned global TOML is migrated with the same effective settings and unmigrated files receive an actionable diagnostic. See [configuration migration](docs/configuration.md#migrate-unversioned-global-toml).
+- [ ] Close when v0.0.3 ships stock Claude Code seats with the documented [conversation-switch limits](openspec/changes/fence-claude-conversation-attachments/design.md) and recovery steps.
+
 ## Later releases
+
+- [ ] Close when the v0.0.3 stable tag becomes the plugin compatibility baseline and the temporary [comparison override](docs/release.md) is removed.
 
 - [ ] Track zbus 6 support in the Linux Secret Service provider. Close when the provider moves to zbus 6 and the three RustSec ignores can be removed.
 - [ ] Record live acceptance for `azami setup` and approval-code registration
@@ -41,25 +56,10 @@ The [release roadmap](docs/roadmap/v0-0-3.md) gives the scope and order.
   installation in a live systemd user session. Close when these checks, an
   upgrade between two packaged builds, and a person completing the flow on
   a new machine all succeed without manual recovery.
-- [ ] Retire legacy pairing input in two releases. Release N makes approval
-  codes the default and keeps issuing and redeeming pairing input. Remove the
-  legacy path in N+1 after the Server, Workers, and CLIs have upgraded and
-  unused inputs have expired or been revoked. Follow
-  [ADR 0003](docs/adr/0003-protocol-transport-and-auth.md#rpc-and-request-retirement).
-- [ ] Retire legacy `member rebind` targets in two releases. In release N,
-  issue eight-digit references and keep accepting coordinator `rebind-v1-…`
-  and Operator `rebind-owner-v1-…` targets. After the Server, Workers, and
-  all CLIs have upgraded to N, remove the legacy target formats in N+1.
-  Verify that successful recoveries can still be reconciled by Command ID.
-  Follow [ADR 0003](docs/adr/0003-protocol-transport-and-auth.md#rpc-and-request-retirement).
 - [ ] Revisit automatic seat moves for Claude Code background sessions when
   a provider can prove their terminal attachment.
 - [ ] Restart an exited Codex pane from outside. Close when Codex matches
   `member restart --fresh` for Claude Code without pane input.
-- [ ] Verify `operator save` from a normal macOS login terminal. An isolated
-  Keychain covers creation and replacement, and refusal diagnostics identify
-  the stage, OSStatus, and reason. Close after saving and selecting the
-  credential from the Operator's normal terminal.
 - [ ] Report the Herdr popup border gap with wide characters upstream.
   Close when Herdr fixes it or the report is answered.
 - [ ] Qualify automatic Delivery to an owned Codex conversation. Close
@@ -78,11 +78,6 @@ The [release roadmap](docs/roadmap/v0-0-3.md) gives the scope and order.
 - [ ] Revisit [additional metrics](docs/architecture/metrics.md) and
   [monitoring views](docs/architecture/web-ui-and-monitoring.md) when daily
   work exposes a need.
-- [ ] Remove legacy compatibility paths after checking that supported development
-  Ledgers reopen and replay on SQLite and PostgreSQL. Cover release-only
-  fixtures, support for older clients and Workers, and obsolete stored
-  formats in the [cleanup plan](docs/reviews/compat-cleanup-stage-2-plan.md)
-  and [Ledger reuse decision](docs/adr/0013-fresh-ledger-release-cutover.md).
 - [ ] Verify the [keyring 4 cutover](openspec/changes/use-keyring-4/tasks.md)
   with the hosted macOS Keychain check and Worker enrollment and restart
   on macOS and Linux.

@@ -30,12 +30,7 @@ impl Seat {
 }
 
 async fn worker(storage: &Storage, node: &str, id: u8) {
-    storage
-        .create_worker_pairing(node, ORIGIN, &[id; 32], std::time::Duration::from_secs(60))
-        .await
-        .unwrap();
-    storage
-        .redeem_worker_pairing(ORIGIN, &[id; 32], &[id + 64; 32])
+    crate::test_fixtures::seed_enrolled_worker(storage, node, ORIGIN, &[id + 64; 32])
         .await
         .unwrap();
 }
@@ -106,15 +101,7 @@ async fn seed_team_seats(
     name: Option<TeamName>,
     seats: &[Seat],
 ) {
-    let RunTransition::Start(mut start) = v1::decode(
-        include_str!("../../../tests/fixtures/ledger-v1.jsonl")
-            .lines()
-            .next()
-            .unwrap(),
-    )
-    .unwrap() else {
-        unreachable!()
-    };
+    let mut start = v1::fixture_start();
     start.definition.roles = seats
         .iter()
         .map(|seat| azami_formation::Role {
@@ -144,7 +131,7 @@ async fn seed_team_seats(
         &entry(
             &start_id,
             RunTransition::StartWithSeating {
-                name,
+                name: Some(name.unwrap_or_else(|| v1::fixture_team_name(&team.0))),
                 start,
                 operator_id: owner.into(),
                 communication_tag: None,
@@ -200,9 +187,8 @@ async fn send(storage: &Storage, seat: &Seat, route: MessageRoute, body: &str) -
         .receipt
 }
 
-#[test]
-fn sqlite_message_storage_contract() {
-    // The debug build polls several nested ledger futures on this test thread.
+// The debug build polls several nested ledger futures on this test thread.
+fn run_message_contract<F: Future<Output = ()>>(work: impl FnOnce() -> F + Send + 'static) {
     std::thread::Builder::new()
         .stack_size(8 * 1024 * 1024)
         .spawn(|| {
@@ -210,48 +196,55 @@ fn sqlite_message_storage_contract() {
                 .enable_all()
                 .build()
                 .unwrap()
-                .block_on(async {
-                    let dir = tempfile::tempdir().unwrap();
-                    let storage = Storage::connect(&format!(
-                        "sqlite://{}?mode=rwc",
-                        dir.path().join("message.sqlite").display()
-                    ))
-                    .await
-                    .unwrap();
-                    Box::pin(contract(storage)).await;
-                });
+                .block_on(work());
         })
         .unwrap()
         .join()
         .unwrap();
 }
 
-#[tokio::test]
+#[test]
+fn sqlite_message_storage_contract() {
+    run_message_contract(|| async {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = Storage::connect(&format!(
+            "sqlite://{}?mode=rwc",
+            dir.path().join("message.sqlite").display()
+        ))
+        .await
+        .unwrap();
+        Box::pin(contract(storage)).await;
+    });
+}
+
+#[test]
 #[ignore = "requires the disposable PostgreSQL service supplied by CI"]
-async fn postgres_message_storage_contract() {
-    let url = crate::test_postgres_url("AZAMI_TEST_POSTGRES_URL").unwrap();
-    let control = Storage::connect(&url).await.unwrap();
-    let Pool::Postgres(pool) = &control.pool else {
-        unreachable!()
-    };
-    sqlx::query("CREATE SCHEMA azami_message_fixture")
-        .execute(pool)
-        .await
-        .unwrap();
-    let options = url
-        .parse::<sqlx::postgres::PgConnectOptions>()
-        .unwrap()
-        .options([("search_path", "azami_message_fixture")]);
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "Storage test uses an isolated disposable schema."
-    )]
-    let fixture = sqlx::PgPool::connect_with(options).await.unwrap();
-    Box::pin(contract(Storage::from_pool(Pool::Postgres(fixture)))).await;
-    sqlx::query("DROP SCHEMA azami_message_fixture CASCADE")
-        .execute(pool)
-        .await
-        .unwrap();
+fn postgres_message_storage_contract() {
+    run_message_contract(|| async {
+        let url = crate::test_postgres_url("AZAMI_TEST_POSTGRES_URL").unwrap();
+        let control = Storage::connect(&url).await.unwrap();
+        let Pool::Postgres(pool) = &control.pool else {
+            unreachable!()
+        };
+        sqlx::query("CREATE SCHEMA azami_message_fixture")
+            .execute(pool)
+            .await
+            .unwrap();
+        let options = url
+            .parse::<sqlx::postgres::PgConnectOptions>()
+            .unwrap()
+            .options([("search_path", "azami_message_fixture")]);
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "Storage test uses an isolated disposable schema."
+        )]
+        let fixture = sqlx::PgPool::connect_with(options).await.unwrap();
+        Box::pin(contract(Storage::from_pool(Pool::Postgres(fixture)))).await;
+        sqlx::query("DROP SCHEMA azami_message_fixture CASCADE")
+            .execute(pool)
+            .await
+            .unwrap();
+    });
 }
 
 async fn short_message_references(storage: &Storage) {
@@ -2469,7 +2462,14 @@ async fn message_name_upgrade(storage: Storage, through: i64, naming: i64) {
     let [lead, _] = seed_team(&storage, "run:legacy-team", "owner", "node-upgrade", 1).await;
     let before = storage.read_run_events(&lead.team()).await.unwrap();
 
-    storage.migrate(MigrationMode::Explicit).await.unwrap();
+    match &storage.pool {
+        Pool::Sqlite(pool) => crate::sqlite::migrate_with(pool, shipped, None)
+            .await
+            .unwrap(),
+        Pool::Postgres(pool) => crate::postgres::migrate_with(pool, shipped, None)
+            .await
+            .unwrap(),
+    }
     let mut tx = storage.begin_ledger_read().await.unwrap();
     let applied = query!(&mut tx, |conn| {
         sqlx::query_as::<_, (i64, Vec<u8>)>(
@@ -2490,7 +2490,7 @@ async fn message_name_upgrade(storage: Storage, through: i64, naming: i64) {
     }
     assert_eq!(storage.read_run_events(&lead.team()).await.unwrap(), before);
     let current = replay_team(before).unwrap().unwrap().0;
-    assert!(current.name().is_none());
+    assert_eq!(current.name(), Some(&v1::fixture_team_name(&lead.team().0)));
     assert!(!current.is_ended());
 
     let _reader = storage.register_ledger_reader().await.unwrap();

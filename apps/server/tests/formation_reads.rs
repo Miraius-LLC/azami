@@ -107,7 +107,7 @@ async fn serves_committed_formation_reads_at_the_authenticated_boundary() {
         .await
         .unwrap();
     let legacy = lifecycle
-        .report(
+        .report_with_body(
             &RunCommand {
                 command_id: "legacy",
                 occurred_at: 2,
@@ -117,6 +117,7 @@ async fn serves_committed_formation_reads_at_the_authenticated_boundary() {
             &assignment_id,
             ReportId("legacy".into()),
             ReportKind::Progress,
+            "Fixture report",
         )
         .await
         .unwrap();
@@ -192,7 +193,7 @@ async fn serves_committed_formation_reads_at_the_authenticated_boundary() {
         assert_eq!(page.teams.len(), 1);
         assert_eq!(page.teams[0].team_id, "run");
         assert_eq!(page.teams[0].coordinator_node_id.as_deref(), Some("node"));
-        assert!(page.teams[0].team_name.is_none());
+        assert!(page.teams[0].team_name.is_some());
         assert!(page.teams[0].formation_display_name.is_none());
         assert!(page.teams[0].coordinator_node_name.is_none());
     }
@@ -304,7 +305,7 @@ async fn serves_committed_formation_reads_at_the_authenticated_boundary() {
         ),
     ] {
         storage
-            .append_run_event(&NewLedgerEvent {
+            .append_run_command(&[NewLedgerEvent {
                 event_id: event_id.into(),
                 occurred_at: 4,
                 source_at: None,
@@ -316,7 +317,7 @@ async fn serves_committed_formation_reads_at_the_authenticated_boundary() {
                     run: run.clone(),
                     transition,
                 },
-            })
+            }])
             .await
             .unwrap();
     }
@@ -515,7 +516,7 @@ async fn serves_committed_formation_reads_at_the_authenticated_boundary() {
             .unwrap();
         let result_id = format!("result-{}", id.0);
         lifecycle
-            .report(
+            .report_with_body(
                 &RunCommand {
                     command_id: &result_id,
                     ..command
@@ -524,11 +525,12 @@ async fn serves_committed_formation_reads_at_the_authenticated_boundary() {
                 &id,
                 ReportId(result_id.clone()),
                 ReportKind::Result,
+                "Fixture report",
             )
             .await
             .unwrap();
         storage
-            .append_run_event(&NewLedgerEvent {
+            .append_run_command(&[NewLedgerEvent {
                 event_id: format!("close-{}", id.0),
                 occurred_at: 1_450,
                 source_at: None,
@@ -537,7 +539,7 @@ async fn serves_committed_formation_reads_at_the_authenticated_boundary() {
                     ..LedgerActor::default()
                 },
                 node_id: None,
-                command_id: None,
+                command_id: Some(format!("close-{}", id.0)),
                 causation_id: None,
                 event: RunEvent {
                     run: run.clone(),
@@ -546,7 +548,7 @@ async fn serves_committed_formation_reads_at_the_authenticated_boundary() {
                         task: id,
                     },
                 },
-            })
+            }])
             .await
             .unwrap();
     }
@@ -592,7 +594,7 @@ async fn serves_committed_formation_reads_at_the_authenticated_boundary() {
     }
 
     storage
-        .append_run_event(&NewLedgerEvent {
+        .append_run_command(&[NewLedgerEvent {
             event_id: "close-task".into(),
             occurred_at: 1_500,
             source_at: None,
@@ -601,7 +603,7 @@ async fn serves_committed_formation_reads_at_the_authenticated_boundary() {
                 ..LedgerActor::default()
             },
             node_id: None,
-            command_id: None,
+            command_id: Some("close-task".into()),
             causation_id: None,
             event: RunEvent {
                 run: run.clone(),
@@ -610,7 +612,7 @@ async fn serves_committed_formation_reads_at_the_authenticated_boundary() {
                     task: assignment_id,
                 },
             },
-        })
+        }])
         .await
         .unwrap();
     lifecycle

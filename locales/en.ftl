@@ -11,12 +11,8 @@ cli-command-explain = Show effective public settings and their sources.
     Set client.unary_deadline_ms in the user or system configuration to override the unary deadline. Defaults are 30 seconds for replayable calls and 10 seconds for other calls.
 cli-command-server = Start the central server.
 cli-command-worker = Start the enrolled Node Worker.
-cli-command-join =
-    Code approval: run azami worker join SERVER --code in a terminal if the HTTPS server supports approval codes. Ask an Operator who can approve registrations to approve your request. JSON mode is unavailable. Use --replace to replace an existing enrollment.
-
-    Legacy pairing: supply the single-use registration string (pairing input) on standard input. Terminal input is hidden. Pipes and files supply the first line. JSON mode suppresses prompts. Confirm an existing enrollment's replacement in the terminal or use --replace.
-cli-command-pairing = Issue a one-time Worker pairing input as an Operator. Read the Client token from stdin; display labeled Node ID and pairing input on terminal stdout, with the next join command on stderr.
-cli-command-revoke = Revoke a Worker registration as an Operator.
+cli-command-join = Register a Worker with azami worker join SERVER and a live approval code in a terminal. Use --replace to replace an existing registration at the same HTTPS origin.
+cli-command-revoke = Revoke a Worker using the saved Operator credential for the HTTPS origin.
 cli-command-trust-export = Export the server's CA certificate and HTTPS origin (scheme, host, and port).
 cli-option-trust-export-origin = HTTPS origin used by the Worker and Operator. Specify the scheme and host, and include any nondefault port, for example https://server.example.com:7420. Omit the path.
 cli-command-trust-import = Import the CA certificate and server address from a trusted export file. The address includes the HTTPS scheme, host, and port.
@@ -206,7 +202,8 @@ cli-heading-options = Options
 cli-example =
     Getting started (help shows required settings and arguments):
       azami server start --help
-      azami worker pairing --help
+      azami login --help
+      azami approve --help
       azami worker join --help
       azami worker start --help
       azami pane list --help
@@ -248,7 +245,7 @@ cli-error-ledger-connect-unknown = The Ledger connection failed. Check database_
 cli-error-ledger-migration-required = The Ledger requires an explicit migration. Back it up, then run the migration with the same server settings. { -cli-server-repeat-environment }
 cli-error-ledger-migration-timeout = The startup time budget was insufficient to complete the Ledger migration. Check database availability and wait for any operations holding Ledger locks to finish, then repeat the original command with the same server settings. { -cli-server-repeat-environment }
 cli-error-ledger-migration-budget-insufficient = The migration plan's upper time bound exceeded the remaining startup time. Retry startup with the same server settings. { -cli-server-repeat-environment }
-cli-error-ledger-generation-incompatible = This Azami Ledger is newer than this Server can open. Use a Server build that supports its migration history.
+cli-error-ledger-generation-incompatible = Use the original Server build to open this Ledger. Select a separate empty database for this release.
 cli-error-ledger-metadata-invalid = The Ledger compatibility metadata is invalid. Follow the Ledger recovery procedure and verify the metadata before starting the Server again.
 cli-error-ledger-history-invalid = This Azami Ledger has a migration history that does not match this Server build. Check the database setting and use the matching build, or restore a verified backup if the history is damaged.
 cli-error-ledger-unrecognized = The selected database was not recognized as an Azami Ledger. Check the database setting and choose an empty destination if you intend to create a Ledger.
@@ -268,13 +265,11 @@ cli-service-readiness-ready = Server ready.
 cli-service-connection-log-evidence = Check the Worker logs for worker_connection_lost and worker_reconnected. Match events to the same process and incident.
 cli-error-readiness-starting = The server is starting. Wait for Server listening in the server log, then retry with the same settings.
 cli-error-worker-credential-store = The Worker credential store could not be accessed. Check the Worker account's HOME or XDG_DATA_HOME and ensure that the credential file and directory are owner-only.
-cli-error-worker-enrollment-missing = No saved Worker enrollment is available for startup. Check the configured Server and this account's HOME or XDG_DATA_HOME. For HTTPS code enrollment, run azami worker join SERVER --code and ask an Operator who can approve registrations to approve it. For legacy enrollment, get a single-use registration string (pairing input) and run azami worker join SERVER.
-cli-error-worker-saved-credential-rejected = The server rejected this Worker's saved credential. Check the server address and the settings used to start the Worker, especially after switching servers. If the credential was revoked, ask an Operator to issue a fresh single-use pairing input with azami worker pairing SERVER. Review azami worker join --help before using it with azami worker join SERVER.
+cli-error-worker-enrollment-missing = No saved Worker enrollment is available for startup. Check the configured Server and this account's HOME or XDG_DATA_HOME. Use azami worker join SERVER and ask an Operator to approve the request.
+cli-error-worker-saved-credential-rejected = The server rejected this Worker's saved credential. Check the server address and the settings used to start the Worker, especially after switching servers. If the credential was revoked, use a separate operating system account to start azami worker join SERVER --code and ask an Operator to approve the request.
 cli-error-worker-credential-store-windows = The Worker credential store could not be accessed. Use the Windows account that enrolled the Worker, and check access to Windows Credential Manager and the protected directory under LOCALAPPDATA.
 cli-error-worker-enrollment-missing-windows = No saved Worker enrollment is available for startup. Use azami worker join SERVER --code under this Windows account and ask an Operator who can approve registrations to approve it.
 cli-error-worker-saved-credential-rejected-windows = The Server rejected this Worker's saved credential. Check that the configured Server is the one used for enrollment. If the credential was revoked, use azami worker join SERVER --code to request approval for a new enrollment.
-cli-error-worker-credential-save-failed = The server enrolled Node { $node_id }, but this machine could not save its new Worker credential. The pairing input has been used. Fix the local credential store and have an Operator revoke that Node with their token on standard input before issuing fresh pairing input.
-cli-error-worker-enrollment-origin-save-failed = The server enrolled Node { $node_id } and its Worker credential was saved, but this machine could not save its server origin. Fix the Worker configuration directory and use the recovery command for the same server.
 cli-error-worker-origin-save-failed = The Worker credential is saved, but its server origin could not be saved. Fix the Worker configuration directory and run azami worker recover with the same server.
 cli-error-worker-receipt-socket-path-too-long = The Worker receipt socket path exceeds the Unix socket limit: { $path }. Use a shorter XDG_RUNTIME_DIR or unset it to use the default.
 cli-error-service-receipt-socket-path-too-long = The saved Worker service receipt socket path exceeds the Unix socket limit: { $path }. Changing XDG_RUNTIME_DIR in this shell leaves the saved setting in place. Use azami worker uninstall, then azami worker install with a shorter XDG_RUNTIME_DIR.
@@ -296,6 +291,12 @@ cli-read-unseated-operator = This terminal has no verified Member seat for this 
 cli-read-unseated-operator-team = This terminal has no verified Member seat for this read. Use a seated agent pane, or specify --operator and an explicit Team from a terminal configured with the Operator credential.
 cli-read-unseated-operator-member = This terminal has no verified Member seat for this read. Use a seated agent pane, or specify --operator, an explicit Team, and a Member other than self from a terminal configured with the Operator credential.
 cli-member-observation-unavailable = Member seat verification stopped at observation because no current pane and agent session observation is available. For a managed Worker on this machine, run azami worker status. For a manually started Worker, check its output. When observations return, retry the same command.
+cli-member-observation-stage =
+    { $stage ->
+        [local_herdr] The local Herdr observation could not be read. Check the Herdr session.
+        [server_prepare] The Server could not verify the observation while preparing the command.
+       *[server_execute] The Server could not verify the observation when executing the prepared command.
+    }
 cli-member-observation-missing = The selected Herdr observation could not verify this pane. Compare the socket shown by azami worker status with the socket of the session containing this pane.
 cli-member-binding-changed = Member seat verification stopped because the observed binding changed during the check. Interact with the agent in that pane once, then run azami member show to verify your seat.
 cli-member-caller-session-mismatch = Azami could not select your seat because this Claude Code session differs from the one Herdr sees for the pane. If you are in the correct pane, wait for Herdr to update, then run azami member show in the same pane. If you are in the wrong pane, ask a person to resume the session from the correct pane.
@@ -318,10 +319,6 @@ cli-error-trust-load-failed = The saved CA could not be loaded. Import a verifie
 cli-error-local-protected-state-unsupported = This operation requires protected local state. Use a Linux or macOS environment.
 cli-service-worker-trust-imported = Imported the Worker CA for
 cli-error-client-authentication-failed = The Client or Worker credential could not be used.
-cli-error-client-worker-pairing-invalid = Use a new Worker pairing input.
-cli-error-client-worker-pairing-expired = The Worker pairing input expired. Ask an Operator for a new input.
-cli-error-client-worker-pairing-revoked = The Worker pairing input was revoked. Ask an Operator for a new input.
-cli-error-client-worker-pairing-scope-mismatch = The pairing input must be issued for a Worker.
 cli-error-client-protocol-incompatible = The server and client could not negotiate a compatible protocol. Compare their versions and update through the original installation channel. Upgrade the Homebrew formula, replace the release archive, or rebuild from a compatible source tag.
 cli-error-client-role-addition-unsupported = The connected Azami server does not support adding Roles (formation.role-addition). No seating request was sent. Ask the Operator to update the server to a version that supports Role addition, then run the original command again. The command below shows the local CLI version.
 cli-error-client-server-error-unknown = The server returned an unrecognized failure.
@@ -438,11 +435,9 @@ cli-repair-value = An argument requires a valid value: { $arguments }.
 cli-repair-integer = { $option } requires an integer from { $minimum } through { $maximum }.
 cli-repair-equals = If the intended value begins with a hyphen, use equals syntax, for example { $option }='--example' (replace the example text with your actual text). Quoting a separate value is insufficient.
 cli-repair-candidate = Did you mean { $candidate }?
+cli-legacy-operator-token-configured = Unset AZAMI_TOKEN, then use the saved account or run azami login to enroll.
 cli-repair-local-credential = Azami found no configured Operator credential here. A Member seat does not supply Operator credentials. Ask the Operator once to run the prepared command in their configured terminal. For Team creation, include the name, Formation file and initial seats. Never look for, request, display or transfer credentials.
 cli-repair-remote-credential = The server rejected the supplied credential. Ask the Operator to verify its enrollment and permissions using their configured terminal.
-cli-worker-pairing-operator-rejected = The server rejected the Operator token supplied on standard input. Check that it is the Operator token for this server, then supply it on standard input.
-cli-worker-pairing-operator-reference = The Operator token supplied on standard input was not sent. You passed a 1Password reference without resolving it. Resolve it and supply the token value on standard input.
-cli-worker-pairing-operator-invalid = The Operator token supplied on standard input has an invalid format and was not sent. Check the token and supply it on standard input.
 cli-repair-missing-command = A required command or argument is missing. See the command help.
 
 cli-repair-allowed-values = Allowed values: { $values }.
@@ -455,24 +450,10 @@ cli-worker-stopping = Stopping Worker...
 cli-worker-keep-open = { " " }Keep this terminal open. Press Ctrl+C to stop.
 cli-pane-seating-stale = Current seating cannot be confirmed from this stale observation. Check the Worker connection and inspect the intended pane, then refresh the pane list.
 cli-pane-seating-unknown = Seating readiness and its reason cannot be determined from this observation. Inspect the intended pane, then refresh the pane list.
-cli-pairing-node = Node ID
-cli-pairing-input = Pairing input
-cli-pairing-next = On the Worker machine: { $command }
-    When prompted, paste only the pairing input.
-cli-join-prompt = Paste the pairing input and press Enter (input is hidden):
-cli-pairing-operator-prompt = Paste the Operator token and press Enter (input is hidden):
-cli-operator-token-input-cancelled = Operator token entry was cancelled. No request was sent.
-cli-operator-token-input-failed = Could not read the Operator token with echo disabled or restore the terminal. No request was sent. Check your terminal settings, then use hidden terminal input or redirect standard input from a private token file.
-cli-error-worker-pairing-interrupted = Pairing was interrupted while awaiting confirmation from the server. { -worker-pairing-recovery }
-cli-error-worker-pairing-outcome-unknown = The server did not confirm the result of Worker pairing. { -worker-pairing-recovery }
--worker-pairing-recovery = The server may have issued a pairing input. If none was displayed, run azami worker pairing again to get a fresh one. Any unseen pairing input expires on the server.
 
-cli-error-worker-input-cancelled = Worker pairing input was cancelled. No enrollment was attempted.
-cli-error-worker-input-failed = Could not read hidden Worker pairing input or restore terminal settings. Check the terminal before retrying; no enrollment was attempted.
+cli-error-worker-input-cancelled = Approval input was cancelled.
+cli-error-worker-input-failed = Could not read approval input or restore terminal settings. Check the terminal before retrying.
 
-cli-error-worker-enrollment-interrupted = The wait for Worker enrollment was interrupted. { -worker-enrollment-recovery }
-cli-error-worker-enrollment-outcome-unknown = The server did not confirm the result of Worker enrollment. { -worker-enrollment-recovery }
--worker-enrollment-recovery = Enrollment may have completed on the server. No new credential was saved. Do not reuse the pairing input. Verify any previously saved credential with azami worker recover SERVER. This only checks that saved credential. Before attempting enrollment again, ask the Operator to revoke the Node ID from the pairing output with azami worker revoke SERVER NODE, then issue fresh pairing input.
 cli-error-worker-revocation-interrupted = The wait for Worker revocation was interrupted. { -worker-revocation-recovery }
 cli-error-worker-revocation-outcome-unknown = The server did not confirm the result of Worker revocation. { -worker-revocation-recovery }
 -worker-revocation-recovery = The server may have revoked the Node. Verify the original server and Node ID, then run azami worker revoke again with that same server and Node ID. Revoking the same Node twice is safe.
@@ -507,7 +488,6 @@ cli-task-wait-timeout-open = The last check found open Tasks. No matching Report
 cli-task-wait-timeout-unchecked = The deadline passed before the open Tasks could be checked.
 cli-task-wait-coordinator = Waiting without Task IDs requires the current coordinator seat. To wait from this seat, name a Task whose Reports you can read.
 cli-task-wait-invalid-cursor = This cursor does not match the selected wait mode, Team, Member or Report filter. Use its original wait or restart without --after.
-cli-task-wait-unsupported = This Server does not support waiting without Task IDs. Wait with explicit Task IDs or ask the Operator to update the Server.
 cli-task-wait-review-and-close = After reviewing the Result, close the Task if appropriate.
 cli-task-wait-read-on = To leave this Task open and read on, run the following command.
 cli-error-task-wait-interrupted = Task report waiting was interrupted.
@@ -790,24 +770,9 @@ cli-team-added-roles = Added Roles: { $roles }
 cli-team-vacant-roles = Vacant Roles: { $roles }
 picker-role-added = (added Role)
 
-cli-join-existing-node = Previous Worker enrollment on { $origin }, Node { $node }.
-cli-join-no-active-seats = This Node has no active Team seats.
-cli-join-active-team = Team { $team }, seats on this Node: { $count }.
-cli-join-impact-unknown = Existing enrollment on { $origin }. Its Node and active seats could not be verified. Ask an Operator to check before replacing it.
-cli-error-worker-replacement-required = Settle Tasks and remove or move seats as needed before replacing this enrollment. Keep the same identity with azami worker recover SERVER. To intentionally replace it without a prompt, rerun join with --replace.
-cli-join-confirm-replacement = Replace the existing enrollment? Type yes and press Enter to continue, or press Enter to keep it (input is hidden).
-cli-join-replacement-completed = Worker enrollment saved. After settling existing work and seats, ask the Operator to revoke the previous Node.
-cli-join-revoke-old-node = On the previous server, run { $command } with the Operator token on standard input.
-cli-join-revoke-unknown-node = Identify the previous Node on { $origin }, then run azami worker revoke SERVER NODE with the Operator token on standard input.
 cli-error-worker-enrollment-busy = Another local enrollment or recovery is in progress. Wait for it to finish before trying again.
 cli-option-replace = Explicitly replace an existing local Worker enrollment.
-cli-error-worker-input-empty = The input is empty. Supply the pairing input or Operator token on standard input as described in the command help.
-cli-error-worker-stdin-unreadable = Could not read the Worker input from standard input. Check that the input file or pipe is readable and try again.
-cli-error-worker-input-encoding = The Worker input on standard input is not valid UTF-8. Copy the original pairing input or Operator token again and supply only its first line.
-cli-error-worker-input-too-long = The first line of Worker input exceeds the 4 KiB limit. Supply only the pairing input or Operator token on standard input.
-cli-error-worker-pairing-terminal = Worker pairing needs terminal standard output to display the one-time secret. In a terminal, repeat the command without redirecting standard output and without --json.
-cli-error-worker-node-id = The Node ID must be nonempty and contain only hexadecimal digits. Use the Node ID from the pairing output or Worker status.
-cli-worker-enrolled = Enrolled Worker Node { $node } for { $origin }.
+cli-error-worker-node-id = Use the Node ID from code registration or Worker status. It must contain hexadecimal digits and may start with node:.
 cli-worker-recovered = Verified the Worker enrollment and saved server origin { $origin }.
 cli-worker-revoked = No active Worker registration remains for Node { $node } on { $origin }.
 cli-hook-settings-updated = Installed the receipt hook in { $path }.
@@ -1021,7 +986,7 @@ herdr-picker-shortcut = Open shortcut (Herdr config)
 herdr-picker-shortcut-unknown = Cannot read the Herdr shortcut settings.
 herdr-picker-authority = Connection credential
 herdr-picker-operator = Operator
-herdr-picker-operator-missing = Use azami operator save in a terminal, then reopen.
+herdr-picker-operator-missing = Use azami login SERVER in a terminal, then reopen.
 herdr-picker-operator-unreadable = Cannot read Operator credentials. Check the keyring or credential file.
 herdr-picker-operator-endpoint = Check the server URL in Azami settings, then reopen.
 herdr-picker-keyless = Open without a binding: herdr plugin action invoke azami.open
@@ -1111,11 +1076,7 @@ cli-command-member-restart = Open a new Claude Code conversation after the perso
 cli-option-restart-command-id = Inspect the original request in the selected Team without starting another conversation.
 
 cli-command-operator = Manage the local Operator token for the configured server.
-cli-command-operator-save = Save the token from standard input for the configured server. Terminal input is hidden.
 cli-command-operator-forget = Remove the saved token for the configured server.
-cli-operator-saved = Saved the Operator token for { $origin } in the keyring.
-cli-operator-saved-cleanup-unconfirmed = Saved the Operator token for { $origin } in the keyring. Cleanup of the old protected file is unconfirmed. An older token may be used if the saved keyring value cannot be read. Check keyring access, HOME or an absolute XDG_DATA_HOME, and the credential directory before repeating azami operator save.
-cli-operator-saved-protected-file = Saved the Operator token for { $origin } in the protected file. An older keyring entry can take precedence once the keyring is available. To replace it, run azami operator save from a session with keyring access.
 cli-operator-forgotten = Cleared the saved Operator token for { $origin } from the keyring and protected file.
 cli-error-operator-token-invalid = Enter a token without whitespace or control characters.
 cli-error-operator-credential-save-unconfirmed = The keyring did not confirm the save. Check the keyring before trying again.
@@ -1225,7 +1186,7 @@ cli-enrollment-approved = Approved. The requester can finish registration.
 cli-enrollment-registered = Registration is ready on { $origin }.
 cli-error-enrollment-terminal-required = An interactive terminal is required for this registration command.
 cli-error-enrollment-origin-mismatch = Set the effective Server origin to the exact registration origin and repeat the command.
-cli-error-enrollment-https-required = Use an HTTPS Server URL for code registration. To try a local HTTP Server, follow the legacy pairing steps in “Try a local SQLite server” in docs/getting-started.md.
+cli-error-enrollment-https-required = Use an HTTPS Server URL for code registration. See the HTTPS SQLite trial in docs/getting-started.md.
 cli-error-enrollment-https-required-windows = Use an HTTPS Server URL and request Operator approval with azami worker join SERVER --code.
 cli-error-enrollment-credential-override = Unset AZAMI_TOKEN before registering an Operator credential.
 cli-error-enrollment-store-unconfirmed = Check the local credential store and repeat the same command to resume registration.
@@ -1233,7 +1194,7 @@ cli-error-enrollment-worker-credential-save-unconfirmed = Credential Manager cou
 cli-error-enrollment-slot-busy = Wait for the other registration using this local slot.
 cli-error-enrollment-pending-scope = Resume the registration with the original scopes and replacement option.
 cli-error-enrollment-worker-replacement-required = Review the existing Worker registration. Use --replace to keep its Node and replace its credential.
-cli-error-enrollment-worker-origin-changed = The saved Worker belongs to another Server. To replace that registration, use legacy Worker join with --replace and a pairing input.
+cli-error-enrollment-worker-origin-changed = The saved Worker belongs to another Server. Use the original Server or enroll the Worker for the new Server in a separate OS account.
 cli-error-enrollment-worker-origin-changed-windows = The saved Worker belongs to another Server. Set the configured Server URL to the original registration origin, or clear the Server URL overrides to use the saved origin. Then start the Worker.
 cli-error-enrollment-worker-identity-unconfirmed = Verify the existing Worker enrollment before replacing its credential.
 cli-error-enrollment-inactive = The Server did not activate this registration.
@@ -1246,7 +1207,7 @@ cli-error-code-enrollment-lookup-rejected = The Server could not verify this app
 cli-error-code-enrollment-requester-proof-rejected = The Server could not verify the requester.
 cli-error-code-enrollment-candidate-proof-rejected = The Server could not verify the proposed credentials.
 cli-error-code-enrollment-authority-rejected = The server refused the registration request. If replacing a Worker, check the saved credential for that server. Use the original registration command again to check its status or obtain a fresh code.
-cli-error-code-enrollment-approval-authority-rejected = For azami approve, set AZAMI_TOKEN to the initial Operator token configured for the server. The token must match client_token_sha256.
+cli-error-code-enrollment-approval-authority-rejected = Use an enrolled Operator for Worker-only approval. To approve Client access, use azami server admin approve on the server.
 cli-error-code-enrollment-intent-conflict = The stored enrollment request differs from this attempt.
 cli-error-code-enrollment-capacity = The Server has reached its enrollment capacity. Try again later.
 cli-error-code-enrollment-slow-down = Wait before repeating this enrollment operation.
@@ -1274,3 +1235,6 @@ cli-setup-review-language-override = This run uses the selected language and sav
 cli-setup-service-status = Worker service status
 cli-setup-not-running = installed but not running
 cli-setup-running = running; readiness unconfirmed
+
+cli-error-client-self-revocation-unknown = The server may have revoked this Client credential. Ask the server administrator to inspect the credential through the local administration command.
+cli-client-self-revoked = Revoked Client credential

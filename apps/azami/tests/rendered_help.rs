@@ -20,6 +20,25 @@ fn public_paths(command: &clap::Command, paths: &mut Vec<Vec<String>>, path: Vec
 }
 
 #[test]
+fn team_help_uses_team_in_both_languages_and_in_the_fallback() {
+    let root = command_definition();
+    let team = root.find_subcommand("team").expect("public Team command");
+    assert_eq!(team.get_about().unwrap().to_string(), "Manage a Team");
+
+    for (language, description) in [("en", "Manage a Team."), ("ja", "Team を管理します。")]
+    {
+        let output = Command::new(env!("CARGO_BIN_EXE_azami"))
+            .env_clear()
+            .args(["--lang", language, "team", "--help"])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let help = String::from_utf8(output.stdout).unwrap();
+        assert!(help.lines().any(|line| line == description), "{help}");
+    }
+}
+
+#[test]
 fn task_wait_help_explains_resume_in_either_mode() {
     for (language, resume, skips) in [
         (
@@ -49,18 +68,18 @@ fn task_wait_help_explains_resume_in_either_mode() {
 
 #[test]
 fn setup_help_shows_code_enrollment_and_trust_in_both_languages() {
-    for (language, export, import, legacy_pairing) in [
+    for (language, export, import, join) in [
         (
             "en",
             "Omit the path.",
             "Trust export file received",
-            "single-use registration string (pairing input)",
+            "live approval code",
         ),
         (
             "ja",
             "ホスト名と既定以外のポートまで指定し、パスは付けないでください。",
             "信頼情報のファイル",
-            "一度だけ使える登録用の文字列（ペアリング入力）",
+            "承認コードで Worker を登録します",
         ),
     ] {
         let output = Command::new(env!("CARGO_BIN_EXE_azami"))
@@ -75,12 +94,12 @@ fn setup_help_shows_code_enrollment_and_trust_in_both_languages() {
             "azami approve",
             "azami server trust-export",
             "azami worker trust-import",
-            "azami worker join SERVER --code",
+            "azami worker join SERVER",
             "https://server.example.com:7420",
             "--with-worker",
             export,
             import,
-            legacy_pairing,
+            join,
         ] {
             assert!(help.contains(expected), "{language}: missing {expected}");
         }

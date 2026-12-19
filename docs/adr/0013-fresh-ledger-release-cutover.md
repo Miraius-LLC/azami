@@ -39,6 +39,12 @@ together. Both startup and explicit migration refuse earlier Ledgers
 without changing their schema, rows, or history. Reopen those Ledgers
 with their original builds.
 
+The code-only authentication cutover adds SQLite 0021 and PostgreSQL
+0017 after these frozen baselines. Fresh initialization applies the
+baseline and successor in the same transaction. A baseline-only Ledger
+requires an explicit migration after verification of its backup. Earlier
+Ledgers still use their matching builds.
+
 Mainline integration and daily deployment are separate decisions. Obtain
 maintainer approval before replacing the daily Ledger and retain the
 original build, configuration, and verified backup for rollback.

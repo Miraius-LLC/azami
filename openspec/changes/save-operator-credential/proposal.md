@@ -1,23 +1,19 @@
 ## Why
 
-Operators repeat the same token input for administrative commands. Users
-need a supported way to save it once for the configured server and remove
-it from local storage later.
+An Operator needs to remove a saved Client credential from a particular
+device or profile. Code enrollment owns credential acquisition.
 
 ## What Changes
 
-- Add `azami operator save` and `azami operator forget` to setup help.
-- Read the token from stdin with hidden terminal input. Use the existing
-  origin-scoped Client credential store.
-- Use the stored credential for configured Operator commands with terminal
-  stdin. Preserve explicit token precedence and the
-  separate Member and Worker credential paths.
+- Expose `azami operator forget` for the effective Operator origin.
+- Report the independent removal outcomes of the existing protected stores
+  without exposing the credential.
 
 ## Capabilities
 
 ### New Capabilities
 
-- `operator-credential`: Save and forget the local Client token for the
+- `operator-credential`: Forget the local Client credential for the
   effective Operator origin.
 
 ### Modified Capabilities
@@ -26,5 +22,5 @@ None.
 
 ## Impact
 
-This changes local CLI configuration and credential storage. The server,
-the ledger, and the authentication protocol retain their existing contracts.
+This operation affects local credential storage. Server-side revocation
+uses the separate code-enrollment authority path.

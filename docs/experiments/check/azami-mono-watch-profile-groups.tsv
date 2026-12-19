@@ -1,0 +1,71 @@
+# profile	elf_bytes	text_bytes	counted_bytes	groups	symbols	duplicate_groups	own_duplicate_groups
+release	54181232	30402614	30030242	13904	50374	2629	304
+dist	37052088	24052806	23842856	11041	27641	1631	155
+# list	release_copies	release_bytes	dist_copies	dist_bytes	key
+release-own	4	126047	1	33965	azami::worker_service::apply_action::{closure}
+release-own	3	111186	1	56103	azami::setup::run::{closure}
+release-own	3	79984	1	26052	azami::formation_entry::prepare_entry::{closure}
+release-own	2	74933	1	46606	azami::code_enrollment::activate::{closure}
+release-own	3	70227	2	45962	azami_storage::code_enrollment::Operation::execute::{closure}
+release-own	2	65400	1	37288	azami_worker::delivery::native_input::handle_offer_with::{closure}
+release-own	2	59018	1	6474	azami_storage::postgres::migrate_with::{closure}
+release-own	4	51910	1	23281	azami::worker_service::describe_registration::{closure}
+release-own	3	49431	2	29205	azami_storage::code_enrollment::Operation::requester::{closure}
+release-own	2	47328	0	0	azami_storage::Storage::begin_ledger_write_with::{closure}
+release-own	2	45975	0	0	azami_application::RunLifecycle::read_open_task_wait::{closure}
+release-own	8	39389	2	6946	azami_storage::ledger::LedgerTransaction::complete::{closure}
+release-own	2	38639	2	36680	azami_worker::connection::serve_connection::{closure}
+release-own	3	33524	2	21337	azami::managed_worker::run_host::{closure}::{closure}
+release-own	2	32404	1	8498	azami_storage::sqlite::migrate_with::{closure}
+release-own	3	30987	1	9319	azami::worker_service::plan::{closure}
+release-own	2	30004	1	12134	azami::formation_entry::wait_reader::{closure}
+release-own	3	29112	1	22128	azami::setup::Component::install::{closure}
+release-own	5	28640	1	1562	azami_storage::Storage::begin_ledger_read::{closure}
+release-own	8	24064	4	67052	azami_client::ConnectedWorker::delivery_reply::{closure}::{closure}::{closure}
+release-all	19641	5846186	7879	1750165	core::ptr::drop_glue
+release-all	30	682043	30	675983	connectrpc::client::call_unary::{closure}::{closure}
+release-all	112	623159	6	35417	<tokio::time::timeout::Timeout as core::future::future::Future>::poll
+release-all	50	273077	0	0	<toml::de::deserializer::value::ValueDeserializer as serde_core::de::Deserializer>::deserialize_struct
+release-all	52	215555	0	0	<&mut serde_json::de::Deserializer as serde_core::de::Deserializer>::deserialize_struct
+release-all	49	196303	1	539	alloc::collections::btree::node::Handle::insert_recursing
+release-all	52	184426	28	3360	<toml::de::deserializer::table::TableDeserializer as serde_core::de::Deserializer>::deserialize_any
+release-all	86	176029	0	0	<core::future::poll_fn::PollFn as core::future::future::Future>::poll
+release-all	109	173930	96	148088	hashbrown::raw::RawTable::reserve_rehash
+release-all	26	134621	26	133425	<connectrpc::handler::FnViewHandler as connectrpc::handler::ViewHandler>::call::{closure}
+dist-own	1	1463	2	84349	<<azami_storage::ledger::v1::Payload as serde_core::de::Deserialize>::deserialize::__Visitor as serde_core::de::Visitor>::visit_enum
+dist-own	8	24064	4	67052	azami_client::ConnectedWorker::delivery_reply::{closure}::{closure}::{closure}
+dist-own	0	0	3	58976	azami_client::retry_unavailable_with_backoff::{closure}
+dist-own	6	1965	5	56065	azami_config::decode
+dist-own	3	70227	2	45962	azami_storage::code_enrollment::Operation::execute::{closure}
+dist-own	0	0	2	39200	<azami_server::workers::WorkerTransport as azami_protocol::generated::azami::v1::WorkerServiceExt>::register::{closure}::{closure}
+dist-own	2	38639	2	36680	azami_worker::connection::serve_connection::{closure}
+dist-own	2	20418	2	30866	<azami_formation::run::RunEvent as core::clone::Clone>::clone
+dist-own	3	49431	2	29205	azami_storage::code_enrollment::Operation::requester::{closure}
+dist-own	2	23253	2	24237	azami_storage::Storage::with_member_entry_task_targets::{closure}::{closure}::{closure}
+dist-own	3	33524	2	21337	azami::managed_worker::run_host::{closure}::{closure}
+dist-own	3	2070	2	19648	azami_worker::delivery::native_input::until::{closure}
+dist-own	5	15587	4	17264	azami_storage::ledger::member_entry::read_member_placements_inspecting::{closure}::{closure}
+dist-own	0	0	4	16919	azami_storage::postgres::migrate_with::{closure}::{closure}
+dist-own	5	1143	6	16088	azami_server::serve_inner::{closure}::{closure}
+dist-own	2	954	2	10966	azami::managed_worker::Link::send::{closure}
+dist-own	2	10154	2	10092	azami_worker::continuation::ContinuationIngress::receive::{closure}
+dist-own	3	14184	2	9258	azami_storage::code_enrollment::Operation::review::{closure}
+dist-own	0	0	3	8309	azami_worker::diagnostics::with_sink::{closure}
+dist-own	13	8222	13	8205	azami_cli::failure::client_classification
+dist-all	19641	5846186	7879	1750165	core::ptr::drop_glue
+dist-all	30	682043	30	675983	connectrpc::client::call_unary::{closure}::{closure}
+dist-all	43	34310	186	430297	<core::marker::PhantomData as serde_core::de::DeserializeSeed>::deserialize
+dist-all	43	113467	43	182586	core::slice::sort::stable::quicksort::quicksort
+dist-all	109	173930	96	148088	hashbrown::raw::RawTable::reserve_rehash
+dist-all	97	8646	95	147368	tokio::runtime::task::raw::poll
+dist-all	26	134621	26	133425	<connectrpc::handler::FnViewHandler as connectrpc::handler::ViewHandler>::call::{closure}
+dist-all	13	22417	13	114020	<connectrpc::handler::UnaryHandlerWrapper as connectrpc::handler::ErasedHandler>::call_erased::{closure}
+dist-all	22	37606	20	96808	core::slice::sort::unstable::quicksort::quicksort
+dist-all	1	7159	3	95612	h2::proto::connection::DynConnection::recv_frame
+prior-leads	22	14174	7	8200	azami_cli::output::write_json
+prior-leads	1	797	1	797	azami_client::classify_formation_attempt_failure
+prior-leads	1	2451	1	2404	azami_client::Client::prepare_formation_attempt::{closure}
+prior-leads	6	1965	5	56065	azami_config::decode
+prior-leads	0	0	1	23823	azami_worker::connection::run_connection_inner::{closure}::{closure}
+prior-leads	2	38639	2	36680	azami_worker::connection::serve_connection::{closure}
+prior-leads	1	325	1	325	azami_worker::connection::serve_connection::{closure}::{closure}::{closure}

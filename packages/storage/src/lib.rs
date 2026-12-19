@@ -9,10 +9,12 @@ pub mod code_enrollment;
 mod compatibility;
 mod ledger;
 #[cfg(test)]
+mod legacy_migration_fixture;
+#[cfg(test)]
 mod migration_tests;
 mod postgres;
 mod sqlite;
-#[cfg(feature = "test-fixtures")]
+#[cfg(any(test, feature = "test-fixtures"))]
 #[doc(hidden)]
 pub mod test_fixtures;
 mod workers;
@@ -34,8 +36,8 @@ pub use ledger::{
 };
 pub use ledger::{continuation, managed_restart};
 #[doc(hidden)]
-pub use postgres::{PostgresTestTargetError, test_postgres_url};
-pub use workers::{WorkerPairingOutcome, WorkerRegistryError};
+pub use postgres::{PostgresTestTargetError, postgres_ledger_selector, test_postgres_url};
+pub use workers::WorkerRegistryError;
 
 use std::time::Duration;
 use tokio::time::Instant;
@@ -227,7 +229,7 @@ pub const MIGRATION_STARTUP_BUDGET: Duration = Duration::from_secs(11);
 pub enum MigrationMode {
     /// Apply only the plan that fits within the time remaining before readiness.
     Startup { budget: Duration },
-    /// Initialize a verified pre-contract ledger and apply pending migrations.
+    /// Initialize an empty Ledger or verify the current baseline.
     Explicit,
 }
 
@@ -261,6 +263,7 @@ pub enum MigrationFailure {
     InvalidHistory,
     MissingMigrationPolicy,
     IncompleteSchema,
+    CommitUnconfirmed,
     Apply,
 }
 
@@ -276,7 +279,7 @@ impl MigrationFailure {
             Self::InvalidHistory => "ledger_history_invalid",
             Self::MissingMigrationPolicy => "ledger_migration_policy_missing",
             Self::IncompleteSchema => "ledger_schema_incomplete",
-            Self::Apply => "ledger_migration_failed",
+            Self::CommitUnconfirmed | Self::Apply => "ledger_migration_failed",
         }
     }
 
@@ -292,7 +295,7 @@ impl MigrationFailure {
             Self::InvalidMetadata | Self::InvalidHistory => MigrationRemediation::RecoverLedger,
             Self::MissingMigrationPolicy => MigrationRemediation::UseReleaseWithMigrationPolicy,
             Self::IncompleteSchema => MigrationRemediation::RestoreCompleteBackup,
-            Self::Apply => MigrationRemediation::CheckDatabaseAndRecover,
+            Self::CommitUnconfirmed | Self::Apply => MigrationRemediation::CheckDatabaseAndRecover,
         }
     }
 }
@@ -318,7 +321,7 @@ impl std::fmt::Display for MigrationRemediation {
             }
             Self::RunMigration => "Run the separate migration command before startup.",
             Self::RetryStartup => "Check database contention before retrying server startup.",
-            Self::UseCompatibleRelease => "Use a server release compatible with this ledger.",
+            Self::UseCompatibleRelease => "Open the previous Ledger with its matching release. Select a separate empty destination for this release.",
             Self::RecoverLedger => {
                 "Follow the recovery instructions for the ledger before restarting."
             }
@@ -342,6 +345,10 @@ impl std::fmt::Display for MigrationRemediation {
 pub enum ConnectionFailure {
     #[error("The Ledger connection settings are invalid.")]
     InvalidConfiguration,
+    #[error(
+        "Select an existing, accessible PostgreSQL Ledger schema explicitly in the connection settings."
+    )]
+    InvalidSchema,
     #[error("The Ledger network endpoint is unreachable.")]
     NetworkUnreachable,
     #[error("The Ledger host could not be resolved.")]
@@ -370,6 +377,7 @@ impl ConnectionFailure {
     pub const fn code(self) -> &'static str {
         match self {
             Self::InvalidConfiguration => "invalid_configuration",
+            Self::InvalidSchema => "invalid_ledger_schema",
             Self::NetworkUnreachable => "network_unreachable",
             Self::NameResolution => "name_resolution",
             Self::TlsFailed => "tls_failed",

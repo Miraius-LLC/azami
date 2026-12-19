@@ -42,13 +42,13 @@ fn failure_kinds_have_stable_reports() {
         ),
         (
             Failure::Worker {
-                error: ClientError::WorkerPairingExpired,
+                error: ClientError::TlsFailed,
                 retry_command: None,
             },
-            "client_worker_pairing_expired",
+            "client_tls_failed",
             false,
-            "azami worker join --help",
-            12,
+            "azami worker --help",
+            11,
         ),
         (
             Failure::OutputFailed(std::io::Error::from(std::io::ErrorKind::BrokenPipe)),
@@ -111,8 +111,7 @@ fn formation_client_failures_share_the_exit_code_and_json_classification() {
     use ClientError::{
         AuthenticationFailed, DeadlineExceeded, EndpointRejected, InvalidConfiguration,
         MemberCredentialRejected, OutcomeUnknown, ProtocolIncompatible, ServerErrorUnknown,
-        TlsFailed, Unavailable, WorkerPairingExpired, WorkerPairingInvalid, WorkerPairingRevoked,
-        WorkerPairingScopeMismatch,
+        TlsFailed, Unavailable,
     };
 
     let retry = "azami report --command-id report-fixture";
@@ -122,10 +121,6 @@ fn formation_client_failures_share_the_exit_code_and_json_classification() {
         (EndpointRejected, "azami config explain"),
         (TlsFailed, "azami config explain"),
         (AuthenticationFailed, "azami config explain"),
-        (WorkerPairingInvalid, "azami config explain"),
-        (WorkerPairingExpired, "azami config explain"),
-        (WorkerPairingRevoked, "azami config explain"),
-        (WorkerPairingScopeMismatch, "azami config explain"),
         (MemberCredentialRejected, "azami team show --help"),
         (ProtocolIncompatible, "azami --version"),
         (ServerErrorUnknown, "azami --version"),

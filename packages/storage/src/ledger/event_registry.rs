@@ -19,7 +19,6 @@ const RENEWAL_RETRY_DELAY: Duration = Duration::from_millis(250);
 #[derive(Clone, Copy)]
 pub(super) enum GatedEventKind {
     DeliveryFencedOfferReserved,
-    RunStartedWithCommunication,
     RunStartedWithName,
     TeamRenamed,
     RunEnded,
@@ -57,8 +56,7 @@ pub(super) enum GatedEventKind {
 }
 
 impl GatedEventKind {
-    const ALL: [Self; 32] = [
-        Self::RunStartedWithCommunication,
+    const ALL: [Self; 31] = [
         Self::RunStartedWithName,
         Self::TeamRenamed,
         Self::RunEnded,
@@ -96,7 +94,6 @@ impl GatedEventKind {
         match self {
             Self::RunStartedWithName => "run_started_with_name",
             Self::TeamRenamed => "team_renamed",
-            Self::RunStartedWithCommunication => "run_started_with_communication",
             Self::RunEnded => "run_ended",
             Self::RunRolesAdded => "run_roles_added",
             Self::SeatingPlanApplied => "seating_plan_applied",
@@ -137,6 +134,10 @@ fn gated_event_versions() -> impl Iterator<Item = (&'static str, i64)> {
         .into_iter()
         .map(|kind| (kind.name(), SCHEMA_VERSION))
         .chain([
+            // The first v0.0.3 Server activates this pair on an empty
+            // baseline. Keep the admission promise while the row codec
+            // rejects unnamed Team starts.
+            ("run_started_with_communication", SCHEMA_VERSION),
             // Writers without the restart table's hold checks must retire
             // before the first reservation, even though it isn't an Event.
             (super::managed_restart::READER_CAPABILITY, SCHEMA_VERSION),

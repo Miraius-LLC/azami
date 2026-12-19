@@ -84,9 +84,14 @@ jobs:
               .ports[0].target == 8320 and
               .ports[0].published == "18080" and
               .ports[0].host_ip == "127.0.0.1" and
+              (.tmpfs | index("/run/azami/admin:uid=10001,gid=10001,mode=0700")) != null and
               (.volumes | length) == 2 and
               all(.volumes[]; .type == "bind" and .read_only and .bind.create_host_path != true)
             '
+
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+        with:
+          install: false
 
       - name: Smoke-test TLS, authentication, readiness, and shutdown
         run: |
@@ -96,26 +101,29 @@ jobs:
               docker logs azami-smoke-api >&2 || true
               docker logs azami-smoke-db >&2 || true
             fi
-            docker rm -f -v azami-smoke-api azami-smoke-db >/dev/null 2>&1 || true
+            docker rm -f -v azami-smoke-api azami-smoke-db azami-smoke-retired >/dev/null 2>&1 || true
             docker network rm azami-smoke >/dev/null 2>&1 || true
           }
           trap 'cleanup "$?"' EXIT
 
           # These inputs are short-lived fixtures on the hosted runner.
           db_password=$(openssl rand -hex 24)
-          client_token=$(openssl rand -hex 24)
-          token_hash=$(printf '%s' "$client_token" | sha256sum | cut -d ' ' -f 1)
-          openssl req -x509 -newkey rsa:2048 -noenc -days 1 -subj /CN=localhost \
-            -addext subjectAltName=DNS:localhost -keyout "$fixture/key.pem" -out "$fixture/cert.pem"
+          bootstrap=$(openssl rand -hex 32)
+          mkdir -m 0700 "$fixture/state"
+          sh .config/localhost-tls.sh "$fixture"
           cat > "$fixture/server.toml" <<TOML
           database_url = "postgres://postgres:$db_password@azami-smoke-db/postgres"
           tls_cert = "/fixture/cert.pem"
           tls_key = "/fixture/key.pem"
-          client_token_sha256 = "$token_hash"
+          tls_ca = "/fixture/ca.pem"
           health_port = 8321
+          [enrollment_admin]
+          runtime_directory = "/run/azami-enrollment-smoke"
+          https_origin = "https://localhost:8320"
+          bootstrap_sha256 = "$bootstrap"
           TOML
           chmod 0600 "$fixture/server.toml"
-          sudo chown 10001:10001 "$fixture/key.pem" "$fixture/server.toml"
+          sudo chown 10001:10001 "$fixture/ca.pem" "$fixture/cert.pem" "$fixture/key.pem" "$fixture/server.toml" "$fixture/state"
           chmod 0755 "$fixture"
 
           docker network create azami-smoke
@@ -130,9 +138,23 @@ jobs:
             sleep 1
           done
 
+          # Retired settings must fail before this process can serve requests.
+          for setting in AZAMI_CLIENT_TOKEN_SHA256 AZAMI_WORKER_TOKEN_SHA256; do
+            if timeout 10s docker run --rm --name azami-smoke-retired \
+                --env AZAMI_CONFIG=/fixture/server.toml --env "$setting=$bootstrap" \
+                --mount "type=bind,source=$fixture,target=/fixture,readonly" \
+                azami-server:checked > "$fixture/retired.log" 2>&1; then
+              echo "Server accepted a retired credential setting" >&2
+              exit 1
+            fi
+            grep -q 'Static Client and Worker credentials are retired' "$fixture/retired.log"
+          done
+
           docker run -d --name azami-smoke-api --network azami-smoke \
             --env AZAMI_CONFIG=/fixture/server.toml --env PORT=8320 \
             --mount "type=bind,source=$fixture,target=/fixture,readonly" \
+            --tmpfs /run/azami-enrollment-smoke:uid=10001,gid=10001,mode=0700 \
+            --mount "type=bind,source=$fixture/state,target=/fixture/state" \
             --publish 127.0.0.1::8320 azami-server:checked
 
           for attempt in {1..30}; do
@@ -147,49 +169,21 @@ jobs:
           endpoint="https://localhost:${address##*:}/azami.v1.HandshakeService/Handshake"
           # HandshakeRequest.peer offers protocol version 1 only.
           printf '\x0a\x04\x08\x01\x10\x01' > "$fixture/handshake.pb"
-          request=(--silent --show-error --max-time 5 --http2 --cacert "$fixture/cert.pem"
+          request=(--silent --show-error --max-time 5 --http2 --cacert "$fixture/ca.pem"
             --header 'Content-Type: application/proto' --header 'Connect-Protocol-Version: 1'
             --data-binary "@$fixture/handshake.pb")
           test "$(curl "${request[@]}" --output /dev/null --write-out '%{http_version} %{http_code}' "$endpoint")" = '2 401'
-          test "$(curl "${request[@]}" --header "Authorization: Bearer $client_token" \
-            --output "$fixture/response.pb" --write-out '%{http_version} %{http_code}' "$endpoint")" = '2 200'
-          python3 - "$fixture/response.pb" <<'PYTHON'
-          import io
-          import sys
-          from pathlib import Path
-
-          payload = Path(sys.argv[1]).read_bytes()
-          response = io.BytesIO(payload)
-
-          def varint():
-              value = 0
-              for shift in range(0, 70, 7):
-                  byte = response.read(1)
-                  if not byte:
-                      raise ValueError("Incomplete handshake response")
-                  value |= (byte[0] & 0x7f) << shift
-                  if byte[0] < 0x80:
-                      return value
-              raise ValueError("Invalid Protobuf varint")
-
-          outcomes = []
-          while response.tell() < len(payload):
-              key = varint()
-              field, wire = key >> 3, key & 7
-              if wire == 0:
-                  value = varint()
-              elif wire == 2:
-                  length = varint()
-                  value = response.read(length)
-                  if len(value) != length:
-                      raise ValueError("Truncated handshake field")
-              else:
-                  raise ValueError("Unexpected handshake wire type")
-              if field in (2, 3):
-                  outcomes.append((field, value))
-          if outcomes != [(2, 1)]:
-              raise SystemExit("The server did not negotiate protocol version 1")
-          PYTHON
+          # The full Server rejects unauthenticated requests before its
+          # fallback. The router test checks the retired routes are absent.
+          for route in /worker/pairing /azami.v1.EnrollmentService/Enroll; do
+            test "$(curl "${request[@]}" --oauth2-bearer retired-fixture \
+              --output /dev/null --write-out '%{http_code}' "${endpoint%/azami.v1.HandshakeService/Handshake}$route")" = 401
+          done
+          test "$(curl "${request[@]}" --oauth2-bearer retired-fixture \
+            --output /dev/null --write-out '%{http_code}' "$endpoint")" = 401
+          mise install bun
+          mise exec bun -- bun .config/release/check-server-enrollment.ts \
+            azami-smoke-api https://localhost:8320
 
           # The Compose grace period allows cleanup if the shutdown check fails.
           timeout 10s docker stop --timeout 12 azami-smoke-api
