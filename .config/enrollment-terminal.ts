@@ -25,7 +25,11 @@ export function enrollmentTerminal(command: (args: string[], interactive: boolea
           return match;
         }
         const read = await reader.read();
-        if (read.done) throw new Error(`Terminal exited before ${args[0]} reached its expected prompt`);
+        if (read.done) {
+          const code = transcript.match(/(?:^|\n)\[?([a-z]+(?:_[a-z]+)+)\]?[: \r\n]/)?.[1];
+          const tty = transcript.includes("the input device is not a TTY") ? "TTY unavailable" : undefined;
+          throw new Error(`Terminal exited before ${args[0]} reached its expected prompt (${code ?? tty ?? await process.exited})`);
+        }
         transcript += decoder.decode(read.value, { stream: true });
       }
     }

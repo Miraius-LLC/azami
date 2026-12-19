@@ -898,6 +898,11 @@ fn windows_native_client_and_combined_enrollment_selects_credential_manager() {
                     })
                     .unwrap_err();
                 assert_eq!(mismatch.kind(), io::ErrorKind::WouldBlock);
+                let mut explanation = Vec::new();
+                azami_cli::explain_config(true, None, &mut explanation).unwrap();
+                let report: serde_json::Value = serde_json::from_slice(&explanation).unwrap();
+                assert_eq!(report["result"]["credential_source"], "keyring");
+                assert!(crate::configured_operator_client().is_ok());
                 check_native_client_trust(&origin);
                 slot.clear().unwrap();
                 assert!(load_pending(&slot).unwrap().is_none());
@@ -939,6 +944,8 @@ fn windows_native_client_and_combined_enrollment_selects_credential_manager() {
                 .env(ORIGIN_ENV, &origin)
                 .env("LOCALAPPDATA", fixture.path())
                 .env("XDG_CONFIG_HOME", fixture.path().join("config"))
+                .env_remove("AZAMI_SERVER_URL")
+                .env_remove("AZAMI_TOKEN")
                 .env_remove(BOTH);
             if scopes.worker() {
                 child.env(BOTH, "1");
