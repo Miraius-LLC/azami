@@ -3,7 +3,10 @@ use azami_formation::{
     RunId, RunStart, RunTransition, SeatBinding, SeatingActor, SeatingChange, Task, TaskId,
     TeamName,
 };
-use azami_storage::{LedgerActor, LedgerError, MigrationMode, NewLedgerEvent, Storage, TeamRename};
+use azami_storage::{
+    LedgerActor, LedgerCommandResult, LedgerError, MigrationMode, NewLedgerEvent, Storage,
+    TeamRename,
+};
 use sqlx::{Connection, PgConnection, SqliteConnection};
 
 struct Fixture {
@@ -57,7 +60,9 @@ impl Fixture {
     }
 
     async fn with_storage(directory: tempfile::TempDir, storage: Storage) -> Self {
-        Self::with_run(directory, storage, RunId("run".into()), None).await
+        Self::with_run(directory, storage, RunId("run".into()), None)
+            .await
+            .0
     }
 
     async fn with_run(
@@ -65,7 +70,7 @@ impl Fixture {
         storage: Storage,
         run: RunId,
         name: Option<TeamName>,
-    ) -> Self {
+    ) -> (Self, [NewLedgerEvent; 3], LedgerCommandResult) {
         let _reader = storage.register_ledger_reader().await.unwrap();
         let fixture = Self {
             _directory: directory,
@@ -123,12 +128,12 @@ impl Fixture {
                 }),
             ),
         ];
-        fixture
+        let seated = fixture
             .storage
             .append_seating_command(&initial, &fixture.operator, None, |_| true)
             .await
             .unwrap();
-        fixture
+        (fixture, initial, seated)
     }
 
     fn event(
@@ -193,7 +198,7 @@ async fn resume_active_team_from_baseline(url: &str) {
     let previous = Storage::open_ledger(url, MigrationMode::Explicit)
         .await
         .unwrap();
-    let f = Fixture::with_run(
+    let (f, initial_seating, original_seating) = Fixture::with_run(
         tempfile::tempdir().unwrap(),
         previous,
         RunId("run:baseline-team".into()),
@@ -310,6 +315,16 @@ async fn resume_active_team_from_baseline(url: &str) {
             .unwrap(),
         original_task,
         "a Task retry returns its original snapshot before the Report"
+    );
+    assert_eq!(
+        another_connection
+            .append_seating_command(&initial_seating, &operator, None, |_| {
+                panic!("committed seating must replay before checking a new placement")
+            })
+            .await
+            .unwrap(),
+        original_seating,
+        "the seating replay returns its original range and projection"
     );
     let after_report = another_connection.read_run_events(&run).await.unwrap();
     assert_eq!(after_report.len(), before.len() + 1);
