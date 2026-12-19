@@ -110,13 +110,12 @@ jobs:
           db_password=$(openssl rand -hex 24)
           bootstrap=$(openssl rand -hex 32)
           mkdir -m 0700 "$fixture/admin" "$fixture/state"
-          openssl req -x509 -newkey rsa:2048 -noenc -days 1 -subj /CN=localhost \
-            -addext subjectAltName=DNS:localhost -keyout "$fixture/key.pem" -out "$fixture/cert.pem"
+          sh .config/localhost-tls.sh "$fixture"
           cat > "$fixture/server.toml" <<TOML
           database_url = "postgres://postgres:$db_password@azami-smoke-db/postgres"
           tls_cert = "/fixture/cert.pem"
           tls_key = "/fixture/key.pem"
-          tls_ca = "/fixture/cert.pem"
+          tls_ca = "/fixture/ca.pem"
           health_port = 8321
           [enrollment_admin]
           runtime_directory = "/fixture/admin"
@@ -124,7 +123,7 @@ jobs:
           bootstrap_sha256 = "$bootstrap"
           TOML
           chmod 0600 "$fixture/server.toml"
-          sudo chown 10001:10001 "$fixture/key.pem" "$fixture/server.toml" "$fixture/admin" "$fixture/state"
+          sudo chown 10001:10001 "$fixture/ca.pem" "$fixture/cert.pem" "$fixture/key.pem" "$fixture/server.toml" "$fixture/admin" "$fixture/state"
           chmod 0755 "$fixture"
 
           docker network create azami-smoke
@@ -158,7 +157,7 @@ jobs:
           endpoint="https://localhost:${address##*:}/azami.v1.HandshakeService/Handshake"
           # HandshakeRequest.peer offers protocol version 1 only.
           printf '\x0a\x04\x08\x01\x10\x01' > "$fixture/handshake.pb"
-          request=(--silent --show-error --max-time 5 --http2 --cacert "$fixture/cert.pem"
+          request=(--silent --show-error --max-time 5 --http2 --cacert "$fixture/ca.pem"
             --header 'Content-Type: application/proto' --header 'Connect-Protocol-Version: 1'
             --data-binary "@$fixture/handshake.pb")
           test "$(curl "${request[@]}" --output /dev/null --write-out '%{http_version} %{http_code}' "$endpoint")" = '2 401'

@@ -359,31 +359,17 @@ impl Trial {
         let cert = self.root.join("cert.pem");
         let admin = self.root.join("run/admin");
         fs::create_dir(&admin)?;
-        let mut cmd = self.command(&tool("openssl")?);
-        cmd.args([
-            "req",
-            "-x509",
-            "-newkey",
-            "rsa:2048",
-            "-nodes",
-            "-days",
-            "1",
-            "-subj",
-            "/CN=localhost",
-            "-addext",
-            "subjectAltName=DNS:localhost",
-            "-keyout",
-        ])
-        .arg(&key)
-        .arg("-out")
-        .arg(&cert);
+        let ca = self.root.join("ca.pem");
+        let mut cmd = self.command(Path::new("/bin/sh"));
+        cmd.arg(self.repo.join(".config/localhost-tls.sh"))
+            .arg(&self.root);
         self.checked(&mut cmd, "localhost_tls", None, false)?;
         let settings = format!(
             "listen = \"{address}\"\nhealth_port = {health_port}\ndatabase_url = \"sqlite://{}/ledger.db?mode=rwc\"\ntls_cert = {:?}\ntls_key = {:?}\ntls_ca = {:?}\n[enrollment_admin]\nruntime_directory = {:?}\nhttps_origin = {origin:?}\nbootstrap_sha256 = {:?}\n",
             self.root.display(),
             cert,
             key,
-            cert,
+            ca,
             admin,
             hex(bootstrap.as_ref())
         );

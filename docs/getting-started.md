@@ -86,8 +86,15 @@ localhost certificate, then leave the Server running in this terminal.
   mkdir azami-preview
   cd azami-preview
   mkdir admin
-  openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=localhost \
-    -addext subjectAltName=DNS:localhost -keyout key.pem -out cert.pem
+  openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=Azami-local-CA \
+    -addext basicConstraints=critical,CA:TRUE -addext keyUsage=critical,keyCertSign \
+    -keyout ca-key.pem -out ca.pem
+  openssl req -new -newkey rsa:2048 -nodes -subj /CN=localhost \
+    -keyout key.pem -out localhost.csr
+  printf '%s\n' 'subjectAltName=DNS:localhost' 'basicConstraints=critical,CA:FALSE' \
+    'extendedKeyUsage=serverAuth' > localhost.ext
+  openssl x509 -req -in localhost.csr -CA ca.pem -CAkey ca-key.pem \
+    -CAcreateserial -days 1 -extfile localhost.ext -out cert.pem
   bootstrap=$(openssl rand -hex 32)
   cat > server.toml <<TOML
 listen = "127.0.0.1:7420"
@@ -95,7 +102,7 @@ health_port = 7421
 database_url = "sqlite://azami.db?mode=rwc"
 tls_cert = "$PWD/cert.pem"
 tls_key = "$PWD/key.pem"
-tls_ca = "$PWD/cert.pem"
+tls_ca = "$PWD/ca.pem"
 [enrollment_admin]
 runtime_directory = "$PWD/admin"
 https_origin = "https://localhost:7420"
