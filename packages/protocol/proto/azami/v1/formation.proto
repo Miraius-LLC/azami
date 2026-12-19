@@ -611,7 +611,7 @@ enum DeliveryAction {
   // No action is specified. Leave the Message untouched.
   DELIVERY_ACTION_UNSPECIFIED = 0;
 
-  // Hand off a Message whose pane handoff has not occurred.
+  // Historical handoff without a wire indication of a committed fence.
   DELIVERY_ACTION_HAND_OFF = 1;
 
   // Look for evidence about the prior handoff without injecting the Message.
@@ -619,6 +619,9 @@ enum DeliveryAction {
 
   // Read native readiness without binding or submitting any input.
   DELIVERY_ACTION_CHECK_RECOVERY = 3;
+
+  // Hand off input after committing a reservation for this connection generation.
+  DELIVERY_ACTION_FENCED_HAND_OFF = 4;
 }
 
 // A server-managed handoff of an Assignment Message to an existing pane.

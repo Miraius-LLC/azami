@@ -32,7 +32,7 @@ pub(crate) enum OfferRejection {
 pub(crate) fn validate_received_offer(offer: &Delivery) -> Result<(), OfferRejection> {
     match offer.action.as_known() {
         Some(DeliveryAction::Reconcile) => return Ok(()),
-        Some(DeliveryAction::HandOff | DeliveryAction::CheckRecovery) => {}
+        Some(DeliveryAction::FencedHandOff | DeliveryAction::CheckRecovery) => {}
         _ => return Err(OfferRejection::Action),
     }
     if offer.delivery_id.is_empty()
@@ -125,7 +125,7 @@ pub(crate) async fn defer_capacity_offer(
     if offer.action.as_known() == Some(DeliveryAction::CheckRecovery) {
         return report_recovery(worker, offer, RecoveryOutcome::AtCapacity).await;
     }
-    if offer.action.as_known() != Some(DeliveryAction::HandOff) {
+    if offer.action.as_known() != Some(DeliveryAction::FencedHandOff) {
         return Ok(());
     }
     if !DeliveryFrame::is_valid_id(&offer.delivery_id) {
@@ -226,7 +226,7 @@ fn deferral_request(
         OfferDeferralReason::AtCapacity => DeliveryDeferralReason::WorkerAtCapacity,
         OfferDeferralReason::PayloadTooLarge => DeliveryDeferralReason::PayloadTooLarge,
     };
-    if offer.action.as_known() != Some(DeliveryAction::HandOff)
+    if offer.action.as_known() != Some(DeliveryAction::FencedHandOff)
         || offer.expected_session_id.is_empty()
     {
         return Err(ClientError::ProtocolIncompatible);
@@ -267,7 +267,7 @@ impl DeliveryInputGate {
         Self {
             delivery_id: offer.delivery_id.clone(),
             connection_generation: connection_generation.to_owned(),
-            open: AtomicBool::new(offer.action.as_known() == Some(DeliveryAction::HandOff)),
+            open: AtomicBool::new(offer.action.as_known() == Some(DeliveryAction::FencedHandOff)),
             closed: tokio::sync::Notify::new(),
             admission_started: AtomicBool::new(false),
         }
@@ -1011,8 +1011,8 @@ pub mod native_input {
         let recovery_check = offer.action.as_known() == Some(DeliveryAction::CheckRecovery);
         match offer.action.as_known() {
             Some(DeliveryAction::CheckRecovery) => {}
-            Some(DeliveryAction::Reconcile) => return Ok(()),
-            Some(DeliveryAction::HandOff) => {}
+            Some(DeliveryAction::Reconcile | DeliveryAction::HandOff) => return Ok(()),
+            Some(DeliveryAction::FencedHandOff) => {}
             _ => return Err(ClientError::ProtocolIncompatible),
         }
         let target = TargetId(offer.pane_id.clone());
@@ -2941,7 +2941,7 @@ pub mod native_input {
 
         fn offer() -> Delivery {
             let mut offer = Delivery {
-                action: DeliveryAction::HandOff.into(),
+                action: DeliveryAction::FencedHandOff.into(),
                 delivery_id: "delivery".into(),
                 run_id: "run:fixture".into(),
                 member_id: "reviewer".into(),
@@ -2952,6 +2952,63 @@ pub mod native_input {
             };
             offer.message.get_or_insert_default().body = "assignment body".into();
             offer
+        }
+
+        #[tokio::test]
+        async fn unfenced_offer_cannot_bind_admit_or_submit_native_input() {
+            let (worker, server) = connect_fixture_worker(vec![bind_ack(), admit()]).await;
+            let dir = tempfile::tempdir().unwrap();
+            let program = queue_fixture(dir.path());
+            let host = Host {
+                agent: "codex",
+                socket: None,
+                changes: AtomicUsize::new(0),
+                replace_after_selection: false,
+                failed_lookups: 0,
+                lookup_delay: Duration::ZERO,
+            };
+            let catalog = runtime_catalog(Language::English).unwrap();
+            let current = offer();
+            let gate = DeliveryInputGate::for_offer(&current, worker.generation());
+            let mut old = current.clone();
+            old.action = DeliveryAction::HandOff.into();
+            assert!(matches!(
+                validate_received_offer(&old),
+                Err(OfferRejection::Action)
+            ));
+            assert!(!DeliveryInputGate::for_offer(&old, worker.generation()).is_open());
+            assert!(validate_received_offer(&current).is_ok());
+
+            handle_offer_with(
+                &host,
+                &catalog,
+                &worker,
+                &gate,
+                old,
+                Duration::from_secs(3),
+                async |_, _| panic!("an unfenced offer must not select a native route"),
+            )
+            .await
+            .unwrap();
+            assert!(gate.is_open());
+            assert!(!dir.path().join("transcript").exists());
+
+            handle_offer_with(
+                &host,
+                &catalog,
+                &worker,
+                &gate,
+                current,
+                Duration::from_secs(3),
+                async |_, _| Ok(unpinned_queue(program.clone())),
+            )
+            .await
+            .unwrap();
+            let requests = server.await.unwrap();
+            assert_eq!(requests.len(), 2);
+            assert_eq!(requests[1], begin_input_request(false));
+            let transcript = std::fs::read_to_string(dir.path().join("transcript")).unwrap();
+            assert_eq!(transcript.lines().count(), 1);
         }
 
         #[tokio::test]
@@ -4905,7 +4962,7 @@ pub(super) mod tests {
     #[test]
     fn reportable_deferrals_keep_the_same_command_on_retry() {
         let offer = Delivery {
-            action: DeliveryAction::HandOff.into(),
+            action: DeliveryAction::FencedHandOff.into(),
             delivery_id: "delivery-1".into(),
             expected_session_id: "session-1".into(),
             ..Default::default()
@@ -4940,7 +4997,7 @@ pub(super) mod tests {
     #[test]
     fn deferral_rejects_an_offer_without_an_expected_session_or_handoff_action() {
         let mut offer = Delivery {
-            action: DeliveryAction::HandOff.into(),
+            action: DeliveryAction::FencedHandOff.into(),
             ..Default::default()
         };
         assert!(matches!(
@@ -4973,7 +5030,7 @@ pub(super) mod tests {
         DeliveryInputGate::for_offer(
             &Delivery {
                 delivery_id: "delivery".into(),
-                action: DeliveryAction::HandOff.into(),
+                action: DeliveryAction::FencedHandOff.into(),
                 ..Delivery::default()
             },
             "generation",
@@ -5285,7 +5342,7 @@ pub(super) mod tests {
         )
         .await;
         let offer = || Delivery {
-            action: DeliveryAction::HandOff.into(),
+            action: DeliveryAction::FencedHandOff.into(),
             delivery_id: "overflow".into(),
             expected_session_id: "session".into(),
             ..Delivery::default()

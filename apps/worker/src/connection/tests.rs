@@ -95,7 +95,7 @@ fn handoff_gate() -> DeliveryInputGate {
     DeliveryInputGate::for_offer(
         &Delivery {
             delivery_id: "first".into(),
-            action: azami_client::DeliveryAction::HandOff.into(),
+            action: azami_client::DeliveryAction::FencedHandOff.into(),
             ..Delivery::default()
         },
         "generation",
@@ -775,7 +775,7 @@ async fn an_expired_capacity_report_reconnects_without_retrying_delivery() {
             Ok(Some(Delivery {
                 delivery_id: "third".into(),
                 expected_session_id: "session".into(),
-                action: azami_client::DeliveryAction::HandOff.into(),
+                action: azami_client::DeliveryAction::FencedHandOff.into(),
                 ..Delivery::default()
             }))
         },
@@ -960,7 +960,7 @@ async fn exercise_capacity_with_live_subscription(worker: &ConnectedWorker) {
         async || match incoming.pop_front() {
             Some(id) => Ok(Some(Delivery {
                 delivery_id: id.into(),
-                action: azami_client::DeliveryAction::HandOff.into(),
+                action: azami_client::DeliveryAction::FencedHandOff.into(),
                 expected_session_id: "session".into(),
                 ..Delivery::default()
             })),
@@ -1106,14 +1106,15 @@ async fn incompatible_offers_leave_the_same_stream_open_for_ordinary_delivery() 
         payload
     };
     // A receiver without the guide field sees a notice with an empty Message ID.
-    let stripped_guide = offer("delivery:legacy", "run:fixture", 2, 1, &[]);
+    let stripped_guide = offer("delivery:legacy", "run:fixture", 2, 4, &[]);
     // Even a Worker that advertised guide support validates its payload.
-    let guide = offer("delivery:bad-guide", "bad-team", 2, 1, &[0xc2, 1, 0]);
-    let future_purpose = offer("delivery:future", "run:fixture", 42, 1, &[]);
+    let guide = offer("delivery:bad-guide", "bad-team", 2, 4, &[0xc2, 1, 0]);
+    let future_purpose = offer("delivery:future", "run:fixture", 42, 4, &[]);
     let future_action = offer("delivery:action", "run:fixture", 2, 42, &[]);
     let mut message = Vec::new();
     append_fixture_field(&mut message, 0x0a, b"message:ordinary");
-    let ordinary = offer("delivery:ordinary", "run:fixture", 2, 1, &message);
+    let unfenced = offer("delivery:unfenced", "run:fixture", 2, 1, &message);
+    let ordinary = offer("delivery:ordinary", "run:fixture", 2, 4, &message);
 
     let mut stream = Vec::new();
     for payload in [
@@ -1121,6 +1122,7 @@ async fn incompatible_offers_leave_the_same_stream_open_for_ordinary_delivery() 
         guide,
         future_purpose,
         future_action,
+        unfenced,
         ordinary,
     ] {
         stream.push(0);

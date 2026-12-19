@@ -726,7 +726,7 @@ async fn serve_connection(
             Err(error) => break Err(error),
         };
         if !worker.supports_delivery_input() {
-            if offer.action.as_known() == Some(DeliveryAction::HandOff)
+            if offer.action.as_known() == Some(DeliveryAction::FencedHandOff)
                 && let Err(error) = defer_unroutable_offer(worker, offer).await
             {
                 break Err(error);

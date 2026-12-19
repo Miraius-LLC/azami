@@ -2807,6 +2807,10 @@ id = 'lead'
         .unwrap()
         .unwrap();
     assert_eq!(next.delivery_id, following.0);
+    assert_eq!(
+        next.action.as_known(),
+        Some(azami_protocol::azami::v1::DeliveryAction::FencedHandOff)
+    );
     wait_for_recovery_admission(&after.connections, &mut recovery).await;
     *after.connections.recovery_clock.lock().unwrap() = Some(clock + admission_wait);
     let last_offer = tokio::time::timeout(Duration::from_secs(2), recovery.next())
@@ -3095,9 +3099,10 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase, url: &str) {
             causation_id: None,
             event: RunEvent {
                 run: run.clone(),
-                transition: RunTransition::ReserveDeliveryOffer {
+                transition: RunTransition::ReserveFencedDeliveryOffer {
                     delivery: delivery.clone(),
                     generation: "before".into(),
+                    previous_generation: None,
                 },
             },
         }])
@@ -4597,7 +4602,7 @@ id = 'lead'
             .unwrap();
         assert_eq!(
             offer.action.as_known(),
-            Some(azami_protocol::azami::v1::DeliveryAction::HandOff)
+            Some(azami_protocol::azami::v1::DeliveryAction::FencedHandOff)
         );
         assert_eq!(offer.assignment_id, check.assignment_id);
         assert_eq!(offer.message, check.message);
@@ -5856,8 +5861,8 @@ async fn native_router_capability_contract(url: &str) {
     use azami_protocol::{
         WORKER_NATIVE_INPUT_CAPABILITIES,
         azami::v1::{
-            BeginDeliveryInputResponse, DeliveryReceipt, HandshakeResponse, ObservationSnapshot,
-            RecordDeliveryReceiptResponse, WorkerHandshake,
+            BeginDeliveryInputResponse, DeliveryAction, DeliveryReceipt, HandshakeResponse,
+            ObservationSnapshot, RecordDeliveryReceiptResponse, WorkerHandshake,
         },
     };
     use connectrpc::{
@@ -6017,7 +6022,7 @@ async fn native_router_capability_contract(url: &str) {
         }
         (generation, stream)
     };
-    let issue = async |command_id: &str| {
+    let issue = async |command_id: &str, legacy_generation: Option<&str>| {
         let task = TaskId(format!("task:{command_id}"));
         let mut reservation = None;
         transport
@@ -6037,10 +6042,13 @@ async fn native_router_capability_contract(url: &str) {
                     acceptance: vec!["Return the Result".into()],
                 },
                 |destination, previous| {
+                    if let Some(generation) = legacy_generation {
+                        return Ok((generation.to_owned(), false));
+                    }
                     let next = transport
                         .connections
                         .reserve_task_offer(destination, previous)?;
-                    let result = (next.generation.clone(), next.fenced);
+                    let result = (next.generation.clone(), true);
                     reservation = Some(next);
                     Ok(result)
                 },
@@ -6071,7 +6079,7 @@ async fn native_router_capability_contract(url: &str) {
         connect(WORKER_NATIVE_INPUT_CAPABILITIES.to_vec()).await;
     let mut frames = Vec::new();
     for command in ["router-admitted", "router-pending"] {
-        let delivery = issue(command).await;
+        let delivery = issue(command, None).await;
         let offer = loop {
             let mut bytes = axum::body::Bytes::copy_from_slice(&frames);
             if let Some(frame) = Envelope::decode_bytes_with_limit(&mut bytes, 1024 * 1024).unwrap()
@@ -6089,6 +6097,12 @@ async fn native_router_capability_contract(url: &str) {
             );
         };
         assert_eq!(offer.delivery_id, delivery.0);
+        assert_eq!(offer.action.as_known(), Some(DeliveryAction::FencedHandOff));
+        let projection = transport.lifecycle.load_run(&run).await.unwrap().unwrap();
+        assert_eq!(
+            projection.fenced_delivery_generation(&delivery),
+            Some(original_generation.as_str())
+        );
     }
     let admitted = DeliveryId("delivery:router-admitted".into());
     let pending = DeliveryId("delivery:router-pending".into());
@@ -6111,21 +6125,21 @@ async fn native_router_capability_contract(url: &str) {
         .unwrap();
     let bind: BindDeliverySessionResponse = decode_proto(&bind.bytes().await.unwrap()).unwrap();
     assert!(!bind.event_id.is_empty());
-    let begin = |delivery: &DeliveryId, generation: &str| {
+    let begin = |delivery: &DeliveryId, generation: &str, event: &str| {
         post("WorkerService/BeginDeliveryInput")
             .body(
                 encode_proto(&BeginDeliveryInputRequest {
                     delivery_id: delivery.0.clone(),
                     expected_session_id: binding.session_id.clone(),
                     connection_generation: generation.into(),
-                    bind_event_id: bind.event_id.clone(),
+                    bind_event_id: event.to_owned(),
                     ..Default::default()
                 })
                 .unwrap(),
             )
             .send()
     };
-    let reply = begin(&admitted, &original_generation)
+    let reply = begin(&admitted, &original_generation, &bind.event_id)
         .await
         .unwrap()
         .error_for_status()
@@ -6133,9 +6147,35 @@ async fn native_router_capability_contract(url: &str) {
     let reply: BeginDeliveryInputResponse = decode_proto(&reply.bytes().await.unwrap()).unwrap();
     assert!(!reply.admission_event_id.is_empty());
 
+    let legacy = issue("router-unfenced", Some(&original_generation)).await;
+    let legacy_bind = post("WorkerService/BindDeliverySession")
+        .body(encode_proto(&bind_request(&legacy, &original_generation)).unwrap())
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    let legacy_bind: BindDeliverySessionResponse =
+        decode_proto(&legacy_bind.bytes().await.unwrap()).unwrap();
+    let history = storage.read_run_events(&run).await.unwrap();
+    let refusal = begin(&legacy, &original_generation, &legacy_bind.event_id)
+        .await
+        .unwrap();
+    assert_eq!(refusal.status(), StatusCode::BAD_REQUEST);
+    let error: serde_json::Value = serde_json::from_slice(&refusal.bytes().await.unwrap()).unwrap();
+    assert_eq!(error["code"], "failed_precondition");
+    assert_eq!(
+        error["message"],
+        LedgerError::DeliveryTransition(
+            azami_formation::TransitionError::DeliveryOfferGenerationMismatch
+        )
+        .code()
+    );
+    assert_eq!(storage.read_run_events(&run).await.unwrap(), history);
+
     // The unadmitted offer would be eligible for a fenced reoffer to a
     // capable replacement. Capture the Ledger before any new handshake.
-    let before_reconnect = storage.read_run_events(&run).await.unwrap();
+    let before_reconnect = history;
     let assert_pending = async |replacement: &str| {
         let current = transport.lifecycle.load_run(&run).await.unwrap().unwrap();
         assert_eq!(
@@ -6175,7 +6215,7 @@ async fn native_router_capability_contract(url: &str) {
             "{missing}"
         );
         expect_refusal(
-            begin(&pending, &generation).await.unwrap(),
+            begin(&pending, &generation, &bind.event_id).await.unwrap(),
             "Worker Delivery input capability required",
         )
         .await;
@@ -6278,7 +6318,7 @@ async fn native_router_capability_contract(url: &str) {
         RunTransition::RecordDeliveryReceipt { delivery, .. } if delivery == &admitted));
     assert_pending(&receipt_generation).await;
 
-    issue("router-manual").await;
+    issue("router-manual", None).await;
     let current = transport.lifecycle.load_run(&run).await.unwrap().unwrap();
     assert!(current.task(&TaskId("task:router-manual".into())).is_some());
     let manual = storage.read_run_events(&run).await.unwrap();
