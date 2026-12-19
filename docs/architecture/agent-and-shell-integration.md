@@ -61,10 +61,11 @@ and the [plugin installation and update lifecycle](../adr/0006-plugins.md#instal
 
 ### Manual Tasks in an owned Codex conversation
 
-On Linux and macOS, run `azami agent run codex` in a dedicated Herdr
-pane with a connected, enrolled Worker. After the pane reports that the
-conversation is ready, use the Formation picker to seat it as a Member.
-Keep a separate seat for the coordinator.
+On Linux, macOS, and Windows, run `azami agent run codex` in a dedicated
+Herdr pane with a connected, enrolled Worker. On Windows, run
+`azami worker start` in a separate pane in the same Herdr session. After the pane
+reports that the conversation is ready, use the Formation picker from a
+separate coordinator seat on Linux or macOS to seat it as a Member.
 
 The conversation can list its assigned Tasks and submit a Result through
 its two tools. The coordinator reads the Result and closes the Task from
