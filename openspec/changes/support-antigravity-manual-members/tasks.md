@@ -1,0 +1,12 @@
+## 1. Qualify live observation before implementation
+
+- [ ] 1.1 With separate authorization, use an isolated, signed-in test profile and two disposable panes. Record the tested Antigravity CLI and Herdr versions and observe `statusLine` and `title` independently from startup through a switch. Verify the recorder with a fixture before launch. Test explicit resume of previously prepared disposable conversations so the observation check requires no inference.
+- [ ] 1.2 In one pane and one PID, change A to B via `/resume`. Capture the instant the UI selects B, when the old binding becomes unusable, and when a provider-owned source proves B. Do this before the first prompt in B and probe the gap before either callback arrives. Repeat for delayed A after B, a neighboring pane, process replacement, observation disconnect and, where supported, Agent View switching. Record missing evidence and stop before Section 2 if the target can still authorize A in that gap or B cannot be verified before input. Exclude unqualified launch modes.
+- [ ] 1.3 Have an implementation reviewer check that the evidence supports the authorization boundary before enabling a real seat. Preserve the recorded stop decision if the provider cannot meet the gate.
+
+## 2. Reuse the seated Member path after the gate passes
+
+- [ ] 2.1 Add the qualified provider observation and manual runtime catalog entry using existing Worker and CLI boundaries. Reuse the Windows manual workflow's binding, credential preparation, and missing/stale-observation tests where they exercise the same contract.
+- [ ] 2.2 Verify a coordinator can seat a qualified conversation, create a Task, and read its manually written Result. In the same pane and PID after A→B, verify that both normal and explicit Task reads return no A payload and a Result for A is neither dispatched nor stored. Exercise stale prepared state, delayed evidence, and the second pane.
+- [ ] 2.3 On one Node, assign Tasks and send Messages to Antigravity, Claude Code, and Codex. Verify Antigravity takes the pre-admission deferral path with no input permit, input, or Receipt, even on recovery retry. Verify eligible Claude Code and Codex targets still get native Delivery and the normal Receipt path.
+- [ ] 2.4 Document the supported mode and manual commands, and run the existing workspace and OpenSpec checks. Keep provider setup and automatic Delivery outside this change.
