@@ -94,8 +94,9 @@ Native input requires offers, input admission, and fenced reoffer
 support. A native route that calls Bind also requires Delivery Receipt
 capability, which the Bind RPC checks on the current generation.
 Recovery, cancellation notices, and payload-size handling check their
-own existing capabilities where used. Missing support on one route
-leaves the common stream and unrelated eligible routes available.
+own existing capabilities where used. Task reoffers require recovery
+capability for both the original Delivery and any successor. Missing support
+on one route leaves the common stream and unrelated eligible routes available.
 
 On Server-side incompatibility, keep the existing typed refusal or
 reasoned deferral and make no new native reservation or input-capable

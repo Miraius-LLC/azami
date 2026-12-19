@@ -1243,29 +1243,36 @@ impl DeliveryRecovery {
                 Some(true) => {}
             }
 
+            let supports_task_recovery = self
+                .connections
+                .capabilities(&self.node, &self.generation)?
+                .iter()
+                .any(|cap| cap == azami_protocol::WORKER_DELIVERY_RECOVERY_CAPABILITY);
             if Instant::now() >= self.next_scan {
-                let (through, candidates) = self
-                    .storage
-                    .pending_delivery_reoffers(
-                        &self.node,
-                        &self.generation,
-                        self.scanned_through,
-                        &mut self.unreadable_teams,
-                    )
-                    .await
-                    .map_err(recovery_error)?;
-                self.scanned_through = through;
-                self.next_scan = Instant::now() + RECOVERY_SCAN_INTERVAL;
-                if !candidates.is_empty() {
-                    let refreshed: HashSet<_> = candidates
-                        .iter()
-                        .map(|candidate| (&candidate.run, &candidate.delivery))
-                        .collect();
-                    self.candidates.retain(|candidate| {
-                        !refreshed.contains(&(&candidate.run, &candidate.delivery))
-                    });
-                    self.candidates.extend(candidates);
+                if supports_task_recovery {
+                    let (through, candidates) = self
+                        .storage
+                        .pending_delivery_reoffers(
+                            &self.node,
+                            &self.generation,
+                            self.scanned_through,
+                            &mut self.unreadable_teams,
+                        )
+                        .await
+                        .map_err(recovery_error)?;
+                    self.scanned_through = through;
+                    if !candidates.is_empty() {
+                        let refreshed: HashSet<_> = candidates
+                            .iter()
+                            .map(|candidate| (&candidate.run, &candidate.delivery))
+                            .collect();
+                        self.candidates.retain(|candidate| {
+                            !refreshed.contains(&(&candidate.run, &candidate.delivery))
+                        });
+                        self.candidates.extend(candidates);
+                    }
                 }
+                self.next_scan = Instant::now() + RECOVERY_SCAN_INTERVAL;
             }
             // A Worker can finish without recording admission or an outcome.
             // Bound how long that Delivery can hold up others on this stream.
@@ -1297,9 +1304,10 @@ impl DeliveryRecovery {
             if let Some(offer) = self.next_deferred_offer().await? {
                 return Ok(Some(offer));
             }
-            if self
-                .connections
-                .recovery_check_pending(&self.node, &self.generation)
+            if !supports_task_recovery
+                || self
+                    .connections
+                    .recovery_check_pending(&self.node, &self.generation)
                 || self.candidates.is_empty()
             {
                 if let Some(offer) = self.next_message_notice().await? {
@@ -1333,15 +1341,6 @@ impl DeliveryRecovery {
                     .candidates
                     .pop_front()
                     .expect("remaining recovery candidate");
-                if candidate.requires_recovery_capability
-                    && !self
-                        .connections
-                        .capabilities(&self.node, &self.generation)?
-                        .iter()
-                        .any(|cap| cap == azami_protocol::WORKER_DELIVERY_RECOVERY_CAPABILITY)
-                {
-                    continue;
-                }
                 let destination = &candidate.destination;
                 let Some(revision) = self
                     .connections

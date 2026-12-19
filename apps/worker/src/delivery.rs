@@ -1195,12 +1195,9 @@ pub mod native_input {
                 crate::diagnostics::Priority::Cause,
                 format_args!("{diagnostic}"),
             );
-            if worker.supports_payload_size_deferral() {
-                return OfferDeferralReason::PayloadTooLarge
-                    .report(worker, offer)
-                    .await;
-            }
-            return Ok(());
+            return OfferDeferralReason::PayloadTooLarge
+                .report(worker, offer)
+                .await;
         }
         if recovery_check {
             return report_recovery(worker, offer, RecoveryOutcome::Ready).await;
@@ -2568,7 +2565,10 @@ pub mod native_input {
         use azami_plugin::{HostUnavailable, ObservationSubscription, worker::NativeSocket};
 
         use super::*;
-        use crate::delivery::tests::{append_fixture_field, connect_fixture_worker};
+        use crate::delivery::tests::{
+            FIXTURE_DELIVERY_CAPABILITIES, append_fixture_field, connect_fixture_worker,
+            connect_fixture_worker_with_capabilities,
+        };
 
         #[tokio::test(start_paused = true)]
         async fn closing_the_input_gate_interrupts_admission_backoff() {
@@ -3156,7 +3156,7 @@ printf '%s\n' '{"id":2,"result":{}}'
                     lookup_delay: Duration::ZERO,
                 };
                 let (send, mut logs) = tokio::sync::mpsc::unbounded_channel();
-                crate::diagnostics::with_sink(
+                let result = crate::diagnostics::with_sink(
                     move |_, log| send.send(log).unwrap(),
                     handle_offer_with(
                         &host,
@@ -3168,8 +3168,15 @@ printf '%s\n' '{"id":2,"result":{}}'
                         async |_, _| Ok(unpinned_queue(program.clone())),
                     ),
                 )
-                .await
-                .unwrap();
+                .await;
+                if recorded {
+                    assert_eq!(result, Ok(()));
+                } else {
+                    let refusal = result.unwrap_err();
+                    assert_eq!(refusal, ClientError::DeliveryPayloadSizeUnsupported);
+                    assert_eq!(refusal.code(), "client_protocol_incompatible");
+                    assert_eq!(refusal.exit_code(), 13);
+                }
                 assert_eq!(server.await.unwrap().len(), if recorded { 2 } else { 0 });
                 assert!(!dir.path().join("transcript").exists());
                 let line = logs.try_recv().unwrap();
@@ -3205,20 +3212,29 @@ printf '%s\n' '{"id":2,"result":{}}'
 
         #[tokio::test]
         async fn recovery_checks_never_bind_admit_or_submit_native_input() {
-            for (available, oversized, invalid) in [
-                (false, false, false),
-                (true, false, false),
-                (true, true, false),
-                (false, false, true),
+            for (available, oversized, invalid, size_supported) in [
+                (false, false, false, true),
+                (true, false, false, true),
+                (true, true, false, true),
+                (false, false, true, true),
+                (true, true, false, false),
             ] {
                 let directory = tempfile::tempdir().unwrap();
                 let program = queue_fixture(directory.path());
-                let (worker, server) = connect_fixture_worker(vec![(
+                let response = (
                     "/azami.v1.WorkerService/ReportDeliveryRecovery",
                     "200 OK",
                     "application/proto",
                     b"\x0a\x05check".to_vec(),
-                )])
+                );
+                let mut capabilities = FIXTURE_DELIVERY_CAPABILITIES.to_vec();
+                if size_supported {
+                    capabilities.push("worker.delivery-payload-size");
+                }
+                let (worker, server) = connect_fixture_worker_with_capabilities(
+                    size_supported.then_some(response).into_iter().collect(),
+                    &capabilities,
+                )
                 .await;
                 let mut offer = offer();
                 offer.action = DeliveryAction::CheckRecovery.into();
@@ -3238,7 +3254,7 @@ printf '%s\n' '{"id":2,"result":{}}'
                     failed_lookups: 0,
                     lookup_delay: Duration::ZERO,
                 };
-                handle_offer_with(
+                let result = handle_offer_with(
                     &host,
                     &runtime_catalog(Language::English).unwrap(),
                     &worker,
@@ -3251,9 +3267,14 @@ printf '%s\n' '{"id":2,"result":{}}'
                             .ok_or(NativeRouteRejection::NoEligibleRoute)
                     },
                 )
-                .await
-                .unwrap();
-                server.await.unwrap();
+                .await;
+                if size_supported {
+                    assert_eq!(result, Ok(()));
+                    assert_eq!(server.await.unwrap().len(), 1);
+                } else {
+                    assert_eq!(result, Err(ClientError::DeliveryPayloadSizeUnsupported));
+                    assert!(server.await.unwrap().is_empty());
+                }
                 assert!(
                     !directory.path().join("transcript").exists(),
                     "readiness must not run queue input"
@@ -5078,23 +5099,32 @@ pub(super) mod tests {
         message.extend(value);
     }
 
+    pub(crate) const FIXTURE_DELIVERY_CAPABILITIES: &[&str] = &[
+        "worker.connection-generation",
+        "worker.delivery-receipts",
+        "worker.delivery-offers",
+        "worker.delivery-input",
+        "worker.delivery-reoffer",
+        "worker.delivery_recovery",
+        "worker.coordinator-guide",
+    ];
+
     pub(crate) async fn connect_fixture_worker(
         responses: Vec<(&'static str, &'static str, &'static str, Vec<u8>)>,
+    ) -> (ConnectedWorker, tokio::task::JoinHandle<Vec<Vec<u8>>>) {
+        connect_fixture_worker_with_capabilities(responses, FIXTURE_DELIVERY_CAPABILITIES).await
+    }
+
+    pub(crate) async fn connect_fixture_worker_with_capabilities(
+        responses: Vec<(&'static str, &'static str, &'static str, Vec<u8>)>,
+        capabilities: &[&str],
     ) -> (ConnectedWorker, tokio::task::JoinHandle<Vec<Vec<u8>>>) {
         use std::io::{BufRead, BufReader, Read, Write};
 
         // A loopback Connect fixture returns real protobuf ACKs without
         // exposing a constructor for permits in the client API.
         let mut peer = vec![0x08, 1, 0x10, 1];
-        for capability in [
-            "worker.connection-generation",
-            "worker.delivery-receipts",
-            "worker.delivery-offers",
-            "worker.delivery-input",
-            "worker.delivery-reoffer",
-            "worker.delivery_recovery",
-            "worker.coordinator-guide",
-        ] {
+        for capability in capabilities {
             append_fixture_field(&mut peer, 0x1a, capability.as_bytes());
         }
         let mut handshake = vec![0x10, 1];

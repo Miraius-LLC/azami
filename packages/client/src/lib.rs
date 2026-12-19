@@ -156,6 +156,8 @@ pub enum ClientError {
     ProtocolIncompatible,
     /// The server negotiated a wire version but lacks support for adding Roles.
     RoleAdditionUnsupported,
+    #[error("The peer does not support reporting an oversized Delivery payload")]
+    DeliveryPayloadSizeUnsupported,
     WorkerRetirement(WorkerRetirementRefusal),
     ServerErrorUnknown,
     RunRejected(RunRejection),
@@ -525,9 +527,9 @@ impl ClientError {
                 "client_member_credential_rejected"
             }
             Self::MemberBinding(stage) => stage.classification().code(),
-            Self::ProtocolIncompatible | Self::RoleAdditionUnsupported => {
-                "client_protocol_incompatible"
-            }
+            Self::ProtocolIncompatible
+            | Self::RoleAdditionUnsupported
+            | Self::DeliveryPayloadSizeUnsupported => "client_protocol_incompatible",
             Self::WorkerRetirement(reason) => reason.code(),
             Self::ServerErrorUnknown => "client_server_error_unknown",
             Self::RunRejected(rejection) => rejection.code,
@@ -578,7 +580,9 @@ impl ClientError {
             | Self::WorkerPairingExpired
             | Self::WorkerPairingRevoked
             | Self::WorkerPairingScopeMismatch => 12,
-            Self::ProtocolIncompatible | Self::RoleAdditionUnsupported => 13,
+            Self::ProtocolIncompatible
+            | Self::RoleAdditionUnsupported
+            | Self::DeliveryPayloadSizeUnsupported => 13,
             Self::WorkerRetirement(_) => 5,
             Self::ServerErrorUnknown => 14,
             Self::RunRejected(rejection) => rejection.exit_code,
@@ -603,7 +607,9 @@ impl ClientError {
                 RecoveryAction::RestoreMember
             }
             Self::MemberBinding(stage) => stage.classification().next_action(),
-            Self::ProtocolIncompatible => RecoveryAction::UpdateClient,
+            Self::ProtocolIncompatible | Self::DeliveryPayloadSizeUnsupported => {
+                RecoveryAction::UpdateClient
+            }
             Self::RoleAdditionUnsupported | Self::ServerErrorUnknown => {
                 RecoveryAction::CheckVersion
             }
@@ -798,6 +804,7 @@ pub struct ConnectedWorker {
     delivery_offers_supported: bool,
     delivery_payload_size_supported: bool,
     delivery_recovery_supported: bool,
+    cancellation_notices_supported: bool,
     retirement_supported: bool,
     client: WorkerServiceClient<OriginTransport>,
     delivery_transport: OriginTransport,
@@ -1320,13 +1327,28 @@ impl ConnectedWorker {
         self.delivery_payload_size_supported
     }
 
+    /// Whether both peers support non-submitting Delivery recovery checks.
+    pub const fn supports_delivery_recovery(&self) -> bool {
+        self.delivery_recovery_supported
+    }
+
+    /// Whether both peers support Task cancellation notices.
+    pub const fn supports_cancellation_notices(&self) -> bool {
+        self.cancellation_notices_supported
+    }
+
     /// Report a read-only readiness check; this never consumes input admission.
     pub async fn report_delivery_recovery(
         &self,
         mut request: azami_protocol::azami::v1::ReportDeliveryRecoveryRequest,
     ) -> Result<String, ClientError> {
-        if !self.delivery_recovery_supported {
+        if !self.supports_delivery_recovery() {
             return Err(ClientError::ProtocolIncompatible);
+        }
+        if request.outcome.as_known() == Some(DeliveryRecoveryOutcome::PayloadTooLarge)
+            && !self.supports_payload_size_deferral()
+        {
+            return Err(ClientError::DeliveryPayloadSizeUnsupported);
         }
         request.connection_generation.clone_from(&self.generation);
         self.delivery_command(async |client, options| {
@@ -1347,10 +1369,13 @@ impl ConnectedWorker {
     ) -> Result<String, ClientError> {
         if !self.delivery_offers_supported
             || (request.non_submission.as_option().is_some() && !self.delivery_input_supported)
-            || (request.reason.as_known() == Some(DeliveryDeferralReason::PayloadTooLarge)
-                && !self.supports_payload_size_deferral())
         {
             return Err(ClientError::ProtocolIncompatible);
+        }
+        if request.reason.as_known() == Some(DeliveryDeferralReason::PayloadTooLarge)
+            && !self.supports_payload_size_deferral()
+        {
+            return Err(ClientError::DeliveryPayloadSizeUnsupported);
         }
         request.connection_generation.clone_from(&self.generation);
         self.delivery_command(async |client, options| {
@@ -2081,6 +2106,11 @@ impl Client {
                 .contains(&azami_protocol::WORKER_DELIVERY_RECOVERY_CAPABILITY)
                 && response.peer.capabilities.iter().any(|capability| {
                     capability == azami_protocol::WORKER_DELIVERY_RECOVERY_CAPABILITY
+                }),
+            cancellation_notices_supported: optional_capabilities
+                .contains(&azami_protocol::WORKER_CANCELLATION_NOTICE_CAPABILITY)
+                && response.peer.capabilities.iter().any(|capability| {
+                    capability == azami_protocol::WORKER_CANCELLATION_NOTICE_CAPABILITY
                 }),
             delivery_payload_size_supported: optional_capabilities
                 .contains(&WORKER_DELIVERY_PAYLOAD_SIZE_CAPABILITY)
