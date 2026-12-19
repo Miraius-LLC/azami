@@ -219,8 +219,9 @@ Use `AZAMI_TEST_POSTGRES_CODE_ENROLLMENT_URL` for the registry reset
 fixture, `AZAMI_TEST_POSTGRES_WORKER_HANDSHAKE_URL` for enrolled Worker
 handshake, `AZAMI_TEST_POSTGRES_NATIVE_CAPABILITIES_URL` for native
 input negotiation and Receipt-only reconnect, and
-`AZAMI_TEST_POSTGRES_WORKER_RECOVERY_URL` for saved Worker origin recovery. Keep these targets separate from report fixtures that
-use a different deployment Operator credential.
+`AZAMI_TEST_POSTGRES_WORKER_RECOVERY_URL` for saved Worker origin recovery.
+Keep these targets separate from report fixtures that use a different
+deployment Operator credential.
 
 Use `AZAMI_TEST_POSTGRES_REPORT_LEDGER_URL` for new report ledger cases
 and `AZAMI_TEST_POSTGRES_REPORT_E2E_URL` for report server cases.
@@ -232,7 +233,10 @@ from a coordinator seat and retries the same command. Use
 `AZAMI_TEST_POSTGRES_MESSAGE_E2E_URL` for Message reads and lookup. Use
 `AZAMI_TEST_POSTGRES_SEATED_LIST_URL` for the shared-entry seated lists.
 `AZAMI_TEST_POSTGRES_TASK_COMPLETION_URL` supplies the shared-entry Task
-close and cancel process fixture. Use `AZAMI_TEST_POSTGRES_TEAM_MUTATION_URL`
+close and cancel process fixture. Use `AZAMI_TEST_POSTGRES_TASK_REPLAY_URL`
+for Task and Result replay after restarting matching processes. The PostgreSQL
+preflight requires this URL and both Worker capability test URLs above.
+Use `AZAMI_TEST_POSTGRES_TEAM_MUTATION_URL`
 for shared-entry Team rename and close. Use `AZAMI_TEST_POSTGRES_OPEN_WAIT_URL`
 for the Team-wide Task wait fixture. Use `AZAMI_TEST_POSTGRES_ANNOUNCEMENT_URL`
 for the announcement request trace and `AZAMI_TEST_POSTGRES_ANNOUNCEMENT_NATIVE_URL`
@@ -300,6 +304,26 @@ validation of pending changes and eligibility to archive a dependent
 change are separate checks. Archive the accepted change establishing
 the base before the changes that modify it. See the
 [Team lifecycle example](../openspec/changes/establish-formation-run-lifecycle/tasks.md).
+
+## Rehearse restoring both sides of the Ledger cutover
+
+Set `AZAMI_TEST_PRE_BASELINE_BINARY` to the absolute path of a pinned
+Azami executable from before the baseline switch. Run these opt-in tests
+from the candidate checkout with `sqlite3` and PostgreSQL 19's
+`pg_dump` and `pg_restore` on PATH. For PostgreSQL, set
+`AZAMI_TEST_POSTGRES_DISPOSABLE=1` and supply four separate, empty,
+disposable databases through `AZAMI_TEST_POSTGRES_CUTOVER_PREVIOUS_URL`,
+`AZAMI_TEST_POSTGRES_CUTOVER_PREVIOUS_RESTORE_URL`,
+`AZAMI_TEST_POSTGRES_CUTOVER_CURRENT_URL`, and
+`AZAMI_TEST_POSTGRES_CUTOVER_CURRENT_RESTORE_URL`.
+
+```sh
+cargo test --locked -p azami --test shared_entry_compat cutover_restores_each_ -- --ignored
+```
+
+Each build writes to its own Ledger and restarts on a separate restored
+copy. The test verifies the Result body, replay of the original Task and
+Result Command IDs, and unchanged Event history on the source and copy.
 
 ## Record an improvement
 

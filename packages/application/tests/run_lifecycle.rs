@@ -51,7 +51,7 @@ async fn loads_a_run_from_stored_start_and_seating_events() {
         ),
     ] {
         storage
-            .append_run_event(&event(&run, event_id, transition))
+            .append_run_command(&[event(&run, event_id, transition)])
             .await
             .unwrap();
     }
@@ -62,12 +62,13 @@ async fn loads_a_run_from_stored_start_and_seating_events() {
     assert_eq!(projection.occupant(&role), Some(&member));
 
     let incomplete_run = RunId("incomplete-run".into());
-    storage
-        .append_run_event(&event(
-            &incomplete_run,
-            "orphan-seat",
-            RunTransition::SeatMember { member, role },
-        ))
+    let mut orphan = event(
+        &incomplete_run,
+        "orphan-seat",
+        RunTransition::SeatMember { member, role },
+    );
+    orphan.command_id = None;
+    azami_storage::test_fixtures::seed_unkeyed_event(&storage, &orphan)
         .await
         .unwrap();
     assert!(matches!(
@@ -83,7 +84,7 @@ fn event(run: &RunId, id: &str, transition: RunTransition) -> NewLedgerEvent {
         source_at: None,
         actor: LedgerActor::default(),
         node_id: None,
-        command_id: None,
+        command_id: Some(id.into()),
         causation_id: None,
         event: RunEvent {
             run: run.clone(),
@@ -471,7 +472,7 @@ async fn commits_initial_seats_and_rejects_a_stale_plan() {
     }];
     let before_work = applied.projection.seating_revision(&transfer);
     storage
-        .append_run_event(&event(
+        .append_run_command(&[event(
             &run,
             "issue-work",
             RunTransition::IssueTask {
@@ -484,7 +485,7 @@ async fn commits_initial_seats_and_rejects_a_stale_plan() {
                     acceptance: vec!["Record the result".into()],
                 },
             },
-        ))
+        )])
         .await
         .unwrap();
     let with_work = lifecycle.load_run(&run).await.unwrap().unwrap();
@@ -719,7 +720,10 @@ async fn reopens_the_run_and_retries_commands_after_losing_the_assignment_reply(
     close.occurred_at = 4;
     close.actor.member = Some(leader);
     // Coordinator acceptance currently enters this fixture at the ledger boundary.
-    storage.append_run_event(&close).await.unwrap();
+    storage
+        .append_run_command(std::slice::from_ref(&close))
+        .await
+        .unwrap();
     let reader = storage.register_ledger_reader().await.unwrap();
     let ended = lifecycle.end(&end, &leader_principal).await.unwrap();
     assert!(ended.projection.is_ended());

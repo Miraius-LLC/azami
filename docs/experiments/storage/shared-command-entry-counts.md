@@ -182,6 +182,9 @@ and backup restoration were outside this trial.
 uses `0` for the preceding build and `1` for the candidate.
 SHA-256: `bb5c984079f96c04dac88ed8b2d155f460dfcb3e67c21ef4d3bde14516f9fa17`.
 
+The following command is for the historical checkout used in this trial.
+For current verification, see the [Ledger cutover restore tests](../../development.md#rehearse-restoring-both-sides-of-the-ledger-cutover).
+
 To reproduce, set `AZAMI_TEST_COMPAT_DEVELOP` and
 `AZAMI_TEST_COMPAT_CANDIDATE` to the two pinned executables and run
 `cargo test --locked -p azami --test shared_entry_compat process_matrix_and_rollback -- --ignored --nocapture --test-threads=1`.

@@ -1,4 +1,4 @@
-//! Fault injection for disposable storage fixtures.
+//! Inspection and fault injection for disposable storage fixtures.
 
 use azami_formation::{DeliveryId, MemberId, Run, RunEvent, RunId, RunTransition};
 
@@ -6,6 +6,48 @@ use crate::{
     LedgerActor, LedgerError, NewLedgerEvent, Storage,
     ledger::{LedgerConnection, append_worker_event_in_write, read_run_events_through},
 };
+
+/// Read SQLx migration versions, checksums, and success flags without migrating.
+///
+/// # Errors
+/// Returns a Ledger error if the selected fixture has unreadable migration history.
+pub async fn fixture_migration_history(
+    storage: &Storage,
+) -> Result<Vec<(i64, Vec<u8>, bool)>, LedgerError> {
+    match &storage.pool {
+        crate::Pool::Sqlite(pool) => {
+            sqlx::query_as(crate::sqlite::MIGRATION_HISTORY_QUERY)
+                .fetch_all(pool)
+                .await
+        }
+        crate::Pool::Postgres(pool) => {
+            sqlx::query_as(crate::postgres::MIGRATION_HISTORY_QUERY)
+                .fetch_all(pool)
+                .await
+        }
+    }
+    .map_err(|_| LedgerError::Read)
+}
+
+/// Seed an unkeyed Event in a disposable Ledger without replaying its history.
+///
+/// Use this for malformed-history tests or a measured write workload
+/// that intentionally omits command replay. Normal tests use a command writer.
+///
+/// # Errors
+///
+/// Returns an error if the Event is keyed or its row cannot be written.
+pub async fn seed_unkeyed_event(
+    storage: &Storage,
+    entry: &NewLedgerEvent,
+) -> Result<(), LedgerError> {
+    if entry.command_id.is_some() {
+        return Err(LedgerError::InvalidCommand);
+    }
+    let mut tx = storage.begin_ledger_write().await?;
+    let outcome = append_worker_event_in_write(&mut tx, entry).await;
+    tx.finish(outcome.map(|_| ())).await
+}
 
 /// Expire a fixture reference and return its Command ID after the production sweep.
 ///
