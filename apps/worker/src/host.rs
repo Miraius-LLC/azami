@@ -263,6 +263,7 @@ impl ObservationReports {
                         observations.continuity_only(&pane.target),
                         observations.foreground_claude_launch(&pane.target),
                         observations.owned_launch(&pane.target),
+                        &self.connection_generation,
                     )
                 })
                 .collect();
@@ -279,6 +280,7 @@ impl ObservationReports {
                         observations.continuity_only(&pane.target),
                         observations.foreground_claude_launch(&pane.target),
                         observations.owned_launch(&pane.target),
+                        &self.connection_generation,
                     )))
                 }
                 Ok(ObservationChange::PaneRemoved(target)) => {
@@ -331,6 +333,7 @@ fn observed_pane(
     continuity_only: bool,
     launch: Option<(u32, std::num::NonZeroU64)>,
     owned: Option<azami_plugin::worker::OwnedLaunch>,
+    connection_generation: &str,
 ) -> ObservedPane {
     let mut result = ObservedPane {
         pane_id: pane.target.0.clone(),
@@ -338,6 +341,10 @@ fn observed_pane(
         ..ObservedPane::default()
     };
     if let Some(owned) = owned {
+        // The old relay can still be unwinding when a new subscription takes its snapshot.
+        if owned.connection_generation.as_ref() != connection_generation {
+            return result;
+        }
         let (provider, runtime) = match owned.provider {
             azami_plugin::worker::OwnedLaunchProvider::Codex => {
                 (OwnedLaunchProvider::Codex, "codex")
@@ -442,6 +449,7 @@ mod tests {
                 (self.0 && target.0 == "verified").then_some(OwnedLaunch {
                     provider: OwnedLaunchProvider::Codex,
                     id: [0x1a; 16],
+                    connection_generation: "fixture-generation".into(),
                 })
             }
 
@@ -486,6 +494,83 @@ mod tests {
             update.payload, ObservationPayload::PaneUpdated(pane)
             if pane.pane_id == "verified" && pane.session.as_option().is_none()
         ));
+    }
+
+    #[tokio::test]
+    async fn reconnect_does_not_publish_a_launch_while_the_old_relay_is_still_registered() {
+        use azami_plugin::worker::{OwnedLaunch, OwnedLaunchProvider};
+
+        struct Launches {
+            registered: Arc<Mutex<OwnedLaunch>>,
+            changed: VecDeque<()>,
+        }
+
+        impl ObservationUpdates for Launches {
+            fn owned_launch(&self, target: &TargetId) -> Option<OwnedLaunch> {
+                (target.0 == "owned").then(|| self.registered.lock().unwrap().clone())
+            }
+
+            fn next(&mut self) -> HostFuture<'_, Result<ObservationChange, ContinuityLost>> {
+                self.changed.pop_front().expect("fixture pane update");
+                Box::pin(ready(Ok(ObservationChange::PaneUpdated(pane(
+                    "owned", "codex",
+                )))))
+            }
+        }
+
+        let registered = Arc::new(Mutex::new(OwnedLaunch {
+            provider: OwnedLaunchProvider::Codex,
+            id: [1; 16],
+            connection_generation: "old".into(),
+        }));
+        let subscribe = || ObservationSubscription {
+            initial: ObservationSnapshot {
+                panes: vec![pane("owned", "codex"), pane("adjacent", "codex")],
+            },
+            updates: Box::new(Launches {
+                registered: Arc::clone(&registered),
+                changed: VecDeque::from([(), ()]),
+            }),
+        };
+        let host = Box::new(FixtureHost(Mutex::new(VecDeque::from([
+            subscribe(),
+            subscribe(),
+        ]))));
+        let mut reports = ObservationReports::for_host(
+            host,
+            "old".into(),
+            Arc::new(AgentCatalog::bundled().unwrap()),
+        );
+        let old = reports.next_report().await.unwrap();
+        let ObservationPayload::Snapshot(panes) = old.payload else {
+            panic!("expected snapshot")
+        };
+        assert_eq!(panes[1].session.owned_launch.launch_id, "01".repeat(16));
+
+        // Reconnect without allowing the first relay to clear its entry.
+        reports.restart("new".into());
+        let new = reports.next_report().await.unwrap();
+        assert_eq!(new.connection_generation.as_ref(), "new");
+        assert_eq!(new.sequence, 1);
+        let ObservationPayload::Snapshot(panes) = new.payload else {
+            panic!("expected snapshot")
+        };
+        assert_eq!(
+            registered.lock().unwrap().connection_generation.as_ref(),
+            "old"
+        );
+        assert_eq!(panes[0].session.session_id, "session-adjacent");
+        assert!(panes[1].session.as_option().is_none());
+        assert!(matches!(reports.next_report().await.unwrap().payload,
+            ObservationPayload::PaneUpdated(pane) if pane.session.as_option().is_none()));
+
+        *registered.lock().unwrap() = OwnedLaunch {
+            provider: OwnedLaunchProvider::Codex,
+            id: [2; 16],
+            connection_generation: "new".into(),
+        };
+        assert!(matches!(reports.next_report().await.unwrap().payload,
+            ObservationPayload::PaneUpdated(pane) if pane.session.owned_launch.launch_id == "02".repeat(16)));
     }
 
     #[tokio::test]

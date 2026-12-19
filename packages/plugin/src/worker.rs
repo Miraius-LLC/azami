@@ -524,10 +524,12 @@ pub trait ObservationUpdates: Send {
 }
 
 /// An owned launch observed independently of terminal session labels.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct OwnedLaunch {
     pub provider: OwnedLaunchProvider,
     pub id: [u8; 16],
+    /// The Worker connection under which the launch was verified.
+    pub connection_generation: std::sync::Arc<str>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

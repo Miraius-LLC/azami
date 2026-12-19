@@ -1058,7 +1058,9 @@ cli-option-rebind-operator = チームを所有する Operator としてコー�
 cli-option-rebind-command-id = Command ID を指定します。--operator を付けて TARGET を省くと、書き込まずに同じ ID の結果を確認します。
 
 cli-command-agent = この端末で対話型エージェントを起動します。
-cli-command-agent-run = この端末で Azami の管理下にエージェントを起動します。Codex の前景クライアントはローカルで動作します。
+cli-command-agent-run = この端末で Azami の管理下にエージェントを起動します。確認済みの Codex の会話では、着席後に担当 Task の道具を使えます。
+cli-option-agent-run-team = この Codex の会話で使う Team を ID で選びます。
+cli-option-agent-run-member = 選んだ Team 内の Member を ID で選びます。
 cli-error-agent-launch-failed = Azami が管理するエージェントを起動できませんでした。
 cli-error-managed-restart-pending = この席の再起動が保留中です。新しい仕事を渡す前に結果を照会してください。
 cli-service-managed-restart-reserved = 新しい会話への再起動を予約しました。このコマンドを照会すると進み具合が分かります。
