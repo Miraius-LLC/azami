@@ -5805,34 +5805,58 @@ async fn baseline_accepts_worker_modes_without_observations(url: &str) {
                 .header("connect-protocol-version", "1")
         };
 
-        let reply = post("HandshakeService/Handshake")
-            .body(
-                encode_proto(&HandshakeRequest {
-                    peer: PeerCompatibility {
-                        version: 1,
-                        minimum_supported_version: 1,
-                        capabilities: std::iter::once(WORKER_CONNECTION_CAPABILITY)
-                            .chain(optional)
-                            .map(str::to_owned)
-                            .collect(),
-                        ..Default::default()
-                    }
-                    .into(),
-                    worker: WorkerHandshake {
-                        heartbeat_interval_ms: 500,
-                        resources: WorkerResources {
-                            operating_system: Some(operating_system.into()),
-                            ..Default::default()
-                        }
-                        .into(),
-                        ..Default::default()
-                    }
-                    .into(),
+        let mut request = HandshakeRequest {
+            peer: PeerCompatibility {
+                version: 1,
+                minimum_supported_version: 1,
+                capabilities: optional.into_iter().map(str::to_owned).collect(),
+                ..Default::default()
+            }
+            .into(),
+            worker: WorkerHandshake {
+                heartbeat_interval_ms: 500,
+                resources: WorkerResources {
+                    operating_system: Some(operating_system.into()),
                     ..Default::default()
-                })
-                .unwrap(),
-            )
-            .send()
+                }
+                .into(),
+                ..Default::default()
+            }
+            .into(),
+            ..Default::default()
+        };
+        let handshake = |request: &HandshakeRequest| {
+            post("HandshakeService/Handshake")
+                .body(encode_proto(request).unwrap())
+                .send()
+        };
+
+        let reply = handshake(&request).await.unwrap();
+        assert_eq!(reply.status(), StatusCode::OK);
+        let reply: HandshakeResponse = decode_proto(&reply.bytes().await.unwrap()).unwrap();
+        let Some(handshake_response::Outcome::Rejection(rejection)) = reply.outcome else {
+            panic!("a Worker missing the connection capability must be rejected");
+        };
+        assert_eq!(
+            rejection.code.as_known(),
+            Some(handshake_rejection::Code::IncompatibleVersion)
+        );
+        assert_eq!(rejection.next_command, "azami update");
+        assert!(reply.worker.is_unset());
+        assert!(
+            transport
+                .connections
+                .with_active_projection(&node, |_, _| ())
+                .is_none()
+        );
+
+        request
+            .peer
+            .as_option_mut()
+            .expect("peer")
+            .capabilities
+            .insert(0, WORKER_CONNECTION_CAPABILITY.to_owned());
+        let reply = handshake(&request)
             .await
             .unwrap()
             .error_for_status()
