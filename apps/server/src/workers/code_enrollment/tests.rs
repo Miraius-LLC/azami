@@ -315,23 +315,13 @@ async fn enrollment_routes_only_advertise_on_tls_and_separate_operator_authority
     let foreign = "node:foreign";
     let local_node = "node:local";
     let generation = "fixture-generation";
-    for (node, node_origin, pairing, worker) in [
-        (foreign, foreign_origin, [43; 32], [44; 32]),
-        (local_node, origin.as_str(), [45; 32], [46; 32]),
+    for (node, node_origin, worker) in [
+        (foreign, foreign_origin, [44; 32]),
+        (local_node, origin.as_str(), [46; 32]),
     ] {
-        assert!(
-            storage
-                .create_worker_pairing(node, node_origin, &pairing, Duration::from_secs(60))
-                .await
-                .unwrap()
-        );
-        assert_eq!(
-            storage
-                .redeem_worker_pairing(node_origin, &pairing, &worker)
-                .await
-                .unwrap(),
-            azami_storage::WorkerPairingOutcome::Enrolled(node.into())
-        );
+        azami_storage::test_fixtures::seed_enrolled_worker(&storage, node, node_origin, &worker)
+            .await
+            .unwrap();
         revoke_context.connections.connect_generation(
             node,
             generation,
@@ -475,19 +465,9 @@ async fn check_replacement(lose_commit_ack: bool) {
         .configure_enrollment_registry(Some(&authority), None, None, Some(&key), false)
         .await
         .unwrap();
-    assert!(
-        storage
-            .create_worker_pairing(node, &origin, &[34; 32], Duration::from_secs(60))
-            .await
-            .unwrap()
-    );
-    assert_eq!(
-        storage
-            .redeem_worker_pairing(&origin, &[34; 32], &old)
-            .await
-            .unwrap(),
-        azami_storage::WorkerPairingOutcome::Enrolled(node.into())
-    );
+    azami_storage::test_fixtures::seed_enrolled_worker(&storage, node, &origin, &old)
+        .await
+        .unwrap();
     let Reply::Started(started) = context()
         .execute(
             &storage,

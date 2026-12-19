@@ -531,11 +531,7 @@ pub(super) async fn activate(
                 ).bind(digest.as_slice()).bind(&row.origin).bind(node).execute(conn)
                 })?;
             } else {
-                exec!(tx, |conn| {
-                    sqlx::query(
-                    "INSERT INTO azami_worker_registrations (node_id, origin, worker_digest, pairing_expires_at_ms) VALUES ($1, $2, $3, 0)"
-                ).bind(node).bind(&row.origin).bind(digest.as_slice()).execute(conn)
-                })?;
+                crate::workers::insert_enrolled_worker(tx, node, &row.origin, digest).await?;
             }
         }
     }

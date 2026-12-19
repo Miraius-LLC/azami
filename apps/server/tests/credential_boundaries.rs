@@ -262,7 +262,7 @@ async fn issued_member_credentials_can_apply_seating_within_the_repository_scope
         ActiveRepositorySeat, MemberBinding, MemberCredentials, PendingMemberCredential,
         authorize_repository_read,
     };
-    use azami_storage::{MigrationMode, Storage, WorkerPairingOutcome};
+    use azami_storage::{MigrationMode, Storage};
     use secrecy::SecretString;
 
     let node = "node-1";
@@ -359,25 +359,9 @@ async fn issued_member_credentials_can_apply_seating_within_the_repository_scope
         use sha2::{Digest as _, Sha256};
         Sha256::digest(worker_credential.expose_secret().as_bytes()).into()
     };
-    let pairing_digest = [1; 32];
-    assert!(
-        storage
-            .create_worker_pairing(
-                node,
-                origin,
-                &pairing_digest,
-                std::time::Duration::from_secs(60)
-            )
-            .await
-            .unwrap()
-    );
-    assert_eq!(
-        storage
-            .redeem_worker_pairing(origin, &pairing_digest, &worker_digest)
-            .await
-            .unwrap(),
-        WorkerPairingOutcome::Enrolled(node.to_owned())
-    );
+    azami_storage::test_fixtures::seed_enrolled_worker(&storage, node, origin, &worker_digest)
+        .await
+        .unwrap();
     let changes = [SeatingChange::Add {
         role: reviewer.clone(),
         member: reviewer_member.clone(),
