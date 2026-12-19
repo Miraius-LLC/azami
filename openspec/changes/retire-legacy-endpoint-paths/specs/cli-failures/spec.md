@@ -1,0 +1,20 @@
+## ADDED Requirements
+
+### Requirement: Diagnose unversioned global TOML before fallback
+
+Startup, explicit migration, and CLI configuration resolution SHALL
+reject a present unversioned global system or user file through the
+existing typed configuration failure. Its guidance SHALL identify the
+layer and direct the operator to the versioned-file migration without
+disclosing setting values. An absent optional file and an explicit
+deployment file SHALL keep their established handling.
+
+#### Scenario: An old global file is selected
+
+- **WHEN** a command resolves a selected unversioned global file
+- **THEN** it gives the typed migration diagnostic without opening a fallback Ledger or changing the effective origin
+
+#### Scenario: The operator converts the old settings
+
+- **WHEN** valid settings move into their versioned global or explicit deployment layers
+- **THEN** the same values resolve under the established precedence

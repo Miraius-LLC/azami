@@ -56,6 +56,9 @@ executable, configuration, working directory and Herdr socket. Use the
 old executable to run `azami worker uninstall` and `azami worker status`.
 Require `installed: false`, `loaded: false`, and `pid: null` in JSON
 before continuing. Resolve uninstall errors with that same executable.
+After cutover, use the [endpoint inspection](inspect-endpoints-after-cutover.md)
+before retiring old local Worker, hook, or configuration paths.
+
 ### Back up the Ledger for every cutover or replacement
 
 Create a backup and verify it by restoring to a separate disposable
