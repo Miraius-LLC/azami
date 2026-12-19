@@ -1874,19 +1874,20 @@ impl Client {
         })
         .await;
         if negotiated == Err(ClientError::RemoteAuthenticationRejected) {
-            // Older peers verify enrolled Workers only when opening a
-            // generation. Use their enrollment discovery to tell unsupported
-            // peers apart from a rejected credential on a supporting peer.
-            let (_, peer) = self
-                .negotiate(
-                    &handshake,
-                    &bearer,
-                    deadline,
-                    Some(ENROLLMENT_CAPABILITY),
-                    None,
-                    &[],
-                )
-                .await?;
+            // Anonymous discovery on the same transport identifies the peer
+            // without resending the refused bearer or opening a generation.
+            let peer = code_enrollment::discover_code_peer(&handshake, deadline)
+                .await
+                .map_err(|error| match error {
+                    code_enrollment::CodeEnrollmentError::Connection(
+                        ClientError::RemoteAuthenticationRejected,
+                    )
+                    | code_enrollment::CodeEnrollmentError::Refused { .. }
+                    | code_enrollment::CodeEnrollmentError::Unsupported => {
+                        ClientError::ProtocolIncompatible
+                    }
+                    code_enrollment::CodeEnrollmentError::Connection(failure) => failure,
+                })?;
             if !peer.peer.capabilities.iter().any(|id| id == capability) {
                 return Err(ClientError::ProtocolIncompatible);
             }
@@ -1929,18 +1930,6 @@ impl Client {
         &self,
         report: WorkerHandshake,
     ) -> Result<ConnectedWorker, ClientError> {
-        let deadline = deadline_after(self.unary_budget)?;
-        let (transport, config, bearer) = self.prepare()?;
-        let handshake = HandshakeServiceClient::new(transport, config);
-        self.negotiate(
-            &handshake,
-            &bearer,
-            deadline,
-            Some(WORKER_CONNECTION_CAPABILITY),
-            None,
-            &[ENROLLMENT_CAPABILITY],
-        )
-        .await?;
         self.connect_worker_with_capabilities(report, &[]).await
     }
 
