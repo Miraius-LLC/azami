@@ -71,8 +71,9 @@ the existing current-seat authorization flow.
 
 ### Requirement: Negotiate only manual Windows Worker capabilities
 
-For observation, a manual-only Worker SHALL advertise
-`worker.connection-generation` and `worker.observations` only. It SHALL omit
+For manual seating, the Worker SHALL negotiate
+`worker.connection-generation`, `worker.observations` and the shared
+owned-launch capability. It SHALL omit
 `worker.delivery-offers`, `worker.delivery-input`,
 `worker.delivery-receipts`, and other automatic-Delivery capabilities.
 The Server SHALL defer automatic Delivery before offer reservation.

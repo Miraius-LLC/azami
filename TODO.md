@@ -24,6 +24,9 @@ The [release roadmap](docs/roadmap/v0-0-3.md) gives the scope and order.
    and [Worker activation and recovery checks](openspec/changes/converge-local-installations/tasks.md#2-stage-2-activation-and-recovery)
    show no failed command, missing or duplicate effect, or manual recovery.
    Include TLS, a verified Server fallback build, and Worker Receipt continuity.
+   For owned Members, normal Worker replacement must preserve verified
+   ownership without reseating. Test and record lost-continuity recovery
+   separately from acceptance.
 4. [ ] Run one full working day across repositories and machines. Close when
    people use the Azami workflow without workarounds and record the outcome.
    Record any issue that prevented completing the day.

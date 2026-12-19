@@ -107,52 +107,126 @@ same rules to implicit discovery and explicit seat selection. No new
 Ledger schema or Server RPC is planned. Verify the existing target,
 generation and revision boundaries before expanding them.
 
-The current Worker observation path must distinguish a registered owned
-launch from a terminal-reported Codex session. A stock Codex pane can still
-be displayed as a terminal, but it cannot supply eligible Member
-evidence. Withdraw previously advertised stock bindings at activation.
-Refuse existing stock placements in current-seat checks, including
-explicit targets and the legacy Member path. Qualify this on a matched
-cutover using [ADR 0013](../../../docs/adr/0013-fresh-ledger-release-cutover.md).
-If same-build checks cannot exclude an older Worker or stale observation
-during activation, leave the new path unavailable until the unsafe peer
-and its observation are gone.
+### Enable the owned path with positive Server evidence
+
+Negotiate an owned-launch observation capability between the Server and
+the enrolled Worker. The Worker supplies a typed ownership observation
+only from its verified local owner channel. The Server accepts it only
+from the authenticated, current Worker generation on the enrolled Node,
+with the observed pane, nonreusable launch ID, provider kind and current
+revision on the same observation. The provider's ID comes from the live
+stdio connection and remains local where the opaque ID already identifies
+the launch. A legacy session string, hook, provider label, user selector
+or saved placement alone cannot establish ownership.
+
+Before activation, verify that every live terminal-observing or
+delivery-capable Worker has negotiated the new behavior. Retire any such
+generation that cannot prove it, including its stale observations and
+pending authority. An unqualified old Worker blocks activation while it
+can still act. Retiring it means fencing the generation at the Server
+before acknowledging activation, rather than just stopping its service. After activation, refuse unqualified reconnections before
+they can publish observations or request Delivery authority. Keep the
+supported generation-only mode when it positively negotiates its
+no-observation, no-Delivery scope. A capability missing from an older
+handshake is insufficient proof of that mode. Use matching artifacts
+under [ADR 0013](../../../docs/adr/0013-fresh-ledger-release-cutover.md).
+Specify the capability and any wire delta through the repository's
+existing [RPC retirement policy](../../../docs/adr/0003-protocol-transport-and-auth.md#rpc-and-request-retirement).
+Keep the existing placement records and Ledger schema.
+
+Use the same Server predicate at picker and Member discovery, explicit
+seating, rebind, replacement and placement recovery. The retired seat
+may remain valid as an authorized recovery source for the coordinator or
+Operator. The destination needs new verified ownership and explicit
+placement. Refuse to issue legacy Member credentials for stock or
+ineligible Codex and refuse use of ones already issued at every
+affected Member operation. Apply the check to Prepare and Execute as
+well as the direct legacy paths, to new Delivery offers, Bind and input
+admission, and to Receipt intake as described below. Retire outstanding
+preparations when the binding becomes ineligible. No implicit or explicit
+selector can revive it. An older CLI can continue unaffected operations
+within the supported compatibility window. Return a typed refusal on
+the retired paths and direct the caller to the owned launch.
 
 ### Two Member operations
 
-Expose only Task list and Result write to an owned conversation. Use a
-launch-scoped stdio MCP adapter as the first integration candidate. Give
-Codex an invocation-only MCP configuration and pass the same two tool
-schemas via ACP `session/new` for Antigravity. Prove both providers honor
-that scope as the first implementation gate. The small adapter relays
-fixed typed requests to the existing owner/Worker local channel. It may use
-a revocable launch-only channel reference, scoped to that endpoint and
-incapable of acting at the Server. The Worker retains its credential and
-performs the existing Member request. Never advertise a general CLI,
-shell or provider proxy. Reject caller-supplied credentials, actor or
-launch selectors, unrelated operations and exhausted or closed launches.
-A Task ID and Result body are ordinary validated operation arguments.
-Manual user prompts drive the work. Provider output is not recorded as a
-Result without an explicit Result operation.
+The user selects one Server origin, Team, Member and exact current
+placement through existing authorized Member discovery and selection for
+the owned launch. Pin that selection to the verified launch observation
+and placement evidence for the lifetime of the tool channel. If several
+seats share the pane, require an authorized explicit selection. Refuse
+missing or ambiguous selection, later placement changes and attempts to
+select a different actor through the tools. The coordinator acts from
+another supported coordinator seat. The first owned client supplies a
+Member seat only.
 
-Keep the existing Prepare / Execute contract and Command ID. Pin the
-operation to one live owner and proof. Serialize owner admission with
-revocation at the local Worker boundary. Check it after Prepare and
-immediately before sending Execute. Buffer Task data and check again
-before returning it to the provider. For a Result, reuse the Server's
-prepared Member write admission inside the Ledger write transaction.
-Recheck the current generation, observation revision and seat there before
-the append. Once the Server has observed withdrawal, a paused Execute
-cannot admit or save a Result. The local lock does not span a network
-wait. A physical disconnection cannot instantly cancel a request already
-sent to a different process. If Execute may already have been sent, keep
-its original Command ID for authorized reconciliation. Do not report
-zero writes on mere loss of an acknowledgment or reissue under a new ID.
-The withdrawn launch cannot read the outcome itself. Where the original
-scope cannot be verified, leave the outcome unknown and use the existing
-authorized coordinator read to inspect the Task. Keep credentials,
-private content and provider IDs out of failure diagnostics.
-[Member entry contract](../../../docs/adr/0012-shared-formation-command-entry.md)
+Use a launch-scoped stdio MCP adapter as the first integration candidate.
+Give Codex invocation-only MCP configuration. Pass the MCP **server
+configuration** to Antigravity in ACP `session/new`. Both providers must
+prove pre-prompt registration and that the tool channel expires with
+the launch on installed builds. Use a private, revocable local connection
+reference dedicated to that launch. Keep it out of diagnostics, logs,
+transcripts and history. It carries no credential for the Server.
+The small adapter relays two fixed typed requests to the verified
+owner/Worker channel. It does not issue authority reusable by a general
+CLI invocation, select another origin, or expose other Member operations.
+Keep Worker and Operator bearers out of the provider environment, config
+and tool responses.
+
+Task list returns only Tasks assigned to the pinned Member and current
+placement in its Team. A Result takes a Task ID and body. It requires
+that same current assignee and placement, including inside the Ledger
+write transaction. Refuse another Team's Task, another Member's Task
+and one reassigned after Prepare. Provider text is recorded only through
+an explicit Result operation. Recheck local ownership before dispatch
+and before returning any tool response, including a response already
+buffered when the launch was lost.
+
+### Order revocation and Result commit on the Server
+
+Use one ordered authorization gate per enrolled Node in the authoritative
+Server, shared by the qualified owned and Claude attachment routes.
+The providers supply different evidence. They share the gate that orders
+withdrawal, observation replacement or disconnect and the final decision
+for the captured attachment. This implements the final-authorization
+boundary of the proposed `fence-claude-conversation-attachments` design.
+Neither route needs a separate commit guard. Qualifying Claude's provider
+evidence is outside this change. The shared gate does not make an
+unqualified attachment eligible.
+
+Use the existing Server registration and Ledger writer order. Stage the
+Result in the writer transaction and keep current placement, assignee,
+actor, single-use proof and Command ID checks there. Acquire the Node gate
+for the final exact-generation and revision comparison while still in
+that transaction. Hold the gate through COMMIT completion or a determined
+unknown outcome. Withdrawal and generation replacement use the same
+gate. They update the observation and invalidate old authority before
+acknowledging retirement. Queue withdrawal so that a subsequent admission
+for that attachment cannot overtake it. Acquire the writer before this
+gate when both are required. Withdrawal does not acquire the writer
+while holding the gate. Keep process-wide registry locks outside SQL and perform no provider
+or Worker round trip under this gate. The only asynchronous effect under the final write guard is the
+in-flight database completion. Cancellation must finish or classify that
+completion before releasing the gate. The gate is in the Server that
+owns the observed Worker generation. During a Server replacement the
+old authority drains before a replacement can admit work for a new
+generation.
+
+| Order at the shared gate | Outcome |
+| --- | --- |
+| Withdrawal first | The final comparison fails. Await rollback. No Report Event, body or Command result commits. |
+| Write first | Initiate COMMIT under the gate. Record at most one effect for the original Command ID. Preserve the outcome, or mark it unknown if completion cannot be confirmed. Apply the waiting withdrawal and refuse any later admission under that attachment. |
+
+A read stages data and checks the same generation at protected response
+release under the gate. The owner separately checks before handing the
+response to the provider. An invalidated launch receives no buffered
+response, even if the Server released it earlier. Prepare never grants
+authority after loss. A local loss before Execute prevents submission
+entirely. After possible submission, local loss does not establish what
+the Server committed. Reconcile through the existing authorized
+read-only path with the original Command ID. If that scope cannot be
+verified, retain the unknown outcome and allow an authorized coordinator
+to inspect the Task. A withdrawn launch cannot recover access.
 
 ### Migrate existing Codex users
 
@@ -169,9 +243,12 @@ private content and provider IDs out of failure diagnostics.
    Ledger, or use the existing authorized seat replacement only where
    the deployment has explicitly approved Ledger reuse. Never transfer
    the prior launch identity or auto-repeat unresolved work.
-4. The user asks the Member to list Tasks and explicitly write a Result.
-   The coordinator reads that Result and closes the Task. Document the
-   manual action in onboarding, installed role guides and release notes.
+4. Before the upgrade, tell macOS users that Tasks and notifications will
+   not arrive automatically on the manual route. Show the same status in
+   the running owned pane and on a manual deferral. Ask the Member in that
+   pane to run Task list and write a Result. The coordinator reads the
+   Result and closes the Task from a separate supported seat. Put these
+   steps in the update notice, onboarding and installed role guides.
 
 ### Release choice and mixed Nodes
 
@@ -180,16 +257,31 @@ private content and provider IDs out of failure diagnostics.
 | Manual on owned seats for v0.0.3 (recommended) | Qualifies ownership, permissions and authorized work without needing a new Delivery sender. Windows and Antigravity can use the same flow. | Existing Codex users ask their Member to check Tasks themselves. Label the manual path clearly and defer Codex automatic handoff. The existing native Delivery and Receipt acceptance still runs on eligible Claude Code seats. |
 | Rebuild automatic Delivery on the owned Codex connection before v0.0.3 | Retains automatic handoff for users who move to the new client. | Requires a separate reviewed design and qualification. Order launch invalidation and human turns or drafts with input acceptance in the owner. Reuse the one-time permit, original Delivery identity, correlated turn-start Receipt and uncertain-outcome recovery. Prove no input during disconnection or expired lease, and no duplicate input after response loss. This work would gate release. |
 
-Either option retires stock Codex access and input on all OSes. The
-specification below qualifies the manual route. Enable owned automatic
-Delivery only through an explicit follow-up that meets those guarantees.
-A manual-only Worker on Windows advertises generation and observations
-and is deferred before offer reservation. On a mixed Node, preserve
-existing Node capabilities for eligible routes. Refuse manual and stock
-Codex targets before input admission, release any shared offer capacity
-and preserve normal Task creation. Apply the same boundary to retries,
-recovery and Receipt intake. Keep existing eligible Claude Code Task and
-Message Delivery and valid Receipts working.
+Either option retires stock Codex authority and automatic input on all
+OSes. The manual-only Windows Worker is deferred before offer reservation.
+On a mixed Node, preserve capabilities for eligible routes. Defer new
+manual and stock Codex handoffs before input admission and release shared
+offer capacity. Reject a new Receipt for a manual target or for an
+unadmitted, retired stock target. A valid late Receipt for an already
+admitted old Delivery still reconciles that exact attempt under the
+existing provenance, correlation and deduplication checks. It carries
+the old Delivery ID, admitted binding and input attempt evidence. It
+does not establish a live seat or permission for new input. Process it
+on the Ledger that admitted the attempt. Never transfer it onto a new
+Ledger during cutover. Fence recovery and reoffer against new admission
+to retired targets and preserve eligible Claude Code Delivery and Receipts.
+
+For a planned Worker handoff, reverify the same live owner and the same
+provider child and stdio conversation before admitting work on the new
+Worker generation. Keep the seat identity only if a protected handoff
+proves continuous ownership without a gap. Invalidate preparations from
+the old Worker generation and prepare again through the existing retry
+budget. Cache files, a repeated native ID or old launch metadata are
+insufficient evidence. If any authority-relevant continuity is lost,
+including an unverified owner channel EOF, withdraw the launch and require
+explicit reseating. That is manual recovery. A replacement requiring it
+fails the no-intervention release criterion. Verify continuity through
+a normal replacement and exercise the fail-closed case separately.
 
 Do not release v0.0.3 until Windows Codex, macOS Codex and macOS
 Antigravity each pass the checks in [tasks](tasks.md), the stock Codex
@@ -212,13 +304,13 @@ Count a shared file in its first area only.
 
 | Area | Files |
 | --- | ---: |
-| Shared owner, interaction, seat observation and two Member operations | 14–21 |
-| Codex stdio and stock Codex migration and route retirement | 7–11 |
+| Shared owner, interaction, seat observation and two Member operations | 17–25 |
+| Codex stdio and stock Codex migration and route retirement | 8–12 |
 | Antigravity ACP v1 and native checks | 6–10 |
 | Windows same-logon IPC and standard-user manual qualification beyond shared files | 6–10 |
 | Windows packaging and release verification | 9–14 |
 
-Manual support and publication total approximately **42–66 files**.
+Manual support and publication total approximately **46–71 files**.
 Stage 1 implementation has already landed. If automatic owned Codex
 Delivery is selected before release, estimate **10–16 additional files**
 after qualifying the provider-side turn and Receipt contract. The
