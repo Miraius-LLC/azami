@@ -54,15 +54,15 @@ mod managed_claude;
 mod managed_worker;
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
 mod owned_codex;
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
 mod owned_mcp;
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
 mod owned_worker;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 mod worker_service;
 
 fn main() -> ExitCode {
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     if let Some(code) = owned_mcp::invocation() {
         return code;
     }
@@ -2613,7 +2613,19 @@ async fn run_worker(
             use std::io::IsTerminal as _;
 
             let timing = timing()?;
-            if settings.worker_provider_socket.is_some() {
+            let explicit = settings.worker_provider_socket.as_ref();
+            let herdr_socket = explicit
+                .map(|setting| setting.value.clone())
+                .or_else(|| std::env::var_os("HERDR_SOCKET_PATH").map(PathBuf::from));
+            let host = herdr_socket.and_then(|socket| {
+                let executable = std::env::var_os("HERDR_BIN_PATH")
+                    .map(PathBuf::from)
+                    .or_else(|| azami_cli::skills::executable_on_path("herdr.exe"))?;
+                azami_plugin_herdr::windows_owned::WindowsOwnedHost::new(&socket, &executable)
+                    .ok()
+                    .map(std::sync::Arc::new)
+            });
+            if explicit.is_some() && host.is_none() {
                 return Err(worker_failure(ClientError::InvalidConfiguration));
             }
             apply_saved_worker_origin(&mut settings, Some(saved_origin_path()?))?;
@@ -2622,6 +2634,15 @@ async fn run_worker(
                 .as_ref()
                 .ok_or(Failure::WorkerEnrollmentMissing)?;
             let client = enrolled_worker_client(origin.value.as_str(), unary_deadline_ms)?;
+            let (active, generation) = tokio::sync::watch::channel(None);
+            let relay = host
+                .as_ref()
+                .map(|host| {
+                    owned_worker::start_windows_dispatch(host.clone(), client.clone(), generation)
+                })
+                .transpose()
+                .map_err(|_| worker_failure(ClientError::InvalidConfiguration))?;
+            let _owned_relay = relay;
             let notices = worker_notices::WorkerNotices::new(json, language);
             let show_connection = azami_cli::worker_notices_enabled(
                 json,
@@ -2635,29 +2656,44 @@ async fn run_worker(
                     azami_worker::run_foreground_worker(
                         &client,
                         timing,
+                        host.map(|host| Box::new(host) as Box<dyn azami_plugin::WorkerHost>),
                         worker_shutdown()?,
-                        |event| {
-                            notices.observe(event);
-                            // Use the bounded Worker output queue for the Windows
-                            // console, where the Unix terminal sink is unavailable.
-                            if show_connection
-                                && matches!(event, azami_worker::WorkerLifecycle::Connected)
-                                && let Some(notice) = azami_cli::WorkerDisplay::default().observe(
-                                    azami_cli::WorkerDisplayEvent::Connected,
-                                    std::time::Duration::ZERO,
-                                )
-                            {
-                                let mut text = Vec::new();
-                                azami_cli::write_worker_notice(&mut text, language, notice);
-                                let text = String::from_utf8_lossy(&text);
-                                if !text.is_empty() {
-                                    azami_worker::diagnostics::emit(
-                                        azami_worker::diagnostics::Priority::Important,
-                                        format_args!("{}", text.trim_end_matches('\n')),
-                                    );
+                        (
+                            |event| {
+                                if matches!(
+                                    event,
+                                    azami_worker::WorkerLifecycle::Interrupted
+                                        | azami_worker::WorkerLifecycle::Stopping
+                                        | azami_worker::WorkerLifecycle::Failed
+                                ) {
+                                    active.send_replace(None);
                                 }
-                            }
-                        },
+                                notices.observe(event);
+                                // Use the bounded Worker output queue for the Windows
+                                // console, where the Unix terminal sink is unavailable.
+                                if show_connection
+                                    && matches!(event, azami_worker::WorkerLifecycle::Connected)
+                                    && let Some(notice) = azami_cli::WorkerDisplay::default()
+                                        .observe(
+                                            azami_cli::WorkerDisplayEvent::Connected,
+                                            std::time::Duration::ZERO,
+                                        )
+                                {
+                                    let mut text = Vec::new();
+                                    azami_cli::write_worker_notice(&mut text, language, notice);
+                                    let text = String::from_utf8_lossy(&text);
+                                    if !text.is_empty() {
+                                        azami_worker::diagnostics::emit(
+                                            azami_worker::diagnostics::Priority::Important,
+                                            format_args!("{}", text.trim_end_matches('\n')),
+                                        );
+                                    }
+                                }
+                            },
+                            |worker: &azami_client::ConnectedWorker| {
+                                active.send_replace(Some(worker.clone()));
+                            },
+                        ),
                     ),
                 )
                 .await

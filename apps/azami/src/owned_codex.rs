@@ -14,7 +14,6 @@ use tokio::{
     time::{Instant, timeout, timeout_at},
 };
 
-#[cfg(unix)]
 use tokio::io::AsyncReadExt as _;
 
 const STARTUP: Duration = Duration::from_secs(30);
@@ -34,7 +33,6 @@ pub(super) enum Error {
     Startup,
     #[error("The Codex App Server connection ended or returned an unsupported response.")]
     Connection,
-    #[cfg(unix)]
     #[error("Could not verify the Codex conversation and its tools with the Worker.")]
     OwnedWorker,
     #[error("Could not read or write the terminal.")]
@@ -112,7 +110,6 @@ impl<I: AsyncWrite + Unpin, O: AsyncBufRead + Unpin> Connection<I, O> {
         .await
     }
 
-    #[cfg(unix)]
     async fn verify_member_tools(&mut self, thread: &str) -> Result<(), Error> {
         let id = self
             .request(
@@ -483,6 +480,13 @@ pub(super) async fn run(json_output: bool) -> Result<(), Error> {
     getrandom::fill(&mut random).map_err(|_| Error::Startup)?;
     let generation = hex::encode(random);
 
+    let member_launch = if json_output {
+        None
+    } else {
+        crate::owned_mcp::Launch::from_environment()
+            .await
+            .map_err(|_| Error::OwnedWorker)?
+    };
     #[cfg(unix)]
     let (mut command, lifetime) = {
         use std::os::{fd::OwnedFd, unix::net::UnixStream};
@@ -500,7 +504,11 @@ pub(super) async fn run(json_output: bool) -> Result<(), Error> {
     };
     #[cfg(windows)]
     let mut command = {
-        let mut provider = Command::new("codex");
+        let executable = member_launch.as_ref().map_or(
+            std::path::Path::new("codex"),
+            crate::owned_mcp::Launch::executable,
+        );
+        let mut provider = Command::new(executable);
         provider
             .args(["app-server", "--listen", "stdio://"])
             .stderr(Stdio::null());
@@ -523,17 +531,10 @@ pub(super) async fn run(json_output: bool) -> Result<(), Error> {
             command.env_remove(key);
         }
     }
-    #[cfg(unix)]
-    let member_launch = if json_output {
-        None
-    } else {
-        crate::owned_mcp::Launch::from_environment()
-            .await
-            .map_err(|_| Error::OwnedWorker)?
-    };
-    #[cfg(unix)]
     if let Some(launch) = &member_launch {
         launch.configure(&mut command);
+        #[cfg(windows)]
+        crate::owned_mcp::configure_codex(&mut command).map_err(Error::Launch)?;
     }
     let deadline = Instant::now() + STARTUP;
     #[cfg(unix)]
@@ -564,10 +565,12 @@ pub(super) async fn run(json_output: bool) -> Result<(), Error> {
     let result = async {
         #[cfg(unix)]
         let mut lifetime = lifetime;
-        #[cfg(unix)]
         let mut worker = if let Some(launch) = &member_launch {
             let connection = timeout_at(deadline, async {
+                #[cfg(unix)]
                 let pid = lifetime.read_u32().await?;
+                #[cfg(windows)]
+                let pid = child.id().ok_or(io::ErrorKind::NotConnected)?;
                 launch.register(&random, pid).await
             })
             .await
@@ -580,7 +583,6 @@ pub(super) async fn run(json_output: bool) -> Result<(), Error> {
         let thread = timeout_at(deadline, connection.start())
             .await
             .map_err(|_| Error::Startup)??;
-        #[cfg(unix)]
         if let Some(worker) = &mut worker {
             timeout_at(deadline, connection.verify_member_tools(&thread))
                 .await
@@ -595,21 +597,17 @@ pub(super) async fn run(json_output: bool) -> Result<(), Error> {
         }
         if !json_output {
             let mut output = io::stdout();
-            #[cfg(unix)]
             let mode = if worker.is_some() {
                 ""
             } else {
                 " (local only)"
             };
-            #[cfg(windows)]
-            let mode = " (local only)";
             writeln!(
                 output,
                 "Codex conversation ready{mode}. Type a prompt or /exit."
             )
             .map_err(Error::Console)?;
             output.flush().map_err(Error::Console)?;
-            #[cfg(unix)]
             if let Some(worker) = &mut worker {
                 let mut closed = [0];
                 tokio::select! {
@@ -620,8 +618,6 @@ pub(super) async fn run(json_output: bool) -> Result<(), Error> {
             } else {
                 interact(&mut connection, &thread, &mut output).await?;
             }
-            #[cfg(windows)]
-            interact(&mut connection, &thread, &mut output).await?;
         }
         Ok::<_, Error>(thread)
     }
@@ -740,6 +736,80 @@ mod tests {
         assert_eq!(connection.start().await.unwrap(), "fixture-thread");
         drop(connection);
         fake.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn displays_response_and_cancels_an_approval_on_exit() {
+        let (client, provider) = duplex(4096);
+        let (input, output) = split(client);
+        let mut connection = Connection {
+            input: output,
+            output: BufReader::new(input),
+            frame: Vec::new(),
+            next_id: 0,
+        };
+        let mut frames = BufReader::new(provider).lines();
+        let mut display = Vec::new();
+        let mut state = Interaction::default();
+        assert!(
+            state
+                .input(
+                    &mut connection,
+                    "owned-thread",
+                    "fixture prompt",
+                    &mut display
+                )
+                .await
+                .unwrap()
+        );
+        let start: Value =
+            serde_json::from_str(&frames.next_line().await.unwrap().unwrap()).unwrap();
+        assert_eq!(start["method"], "turn/start");
+        assert_eq!(start["params"]["threadId"], "owned-thread");
+        state
+            .frame(
+                &mut connection,
+                "owned-thread",
+                json!({
+                    "id": start["id"], "result": {"turn": {"id": "fixture-turn"}}
+                }),
+                &mut display,
+            )
+            .await
+            .unwrap();
+        state.frame(&mut connection, "owned-thread", json!({
+            "method": "item/agentMessage/delta",
+            "params": {"threadId": "owned-thread", "turnId": "fixture-turn", "delta": "fixture response"}
+        }), &mut display).await.unwrap();
+        assert!(
+            String::from_utf8(display.clone())
+                .unwrap()
+                .contains("fixture response")
+        );
+        state.frame(&mut connection, "owned-thread", json!({
+            "id": 23, "method": "item/commandExecution/requestApproval",
+            "params": {"threadId": "owned-thread", "turnId": "fixture-turn", "command": "fixture command", "cwd": "fixture directory"}
+        }), &mut display).await.unwrap();
+        assert!(
+            !state
+                .input(&mut connection, "owned-thread", "/exit", &mut display)
+                .await
+                .unwrap()
+        );
+        state
+            .interrupt(&mut connection, "owned-thread")
+            .await
+            .unwrap();
+        let cancellation: Value =
+            serde_json::from_str(&frames.next_line().await.unwrap().unwrap()).unwrap();
+        assert_eq!(cancellation["id"], 23);
+        assert_eq!(cancellation["result"]["decision"], "cancel");
+        let interrupt: Value =
+            serde_json::from_str(&frames.next_line().await.unwrap().unwrap()).unwrap();
+        assert_eq!(interrupt["method"], "turn/interrupt");
+        assert_eq!(interrupt["params"]["turnId"], "fixture-turn");
+        drop(connection);
+        assert!(frames.next_line().await.unwrap().is_none());
     }
 
     #[tokio::test]

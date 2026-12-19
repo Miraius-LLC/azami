@@ -1850,13 +1850,20 @@ impl Client {
             .await
     }
 
-    /// Open only the generation needed for a foreground Worker without local delivery.
+    /// Open a foreground generation, optionally with observations, without Delivery capabilities.
     #[cfg(windows)]
     pub async fn connect_foreground_worker(
         &self,
         report: WorkerHandshake,
+        observes: bool,
     ) -> Result<ConnectedWorker, ClientError> {
-        self.connect_worker_with_capabilities(report, &[]).await
+        let capabilities: &[&str] = if observes {
+            &[WORKER_OBSERVATIONS_CAPABILITY]
+        } else {
+            &[]
+        };
+        self.connect_worker_with_capabilities(report, capabilities)
+            .await
     }
 
     /// Negotiate a Worker generation with optional observation reporting.
