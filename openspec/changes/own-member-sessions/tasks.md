@@ -43,6 +43,13 @@ from a Worker generation with the negotiated capability. It keeps that
 evidence out of legacy seating and Delivery while the verified local
 owner channel and scoped Member operations are pending.
 
+The Worker transport now carries typed evidence from its host's
+observation subscription. It removes the whole owned session from the
+wire report unless both peers negotiate ownership. A fixture publishes
+ownership for one pane, leaves the adjacent pane's session alone, and
+withdraws the owned session with the next ordered update. The native
+host must still prove the launch, pane, logon and tool connection.
+
 Windows terminal interaction and approval, turn-driven descendant
 cleanup, ACP, and scoped Member tool registration remain to be qualified.
 
