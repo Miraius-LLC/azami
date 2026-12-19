@@ -145,7 +145,7 @@ pub enum Command {
         #[command(subcommand)]
         action: ServerCommand,
     },
-    /// Manage a Run.
+    /// Manage a Team.
     #[command(name = "team", alias = "teams")]
     Run {
         #[command(subcommand)]
