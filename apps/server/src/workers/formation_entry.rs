@@ -3252,7 +3252,7 @@ mod tests {
             Duration::from_secs(60),
             azami_config::ServerCredentialLifetimes::resolve(None).unwrap(),
         );
-        let operator = crate::workers::digest("fixture-revoking-operator");
+        let operator = crate::workers::digest("fixture-view-revoking-operator");
         azami_storage::test_fixtures::seed_enrolled_client(
             &storage,
             "fixture-client",
