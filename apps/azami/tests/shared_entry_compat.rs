@@ -5465,7 +5465,6 @@ async fn task_wait_refuses_unsupported_shared_paths_without_switching_modes() {
     let binary = Path::new(CURRENT);
     let (mut fixture, mut worker, herdr) = credential_fixture().await;
     successful_member(&fixture, binary, PANE, CREATE, None).await;
-    successful_member(&fixture, binary, REVIEW_PANE, WRITE, Some(REPORT)).await;
     let trace = fixture.trace.as_ref().unwrap();
     const EXPLICIT: &[&str] = &[
         "task",
@@ -5500,6 +5499,26 @@ async fn task_wait_refuses_unsupported_shared_paths_without_switching_modes() {
         assert_eq!(error["retry_safe"], false);
         assert_eq!(trace.take_all(), [PREPARE_ENTRY], "{args:?}");
     }
+    for args in [EXPLICIT, OPEN] {
+        for (skip, expected) in [
+            (0, &[PREPARE_ENTRY, EXECUTE_ENTRY][..]),
+            (1, &[PREPARE_ENTRY, EXECUTE_ENTRY, EXECUTE_ENTRY][..]),
+        ] {
+            trace.take_all();
+            trace.refuse_after(EXECUTE_ENTRY, RpcFault::Refuse(unimplemented), false, skip);
+            let (status, error) = fixture.invoke_from(binary, PANE, args, None, false).await;
+            assert_eq!(
+                status.code(),
+                Some(13),
+                "{args:?}, Execute after {skip} successes: {error}"
+            );
+            assert_eq!(error["code"], "client_protocol_incompatible");
+            assert_eq!(error["retry_safe"], false);
+            assert_eq!(trace.take_all(), expected, "{args:?}");
+        }
+    }
+    successful_member(&fixture, binary, REVIEW_PANE, WRITE, Some(REPORT)).await;
+    trace.take_all();
     for args in [EXPLICIT, OPEN] {
         let result = successful_member(&fixture, binary, PANE, args, None).await;
         assert_eq!(result["result"]["report_id"], "report:matrix-report");

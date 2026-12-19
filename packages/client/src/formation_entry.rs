@@ -474,6 +474,9 @@ impl PreparedFormationEntry {
             }
         })?;
         let response = reply.map_err(|error| {
+            if opens_wait_reader && error.code == ErrorCode::Unimplemented {
+                return ClientError::ProtocolIncompatible;
+            }
             // An explicit observation refusal from Execute proves admission
             // stopped. A missing response still needs reconciliation.
             if write
@@ -617,6 +620,9 @@ impl PreparedReportReader {
         .await
         .map_err(|_| timeout_error)?
         .map_err(|error| {
+            if error.code == ErrorCode::Unimplemented {
+                return ClientError::ProtocolIncompatible;
+            }
             if error.code == ErrorCode::DeadlineExceeded && Instant::now() >= deadline {
                 return timeout_error;
             }
