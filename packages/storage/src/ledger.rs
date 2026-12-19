@@ -15,13 +15,12 @@ use crate::{Backend, Pool, Storage};
 
 pub(super) mod event_registry;
 pub mod managed_restart;
-// Frozen persistence codecs own serialized vocabulary; domain names are not
 pub(super) mod member_entry;
 mod message_notices;
 pub mod messages;
 mod task_references;
 use member_entry::{MemberWriteAdmission, MemberWriteOutcome, admit_member_write_in_transaction};
-// storage names. See tests/fixtures/v0.0.2/README.md before renaming fields.
+// Persistence codecs own the serialized vocabulary. See baseline_encoding_tests.
 mod cancellation;
 pub use cancellation::CancellationOffer;
 pub mod continuation;
@@ -6724,7 +6723,7 @@ async fn replays_a_version_one_end_with_tagged_actor() {
 }
 
 #[cfg(test)]
-mod release_contract;
+mod baseline_encoding_tests;
 
 #[cfg(test)]
 mod delivery_scan_tests;
