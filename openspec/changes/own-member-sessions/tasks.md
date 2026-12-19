@@ -214,7 +214,19 @@ prevented Result Execute. In all six cases the Event, Report content
 and Command range rows stayed identical, and no model connection
 was made. The combined run stopped on a launch-verification refusal
 before its last case. Result replacement passed in a fresh fixture.
-The cause of that earlier refusal remains open.
+A follow-up reproduced the same refusal with repeated launches in one
+pane and no Team, seating or Task operations. Herdr 0.9.5 could return a
+cached shell-only foreground list while the provider was already
+running. Windows now retries the entire initial check once, after
+250 ms within its existing check budget, if foreground membership is
+the only missing evidence.
+
+With the fix, the same Windows pane and Worker reached the eligible
+picker observation on all 20 scripted App Server launches and all six
+installed Codex CLI 0.179.0 launches under Herdr 0.9.5, before any
+prompt. Each launcher exited and its picker observation was withdrawn
+before the next launch. There were zero ownership refusals, model
+connections or Formation command requests.
 
 Windows also passed the four MCP foreground-loss regressions and the
 same Server Node gate contract on SQLite and on a disposable PostgreSQL
