@@ -58,7 +58,8 @@ have upgraded to N, remove the old RPC or shape in release N+1. The
 Server accepts its own CLI release and the immediately preceding one.
 That is the full CLI compatibility window.
 
-The v0.0.3 code-enrollment cutover is a one-time exception. As required by
+The v0.0.3 cutover is a one-time exception for retired peer routes and
+legacy authentication. As required by
 [ADR 0013](0013-fresh-ledger-release-cutover.md), start with a fresh Ledger
 and matching Server, Worker, and CLI builds. Retire legacy Worker pairing
 and static Client and Worker authentication, manual Operator token input and
@@ -86,13 +87,9 @@ for Client and Worker credential handling.
 In v0.0.2, an Operator issues one-time Worker pairing input with
 `azami worker pairing`. A Worker enrolls with `azami worker join`, and the
 Operator can revoke a Worker registration with `azami worker revoke`.
+For v0.0.3, follow [approval-code registration](../getting-started.md#register-with-a-live-approval-code).
 If enrollment saved the Worker credential but could not save the origin,
 follow the [Worker recovery instructions](../conventions/cli.md#setup-and-remote-access).
-The [Worker connection contract](../../openspec/changes/connect-workers-to-server/specs/worker-connection/spec.md)
-defines issuance, expiry, redemption, and revocation. Interactive
-`azami setup`, automatic Tailscale address selection, and Client pairing
-are planned. The design selects a detected Tailscale address first in setup
-and uses scoped credentials for enrollment.
 
 <a id="rolling-replacement"></a>
 
@@ -118,11 +115,6 @@ replacement and readiness instructions.
 - **JSON-RPC.** It provides a simple request and response envelope. A
   Protobuf schema and its generated Rust types provide a shared typed
   contract, and Connect defines the server stream used for deliveries.
-
-## Open questions
-
-- What pairing input and revocation semantics should the future Client
-  enrollment flow use? The Worker contract defines these for Worker pairing.
 
 ### Binding-scoped Member discovery
 
