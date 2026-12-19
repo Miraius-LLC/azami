@@ -3,9 +3,8 @@ date = "2026-12-19"
 topic = "cli"
 trial_kind = "latency"
 title = "Qualify targetless held Task waits after integration"
-status = "In progress"
-reason = "The post-integration latency, request cost, and explicit drain comparison is preregistered."
-revisit_when = "Run the registered held-wait matrix against the pinned integrated revision and check its request and drain limits."
+status = "Adopted"
+reason = "Targetless waits used no Task refresh or per-Task RPC, and explicit waits retained the four-RPC immediate path and the drain budget."
 +++
 
 # Qualify targetless held Task waits after integration
@@ -36,7 +35,8 @@ Results with a 45-second invocation deadline on the same eight open Tasks.
 The selected Task is the last of the eight, with synthetic body
 `Synthetic body readable after wait` and Command ID `watch-fresh`.
 The fixture compares the exact Task ID, Report ID, kind and body, and
-ignores display and cursor differences.
+ignores display and cursor differences. The body SHA-256 is
+`6e549000cc96663b5c1e79a747c6b1a311c4b6ba4bce03c3f501131245a74cfc`.
 
 | Cohort | Fixture input and boundary |
 | --- | --- |
@@ -62,7 +62,13 @@ pairs per comparison cohort, alternating A/B order. Drain uses one
 warm-up and three explicit A/A pairs. Use a new fixture process and
 Ledger per sample. The budget is 90 seconds per sample. Use
 [the runner](open-task-wait-qualification-fixture/run.sh) with the
-instrumented test and CLI binaries. Report nearest-rank p50/p95/p99
+instrumented test and CLI binaries. Apply the overlay with Bun from a
+disposable checkout root, then build with
+`cargo test --locked -p azami --test cli_smoke --no-run -j8`. Set
+`WAIT_TEST` to Cargo's reported test executable, `AZAMI_BIN` to the matching
+CLI, and `EVIDENCE` to a new output directory before running the shell
+runner under `taskset -c 0-7` and the shared queue.
+Report nearest-rank p50/p95/p99
 and the maximum absolute paired A/A difference. The tails are
 descriptive with three samples per arm.
 
@@ -109,11 +115,84 @@ The CLI digest from the first restart is unchanged.
 
 ## Results
 
-Measurement pending.
+The measured matrix ran on an ext4 filesystem. The one-minute load was
+2.61 at queue acquisition and 1.70 immediately after. No other queued
+heavy check acquired a slot during the 307.558-second lease. Ordinary
+host processes and background virtual machines were active. Wait timing
+is specific to this host and cohort.
+
+All 63 fixtures in the final matrix exited 0. That includes eight
+comparison warm-ups, 48 measured comparison invocations, one explicit
+drain warm-up, and six measured explicit drains. The two earlier
+warm-ups exited 101 with no usable timing. A/A RPC, SQL and decoded-row
+counts agreed for every comparison cohort.
+
+| Cohort | Explicit RPCs / SQL / decoded rows | Omitted RPCs / SQL / decoded rows |
+| --- | ---: | ---: |
+| Long idle | 6 / 18 / 165 | 5 / 18 / 164 |
+| Large history | 6 / 18 / 1,701 | 3 / 14 / 1,134 |
+| Mixed Reports | 17 / 64 / 986 | 3 / 38 / 536 |
+| Immediate Result | 4 / 12 / 84 | 2 / 10 / 56 |
+
+Each invocation used one Prepare. Explicit waits opened one reader,
+used batched snapshots, and fetched the matched body once. Omitted
+targets used only open-wait snapshots after Prepare. Neither mode
+requested a Task list or refreshed IDs. The mixed cohort generated
+more internal SQL than the empty cohort even in omitted-target mode,
+whose RPC count stayed at three. The RPC observation distinguishes the
+waiter's Prepare and Execute actions from its fixture writers.
+
+| Cohort | A/A absolute spread, ms | Explicit A/B p50 / p95 / p99, ms | Omitted A/B p50 / p95 / p99, ms | Median paired change, ms |
+| --- | ---: | ---: | ---: | ---: |
+| Long idle | 2.65 | 11.61 / 12.16 / 12.16 | 6.40 / 6.96 / 6.96 | −5.34 |
+| Large history | 7.92 | 28.20 / 28.78 / 28.78 | 16.89 / 25.43 / 25.43 | −10.09 |
+| Mixed Reports | 0.34 | 9.17 / 27.97 / 27.97 | 5.97 / 7.39 / 7.39 | −3.20 |
+| Immediate Result | 2.60 | 22.55 / 24.49 / 24.49 | 19.00 / 20.78 / 20.78 | −3.13 |
+
+The first three rows measure commit-to-body. The fourth measures CLI
+launch to body with a precommitted Result. Each A/B arm has three
+samples. Nearest-rank p95 and p99 are their observed maxima. Individual
+pair differences for idle, history and immediate Result sometimes fell
+within A/A variation. The mixed-Report explicit maximum came from one
+sample. The evidence qualifies the paths and their cost in this fixture.
+The observed tails describe these samples.
+
+The six measured explicit drains with 32 active holds took 15.06–27.35
+ms. Nearest-rank p50/p95/p99 were 18.22/27.35/27.35 ms. Maximum absolute
+paired A/A variation was 8.32 ms. The Server exited successfully and
+all 32 readers obtained the expected body after restart in each sample.
+The measured drain stayed within the existing two-second budget.
+
+### Original data
+
+The columns of `WATCH_SAMPLE` are cohort, arm, waiter RPCs, SQL
+statements, decoded rows, reader opens, explicit batches, open snapshots,
+matched-body reads, commit-to-body nanoseconds, and launch-to-body
+nanoseconds. The commit-to-body field is zero for the immediate cohort,
+which uses launch-to-body. `WATCH_DRAIN` records nanoseconds and the
+number of successful readers after restart.
+
+| Journal | SHA-256 |
+| --- | --- |
+| [Completed SQLite comparison](open-task-wait-qualification-fixture/sqlite.txt) | `0aa534b51ddb648c74ad028ec6222ab59a853220c066c6fd55bd1a8cfe243898` |
+| [Stopped writer-counter attempt](open-task-wait-qualification-fixture/matrix.txt) | `4d41f028e2cc28d942fa9290529e45f68f17b04d2969ee126422607e0e079db8` |
+| [Stopped SQLite-dispatcher attempt](open-task-wait-qualification-fixture/restarted.txt) | `2d54a0cffaab77d2cf976598f6fd8f32809cf32f278bbdcd2d2b5463128fb2d1` |
+
+The full per-process logs and queue journal are retained as restricted
+originals. Request them from the project maintainers with this record
+and manifest SHA-256
+`0a4d031665dcfa5987b87f7a37986d49fe26f18850874fdc76e774e9f4f7c703`.
+The completed fixture released its processes and the queue slot. The
+sample directories contained no remaining Ledger databases.
 
 ## Decision
 
-In progress. The checklist remains open during qualification.
+The registered checks support closing the held-wait qualification.
+Keep the integrated targetless wait and the explicit reader/batch/body
+path. The decision rests on the observed request shapes, exact Report
+bodies and graceful drain. SQLite counts are measurements of this
+fixture. PostgreSQL and TLS latency were outside the experiment.
+
 
 ## Revisit conditions
 
