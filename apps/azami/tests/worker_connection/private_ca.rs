@@ -50,6 +50,8 @@ impl FixtureCa {
     }
 }
 
+const BOOTSTRAP: &str = "fixture-local-bootstrap-authority";
+
 struct Server {
     _listeners: ServerListeners,
     task: JoinHandle<std::io::Result<()>>,
@@ -97,7 +99,7 @@ impl Server {
         source.push_str(&format!(
             "\n[enrollment_admin]\nruntime_directory = {}\nhttps_origin = 'https://{listen}'\nbootstrap_sha256 = '{}'\n",
             serde_json::to_string(&runtime).unwrap(),
-            "3e".repeat(32),
+            hex::encode(Sha256::digest(BOOTSTRAP)),
         ));
         fs::write(&config, source).unwrap();
         let task = listeners.start(&config).await;
