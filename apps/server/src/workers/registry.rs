@@ -90,7 +90,6 @@ fn identity_pending_issue() -> SeatingIssue {
 
 pub(crate) struct TaskOfferReservation {
     pub(crate) generation: String,
-    pub(crate) fenced: bool,
     destination: SeatBinding,
     revision: BindingRevision,
     permit: mpsc::OwnedPermit<Delivery>,
@@ -584,7 +583,6 @@ impl WorkerConnections {
             })?;
         Ok(TaskOfferReservation {
             generation: connection.generation.clone(),
-            fenced: true,
             destination: destination.clone(),
             revision,
             permit,

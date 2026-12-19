@@ -88,11 +88,11 @@
 
 ## 7. Fenced offers (H2)
 
-- [ ] 7.1 After H1, inject an unfenced offer at the Worker boundary and
+- [x] 7.1 After H1, inject an unfenced offer at the Worker boundary and
   assert zero Bind and BeginDeliveryInput calls, zero Ledger admissions,
   and zero provider dispatches. Distinguish this fixture from the H1
   Server test that prevents reserving or sending the offer.
-- [ ] 7.2 Verify a matching fenced first offer and reoffer across
+- [x] 7.2 Verify a matching fenced first offer and reoffer across
   generations, no provider dispatch before committed admission, a
   valid late Receipt on the original attempt, and no duplicate input
   for unknown outcome. Cover the closed-Task reservation and manual

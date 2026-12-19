@@ -157,7 +157,7 @@ impl WorkerConnections {
             let mut offer = recovery_offer(&check.candidate);
             offer.delivery_id = delivery.0;
             offer.short_reference = short_reference;
-            offer.action = DeliveryAction::HandOff.into();
+            offer.action = DeliveryAction::FencedHandOff.into();
             offer
         });
         if let Some(current) = self.recovery_checks.lock().unwrap().get_mut(node)
