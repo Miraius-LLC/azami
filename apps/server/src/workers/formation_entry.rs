@@ -485,7 +485,8 @@ impl WorkerTransport {
             || request.owned_actor.as_option().is_some()
             || !request.owned_generation.is_empty()
         {
-            return self.prepare_owned_scope(ctx, request, scope).await;
+            // Launch qualification records observations without authorizing Members.
+            return Err(EntryError::Rejected.rpc_error());
         }
         if request.operator_message {
             return self.prepare_operator_scope(ctx, request, scope).await;
@@ -815,6 +816,7 @@ impl WorkerTransport {
         .map_err(preparation_storage_error)?
     }
 
+    #[cfg(test)]
     async fn prepare_owned_scope(
         &self,
         ctx: &RequestContext,
@@ -2951,17 +2953,30 @@ mod tests {
                 worker: None,
             },
         );
-        transport.connections.connect(
-            &binding.node_id,
-            "generation",
-            WorkerResources::default(),
-            vec![
-                azami_protocol::WORKER_OBSERVATIONS_CAPABILITY.into(),
-                azami_protocol::WORKER_OWNED_OBSERVATIONS_CAPABILITY.into(),
-            ],
-        );
-        let observations = |sequence, panes| ReportObservationsRequest {
-            connection_generation: "generation".into(),
+        let connect = |generation| {
+            transport.connections.connect(
+                &binding.node_id,
+                generation,
+                WorkerResources::default(),
+                [
+                    azami_protocol::WORKER_OBSERVATIONS_CAPABILITY,
+                    azami_protocol::WORKER_OWNED_OBSERVATIONS_CAPABILITY,
+                    azami_protocol::WORKER_DELIVERY_OFFERS_CAPABILITY,
+                    azami_protocol::WORKER_DELIVERY_INPUT_CAPABILITY,
+                    azami_protocol::WORKER_DELIVERY_REOFFER_CAPABILITY,
+                ]
+                .into_iter()
+                .map(str::to_owned)
+                .collect(),
+            );
+            transport
+                .connections
+                .subscribe(&binding.node_id, generation)
+                .unwrap()
+        };
+        let subscription = connect("generation");
+        let observations = |generation: &str, sequence, panes| ReportObservationsRequest {
+            connection_generation: generation.into(),
             sequence,
             report: Some(
                 ObservationSnapshot {
@@ -2972,29 +2987,27 @@ mod tests {
             ),
             ..Default::default()
         };
+        let owned_pane = || ObservedPane {
+            pane_id: binding.pane_id.clone(),
+            session: ObservedSession {
+                session_id: binding.session_id.clone(),
+                agent_runtime_id: Some("codex".into()),
+                owned_launch: OwnedLaunchObservation {
+                    launch_id: LAUNCH.into(),
+                    provider: OwnedLaunchProvider::Codex.into(),
+                    ..Default::default()
+                }
+                .into(),
+                ..Default::default()
+            }
+            .into(),
+            ..Default::default()
+        };
         transport
             .connections
             .report_observations(
                 &binding.node_id,
-                observations(
-                    1,
-                    vec![ObservedPane {
-                        pane_id: binding.pane_id.clone(),
-                        session: ObservedSession {
-                            session_id: binding.session_id.clone(),
-                            agent_runtime_id: Some("codex".into()),
-                            owned_launch: OwnedLaunchObservation {
-                                launch_id: LAUNCH.into(),
-                                provider: OwnedLaunchProvider::Codex.into(),
-                                ..Default::default()
-                            }
-                            .into(),
-                            ..Default::default()
-                        }
-                        .into(),
-                        ..Default::default()
-                    }],
-                ),
+                observations("generation", 1, vec![owned_pane()]),
             )
             .unwrap();
         let placements = storage
@@ -3029,28 +3042,32 @@ mod tests {
         let mut extensions = axum::http::Extensions::new();
         extensions.insert(super::super::RequestOrigin(NAMED_ORIGIN.into()));
         let ctx = RequestContext::new(headers).with_extensions(extensions);
+        let owned_request =
+            |intent: Intent<'_>,
+             target: Option<&str>,
+             command: &str,
+             actor: FormationEntryActor,
+             generation: &str| PrepareFormationEntryRequest {
+                version: 1,
+                route: i32::from(intent.route() as u8).into(),
+                team_id: actor.team_id.clone(),
+                pane_id: binding.pane_id.clone(),
+                session_id: binding.session_id.clone(),
+                command_id: command.into(),
+                target_ids: target.into_iter().map(str::to_owned).collect(),
+                payload_digest: intent.payload_digest().to_vec(),
+                owned_actor: actor.into(),
+                owned_generation: generation.into(),
+                ..Default::default()
+            };
         let prepare = async |intent: Intent<'_>,
                              target: Option<&str>,
                              command: &str,
-                             actor: FormationEntryActor| {
-            transport
-                .prepare_formation_scope(
-                    &ctx,
-                    PrepareFormationEntryRequest {
-                        version: 1,
-                        route: i32::from(intent.route() as u8).into(),
-                        team_id: actor.team_id.clone(),
-                        pane_id: binding.pane_id.clone(),
-                        session_id: binding.session_id.clone(),
-                        command_id: command.into(),
-                        target_ids: target.into_iter().map(str::to_owned).collect(),
-                        payload_digest: intent.payload_digest().to_vec(),
-                        owned_actor: actor.into(),
-                        owned_generation: "generation".into(),
-                        ..Default::default()
-                    },
-                )
-                .await
+                             actor: FormationEntryActor,
+                             generation: &str| {
+            let request = owned_request(intent, target, command, actor, generation);
+            let scope = RequestedEntry::try_from(&request).unwrap();
+            transport.prepare_owned_scope(&ctx, request, scope).await
         };
         let extract = |prepared: Response<PrepareFormationEntryResponse>| {
             let proof = prepared.headers[FORMATION_PREPARATION_HEADER]
@@ -3077,12 +3094,17 @@ mod tests {
                 FormationEntryActor {
                     placement_event_id: "stale".into(),
                     ..actor.clone()
-                }
+                },
+                "generation",
             )
             .await
             .is_err()
         );
-        let (pending, proof) = extract(prepare(list, None, "", actor.clone()).await.unwrap());
+        let (pending, proof) = extract(
+            prepare(list, None, "", actor.clone(), "generation")
+                .await
+                .unwrap(),
+        );
         let response = transport
             .execute_prepared_read(
                 WireCommand::ListTasks(Box::new(ReadInboxRequest {
@@ -3116,14 +3138,40 @@ mod tests {
         let before = storage.read_run_events(&team).await.unwrap();
         for task in ["task:owned-other-member", "task:owned-other-team"] {
             assert!(
-                prepare(report(task), Some(task), "owned-denied", actor.clone())
-                    .await
-                    .is_err()
+                prepare(
+                    report(task),
+                    Some(task),
+                    "owned-denied",
+                    actor.clone(),
+                    "generation"
+                )
+                .await
+                .is_err()
             );
         }
         assert_eq!(storage.read_run_events(&team).await.unwrap(), before);
 
         let task = "task:owned-assigned";
+        for request in [
+            owned_request(list, None, "", actor.clone(), "generation"),
+            owned_request(
+                report(task),
+                Some(task),
+                "stage-one-denied",
+                actor.clone(),
+                "generation",
+            ),
+        ] {
+            let rejection = transport
+                .prepare_formation_scope(&ctx, request)
+                .await
+                .unwrap_err();
+            assert_eq!(
+                rejection.message.as_deref(),
+                Some("formation_preparation_rejected")
+            );
+        }
+        assert_eq!(storage.read_run_events(&team).await.unwrap(), before);
         let command = |command_id: &str| {
             WireCommand::WriteTask(Box::new(SubmitReportRequest {
                 command_id: command_id.into(),
@@ -3134,11 +3182,21 @@ mod tests {
             }))
         };
         let (pending, proof) = extract(
-            prepare(report(task), Some(task), "owned-committed", actor.clone())
-                .await
-                .unwrap(),
+            prepare(
+                report(task),
+                Some(task),
+                "owned-committed",
+                actor.clone(),
+                "generation",
+            )
+            .await
+            .unwrap(),
         );
         let gate = transport.connections.authorization_gate(&binding.node_id);
+        let mut observations_lifetime = transport
+            .connections
+            .recovery_observations(&binding.node_id, "generation")
+            .unwrap();
         let (at_commit, release_commit) = storage.pause_owned_commit_completion();
         storage.lose_next_prepared_commit_acknowledgement();
         let write = transport.execute_prepared_write(
@@ -3154,6 +3212,17 @@ mod tests {
                 gate.try_lock().is_err(),
                 "withdrawal must wait for completion"
             );
+            drop(subscription);
+            assert!(
+                transport
+                    .connections
+                    .renew(&binding.node_id, "generation")
+                    .is_err()
+            );
+            assert!(
+                observations_lifetime.has_changed().is_ok(),
+                "the gate retains the generation"
+            );
             release_commit.send(()).unwrap();
         };
         let (lost, ()) = tokio::time::timeout(Duration::from_secs(5), async {
@@ -3161,6 +3230,12 @@ mod tests {
         })
         .await
         .unwrap();
+        assert!(
+            tokio::time::timeout(Duration::from_secs(5), observations_lifetime.changed())
+                .await
+                .unwrap()
+                .is_err()
+        );
         let lost = lost.unwrap_err();
         assert_eq!(
             lost.message.as_deref(),
@@ -3179,10 +3254,24 @@ mod tests {
             Some("owned result")
         );
 
+        let subscription = connect("replacement");
+        transport
+            .connections
+            .report_observations(
+                &binding.node_id,
+                observations("replacement", 1, vec![owned_pane()]),
+            )
+            .unwrap();
         let (pending, proof) = extract(
-            prepare(report(task), Some(task), "owned-withdrawn", actor.clone())
-                .await
-                .unwrap(),
+            prepare(
+                report(task),
+                Some(task),
+                "owned-withdrawn",
+                actor.clone(),
+                "replacement",
+            )
+            .await
+            .unwrap(),
         );
         let gate = transport.connections.authorization_gate(&binding.node_id);
         let guard = gate.lock().await;
@@ -3215,10 +3304,13 @@ mod tests {
                 }
                 tokio::task::yield_now().await;
             }
-            transport
-                .connections
-                .report_observations(&binding.node_id, observations(2, vec![coordinator_pane]))
-                .unwrap();
+            drop(subscription);
+            assert!(
+                transport
+                    .connections
+                    .renew(&binding.node_id, "replacement")
+                    .is_err()
+            );
             drop(guard);
         };
         let (attempt, ()) = tokio::time::timeout(Duration::from_secs(5), async {
@@ -3248,10 +3340,24 @@ mod tests {
             assert_eq!(stored.is_some(), written, "{command}");
         }
         assert!(
-            prepare(report(task), Some(task), "owned-committed", actor)
-                .await
-                .is_err()
+            prepare(
+                report(task),
+                Some(task),
+                "owned-committed",
+                actor,
+                "replacement"
+            )
+            .await
+            .is_err()
         );
+        let _coordinator_subscription = connect("coordinator");
+        transport
+            .connections
+            .report_observations(
+                &binding.node_id,
+                observations("coordinator", 1, vec![coordinator_pane]),
+            )
+            .unwrap();
 
         // Use the same authorized Task history operation as the Coordinator CLI.
         let request = ListAssignmentReportsRequest {

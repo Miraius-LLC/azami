@@ -132,7 +132,7 @@ impl RetirementPause {
 }
 
 struct Connection {
-    subscription_dropped: bool,
+    disconnect_pending: bool,
     generation: String,
     credential: Option<[u8; 32]>,
     deadline: watch::Sender<Instant>,
@@ -156,7 +156,7 @@ impl Connection {
     }
 
     fn is_live(&self, now: Instant) -> bool {
-        !self.subscription_dropped && *self.deadline.borrow() > now
+        !self.disconnect_pending && *self.deadline.borrow() > now
     }
 }
 
@@ -251,7 +251,7 @@ impl WorkerConnections {
         });
         node.projection.reconnect(generation);
         node.connection = Some(Connection {
-            subscription_dropped: false,
+            disconnect_pending: false,
             generation: generation.to_owned(),
             credential,
             deadline: watch::Sender::new(Instant::now() + self.lease_timeout),
@@ -421,7 +421,11 @@ impl WorkerConnections {
         ))
     }
 
-    fn recovery_observations(&self, node: &str, generation: &str) -> Option<watch::Receiver<()>> {
+    pub(super) fn recovery_observations(
+        &self,
+        node: &str,
+        generation: &str,
+    ) -> Option<watch::Receiver<()>> {
         let mut nodes = self.nodes();
         let connection = current(&mut nodes, node, generation).ok()?;
         if !connection.supports_delivery_recovery() {
@@ -1136,18 +1140,40 @@ impl WorkerConnections {
         })
     }
 
-    fn invalidate_subscription(&self, node_id: &str, generation: &str) {
-        let mut nodes = self.nodes();
-        if let Some(connection) = nodes
-            .get_mut(node_id)
-            .and_then(|node| node.connection.as_mut())
-            && connection.generation == generation
+    pub(crate) fn request_disconnect(self: &Arc<Self>, node_id: &str, generation: &str) {
         {
-            connection.subscription_dropped = true;
+            let mut nodes = self.nodes();
+            let Some(connection) = nodes
+                .get_mut(node_id)
+                .and_then(|node| node.connection.as_mut())
+                .filter(|connection| connection.generation == generation)
+            else {
+                return;
+            };
+            if connection.disconnect_pending {
+                return;
+            }
+            // Stop new admissions while a Result that already owns the gate completes.
+            connection.disconnect_pending = true;
         }
+        let gate = self.authorization_gate(node_id);
+        if let Ok(_observations) = self.create_observations.try_write()
+            && let Ok(_gate) = gate.try_lock()
+        {
+            self.finish_disconnect(node_id, generation);
+            return;
+        }
+        let owner = Arc::clone(self);
+        let node = node_id.to_owned();
+        let generation = generation.to_owned();
+        tokio::spawn(async move {
+            let _observations = owner.create_observations.write().await;
+            let _gate = gate.lock().await;
+            owner.finish_disconnect(&node, &generation);
+        });
     }
 
-    pub(crate) fn disconnect(&self, node_id: &str, generation: &str) {
+    fn finish_disconnect(&self, node_id: &str, generation: &str) {
         if let Some(node) = self.nodes().get_mut(node_id)
             && node
                 .connection
@@ -1245,7 +1271,7 @@ fn current<'a>(
         || ConnectError::failed_precondition(LedgerError::WorkerDeliveryConnectionExpired.code());
     let node = nodes.get_mut(node_id).ok_or_else(fenced)?;
     let connection = node.connection.as_ref().ok_or_else(fenced)?;
-    if connection.generation != generation || connection.subscription_dropped {
+    if connection.generation != generation || connection.disconnect_pending {
         return Err(fenced());
     }
     if *connection.deadline.borrow() <= Instant::now() {
@@ -1545,24 +1571,8 @@ impl Subscription {
 
 impl Drop for Subscription {
     fn drop(&mut self) {
-        // Publish ineligibility even if guarded observation cleanup has to wait.
         self.owner
-            .invalidate_subscription(&self.node_id, &self.generation);
-        let gate = self.owner.authorization_gate(&self.node_id);
-        if let Ok(_observations) = self.owner.create_observations.try_write()
-            && let Ok(_gate) = gate.try_lock()
-        {
-            self.owner.disconnect(&self.node_id, &self.generation);
-            return;
-        }
-        let owner = Arc::clone(&self.owner);
-        let node = self.node_id.clone();
-        let generation = self.generation.clone();
-        tokio::spawn(async move {
-            let _observations = owner.create_observations.write().await;
-            let _gate = gate.lock().await;
-            owner.disconnect(&node, &generation);
-        });
+            .request_disconnect(&self.node_id, &self.generation);
     }
 }
 
