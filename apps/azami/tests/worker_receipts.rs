@@ -276,6 +276,7 @@ async fn verify_accepted_hook_receipt_recovery(database_url: Option<&str>) {
         .expect("the isolated Codex configuration must contain its installed hook");
     let listeners = ServerListeners::reserve();
     let origin = format!("http://{}", listeners.api_address());
+    // Exercise replacement and Receipt recovery independently of fresh Ledger startup timing.
     let database_url = receipt_database_url(root.path(), database_url).await;
     let initial = server_config(root.path().join("initial.toml"), &database_url, &listeners);
     let replacement = server_config(
@@ -2508,10 +2509,10 @@ async fn seed_receipt_worker(database_url: &str, origin: &str) -> ReceiptWorker 
 }
 
 async fn receipt_database_url(root: &Path, postgres_url: Option<&str>) -> String {
-    if let Some(url) = postgres_url {
-        return url.to_owned();
-    }
-    let url = format!("sqlite://{}?mode=rwc", root.join("ledger.db").display());
+    let url = match postgres_url {
+        Some(url) => url.to_owned(),
+        None => format!("sqlite://{}?mode=rwc", root.join("ledger.db").display()),
+    };
     support::migrate_fixture_ledger(&url).await;
     url
 }
