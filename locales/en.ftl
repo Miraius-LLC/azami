@@ -507,7 +507,6 @@ cli-task-wait-timeout-open = The last check found open Tasks. No matching Report
 cli-task-wait-timeout-unchecked = The deadline passed before the open Tasks could be checked.
 cli-task-wait-coordinator = Waiting without Task IDs requires the current coordinator seat. To wait from this seat, name a Task whose Reports you can read.
 cli-task-wait-invalid-cursor = This cursor does not match the selected wait mode, Team, Member or Report filter. Use its original wait or restart without --after.
-cli-task-wait-unsupported = This Server does not support waiting without Task IDs. Wait with explicit Task IDs or ask the Operator to update the Server.
 cli-task-wait-review-and-close = After reviewing the Result, close the Task if appropriate.
 cli-task-wait-read-on = To leave this Task open and read on, run the following command.
 cli-error-task-wait-interrupted = Task report waiting was interrupted.

@@ -1,6 +1,6 @@
 ## 1. Seated reads (E1)
 
-- [ ] 1.1 Audit each covered operation by actor and platform. Remove the
+- [x] 1.1 Audit each covered operation by actor and platform. Remove the
   missing-Prepare fallback for shared seated Task/Team reads on Unix.
   Verify matching-peer reads with limited scope, a missing-capability or
   unimplemented Prepare with no standalone RPC, and matching Operator and
@@ -8,11 +8,11 @@
 
 ## 2. Seated writes (E2)
 
-- [ ] 2.1 Coordinate with the mixed-version fixture replacement so it no
+- [x] 2.1 Coordinate with the mixed-version fixture replacement so it no
   longer requires retired success. If E1 changes the same selector, land
   E1 first. Exercise the real shared entry with matching peers and verify
   the independent Operator paths.
-- [ ] 2.2 Replace old-success assertions with RPC traces showing zero
+- [x] 2.2 Replace old-success assertions with RPC traces showing zero
   mutation calls after Prepare refusal. Check one stdin read, outcome
   unknown with the original ID, and same-ID replay with unchanged body.
   Assert no Event growth for a wrong seat or changed intent on SQLite and
@@ -20,11 +20,11 @@
 
 ## 3. Task wait (E3)
 
-- [ ] 3.1 Use the shared selection from E1. Remove Unix old-peer
+- [x] 3.1 Use the shared selection from E1. Remove Unix old-peer
   explicit-wait success and retire handling of the old unsupported-scope
   response as a fallback signal. Keep the standalone reader if a
   current supported caller still uses it, or move that caller first.
-- [ ] 3.2 Verify specified and all-open wait on current peers. Cover
+- [x] 3.2 Verify specified and all-open wait on current peers. Cover
   missing support in each mode, authority changing after Report selection,
   the original deadline and cursor, disconnect/resume, timeout and
   interruption, a closed Team, and a WAL commit racing the wait. Check
