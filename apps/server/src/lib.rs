@@ -178,13 +178,10 @@ fn bearer_principal(
     let client = hashes
         .client
         .is_some_and(|hash| bool::from(hash.ct_eq(&digest)));
-    let worker = hashes
-        .worker
-        .is_some_and(|hash| bool::from(hash.ct_eq(&digest)));
-    match (client, worker) {
-        (true, false) => Ok(RunPrincipal::deployment_operator()),
-        (false, true) => Ok(RunPrincipal::Worker),
-        _ => Err(StatusCode::UNAUTHORIZED),
+    if client {
+        Ok(RunPrincipal::deployment_operator())
+    } else {
+        Err(StatusCode::UNAUTHORIZED)
     }
 }
 
@@ -728,7 +725,7 @@ async fn serve_inner(
     storage.configure_enrollment_registry(
         config.enrollment_authority().as_ref(),
         config.token_hashes.client.as_ref(),
-        config.token_hashes.worker.as_ref(),
+        None,
         enrollment_code_key.as_ref(),
         config.enrollment_recovery_required,
     ).await.map_err(|_| invalid("Enrollment registry configuration conflicts with existing credentials or requires recovery reset"))?;
@@ -1388,7 +1385,6 @@ mod tests {
         let token = "test-only-client-token";
         let hashes = TokenHashes {
             client: Some(Sha256::digest(token.as_bytes()).into()),
-            worker: None,
         };
         let storage = Arc::new(
             migrate_at_startup(SecretString::from("sqlite://:memory:"))
@@ -1469,7 +1465,6 @@ mod tests {
         let token = "test-only-client-token";
         let (base, task) = start_router(api(TokenHashes {
             client: Some(Sha256::digest(token.as_bytes()).into()),
-            worker: None,
         }))
         .await;
         let client = reqwest::Client::builder().no_proxy().build().unwrap();
@@ -1500,7 +1495,7 @@ mod tests {
         task.abort();
     }
     #[tokio::test]
-    async fn bearer_authentication_passes_the_credential_kind_to_handlers() {
+    async fn ordinary_api_rejects_retired_worker_bearers() {
         let client_token = "test-only-client-token";
         let worker_token = "test-only-worker-token";
         let router = || {
@@ -1524,14 +1519,12 @@ mod tests {
                 TokenHashes {
                     client: client_configured
                         .then(|| Sha256::digest(client_token.as_bytes()).into()),
-                    worker: Some(Sha256::digest(worker_token.as_bytes()).into()),
                 },
             ))
             .await;
             let request = || client.get(format!("{base}/actor"));
             let worker = request().bearer_auth(worker_token).send().await.unwrap();
-            assert_eq!(worker.status(), StatusCode::OK);
-            assert_eq!(worker.text().await.unwrap(), "worker");
+            assert_eq!(worker.status(), StatusCode::UNAUTHORIZED);
             let operator = request().bearer_auth(client_token).send().await.unwrap();
             if client_configured {
                 assert_eq!(operator.status(), StatusCode::OK);

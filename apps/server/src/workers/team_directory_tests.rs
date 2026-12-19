@@ -44,7 +44,6 @@ impl Fixture {
         .unwrap();
         let hashes = crate::config::TokenHashes {
             client: Some(digest("directory-operator")),
-            worker: None,
         };
         let transport = Arc::new(WorkerTransport::new(
             storage,

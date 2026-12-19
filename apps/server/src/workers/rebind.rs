@@ -243,7 +243,6 @@ mod tests {
             ServerCredentialLifetimes::resolve(None, None).unwrap(),
             crate::config::TokenHashes {
                 client: Some([17; 32]),
-                worker: None,
             },
         );
         let team = RunId("run:owned".into());

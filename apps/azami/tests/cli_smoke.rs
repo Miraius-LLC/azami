@@ -3574,8 +3574,6 @@ mod worker_connection {
     const LEGACY_WORKER: &str = "legacy-worker";
     const OPERATOR_DIGEST: &str =
         "e89ea0f9ebb9513d9e60a9155fcd81ba6704ff8a473b65257f36a28b6785f472";
-    const LEGACY_WORKER_DIGEST: &str =
-        "b600507d535ff776997e063a1dc17b00d723dd8e963bf466d96f5e96dc22972f";
 
     struct ServerFixture {
         sqlite_fixture: Option<PathBuf>,
@@ -3636,7 +3634,7 @@ mod worker_connection {
             use std::io::Write as _;
             write!(
                 options.open(&config).unwrap(),
-                "listen = '{listen}'\nhealth_port = {health_port}\ndatabase_url = {database_url:?}\nclient_token_sha256 = '{OPERATOR_DIGEST}'\nworker_token_sha256 = '{LEGACY_WORKER_DIGEST}'\nworker_lease_timeout_ms = 20000\n",
+                "listen = '{listen}'\nhealth_port = {health_port}\ndatabase_url = {database_url:?}\nclient_token_sha256 = '{OPERATOR_DIGEST}'\nworker_lease_timeout_ms = 20000\n",
             )
             .unwrap();
             Self {
@@ -12132,12 +12130,6 @@ mod worker_connection {
 
         let fixture = ServerFixture::new("worker-herdr");
         let mut server = fixture.start().await;
-        let operator = Client::new(
-            &fixture.origin,
-            1_000,
-            Credential::Client(SecretString::from(OPERATOR)),
-        )
-        .unwrap();
         let enrollment = fixture.enroll_worker().await;
         let target = azami_config::CredentialTarget::new(
             &fixture.origin,

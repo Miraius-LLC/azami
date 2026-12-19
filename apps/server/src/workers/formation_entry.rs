@@ -2890,10 +2890,7 @@ mod tests {
             Arc::clone(&storage),
             Duration::from_secs(60),
             azami_config::ServerCredentialLifetimes::resolve(None, None).unwrap(),
-            crate::config::TokenHashes {
-                client: None,
-                worker: None,
-            },
+            crate::config::TokenHashes { client: None },
         ));
         transport.connections.connect(
             &binding.node_id,
@@ -3255,10 +3252,7 @@ mod tests {
             Arc::new(Storage::connect(url).await.unwrap()),
             Duration::from_secs(60),
             azami_config::ServerCredentialLifetimes::resolve(None, None).unwrap(),
-            crate::config::TokenHashes {
-                client: None,
-                worker: None,
-            },
+            crate::config::TokenHashes { client: None },
         );
         let operator = crate::worker_access::WorkerManagement::authorize(
             crate::worker_access::WorkerPrincipal::Operator,
@@ -3326,10 +3320,7 @@ mod tests {
             Arc::new(Storage::connect("sqlite://:memory:").await.unwrap()),
             Duration::from_secs(60),
             azami_config::ServerCredentialLifetimes::resolve(None, None).unwrap(),
-            crate::config::TokenHashes {
-                client: None,
-                worker: None,
-            },
+            crate::config::TokenHashes { client: None },
         );
         let slots = &transport.connections.report_wait_slots;
         let _all = slots
