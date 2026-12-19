@@ -2917,12 +2917,35 @@ async fn member_status_sends_the_resolved_unary_budget_on_the_rpc() {
     let credential = Credential::Member(SecretString::from("fixture-member"));
     let client = azami_cli::member_client(&settings, Ok(Some(credential))).unwrap();
 
-    // HandshakeResponse: the peer offers v1 only and negotiates v1.
-    let handshake = b"\x0a\x04\x08\x01\x10\x01\x10\x01";
+    use azami_protocol::azami::v1::{
+        HandshakeResponse, PeerCompatibility, RunMemberOverview, handshake_response,
+    };
+    let handshake = connectrpc::codec::encode_proto(&HandshakeResponse {
+        peer: PeerCompatibility {
+            version: 1,
+            minimum_supported_version: 1,
+            capabilities: vec![azami_protocol::RUN_MEMBER_STATUS_CAPABILITY.into()],
+            ..Default::default()
+        }
+        .into(),
+        outcome: Some(handshake_response::Outcome::NegotiatedVersion(1)),
+        ..Default::default()
+    })
+    .unwrap();
+    let status = connectrpc::codec::encode_proto(&azami_client::ReadRunStatusResponse {
+        run_id: "fixture-run".into(),
+        member_overview: Some(RunMemberOverview {
+            scope: "self".into(),
+            ..Default::default()
+        })
+        .into(),
+        ..Default::default()
+    })
+    .unwrap();
     let peer = async {
         for (method, response) in [
-            ("HandshakeService/Handshake", handshake.as_slice()),
-            ("FormationService/ReadRunStatus", &[][..]),
+            ("HandshakeService/Handshake", handshake.as_ref()),
+            ("FormationService/ReadRunStatus", status.as_ref()),
         ] {
             let (stream, _) = listener.accept().await.unwrap();
             let mut stream = BufReader::new(stream);
