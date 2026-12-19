@@ -32,6 +32,10 @@ PostgreSQL 19. The direct connection remains the intended approach.
 
 ### Migrations and version compatibility
 
+The [v0.0.3 cutover baseline](0013-fresh-ledger-release-cutover.md#baselines-at-the-cutover)
+sets the startup and migration policy for that cutover. The compatibility
+procedure below describes releases that reuse an existing Ledger.
+
 Keep versioned database migrations per adapter and verify that supported
 upgrades preserve existing ledger data on both backends. Database schema
 versions, ledger event schema versions, and wire protocol versions have

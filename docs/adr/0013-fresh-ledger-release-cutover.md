@@ -30,6 +30,19 @@ and [0011](0011-seated-run-authority.md) for this cutover. Their descriptions
 of the earlier design and current reader, writer, and delivery fences remain
 part of the historical record.
 
+### Baselines at the cutover
+
+At the v0.0.3 cutover, the daily development deployment also starts on a
+separate empty Ledger. SQLite starts at 0020 and PostgreSQL at 0016. Each
+baseline commits its schema, initial rows, and matching SQLx history
+together. Both startup and explicit migration refuse earlier Ledgers
+without changing their schema, rows, or history. Reopen those Ledgers
+with their original builds.
+
+Mainline integration and daily deployment are separate decisions. Obtain
+maintainer approval before replacing the daily Ledger and retain the
+original build, configuration, and verified backup for rollback.
+
 ## Alternatives
 
 An in-place upgrade would require compatibility coverage for the published
