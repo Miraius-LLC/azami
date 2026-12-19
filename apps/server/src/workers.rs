@@ -68,7 +68,6 @@ use crate::{
     observations::ObservationProjection,
     worker_access::{
         MemberBinding, MemberCredentials, PendingMemberCredential, PreparationRejection,
-        WorkerManagement,
     },
 };
 
@@ -143,7 +142,6 @@ pub(crate) struct WorkerTransport {
     managed_launches: Mutex<managed_restart::ManagedLaunches>,
     lifetimes: ServerCredentialLifetimes,
     delivery_input_timing: DeliveryInputTiming,
-    hashes: crate::config::TokenHashes,
     rebind_epoch: Option<String>,
     code_enrollment_key: Option<crate::config::TokenHash>,
     pub(crate) local_enrollment_authority: Option<crate::config::TokenHash>,
@@ -158,7 +156,6 @@ impl WorkerTransport {
         storage: Arc<Storage>,
         lease_timeout: Duration,
         lifetimes: ServerCredentialLifetimes,
-        hashes: crate::config::TokenHashes,
     ) -> Self {
         Self {
             lifecycle: Arc::new(RunLifecycle::new(Arc::clone(&storage))),
@@ -171,7 +168,6 @@ impl WorkerTransport {
             managed_launches: Mutex::default(),
             lifetimes,
             delivery_input_timing: DeliveryInputTiming::default(),
-            hashes,
             rebind_epoch: random_identifier().ok(),
             code_enrollment_key: None,
             local_enrollment_authority: None,
@@ -276,13 +272,7 @@ impl WorkerTransport {
     }
 
     fn enrolled_client_bearer(&self, headers: &HeaderMap) -> Option<[u8; 32]> {
-        use subtle::ConstantTimeEq as _;
-        let credential = digest(crate::bearer_token(headers)?);
-        (!self
-            .hashes
-            .client
-            .is_some_and(|legacy| bool::from(legacy.ct_eq(&credential))))
-        .then_some(credential)
+        crate::bearer_token(headers).map(digest)
     }
 
     pub(crate) async fn enrolled_operator(
@@ -311,14 +301,8 @@ impl WorkerTransport {
         &self,
         ctx: &RequestContext,
     ) -> Result<RunPrincipal, MemberAuthFailure> {
-        match crate::bearer_principal(self.hashes, ctx.headers()) {
-            Ok(principal @ RunPrincipal::Operator { .. }) => Ok(principal),
-            Ok(_) => Err(MemberAuthFailure::Rejected),
-            Err(_) => {
-                self.enrolled_operator(ctx.headers(), ctx.extensions())
-                    .await
-            }
-        }
+        self.enrolled_operator(ctx.headers(), ctx.extensions())
+            .await
     }
 
     pub(crate) async fn context_principal(
@@ -372,21 +356,20 @@ impl WorkerTransport {
         )
     }
 
-    pub(crate) async fn revoke(
+    async fn revoke_registered_worker(
         &self,
-        _: &WorkerManagement,
-        node_id: &str,
-        authority: Option<&[u8; 32]>,
-    ) -> Result<bool, ConnectError> {
+        node: &str,
+        origin: &str,
+        credential: &[u8; 32],
+    ) -> Result<bool, azami_storage::LedgerError> {
         let _admission = self.admission.lock().await;
         let changed = self
             .storage
-            .revoke_worker_registration_with_authority(node_id, authority)
-            .await
-            .map_err(|_| registry_unavailable())?;
+            .revoke_worker_as_client(node, origin, credential)
+            .await?;
         if changed {
             let _observations = self.connections.create_observations.write().await;
-            self.connections.revoke(node_id);
+            self.connections.revoke(node);
         }
         Ok(changed)
     }
@@ -690,7 +673,6 @@ impl HandshakeService for WorkerTransport {
                 .capabilities
                 .iter()
                 .any(|capability| capability == azami_protocol::CODE_ENROLLMENT_CAPABILITY)
-                && crate::bearer_principal(self.hashes, ctx.headers()).is_err()
             {
                 // Negotiation carries no Run data. The ReadRunStatus route
                 // alone can use an ended coordinator credential afterward.
@@ -1733,59 +1715,26 @@ async fn revoke_worker(
     headers: HeaderMap,
     axum::extract::Path(node): axum::extract::Path<String>,
 ) -> Result<axum::http::StatusCode, ConnectError> {
-    if transport.local_enrollment_authority.is_some() {
-        let denied =
-            || ConnectError::permission_denied("Worker management requires an enrolled Operator");
-        if transport.enrollment_origin.as_deref() != Some(origin.0.as_str()) {
-            return Err(denied());
-        }
-        let credential = transport
-            .enrolled_client_bearer(&headers)
-            .ok_or_else(denied)?;
-        if transport
-            .storage
-            .enrolled_client_id(&origin.0, &credential)
-            .await
-            .map_err(|_| registry_unavailable())?
-            .is_none()
-        {
-            return Err(denied());
-        }
-        let _admission = transport.admission.lock().await;
-        let changed = transport
-            .storage
-            .revoke_worker_as_client(&node, &origin.0, &credential)
-            .await
-            .map_err(|error| match error {
-                azami_storage::LedgerError::RunActorRequired => denied(),
-                _ => registry_unavailable(),
-            })?;
-        if changed {
-            let _observations = transport.connections.create_observations.write().await;
-            transport.connections.revoke(&node);
-        }
-    } else {
-        let principal = crate::bearer_principal(transport.hashes, &headers).map_err(|_| {
-            ConnectError::permission_denied("Worker management requires a deployment Operator")
-        })?;
-        let manager = worker_manager(&principal)?;
-        let authority = transport.hashes.client.ok_or_else(registry_unavailable)?;
-        transport.revoke(&manager, &node, Some(&authority)).await?;
+    let denied =
+        || ConnectError::permission_denied("Worker management requires an enrolled Operator");
+    if transport
+        .enrollment_origin
+        .as_deref()
+        .is_some_and(|expected| expected != origin.0)
+    {
+        return Err(denied());
     }
+    let credential = transport
+        .enrolled_client_bearer(&headers)
+        .ok_or_else(denied)?;
+    transport
+        .revoke_registered_worker(&node, &origin.0, &credential)
+        .await
+        .map_err(|error| match error {
+            azami_storage::LedgerError::RunActorRequired => denied(),
+            _ => registry_unavailable(),
+        })?;
     Ok(axum::http::StatusCode::NO_CONTENT)
-}
-
-fn worker_manager(
-    principal: &azami_application::RunPrincipal,
-) -> Result<WorkerManagement, ConnectError> {
-    use crate::worker_access::WorkerPrincipal;
-    let principal = match principal {
-        azami_application::RunPrincipal::Operator { .. } => WorkerPrincipal::Operator,
-        azami_application::RunPrincipal::Worker => WorkerPrincipal::Worker,
-        azami_application::RunPrincipal::Member { .. } => WorkerPrincipal::Member,
-    };
-    WorkerManagement::authorize(principal)
-        .ok_or_else(|| ConnectError::permission_denied("Worker management requires an Operator"))
 }
 
 pub(crate) fn with_request_origin(router: Router, tls: bool) -> Router {

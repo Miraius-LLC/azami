@@ -57,7 +57,7 @@ async function check() {
   await checked(["--json", "team", "list", "--operator"]);
   console.log("Noninteractive Operator read succeeded after Server restart");
 
-  const workerRequest = await enroll(["worker", "join", origin, "--code"], ["approve", origin]);
+  const workerRequest = await enroll(["worker", "join", origin], ["approve", origin]);
   const [, node] = await workerRequest.expect(/Register Worker Node ([A-Za-z0-9:_-]+)\./);
   await workerRequest.complete();
   const worker = terminal(["worker", "start"]);

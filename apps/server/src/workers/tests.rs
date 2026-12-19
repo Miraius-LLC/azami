@@ -568,13 +568,29 @@ async fn picker_observations_confirm_an_atomic_start_and_seating() {
         })),
     );
 
-    let hashes = crate::config::TokenHashes {
-        client: Some(Sha256::digest("fixture-operator").into()),
-    };
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let origin = format!("http://{}", listener.local_addr().unwrap());
-    let router =
-        crate::run_commands::router(Arc::clone(&lifecycle), Arc::clone(&connections), hashes);
+    azami_storage::test_fixtures::seed_enrolled_client(
+        &storage,
+        "fixture-client",
+        &origin,
+        &digest("fixture-operator"),
+    )
+    .await
+    .unwrap();
+    let transport = Arc::new(WorkerTransport {
+        connections: Arc::clone(&connections),
+        ..WorkerTransport::new(
+            Arc::clone(&storage),
+            Duration::from_secs(30),
+            ServerCredentialLifetimes::resolve(None).unwrap(),
+        )
+    });
+    let router = with_request_origin(
+        crate::run_commands::router(Arc::clone(&lifecycle), Arc::clone(&connections)),
+        false,
+    )
+    .layer(axum::Extension(transport));
     let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
     let http = reqwest::Client::builder().no_proxy().build().unwrap();
     let unary = |path: &str, token: &str| {
@@ -894,14 +910,18 @@ async fn verified_worker_binding_exchanges_a_member_credential_for_handlers() {
         .await
         .unwrap();
     let operator_credential = "fixture-client-credential";
-    let hashes = crate::config::TokenHashes {
-        client: Some(digest(operator_credential)),
-    };
+    azami_storage::test_fixtures::seed_enrolled_client(
+        &storage,
+        "fixture-client",
+        &origin,
+        &digest(operator_credential),
+    )
+    .await
+    .unwrap();
     let transport = Arc::new(WorkerTransport::new(
         storage,
         Duration::from_secs(30),
-        ServerCredentialLifetimes::resolve(None, None).unwrap(),
-        hashes,
+        ServerCredentialLifetimes::resolve(None).unwrap(),
     ));
     let run = RunId("run:member-fixture".into());
     let member = MemberId("member".into());
@@ -982,26 +1002,22 @@ async fn verified_worker_binding_exchanges_a_member_credential_for_handlers() {
         role: role.clone(),
         binding: binding.clone(),
     };
-    let probe = crate::authenticated_api(
-        Router::new().route(
-            "/principal",
-            axum::routing::get(
-                move |axum::Extension(principal): axum::Extension<RunPrincipal>| {
-                    let expected = expected.clone();
-                    async move {
-                        assert_eq!(principal, expected);
-                        StatusCode::NO_CONTENT
-                    }
-                },
-            ),
+    let probe = crate::authenticated_api(Router::new().route(
+        "/principal",
+        axum::routing::get(
+            move |axum::Extension(principal): axum::Extension<RunPrincipal>| {
+                let expected = expected.clone();
+                async move {
+                    assert_eq!(principal, expected);
+                    StatusCode::NO_CONTENT
+                }
+            },
         ),
-        hashes,
-    )
+    ))
     .layer(axum::Extension(Arc::clone(&transport)));
     let (_phase, phase) = tokio::sync::watch::channel(crate::ServerPhase::Ready);
     let router = crate::api_router(
         Arc::clone(&transport),
-        hashes,
         false,
         crate::ApiAdmission {
             reader,
@@ -2467,8 +2483,7 @@ async fn replacement_server_reoffers_delivery(database_url: &str) {
         WorkerTransport::new(
             Arc::clone(&storage),
             Duration::from_secs(30),
-            ServerCredentialLifetimes::resolve(None, None).unwrap(),
-            crate::config::TokenHashes { client: None },
+            ServerCredentialLifetimes::resolve(None).unwrap(),
         )
     };
     let node = "upgrade-redelivery-node";
@@ -2949,7 +2964,7 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase, url: &str) {
     let authority = digest("fixture-handshake-bootstrap");
     let key = [42; 32];
     storage
-        .configure_enrollment_registry(Some(&authority), None, None, Some(&key), false)
+        .configure_enrollment_registry(Some(&authority), Some(&key), false)
         .await
         .unwrap();
     let node =
@@ -2957,8 +2972,7 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase, url: &str) {
     let transport = Arc::new(WorkerTransport::new(
         Arc::clone(&storage),
         Duration::from_secs(30),
-        ServerCredentialLifetimes::resolve(None, None).unwrap(),
-        crate::config::TokenHashes { client: None },
+        ServerCredentialLifetimes::resolve(None).unwrap(),
     ));
     let run = RunId("run".into());
     let member = MemberId("member".into());
@@ -3647,7 +3661,7 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase, url: &str) {
 }
 
 #[tokio::test]
-async fn retired_pairing_routes_refuse_requests_with_an_authenticated_legacy_client() {
+async fn retired_pairing_routes_refuse_legacy_wire_requests() {
     let storage = Arc::new(
         Storage::open_ledger("sqlite://:memory:", azami_storage::MigrationMode::Explicit)
             .await
@@ -3668,10 +3682,7 @@ async fn retired_pairing_routes_refuse_requests_with_an_authenticated_legacy_cli
     let transport = Arc::new(WorkerTransport::new(
         Arc::clone(&storage),
         Duration::from_secs(10),
-        ServerCredentialLifetimes::resolve(None, None).unwrap(),
-        crate::config::TokenHashes {
-            client: Some(digest(token)),
-        },
+        ServerCredentialLifetimes::resolve(None).unwrap(),
     ));
     let server = tokio::spawn(async move {
         axum::serve(listener, transport.router(false))
@@ -3739,8 +3750,7 @@ async fn handshake_held_before_drain_cannot_replace_an_admitted_reads_observatio
         WorkerTransport::new(
             storage,
             Duration::from_secs(30),
-            ServerCredentialLifetimes::resolve(None, None).unwrap(),
-            crate::config::TokenHashes { client: None },
+            ServerCredentialLifetimes::resolve(None).unwrap(),
         )
         .with_server_phase(view.clone()),
     );
@@ -3917,8 +3927,7 @@ async fn member_discovery_during_replacement_waits_only_for_a_verified_seat() {
     let transport = Arc::new(WorkerTransport::new(
         storage,
         Duration::from_secs(30),
-        ServerCredentialLifetimes::resolve(None, None).unwrap(),
-        crate::config::TokenHashes { client: None },
+        ServerCredentialLifetimes::resolve(None).unwrap(),
     ));
     let binding = SeatBinding {
         node_id: "node".into(),
@@ -4201,8 +4210,7 @@ async fn deferred_capacity_burst(
         WorkerTransport::new(
             Arc::clone(&storage),
             Duration::from_secs(30),
-            ServerCredentialLifetimes::resolve(None, None).unwrap(),
-            crate::config::TokenHashes { client: None },
+            ServerCredentialLifetimes::resolve(None).unwrap(),
         )
     };
     let node = "deferred-capacity-node";
@@ -4853,8 +4861,7 @@ async fn cancellation_notice_worker(supported: bool) {
         WorkerTransport::new(
             Arc::clone(&storage),
             Duration::from_secs(30),
-            ServerCredentialLifetimes::resolve(None, None).unwrap(),
-            crate::config::TokenHashes { client: None },
+            ServerCredentialLifetimes::resolve(None).unwrap(),
         )
     };
     let node = "upgrade-redelivery-node";
@@ -5145,11 +5152,19 @@ async fn prepared_write_and_revocation(storage: Storage) {
     )
     .await
     .unwrap();
+    let operator = digest("fixture-revoking-operator");
+    azami_storage::test_fixtures::seed_enrolled_client(
+        &storage,
+        "fixture-revoking-client",
+        &origin_address,
+        &operator,
+    )
+    .await
+    .unwrap();
     let transport = Arc::new(WorkerTransport::new(
         Arc::new(storage),
         Duration::from_secs(30),
-        ServerCredentialLifetimes::resolve(None, None).unwrap(),
-        crate::config::TokenHashes { client: None },
+        ServerCredentialLifetimes::resolve(None).unwrap(),
     ));
     let binding = SeatBinding {
         node_id: "fixture-node".into(),
@@ -5328,14 +5343,10 @@ async fn prepared_write_and_revocation(storage: Storage) {
         .unwrap();
     let revoker = tokio::spawn({
         let transport = Arc::clone(&transport);
+        let revocation_origin = origin_address.clone();
         async move {
             transport
-                .revoke(
-                    &WorkerManagement::authorize(crate::worker_access::WorkerPrincipal::Operator)
-                        .unwrap(),
-                    "fixture-node",
-                    None,
-                )
+                .revoke_registered_worker("fixture-node", &revocation_origin, &operator)
                 .await
         }
     });
@@ -5537,8 +5548,7 @@ async fn rejected_worker_display_name_write_leaves_heartbeat_and_delivery_availa
     let transport = Arc::new(WorkerTransport::new(
         Arc::clone(&storage),
         Duration::from_secs(30),
-        ServerCredentialLifetimes::resolve(None, None).unwrap(),
-        crate::config::TokenHashes::default(),
+        ServerCredentialLifetimes::resolve(None).unwrap(),
     ));
     transport.connections.connect_generation(
         "second-node",
@@ -5673,7 +5683,6 @@ async fn enroll_handshake_fixture_worker(
                 origin,
                 source: "local",
                 code_key: key,
-                legacy_client: None,
             },
             operation,
         )
@@ -5787,15 +5796,14 @@ async fn native_router_capability_contract(url: &str) {
     let authority = digest("fixture-handshake-bootstrap");
     let key = [42; 32];
     storage
-        .configure_enrollment_registry(Some(&authority), None, None, Some(&key), false)
+        .configure_enrollment_registry(Some(&authority), Some(&key), false)
         .await
         .unwrap();
     let node = enroll_handshake_fixture_worker(&storage, &origin, &key, authority, bearer).await;
     let transport = Arc::new(WorkerTransport::new(
         Arc::clone(&storage),
         Duration::from_secs(30),
-        ServerCredentialLifetimes::resolve(None, None).unwrap(),
-        crate::config::TokenHashes::default(),
+        ServerCredentialLifetimes::resolve(None).unwrap(),
     ));
     let router = Arc::clone(&transport).router(false);
     let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
@@ -6231,7 +6239,7 @@ async fn baseline_accepts_worker_modes_without_observations(url: &str) {
     let authority = digest("fixture-handshake-bootstrap");
     let key = [42; 32];
     storage
-        .configure_enrollment_registry(Some(&authority), None, None, Some(&key), false)
+        .configure_enrollment_registry(Some(&authority), Some(&key), false)
         .await
         .unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -6239,8 +6247,7 @@ async fn baseline_accepts_worker_modes_without_observations(url: &str) {
     let transport = Arc::new(WorkerTransport::new(
         Arc::clone(&storage),
         Duration::from_secs(30),
-        ServerCredentialLifetimes::resolve(None, None).unwrap(),
-        crate::config::TokenHashes::default(),
+        ServerCredentialLifetimes::resolve(None).unwrap(),
     ));
     let router = Arc::clone(&transport).router(false);
     let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });

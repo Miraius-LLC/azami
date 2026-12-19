@@ -66,46 +66,29 @@ devices SHALL retain their proposed credential secrets locally.
 - **WHEN** approval or activation races with cancellation, expiry, or revocation, or the Server restarts
 - **THEN** durable state and database-time deadlines govern the outcome without reopening codes, extending windows, or bypassing revocation
 
-### Requirement: Limit enrollment administration to the deployment authority
+### Requirement: Keep approval authority bound to credential scope
 
-The configured deployment Operator SHALL authorize or revoke registrations.
-An enrolled Client SHALL use the existing Operator Team principal and MAY
-rotate its own credential. It SHALL have no enrollment administration
-authority, including through legacy pairing routes. Worker and Member
-credentials SHALL grant neither approval nor revocation authority.
+The Server SHALL bind enrollment administration to the approving
+credential and the requested scope. A protected local Server
+administrator can approve requests that include Client scope. An
+enrolled Client can approve Worker-only requests. Worker and Member
+credentials grant neither approval nor revocation authority.
 
-#### Scenario: An enrollment administrator or a registered device is revoked
+#### Scenario: A registered device is revoked
 
-- **WHEN** administrator authority is revoked or rotated
-- **THEN** its unactivated approvals and in-flight activations fail, while active registrations require separate revocation
-- **AND** revoking a device registration rejects current and staged credentials for that identity and ends a revoked Worker's live connection
+- **WHEN** an authorized actor revokes a device registration
+- **THEN** the Server rejects the registration's credential and ends the revoked Worker's live connection
 
 ### Requirement: Prevent authority collisions across credential sources
 
 The Server SHALL reserve a scope-independent bearer digest across
 candidate attempts and registered credentials. It SHALL reject overlap
-with configured static tokens and Worker credentials issued by legacy
-pairing. All authentication paths SHALL retain credential provenance
-and use it for enrollment administration.
+with the current or a retired bootstrap authority.
 
-#### Scenario: Two authority sources present the same bearer value
+#### Scenario: Two attempts reserve the same bearer
 
-- **WHEN** concurrent attempts, a configured token, or a legacy Worker credential conflict with a candidate value
-- **THEN** the Server refuses the conflicting registration or configuration before admitting it
-- **AND** any ambiguous authentication is rejected without falling back to a different authority
-
-### Requirement: Preserve authorization when upgrading an existing deployment
-
-The server SHALL keep configured static Client and Worker token hashes
-valid with their existing permissions. It SHALL recognize the existing
-Client token as the single Operator of the deployment, skip bootstrap
-for the existing deployment, and preserve existing Run ownership.
-
-#### Scenario: Continue operating an upgraded deployment
-
-- **WHEN** an existing Client or Worker connects after the upgrade with its configured static token
-- **THEN** it keeps its existing access without pairing again
-- **AND** the existing Client can approve an additional device for the Operator
+- **WHEN** concurrent attempts present the same candidate value
+- **THEN** the Server refuses the conflicting attempt before admission
 
 ### Requirement: Enroll over validated endpoint trust
 
@@ -180,21 +163,3 @@ block operations already authorized by existing credentials.
 
 - **WHEN** enrollment is unavailable or at capacity and an enrolled Worker reconnects or an authenticated caller operates on a Task or Message
 - **THEN** the operations proceed under their existing authority without consulting enrollment attempt state
-
-### Requirement: Retire pre-issued Worker pairing in two releases
-
-The release introducing code enrollment SHALL retain explicit legacy Worker
-pairing issuance and redemption. The following release SHALL remove those
-paths only after the rollout and outstanding-input exit checks. The Client
-SHALL distinguish absent capability from failed verification or approval.
-
-#### Scenario: An older CLI enrolls during the transition
-
-- **WHEN** a supported preceding CLI calls the legacy pairing path on the transition Server with valid authority and inputs
-- **THEN** the Server honors the existing origin, expiry, and scope checks and permits enrollment
-
-#### Scenario: A later release retires the legacy grant
-
-- **WHEN** the rollout is complete, supported workflows have migrated, and outstanding inputs have expired or been revoked
-- **THEN** the retired requests receive a permanent unsupported response when admitted
-- **AND** existing enrolled Workers retain their credentials, reconnect, and remain revocable

@@ -612,7 +612,7 @@ async fn validate_and_apply(
         return validate_and_apply_legacy(connection, migrations, deadline).await;
     }
 
-    let migration = compatibility::baseline(migrations, 16)?;
+    let [baseline, successor] = compatibility::migration_plan(migrations, 16, 17)?;
     let fail = |failure| {
         move |error: sqlx::Error| compatibility::database_failure(deadline, &error, failure)
     };
@@ -639,14 +639,16 @@ async fn validate_and_apply(
             .map_err(|error| {
                 compatibility::migration_error(deadline, error, MigrationFailure::Apply)
             })?;
-        set_migration_timeouts(connection, deadline, true).await?;
-        return connection
-            .apply(&migrations.table_name, migration)
-            .await
-            .map(|_| ())
-            .map_err(|error| {
-                compatibility::migration_error(deadline, error, MigrationFailure::Apply)
-            });
+        for migration in [baseline, successor] {
+            set_migration_timeouts(connection, deadline, true).await?;
+            connection
+                .apply(&migrations.table_name, migration)
+                .await
+                .map_err(|error| {
+                    compatibility::migration_error(deadline, error, MigrationFailure::Apply)
+                })?;
+        }
+        return Ok(());
     }
     if !history_exists {
         return Err(MigrationFailure::UnrecognizedLedger);
@@ -655,7 +657,7 @@ async fn validate_and_apply(
         .fetch_all(&mut *connection)
         .await
         .map_err(fail(MigrationFailure::InvalidHistory))?;
-    compatibility::validate_history(&records, migration)?;
+    let current = compatibility::validate_history(&records, [baseline, successor])?;
 
     let actual: Vec<String> = sqlx::query_scalar(include_str!("postgres/baseline_catalog.sql"))
         .fetch_all(&mut *connection)
@@ -664,9 +666,15 @@ async fn validate_and_apply(
     if !include_str!("postgres/baseline_catalog.txt")
         .lines()
         .all(|entry| {
-            actual
+            let exists = actual
                 .binary_search_by(|actual| actual.as_str().cmp(entry))
-                .is_ok()
+                .is_ok();
+            let retired = entry.contains(r#""static_worker""#)
+                || entry.contains(r#""pairing_digest""#)
+                || entry.contains(r#""pairing_expires_at_ms""#)
+                || entry.contains(r#""azami_worker_registrations_pairing_digest_key""#)
+                || entry.contains(r#""azami_worker_registrations_pairing_expires_at_ms_not_null""#);
+            exists == !(current && retired)
         })
     {
         return Err(MigrationFailure::IncompleteSchema);
@@ -675,11 +683,22 @@ async fn validate_and_apply(
         "SELECT EXISTS(SELECT 1 FROM azami_enrollment_control WHERE singleton = 1)
          AND EXISTS(SELECT 1 FROM azami_message_body_usage WHERE team = '' AND member = '')",
     )
-    .fetch_one(connection)
+    .fetch_one(&mut *connection)
     .await
     .map_err(fail(MigrationFailure::IncompleteSchema))?;
     if !required {
         return Err(MigrationFailure::IncompleteSchema);
+    }
+    if !current {
+        if deadline.is_some() {
+            return Err(MigrationFailure::RequiresMigration);
+        }
+        connection
+            .apply(&migrations.table_name, successor)
+            .await
+            .map_err(|error| {
+                compatibility::migration_error(deadline, error, MigrationFailure::Apply)
+            })?;
     }
     Ok(())
 }
@@ -796,6 +815,83 @@ mod tests {
             .unwrap();
         let pool = schema_pool(&options, "azami_incomplete_restore").await;
         crate::migration_tests::missing_event_table_cases!(&pool, &MIGRATIONS, migrate_with);
+    }
+
+    #[tokio::test]
+    #[ignore = "requires the disposable PostgreSQL service supplied by CI"]
+    async fn postgres_authentication_retirement_preserves_registered_workers_and_bootstrap_history()
+    {
+        let url = super::test_postgres_url(FORMATION_MIGRATION_TEST_URL).unwrap();
+        let options: PgConnectOptions = url.parse().unwrap();
+        let control = super::connect(&url).await.unwrap();
+        sqlx::query("CREATE SCHEMA azami_authentication_retirement")
+            .execute(&control)
+            .await
+            .unwrap();
+        let pool = schema_pool(&options, "azami_authentication_retirement").await;
+        let mut tx = pool.begin().await.unwrap();
+        tx.ensure_migrations_table("_sqlx_migrations")
+            .await
+            .unwrap();
+        tx.apply(
+            "_sqlx_migrations",
+            BASELINE_MIGRATIONS.iter().next().unwrap(),
+        )
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO azami_worker_registrations (node_id, origin, pairing_expires_at_ms, worker_digest, revoked, display_name)
+             VALUES ('node', 'https://fixture.example', 0, $1, TRUE, 'Fixture')",
+        ).bind([5_u8; 32].as_slice()).execute(&mut *tx).await.unwrap();
+        sqlx::query("INSERT INTO azami_enrollment_retired_static VALUES ($1)")
+            .bind([7_u8; 32].as_slice())
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+
+        let startup = || Some(Instant::now() + Duration::from_secs(10));
+        assert_eq!(
+            migrate(&pool, startup()).await,
+            Err(MigrationFailure::RequiresMigration)
+        );
+        let previous: Vec<i64> =
+            sqlx::query_scalar("SELECT version FROM _sqlx_migrations ORDER BY version")
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+        assert_eq!(previous, [16]);
+        migrate(&pool, None).await.unwrap();
+        migrate(&pool, startup()).await.unwrap();
+        let versions: Vec<i64> =
+            sqlx::query_scalar("SELECT version FROM _sqlx_migrations ORDER BY version")
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+        assert_eq!(versions, [16, 17]);
+        let actual: (String, String, Vec<u8>, bool, String) = sqlx::query_as(
+            "SELECT node_id, origin, worker_digest, revoked, display_name FROM azami_worker_registrations",
+        ).fetch_one(&pool).await.unwrap();
+        assert_eq!(
+            actual,
+            (
+                "node".into(),
+                "https://fixture.example".into(),
+                vec![5; 32],
+                true,
+                "Fixture".into()
+            )
+        );
+        let retired: Vec<u8> = sqlx::query_scalar("SELECT id FROM azami_enrollment_retired_static")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(retired, [7; 32]);
+        pool.close().await;
+        sqlx::query("DROP SCHEMA azami_authentication_retirement CASCADE")
+            .execute(&control)
+            .await
+            .unwrap();
     }
 
     #[tokio::test]

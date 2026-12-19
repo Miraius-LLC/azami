@@ -14,7 +14,7 @@ mod legacy_migration_fixture;
 mod migration_tests;
 mod postgres;
 mod sqlite;
-#[cfg(feature = "test-fixtures")]
+#[cfg(any(test, feature = "test-fixtures"))]
 #[doc(hidden)]
 pub mod test_fixtures;
 mod workers;
@@ -37,7 +37,7 @@ pub use ledger::{
 pub use ledger::{continuation, managed_restart};
 #[doc(hidden)]
 pub use postgres::{PostgresTestTargetError, postgres_ledger_selector, test_postgres_url};
-pub use workers::{WorkerPairingOutcome, WorkerRegistryError};
+pub use workers::WorkerRegistryError;
 
 use std::time::Duration;
 use tokio::time::Instant;

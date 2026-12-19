@@ -19,7 +19,7 @@ pub async fn register(database_url: &str, origin: &str, bootstrap: &str) -> Enro
     let authority = Sha256::digest(bootstrap.as_bytes()).into();
     let key = [42; 32];
     storage
-        .configure_enrollment_registry(Some(&authority), None, None, Some(&key), false)
+        .configure_enrollment_registry(Some(&authority), Some(&key), false)
         .await
         .unwrap();
     let mut random = [0_u8; 32];
@@ -33,7 +33,6 @@ pub async fn register(database_url: &str, origin: &str, bootstrap: &str) -> Enro
                 origin,
                 source: origin,
                 code_key: &key,
-                legacy_client: None,
             },
             operation,
         )

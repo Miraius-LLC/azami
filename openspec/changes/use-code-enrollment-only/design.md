@@ -265,22 +265,24 @@ expires. Never synthesize a new short reference for a legacy command.
 The removed format is not supported on the new Ledger. Historical
 outcomes remain accessible using the preserved deployment where supported.
 
-Coordinate with the Ledger baseline refresh. First land the authority and
-storage prerequisites and move callers and fixtures. Then integrate the
-baseline and retire the old runtime paths in the same coordinated release
-candidate. Use SQLite 0020 and PostgreSQL 0016 as specified by
-the `establish-v003-ledger-baseline` plan.
-Compare against a disposable database built by the preceding chain. In
-addition to the baseline plan's obsolete minimum-generation metadata
-exclusion, allow only authentication removals specified here and their
-dependent schema objects. Omit `azami_worker_registrations.pairing_digest`
-and `pairing_expires_at_ms`, their legacy constraints and indexes, and
-`azami_enrollment_control.static_worker`. Keep
-`azami_enrollment_retired_static` in the schema comparison with its
-bootstrap history contract, along with Worker bearer digests and
-revocation state, the code-enrollment registry and its required seed,
-and current short-reference and replay structures. Record the same
-exceptions in both plans before freezing either baseline.
+Coordinate retirement with the Ledger baseline refresh. Keep SQLite 0020
+and PostgreSQL 0016 frozen as specified by the
+`establish-v003-ledger-baseline` plan. Apply the authentication removals
+in SQLite 0021 and PostgreSQL 0017. A fresh Ledger commits both
+migrations together. On a baseline-only development Ledger, verify its
+backup and run the explicit migration before starting the replacement
+Server. Use the original build, configuration and restored backup to
+return to the preceding schema.
+
+In schema comparison against the disposable preceding chain, allow the
+baseline plan's obsolete minimum-generation metadata exclusion, and the
+removal of `azami_worker_registrations.pairing_digest` and
+`pairing_expires_at_ms`, their dependent constraints and indexes, and
+`azami_enrollment_control.static_worker`. Compare the other schema
+objects and required seeds. Keep `azami_enrollment_retired_static`
+with its bootstrap history, registered Worker bearers and revocation
+state, the code-enrollment registry, and current short-reference and
+replay structures.
 
 Preserving registered credentials means retaining that schema and
 recovering enrollments made on the new Ledger after reopen. Copy no

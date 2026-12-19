@@ -66,7 +66,6 @@ impl WorkerTransport {
             origin,
             source,
             key,
-            legacy_client: self.hashes.client,
         })
     }
 
@@ -119,7 +118,6 @@ struct CodeContext {
     origin: String,
     source: String,
     key: CredentialDigest,
-    legacy_client: Option<CredentialDigest>,
 }
 
 impl CodeContext {
@@ -144,7 +142,6 @@ impl CodeContext {
                     origin: &self.origin,
                     source: &self.source,
                     code_key: &self.key,
-                    legacy_client: self.legacy_client.as_ref(),
                 },
                 operation,
                 approver,

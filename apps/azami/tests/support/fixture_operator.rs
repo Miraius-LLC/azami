@@ -7,6 +7,32 @@ pub struct FixtureOperator {
 }
 
 impl FixtureOperator {
+    #[allow(dead_code)] // This fixture module also serves fake RPC peers.
+    pub async fn register(database_url: &str, origin: &str, bearer: &str) {
+        use sha2::{Digest as _, Sha256};
+        let digest = Sha256::digest(bearer).into();
+        let storage = azami_storage::Storage::open_ledger(
+            database_url,
+            azami_storage::MigrationMode::Explicit,
+        )
+        .await
+        .unwrap();
+        if !storage
+            .authenticate_enrolled_client(origin, &digest)
+            .await
+            .unwrap()
+        {
+            azami_storage::test_fixtures::seed_enrolled_client(
+                &storage,
+                "fixture-client",
+                origin,
+                &digest,
+            )
+            .await
+            .unwrap();
+        }
+    }
+
     pub fn save(root: &Path, origin: &str, bearer: &str) -> Self {
         let store = azami_config::CredentialStore::new(
             Some(root.join("data/azami/credentials")),

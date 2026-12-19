@@ -2582,7 +2582,7 @@ mod tests {
         let origin = NAMED_ORIGIN;
         let credential = NAMED_CREDENTIAL;
         azami_storage::test_fixtures::seed_enrolled_worker(
-            &storage,
+            storage,
             &binding.node_id,
             origin,
             &credential,
@@ -2889,8 +2889,7 @@ mod tests {
         let transport = Arc::new(WorkerTransport::new(
             Arc::clone(&storage),
             Duration::from_secs(60),
-            azami_config::ServerCredentialLifetimes::resolve(None, None).unwrap(),
-            crate::config::TokenHashes { client: None },
+            azami_config::ServerCredentialLifetimes::resolve(None).unwrap(),
         ));
         transport.connections.connect(
             &binding.node_id,
@@ -3251,16 +3250,20 @@ mod tests {
         let other = WorkerTransport::new(
             Arc::new(Storage::connect(url).await.unwrap()),
             Duration::from_secs(60),
-            azami_config::ServerCredentialLifetimes::resolve(None, None).unwrap(),
-            crate::config::TokenHashes { client: None },
+            azami_config::ServerCredentialLifetimes::resolve(None).unwrap(),
         );
-        let operator = crate::worker_access::WorkerManagement::authorize(
-            crate::worker_access::WorkerPrincipal::Operator,
+        let operator = crate::workers::digest("fixture-revoking-operator");
+        azami_storage::test_fixtures::seed_enrolled_client(
+            &storage,
+            "fixture-client",
+            NAMED_ORIGIN,
+            &operator,
         )
+        .await
         .unwrap();
         assert!(
             other
-                .revoke(&operator, &binding.node_id, None)
+                .revoke_registered_worker(&binding.node_id, NAMED_ORIGIN, &operator)
                 .await
                 .unwrap()
         );
@@ -3319,8 +3322,7 @@ mod tests {
         let transport = WorkerTransport::new(
             Arc::new(Storage::connect("sqlite://:memory:").await.unwrap()),
             Duration::from_secs(60),
-            azami_config::ServerCredentialLifetimes::resolve(None, None).unwrap(),
-            crate::config::TokenHashes { client: None },
+            azami_config::ServerCredentialLifetimes::resolve(None).unwrap(),
         );
         let slots = &transport.connections.report_wait_slots;
         let _all = slots

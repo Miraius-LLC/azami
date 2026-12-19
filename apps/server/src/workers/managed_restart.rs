@@ -432,8 +432,7 @@ mod tests {
         let transport = WorkerTransport::new(
             Arc::clone(&storage),
             Duration::from_secs(30),
-            ServerCredentialLifetimes::resolve(None, None).unwrap(),
-            crate::config::TokenHashes { client: None },
+            ServerCredentialLifetimes::resolve(None).unwrap(),
         );
         transport.connections.connect(
             "node",

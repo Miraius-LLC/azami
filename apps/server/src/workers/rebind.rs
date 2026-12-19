@@ -240,10 +240,7 @@ mod tests {
         let transport = WorkerTransport::new(
             Arc::clone(&storage),
             Duration::from_secs(10),
-            ServerCredentialLifetimes::resolve(None, None).unwrap(),
-            crate::config::TokenHashes {
-                client: Some([17; 32]),
-            },
+            ServerCredentialLifetimes::resolve(None).unwrap(),
         );
         let team = RunId("run:owned".into());
         RunLifecycle::new(storage)

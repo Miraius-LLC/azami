@@ -74,14 +74,10 @@ impl Server {
         let config = path.join("server.toml");
         let database = format!("sqlite://{}?mode=rwc", path.join("ledger.db").display());
         migrate_fixture_ledger(&database).await;
-        let operator_digest: String = Sha256::digest(OPERATOR)
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect();
         fs::write(
             &config,
             format!(
-                "listen = '{listen}'\nhealth_port = {}\ndatabase_url = '{database}'\nclient_token_sha256 = '{operator_digest}'\ntls_cert = {}\ntls_key = {}\ntls_ca = {}\n",
+                "listen = '{listen}'\nhealth_port = {}\ndatabase_url = '{database}'\ntls_cert = {}\ntls_key = {}\ntls_ca = {}\n",
                 listeners.health_address().port(),
                 serde_json::to_string(&cert).unwrap(),
                 serde_json::to_string(&key).unwrap(),
