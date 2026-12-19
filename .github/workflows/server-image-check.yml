@@ -118,7 +118,7 @@ jobs:
           tls_ca = "/fixture/ca.pem"
           health_port = 8321
           [enrollment_admin]
-          runtime_directory = "/fixture/admin"
+          runtime_directory = "/run/azami-enrollment-smoke"
           https_origin = "https://localhost:8320"
           bootstrap_sha256 = "$bootstrap"
           TOML
@@ -141,7 +141,7 @@ jobs:
           docker run -d --name azami-smoke-api --network azami-smoke \
             --env AZAMI_CONFIG=/fixture/server.toml --env PORT=8320 \
             --mount "type=bind,source=$fixture,target=/fixture,readonly" \
-            --tmpfs /fixture/admin:uid=10001,gid=10001,mode=0700 \
+            --tmpfs /run/azami-enrollment-smoke:uid=10001,gid=10001,mode=0700 \
             --mount "type=bind,source=$fixture/state,target=/fixture/state" \
             --publish 127.0.0.1::8320 azami-server:checked
 

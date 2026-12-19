@@ -68,6 +68,8 @@ enum Error {
     Administration(azami_server::enrollment_admin::Error),
     #[error("protected local state is unavailable on this platform")]
     ProtectedStorageUnsupported,
+    #[error("no saved Operator credential for this origin")]
+    MissingOperatorCredential,
     #[error(transparent)]
     Local(#[from] LocalError),
     #[error(transparent)]
@@ -107,6 +109,7 @@ impl Error {
             Self::ProtectedStorageUnsupported => Failure::LocalProtectedStateUnsupported {
                 next_command: "azami login --help",
             },
+            Self::MissingOperatorCredential => Failure::MissingOperatorCredential,
             Self::Local(error) => Failure::Enrollment { error, next },
             Self::CredentialSave(error) => Failure::OperatorCredentialSave {
                 error,
@@ -292,28 +295,27 @@ pub(crate) async fn approve(
             )
         },
     );
-    let run =
-        async {
-            require_terminal(json)?;
-            let paths = Paths::capture()?;
-            let configured = paths.configured()?;
-            let origin = server.or(configured.as_deref()).ok_or(LocalError::Origin)?;
-            let client = registry_client(origin, paths.budget, false)?;
-            let store = CredentialStore::from_environment();
-            let target = CredentialTarget::new(client.origin(), CredentialScope::Client)?;
-            let operator = store.resolve(&target, None, None, true)?.ok_or(
-                CodeEnrollmentError::Connection(ClientError::RemoteAuthenticationRejected),
-            )?;
-            review_approval(
-                &RemoteApproval {
-                    client: &client,
-                    operator: &operator.secret,
-                },
-                client.origin(),
-                &Terminal { language },
-            )
-            .await
-        };
+    let run = async {
+        require_terminal(json)?;
+        let paths = Paths::capture()?;
+        let configured = paths.configured()?;
+        let origin = server.or(configured.as_deref()).ok_or(LocalError::Origin)?;
+        let client = registry_client(origin, paths.budget, false)?;
+        let store = CredentialStore::from_environment();
+        let target = CredentialTarget::new(client.origin(), CredentialScope::Client)?;
+        let operator = store
+            .resolve(&target, None, None, true)?
+            .ok_or(Error::MissingOperatorCredential)?;
+        review_approval(
+            &RemoteApproval {
+                client: &client,
+                operator: &operator.secret,
+            },
+            client.origin(),
+            &Terminal { language },
+        )
+        .await
+    };
     run.await.map_err(|error: Error| match error {
         Error::Registry(error) => Failure::CodeEnrollment {
             error,
