@@ -207,6 +207,19 @@ async fn resume_active_team_from_baseline(url: &str) {
         unreachable!("the fixture issues a Task");
     };
     details.id = task.clone();
+    let before_task = f.storage.read_run_events(&f.run).await.unwrap();
+    let mut unkeyed = issued.clone();
+    unkeyed.command_id = None;
+    assert_eq!(
+        f.storage
+            .append_bound_member_command(&unkeyed, &f.lead_binding)
+            .await,
+        Err(LedgerError::InvalidCommand)
+    );
+    assert_eq!(
+        f.storage.read_run_events(&f.run).await.unwrap(),
+        before_task
+    );
     let original_task = f
         .storage
         .append_bound_member_command(&issued, &f.lead_binding)
@@ -1840,7 +1853,9 @@ async fn input_admission_requires_the_specialized_writer_and_expires_durably() {
     receipt.node_id = Some("other-node".into());
     let before = f.storage.read_run_events(&f.run).await.unwrap();
     assert_eq!(
-        f.storage.append_run_event(&receipt).await,
+        f.storage
+            .append_run_command(std::slice::from_ref(&receipt))
+            .await,
         Err(LedgerError::DeliveryTransition(
             TransitionError::InvalidReceiptEvidence
         ))
@@ -1858,10 +1873,10 @@ async fn input_admission_requires_the_specialized_writer_and_expires_durably() {
 
     let role = RoleId("worker".into());
     let before = f.storage.read_run_events(&f.run).await.unwrap();
-    for command_id in [None, Some("legacy-seat".into())] {
+    for command_id in [None, Some("replacement-seat".into())] {
         let mut seat = f.event(
-            "legacy-seat",
-            "legacy-seat",
+            "replacement-seat",
+            "replacement-seat",
             LedgerActor::default(),
             RunTransition::SeatMember {
                 member: MemberId("replacement".into()),
@@ -1869,14 +1884,14 @@ async fn input_admission_requires_the_specialized_writer_and_expires_durably() {
             },
         );
         seat.command_id = command_id;
-        assert_eq!(
-            f.storage.append_run_event(&seat).await,
-            Err(LedgerError::DeliveryTransition(
-                TransitionError::DeliveryInputUnresolved {
-                    delivery: delivery.clone(),
-                }
-            ))
-        );
+        let expected = if seat.command_id.is_some() {
+            LedgerError::DeliveryTransition(TransitionError::DeliveryInputUnresolved {
+                delivery: delivery.clone(),
+            })
+        } else {
+            LedgerError::InvalidCommand
+        };
+        assert_eq!(f.storage.append_run_command(&[seat]).await, Err(expected));
         let entries = f.storage.read_run_events(&f.run).await.unwrap();
         assert_eq!(entries, before);
         let projection = azami_formation::Run::replay(
@@ -1991,12 +2006,10 @@ async fn input_admission_requires_the_specialized_writer_and_expires_durably() {
     );
     legacy_close.command_id = None;
     assert_eq!(
-        f.storage.append_run_event(&legacy_close).await,
-        Err(LedgerError::DeliveryTransition(
-            TransitionError::DeliveryInputUnresolved {
-                delivery: delivery.clone()
-            }
-        ))
+        f.storage
+            .append_run_command(std::slice::from_ref(&legacy_close))
+            .await,
+        Err(LedgerError::InvalidCommand)
     );
 
     let mut legacy_end = f.event(
@@ -2007,7 +2020,9 @@ async fn input_admission_requires_the_specialized_writer_and_expires_durably() {
     );
     legacy_end.command_id = None;
     assert_eq!(
-        f.storage.append_run_event(&legacy_end).await,
+        f.storage
+            .append_run_command(std::slice::from_ref(&legacy_end))
+            .await,
         Err(LedgerError::InvalidCommand)
     );
 
@@ -2097,12 +2112,10 @@ async fn input_admission_requires_the_specialized_writer_and_expires_durably() {
             }
         ))
     );
-    assert!(matches!(
-        f.storage.append_run_event(&legacy_close).await,
-        Err(LedgerError::DeliveryTransition(
-            TransitionError::DeliveryInputUnresolved { .. }
-        ))
-    ));
+    assert_eq!(
+        f.storage.append_run_command(&[legacy_close]).await,
+        Err(LedgerError::InvalidCommand)
+    );
     let recorded = f
         .storage
         .append_delivery_input_abandonment(&abandon, &f.operator, None, |_, _, _| Ok(()))

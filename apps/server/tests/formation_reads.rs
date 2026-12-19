@@ -304,7 +304,7 @@ async fn serves_committed_formation_reads_at_the_authenticated_boundary() {
         ),
     ] {
         storage
-            .append_run_event(&NewLedgerEvent {
+            .append_run_command(&[NewLedgerEvent {
                 event_id: event_id.into(),
                 occurred_at: 4,
                 source_at: None,
@@ -316,7 +316,7 @@ async fn serves_committed_formation_reads_at_the_authenticated_boundary() {
                     run: run.clone(),
                     transition,
                 },
-            })
+            }])
             .await
             .unwrap();
     }
@@ -528,7 +528,7 @@ async fn serves_committed_formation_reads_at_the_authenticated_boundary() {
             .await
             .unwrap();
         storage
-            .append_run_event(&NewLedgerEvent {
+            .append_run_command(&[NewLedgerEvent {
                 event_id: format!("close-{}", id.0),
                 occurred_at: 1_450,
                 source_at: None,
@@ -537,7 +537,7 @@ async fn serves_committed_formation_reads_at_the_authenticated_boundary() {
                     ..LedgerActor::default()
                 },
                 node_id: None,
-                command_id: None,
+                command_id: Some(format!("close-{}", id.0)),
                 causation_id: None,
                 event: RunEvent {
                     run: run.clone(),
@@ -546,7 +546,7 @@ async fn serves_committed_formation_reads_at_the_authenticated_boundary() {
                         task: id,
                     },
                 },
-            })
+            }])
             .await
             .unwrap();
     }
@@ -592,7 +592,7 @@ async fn serves_committed_formation_reads_at_the_authenticated_boundary() {
     }
 
     storage
-        .append_run_event(&NewLedgerEvent {
+        .append_run_command(&[NewLedgerEvent {
             event_id: "close-task".into(),
             occurred_at: 1_500,
             source_at: None,
@@ -601,7 +601,7 @@ async fn serves_committed_formation_reads_at_the_authenticated_boundary() {
                 ..LedgerActor::default()
             },
             node_id: None,
-            command_id: None,
+            command_id: Some("close-task".into()),
             causation_id: None,
             event: RunEvent {
                 run: run.clone(),
@@ -610,7 +610,7 @@ async fn serves_committed_formation_reads_at_the_authenticated_boundary() {
                     task: assignment_id,
                 },
             },
-        })
+        }])
         .await
         .unwrap();
     lifecycle

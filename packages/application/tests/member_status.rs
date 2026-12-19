@@ -24,7 +24,7 @@ fn principal(i: usize) -> RunPrincipal {
 }
 async fn append(storage: &Storage, n: i64, transition: RunTransition) {
     storage
-        .append_run_event(&NewLedgerEvent {
+        .append_run_command(&[NewLedgerEvent {
             event_id: format!("event-{n}"),
             occurred_at: n,
             source_at: None,
@@ -43,7 +43,7 @@ async fn append(storage: &Storage, n: i64, transition: RunTransition) {
                 run: RunId("run".into()),
                 transition,
             },
-        })
+        }])
         .await
         .unwrap();
 }
@@ -214,13 +214,13 @@ async fn legacy_unowned_runs_retain_their_authorization_rejection() {
     let run = RunId("empty".into());
     // Legacy Runs may contain a Start before any seating Events.
     storage
-        .append_run_event(&NewLedgerEvent {
+        .append_run_command(&[NewLedgerEvent {
             event_id: "legacy-start".into(),
             occurred_at: 0,
             source_at: None,
             actor: LedgerActor::default(),
             node_id: None,
-            command_id: None,
+            command_id: Some("legacy-start".into()),
             causation_id: None,
             event: RunEvent {
                 run: run.clone(),
@@ -235,7 +235,7 @@ async fn legacy_unowned_runs_retain_their_authorization_rejection() {
                     enrolled_create: None,
                 }),
             },
-        })
+        }])
         .await
         .unwrap();
     assert!(
