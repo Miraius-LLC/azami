@@ -18,6 +18,16 @@ status = "Adopted"
 reason = "The queued Linux confirmation exceeded the registered .text threshold with a 0.159% reduction in both pairs. The ELF shrank and the client tests passed."
 revisit_when = "Repeat matched measurements before generalizing to another target, compiler profile, or cold build."
 anchor = "follow-up-rpc"
+
+[[trials]]
+date = "2026-12-19"
+topic = "check"
+trial_kind = "diagnosis"
+title = "Survey retained function copies in release and dist builds"
+status = "In progress"
+reason = "Compare named function copies at one Linux revision across profiles before choosing a source candidate."
+revisit_when = "Repeat the same profile pair and measure a concrete split against a matched binary if a candidate is found."
+anchor = "mono-watch-profiles"
 +++
 
 # Survey monomorphization in the Azami release binary
@@ -386,3 +396,33 @@ coverage matches, and wall time is inside the observed variation.
 This decision covers the warm GNU/Linux x86-64 `cargo build --release`
 entry point. The `dist` profile, cold A/B build and other operating systems
 were not measured.
+
+<a id="mono-watch-profiles"></a>
+
+## Mono-watch profile survey preregistration
+
+On December 19, 2026, compare retained function symbols in the same
+`azami` executable at `247ff4ee1a5c91a051a06811375644a137d8facd`.
+Both inputs use the locked workspace and Rust 1.100.1 on the same native
+x86-64 Linux host. Vary only the Cargo profile. Build once each in
+release, then dist order with separate clean targets, cached Cargo source
+downloads, eight jobs, and no compiler wrapper or extra compiler flags.
+Use `cargo build --locked --profile PROFILE --timings -p azami --bin azami -j 8`.
+The dist profile uses thin LTO and one codegen unit. Preserve symbols for
+analysis and check the reported binary revision. Log machine and queue
+conditions, build exit status and binary digests. Stop after a failed
+build or missing symbols and retain the attempt.
+
+Install mono-watch v0.1.1 from its tagged Git source into a temporary root.
+Analyze the unstripped ELF with schema 1 JSON and the same workspace crate
+list. Repeat the read on each unchanged binary and require identical JSON
+for this A/A check. Keep the release and dist cache conditions distinct,
+then compare their records by normalized function name. This is one
+descriptive binary pair, with no code candidate or build-time decision.
+For each group report retained copies and bytes, and relate those bytes to
+the whole text section. Inlined bodies may be absent. Shortlist groups with
+at least two copies and 16 KiB of named code only if source inspection
+suggests concrete work can be shared. Report the earlier JSON, config,
+client and Worker leads even below the threshold. Adopt a later change
+only under a separate preregistered source comparison with correctness
+checks. No production behavior changes in this survey.
