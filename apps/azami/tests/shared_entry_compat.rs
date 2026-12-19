@@ -35,7 +35,7 @@ const OPERATOR_DIGEST: &str = "e89ea0f9ebb9513d9e60a9155fcd81ba6704ff8a473b65257
 const TEAM: &str = "run:entry-compat";
 const PANE: &str = "fixture-pane";
 const REVIEW_SESSION: &str = "6e688cde-8d18-440c-9a85-b77809b99a24";
-const SESSION: &str = r#"["fixture","codex","fixture-session"]"#;
+const SESSION: &str = r#"["fixture","fixture-agent","fixture-session"]"#;
 
 #[path = "support/fixture_operator.rs"]
 mod fixture_operator;
@@ -1037,7 +1037,7 @@ fn start_fake_herdr_with_reviewer_and_process(
                         let agent = if session_source == "herdr:claude" {
                             "claude"
                         } else {
-                            "codex"
+                            "fixture-agent"
                         };
                         let leader = std::fs::read_to_string(&leader_session)
                             .unwrap_or_else(|_| "fixture-session".into());
@@ -2587,7 +2587,7 @@ async fn in_flight_message_notice_deferral_reports_a_removed_destination() {
     let (message, _) = seed_message(&fixture, binary).await;
     timeout(Duration::from_secs(5), reserved)
         .await
-        .expect("the Worker reserved the notice and reported that its fixture has no Codex")
+        .expect("the Worker reserved the notice and reported the unsupported runtime")
         .unwrap();
     successful_member(&fixture, binary, PANE, LEGACY_MEMBER_DELETE, None).await;
     resume.send(()).unwrap();
@@ -2663,7 +2663,7 @@ async fn in_flight_message_notice_deferral_reports_a_removed_destination() {
                     deferred,
                     (
                         Some(original_generation),
-                        DeliveryDeferralReason::NoEligibleNativeRoute,
+                        DeliveryDeferralReason::NativeAgentUnsupported,
                     ),
                     "the same Worker generation handled the next valid offer"
                 );
@@ -2701,7 +2701,7 @@ async fn message_notice_session_change_is_visible_to_the_sender() {
         .unwrap();
     let session_file = fixture.socket.with_file_name("fixture-review-session");
     let observe = async |session: &str| {
-        let expected = serde_json::json!(["fixture", "codex", session]).to_string();
+        let expected = serde_json::json!(["fixture", "fixture-agent", session]).to_string();
         timeout(Duration::from_secs(12), async {
             loop {
                 if operator
@@ -2798,7 +2798,7 @@ async fn message_notice_session_change_is_visible_to_the_sender() {
     let old = MemberId("reviewer".into());
     let binding = run.seat_binding(&old).unwrap();
     let replacement = SeatBinding {
-        session_id: r#"["fixture","codex","remote-session"]"#.into(),
+        session_id: r#"["fixture","fixture-agent","remote-session"]"#.into(),
         ..binding.clone()
     };
     let changes = [SeatingChange::Transfer {
@@ -4140,7 +4140,10 @@ async fn a_known_session_change_refuses_message_reads_and_lookups_before_searchi
 
     for pane in &mut panes {
         let mut session = pane.session.as_option().unwrap().clone();
-        session.session_id = format!(r#"["fixture","codex","replacement-{}"]"#, pane.pane_id);
+        session.session_id = format!(
+            r#"["fixture","fixture-agent","replacement-{}"]"#,
+            pane.pane_id
+        );
         pane.session = session.into();
     }
     assert_eq!(
@@ -6246,7 +6249,7 @@ async fn check_open_wait_body_race(change: &'static str) {
     let writer_team = team.clone();
     let successor_binding = azami_formation::SeatBinding {
         pane_id: SUCCESSOR_PANE.into(),
-        session_id: r#"["fixture","codex","successor-session"]"#.into(),
+        session_id: r#"["fixture","fixture-agent","successor-session"]"#.into(),
         ..binding.clone()
     };
     let write = tokio::spawn(async move {
@@ -6720,7 +6723,7 @@ async fn check_coordinator_recovery(database: Option<&str>) {
     let session_file = fixture.socket.with_file_name("fixture-leader-session");
     let observe = async |session: &str| {
         std::fs::write(&session_file, session).unwrap();
-        let expected = serde_json::json!(["fixture", "codex", session]).to_string();
+        let expected = serde_json::json!(["fixture", "fixture-agent", session]).to_string();
         timeout(Duration::from_secs(12), async {
             loop {
                 if operator
@@ -8767,8 +8770,8 @@ async fn report_read_waits_for_a_missing_session_without_retrying_a_different_se
     let local_herdr = start_fake_herdr(&fixture.socket);
     let published = async |session: Option<&str>| {
         std::fs::write(&worker_session, session.unwrap_or_default()).unwrap();
-        let expected =
-            session.map(|session| serde_json::json!(["fixture", "codex", session]).to_string());
+        let expected = session
+            .map(|session| serde_json::json!(["fixture", "fixture-agent", session]).to_string());
         timeout(Duration::from_secs(12), async {
             loop {
                 if operator

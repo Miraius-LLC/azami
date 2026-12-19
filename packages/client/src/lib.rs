@@ -795,7 +795,6 @@ pub struct ConnectedWorker {
     continuation_supported: bool,
     observation_continuity_supported: bool,
     owned_observations_supported: bool,
-    stock_codex_retired: bool,
     receipts_supported: bool,
     late_receipts_supported: bool,
     delivery_input_supported: bool,
@@ -1000,11 +999,6 @@ fn filter_worker_observations(
 }
 
 impl ConnectedWorker {
-    /// Whether the connected Server retired the stock Codex input route.
-    pub fn stock_codex_retired(&self) -> bool {
-        self.stock_codex_retired
-    }
-
     /// Whether both peers negotiated the current owned-launch observations.
     pub fn supports_owned_observations(&self) -> bool {
         self.owned_observations_supported
@@ -1981,13 +1975,6 @@ impl Client {
         Ok(ConnectedWorker {
             node_id: worker.node_id,
             generation: worker.generation,
-            stock_codex_retired: capabilities
-                .contains(&azami_protocol::WORKER_OWNED_CODEX_CAPABILITY)
-                && response
-                    .peer
-                    .capabilities
-                    .iter()
-                    .any(|capability| capability == azami_protocol::WORKER_OWNED_CODEX_CAPABILITY),
             observation_continuity_supported: response.peer.capabilities.iter().any(|capability| {
                 capability == azami_protocol::WORKER_OBSERVATION_CONTINUITY_CAPABILITY
             }),
