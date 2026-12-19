@@ -415,7 +415,10 @@ fn setup_stops_if_the_input_terminal_disconnects_on_the_checklist_or_review() {
 #[test]
 #[cfg(unix)]
 fn setup_handles_a_shared_pty_disconnect_during_registration_inspection() {
-    use azami_config::{CredentialStore, OsKeyring, SecretString};
+    use azami_config::{
+        CredentialScope, CredentialStore, CredentialTarget, ExposeSecret as _, OsKeyring,
+        SecretString,
+    };
     use core::mem::DropGuard;
     use std::net::TcpListener;
 
@@ -490,7 +493,20 @@ fn setup_handles_a_shared_pty_disconnect_during_registration_inspection() {
         if broken_hooks {
             assert_eq!(fs::read_to_string(settings).unwrap(), "not JSON");
         }
-        assert!(!root.path().join("data/azami/credentials").exists());
+        let client = CredentialTarget::new(&origin, CredentialScope::Client).unwrap();
+        let selected = credentials
+            .resolve(&client, None, None, true)
+            .unwrap()
+            .unwrap();
+        assert_eq!(selected.secret.expose_secret(), "fixture-operator-token");
+        let worker = CredentialTarget::new(&origin, CredentialScope::Worker).unwrap();
+        assert!(
+            credentials
+                .resolve(&worker, None, None, true)
+                .unwrap()
+                .is_none()
+        );
+        assert!(credentials.pending_enrollment(&origin).unwrap().is_none());
     }
 }
 
