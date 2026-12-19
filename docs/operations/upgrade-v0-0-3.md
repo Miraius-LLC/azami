@@ -134,6 +134,13 @@ On the server host, copy the deployment configuration for v0.0.3 and
 select a **different, empty database** explicitly. Preserve the old
 configuration and database for v0.0.2.
 
+If this deployment starts on the first fresh-Ledger build, wait for that
+Server to report Ready on the empty database. Before installing its
+replacement, verify a backup and stop the first Server cleanly. Start the
+replacement on the same baseline and verify readiness and an authenticated
+read. Keep the reader activation metadata written by the first startup
+with the Ledger.
+
 Give the public v0.0.3 deployment a different server origin. Before
 selecting credentials, compare the effective old and new scheme, host,
 and port, including configuration and environment overrides. Hostname

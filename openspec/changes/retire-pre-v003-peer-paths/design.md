@@ -139,9 +139,18 @@ seating v1 without an intent envelope, seating v3 with a digest, and
 Role-add batches. Keep the Delivery forms emitted by the first build,
 including unfenced reservations and simpler deferrals.
 
-Verify replay on both backends using populated Ledgers produced by the
-first fresh-Ledger build. Check rejection of the retired rows separately
-on current baselines. This change requires no migration or changes to
+Start the first build, let it become Ready on the empty target, and stop
+it cleanly before starting the candidate against that same Ledger. Reader
+registration can permanently activate a kind and version without writing a
+corresponding Event. Continue to advertise every pair the first build can
+activate, including the unnamed Team start pair. The replay boundary
+still rejects retired Event rows. Preserve the reader registration and
+activation history across replacement.
+
+Verify both backend replacements with the two actual Server builds,
+including enrolled creation, continuation rebind and their recorded
+outcomes. Check rejection of the retired and misattributed rows
+separately on current baselines. This change requires no migration or changes to
 SQLx migration history.
 
 ## Risks / Trade-offs

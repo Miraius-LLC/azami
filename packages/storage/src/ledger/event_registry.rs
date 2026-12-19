@@ -134,6 +134,10 @@ fn gated_event_versions() -> impl Iterator<Item = (&'static str, i64)> {
         .into_iter()
         .map(|kind| (kind.name(), SCHEMA_VERSION))
         .chain([
+            // The first v0.0.3 Server activates this pair on an empty
+            // baseline. Keep the admission promise while the row codec
+            // rejects unnamed Team starts.
+            ("run_started_with_communication", SCHEMA_VERSION),
             // Writers without the restart table's hold checks must retire
             // before the first reservation, even though it isn't an Event.
             (super::managed_restart::READER_CAPABILITY, SCHEMA_VERSION),

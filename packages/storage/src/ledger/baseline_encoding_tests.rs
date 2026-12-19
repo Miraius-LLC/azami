@@ -277,6 +277,21 @@ async fn check_first_deployment_ledger(url: &str) {
     )
     .await
     .unwrap();
+    // The first deployment can persist this pair without writing any such Event.
+    const FIRST_READER_GATE: &str = "INSERT INTO azami_ledger_active_events
+        (event_type, schema_version) VALUES ('run_started_with_communication', 1)";
+    match &reopened.pool {
+        Pool::Sqlite(pool) => sqlx::query(FIRST_READER_GATE)
+            .execute(pool)
+            .await
+            .map(|_| ()),
+        Pool::Postgres(pool) => sqlx::query(FIRST_READER_GATE)
+            .execute(pool)
+            .await
+            .map(|_| ()),
+    }
+    .unwrap();
+    let _reader = reopened.register_ledger_reader().await.unwrap();
     let history = reopened.read_run_events(&run).await.unwrap();
     assert_eq!(history, before);
     assert_eq!(
@@ -341,4 +356,117 @@ async fn check_first_deployment_ledger(url: &str) {
         ]
         .map(|(id, first, last)| (id.to_owned(), first, last))
     );
+    check_refused_records_preserve_rows(&reopened).await;
+}
+
+async fn check_refused_records_preserve_rows(storage: &Storage) {
+    const V1: &str = include_str!("../../tests/fixtures/ledger-v1.jsonl");
+    let payloads: Vec<_> = V1.lines().collect();
+    let start: serde_json::Value = serde_json::from_str(payloads[0]).unwrap();
+    let unnamed = json!({
+        "run_started_with_communication": {
+            "start": start["start"],
+            "operator_id": "fixture",
+            "communication_tag": null,
+            "source_run_id": null,
+            "initial_seats": 0
+        }
+    })
+    .to_string();
+    let cases = [
+        ("run_started", payloads[0], false),
+        ("run_started_with_communication", unnamed.as_str(), false),
+        ("member_seated", payloads[1], false),
+        ("assignment_handed_over", payloads[3], true),
+        ("assignment_acknowledged", payloads[4], true),
+        ("assignment_reported", payloads[5], true),
+    ];
+    const INSERT: &str = "INSERT INTO azami_ledger_events
+             (sequence, event_id, run_id, assignment_id, event_type, schema_version, occurred_at, transition)
+             VALUES ($1, $2, $3, $4, $5, 1, 0, $6)";
+    for (index, (kind, payload, has_task)) in cases.iter().enumerate() {
+        macro_rules! insert {
+            ($pool:expr) => {
+                sqlx::query(INSERT)
+                    .bind(100 + i64::try_from(index).unwrap())
+                    .bind(*kind)
+                    .bind(*kind)
+                    .bind(has_task.then_some("assignment-1"))
+                    .bind(*kind)
+                    .bind(*payload)
+                    .execute($pool)
+                    .await
+                    .map(|_| ())
+            };
+        }
+        match &storage.pool {
+            Pool::Sqlite(pool) => insert!(pool),
+            Pool::Postgres(pool) => insert!(pool),
+        }
+        .unwrap();
+    }
+
+    // Reuse the first writer's supported Task facts and its valid envelope.
+    // Only the attribution differs. This must fail independently of L2.
+    const BAD_ACTOR: &str = "UPDATE azami_ledger_events
+        SET actor_member_id = 'different-member' WHERE event_id = 'issue:0'";
+    match &storage.pool {
+        Pool::Sqlite(pool) => sqlx::query(BAD_ACTOR).execute(pool).await.map(|_| ()),
+        Pool::Postgres(pool) => sqlx::query(BAD_ACTOR).execute(pool).await.map(|_| ()),
+    }
+    .unwrap();
+    let before = snapshot_rows(storage).await;
+    for (kind, ..) in cases {
+        let expected = if kind == "assignment_reported" {
+            LedgerError::UnsupportedSchemaVersion(1)
+        } else {
+            LedgerError::InvalidEvent
+        };
+        assert_eq!(
+            storage.read_run_events(&RunId(kind.into())).await,
+            Err(expected),
+            "{kind}"
+        );
+        assert_eq!(snapshot_rows(storage).await, before, "{kind}");
+    }
+    assert_eq!(
+        storage
+            .read_run_events(&RunId("run:deployment-fixture".into()))
+            .await,
+        Err(LedgerError::InvalidEvent)
+    );
+    assert_eq!(snapshot_rows(storage).await, before);
+}
+
+#[derive(Debug, PartialEq)]
+struct SavedRows {
+    events: Vec<EventRow>,
+    ranges: Vec<(String, String, i64, i64)>,
+    reports: Vec<(i64, String, String, String)>,
+}
+
+async fn snapshot_rows(storage: &Storage) -> SavedRows {
+    const RANGES: &str = "SELECT command_id, run_id, first_sequence, last_sequence
+            FROM azami_ledger_command_results ORDER BY command_id";
+    const REPORTS: &str = "SELECT event_sequence, body, redaction_state, retention_class
+            FROM azami_report_content ORDER BY event_sequence";
+    macro_rules! read {
+        ($pool:expr) => {
+            SavedRows {
+                events: sqlx::query_as(READ_DISCOVERY_HISTORIES)
+                    .bind(Option::<&str>::None)
+                    .bind(Option::<&str>::None)
+                    .bind(false)
+                    .fetch_all($pool)
+                    .await
+                    .unwrap(),
+                ranges: sqlx::query_as(RANGES).fetch_all($pool).await.unwrap(),
+                reports: sqlx::query_as(REPORTS).fetch_all($pool).await.unwrap(),
+            }
+        };
+    }
+    match &storage.pool {
+        Pool::Sqlite(pool) => read!(pool),
+        Pool::Postgres(pool) => read!(pool),
+    }
 }

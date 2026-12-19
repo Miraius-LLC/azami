@@ -192,69 +192,6 @@ async fn rebuilds_run_and_assignment_from_reopened_sqlite_ledger() {
     assert_eq!(state.reports().len(), 1);
 }
 
-const V1_PAYLOADS: &str = include_str!("fixtures/ledger-v1.jsonl");
-
-#[tokio::test]
-async fn rejects_retired_v1_payloads_without_modifying_rows() {
-    let (_directory, url, storage) = ledger().await;
-    let mut connection = SqliteConnection::connect(&url).await.unwrap();
-    let payloads: Vec<_> = V1_PAYLOADS.lines().collect();
-    let start = serde_json::from_str::<serde_json::Value>(payloads[0]).unwrap();
-    let unnamed_start = serde_json::json!({
-        "run_started_with_communication": {
-            "start": start["start"],
-            "operator_id": "fixture",
-            "communication_tag": null,
-            "source_run_id": null,
-            "initial_seats": 0
-        }
-    })
-    .to_string();
-    for (kind, payload, has_task) in [
-        ("run_started", payloads[0], false),
-        (
-            "run_started_with_communication",
-            unnamed_start.as_str(),
-            false,
-        ),
-        ("member_seated", payloads[1], false),
-        ("assignment_handed_over", payloads[3], true),
-        ("assignment_acknowledged", payloads[4], true),
-        ("assignment_reported", payloads[5], true),
-    ] {
-        sqlx::query(
-            "INSERT INTO azami_ledger_events
-             (event_id, run_id, assignment_id, event_type, schema_version, occurred_at, transition)
-             VALUES (?, ?, ?, ?, 1, 0, ?)",
-        )
-        .bind(kind)
-        .bind(kind)
-        .bind(has_task.then_some("assignment-1"))
-        .bind(kind)
-        .bind(payload)
-        .execute(&mut connection)
-        .await
-        .unwrap();
-        let result = storage.read_run_events(&RunId(kind.into())).await;
-        assert_eq!(
-            result,
-            if kind == "assignment_reported" {
-                Err(LedgerError::UnsupportedSchemaVersion(1))
-            } else {
-                Err(LedgerError::InvalidEvent)
-            },
-            "{kind}"
-        );
-        let saved: String =
-            sqlx::query_scalar("SELECT transition FROM azami_ledger_events WHERE event_id = ?")
-                .bind(kind)
-                .fetch_one(&mut connection)
-                .await
-                .unwrap();
-        assert_eq!(saved, payload);
-    }
-}
-
 // Command deduplication
 
 async fn ledger() -> (tempfile::TempDir, String, Storage) {
