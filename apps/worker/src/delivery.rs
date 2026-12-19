@@ -6590,7 +6590,7 @@ pub mod hook_receipts {
         socket: UnixListener,
         path: PathBuf,
         uid: u32,
-        _lock: File,
+        lock: File,
     }
 
     impl Listener {
@@ -6628,7 +6628,7 @@ pub mod hook_receipts {
                 socket,
                 path: path.to_owned(),
                 uid,
-                _lock: lock,
+                lock,
             };
             fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
             Ok(listener)
@@ -6718,6 +6718,9 @@ pub mod hook_receipts {
             let _ = remove_if_present(&self.path.with_file_name(PROVIDER_SOCKET));
             let _ = remove_if_present(&self.path.with_file_name(PROVIDER_SOCKET_PENDING));
             let _ = fs::remove_file(&self.path);
+            // A child can retain an inherited descriptor until exec. Release
+            // the lock after removing the endpoint, even with that copy open.
+            let _ = self.lock.unlock();
         }
     }
 
@@ -7118,6 +7121,9 @@ pub mod hook_receipts {
                 Some(provider_socket.as_path())
             );
 
+            // Model a child that inherited the lock descriptor and has not
+            // reached exec yet. The Worker still owns the listener lifecycle.
+            let inherited_lock = listener.lock.try_clone().unwrap();
             let (send, mut received) = tokio::sync::mpsc::unbounded_channel();
             let service = tokio::spawn(listener.serve(
                 Duration::from_secs(3),
@@ -7166,6 +7172,7 @@ pub mod hook_receipts {
                 .write_all(provider_socket.as_os_str().as_bytes())
                 .unwrap();
             assert_eq!(active_provider_socket(&path).unwrap(), None);
+            drop(inherited_lock);
             fs::remove_file(provider_record).unwrap();
             fs::remove_file(root.path().join("hooks/receipt.lock")).unwrap();
             fs::remove_dir(root.path().join("hooks")).unwrap();
