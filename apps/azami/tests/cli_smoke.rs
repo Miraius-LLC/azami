@@ -2707,7 +2707,7 @@ fn empty_worker_input_is_actionable_without_connecting() {
 
 #[cfg(unix)]
 #[test]
-fn noninteractive_operator_leaves_the_saved_store_unopened() {
+fn noninteractive_operator_rejects_an_unsafe_saved_store() {
     use std::os::unix::fs::PermissionsExt as _;
 
     let fixture = ServerConfigFixture::new("operator-no-tty");
@@ -2724,9 +2724,9 @@ fn noninteractive_operator_leaves_the_saved_store_unopened() {
         .stdin(std::process::Stdio::null())
         .output()
         .unwrap();
-    assert_eq!(result.status.code(), Some(12), "{result:?}");
+    assert_eq!(result.status.code(), Some(78), "{result:?}");
     let error: serde_json::Value = serde_json::from_slice(&result.stderr).unwrap();
-    assert_eq!(error["diagnostic"]["reason"], "missing_local_credential");
+    assert_eq!(error["code"], "invalid_configuration");
     let explain = || {
         let mut command = fixture.azami();
         command
@@ -2738,19 +2738,15 @@ fn noninteractive_operator_leaves_the_saved_store_unopened() {
             .stdin(std::process::Stdio::null());
         command
     };
-    for (token, expected) in [
-        (None, serde_json::Value::Null),
-        (Some("fixture-token"), serde_json::json!("environment")),
-    ] {
-        let mut command = explain();
-        if let Some(token) = token {
-            command.env("AZAMI_TOKEN", token);
-        }
-        let output = command.output().unwrap();
-        assert!(output.status.success(), "{output:?}");
-        let result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-        assert_eq!(result["result"]["credential_source"], expected);
-    }
+    let output = explain().output().unwrap();
+    assert_eq!(output.status.code(), Some(78), "{output:?}");
+    let output = explain()
+        .env("AZAMI_TOKEN", "fixture-token")
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(result["result"]["credential_source"], "environment");
 }
 
 #[cfg(unix)]
@@ -3667,10 +3663,7 @@ mod worker_connection {
 
         let operator = ["team", "list", "--operator"];
         let output = invoke(&operator).output().await.unwrap();
-        assert_eq!(
-            diagnostic(&output)["diagnostic"]["reason"],
-            "missing_local_credential"
-        );
+        assert!(output.status.success(), "{output:?}");
         let terminal = Terminal::new();
         let output = invoke(&operator)
             .stdin(terminal.slave.try_clone().unwrap())

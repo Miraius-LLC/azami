@@ -1209,7 +1209,7 @@ async fn run_command(
         }
         Command::Config {
             action: ConfigCommand::Explain,
-        } => explain_config(json, language_option, stdin_is_terminal(), &mut *output),
+        } => explain_config(json, language_option, &mut *output),
         Command::Login {
             server,
             with_worker,
@@ -1992,11 +1992,6 @@ fn operator_configuration() -> Result<(LocalConfig, Environment), Failure> {
     })
 }
 
-fn stdin_is_terminal() -> bool {
-    use std::io::IsTerminal as _;
-    io::stdin().is_terminal()
-}
-
 fn configured_operator_client() -> Result<Client, Failure> {
     let (local, environment) = operator_configuration()?;
     let settings = resolve(local.inputs(), &environment, &Invocation::default())
@@ -2006,7 +2001,7 @@ fn configured_operator_client() -> Result<Client, Failure> {
         &CredentialStore::from_environment(),
         None,
         std::env::var_os(CLIENT_TOKEN_ENV),
-        stdin_is_terminal(),
+        true,
     )
 }
 
@@ -2022,7 +2017,7 @@ async fn revoke_own_client(
         &settings,
         &CredentialStore::from_environment(),
         None,
-        std::env::var_os(CLIENT_TOKEN_ENV),
+        None,
         true,
     )?;
     let origin = azami_config::canonical_worker_origin(&client.origin().to_string())

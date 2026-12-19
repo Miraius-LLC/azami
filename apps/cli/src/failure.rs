@@ -1257,7 +1257,7 @@ impl Failure {
             Self::MissingOperatorCredential => (
                 "client_authentication_failed",
                 false,
-                "azami config explain",
+                "azami login --help",
                 12,
             ),
             Self::OperatorCredentialSave { error, resume } => {

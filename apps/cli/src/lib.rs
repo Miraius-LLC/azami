@@ -356,7 +356,7 @@ pub enum WorkerCommand {
     /// Remove the owned login service, retaining enrollment and logs.
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     Uninstall,
-    /// Join a server using a one-time pairing input read from standard input.
+    /// Register a Worker with an approval code or a legacy pairing input.
     Join {
         server: String,
         /// Use a live approval code.
@@ -372,7 +372,7 @@ pub enum WorkerCommand {
     TrustImport { file: PathBuf },
     /// Issue a one-time pairing input as an Operator, authenticated via standard input.
     Pairing { server: String },
-    /// Revoke a Worker as an Operator, authenticated via standard input.
+    /// Revoke a Worker using the saved Operator credential for the HTTPS origin.
     Revoke { server: String, node: String },
 }
 

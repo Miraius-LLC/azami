@@ -56,7 +56,6 @@ impl LocalConfig {
 pub fn explain_config(
     json: bool,
     language_option: Option<OsString>,
-    stdin_is_terminal: bool,
     mut output: impl Write,
 ) -> Result<(), Failure> {
     let directory = env::current_dir().map_err(|error| Failure::InvalidConfiguration {
@@ -100,12 +99,7 @@ pub fn explain_config(
         let target = CredentialTarget::new(server.value.as_str(), CredentialScope::Client)
             .map_err(invalid_config)?;
         explanation.credential_source = CredentialStore::from_environment()
-            .resolve(
-                &target,
-                None,
-                env::var_os(CLIENT_TOKEN_ENV),
-                stdin_is_terminal,
-            )
+            .resolve(&target, None, env::var_os(CLIENT_TOKEN_ENV), true)
             .map_err(invalid_config)?
             .map(|credential| credential.source);
     }

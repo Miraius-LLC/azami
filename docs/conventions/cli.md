@@ -30,13 +30,12 @@ Users install one executable, `azami`. Run the central server with
 `azami server start` and the Worker with `azami worker start`. The central server
 will also serve the planned web UI.
 
-Provide a JSON output mode. Keep secrets out of argv. Operator Team commands
-use the explicitly supplied `AZAMI_TOKEN` or, with terminal standard input,
-the saved Client token for the configured origin. `azami operator save` reads the token from standard input,
-and `azami operator forget` removes it from local storage. Member commands use
-a Member token obtained through the local Worker. Worker enrollment and
-administration use the standard-input forms described under
-[Setup and remote access](#setup-and-remote-access).
+Provide a JSON output mode. Keep secrets out of argv. Explicit Operator
+commands use the saved Client credential for the configured HTTPS origin
+with terminal or redirected input. Use `azami login SERVER` to enroll and
+`azami operator forget` to remove the local credential. Member commands
+resolve a seat through the local Worker. Use the approved registration
+commands under [Setup and remote access](#setup-and-remote-access).
 
 A verified unseated agent pane on an enrolled machine can run
 `azami team create NAME --formation FILE --seat 'lead=lead-member@Lead pane'`
@@ -462,9 +461,7 @@ Worker to apply a CA change with the existing credential and Node ID.
 
 ### Legacy Worker pairing
 
-Use legacy pairing for HTTP loopback, older compatible deployments,
-scripts that supply a one-time pairing input on standard input, or a
-Worker moving to a different origin.
+Legacy pairing remains available for older compatible deployments during development.
 A failed code enrollment or TLS check does not switch to this path.
 
 Run `azami worker pairing SERVER` as a deployment Operator. Keep standard
@@ -472,16 +469,15 @@ output attached to a terminal and use the default output mode. The
 one-time input appears alone below `Pairing input:` on stdout with the
 Node ID shown separately. The join command for the canonical origin
 appears on stderr. Supply only the one-time input to
-`azami worker join SERVER` (without `--code`). Pairing and revocation read
-the deployment Operator token from standard input.
+`azami worker join SERVER` (without `--code`). Pairing reads the deployment Operator token from standard input. HTTPS
+revocation selects the saved Operator for the requested origin.
 
-On terminal stdin, pairing, join and revoke hide the input and prompt on
-standard error. Wait for the prompt, then enter the Operator token for
-pairing or revoke, or the one-time pairing input for join. Pipes and redirected files supply
+On terminal stdin, pairing and legacy join hide the input and prompt on
+standard error. Enter the Operator token for pairing or the one-time input
+for legacy join. Pipes and redirected files supply
 only the first line without a prompt. If pairing cannot hide terminal
 input, use a private token file as redirected stdin and keep standard
-output attached to the terminal. With `--json`, join and revoke still hide
-terminal input and suppress the prompt. Pairing requires terminal output in the
+output attached to the terminal. With `--json`, legacy join hides terminal input and suppresses the prompt. Pairing requires terminal output in the
 default output mode.
 
 On an enrolled machine, join shows the previous server and, when it can
