@@ -4,7 +4,7 @@
 
 - [ ] 1.1 Capture the canonical pane and foreground with the Herdr kernel peer stamp from the same connection. Store the original stamp in the bounded history. Reject a Herdr swap between reads even when the pane ID matches.
 - [ ] 1.2 Verify local CLI ancestry and the current registration, including a markerless call with one match. Recheck the peer, pane, Claude generation and binding before sending. Refuse a same-process binding switch that could transfer the seat to another conversation.
-- [ ] 1.3 Distinguish alive, ended and unknown on macOS and Linux. Require exit for all matching recorded launches. Cover a live older match and an ambiguous OS lookup so neither can retire a live seat.
+- [ ] 1.3 Distinguish alive, ended and unknown on macOS and Linux. Require exit for all matching recorded launches. Cover a live older match, an ambiguous OS lookup and eviction of a live match while an ended match remains.
 
 ## 2. Recover one placement and report its outcome
 

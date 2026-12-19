@@ -70,6 +70,12 @@ OS user, Herdr instance, canonical pane and binding in the current
 authenticated Worker's local history. Require at least one matching launch and positive exit for every match. Checking only the newest launch
 could displace an older live Claude that used the same binding.
 
+Before evicting a launch, verify that its process generation ended.
+Eviction without positive exit marks the Worker's reconnect history
+incomplete for the life of that Worker process. Treat old process
+status as unknown when that history is incomplete, even if every
+remaining match has ended.
+
 A Server reconnect can use the same Worker process's retained history.
 The Server needs the old Ledger placement and the new connection's
 current revision. It does not require an old observation on either
@@ -142,8 +148,8 @@ even if the pane was repurposed for different work. It would inherit
 private Messages, Reports and open Tasks, and a coordinator successor
 could direct the Team. Treat reuse of a seated pane as a transfer of
 that local authority after the old process exits. The product tells
-operators to use a different pane for unrelated work. There is no
-conversation-purpose check or extra confirmation in this design.
+operators to use a different pane for unrelated work. A markerless request made after a same-process switch but before the
+first check follows the currently verified conversation in that pane.
 Enrolled Node, OS user, live Herdr peer, canonical pane, exact caller
 ancestry and positive process exit limit the transfer to that
 deliberately chosen boundary. Worker enrollment by itself grants no

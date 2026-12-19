@@ -53,6 +53,11 @@ the same Node and canonical pane.
 - **WHEN** the same Worker process retains the qualifying history and reports the verified destination on its new authenticated connection
 - **THEN** recovery can use that history without a Server observation of the old binding on either connection
 
+#### Scenario: An older live launch was evicted
+
+- **WHEN** eviction removes a launch without positive exit evidence while a later matching launch that ended remains recorded
+- **THEN** the Worker treats its reconnect history as incomplete and refuses the move as unknown, directing the caller to authorized manual recovery
+
 #### Scenario: The evidence changes during the write
 
 - **WHEN** the enrollment, current Worker connection generation, source placement Event or destination revision changes before commit
