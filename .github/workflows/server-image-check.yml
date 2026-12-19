@@ -109,7 +109,7 @@ jobs:
           # These inputs are short-lived fixtures on the hosted runner.
           db_password=$(openssl rand -hex 24)
           bootstrap=$(openssl rand -hex 32)
-          mkdir -m 0700 "$fixture/admin" "$fixture/state"
+          mkdir -m 0700 "$fixture/state"
           sh .config/localhost-tls.sh "$fixture"
           cat > "$fixture/server.toml" <<TOML
           database_url = "postgres://postgres:$db_password@azami-smoke-db/postgres"
@@ -123,7 +123,7 @@ jobs:
           bootstrap_sha256 = "$bootstrap"
           TOML
           chmod 0600 "$fixture/server.toml"
-          sudo chown 10001:10001 "$fixture/ca.pem" "$fixture/cert.pem" "$fixture/key.pem" "$fixture/server.toml" "$fixture/admin" "$fixture/state"
+          sudo chown 10001:10001 "$fixture/ca.pem" "$fixture/cert.pem" "$fixture/key.pem" "$fixture/server.toml" "$fixture/state"
           chmod 0755 "$fixture"
 
           docker network create azami-smoke
@@ -141,7 +141,7 @@ jobs:
           docker run -d --name azami-smoke-api --network azami-smoke \
             --env AZAMI_CONFIG=/fixture/server.toml --env PORT=8320 \
             --mount "type=bind,source=$fixture,target=/fixture,readonly" \
-            --mount "type=bind,source=$fixture/admin,target=/fixture/admin" \
+            --tmpfs /fixture/admin:uid=10001,gid=10001,mode=0700 \
             --mount "type=bind,source=$fixture/state,target=/fixture/state" \
             --publish 127.0.0.1::8320 azami-server:checked
 
