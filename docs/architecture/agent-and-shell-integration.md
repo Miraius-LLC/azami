@@ -55,6 +55,7 @@ for the command conventions and [Delivery receipt hooks](#delivery-receipt-hooks
 for installation and removal.
 
 [First-run setup](#first-run-setup) installs agent skills and hooks.
+Owned Codex conversations have the task tools described below. General-purpose
 MCP tools and registration are deferred. See the
 [MCP specification](../../openspec/changes/define-mcp-tools/specs/mcp-tools/spec.md)
 and the [plugin installation and update lifecycle](../adr/0006-plugins.md#installation-and-updates).
@@ -62,15 +63,17 @@ and the [plugin installation and update lifecycle](../adr/0006-plugins.md#instal
 ### Manual Tasks in an owned Codex conversation
 
 On Linux, macOS, and Windows, run `azami agent run codex` in a dedicated
-Herdr pane with a connected, enrolled Worker. On Windows, run
-`azami worker start` in a separate pane in the same Herdr session. After the pane
-reports that the conversation is ready, use the Formation picker from a
-separate coordinator seat on Linux or macOS to seat it as a Member.
+Herdr pane with a connected, enrolled Worker. On Windows 11 x64, run
+`azami worker start` as a standard user in a separate pane in the same Herdr
+session. When the pane reports that the conversation is ready, use the
+Formation picker from a separate coordinator seat on Linux or macOS to
+seat it as a Member.
 
 The conversation can list its assigned Tasks and submit a Result through
 its two tools. The coordinator reads the Result and closes the Task from
-their seat. Ask for the tools from within the conversation. Tasks for this
-pane are handled manually.
+their seat. Ask for the tools from within the conversation. This pane uses
+manual Task handling. Automatic Delivery and turn-start Receipts remain
+outside this workflow.
 
 If the pane has more than one Member placement, launch it with
 `azami agent run codex --team TEAM-ID --member MEMBER-ID` and seat that

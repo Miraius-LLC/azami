@@ -15,10 +15,10 @@ The [release roadmap](docs/roadmap/v0-0-3.md) gives the scope and order.
 2. [ ] Finish a Task across machines. Close when a coordinator sends work,
    reads the Result, and closes the Task, with the matching Delivery and
    Receipt visible. Use the [cross-machine acceptance procedure](docs/adr/0007-phase-1-scope-and-central-server.md#phase-1-acceptance)
-   for eligible native routes. Also qualify Task list and Result through
-   owned Windows Codex, macOS Codex, and macOS Antigravity before release.
-   Close when the [owned Member checks](openspec/changes/own-member-sessions/tasks.md)
-   and stock Codex migration pass.
+   for eligible native routes. Manual Task listing and Results through
+   owned Codex have passed in isolated checks on Windows, macOS, and Linux.
+   The macOS Antigravity workflow, stock Codex migration, and installed
+   Windows acceptance remain in the release work below.
 3. [ ] Replace the Server and the live Worker separately during normal work.
    Close when the [Server replacement trial](docs/experiments/server/develop-server-swap.md)
    and [Worker activation and recovery checks](openspec/changes/converge-local-installations/tasks.md#2-stage-2-activation-and-recovery)
@@ -33,12 +33,16 @@ The [release roadmap](docs/roadmap/v0-0-3.md) gives the scope and order.
 
 ### Release work
 
-- [ ] Close when a standard Windows user can install Azami through WinGet and complete a Member Task with the native Worker.
+- [ ] Finish Windows acceptance for a standard user. Verify a complete
+  session with public TLS roots and that signing out and back in preserves
+  the Node. Run the installed Member workflow, upgrade, and uninstall checks
+  on the exact package to publish through WinGet.
   [Windows Worker checks](openspec/changes/support-native-windows-worker/tasks.md) · [ADR 0016](docs/adr/0016-native-windows-worker.md)
 - [ ] Close when a macOS Antigravity Member can list Tasks and submit a Result from an Azami-owned conversation.
   [Antigravity checks](openspec/changes/support-antigravity-manual-members/tasks.md) · [Owned Member checks](openspec/changes/own-member-sessions/tasks.md)
-- [ ] Close when Codex Members use Azami-owned conversations on macOS and Windows and stock Codex seats are retired.
-  [Owned Member checks](openspec/changes/own-member-sessions/tasks.md) · [ADR 0017](docs/adr/0017-own-member-sessions.md)
+- [ ] Retire stock Codex seating after the capability transition and
+  mixed-Node deferral checks pass and the release guidance is ready.
+  [Owned Member stage 3](openspec/changes/own-member-sessions/tasks.md#3-retire-the-stock-codex-path-and-qualify-the-release) · [ADR 0017](docs/adr/0017-own-member-sessions.md)
 - [ ] Close when the [fresh-Ledger release cutover](docs/operations/upgrade-v0-0-3.md) verifies the new destination, matching builds, and code enrollment on the new origin.
 - [ ] Close when the [local compatibility cleanup](docs/reviews/compat-cleanup-stage-2-plan.md#retain-and-why) can retire old Delivery markers, managed Worker host/child protocols, hook execution, and service definitions after draining old Workers and pending Receipts.
 - [ ] Close when existing unversioned global TOML is migrated with the same effective settings and unmigrated files receive an actionable diagnostic. See [configuration migration](docs/configuration.md#migrate-unversioned-global-toml).
