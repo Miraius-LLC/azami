@@ -1265,6 +1265,7 @@ pub(super) async fn contexts(
         run: scoped_team.clone(),
         as_member: selector.as_member,
     };
+    let recipients_only = matches!(intent, Intent::MemberList) && team.is_some();
     let request = match intent {
         Intent::TaskList { cursor, open_only } => {
             WireCommand::from(azami_client::ReadInboxRequest {
@@ -1279,7 +1280,7 @@ pub(super) async fn contexts(
         Intent::MemberShow | Intent::MemberList | Intent::TeamShow => {
             WireCommand::from(azami_client::ReadRunStatusRequest {
                 run_id: scoped_team,
-                message_recipients_only: matches!(intent, Intent::MemberList) && team.is_some(),
+                message_recipients_only: recipients_only,
                 ..Default::default()
             })
         }
@@ -1311,7 +1312,7 @@ pub(super) async fn contexts(
                 .contexts
                 .iter()
                 .zip(&actors)
-                .all(|(status, actor)| status.run_id == actor.run) =>
+                .all(|(status, actor)| status_matches_context(status, actor, recipients_only)) =>
         {
             ContextViews::Status(statuses.contexts)
         }
@@ -1325,6 +1326,49 @@ pub(super) async fn contexts(
         views,
         origin,
     })
+}
+
+fn status_matches_context(
+    status: &azami_client::ReadRunStatusResponse,
+    actor: &MemberArgs,
+    recipients_only: bool,
+) -> bool {
+    status.run_id == actor.run
+        && if recipients_only {
+            status.message_recipients.is_set()
+        } else {
+            status.member_overview.is_set()
+        }
+}
+
+#[cfg(test)]
+#[test]
+fn shared_status_requires_the_projection_for_the_prepared_context() {
+    let actor = MemberArgs {
+        run: "run:fixture".into(),
+        as_member: "member-fixture".into(),
+    };
+    let mut status = azami_client::ReadRunStatusResponse {
+        run_id: actor.run.clone(),
+        ..Default::default()
+    };
+    assert!(!status_matches_context(&status, &actor, false));
+    assert!(!status_matches_context(&status, &actor, true));
+
+    status.member_overview = Some(azami_client::RunMemberOverview {
+        scope: "none".into(),
+        ..Default::default()
+    })
+    .into();
+    assert!(status_matches_context(&status, &actor, false));
+    assert!(!status_matches_context(&status, &actor, true));
+
+    status.member_overview = None.into();
+    status.message_recipients = Some(Default::default()).into();
+    assert!(status_matches_context(&status, &actor, true));
+    assert!(!status_matches_context(&status, &actor, false));
+    status.run_id = "run:other".into();
+    assert!(!status_matches_context(&status, &actor, true));
 }
 
 pub(super) async fn wait_reader(

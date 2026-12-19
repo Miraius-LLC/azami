@@ -416,6 +416,7 @@ enum RpcFault {
     Interrupted,
     LostCommittedReply,
     LostCommittedRefusal,
+    StatusWithoutOverview,
 }
 
 #[derive(Clone, Copy)]
@@ -639,6 +640,35 @@ impl RpcTrace {
                                     );
                                 }
                                 front_write.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/proto\r\nContent-Length: 2\r\nConnection: close\r\n\r\n\x00").await?;
+                            }
+                            Some(RpcFault::StatusWithoutOverview) => {
+                                use azami_protocol::azami::v1::{
+                                    ExecuteFormationEntryResponse, FormationEntryStatuses,
+                                    execute_formation_entry_response::Result as Reply,
+                                };
+                                let body = connectrpc::codec::encode_proto(
+                                    &ExecuteFormationEntryResponse {
+                                        result: Some(Reply::Statuses(Box::new(
+                                            FormationEntryStatuses {
+                                                contexts: vec![
+                                                    azami_client::ReadRunStatusResponse {
+                                                        run_id: TEAM.into(),
+                                                        ..Default::default()
+                                                    },
+                                                ],
+                                                ..Default::default()
+                                            },
+                                        ))),
+                                        ..Default::default()
+                                    },
+                                )
+                                .unwrap();
+                                let header = format!(
+                                    "HTTP/1.1 200 OK\r\nContent-Type: application/proto\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                                    body.len()
+                                );
+                                front_write.write_all(header.as_bytes()).await?;
+                                front_write.write_all(&body).await?;
                             }
                             Some(RpcFault::Refuse(Refusal { status, message })) => {
                                 let (label, code) = match status {
@@ -1632,6 +1662,26 @@ async fn check_seated_lists(database: Option<&str>) {
         .map(|row| row["member_id"].as_str().unwrap())
         .collect::<Vec<_>>();
     assert_eq!(ids, ["leader", "reviewer"]);
+
+    for args in [
+        &["team", "show", "--team", TEAM][..],
+        &["member", "list"][..],
+    ] {
+        trace.take_all();
+        let value = successful_member(&fixture, binary, PANE, args, None).await;
+        assert_eq!(
+            value["result"]["contexts"][0]["result"]["member_overview"]["scope"],
+            "run"
+        );
+        assert_eq!(trace.take_all(), [PREPARE_ENTRY, EXECUTE_ENTRY]);
+
+        trace.refuse_after(EXECUTE_ENTRY, RpcFault::StatusWithoutOverview, false, 0);
+        let (exit, report) = fixture.invoke_from(binary, PANE, args, None, false).await;
+        assert_eq!(exit.code(), Some(13), "{report}");
+        assert_eq!(report["code"], "client_protocol_incompatible");
+        assert!(report.get("result").is_none());
+        assert_eq!(trace.take_all(), [PREPARE_ENTRY, EXECUTE_ENTRY]);
+    }
 
     for args in [
         vec!["team", "list", "--page-token", "invalid"],
