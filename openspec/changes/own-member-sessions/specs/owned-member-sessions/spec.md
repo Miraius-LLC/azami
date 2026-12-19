@@ -37,22 +37,24 @@ Herdr pane SHALL provide the terminal for user interaction.
 
 ### Requirement: Limit the owned conversation to manual Task operations
 
-Azami SHALL expose only Task listing and Result submission as Member
-operations through the verified launch's local channel. The Worker SHALL
-retain its bearer. The provider SHALL receive neither a Worker nor an
-Operator bearer. The existing Member preparation, placement, transaction
-and Command ID contracts SHALL apply.
+Azami SHALL expose only Task list and Result write for one Server,
+Team, Member and placement fixed by existing authorized seat selection.
+It SHALL return assigned Tasks only and recheck assignment and
+placement in the Result transaction. The launch reference SHALL be
+private, revocable and omitted from logs and history. The provider
+SHALL receive no Worker or Operator bearer.
 
 #### Scenario: Complete a Task manually
 
 - **GIVEN** a coordinator has seated the live owned conversation and assigned a Task
 - **WHEN** the user directs the Member to list Tasks and explicitly write a Result
-- **THEN** the Member uses the authorized seat and the coordinator can read the Result and close the Task
+- **THEN** the Member uses the authorized seat and the coordinator can read the Result and close the Task from a separate supported seat
 
 #### Scenario: A tool request exceeds the launch scope
 
-- **WHEN** the conversation requests another Member operation or supplies its own credential, actor or launch identity
-- **THEN** Azami refuses before dispatch and grants no other authority
+- **WHEN** a pane has multiple seats and no authorized selection, or the conversation requests outside its fixed scope or submits a Result for a reassigned Task
+- **THEN** Azami refuses at selection, dispatch or transactional authorization as applicable and exposes no unrelated Task or Result effect
+- **AND** the launch tools confer no authority on a general CLI invocation
 
 #### Scenario: A submitted Result has an unknown outcome
 

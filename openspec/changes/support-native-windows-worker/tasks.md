@@ -35,8 +35,8 @@
   an earlier read across two logons of the same account. Verify refusal
   of live endpoints from a different logon and from a different user,
   plus a stale generation, reused ID, adjacent pane and relogon. Test the
-  common disconnect checks and the Windows manual Worker's deferral before
-  reserve. Exercise missing capabilities and supported peer versions without
+  common disconnect checks, positive ownership capability and the Windows
+  manual Worker's deferral before reserve. Exercise missing capabilities and supported peer versions without
   unsafe fallback. Preserve eligible native Delivery on macOS and Linux.
 - [ ] 2.3 Enroll from an empty standard-user profile. Use another terminal
   for the coordinator. Seat the owned conversation with the picker, create

@@ -104,8 +104,10 @@ logon. A saved Worker bearer remains scoped to the account and origin.
 
 Run stale launch, replacement, adjacent pane, relogon and disconnection
 checks using the shared Member authorization contract. Keep the
-foreground Worker's generation and observation capabilities. The manual
-Windows Worker omits automatic offer, input and Receipt capabilities.
+foreground Worker's generation and observation capabilities. For an
+owned seat also require the common positive owned-launch capability.
+The manual Windows Worker omits automatic offer, input and Receipt
+capabilities.
 The Server retains Tasks and defers with the existing Worker
 incompatibility before offer reservation. Verify the standard-user
 Task-to-Result workflow with a separate coordinator and no Receipt hook.
@@ -133,7 +135,7 @@ Mixed-version acceptance does not qualify a cross-cutover deployment.
 | --- | --- |
 | Windows code join or resume against a Server | Require `auth.code-enrollment` over HTTPS and `worker.enrollment-inspection` to verify the Worker enrollment before local promotion. If either is missing, stop after non-mutating capability discovery, before Start, Resume, Complete or persisting a new pending attempt. Preserve the existing pending record, saved origin and credentials. Return `code_enrollment_unsupported` for missing code enrollment and `client_protocol_incompatible` for missing inspection (both exit 13, `retry_safe: false`). |
 | Stage 1 Windows foreground Worker against a Server | Require `worker.connection-generation` before opening a generation. Maintain its heartbeat without advertising observation, delivery, input or Receipt capabilities. An incompatible Server returns `client_protocol_incompatible` (13, `retry_safe: false`) before opening the generation. |
-| Stage 2 Windows Worker and seated CLI against a Server | Require `worker.connection-generation` and `worker.observations` for Worker readiness. Require `auth.member-credential` and `formation.shared-entry-v1` for the Member flow, plus `worker.member_identity` when using Member discovery. If the required feature is absent, return `client_protocol_incompatible` (13, `retry_safe: false`) for that operation. Check support with non-mutating negotiation before opening a Worker generation. No generation, observation or Delivery subscription is started on an unsupported Worker path. No Member preparation, command execution, or mutation is dispatched for an unsupported Member operation. Use only a non-mutating handshake or discovery to establish support. No fallback to legacy pairing, Operator authority, or a legacy mutation path. |
+| Stage 2 Windows Worker and seated CLI against a Server | Require `worker.connection-generation`, `worker.observations` and the common owned-launch capability for Worker seat readiness. Require `auth.member-credential` and `formation.shared-entry-v1` for the Member flow, plus `worker.member_identity` when using Member discovery. If the required feature is absent, return `client_protocol_incompatible` (13, `retry_safe: false`) for that operation. Check support with non-mutating negotiation before opening a Worker generation. No generation, observation or Delivery subscription is started on an unsupported Worker path. No Member preparation, command execution, or mutation is dispatched for an unsupported Member operation. Use only a non-mutating handshake or discovery to establish support. No fallback to legacy pairing, Operator authority, or a legacy mutation path. |
 | Older Windows CLI with a compatible Server | It retains its early protected-state refusals. Upgrading the Server alone cannot enable Windows join or seated commands in that CLI. No migration of local credentials is triggered by a rejected command. |
 | Older coordinator with a compatible Server and manual Windows Worker | If it supports the existing seating, Task and Report operations, it can seat the Member, create the Task, then read the Result and close it. It may show generic unavailability for automatic Delivery. It must not require a Receipt for manual completion. Document the manual path. If its required RPC or capability is absent, use the existing compatibility failure before mutation and use a compatible coordinator. |
 

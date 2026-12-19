@@ -2,25 +2,32 @@
 
 ### Requirement: Authorize Codex Members only through an owned launch
 
-On every operating system, Azami SHALL grant Codex Member authority only
-through an Azami-owned launch. Current Member checks SHALL use the launch's
-verified observation and placement, including when the caller supplies an
-explicit selector. A stock Codex terminal SHALL have no Member read or
-write access.
+Azami SHALL authorize Codex Members only with positive owned-launch
+evidence from an enrolled Worker that negotiated ownership. The Server
+SHALL verify the current Worker generation, pane, launch identity,
+provider kind, revision and placement. This applies to legacy as well
+as current Member entry points.
+
+#### Scenario: An older Worker is still active
+
+- **WHEN** activation finds an older Worker generation able to publish terminal observations or exercise Delivery authority without negotiating ownership
+- **THEN** activation stays blocked until that generation and its authority are retired
+- **AND** its later reconnection cannot reestablish that authority
 
 #### Scenario: A stock Codex seat still exists at activation
 
-- **WHEN** an independently launched Codex TUI has a saved seat or reports an old session through a hook
-- **THEN** Azami refuses Member operations and does not select it for a new seat
-- **AND** the user's existing terminal and conversation stay available for ordinary use
+- **WHEN** an old CLI, an issued legacy credential, a saved placement, or a late observation or hook presents an independently launched Codex session
+- **THEN** the Server refuses explicit seating or recovery to that target, credential issuance and use, Prepare, Execute and direct Member operations
+- **AND** the user can continue ordinary work in the provider TUI
 
-### Requirement: Invalidate the exact launch at the authorization boundary
+### Requirement: Order attachment withdrawal and final authorization
 
-The opaque seat identity SHALL include a nonreusable launch generation.
-Exit, replacement or loss of the verified connection SHALL invalidate
-that launch. Azami SHALL check it after Prepare, before local dispatch
-and before returning protected Task data. The Server SHALL use current
-observation and placement at Ledger write admission.
+The seat identity SHALL include a nonreusable launch generation. Exit,
+replacement or loss of the verified connection SHALL invalidate it. The
+Server SHALL order withdrawal, protected response release and Result
+commit at the same per-Node gate. The final write guard SHALL cover
+completion or a determined unknown outcome. Pending withdrawal SHALL
+bar subsequent admission for that attachment.
 
 #### Scenario: The same native ID appears again
 
@@ -30,11 +37,18 @@ observation and placement at Ledger write admission.
 #### Scenario: A prepared Member loses the connection
 
 - **GIVEN** a read or Result was prepared for a launch
-- **WHEN** the launch is lost before the client returns the read or sends Execute
-- **THEN** no Task content reaches the caller and no Result Execute is dispatched by the invalidated launch
+- **WHEN** the launch is lost before the client releases a read response or sends Execute
+- **THEN** buffered Task content is withheld and no new Result Execute is dispatched by that launch
+- **AND** the local check applies after Prepare, before dispatch and before delivering buffered tool responses
 
-#### Scenario: Withdrawal wins before write admission
+#### Scenario: Withdrawal wins before write commit
 
-- **GIVEN** a Result Execute was sent and is waiting to be admitted inside the Ledger write
-- **WHEN** the Server observes the launch withdrawal before admission
-- **THEN** admission rejects it and the Ledger records no Report or command effect
+- **GIVEN** a Result Execute reached the Server and its write transaction has checked the current attachment, placement and authorization
+- **WHEN** the Server orders withdrawal before the final commit decision
+- **THEN** the transaction rolls back and the Ledger contains no Report body, Event or command result from that attempt
+
+#### Scenario: The write wins before withdrawal
+
+- **WHEN** a Result reaches final authorization and starts COMMIT first
+- **THEN** the Server preserves at most one effect under the original Command ID or reports an unknown outcome if it cannot confirm completion
+- **AND** no later admission under the withdrawn attachment succeeds
