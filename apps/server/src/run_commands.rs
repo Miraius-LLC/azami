@@ -1381,7 +1381,7 @@ fn run_epoch_ms(time: SystemTime) -> Result<i64, ConnectError> {
 fn authorization_error(error: RunAuthorizationError) -> ConnectError {
     match error {
         RunAuthorizationError::Denied => {
-            ConnectError::permission_denied("The caller cannot perform this Run operation")
+            ConnectError::permission_denied("The caller cannot perform this Team operation")
         }
         RunAuthorizationError::RunEnded => ledger_error(LedgerError::RunEnded),
         RunAuthorizationError::SourceFormationMismatch => {
@@ -1391,7 +1391,7 @@ fn authorization_error(error: RunAuthorizationError) -> ConnectError {
 }
 
 fn run_not_found() -> ConnectError {
-    ConnectError::not_found("The Run does not exist")
+    ConnectError::not_found("The Team does not exist")
 }
 
 fn load_error(error: LoadRunError) -> ConnectError {
@@ -1401,7 +1401,7 @@ fn load_error(error: LoadRunError) -> ConnectError {
     match error {
         LoadRunError::Authorization(error) => authorization_error(error),
         LoadRunError::Ledger(error) => ledger_error(error),
-        LoadRunError::InvalidHistory(_) => ConnectError::internal("The Run could not be loaded"),
+        LoadRunError::InvalidHistory(_) => ConnectError::internal("The Team could not be loaded"),
     }
 }
 
@@ -1504,7 +1504,7 @@ pub(crate) fn ledger_error(error: LedgerError) -> ConnectError {
         | LedgerError::EventKindUnavailable
         | LedgerError::SeatBindingChanged
         | LedgerError::TargetSessionIneligible => ConnectError::failed_precondition(error.code()),
-        _ => ConnectError::internal("The Run operation could not be recorded"),
+        _ => ConnectError::internal("The Team operation could not be recorded"),
     }
 }
 
