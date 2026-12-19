@@ -40,6 +40,8 @@ pub struct Diagnostic {
     pub arguments: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub input_position: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub observation_stage: Option<&'static str>,
 }
 
 impl Diagnostic {
@@ -48,6 +50,7 @@ impl Diagnostic {
             reason,
             arguments: Vec::new(),
             input_position: None,
+            observation_stage: None,
         }
     }
 }
@@ -262,6 +265,7 @@ pub(crate) fn parse(
             reason,
             arguments,
             input_position: unknown.then_some(index).filter(|index| *index < args.len()),
+            observation_stage: None,
         },
         help: format!("{} --help", path.join(" ")),
         candidates,

@@ -244,7 +244,7 @@ async fn send(
         .await
         .map_err(|error| match error {
             Failure::MemberConnection(ClientError::MemberBinding(
-                azami_client::MemberBindingFailure::ObservationUnavailable,
+                azami_client::MemberBindingFailure::ObservationUnavailable(_),
             )) => error,
             Failure::MemberConnection(error) => write_failure(
                 MessageCallError::from_shared(error),
@@ -258,7 +258,7 @@ async fn send(
     let result = result.map_err(|error| match error {
         MessageCallError::Connection(
             error @ ClientError::MemberBinding(
-                azami_client::MemberBindingFailure::ObservationUnavailable,
+                azami_client::MemberBindingFailure::ObservationUnavailable(_),
             ),
         ) => Failure::MemberConnection(error).for_member(&actor),
         error => write_failure(error, &inspect, team_address, Some(&recovery)),
@@ -372,7 +372,7 @@ async fn shared_read(
 fn message_seat_failure(error: Failure) -> Failure {
     match error {
         Failure::MemberConnection(ClientError::MemberBinding(
-            azami_client::MemberBindingFailure::ObservationUnavailable,
+            azami_client::MemberBindingFailure::ObservationUnavailable(_),
         )) => error,
         Failure::MemberConnection(
             ClientError::MemberBinding(_) | ClientError::MemberCredentialRejected,
