@@ -1,0 +1,45 @@
+## Why
+
+Version 0.0.3 starts with a fresh Ledger and matching Server, Worker, and CLI
+builds. This cutover can replace manual credential transfer with approval-code
+enrollment. Before retiring the old inputs, Azami needs a server-local path
+for the first Operator and recovery, and Windows needs protected storage for
+code-enrolled Client credentials.
+
+## What Changes
+
+- Keep bootstrap authority on the Server host. It approves requests that
+  include Operator access and handles administrative recovery. A registered
+  Operator may approve a Worker-only request and revoke individual enrolled
+  Client credentials or Worker Nodes.
+- Store code-enrolled Operator and combined credentials on Windows using the
+  Credential Manager boundary already used by the native Worker.
+- Move ordinary commands, setup, the picker, and automation to stored
+  enrollment credentials. Replace the localhost pairing tutorial with HTTPS.
+- Retire legacy pairing and static Worker credentials, manual token input,
+  `AZAMI_TOKEN` selection, the two legacy rebind targets and their replay
+  encodings, and ordinary API access with bootstrap authority at the v0.0.3
+  cutover.
+
+## Capabilities
+
+### New Capabilities
+
+- `code-enrollment-only`: Define the enrollment authority boundary, Client
+  storage and selection, and acceptance on the fresh v0.0.3 Ledger.
+
+### Modified Capabilities
+
+- `worker-connection`: Keep approved Worker join, same-origin replacement,
+  recovery, and revocation while retiring manual pairing.
+- `cli-failures`: Direct users from retired credential inputs to enrollment
+  without exposing secret values.
+
+## Impact
+
+The change affects Server enrollment and authorization, shared clients,
+configuration, credential storage, CLI and diagnostics, setup, the picker,
+bindings, fixtures, and release documentation. The Ledger baseline refresh
+and this retirement ship in the same cutover. The prior Ledger, binaries,
+and configuration remain the rollback set. ADR 0003 records the one-time
+exception to consecutive-release retirement.
