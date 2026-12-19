@@ -122,8 +122,9 @@ async fn start_team(operator: &Client, pane: &azami_client::PickerPaneObservatio
 async fn append_task(storage: &Storage, team: &str, member: &str, index: usize) {
     let id = format!("{team}-task-{index}");
     let member = MemberId(member.into());
-    storage
-        .append_run_event(&NewLedgerEvent {
+    azami_storage::test_fixtures::seed_unkeyed_event(
+        storage,
+        &NewLedgerEvent {
             event_id: id.clone(),
             occurred_at: 2,
             source_at: None,
@@ -147,9 +148,10 @@ async fn append_task(storage: &Storage, team: &str, member: &str, index: usize) 
                     },
                 },
             },
-        })
-        .await
-        .unwrap();
+        },
+    )
+    .await
+    .unwrap();
 }
 
 async fn samples(
