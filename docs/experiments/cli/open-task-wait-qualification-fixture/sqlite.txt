@@ -1,0 +1,258 @@
+Linux 7.3.6-3-cachyos x86_64
+rustc 1.100.1 (20ddd0171 2026-11-25)
+4d26afbd3c97a4d7265ad5eafb0cdbe06ce1429582c32923156573a0ef2d676c
+a3668d2653d021baee88a9504c05e991180ed947c0d8054ae36066f021048ce3
+8
+AMD Ryzen 9 9955HX 16-Core Processor
+WATCH_CASE idle idle_warm_a a
+WATCH_SAMPLE idle explicit 6 18 165 1 3 0 1 12464477 10081536174
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 134 filtered out; finished in 10.50s
+WATCH_EXIT idle idle_warm_a 0
+WATCH_CASE idle idle_warm_b b
+WATCH_SAMPLE idle open 5 18 164 0 0 4 0 5426197 10064921363
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 134 filtered out; finished in 10.99s
+WATCH_EXIT idle idle_warm_b 0
+WATCH_CASE idle idle_aa_1_1 a
+WATCH_SAMPLE idle explicit 6 18 165 1 3 0 1 9289609 10072107823
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 134 filtered out; finished in 10.43s
+WATCH_EXIT idle idle_aa_1_1 0
+WATCH_CASE idle idle_aa_1_2 a
+WATCH_SAMPLE idle explicit 6 18 165 1 3 0 1 10949648 10078206104
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 134 filtered out; finished in 10.64s
+WATCH_EXIT idle idle_aa_1_2 0
+WATCH_CASE idle idle_ab_1_a a
+WATCH_SAMPLE idle explicit 6 18 165 1 3 0 1 12160167 10085369101
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 134 filtered out; finished in 10.63s
+WATCH_EXIT idle idle_ab_1_a 0
+WATCH_CASE idle idle_ab_1_b b
+WATCH_SAMPLE idle open 5 18 164 0 0 4 0 6398871 10105076454
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 134 filtered out; finished in 10.48s
+WATCH_EXIT idle idle_ab_1_b 0
+WATCH_CASE idle idle_aa_2_1 a
+WATCH_SAMPLE idle explicit 6 18 165 1 3 0 1 8426210 10069133642
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 134 filtered out; finished in 10.41s
+WATCH_EXIT idle idle_aa_2_1 0
+WATCH_CASE idle idle_aa_2_2 a
+WATCH_SAMPLE idle explicit 6 18 165 1 3 0 1 8339768 10073381837
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 134 filtered out; finished in 10.39s
+WATCH_EXIT idle idle_aa_2_2 0
+WATCH_CASE idle idle_ab_2_b b
+WATCH_SAMPLE idle open 5 18 164 0 0 4 0 6957528 10065359115
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 134 filtered out; finished in 10.39s
+WATCH_EXIT idle idle_ab_2_b 0
+WATCH_CASE idle idle_ab_2_a a
+WATCH_SAMPLE idle explicit 6 18 165 1 3 0 1 8484119 10079519995
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 134 filtered out; finished in 10.47s
+WATCH_EXIT idle idle_ab_2_a 0
+WATCH_CASE idle idle_aa_3_1 a
+WATCH_SAMPLE idle explicit 6 18 165 1 3 0 1 12994852 10071023305
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 134 filtered out; finished in 10.40s
+WATCH_EXIT idle idle_aa_3_1 0
+WATCH_CASE idle idle_aa_3_2 a
+WATCH_SAMPLE idle explicit 6 18 165 1 3 0 1 10348492 10080320920
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 134 filtered out; finished in 10.46s
+WATCH_EXIT idle idle_aa_3_2 0
+WATCH_CASE idle idle_ab_3_a a
+WATCH_SAMPLE idle explicit 6 18 165 1 3 0 1 11608824 10082492222
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 134 filtered out; finished in 10.43s
+WATCH_EXIT idle idle_ab_3_a 0
+WATCH_CASE idle idle_ab_3_b b
+WATCH_SAMPLE idle open 5 18 164 0 0 4 0 6265520 10069422112
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 134 filtered out; finished in 10.41s
+WATCH_EXIT idle idle_ab_3_b 0
+WATCH_CASE history history_warm_a a
+WATCH_SAMPLE history explicit 6 18 1701 1 3 0 1 27232523 147903019
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 134 filtered out; finished in 9.44s
+WATCH_EXIT history history_warm_a 0
+WATCH_CASE history history_warm_b b
+WATCH_SAMPLE history open 3 14 1134 0 0 2 0 18347110 125624930
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 134 filtered out; finished in 9.34s
+WATCH_EXIT history history_warm_b 0
+WATCH_CASE history history_aa_1_1 a
+WATCH_SAMPLE history explicit 6 18 1701 1 3 0 1 27946170 157127855
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 134 filtered out; finished in 9.59s
+WATCH_EXIT history history_aa_1_1 0
+WATCH_CASE history history_aa_1_2 a
+WATCH_SAMPLE history explicit 6 18 1701 1 3 0 1 27801637 144647236
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 134 filtered out; finished in 9.92s
+WATCH_EXIT history history_aa_1_2 0
+WATCH_CASE history history_ab_1_a a
+WATCH_SAMPLE history explicit 6 18 1701 1 3 0 1 28197570 147173801
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 134 filtered out; finished in 9.10s
+WATCH_EXIT history history_ab_1_a 0
+WATCH_CASE history history_ab_1_b b
+WATCH_SAMPLE history open 3 14 1134 0 0 2 0 16891083 125209061
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 134 filtered out; finished in 8.85s
+WATCH_EXIT history history_ab_1_b 0
+WATCH_CASE history history_aa_2_1 a
+WATCH_SAMPLE history explicit 6 18 1701 1 3 0 1 25953595 141335340
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 134 filtered out; finished in 9.33s
+WATCH_EXIT history history_aa_2_1 0
+WATCH_CASE history history_aa_2_2 a
+WATCH_SAMPLE history explicit 6 18 1701 1 3 0 1 33870080 148729737
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 134 filtered out; finished in 9.00s
+WATCH_EXIT history history_aa_2_2 0
+WATCH_CASE history history_ab_2_b b
+WATCH_SAMPLE history open 3 14 1134 0 0 2 0 16488007 110113243
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 134 filtered out; finished in 9.02s
+WATCH_EXIT history history_ab_2_b 0
+WATCH_CASE history history_ab_2_a a
+WATCH_SAMPLE history explicit 6 18 1701 1 3 0 1 26576512 137440703
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 134 filtered out; finished in 10.07s
+WATCH_EXIT history history_ab_2_a 0
+WATCH_CASE history history_aa_3_1 a
+WATCH_SAMPLE history explicit 6 18 1701 1 3 0 1 30036116 140801521
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 134 filtered out; finished in 9.81s
+WATCH_EXIT history history_aa_3_1 0
+WATCH_CASE history history_aa_3_2 a
+WATCH_SAMPLE history explicit 6 18 1701 1 3 0 1 30047817 129448185
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 134 filtered out; finished in 9.36s
+WATCH_EXIT history history_aa_3_2 0
+WATCH_CASE history history_ab_3_a a
+WATCH_SAMPLE history explicit 6 18 1701 1 3 0 1 28784170 155210722
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 134 filtered out; finished in 9.82s
+WATCH_EXIT history history_ab_3_a 0
+WATCH_CASE history history_ab_3_b b
+WATCH_SAMPLE history open 3 14 1134 0 0 2 0 25431487 151294724
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 134 filtered out; finished in 10.19s
+WATCH_EXIT history history_ab_3_b 0
+WATCH_CASE mixed mixed_warm_a a
+WATCH_SAMPLE mixed explicit 17 64 986 1 14 0 1 11391587 646623419
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 134 filtered out; finished in 1.02s
+WATCH_EXIT mixed mixed_warm_a 0
+WATCH_CASE mixed mixed_warm_b b
+WATCH_SAMPLE mixed open 3 38 536 0 0 2 0 5597930 620388256
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 134 filtered out; finished in 0.98s
+WATCH_EXIT mixed mixed_warm_b 0
+WATCH_CASE mixed mixed_aa_1_1 a
+WATCH_SAMPLE mixed explicit 17 64 986 1 14 0 1 8327355 568834408
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 134 filtered out; finished in 0.89s
+WATCH_EXIT mixed mixed_aa_1_1 0
+WATCH_CASE mixed mixed_aa_1_2 a
+WATCH_SAMPLE mixed explicit 17 64 986 1 14 0 1 8348396 560625507
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 134 filtered out; finished in 0.89s
+WATCH_EXIT mixed mixed_aa_1_2 0
+WATCH_CASE mixed mixed_ab_1_a a
+WATCH_SAMPLE mixed explicit 17 64 986 1 14 0 1 9174011 572744295
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 134 filtered out; finished in 0.90s
+WATCH_EXIT mixed mixed_ab_1_a 0
+WATCH_CASE mixed mixed_ab_1_b b
+WATCH_SAMPLE mixed open 3 38 536 0 0 2 0 5972542 610327984
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 134 filtered out; finished in 0.94s
+WATCH_EXIT mixed mixed_ab_1_b 0
+WATCH_CASE mixed mixed_aa_2_1 a
+WATCH_SAMPLE mixed explicit 17 64 986 1 14 0 1 9864324 561750894
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 134 filtered out; finished in 0.88s
+WATCH_EXIT mixed mixed_aa_2_1 0
+WATCH_CASE mixed mixed_aa_2_2 a
+WATCH_SAMPLE mixed explicit 17 64 986 1 14 0 1 9523276 588915680
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 134 filtered out; finished in 0.90s
+WATCH_EXIT mixed mixed_aa_2_2 0
+WATCH_CASE mixed mixed_ab_2_b b
+WATCH_SAMPLE mixed open 3 38 536 0 0 2 0 7386873 619722439
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 134 filtered out; finished in 1.00s
+WATCH_EXIT mixed mixed_ab_2_b 0
+WATCH_CASE mixed mixed_ab_2_a a
+WATCH_SAMPLE mixed explicit 17 64 986 1 14 0 1 27974441 645544567
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 134 filtered out; finished in 0.99s
+WATCH_EXIT mixed mixed_ab_2_a 0
+WATCH_CASE mixed mixed_aa_3_1 a
+WATCH_SAMPLE mixed explicit 17 64 986 1 14 0 1 9497858 678169813
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 134 filtered out; finished in 1.09s
+WATCH_EXIT mixed mixed_aa_3_1 0
+WATCH_CASE mixed mixed_aa_3_2 a
+WATCH_SAMPLE mixed explicit 17 64 986 1 14 0 1 9359378 583095303
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 134 filtered out; finished in 0.94s
+WATCH_EXIT mixed mixed_aa_3_2 0
+WATCH_CASE mixed mixed_ab_3_a a
+WATCH_SAMPLE mixed explicit 17 64 986 1 14 0 1 8910218 570416473
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 134 filtered out; finished in 0.88s
+WATCH_EXIT mixed mixed_ab_3_a 0
+WATCH_CASE mixed mixed_ab_3_b b
+WATCH_SAMPLE mixed open 3 38 536 0 0 2 0 5879206 574997947
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 134 filtered out; finished in 0.90s
+WATCH_EXIT mixed mixed_ab_3_b 0
+WATCH_CASE fast fast_warm_a a
+WATCH_SAMPLE fast explicit 4 12 84 1 1 0 1 0 26327095
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 134 filtered out; finished in 0.36s
+WATCH_EXIT fast fast_warm_a 0
+WATCH_CASE fast fast_warm_b b
+WATCH_SAMPLE fast open 2 10 56 0 0 1 0 0 20936104
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 134 filtered out; finished in 0.38s
+WATCH_EXIT fast fast_warm_b 0
+WATCH_CASE fast fast_aa_1_1 a
+WATCH_SAMPLE fast explicit 4 12 84 1 1 0 1 0 22129579
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 134 filtered out; finished in 0.36s
+WATCH_EXIT fast fast_aa_1_1 0
+WATCH_CASE fast fast_aa_1_2 a
+WATCH_SAMPLE fast explicit 4 12 84 1 1 0 1 0 24732817
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 134 filtered out; finished in 0.36s
+WATCH_EXIT fast fast_aa_1_2 0
+WATCH_CASE fast fast_ab_1_a a
+WATCH_SAMPLE fast explicit 4 12 84 1 1 0 1 0 22135942
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 134 filtered out; finished in 0.37s
+WATCH_EXIT fast fast_ab_1_a 0
+WATCH_CASE fast fast_ab_1_b b
+WATCH_SAMPLE fast open 2 10 56 0 0 1 0 0 19001697
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 134 filtered out; finished in 0.36s
+WATCH_EXIT fast fast_ab_1_b 0
+WATCH_CASE fast fast_aa_2_1 a
+WATCH_SAMPLE fast explicit 4 12 84 1 1 0 1 0 26106421
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 134 filtered out; finished in 0.36s
+WATCH_EXIT fast fast_aa_2_1 0
+WATCH_CASE fast fast_aa_2_2 a
+WATCH_SAMPLE fast explicit 4 12 84 1 1 0 1 0 24506392
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 134 filtered out; finished in 0.38s
+WATCH_EXIT fast fast_aa_2_2 0
+WATCH_CASE fast fast_ab_2_b b
+WATCH_SAMPLE fast open 2 10 56 0 0 1 0 0 18953918
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 134 filtered out; finished in 0.37s
+WATCH_EXIT fast fast_ab_2_b 0
+WATCH_CASE fast fast_ab_2_a a
+WATCH_SAMPLE fast explicit 4 12 84 1 1 0 1 0 24489171
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 134 filtered out; finished in 0.37s
+WATCH_EXIT fast fast_ab_2_a 0
+WATCH_CASE fast fast_aa_3_1 a
+WATCH_SAMPLE fast explicit 4 12 84 1 1 0 1 0 24546568
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 134 filtered out; finished in 0.43s
+WATCH_EXIT fast fast_aa_3_1 0
+WATCH_CASE fast fast_aa_3_2 a
+WATCH_SAMPLE fast explicit 4 12 84 1 1 0 1 0 22652820
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 134 filtered out; finished in 0.36s
+WATCH_EXIT fast fast_aa_3_2 0
+WATCH_CASE fast fast_ab_3_a a
+WATCH_SAMPLE fast explicit 4 12 84 1 1 0 1 0 22551590
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 134 filtered out; finished in 0.36s
+WATCH_EXIT fast fast_ab_3_a 0
+WATCH_CASE fast fast_ab_3_b b
+WATCH_SAMPLE fast open 2 10 56 0 0 1 0 0 20777174
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 134 filtered out; finished in 0.36s
+WATCH_EXIT fast fast_ab_3_b 0
+WATCH_CASE drain drain_warm_a a
+WATCH_DRAIN 12849268 32
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 134 filtered out; finished in 1.06s
+WATCH_EXIT drain drain_warm_a 0
+WATCH_CASE drain drain_aa_1_1 a
+WATCH_DRAIN 15059240 32
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 134 filtered out; finished in 1.17s
+WATCH_EXIT drain drain_aa_1_1 0
+WATCH_CASE drain drain_aa_1_2 a
+WATCH_DRAIN 18223399 32
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 134 filtered out; finished in 1.04s
+WATCH_EXIT drain drain_aa_1_2 0
+WATCH_CASE drain drain_aa_2_1 a
+WATCH_DRAIN 20264333 32
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 134 filtered out; finished in 1.14s
+WATCH_EXIT drain drain_aa_2_1 0
+WATCH_CASE drain drain_aa_2_2 a
+WATCH_DRAIN 17961218 32
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 134 filtered out; finished in 1.01s
+WATCH_EXIT drain drain_aa_2_2 0
+WATCH_CASE drain drain_aa_3_1 a
+WATCH_DRAIN 27348058 32
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 134 filtered out; finished in 1.08s
+WATCH_EXIT drain drain_aa_3_1 0
+WATCH_CASE drain drain_aa_3_2 a
+WATCH_DRAIN 19032325 32
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 134 filtered out; finished in 1.03s
+WATCH_EXIT drain drain_aa_3_2 0
