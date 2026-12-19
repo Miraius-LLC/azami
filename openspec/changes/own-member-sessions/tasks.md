@@ -1,0 +1,77 @@
+# Tasks
+
+## 1. Qualify the launch
+
+- [ ] 1.1 Qualify the installed protocol versions in disposable panes.
+  On Windows 11 x64 as a standard user and on macOS, start Codex on stdio
+  and get the exact thread ID with zero prompts. On macOS do the same with
+  Antigravity ACP v1 and its session ID. Verify launch-scoped tool
+  registration for both providers and record the version and outcome.
+- [ ] 1.2 Exercise user input, response display, normal approval, refusal,
+  interruption and exit on all three combinations. Verify timeout, EOF, abrupt owner exit
+  and exit during approval cancel pending input and leave no launch-owned
+  children or live tool endpoint. Attempt a second conversation on the
+  same launch and require exit and fresh seating to change conversations.
+
+## 2. Integrate seating and authorization
+
+- [ ] 2.1 Connect the verified owner to Worker observation and picker.
+  Exclude the pane before the handshake and show its exact observation
+  and revision after it is ready. Reject an adjacent pane, replacement,
+  disconnect, late notification and the same provider ID in a fresh launch.
+  On Windows reject live endpoints from another logon of the same account
+  and from another user.
+- [ ] 2.2 On Windows Codex, macOS Codex and macOS Antigravity, verify that
+  the two tools register before input and expire with the launch. Verify
+  no long-lived bearer and no connection reference in logs or history.
+  Pin the authorized Server, Team, Member and placement. Test ambiguous
+  same-pane placements, another Team's Task, another Member's Task, and
+  reassignment between Prepare and Execute. Require assigned Tasks only
+  and zero out-of-scope Result effects. Retain the normal boundary for
+  general CLI commands. Select the Member with the picker and complete
+  Task list, Result, coordinator read and close.
+- [ ] 2.3 On all three combinations, pause a Task read after Prepare and
+  before response release. Lose the launch and withhold the buffered
+  result. Pause a Result after Prepare but before Execute, then lose
+  the launch and require zero Result RPCs and no Ledger change. Run
+  write-first and withdrawal-first at the shared final Server gate on
+  both SQLite and PostgreSQL. Pause with the write transaction open
+  before COMMIT for withdrawal-first and at COMMIT completion for
+  write-first. Assert respectively rollback with zero Report body,
+  Event and Command range, or one original effect and no subsequent
+  admission. Lose the commit response, reconcile only by original
+  Command ID, and verify no second effect. Cover replacement as well
+  as withdrawal and exercise the same gate with qualified Claude
+  attachment evidence in the Claude change.
+
+## 3. Retire the stock Codex path and qualify the release
+
+- [ ] 3.1 Verify that an old Worker paired with the new Server blocks
+  activation while it can present legacy terminal observations. Retire
+  its generation and prove it cannot reconnect into the enabled mode.
+  Exercise new and old CLIs, old credential issuance and use of an issued
+  credential, saved placements and explicit rebind or recovery, stale
+  observations, late hooks, and a different launch with the same native
+  ID. Require current owned evidence at picker, seating, placement
+  recovery, Prepare, Execute, Delivery and Receipt. Qualify on all
+  supported Codex platforms while preserving ordinary terminal work.
+- [ ] 3.2 Verify Windows deferral before offer reservation. On a mixed Node
+  exercise eligible Claude Code Task and Message traffic alongside manual
+  and retired stock targets. For ineligible new attempts require zero
+  permits, provider submissions and Receipts, including retry and recovery.
+  Verify valid late evidence for an already admitted old attempt is recorded
+  once on its original Ledger without reviving input or authority. Verify
+  capacity release and eligible Delivery and Receipts. Qualify normal Worker
+  replacement with owner continuity and no intervention. A separate
+  lost-continuity test requires withdrawal and explicit reseating. It
+  cannot pass the normal replacement release check.
+- [ ] 3.3 Qualify the macOS upgrade with pre-upgrade notice and runtime
+  status. State that the owned pane is Member-only, Tasks and
+  notifications do not arrive automatically, and the user asks for
+  Task list and Result in the owned pane. Use a separate supported
+  coordinator seat for read and close. Confirm the release decision on
+  automatic owned Delivery and document the chosen flow. Follow
+  [the Windows tasks](../support-native-windows-worker/tasks.md#3-publish-the-manual-workflow-through-winget)
+  for installed acceptance. Keep v0.0.3 gated on Windows Codex, macOS
+  Codex and macOS Antigravity. Run workspace, OpenSpec and docs checks on
+  the implementation candidate.

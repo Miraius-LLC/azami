@@ -5,8 +5,8 @@
 ## Context
 
 The native MSVC workspace checks cover shared CLI, RPC, and Ledger contracts.
-Windows still refuses operations that need protected Worker state or a verified
-seat. A Windows user should be able to accept a Task in a native Herdr seat,
+Approved-code enrollment and foreground Worker restart have landed. A
+Windows user should also be able to accept a Task in a native Herdr pane,
 write a Result, and have the coordinator close the Task.
 
 A Windows 11 trial with Herdr 0.9.5 and Codex CLI 0.179.0 linked injected test
@@ -19,8 +19,10 @@ the observed process and provider session.
 ## Decision
 
 Ship the manual workflow first for Windows 11 x64, a standard local user,
-native Herdr, one provider (Codex), and a foreground Worker. Reuse approved-code
-enrollment and the existing Member preparation and execution flow. Keep
+native Herdr, one provider (Codex), and a foreground Worker. Use the
+owned foreground Codex client in
+[ADR 0017](0017-own-member-sessions.md). Reuse approved-code enrollment
+and the existing Member preparation and execution flow. Keep
 automatic input and Delivery Receipts unavailable on this path. The Worker
 advertises connection generation and observations. The Server defers automatic
 delivery before reserving an offer. The coordinator
@@ -36,12 +38,10 @@ the OS-user trust boundary from
 [ADR 0003](0003-protocol-transport-and-auth.md). Processes run by one account
 remain within that account's trust boundary.
 
-Automatic input belongs to a separate change. It requires a route that
-verifies the intended live provider session as it applies the input. Prefer the existing Codex native
-route if it can address the already running TUI thread on Windows. A Herdr
-operation with an input-time check of the process and provider session is the
-alternative. Reuse the existing Delivery permit, recovery, and Receipt
-semantics. Hold uncertain outcomes for reconciliation.
+Automatic input is follow-up work on the owned conversation. It requires
+a live launch at input admission and the existing Delivery permit,
+recovery and Receipt guarantees. An independently launched Codex TUI
+cannot supply Member authority or receive automatic Delivery.
 
 Use the same release tag and source revision for the existing macOS and Linux
 archives and the Windows x64 ZIP. Qualify the final Windows package
@@ -55,12 +55,12 @@ is retained.
 
 ## Consequences
 
-The manual workflow can ship before upstream input work completes. It uses the
-current RPC, authorization and Ledger contracts. Standard-user validation on
-Windows is required because the initial pipe trial ran from an elevated SSH
-context. The live provider identity must survive the read-only feasibility
-check before seating and manual commands are enabled. Managed process
-lifecycle and additional platforms remain follow-up work.
+The manual workflow uses the current RPC, authorization and Ledger
+contracts. Standard-user validation covers pre-prompt thread identity,
+picker, user interaction, revocation and a Task-to-Result round trip.
+WinGet requires the same workflow through the installed build and the
+v0.0.3 gates in ADR 0017. Managed process supervision and additional
+platforms remain follow-up work.
 
 See the [implementation design](../../openspec/changes/support-native-windows-worker/design.md)
-for stage acceptance and the exact upstream acceptance criteria.
+for stage acceptance.
