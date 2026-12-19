@@ -2368,6 +2368,27 @@ async fn check_task_write_boundaries(database: Option<&str>) {
             if expected == 13 {
                 assert_eq!(outcome["code"], "client_protocol_incompatible");
             }
+            // The fixture Worker defers every issued Task. Wait for that
+            // background Event before comparing the complete Ledger history.
+            if kind != "create" || expected == 0 {
+                let target = format!("delivery:{id}");
+                timeout(Duration::from_secs(5), async {
+                    loop {
+                        if history(&storage).await.iter().any(|row| {
+                            matches!(
+                                &row.entry.event.transition,
+                                azami_formation::RunTransition::DeferDelivery { delivery, .. }
+                                    if delivery.0 == target
+                            )
+                        }) {
+                            break;
+                        }
+                        sleep(Duration::from_millis(20)).await;
+                    }
+                })
+                .await
+                .unwrap_or_else(|_| panic!("missing deferral for {target}"));
+            }
             if label == "execute-committed" {
                 let recorded = history(&storage).await;
                 let replay = successful_member(&fixture, binary, pane, &args, body).await;
