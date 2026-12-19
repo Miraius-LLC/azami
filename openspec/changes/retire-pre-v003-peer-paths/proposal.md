@@ -23,6 +23,11 @@ recorded evidence.
   reader active (K). Keep current event gates and decoding of records
   already written to the v0.0.3 baseline.
 
+- **BREAKING** Stop replaying Report v1 envelopes and the retired
+  unnamed Team, standalone seating, acknowledgement, and handover facts
+  on the v0.0.3 baseline (L2). Preserve the records written by the first
+  fresh-Ledger deployment.
+
 ## Capabilities
 
 ### Modified Capabilities
@@ -32,7 +37,7 @@ recorded evidence.
 - `run-member-status`: full status and scoped overview compatibility.
 - `worker-connection`: native input negotiation and Subscribe.
 - `message-delivery`: fenced offers, recovery, cancellation, and deferral.
-- `run-ledger`: seating intent acceptance and Delivery event writes.
+- `run-ledger`: seating intent acceptance, Delivery event writes, and baseline replay.
 
 ## Impact
 
@@ -47,7 +52,7 @@ old Member authentication discovery and legacy rebind targets.
 
 Keep the following as separate follow-up work: terminal markers and
 managed host/child compatibility (M1–M2), hook and service migration
-(M3–M4), unversioned global configuration migration (O), and old
-Report, seating, Delivery, and observation payload cleanup (L2–L3).
-Those changes need their own terminal drain, configuration migration,
-or inventory of records produced by current writers and retained Ledgers.
+(M3–M4), and unversioned global configuration migration (O). Those
+changes need their own terminal drain or configuration migration.
+Keep the Delivery and observation codecs that the first fresh-Ledger
+deployment can write (L3).

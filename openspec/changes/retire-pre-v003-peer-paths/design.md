@@ -94,18 +94,23 @@ Native input requires offers, input admission, and fenced reoffer
 support. A native route that calls Bind also requires Delivery Receipt
 capability, which the Bind RPC checks on the current generation.
 Recovery, cancellation notices, and payload-size handling check their
-own existing capabilities where used. Missing support on one route
-leaves the common stream and unrelated eligible routes available.
+own existing capabilities where used. Task reoffers require recovery
+capability for both the original Delivery and any successor. Missing support
+on one route leaves the common stream and unrelated eligible routes available.
 
 On Server-side incompatibility, keep the existing typed refusal or
 reasoned deferral and make no new native reservation or input-capable
 offer for that attempt. At the Worker offer boundary, discard a
 non-fenced or otherwise ineligible native offer before Bind,
 BeginDeliveryInput, or provider dispatch. No new admission is recorded.
-Keep the generation check and commit-before-input order for eligible
-offers. Recovery and valid late Receipt forwarding remain tied to the
-original attempt and Receipt ID, including after a Receipt-only reconnect
-without native input capability.
+Use a distinct fenced handoff action on the wire so the Worker can reject
+the historical handoff before requesting Bind. The Server emits the
+action after recording the fenced reservation. If the fenced reservation
+cannot be recorded, Task creation still leaves a Task for manual work.
+Input admission checks the persisted fence under the Ledger writer, and
+stored historical offers remain readable. Recovery and valid late Receipt
+forwarding remain tied to the original attempt and Receipt ID, including
+after a Receipt-only reconnect without native input capability.
 
 ### Keep reader gates and retire only old-reader write substitutions (K)
 
@@ -119,6 +124,39 @@ Keep simple deferral for current reasons that genuinely use it. Reopen
 retained Ledgers on both backends to check decoding of the shapes the
 baseline has already written. Retire codecs only in a separate change
 with writer and replay evidence.
+
+### Replay the first fresh Ledger without pre-baseline Report and seating codecs (L2)
+
+The December 20, 2026 cutover starts an empty SQLite 0020 or PostgreSQL
+0016 Ledger using Server build `5ad5c2d4` or later. No older Event rows
+are imported. Preserve that deployment's complete output set. Keep
+earlier Ledgers paired with their corresponding build for reading and
+rollback, as described in ADR 0013.
+
+Retire the standalone Report v1 envelope, unnamed Team starts
+(`run_started` and unnamed `run_started_with_communication`), the
+actorless `member_seated` event, standalone acknowledgements, and
+standalone handovers. Distinguish a current Member handover from a
+standalone handover through its recorded seating actor. Both use the
+same Event kind, version, and inner facts. Keep named starts, attributed
+seats, Report v2 with its existing facts format and retention behavior,
+seating v1 without an intent envelope, seating v3 with a digest, and
+Role-add batches. Keep the Delivery forms emitted by the first build,
+including unfenced reservations and simpler deferrals.
+
+Start the first build, let it become Ready on the empty target, and stop
+it cleanly before starting the candidate against that same Ledger. Reader
+registration can permanently activate a kind and version without writing a
+corresponding Event. Continue to advertise every pair the first build can
+activate, including the unnamed Team start pair. The replay boundary
+still rejects retired Event rows. Preserve the reader registration and
+activation history across replacement.
+
+Verify both backend replacements with the two actual Server builds,
+including enrolled creation, continuation rebind and their recorded
+outcomes. Check rejection of the retired and misattributed rows
+separately on current baselines. This change requires no migration or changes to
+SQLx migration history.
 
 ## Risks / Trade-offs
 

@@ -325,19 +325,13 @@ async fn seed_placement(
     binding: &SeatBinding,
     ended: bool,
 ) {
-    let first = include_str!("../../tests/fixtures/ledger-v1.jsonl")
-        .lines()
-        .next()
-        .unwrap();
-    let RunTransition::Start(start) = v1::decode(first).unwrap() else {
-        unreachable!()
-    };
+    let start = v1::fixture_start();
     let actor = SeatingActor::Operator {
         operator_id: owner.into(),
     };
     let mut transitions = vec![
         RunTransition::StartWithSeating {
-            name,
+            name: Some(name.unwrap_or_else(|| v1::fixture_team_name(id))),
             start,
             operator_id: owner.into(),
             communication_tag: None,
@@ -758,15 +752,7 @@ async fn member_entry_placement_contract(storage: &Storage, origin: &str, digest
         session_id: "coordinator-session".into(),
         ..binding.clone()
     };
-    let RunTransition::Start(mut start) = v1::decode(
-        include_str!("../../tests/fixtures/ledger-v1.jsonl")
-            .lines()
-            .next()
-            .unwrap(),
-    )
-    .unwrap() else {
-        unreachable!()
-    };
+    let mut start = v1::fixture_start();
     start
         .definition
         .roles
@@ -774,7 +760,7 @@ async fn member_entry_placement_contract(storage: &Storage, origin: &str, digest
 
     let initial = [
         RunTransition::StartWithSeating {
-            name: None,
+            name: Some(azami_formation::TeamName::parse("member-recovery").unwrap()),
             start,
             operator_id: "operator".into(),
             communication_tag: None,

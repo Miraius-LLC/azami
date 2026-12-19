@@ -101,15 +101,7 @@ async fn seed_team_seats(
     name: Option<TeamName>,
     seats: &[Seat],
 ) {
-    let RunTransition::Start(mut start) = v1::decode(
-        include_str!("../../../tests/fixtures/ledger-v1.jsonl")
-            .lines()
-            .next()
-            .unwrap(),
-    )
-    .unwrap() else {
-        unreachable!()
-    };
+    let mut start = v1::fixture_start();
     start.definition.roles = seats
         .iter()
         .map(|seat| azami_formation::Role {
@@ -139,7 +131,7 @@ async fn seed_team_seats(
         &entry(
             &start_id,
             RunTransition::StartWithSeating {
-                name,
+                name: Some(name.unwrap_or_else(|| v1::fixture_team_name(&team.0))),
                 start,
                 operator_id: owner.into(),
                 communication_tag: None,
@@ -2498,7 +2490,7 @@ async fn message_name_upgrade(storage: Storage, through: i64, naming: i64) {
     }
     assert_eq!(storage.read_run_events(&lead.team()).await.unwrap(), before);
     let current = replay_team(before).unwrap().unwrap().0;
-    assert!(current.name().is_none());
+    assert_eq!(current.name(), Some(&v1::fixture_team_name(&lead.team().0)));
     assert!(!current.is_ended());
 
     let _reader = storage.register_ledger_reader().await.unwrap();

@@ -84,9 +84,18 @@ fn reconnect_changes_transport_generation_and_preserves_receipt_identity() {
 
     let offer = Delivery {
         delivery_id: "delivery-1".to_owned(),
-        action: DeliveryAction::HandOff.into(),
+        action: DeliveryAction::FencedHandOff.into(),
         ..Default::default()
     };
+    assert_eq!(
+        roundtrip(&offer).action.as_known(),
+        Some(DeliveryAction::FencedHandOff)
+    );
+    let legacy = roundtrip(&Delivery {
+        action: DeliveryAction::HandOff.into(),
+        ..offer.clone()
+    });
+    assert_eq!(legacy.action.as_known(), Some(DeliveryAction::HandOff));
     let reconcile = roundtrip(&Delivery {
         action: DeliveryAction::Reconcile.into(),
         ..offer.clone()
