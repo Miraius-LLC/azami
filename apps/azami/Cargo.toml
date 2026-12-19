@@ -54,7 +54,7 @@ rustix = { version = "1", features = ["event", "fs", "net", "process", "termios"
 rustix = { version = "1", features = ["event", "pipe", "pty", "process"] }
 
 [target.'cfg(windows)'.dependencies]
-process-wrap = { version = "10.0.1", default-features = false, features = ["tokio1", "job-object", "kill-on-drop"] }
+process-wrap = { version = "11.1.0", default-features = false, features = ["tokio1", "job-object", "kill-on-drop"] }
 rpassword = "7.5.5"
 
 [dev-dependencies]
