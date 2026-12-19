@@ -827,80 +827,152 @@ async fn refused_selection_preserves_active_store_and_lost_replies_resume_once()
 #[test]
 fn windows_native_client_and_combined_enrollment_selects_credential_manager() {
     use azami_config::OsKeyring;
+    use core::mem::DropGuard;
 
-    struct Cleanup(Vec<CredentialTarget>);
-    impl Drop for Cleanup {
-        fn drop(&mut self) {
-            for target in &self.0 {
-                let _ = OsKeyring.forget(target);
-            }
-        }
-    }
+    const CHILD: &str = "AZAMI_TEST_NATIVE_CLIENT_PHASE";
+    const ORIGIN_ENV: &str = "AZAMI_TEST_NATIVE_CLIENT_ORIGIN";
+    const BOTH: &str = "AZAMI_TEST_NATIVE_CLIENT_BOTH";
 
-    for scopes in [Scopes::Operator, Scopes::Both] {
-        let fixture = tempfile::tempdir().unwrap();
-        let config = fixture.path().join("config/azami/config.toml");
+    if let Ok(phase) = std::env::var(CHILD) {
+        let origin = std::env::var(ORIGIN_ENV).unwrap();
+        let scopes = if std::env::var_os(BOTH).is_some() {
+            Scopes::Both
+        } else {
+            Scopes::Operator
+        };
+        let profile = std::path::PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap());
         let paths = Paths {
-            worker: Some(fixture.path().join("protected/worker-origin")),
-            config,
+            worker: crate::worker_origin_path(None, None),
+            config: profile.join("config/azami/config.toml"),
             environment: azami_config::Environment::default(),
             budget: 1_000,
             token: None,
         };
-        let pending = Pending::new(scopes, false, None).unwrap();
-        let origin = format!("https://{}.example.test", pending.start_id);
-        let _cleanup = Cleanup(
-            pending
-                .bearers()
-                .map(|(scope, _)| CredentialTarget::new(&origin, local_scope(scope)).unwrap())
-                .collect(),
-        );
-        let directory = fixture.path().join("credentials");
-        let store = CredentialStore::new(Some(directory.clone()), OsKeyring);
+        let store = CredentialStore::from_environment();
         let slot = store.lock_pending_enrollment(&origin).unwrap();
-        pending.save(&slot).unwrap();
         let local = LocalStores {
             store: &store,
             paths: &paths,
             origin: &origin,
             scopes,
         };
-        local.prepare(&pending).unwrap();
-        for (scope, _) in pending.bearers() {
-            assert!(local.active(local_scope(scope)).unwrap().is_none());
+        match phase.as_str() {
+            "save" => {
+                let pending = Pending::new(scopes, false, None).unwrap();
+                pending.save(&slot).unwrap();
+                local.prepare(&pending).unwrap();
+                for (scope, _) in pending.bearers() {
+                    assert!(local.active(local_scope(scope)).unwrap().is_none());
+                }
+                let client = pending.bearers().next().unwrap().1;
+                local.promote(CredentialScope::Client, client).unwrap();
+            }
+            "resume" => {
+                let resumed = load_pending(&slot).unwrap().unwrap();
+                let client = local.active(CredentialScope::Client).unwrap().unwrap();
+                assert_eq!(client.source, azami_config::CredentialSource::Keyring);
+                assert_eq!(
+                    client.secret.expose_secret(),
+                    resumed.bearers().next().unwrap().1.expose_secret()
+                );
+                for (scope, secret) in resumed.bearers() {
+                    let scope = local_scope(scope);
+                    local.promote(scope, secret.clone()).unwrap();
+                    let active = local.active(scope).unwrap().unwrap();
+                    assert_eq!(active.source, azami_config::CredentialSource::Keyring);
+                    assert_eq!(active.secret.expose_secret(), secret.expose_secret());
+                }
+                assert_eq!(
+                    paths.configured().unwrap().as_deref(),
+                    Some(origin.as_str())
+                );
+                if scopes.worker() {
+                    assert_eq!(
+                        azami_config::load_worker_origin(paths.worker().unwrap()).unwrap(),
+                        origin
+                    );
+                }
+                check_native_client_trust(&origin);
+                slot.clear().unwrap();
+                assert!(load_pending(&slot).unwrap().is_none());
+            }
+            _ => panic!("unknown enrollment fixture phase"),
         }
-        local
-            .promote(CredentialScope::Client, pending.bearers().next().unwrap().1)
-            .unwrap();
-        drop(slot);
+        return;
+    }
 
-        let reopened = CredentialStore::new(Some(directory), OsKeyring);
-        let slot = reopened.lock_pending_enrollment(&origin).unwrap();
-        let resumed = load_pending(&slot).unwrap().unwrap();
-        let local = LocalStores {
-            store: &reopened,
-            paths: &paths,
-            origin: &origin,
-            scopes,
-        };
-        for (scope, secret) in resumed.bearers() {
-            let scope = local_scope(scope);
-            local.promote(scope, secret.clone()).unwrap();
-            let active = local.active(scope).unwrap().unwrap();
-            assert_eq!(active.source, azami_config::CredentialSource::Keyring);
-            assert_eq!(active.secret.expose_secret(), secret.expose_secret());
-        }
-        assert_eq!(
-            paths.configured().unwrap().as_deref(),
-            Some(origin.as_str())
+    let local_app_data = std::env::var_os("LOCALAPPDATA").expect("Windows profile directory");
+    for scopes in [Scopes::Operator, Scopes::Both] {
+        let fixture = tempfile::Builder::new()
+            .prefix("azami-stage1-native-")
+            .tempdir_in(&local_app_data)
+            .unwrap();
+        let origin = format!(
+            "https://{}.example.test",
+            hex::encode(&random().unwrap()[..16])
         );
-        if scopes.worker() {
-            assert_eq!(
-                azami_config::load_worker_origin(paths.worker().unwrap()).unwrap(),
-                origin
+        let pending = Pending::new(scopes, false, None).unwrap();
+        let targets = DropGuard::new(
+            pending
+                .bearers()
+                .map(|(scope, _)| CredentialTarget::new(&origin, local_scope(scope)).unwrap())
+                .collect::<Vec<_>>(),
+            |targets| {
+                for target in &targets {
+                    let _ = OsKeyring.forget(target);
+                }
+            },
+        );
+        for target in targets.iter() {
+            assert!(OsKeyring.read(target).unwrap().is_none());
+        }
+        for phase in ["save", "resume"] {
+            let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+            child.args(["--exact", "code_enrollment::tests::windows_native_client_and_combined_enrollment_selects_credential_manager", "--test-threads=1"])
+                .env(CHILD, phase)
+                .env(ORIGIN_ENV, &origin)
+                .env("LOCALAPPDATA", fixture.path())
+                .env("XDG_CONFIG_HOME", fixture.path().join("config"))
+                .env_remove(BOTH);
+            if scopes.worker() {
+                child.env(BOTH, "1");
+            }
+            let output = child.output().unwrap();
+            assert!(
+                output.status.success(),
+                "{phase} {scopes:?}: {}{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
             );
         }
-        slot.clear().unwrap();
-        assert!(load_pending(&slot).unwrap().is_none());
+        for target in targets.iter() {
+            OsKeyring.forget(target).unwrap();
+            assert!(OsKeyring.read(target).unwrap().is_none());
+        }
+        fixture.close().unwrap();
     }
+}
+
+#[cfg(windows)]
+fn check_native_client_trust(origin: &str) {
+    let mut ca = rcgen::CertificateParams::default();
+    ca.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+    let key = rcgen::KeyPair::generate().unwrap();
+    let pem = ca.self_signed(&key).unwrap().pem().replace("\r\n", "\n");
+    let slot = azami_config::windows_worker_trust_path(origin).unwrap();
+    azami_config::save_worker_trust(&slot, pem.as_bytes()).unwrap();
+    assert_eq!(
+        azami_cli::provisioned_ca(origin).unwrap().unwrap().to_pem(),
+        pem
+    );
+    assert!(
+        azami_cli::provisioned_ca("https://unprovisioned.example.test")
+            .unwrap()
+            .is_none()
+    );
+    azami_config::save_worker_trust(&slot, b"invalid certificate").unwrap();
+    assert!(matches!(
+        azami_cli::provisioned_ca(origin),
+        Err(TrustFailure::Load)
+    ));
 }
