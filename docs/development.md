@@ -371,7 +371,7 @@ The command prints stage exits and a `result.json` path. The result contains
 HEAD, the observed dirty state, binary SHA-256, owned process IDs and cleanup
 results; it omits raw child output, credentials, codes, and verification phrases. Failed
 build output is withheld too: run the ordinary build separately for compiler
-diagnostics. Pairing uses a private PTY and stdin; Worker credentials remain in
+diagnostics. Code enrollment uses a private terminal; Worker credentials remain in
 the private data directory, never in command arguments. Treat the retained
 directory as secret and remove it when no longer needed. Do not publish its
 contents wholesale. Files are private to the current user, not protected from
