@@ -100,7 +100,7 @@
 
 ## 8. Recovery, cancellation, and size (H3)
 
-- [ ] 8.1 After H1, verify native recovery, cancellation, and oversized
+- [x] 8.1 After H1, verify native recovery, cancellation, and oversized
   behavior in a separate implementation branch from H2. Replace
   old-capability success tests with refusal where support is required.
   For missing route capability, assert no new native reservation,
