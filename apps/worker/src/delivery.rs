@@ -5917,12 +5917,18 @@ pub mod hook_receipts {
     #[serde(untagged, deny_unknown_fields)]
     enum HookWireReport<'a> {
         Receipt(#[serde(borrow)] HookReport<'a>),
-        Use { seat_use: HookUseReport },
+        Use {
+            seat_use: HookUseReport,
+        },
+        Reconnect {
+            reconnect: crate::reconnect::Request,
+        },
     }
 
     pub enum LocalHookReport {
         Receipt(Box<RecordDeliveryReceiptRequest>),
         Use(HookUseReport),
+        Reconnect(crate::reconnect::Request),
     }
 
     /// Why a framed receipt did not receive a durable acknowledgement.
@@ -6829,6 +6835,12 @@ pub mod hook_receipts {
         }
     }
 
+    pub(crate) fn local_caller_pid(stream: &UnixStream) -> Option<u32> {
+        is_same_user(stream, local_uid())
+            .then(|| hook_peer_pid(stream))
+            .flatten()
+    }
+
     fn hook_peer_pid(stream: &UnixStream) -> Option<u32> {
         #[cfg(target_os = "macos")]
         let pid =
@@ -6857,7 +6869,10 @@ pub mod hook_receipts {
             HookWireReport::Use { seat_use } if seat_use.valid() => {
                 Ok(LocalHookReport::Use(seat_use))
             }
-            HookWireReport::Use { .. } => Err(ReportReadError::Malformed),
+            HookWireReport::Reconnect { reconnect } if reconnect.valid() => {
+                Ok(LocalHookReport::Reconnect(reconnect))
+            }
+            _ => Err(ReportReadError::Malformed),
         }
     }
 
@@ -6867,7 +6882,7 @@ pub mod hook_receipts {
     ) -> Result<RecordDeliveryReceiptRequest, ReportReadError> {
         match read_hook_report(stream).await? {
             LocalHookReport::Receipt(report) => Ok(*report),
-            LocalHookReport::Use(_) => Err(ReportReadError::Malformed),
+            _ => Err(ReportReadError::Malformed),
         }
     }
 

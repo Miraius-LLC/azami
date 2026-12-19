@@ -134,6 +134,11 @@ impl TrustFailure {
 #[derive(Debug, Error)]
 #[error("{}", self.report().message)]
 pub enum Failure {
+    Reconnect {
+        error: crate::member_current::ReconnectFailure,
+        command: String,
+        next: Vec<String>,
+    },
     LocalProtectedStateUnsupported {
         next_command: &'static str,
     },
@@ -508,6 +513,8 @@ pub struct FailureReport<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub credential_id: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub command_id: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub keychain: Option<azami_config::MacKeychainDiagnostic>,
     #[serde(skip)]
     next_note: Option<String>,
@@ -770,6 +777,12 @@ impl Failure {
             Self::LocalProtectedStateUnsupported { next_command } => {
                 protected_state_classification(next_command)
             }
+            Self::Reconnect { error, .. } => (
+                error.code(),
+                error.retry_safe(),
+                "azami member reconnect --help",
+                5,
+            ),
             Self::Message(error) => error.classification(),
             Self::MessageLookupWithWriteInput => {
                 ("invalid_arguments", false, "azami message write --help", 2)
@@ -1376,6 +1389,7 @@ impl Failure {
             },
             retry_safe,
             next_commands: match self {
+                Self::Reconnect { next, .. } => next.iter().map(String::as_str).collect(),
                 Self::SetupIncomplete { next_commands, .. } => {
                     next_commands.iter().map(String::as_str).collect()
                 }
@@ -1445,6 +1459,10 @@ impl Failure {
             },
             credential_id: match self {
                 Self::ClientSelfRevocationUnknown { credential_id, .. } => Some(credential_id),
+                _ => None,
+            },
+            command_id: match self {
+                Self::Reconnect { command, .. } => Some(command),
                 _ => None,
             },
             keychain: self.macos_keychain_save(),
@@ -1788,6 +1806,13 @@ impl Failure {
     }
 
     fn message(&self, code: &str, language: Language) -> String {
+        if let Self::Reconnect { error, .. } = self {
+            return product_message(
+                language,
+                &format!("cli-error-{}", error.code().replace('_', "-")),
+            )
+            .unwrap_or_else(|| error.to_string());
+        }
         if let Self::OperatorCredentialSave { resume, .. } = self
             && let Some(keychain) = self.macos_keychain_save()
         {

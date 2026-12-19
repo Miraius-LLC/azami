@@ -9,9 +9,8 @@ use tokio::time::Instant;
 use crate::{
     connection::{PendingHookReceipt, ReceiptSubmission, classify_receipt_submission},
     hook_receipts::{
-        HookUseReport, Listener, LocalHookReport, MAX_PENDING_RECEIPTS, ReceiptStore,
-        acknowledge_intake, log_intake_failure, receipt_delivery_id, same_receipt_evidence,
-        validate_intake,
+        Listener, LocalHookReport, MAX_PENDING_RECEIPTS, ReceiptStore, acknowledge_intake,
+        log_intake_failure, receipt_delivery_id, same_receipt_evidence, validate_intake,
     },
     native_input::HookReceiptValidationError,
 };
@@ -207,7 +206,7 @@ impl ReceiptHost {
         listener: &Listener,
         provider: Option<&dyn WorkerHost>,
         budget: Duration,
-        mut use_hook: impl FnMut(HookUseReport, tokio::net::UnixStream, ReceiptChild),
+        mut use_hook: impl FnMut(LocalHookReport, tokio::net::UnixStream, ReceiptChild),
     ) -> Result<(), ReceiptHostError> {
         let (request, mut peer) = loop {
             let (report, peer) = listener
@@ -216,7 +215,7 @@ impl ReceiptHost {
                 .map_err(ReceiptHostError::Listener)?;
             match report {
                 LocalHookReport::Receipt(request) => break (*request, peer),
-                LocalHookReport::Use(report) => {
+                report => {
                     let child = self.queue.lock().expect("receipt host queue").child.clone();
                     if let Some(child) = child {
                         use_hook(report, peer, child);

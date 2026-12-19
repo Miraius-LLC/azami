@@ -197,6 +197,7 @@ impl Fixture {
         self.receipts.attach(identity.clone()).unwrap();
         (
             DeliveryChild {
+                reconnects: Arc::default(),
                 process,
                 protocol_version: CHILD_VERSION,
                 _image: tempfile::tempdir_in(&self.plan.state).unwrap(),
@@ -402,9 +403,13 @@ fn new_child_defaults_to_v1_for_old_hosts() {
         child_version(Some("2".as_ref())).unwrap(),
         LATE_RECEIPT_CHILD_VERSION
     );
-    assert_eq!(child_version(Some("3".as_ref())).unwrap(), CHILD_VERSION);
+    assert_eq!(
+        child_version(Some("3".as_ref())).unwrap(),
+        CONTINUATION_CHILD_VERSION
+    );
+    assert_eq!(child_version(Some("4".as_ref())).unwrap(), CHILD_VERSION);
     assert!(matches!(
-        child_version(Some("4".as_ref())),
+        child_version(Some("5".as_ref())),
         Err(Error::ChildProtocolMismatch)
     ));
 }
