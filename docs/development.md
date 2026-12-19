@@ -291,14 +291,10 @@ Run `cargo update` from the workspace root so Cargo reads `.cargo/config.toml`.
 Cargo looks for configuration from the current directory and its parents,
 even when `--manifest-path` points to a manifest elsewhere.
 
-Cargo waits three days before resolving newly published registry versions.
-Versions already in `Cargo.lock` stay eligible, and `cargo install` ignores
-the wait. For an urgent fix, override the wait for one targeted update. Use
-the same override if raising a dependency's minimum version makes Cargo
-report that the required release is too new:
+To update one crate to a specific version, run:
 
 ```sh
-CARGO_RESOLVER_INCOMPATIBLE_PUBLISH_AGE=allow cargo update -p CRATE --precise VERSION
+cargo update -p CRATE --precise VERSION
 ```
 
 For OpenSpec archive preparation, check that the target base
