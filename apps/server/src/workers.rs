@@ -786,6 +786,17 @@ impl HandshakeService for WorkerTransport {
                     "azami config explain",
                 ));
             }
+            let mut capabilities = offered.capabilities;
+            if !azami_protocol::WORKER_NATIVE_INPUT_CAPABILITIES
+                .iter()
+                .all(|required| {
+                    peer.capabilities
+                        .iter()
+                        .any(|supported| supported == required)
+                })
+            {
+                capabilities.retain(|capability| capability != WORKER_DELIVERY_INPUT_CAPABILITY);
+            }
             let generation = random_identifier()?;
             let _observations = self.connections.create_observations.write().await;
             let _ready = self.worker_connection_phase()?;
@@ -794,7 +805,7 @@ impl HandshakeService for WorkerTransport {
                 &generation,
                 Some(credential),
                 worker.resources.into_option().unwrap_or_default(),
-                offered.capabilities,
+                capabilities,
             );
             drop(_ready);
             drop(_observations);
@@ -1345,19 +1356,8 @@ impl WorkerService for WorkerTransport {
         let (origin, digest) = request_credential(&ctx)?;
         let node = self.authenticate_credential(origin, &digest).await?;
         let request = request.to_owned_message();
-        if !self
-            .connections
-            .capabilities(&node, &request.connection_generation)
-            .map_err(|_| {
-                delivery_receipt_error(LedgerError::WorkerDeliveryConnectionExpired.into())
-            })?
-            .iter()
-            .any(|capability| capability == WORKER_DELIVERY_INPUT_CAPABILITY)
-        {
-            return Err(ConnectError::failed_precondition(
-                "Worker Delivery input capability required",
-            ));
-        }
+        self.connections
+            .require_native_input_connection(&node, &request.connection_generation)?;
         if request.delivery_id.trim().is_empty()
             || request.expected_session_id.trim().is_empty()
             || request.bind_event_id.trim().is_empty()

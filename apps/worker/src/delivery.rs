@@ -5091,6 +5091,7 @@ pub(super) mod tests {
             "worker.delivery-receipts",
             "worker.delivery-offers",
             "worker.delivery-input",
+            "worker.delivery-reoffer",
             "worker.delivery_recovery",
             "worker.coordinator-guide",
         ] {

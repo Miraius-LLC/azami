@@ -216,9 +216,12 @@ reports, coordinator Role additions, cross-Team Messages, lists from
 Member seats, Task completion, Team changes, waits for open Tasks, and
 coordinator announcements.
 Use `AZAMI_TEST_POSTGRES_CODE_ENROLLMENT_URL` for the registry reset
-fixture and `AZAMI_TEST_POSTGRES_WORKER_RECOVERY_URL` for saved Worker
-origin recovery. Keep these targets separate from report fixtures that
-use a different deployment Operator credential.
+fixture, `AZAMI_TEST_POSTGRES_WORKER_HANDSHAKE_URL` for enrolled Worker
+handshake, `AZAMI_TEST_POSTGRES_NATIVE_CAPABILITIES_URL` for native
+input negotiation and Receipt-only reconnect, and
+`AZAMI_TEST_POSTGRES_WORKER_RECOVERY_URL` for saved Worker origin recovery.
+Keep these targets separate from report fixtures that use a different
+deployment Operator credential.
 
 Use `AZAMI_TEST_POSTGRES_REPORT_LEDGER_URL` for new report ledger cases
 and `AZAMI_TEST_POSTGRES_REPORT_E2E_URL` for report server cases.
@@ -231,9 +234,11 @@ from a coordinator seat and retries the same command. Use
 `AZAMI_TEST_POSTGRES_SEATED_LIST_URL` for the shared-entry seated lists.
 `AZAMI_TEST_POSTGRES_TASK_COMPLETION_URL` supplies the shared-entry Task
 close and cancel process fixture. Use `AZAMI_TEST_POSTGRES_TASK_REPLAY_URL`
-for Task and Result replay after restarting matching processes. Set the
-required `AZAMI_TEST_POSTGRES_TASK_WRITE_BOUNDARIES_URL` to a separate, empty
+for Task and Result replay after restarting matching processes. Set
+`AZAMI_TEST_POSTGRES_TASK_WRITE_BOUNDARIES_URL` to a separate, empty
 database for the Task write dispatch and reconciliation fixture.
+The PostgreSQL preflight requires both Task test URLs and both Worker
+capability test URLs above.
 Use `AZAMI_TEST_POSTGRES_TEAM_MUTATION_URL`
 for shared-entry Team rename and close. Use `AZAMI_TEST_POSTGRES_OPEN_WAIT_URL`
 for the Team-wide Task wait fixture. Use `AZAMI_TEST_POSTGRES_ANNOUNCEMENT_URL`
