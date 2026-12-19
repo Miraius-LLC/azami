@@ -58,9 +58,6 @@ async fn protected_commands_refuse_before_reading_input_or_connecting() {
         for args in [
             &["operator", "save"][..],
             &["operator", "forget"],
-            &["login", &origin],
-            &["login", &origin, "--with-worker"],
-            &["approve", &origin],
             &["worker", "join", &origin],
         ] {
             let mut command = command(root, &origin);
@@ -68,6 +65,18 @@ async fn protected_commands_refuse_before_reading_input_or_connecting() {
             let (exit, report) = diagnostic(command).await;
             assert_eq!(exit, Some(69), "{args:?}: {report}");
             assert_eq!(report["code"], "local_protected_state_unsupported");
+            assert_eq!(report["retry_safe"], false);
+        }
+        for args in [
+            &["login", &origin][..],
+            &["login", &origin, "--with-worker"],
+            &["approve", &origin],
+        ] {
+            let mut request = command(root, &origin);
+            request.args(args);
+            let (exit, report) = diagnostic(request).await;
+            assert_eq!(exit, Some(2), "{args:?}: {report}");
+            assert_eq!(report["code"], "enrollment_terminal_required");
             assert_eq!(report["retry_safe"], false);
         }
         let mut invalid = command(root, &origin);

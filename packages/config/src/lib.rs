@@ -304,6 +304,7 @@ impl ServerFileConfig {
     }
 
     fn overlay(&mut self, newer: Self) {
+        self.enrollment_admin = newer.enrollment_admin.or(self.enrollment_admin.take());
         self.enrollment_code_key = newer
             .enrollment_code_key
             .or(self.enrollment_code_key.take());

@@ -464,6 +464,11 @@ pub enum Failure {
         inspect_command: Option<String>,
     },
     OperatorConnection(ClientError),
+    ClientSelfRevocationUnknown {
+        origin: String,
+        credential_id: String,
+        inspect: String,
+    },
     MemberConnection(ClientError),
     MemberPreparationTimedOut {
         deadline: std::time::Instant,
@@ -547,6 +552,10 @@ pub struct FailureReport<'a> {
     pub previous_enrollments: Option<&'a [crate::worker_pairing::EnrollmentImpact]>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub credential_removal: Option<azami_config::CredentialRemoval>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub origin: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub credential_id: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub keychain: Option<azami_config::MacKeychainDiagnostic>,
     #[serde(skip)]
@@ -1284,6 +1293,12 @@ impl Failure {
                 };
                 (code, false, "azami operator forget", 78)
             }
+            Self::ClientSelfRevocationUnknown { inspect, .. } => (
+                "client_self_revocation_unknown",
+                false,
+                inspect.as_str(),
+                ClientError::OutcomeUnknown.exit_code(),
+            ),
             Self::OperatorConnection(error) => {
                 client_classification(*error, None, |action| match action {
                     RecoveryAction::UpdateClient | RecoveryAction::CheckVersion => {
@@ -1535,6 +1550,14 @@ impl Failure {
             },
             credential_removal: match self {
                 Self::OperatorCredentialForget(status) => Some(*status),
+                _ => None,
+            },
+            origin: match self {
+                Self::ClientSelfRevocationUnknown { origin, .. } => Some(origin),
+                _ => None,
+            },
+            credential_id: match self {
+                Self::ClientSelfRevocationUnknown { credential_id, .. } => Some(credential_id),
                 _ => None,
             },
             keychain: self.macos_keychain_save(),

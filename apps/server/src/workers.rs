@@ -77,7 +77,7 @@ use crate::{
 #[derive(Clone)]
 pub(crate) struct RequestOrigin(pub(crate) String);
 
-mod code_enrollment;
+pub(crate) mod code_enrollment;
 
 #[derive(Debug)]
 pub(crate) enum MemberAuthFailure {
@@ -148,6 +148,8 @@ pub(crate) struct WorkerTransport {
     hashes: crate::config::TokenHashes,
     rebind_epoch: Option<String>,
     code_enrollment_key: Option<crate::config::TokenHash>,
+    pub(crate) local_enrollment_authority: Option<crate::config::TokenHash>,
+    enrollment_origin: Option<String>,
     pub(crate) enrollment_recovery_required: bool,
     admission: Arc<tokio::sync::Mutex<()>>,
     server_phase: Option<tokio::sync::watch::Receiver<crate::ServerPhase>>,
@@ -174,6 +176,8 @@ impl WorkerTransport {
             hashes,
             rebind_epoch: random_identifier().ok(),
             code_enrollment_key: None,
+            local_enrollment_authority: None,
+            enrollment_origin: None,
             enrollment_recovery_required: false,
             admission: Arc::new(tokio::sync::Mutex::new(())),
             server_phase: None,
@@ -264,6 +268,15 @@ impl WorkerTransport {
         self
     }
 
+    pub(crate) fn with_local_enrollment_authority(
+        mut self,
+        admin: Option<&crate::config::EnrollmentAdmin>,
+    ) -> Self {
+        self.local_enrollment_authority = admin.map(|admin| admin.bootstrap);
+        self.enrollment_origin = admin.map(|admin| admin.origin.clone());
+        self
+    }
+
     pub(crate) async fn enrolled_operator(
         &self,
         headers: &HeaderMap,
@@ -329,16 +342,20 @@ impl WorkerTransport {
         let manager = crate::authenticated_api(
             Router::new()
                 .route("/worker/pairing", axum::routing::post(grant_pairing))
-                .route(
-                    "/worker/registrations/{node}",
-                    axum::routing::delete(revoke_worker),
-                )
                 .with_state(Arc::clone(&self)),
             self.hashes,
         );
         let router = Router::new()
             .route_service("/azami.v1.HandshakeService/Handshake", service.clone())
-            .route_service("/azami.v1.EnrollmentService/Enroll", service.clone());
+            .route_service("/azami.v1.EnrollmentService/Enroll", service.clone())
+            .merge(
+                Router::new()
+                    .route(
+                        "/worker/registrations/{node}",
+                        axum::routing::delete(revoke_worker),
+                    )
+                    .with_state(Arc::clone(&self)),
+            );
         let router = if enable_codes {
             router.route_service("/azami.v1.CodeEnrollmentService/{method}", service.clone())
         } else {
@@ -372,7 +389,11 @@ impl WorkerTransport {
                 origin,
                 &digest(pairing.expose_secret()),
                 self.lifetimes.worker_pairing_link(),
-                Some(authority),
+                Some(
+                    self.local_enrollment_authority
+                        .as_ref()
+                        .unwrap_or(authority),
+                ),
             )
             .await
             .map_err(|_| registry_unavailable())?;
@@ -397,6 +418,25 @@ impl WorkerTransport {
         if changed {
             let _observations = self.connections.create_observations.write().await;
             self.connections.revoke(node_id);
+        }
+        Ok(changed)
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub(crate) async fn revoke_worker_locally(
+        &self,
+        origin: &str,
+        node: &str,
+        authority: &[u8; 32],
+    ) -> Result<bool, azami_storage::LedgerError> {
+        let _admission = self.admission.lock().await;
+        let changed = self
+            .storage
+            .revoke_worker_as_bootstrap(node, origin, authority)
+            .await?;
+        if changed {
+            let _observations = self.connections.create_observations.write().await;
+            self.connections.revoke(node);
         }
         Ok(changed)
     }
@@ -1803,16 +1843,47 @@ async fn grant_pairing(
 
 async fn revoke_worker(
     axum::extract::State(transport): axum::extract::State<Arc<WorkerTransport>>,
+    axum::Extension(origin): axum::Extension<RequestOrigin>,
     headers: HeaderMap,
     axum::extract::Path(node): axum::extract::Path<String>,
 ) -> Result<axum::http::StatusCode, ConnectError> {
-    let principal = crate::bearer_principal(transport.hashes, &headers).map_err(|_| {
-        ConnectError::permission_denied("Worker management requires a deployment Operator")
-    })?;
-    let manager = worker_manager(&principal)?;
-    // Revocation is idempotent for a Node that has already been revoked or removed.
-    let authority = transport.hashes.client.ok_or_else(registry_unavailable)?;
-    transport.revoke(&manager, &node, Some(&authority)).await?;
+    if transport.local_enrollment_authority.is_some() {
+        let denied =
+            || ConnectError::permission_denied("Worker management requires an enrolled Operator");
+        if transport.enrollment_origin.as_deref() != Some(origin.0.as_str()) {
+            return Err(denied());
+        }
+        let credential = digest(crate::bearer_token(&headers).ok_or_else(denied)?);
+        if transport
+            .storage
+            .enrolled_client_id(&origin.0, &credential)
+            .await
+            .map_err(|_| registry_unavailable())?
+            .is_none()
+        {
+            return Err(denied());
+        }
+        let _admission = transport.admission.lock().await;
+        let changed = transport
+            .storage
+            .revoke_worker_as_client(&node, &origin.0, &credential)
+            .await
+            .map_err(|error| match error {
+                azami_storage::LedgerError::RunActorRequired => denied(),
+                _ => registry_unavailable(),
+            })?;
+        if changed {
+            let _observations = transport.connections.create_observations.write().await;
+            transport.connections.revoke(&node);
+        }
+    } else {
+        let principal = crate::bearer_principal(transport.hashes, &headers).map_err(|_| {
+            ConnectError::permission_denied("Worker management requires a deployment Operator")
+        })?;
+        let manager = worker_manager(&principal)?;
+        let authority = transport.hashes.client.ok_or_else(registry_unavailable)?;
+        transport.revoke(&manager, &node, Some(&authority)).await?;
+    }
     Ok(axum::http::StatusCode::NO_CONTENT)
 }
 

@@ -1106,6 +1106,14 @@ async fn run_command(
             config,
             action: ServerCommand::TrustExport { server },
         } => worker_trust::export(config.as_deref(), &server, &mut *output),
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        Command::Server {
+            config,
+            action: ServerCommand::Admin { action },
+        } => {
+            code_enrollment::admin::run(config.as_deref(), action, json, language, &mut *output)
+                .await
+        }
         Command::Server { config, action } => {
             let (listen, bind_address) = match &action {
                 ServerCommand::Start {
@@ -1992,13 +2000,68 @@ fn configured_operator_client() -> Result<Client, Failure> {
     )
 }
 
+async fn revoke_own_client(
+    mut output: impl Write,
+    json: bool,
+    language: Language,
+) -> Result<(), Failure> {
+    let (local, environment) = operator_configuration()?;
+    let settings = resolve(local.inputs(), &environment, &Invocation::default())
+        .map_err(formation_configuration_failure)?;
+    let client = operator_client(
+        &settings,
+        &CredentialStore::from_environment(),
+        None,
+        std::env::var_os(CLIENT_TOKEN_ENV),
+        true,
+    )?;
+    let origin = azami_config::canonical_worker_origin(&client.origin().to_string())
+        .ok_or(Failure::MissingFormationServerOrigin)?;
+    let id = client
+        .enrolled_client_id()
+        .await
+        .map_err(Failure::OperatorConnection)?;
+    if let Err(error) = client.revoke_own_client(&id).await {
+        return Err(match error {
+            ClientError::OutcomeUnknown => Failure::ClientSelfRevocationUnknown {
+                inspect: format!(
+                    "azami server admin client-status {} {}",
+                    azami_cli::quote_shell_word(&origin),
+                    azami_cli::quote_shell_word(&id),
+                ),
+                origin,
+                credential_id: id,
+            },
+            _ => Failure::OperatorConnection(error),
+        });
+    }
+    if json {
+        write_json(
+            output,
+            &SuccessReport {
+                result: serde_json::json!({
+                    "origin": origin, "credential_id": id, "status": "revoked",
+                }),
+            },
+        )
+    } else {
+        let message = azami_cli::service_message(language, "cli-client-self-revoked");
+        writeln!(output, "{message} {origin} {id}")
+    }
+    .map_err(Failure::OutputFailed)
+}
+
 async fn manage_operator_credential(
     action: OperatorCommand,
     json: bool,
     language: Language,
     mut output: impl Write,
 ) -> Result<(), Failure> {
+    if matches!(action, OperatorCommand::RevokeSelf) {
+        return revoke_own_client(output, json, language).await;
+    }
     Failure::require_local_protected_state(match action {
+        OperatorCommand::RevokeSelf => unreachable!("handled before manual credential operations"),
         OperatorCommand::Save => "azami operator save --help",
         OperatorCommand::Forget => "azami operator forget --help",
     })?;
@@ -2011,6 +2074,7 @@ async fn manage_operator_credential(
     let origin = origin.value.as_str();
     let store = CredentialStore::from_environment();
     let (key, result) = match action {
+        OperatorCommand::RevokeSelf => unreachable!("handled before manual credential operations"),
         OperatorCommand::Save => {
             const SAVE_HELP: &str = "azami operator save --help";
             let prompt = (!json).then(|| azami_cli::worker_pairing_operator_prompt(language));

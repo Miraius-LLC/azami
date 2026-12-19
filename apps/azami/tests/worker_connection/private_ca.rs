@@ -88,6 +88,18 @@ impl Server {
             ),
         )
         .unwrap();
+        let runtime = path.join("run");
+        fs::create_dir(&runtime).unwrap();
+        use std::os::unix::fs::PermissionsExt as _;
+        fs::set_permissions(&runtime, fs::Permissions::from_mode(0o700)).unwrap();
+        let runtime = fs::canonicalize(runtime).unwrap();
+        let mut source = fs::read_to_string(&config).unwrap();
+        source.push_str(&format!(
+            "\n[enrollment_admin]\nruntime_directory = {}\nhttps_origin = 'https://{listen}'\nbootstrap_sha256 = '{}'\n",
+            serde_json::to_string(&runtime).unwrap(),
+            "3e".repeat(32),
+        ));
+        fs::write(&config, source).unwrap();
         let task = listeners.start(&config).await;
         Self {
             _listeners: listeners,
@@ -341,6 +353,7 @@ async fn setup_registers_worker_over_private_tls_and_saved_credential_starts_wor
     import(&home, &bundle, &server.origin).await;
     import(&approver, &bundle, &server.origin).await;
 
+    let admin_config = server.config.clone();
     let fixture_home = home.clone();
     let fixture_bin = bin.clone();
     let origin = server.origin.clone();
@@ -427,8 +440,8 @@ async fn setup_registers_worker_over_private_tls_and_saved_credential_starts_wor
         let mut approval = Terminal::new();
         let mut approve = spawn(
             azami_command(&approver)
-                .env("AZAMI_TOKEN", OPERATOR)
-                .args(["--lang", "en", "approve", &origin]),
+                .args(["--lang", "en", "server", "admin", "approve", "--config"])
+                .arg(&admin_config),
             &approval,
         );
         approval.wait_output(&mut approve, "Approval code:");

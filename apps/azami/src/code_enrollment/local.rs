@@ -218,10 +218,12 @@ impl<K: CredentialKeyring> LocalStores<'_, K> {
             #[cfg(not(windows))]
             self.check_promotion(&target, &secret, scope)?;
             match scope {
+                #[cfg(not(windows))]
                 CredentialScope::Client => {
                     self.store.save_client(self.origin, secret.clone())?;
                 }
-                CredentialScope::Worker => {
+                #[allow(unreachable_patterns)]
+                _ => {
                     self.store
                         .save_enrollment(&target, Ok(secret.clone()))
                         .map_err(|error| enrollment_save_error(error, scope))?;
@@ -256,7 +258,7 @@ impl<K: CredentialKeyring> LocalStores<'_, K> {
                 }
             },
         };
-        if effective.as_deref() != Some(self.origin) {
+        if effective.as_deref() != Some(self.origin) || !self.selects(scope, &secret)? {
             return Err(LocalError::Origin.into());
         }
         Ok(())

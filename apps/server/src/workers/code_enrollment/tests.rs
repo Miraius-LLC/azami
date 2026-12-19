@@ -161,38 +161,50 @@ async fn enrollment_routes_only_advertise_on_tls_and_separate_operator_authority
         .bytes()
         .await
         .unwrap();
-    assert!(
-        !approval
-            .windows(started.verification_phrase.as_ref().unwrap().len())
-            .any(|window| window == started.verification_phrase.as_ref().unwrap().as_bytes())
-    );
-    let approval: PreviewCodeEnrollmentResponse = decode_proto(&approval).unwrap();
-    let Some(preview_code_enrollment_response::Outcome::Preview(preview)) = approval.outcome else {
-        panic!("expected a preview");
-    };
-    let decision = rpc(&tls_origin, "CodeEnrollmentService/Decide")
-        .bearer_auth(operator)
-        .body(
-            encode_proto(&DecideCodeEnrollmentRequest {
-                approval_handle: preview.approval_handle,
-                decision: decide_code_enrollment_request::Decision::Approve.into(),
-                verification_phrase: started.verification_phrase,
-                ..Default::default()
-            })
-            .unwrap(),
+    let denied: PreviewCodeEnrollmentResponse = decode_proto(&approval).unwrap();
+    assert!(matches!(
+        denied.outcome,
+        Some(preview_code_enrollment_response::Outcome::Rejection(rejection))
+            if rejection.code == code_enrollment_rejection::Code::AuthorityRejected
+    ));
+    let origin = tls_origin.replacen("http://", "https://", 1);
+    let local = |request| {
+        storage.code_enrollment(
+            registry::Registry {
+                origin: &origin,
+                source: "local",
+                code_key: &key,
+            },
+            request,
         )
-        .send()
-        .await
-        .unwrap()
-        .error_for_status()
-        .unwrap()
-        .bytes()
+    };
+    let Ok(Reply::Preview(preview)) = local(Operation::Preview {
+        authority,
+        code: &code,
+    })
+    .await
+    .unwrap() else {
+        panic!("expected local approval preview");
+    };
+    let phrase = started.verification_phrase.as_deref().unwrap();
+    assert!(preview.label.as_deref() != Some(phrase));
+    let decision = storage
+        .code_enrollment(
+            registry::Registry {
+                origin: &origin,
+                source: "local",
+                code_key: &key,
+            },
+            Operation::Decide {
+                authority,
+                handle: &preview.handle,
+                decision: registry::Decision::Approve(phrase),
+            },
+        )
         .await
         .unwrap();
-    let decision: CodeEnrollmentResponse = decode_proto(&decision).unwrap();
     assert!(
-        matches!(decision.outcome, Some(code_enrollment_response::Outcome::Attempt(attempt))
-        if attempt.state == code_enrollment_attempt::State::Approved)
+        matches!(decision, Ok(Reply::Attempt(attempt)) if attempt.state == registry::State::Approved)
     );
 
     let complete_body = encode_proto(&CompleteCodeEnrollmentRequest {
@@ -282,7 +294,7 @@ async fn enrollment_routes_only_advertise_on_tls_and_separate_operator_authority
     let denied: PreviewCodeEnrollmentResponse = decode_proto(&denied).unwrap();
     assert!(
         matches!(denied.outcome, Some(preview_code_enrollment_response::Outcome::Rejection(rejection))
-        if rejection.code == code_enrollment_rejection::Code::AuthorityRejected)
+        if rejection.code == code_enrollment_rejection::Code::LookupRejected)
     );
     tls.abort();
     plain.abort();

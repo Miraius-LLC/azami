@@ -51,11 +51,18 @@ pub struct Config {
     tls_ca: Option<PathBuf>,
     pub(crate) token_hashes: TokenHashes,
     enrollment_code_key: Option<TokenHash>,
+    pub(crate) enrollment_admin: Option<EnrollmentAdmin>,
     pub(crate) enrollment_recovery_required: bool,
     credential_lifetimes: ServerCredentialLifetimes,
     pub(crate) formation_entry_capacity: Option<std::num::NonZeroUsize>,
     worker_lease_timeout: std::time::Duration,
     pub(crate) delivery_input_timing: DeliveryInputTiming,
+}
+
+pub(crate) struct EnrollmentAdmin {
+    pub(crate) runtime_directory: PathBuf,
+    pub(crate) origin: String,
+    pub(crate) bootstrap: TokenHash,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -146,7 +153,7 @@ impl Config {
     }
 
     pub(crate) fn startup_enrollment_code_key(&self) -> io::Result<Option<TokenHash>> {
-        if self.tls.is_none() || self.token_hashes.client.is_none() {
+        if self.enrollment_admin.is_none() {
             return Ok(None);
         }
         if let Some(key) = self.enrollment_code_key {
@@ -155,6 +162,20 @@ impl Config {
         let mut key = [0; 32];
         getrandom::fill(&mut key).map_err(|_| io::Error::other(EnrollmentKeyGeneration))?;
         Ok(Some(key))
+    }
+
+    /// The HTTPS origin served by the private enrollment administration endpoint.
+    pub fn enrollment_admin_origin(&self) -> Option<&str> {
+        self.enrollment_admin
+            .as_ref()
+            .map(|admin| admin.origin.as_str())
+    }
+
+    pub(crate) fn enrollment_authority(&self) -> Option<TokenHash> {
+        match &self.enrollment_admin {
+            Some(admin) => Some(admin.bootstrap),
+            None => self.token_hashes.client,
+        }
     }
 
     /// Whether the original server environment supplied the Ledger URL.
@@ -209,6 +230,23 @@ impl Config {
                 "Configure separate client and worker bearer tokens",
             ));
         }
+        let enrollment_admin = file.enrollment_admin.map(|admin| {
+            if !cfg!(any(target_os = "linux", target_os = "macos")) {
+                return Err(invalid("Local enrollment administration requires Linux or macOS"));
+            }
+            let origin = azami_config::canonical_worker_origin(&admin.https_origin)
+                .filter(|origin| origin.starts_with("https://"))
+                .ok_or_else(|| invalid("Set enrollment_admin.https_origin to the public HTTPS origin"))?;
+            if !admin.runtime_directory.is_absolute() || tls.is_none() {
+                return Err(invalid("Local enrollment administration requires TLS and an absolute runtime directory"));
+            }
+            let bootstrap = parse_token_hash(Some(admin.bootstrap_sha256))?
+                .ok_or_else(|| invalid("Set enrollment_admin.bootstrap_sha256"))?;
+            if [token_hashes.client, token_hashes.worker].contains(&Some(bootstrap)) {
+                return Err(invalid("Use a different bootstrap authority from the legacy Client and Worker credentials"));
+            }
+            Ok(EnrollmentAdmin { runtime_directory: admin.runtime_directory, origin, bootstrap })
+        }).transpose()?;
         let enrollment_code_key = file
             .enrollment_code_key
             .map(|value| {
@@ -221,10 +259,10 @@ impl Config {
             .transpose()?;
         let enrollment_recovery_required = file.enrollment_recovery_required.unwrap_or(false);
         if (enrollment_code_key.is_some() || enrollment_recovery_required)
-            && (token_hashes.client.is_none() || tls.is_none())
+            && enrollment_admin.is_none()
         {
             return Err(invalid(
-                "Code enrollment and enrollment recovery require TLS and a configured Operator",
+                "Configure enrollment_admin for short-code enrollment or recovery",
             ));
         }
         if enrollment_recovery_required && token_hashes.worker.is_some() {
@@ -260,6 +298,7 @@ impl Config {
             tls_ca: file.tls_ca,
             token_hashes,
             enrollment_code_key,
+            enrollment_admin,
             enrollment_recovery_required,
             credential_lifetimes,
             formation_entry_capacity: file.formation_entry_capacity,
