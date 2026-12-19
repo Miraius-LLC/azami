@@ -377,6 +377,25 @@ async fn resume_active_team_from_baseline(url: &str) {
             .unwrap(),
         task_range,
     );
+    let mut new_task_result = report.clone();
+    new_task_result.event_id = "report-new-task-after-reopen".into();
+    new_task_result.command_id = Some("report-new-task-after-reopen".into());
+    new_task_result.event.transition = RunTransition::RecordReport {
+        task: TaskId("assignment".into()),
+        report: Report {
+            id: ReportId("new-task-result".into()),
+            kind: ReportKind::Result,
+            by: MemberId("worker".into()),
+        },
+    };
+    another_connection
+        .append_bound_member_report(
+            &new_task_result,
+            &worker_binding,
+            "completed after reopening",
+        )
+        .await
+        .unwrap();
     let mut close_new_task = close.clone();
     close_new_task.event_id = "close-new-task-after-reopen".into();
     close_new_task.command_id = Some("close-new-task-after-reopen".into());
