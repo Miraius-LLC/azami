@@ -106,20 +106,25 @@ can legitimately differ from their initial values.
 
 For the coordinated code-enrollment cutover, compare both backends against
 a clean database built from the preceding chain. In addition to the
-minimum-generation metadata exclusion, the only authentication differences
-allowed in the comparison are these removals and their dependent schema
-objects, including legacy constraints and indexes:
+minimum-generation metadata exclusion, the candidate authentication
+removals are the following legacy fields and their dependent structures:
 
 - `azami_worker_registrations.pairing_digest`
 - `azami_worker_registrations.pairing_expires_at_ms`
 - `azami_enrollment_control.static_worker`
-- The `azami_enrollment_retired_static` table
+
+Preserve the recorded identifiers of retired bootstrap authorities so
+backup recovery reset continues to reject their reuse. The current
+`azami_enrollment_retired_static` table serves that check as well as
+legacy static Worker handling. The storage location for retired bootstrap
+identifiers and any resulting comparison exception are pending the
+code-enrollment retirement design.
 
 Keep Worker bearer digests and revocation state, the code-enrollment
 registry and its required seed, and the current short-reference and
-replay structures in the comparison. Decide the final placement of the
-legacy pairing columns with Stage 3 of `use-code-enrollment-only`
-before freezing the baseline SQL and comparison fixtures.
+replay structures in the comparison. Resolve the pairing columns and
+retired-bootstrap storage with Stage 3 of `use-code-enrollment-only`.
+Freeze the baseline SQL and comparison fixtures after those decisions.
 
 ### Keep the startup deadline and replay boundary
 
