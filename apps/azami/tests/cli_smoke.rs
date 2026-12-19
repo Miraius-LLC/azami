@@ -6096,21 +6096,28 @@ mod worker_connection {
     }
 
     #[cfg(unix)]
-    #[tokio::test]
+    #[test]
     #[ignore = "requires a dedicated disposable PostgreSQL database supplied by CI"]
-    async fn postgres_member_cli_round_trip_budget() {
-        if std::env::var_os("AZAMI_OPEN_WAIT_COST").is_some() {
-            postgres_member_cli_round_trip_fixture("AZAMI_TEST_POSTGRES_ROUND_TRIPS_URL", 0, false)
+    fn postgres_member_cli_round_trip_budget() {
+        run_member_report_fixture(async || {
+            if std::env::var_os("AZAMI_OPEN_WAIT_COST").is_some() {
+                postgres_member_cli_round_trip_fixture(
+                    "AZAMI_TEST_POSTGRES_ROUND_TRIPS_URL",
+                    0,
+                    false,
+                )
                 .await;
-            return;
-        }
-        for (database, additional_teams, keep_active) in [
-            ("AZAMI_TEST_POSTGRES_ROUND_TRIPS_URL", 0, false),
-            ("AZAMI_TEST_POSTGRES_ROUND_TRIPS_MANY_TEAMS_URL", 9, false),
-            ("AZAMI_TEST_POSTGRES_ROUND_TRIPS_ACTIVE_TEAMS_URL", 2, true),
-        ] {
-            postgres_member_cli_round_trip_fixture(database, additional_teams, keep_active).await;
-        }
+                return;
+            }
+            for (database, additional_teams, keep_active) in [
+                ("AZAMI_TEST_POSTGRES_ROUND_TRIPS_URL", 0, false),
+                ("AZAMI_TEST_POSTGRES_ROUND_TRIPS_MANY_TEAMS_URL", 9, false),
+                ("AZAMI_TEST_POSTGRES_ROUND_TRIPS_ACTIVE_TEAMS_URL", 2, true),
+            ] {
+                postgres_member_cli_round_trip_fixture(database, additional_teams, keep_active)
+                    .await;
+            }
+        });
     }
 
     #[cfg(unix)]
@@ -9152,17 +9159,105 @@ mod worker_connection {
                     ..Default::default()
                 });
             }
-            coordinator
-                .apply_seating_plan(azami_client::ApplySeatingPlanRequest {
-                    command_id: "add-four".into(),
-                    run_id: run.into(),
-                    changes,
-                    seating_plan_revision: view.seating.seating_plan_revision.clone(),
-                    seating_intent: Some(legacy["intent"].as_str().unwrap().as_bytes().to_vec()),
+            use azami_application::{RunCommand, RunLifecycle, RunPrincipal};
+            use azami_formation::{MemberId, RoleId, RunId, SeatBinding, SeatingChange};
+            use sha2::{Digest as _, Sha256};
+
+            let intent = legacy["intent"].as_str().unwrap().as_bytes();
+            let legacy_request = azami_client::ApplySeatingPlanRequest {
+                command_id: "add-four".into(),
+                run_id: run.into(),
+                changes: changes.clone(),
+                seating_plan_revision: view.seating.seating_plan_revision.clone(),
+                seating_intent: Some(intent.to_vec()),
+                ..Default::default()
+            };
+            let rejected = coordinator
+                .apply_seating_plan(legacy_request.clone())
+                .await
+                .unwrap_err();
+            assert_eq!(rejected.code(), "invalid_arguments");
+            assert_eq!(rejected.exit_code(), 2);
+            assert_eq!(
+                serde_json::from_str::<serde_json::Value>(&operator_status().await).unwrap()["result"]
+                    ["ledger_sequence"],
+                before_add["result"]["ledger_sequence"]
+            );
+
+            // Populate the historical outcome below the retired RPC so the
+            // ordinary CLI still has to reject a different intent for that ID.
+            let storage = Arc::new(
+                azami_storage::Storage::connect(&fixture.database_url)
+                    .await
+                    .unwrap(),
+            );
+            let lifecycle = RunLifecycle::new(Arc::clone(&storage));
+            let run_id = RunId(run.into());
+            let projection = lifecycle.load_run(&run_id).await.unwrap().unwrap();
+            let member = MemberId("leader".into());
+            let principal = RunPrincipal::Member {
+                run: run_id.clone(),
+                binding: projection.seat_binding(&member).unwrap().clone(),
+                role: projection.member_role(&member).unwrap().clone(),
+                member,
+                placement_event: None,
+            };
+            let changes: Vec<_> = changes
+                .into_iter()
+                .map(|change| {
+                    let Some(azami_protocol::azami::v1::seating_change::Action::Add(add)) =
+                        change.action
+                    else {
+                        panic!("fixture must add a seat");
+                    };
+                    SeatingChange::Add {
+                        role: RoleId(add.role_id),
+                        member: MemberId(add.member_id),
+                        binding: SeatBinding {
+                            node_id: add.target.node_id.clone(),
+                            pane_id: add.target.pane_id.clone(),
+                            session_id: add.target.session_id.clone(),
+                        },
+                    }
+                })
+                .collect();
+            lifecycle
+                .seat(
+                    &RunCommand {
+                        run: &run_id,
+                        command_id: "add-four",
+                        occurred_at: 1,
+                    },
+                    &principal,
+                    &projection.seating_revision(&changes),
+                    &changes,
+                    Some(Sha256::digest(intent).into()),
+                    |_| true,
+                )
+                .await
+                .unwrap();
+            let committed = storage.read_run_events(&run_id).await.unwrap();
+            let status: serde_json::Value = serde_json::from_str(&operator_status().await).unwrap();
+            assert_eq!(status["result"]["seated_roles"], 6);
+            let rejected = coordinator
+                .apply_seating_plan(legacy_request)
+                .await
+                .unwrap_err();
+            assert_eq!(rejected.code(), "invalid_arguments");
+            let rejected = coordinator
+                .read_picker_view(azami_client::ReadPickerViewRequest {
+                    run_id: Some(run.into()),
+                    seating_command_id: Some("add-four".into()),
+                    seating_intent: Some(intent.to_vec()),
                     ..Default::default()
                 })
                 .await
-                .unwrap();
+                .unwrap_err();
+            assert_eq!(rejected.code(), "invalid_arguments");
+            assert_eq!(storage.read_run_events(&run_id).await.unwrap(), committed);
+            let afterward: serde_json::Value =
+                serde_json::from_str(&operator_status().await).unwrap();
+            assert_eq!(afterward["result"]["seated_roles"], 6);
             Some(
                 coordinator
                     .read_picker_view(azami_client::ReadPickerViewRequest {

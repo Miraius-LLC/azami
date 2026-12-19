@@ -51,9 +51,11 @@
 
 ## 5. Seating intent (G)
 
-- [ ] 5.1 Check supplied intents from every current CLI, picker, and RPC
-  caller before accepting only version 2. Test valid first use, successful
-  same-ID replay, and refusal of version 1 on first use and replay.
+- [x] 5.1 Check supplied intents from every current CLI, picker, and RPC
+  caller before accepting only version 2 for ordinary plans. Preserve the
+  distinct version 3 Role-add path and calls without supplied intent.
+  Test valid first use, successful same-ID replay, and refusal of
+  version 1 on first use and replay.
   Check wrong-actor and changed-intent refusal with stable Event and
   Member counts and the original digest still usable. Leave legacy
   rebind retirement to the code-enrollment change.
