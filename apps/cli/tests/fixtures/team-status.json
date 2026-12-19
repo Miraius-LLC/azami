@@ -1,0 +1,652 @@
+[
+  {
+    "case": "operator",
+    "output": {
+      "result": {
+        "abandoned_deliveries": 0,
+        "blocked_recoveries": 0,
+        "canceled_tasks": 0,
+        "cancellation_notices": [],
+        "deferred_deliveries": 0,
+        "delivery_receipts": [],
+        "delivery_recovery": [],
+        "ended": false,
+        "formation_id": "team",
+        "latest_delivery_abandonment": null,
+        "latest_delivery_deferral": null,
+        "latest_pending_delivery": null,
+        "latest_task_cancellation": null,
+        "ledger_sequence": 42,
+        "member_overview": {
+          "availability": "available",
+          "reason": null,
+          "scope": "run",
+          "members": [
+            {
+              "member_id": "member-fixture",
+              "role_id": "",
+              "seat": null,
+              "open_tasks": [],
+              "latest_report": null,
+              "latest_cancellation": null,
+              "observation": {
+                "availability": "unavailable",
+                "continuity": "unknown",
+                "activity": null,
+                "received_at": null,
+                "age_ms": null,
+                "reason": null,
+                "label": null,
+                "delivery_reason": null
+              },
+              "next_commands": [
+                "AZAMI_SERVER_URL='http://127.0.0.1:9999' azami pane list --operator"
+              ]
+            }
+          ]
+        },
+        "open_tasks": 5,
+        "pending_deliveries": 0,
+        "recovery_details_in_task_list": false,
+        "seated_roles": 8,
+        "team_id": "run:legacy",
+        "uncertain_recoveries": 0,
+        "waiting_recoveries": 0
+      }
+    }
+  },
+  {
+    "case": "coordinator",
+    "output": {
+      "result": {
+        "abandoned_deliveries": 0,
+        "blocked_recoveries": 0,
+        "canceled_tasks": 0,
+        "cancellation_notices": [],
+        "deferred_deliveries": 0,
+        "delivery_receipts": [],
+        "delivery_recovery": [],
+        "ended": false,
+        "formation_id": "team",
+        "latest_delivery_abandonment": null,
+        "latest_delivery_deferral": null,
+        "latest_pending_delivery": null,
+        "latest_task_cancellation": null,
+        "ledger_sequence": 42,
+        "member_overview": {
+          "availability": "available",
+          "reason": null,
+          "scope": "run",
+          "members": [
+            {
+              "member_id": "member-fixture",
+              "role_id": "",
+              "seat": null,
+              "open_tasks": [],
+              "latest_report": null,
+              "latest_cancellation": null,
+              "observation": {
+                "availability": "unavailable",
+                "continuity": "unknown",
+                "activity": null,
+                "received_at": null,
+                "age_ms": null,
+                "reason": null,
+                "label": null,
+                "delivery_reason": null
+              },
+              "next_commands": [
+                "AZAMI_SERVER_URL='http://127.0.0.1:9999' azami member show"
+              ]
+            },
+            {
+              "member_id": "member-other",
+              "role_id": "",
+              "seat": null,
+              "open_tasks": [],
+              "latest_report": null,
+              "latest_cancellation": null,
+              "observation": {
+                "availability": "unavailable",
+                "continuity": "unknown",
+                "activity": null,
+                "received_at": null,
+                "age_ms": null,
+                "reason": null,
+                "label": null,
+                "delivery_reason": null
+              },
+              "next_commands": [
+                "AZAMI_SERVER_URL='http://127.0.0.1:9999' azami member show"
+              ]
+            }
+          ]
+        },
+        "open_tasks": 5,
+        "pending_deliveries": 0,
+        "recovery_details_in_task_list": false,
+        "seated_roles": 8,
+        "team_id": "run:legacy",
+        "uncertain_recoveries": 0,
+        "waiting_recoveries": 0
+      }
+    }
+  },
+  {
+    "case": "member",
+    "output": {
+      "result": {
+        "abandoned_deliveries": 0,
+        "blocked_recoveries": 0,
+        "canceled_tasks": 1,
+        "cancellation_notices": [],
+        "deferred_deliveries": 0,
+        "delivery_receipts": [],
+        "delivery_recovery": [],
+        "ended": false,
+        "formation_id": "team",
+        "latest_delivery_abandonment": null,
+        "latest_delivery_deferral": null,
+        "latest_pending_delivery": null,
+        "latest_task_cancellation": {
+          "reason": "Replaced scope",
+          "task_id": "assignment:legacy-task"
+        },
+        "ledger_sequence": 42,
+        "member_overview": {
+          "availability": "available",
+          "reason": null,
+          "scope": "self",
+          "members": [
+            {
+              "member_id": "member-fixture",
+              "role_id": "",
+              "seat": null,
+              "open_tasks": [],
+              "latest_report": null,
+              "latest_cancellation": null,
+              "observation": {
+                "availability": "unavailable",
+                "continuity": "unknown",
+                "activity": null,
+                "received_at": null,
+                "age_ms": null,
+                "reason": null,
+                "label": null,
+                "delivery_reason": null
+              },
+              "next_commands": [
+                "AZAMI_SERVER_URL='http://127.0.0.1:9999' azami member show"
+              ]
+            }
+          ]
+        },
+        "open_tasks": 5,
+        "pending_deliveries": 0,
+        "recovery_details_in_task_list": false,
+        "seated_roles": 8,
+        "team_id": "run:legacy",
+        "uncertain_recoveries": 0,
+        "waiting_recoveries": 0
+      }
+    }
+  },
+  {
+    "case": "cancellation",
+    "output": {
+      "result": {
+        "abandoned_deliveries": 0,
+        "blocked_recoveries": 0,
+        "canceled_tasks": 1,
+        "cancellation_notices": [],
+        "deferred_deliveries": 0,
+        "delivery_receipts": [],
+        "delivery_recovery": [],
+        "ended": false,
+        "formation_id": "team",
+        "latest_delivery_abandonment": null,
+        "latest_delivery_deferral": null,
+        "latest_pending_delivery": null,
+        "latest_task_cancellation": {
+          "reason": "Replaced scope",
+          "task_id": "assignment:legacy-task"
+        },
+        "ledger_sequence": 42,
+        "member_overview": {
+          "availability": "available",
+          "reason": null,
+          "scope": "run",
+          "members": [
+            {
+              "member_id": "member-fixture",
+              "role_id": "",
+              "seat": null,
+              "open_tasks": [],
+              "latest_report": null,
+              "latest_cancellation": null,
+              "observation": {
+                "availability": "unavailable",
+                "continuity": "unknown",
+                "activity": null,
+                "received_at": null,
+                "age_ms": null,
+                "reason": null,
+                "label": null,
+                "delivery_reason": null
+              },
+              "next_commands": [
+                "AZAMI_SERVER_URL='http://127.0.0.1:9999' azami pane list --operator"
+              ]
+            }
+          ]
+        },
+        "open_tasks": 5,
+        "pending_deliveries": 0,
+        "recovery_details_in_task_list": false,
+        "seated_roles": 8,
+        "team_id": "run:legacy",
+        "uncertain_recoveries": 0,
+        "waiting_recoveries": 0
+      }
+    }
+  },
+  {
+    "case": "delivery",
+    "output": {
+      "result": {
+        "abandoned_deliveries": 0,
+        "blocked_recoveries": 0,
+        "canceled_tasks": 0,
+        "cancellation_notices": [],
+        "deferred_deliveries": 0,
+        "delivery_receipts": [
+          {
+            "after_run_end": false,
+            "delivery_id": "delivery:received",
+            "event_id": "event:receipt",
+            "occurred_at": null,
+            "source": 2,
+            "source_at": null,
+            "source_code": "worker",
+            "stage": 2,
+            "stage_code": "received"
+          }
+        ],
+        "delivery_recovery": [],
+        "ended": false,
+        "formation_id": "team",
+        "latest_delivery_abandonment": null,
+        "latest_delivery_deferral": null,
+        "latest_pending_delivery": {
+          "delivery_id": "delivery:pending",
+          "guidance": "If the target is a Claude Code pane, approve the original message once while it is held. If the message is gone, the approval dialog may have expired (5 minutes by default).\nCheck Receipts for this Delivery. Do not resend based on silence.\nIf the outcome is still unresolved, the Team coordinator can record the reason with azami team abandon-input after the input reservation and grace period expire.\nBefore starting work manually, check whether it has already started in the target pane. If work is still needed, the Assignee can read the same Task with azami task list, do the work manually, and submit azami task write.",
+          "reason_code": "handoff_outcome_unknown",
+          "task_id": "assignment:legacy-task"
+        },
+        "latest_task_cancellation": null,
+        "ledger_sequence": 42,
+        "member_overview": {
+          "availability": "available",
+          "reason": null,
+          "scope": "run",
+          "members": [
+            {
+              "member_id": "member-fixture",
+              "role_id": "",
+              "seat": null,
+              "open_tasks": [],
+              "latest_report": null,
+              "latest_cancellation": null,
+              "observation": {
+                "availability": "unavailable",
+                "continuity": "unknown",
+                "activity": null,
+                "received_at": null,
+                "age_ms": null,
+                "reason": null,
+                "label": null,
+                "delivery_reason": null
+              },
+              "next_commands": [
+                "AZAMI_SERVER_URL='http://127.0.0.1:9999' azami pane list --operator"
+              ]
+            }
+          ]
+        },
+        "open_tasks": 5,
+        "pending_deliveries": 1,
+        "recovery_details_in_task_list": false,
+        "seated_roles": 8,
+        "team_id": "run:legacy",
+        "uncertain_recoveries": 0,
+        "waiting_recoveries": 0
+      }
+    }
+  },
+  {
+    "case": "ended",
+    "output": {
+      "result": {
+        "abandoned_deliveries": 0,
+        "blocked_recoveries": 0,
+        "canceled_tasks": 0,
+        "cancellation_notices": [],
+        "deferred_deliveries": 0,
+        "delivery_receipts": [],
+        "delivery_recovery": [],
+        "ended": true,
+        "formation_id": "team",
+        "latest_delivery_abandonment": null,
+        "latest_delivery_deferral": null,
+        "latest_pending_delivery": null,
+        "latest_task_cancellation": null,
+        "ledger_sequence": 42,
+        "member_overview": {
+          "availability": "available",
+          "reason": null,
+          "scope": "run",
+          "members": [
+            {
+              "member_id": "member-fixture",
+              "role_id": "",
+              "seat": null,
+              "open_tasks": [],
+              "latest_report": null,
+              "latest_cancellation": null,
+              "observation": {
+                "availability": "unavailable",
+                "continuity": "unknown",
+                "activity": null,
+                "received_at": null,
+                "age_ms": null,
+                "reason": null,
+                "label": null,
+                "delivery_reason": null
+              },
+              "next_commands": [
+                "AZAMI_SERVER_URL='http://127.0.0.1:9999' azami pane list --operator"
+              ]
+            }
+          ]
+        },
+        "open_tasks": 5,
+        "pending_deliveries": 0,
+        "recovery_details_in_task_list": false,
+        "seated_roles": 8,
+        "team_id": "run:legacy",
+        "uncertain_recoveries": 0,
+        "waiting_recoveries": 0
+      }
+    }
+  },
+  {
+    "case": "old-server",
+    "output": {
+      "result": {
+        "abandoned_deliveries": 0,
+        "blocked_recoveries": 0,
+        "canceled_tasks": 0,
+        "cancellation_notices": [],
+        "deferred_deliveries": 0,
+        "delivery_receipts": [],
+        "delivery_recovery": [],
+        "ended": false,
+        "formation_id": "team",
+        "latest_delivery_abandonment": null,
+        "latest_delivery_deferral": null,
+        "latest_pending_delivery": null,
+        "latest_task_cancellation": null,
+        "ledger_sequence": 42,
+        "member_overview": {
+          "availability": "unavailable",
+          "reason": "unsupported",
+          "scope": "none",
+          "members": []
+        },
+        "open_tasks": 5,
+        "pending_deliveries": 0,
+        "recovery_details_in_task_list": false,
+        "seated_roles": 8,
+        "team_id": "run:legacy",
+        "uncertain_recoveries": 0,
+        "waiting_recoveries": 0
+      }
+    }
+  },
+  {
+    "case": "populated-delivery",
+    "output": {
+      "result": {
+        "abandoned_deliveries": 2,
+        "blocked_recoveries": 0,
+        "canceled_tasks": 0,
+        "cancellation_notices": [],
+        "deferred_deliveries": 3,
+        "delivery_receipts": [
+          {
+            "delivery_id": "delivery:late",
+            "event_id": "event:late-receipt",
+            "stage": 3,
+            "source": 3,
+            "stage_code": "turn_started",
+            "source_code": "agent_hook",
+            "source_at": {
+              "seconds": 1700000001,
+              "nanos": 123456789
+            },
+            "occurred_at": {
+              "seconds": 1700000003,
+              "nanos": 987654321
+            },
+            "after_run_end": false
+          }
+        ],
+        "delivery_recovery": [],
+        "ended": false,
+        "formation_id": "team",
+        "latest_delivery_abandonment": {
+          "delivery_id": "delivery:abandoned",
+          "task_id": "assignment:abandoned-task",
+          "reason": 1,
+          "reason_code": "operator_reported_unknown_outcome",
+          "detail": "Input outcome could not be confirmed."
+        },
+        "latest_delivery_deferral": {
+          "delivery_id": "delivery:deferred",
+          "task_id": "assignment:deferred-task",
+          "reason": 4,
+          "reason_code": "observation_unavailable",
+          "next_commands": [
+            "azami pane list --json"
+          ],
+          "non_submission": {
+            "route_code": "session_socket",
+            "reason_code": "session_mismatch"
+          }
+        },
+        "latest_pending_delivery": null,
+        "latest_task_cancellation": null,
+        "ledger_sequence": 42,
+        "member_overview": {
+          "availability": "available",
+          "reason": null,
+          "scope": "run",
+          "members": [
+            {
+              "member_id": "member-fixture",
+              "role_id": "",
+              "seat": null,
+              "open_tasks": [],
+              "latest_report": null,
+              "latest_cancellation": null,
+              "observation": {
+                "availability": "unavailable",
+                "continuity": "unknown",
+                "activity": null,
+                "received_at": null,
+                "age_ms": null,
+                "reason": null,
+                "label": null,
+                "delivery_reason": null
+              },
+              "next_commands": [
+                "AZAMI_SERVER_URL='http://127.0.0.1:9999' azami pane list --operator"
+              ]
+            }
+          ]
+        },
+        "open_tasks": 5,
+        "pending_deliveries": 0,
+        "recovery_details_in_task_list": true,
+        "seated_roles": 8,
+        "team_id": "run:legacy",
+        "uncertain_recoveries": 0,
+        "waiting_recoveries": 0
+      }
+    }
+  },
+  {
+    "case": "ended-receipt",
+    "output": {
+      "result": {
+        "abandoned_deliveries": 2,
+        "blocked_recoveries": 0,
+        "canceled_tasks": 0,
+        "cancellation_notices": [],
+        "deferred_deliveries": 3,
+        "delivery_receipts": [
+          {
+            "delivery_id": "delivery:late",
+            "event_id": "event:late-receipt",
+            "stage": 3,
+            "source": 3,
+            "stage_code": "turn_started",
+            "source_code": "agent_hook",
+            "source_at": {
+              "seconds": 1700000001,
+              "nanos": 123456789
+            },
+            "occurred_at": {
+              "seconds": 1700000003,
+              "nanos": 987654321
+            },
+            "after_run_end": true
+          }
+        ],
+        "delivery_recovery": [],
+        "ended": true,
+        "formation_id": "team",
+        "latest_delivery_abandonment": {
+          "delivery_id": "delivery:abandoned",
+          "task_id": "assignment:abandoned-task",
+          "reason": 1,
+          "reason_code": "operator_reported_unknown_outcome",
+          "detail": "Input outcome could not be confirmed."
+        },
+        "latest_delivery_deferral": {
+          "delivery_id": "delivery:deferred",
+          "task_id": "assignment:deferred-task",
+          "reason": 4,
+          "reason_code": "observation_unavailable",
+          "next_commands": [
+            "azami pane list --json"
+          ],
+          "non_submission": {
+            "route_code": "session_socket",
+            "reason_code": "session_mismatch"
+          }
+        },
+        "latest_pending_delivery": null,
+        "latest_task_cancellation": null,
+        "ledger_sequence": 42,
+        "member_overview": {
+          "availability": "available",
+          "reason": null,
+          "scope": "run",
+          "members": [
+            {
+              "member_id": "member-fixture",
+              "role_id": "",
+              "seat": null,
+              "open_tasks": [],
+              "latest_report": null,
+              "latest_cancellation": null,
+              "observation": {
+                "availability": "unavailable",
+                "continuity": "unknown",
+                "activity": null,
+                "received_at": null,
+                "age_ms": null,
+                "reason": null,
+                "label": null,
+                "delivery_reason": null
+              },
+              "next_commands": [
+                "AZAMI_SERVER_URL='http://127.0.0.1:9999' azami pane list --operator"
+              ]
+            }
+          ]
+        },
+        "open_tasks": 5,
+        "pending_deliveries": 0,
+        "recovery_details_in_task_list": false,
+        "seated_roles": 8,
+        "team_id": "run:legacy",
+        "uncertain_recoveries": 0,
+        "waiting_recoveries": 0
+      }
+    }
+  },
+  {
+    "case": "ended-coordinator",
+    "output": {
+      "result": {
+        "abandoned_deliveries": 0,
+        "blocked_recoveries": 0,
+        "canceled_tasks": 0,
+        "cancellation_notices": [],
+        "deferred_deliveries": 0,
+        "delivery_receipts": [
+          {
+            "delivery_id": "delivery:late",
+            "event_id": "event:late-receipt",
+            "stage": 3,
+            "source": 3,
+            "stage_code": "turn_started",
+            "source_code": "agent_hook",
+            "source_at": {
+              "seconds": 1700000001,
+              "nanos": 123456789
+            },
+            "occurred_at": {
+              "seconds": 1700000003,
+              "nanos": 987654321
+            },
+            "after_run_end": true
+          }
+        ],
+        "delivery_recovery": [],
+        "ended": true,
+        "formation_id": "team",
+        "latest_delivery_abandonment": null,
+        "latest_delivery_deferral": null,
+        "latest_pending_delivery": null,
+        "latest_task_cancellation": null,
+        "ledger_sequence": 42,
+        "member_overview": {
+          "availability": "unavailable",
+          "reason": "scope_restricted",
+          "scope": "none",
+          "members": []
+        },
+        "open_tasks": 5,
+        "pending_deliveries": 0,
+        "recovery_details_in_task_list": false,
+        "seated_roles": 8,
+        "team_id": "run:legacy",
+        "uncertain_recoveries": 0,
+        "waiting_recoveries": 0
+      }
+    }
+  }
+]
