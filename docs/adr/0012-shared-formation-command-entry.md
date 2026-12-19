@@ -53,6 +53,34 @@ handle. That same transaction retains domain validation, replay, Event
 activation, append and the final live veto before commit. Admission has
 no independent commit or third writer acquisition.
 
+### Conversation attachment authorization
+
+[Claude conversation attachment fencing](../../openspec/changes/fence-claude-conversation-attachments/proposal.md)
+proposes applying this rule to the macOS stock Claude Code path for v0.0.3.
+
+For a provider whose foreground process can change conversations in place,
+include the current attachment generation in the live binding revision or
+its scoped proof. Retire the generation when the attachment ends. A return
+to the same pane and conversation ID requires fresh authority. The Server
+orders generation withdrawal against protected response release, the
+Member write commit, and native input admission using the same authorization
+boundary. A local hook acknowledgment cannot establish completed withdrawal.
+
+Use one ordered gate per enrolled Node in the authoritative Server for
+qualified owned and stock attachments. Stage reads before the guarded
+handoff to the response sender. For writes take the existing Ledger
+writer first, recheck authority under the gate, and keep the commit
+ordered through completion or a fenced unknown outcome. Loss of an
+acknowledgment does not establish rollback. Native input admission is
+separate from provider acceptance, which must remain bound to the
+original attachment.
+
+Require positive evidence that covers the decision even when a transition
+notification is lost. A launch mode without that evidence leaves the seat
+unavailable for Member operations and new input admission. Keep the existing
+storage placement and replay contracts and preserve the outcome of operations
+authorized before withdrawal.
+
 ### Lifetime and command identity
 
 Issue opaque single-use proof scoped to the origin, issuer, Worker,
