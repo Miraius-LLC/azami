@@ -254,6 +254,14 @@ async fn an_operator_enrolled_over_private_tls_can_read_teams_with_the_normal_cl
         .unwrap()
         .with_private_ca(CaCertificates::from_pem(ca.pem.as_bytes()).unwrap())
         .unwrap();
+    let denied = azami(&home)
+        .env("AZAMI_SERVER_URL", origin)
+        .env("AZAMI_TOKEN", super::BOOTSTRAP)
+        .args(["team", "list", "--operator"])
+        .output()
+        .await
+        .unwrap();
+    assert!(!denied.status.success());
     let candidate = "fixture-enrolled-operator-bearer";
     activate_enrollment(
         &client,

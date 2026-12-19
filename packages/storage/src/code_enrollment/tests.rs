@@ -230,6 +230,87 @@ async fn check_enrolled_scope(storage: &Storage, current_id: &str) {
     );
     assert_eq!(activated.state, State::Active);
     let node = activated.effects[0].node_id.as_deref().unwrap();
+    assert_eq!(
+        attempt(
+            enrolled_review(
+                storage,
+                Request::ApprovalStatus {
+                    authority: CLIENT,
+                    handle: &preview.handle,
+                }
+            )
+            .await
+        )
+        .state,
+        State::Active
+    );
+    for invalid in [[78; 32], [97; 32], OPERATOR] {
+        for request in [
+            Request::Preview {
+                authority: invalid,
+                code: "unused",
+            },
+            Request::ApprovalStatus {
+                authority: invalid,
+                handle: &preview.handle,
+            },
+            Request::Decide {
+                authority: invalid,
+                handle: &preview.handle,
+                decision: Decision::Deny,
+            },
+            Request::CancelByOperator {
+                authority: invalid,
+                id: attempt_id,
+            },
+        ] {
+            assert!(matches!(
+                enrolled_review(storage, request).await,
+                Err(Refusal::AuthorityRejected)
+            ));
+        }
+    }
+    assert!(matches!(
+        storage
+            .code_enrollment_as(
+                Registry {
+                    origin: "https://other.example",
+                    source: "wrong-origin",
+                    code_key: &KEY
+                },
+                Request::ApprovalStatus {
+                    authority: CLIENT,
+                    handle: &preview.handle
+                },
+                Approver::EnrolledClient,
+            )
+            .await
+            .unwrap(),
+        Err(Refusal::AuthorityRejected),
+    ));
+    let cancellable = started(
+        call(
+            storage,
+            "worker-cancel",
+            start("worker-cancel", vec![(Scope::Worker, [79; 32])]),
+        )
+        .await,
+    );
+    assert_eq!(
+        attempt(
+            enrolled_review(
+                storage,
+                Request::CancelByOperator {
+                    authority: CLIENT,
+                    id: &cancellable.attempt.id,
+                }
+            )
+            .await
+        )
+        .state,
+        State::Cancelled
+    );
+
     assert!(
         storage
             .revoke_worker_as_client(node, "https://other.example", &CLIENT)
