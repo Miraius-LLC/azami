@@ -8,10 +8,36 @@ use serde_json::json;
 use super::*;
 
 #[tokio::test]
-async fn baseline_event_encodings_preserve_populated_fields() {
+async fn sqlite_baseline_event_encodings_preserve_populated_fields() {
     let storage = Storage::open_ledger("sqlite://:memory:", crate::MigrationMode::Explicit)
         .await
         .unwrap();
+    check_baseline_event_encodings(storage).await;
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable PostgreSQL service supplied by CI"]
+async fn postgres_baseline_event_encodings_preserve_populated_fields() {
+    let base = crate::test_postgres_url("AZAMI_TEST_POSTGRES_URL").unwrap();
+    let control = crate::postgres::connect(&base).await.unwrap();
+    sqlx::query("CREATE SCHEMA azami_baseline_codec")
+        .execute(&control)
+        .await
+        .unwrap();
+    let mut url = url::Url::parse(&base).unwrap();
+    url.query_pairs_mut()
+        .append_pair("options", "-csearch_path=azami_baseline_codec");
+    let storage = Storage::open_ledger(url.as_str(), crate::MigrationMode::Explicit)
+        .await
+        .unwrap();
+    check_baseline_event_encodings(storage).await;
+    sqlx::query("DROP SCHEMA azami_baseline_codec CASCADE")
+        .execute(&control)
+        .await
+        .unwrap();
+}
+
+async fn check_baseline_event_encodings(storage: Storage) {
     let run = RunId("run:codec".into());
     let delivery = DeliveryId("delivery:codec".into());
     let operator = SeatingActor::Operator {
@@ -147,7 +173,6 @@ async fn baseline_event_encodings_preserve_populated_fields() {
 
     // These cases exercise the codec in isolation. Lifecycle and command
     // admission are verified separately with complete histories.
-    let mut tx = storage.begin_ledger_write().await.unwrap();
     for (kind, variant, version, transition, actor, facts) in cases {
         let entry = NewLedgerEvent {
             event_id: kind.into(),
@@ -162,19 +187,28 @@ async fn baseline_event_encodings_preserve_populated_fields() {
                 transition,
             },
         };
-        let sequence = append(tx.connection(), &entry, actor, None, None)
-            .await
-            .unwrap();
-        let LedgerConnection::Sqlite(connection) = tx.connection() else {
-            unreachable!()
-        };
-        let row: EventRow = sqlx::query_as(READ_RANGE)
-            .bind(&run.0)
-            .bind(sequence)
-            .bind(sequence)
-            .fetch_one(connection)
-            .await
-            .unwrap();
+        let mut tx = storage.begin_ledger_write().await.unwrap();
+        let result = append(tx.connection(), &entry, actor, None, None).await;
+        let sequence = tx.finish(result).await.unwrap();
+        let row: EventRow = match &storage.pool {
+            Pool::Sqlite(pool) => {
+                sqlx::query_as(READ_RANGE)
+                    .bind(&run.0)
+                    .bind(sequence)
+                    .bind(sequence)
+                    .fetch_one(pool)
+                    .await
+            }
+            Pool::Postgres(pool) => {
+                sqlx::query_as(READ_RANGE)
+                    .bind(&run.0)
+                    .bind(sequence)
+                    .bind(sequence)
+                    .fetch_one(pool)
+                    .await
+            }
+        }
+        .unwrap();
         assert_eq!(row.event_type, kind);
         assert_eq!(row.schema_version, version, "{kind}");
         let payload: serde_json::Value = serde_json::from_str(&row.transition).unwrap();
@@ -186,5 +220,4 @@ async fn baseline_event_encodings_preserve_populated_fields() {
         assert_eq!(decoded.entry, entry);
         assert_eq!(decoded.seating_actor.as_ref(), actor);
     }
-    tx.finish(Ok(())).await.unwrap();
 }
