@@ -5448,7 +5448,7 @@ fn first_deployment_binary() -> PathBuf {
 
 #[tokio::test]
 #[ignore = "requires the pinned first-deployment Server binary"]
-async fn sqlite_first_deployment_server_reopens_on_candidate() {
+async fn first_deployment_server_reopens_on_candidate_sqlite() {
     let parent = std::env::var_os("AZAMI_TEST_WORKER_SQLITE_DIR")
         .map_or_else(std::env::temp_dir, PathBuf::from);
     let sqlite = tempfile::tempdir_in(parent).unwrap();
@@ -5461,7 +5461,7 @@ async fn sqlite_first_deployment_server_reopens_on_candidate() {
 
 #[tokio::test]
 #[ignore = "requires the pinned first-deployment Server binary and an empty disposable PostgreSQL database"]
-async fn postgres_first_deployment_server_reopens_on_candidate() {
+async fn first_deployment_server_reopens_on_candidate_pg() {
     let url = azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_TASK_REPLAY_URL").unwrap();
     check_first_deployment_server(&url).await;
 }

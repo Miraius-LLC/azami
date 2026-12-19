@@ -300,11 +300,11 @@ const NON_POSTGRES_IGNORED: &[(&str, &str)] = &[
     ),
     (
         "azami::shared_entry_compat",
-        "sqlite_first_deployment_server_reopens_on_candidate",
+        "first_deployment_server_reopens_on_candidate_sqlite",
     ),
     (
         "azami::shared_entry_compat",
-        "postgres_first_deployment_server_reopens_on_candidate",
+        "first_deployment_server_reopens_on_candidate_pg",
     ),
     ("azami::worker_receipts", "measure_server_replacement_drain"),
     ("azami-client", "tests::latency::connect_latency"),
