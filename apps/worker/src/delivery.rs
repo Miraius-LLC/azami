@@ -3212,6 +3212,8 @@ printf '%s\n' '{"id":2,"result":{}}'
 
         #[tokio::test]
         async fn recovery_checks_never_bind_admit_or_submit_native_input() {
+            use buffa::Message as _;
+
             for (available, oversized, invalid, size_supported) in [
                 (false, false, false, true),
                 (true, false, false, true),
@@ -3246,6 +3248,7 @@ printf '%s\n' '{"id":2,"result":{}}'
                     offer.delivery_id = "invalid\nframe".into();
                 }
                 let gate = DeliveryInputGate::for_offer(&offer, "generation");
+                let delivery_id = offer.delivery_id.clone();
                 let host = Host {
                     agent: "codex",
                     socket: None,
@@ -3270,7 +3273,24 @@ printf '%s\n' '{"id":2,"result":{}}'
                 .await;
                 if size_supported {
                     assert_eq!(result, Ok(()));
-                    assert_eq!(server.await.unwrap().len(), 1);
+                    let requests = server.await.unwrap();
+                    let [body] = requests.as_slice() else {
+                        panic!("expected exactly one recovery report");
+                    };
+                    let report = ReportDeliveryRecoveryRequest::decode_from_slice(body).unwrap();
+                    assert_eq!(report.delivery_id, delivery_id);
+                    assert_eq!(report.check_id, "check");
+                    assert_eq!(report.connection_generation, "generation");
+                    let expected = if oversized {
+                        RecoveryOutcome::PayloadTooLarge
+                    } else if invalid {
+                        RecoveryOutcome::InvalidIdentity
+                    } else if available {
+                        RecoveryOutcome::Ready
+                    } else {
+                        RecoveryOutcome::Unavailable
+                    };
+                    assert_eq!(report.outcome.as_known(), Some(expected));
                 } else {
                     assert_eq!(result, Err(ClientError::DeliveryPayloadSizeUnsupported));
                     assert!(server.await.unwrap().is_empty());

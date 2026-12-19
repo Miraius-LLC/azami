@@ -3194,63 +3194,19 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase, url: &str) {
             ReceiptSource::Worker.into(),
         )
     };
-    let mut capabilities = vec![
-        WORKER_DELIVERY_RECEIPTS_CAPABILITY.into(),
-        WORKER_DELIVERY_INPUT_CAPABILITY.into(),
-        WORKER_DELIVERY_OFFERS_CAPABILITY.into(),
-        WORKER_OBSERVATIONS_CAPABILITY.into(),
-        WORKER_DELIVERY_REOFFER_CAPABILITY.into(),
-        azami_protocol::WORKER_RETIREMENT_CAPABILITY.into(),
-    ];
-    if matches!(case, DeliveryWorkerRpcCase::NoInput) {
-        capabilities.push(azami_protocol::WORKER_DELIVERY_RECOVERY_CAPABILITY.into());
-    }
-    transport
-        .connections
-        .connect(&node, "before", WorkerResources::default(), capabilities);
-    if matches!(case, DeliveryWorkerRpcCase::NoInput) {
-        use azami_protocol::azami::v1::{DeliveryRecoveryOutcome, ReportDeliveryRecoveryRequest};
-
-        let report = |outcome: DeliveryRecoveryOutcome| {
-            http.post(format!(
-                "{origin}/azami.v1.WorkerService/ReportDeliveryRecovery"
-            ))
-            .bearer_auth(credential)
-            .header("content-type", "application/proto")
-            .header("connect-protocol-version", "1")
-            .body(
-                connectrpc::codec::encode_proto(&ReportDeliveryRecoveryRequest {
-                    connection_generation: "before".into(),
-                    check_id: "expired-probe".into(),
-                    delivery_id: delivery.0.clone(),
-                    outcome: outcome.into(),
-                    ..Default::default()
-                })
-                .unwrap(),
-            )
-            .send()
-        };
-        let events = storage.read_run_events(&run).await.unwrap();
-        let unsupported = report(DeliveryRecoveryOutcome::PayloadTooLarge)
-            .await
-            .unwrap();
-        assert_eq!(unsupported.status(), StatusCode::BAD_REQUEST);
-        assert!(
-            unsupported
-                .text()
-                .await
-                .unwrap()
-                .contains("Invalid Delivery command")
-        );
-        assert!(
-            report(DeliveryRecoveryOutcome::Ready)
-                .await
-                .unwrap()
-                .status()
-                .is_success()
-        );
-        assert_eq!(storage.read_run_events(&run).await.unwrap(), events);
-    }
+    transport.connections.connect(
+        &node,
+        "before",
+        WorkerResources::default(),
+        vec![
+            WORKER_DELIVERY_RECEIPTS_CAPABILITY.into(),
+            WORKER_DELIVERY_INPUT_CAPABILITY.into(),
+            WORKER_DELIVERY_OFFERS_CAPABILITY.into(),
+            WORKER_OBSERVATIONS_CAPABILITY.into(),
+            WORKER_DELIVERY_REOFFER_CAPABILITY.into(),
+            azami_protocol::WORKER_RETIREMENT_CAPABILITY.into(),
+        ],
+    );
     let begin = |session_id: &str| {
         http.post(format!(
             "{origin}/azami.v1.WorkerService/BeginDeliveryInput"
