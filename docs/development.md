@@ -370,7 +370,12 @@ alone and report the uncertainty. Inspect Herdr only with this trial's private
 HOME/XDG values and named session, never the main session. Do not remove session
 files while a corresponding process might still be live. Inspection or signal
 failures, or a missing session-removal confirmation, make the trial fail.
-SIGKILL and host failure cannot run cleanup.
+If enrollment started, the trial records its Operator origin and asks
+`azami operator forget` to confirm the credential is absent after stopping
+the trial processes. If either store cannot confirm removal, such as when
+the keyring is inaccessible, an otherwise successful trial exits 1.
+`result.json` records `operator_cleanup`, `operator_origin`, and the next
+cleanup action. SIGKILL and host failure cannot run cleanup.
 
 After successful process cleanup, the helper also removes the private Herdr
 session's saved state and verifies its socket is gone. Other retained trial

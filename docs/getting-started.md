@@ -38,7 +38,9 @@ requesting or approving OS account that needs the private CA:
 azami worker trust-import azami-trust.json
 ```
 
-1. Run `azami setup` in a terminal. Select the Codex skills and receipt
+1. If migrating, keep the old launch environment for rollback. In the
+   new profile's shell, run `unset AZAMI_TOKEN` before setup. Run
+   `azami setup` in a terminal. Select the Codex skills and receipt
    hooks, the Herdr plugin, and the Worker service, then review and apply.
    At registration, enter the verified HTTPS origin and choose Worker.
    Choose Operator and Worker if this account also needs Operator access.
@@ -48,7 +50,11 @@ azami worker trust-import azami-trust.json
    `azami server admin approve --config server.toml` on the Server host.
    Enter the request code, review the origin and effects, and enter the
    verification phrase from the requesting terminal's live screen.
-3. Check the Worker service with `azami worker status`, then
+3. If you registered an Operator, run `azami --json config explain` and
+   confirm `result.settings.server_url.value` is the verified HTTPS origin
+   and `result.credential_source` is `keyring` or `protected_file`.
+   Then verify a read with `azami --json team list --operator </dev/null`.
+   Check the Worker service with `azami worker status`, then
    [seat the panes](#seat-the-panes). Check the
    [Worker connection notices](operations/server.md#worker-connection-notices)
    if the panes are unavailable.
@@ -72,7 +78,11 @@ or preference save already failed, setup returns that failure's exit status.
 
 Use a disposable HTTPS origin and a fresh local profile to keep existing
 Client, Worker, and pending enrollment state separate. On Linux or macOS,
-open a shell outside any Git checkout and create the trial directory.
+open a shell outside any Git checkout. Pick a free localhost API port that
+you have never used for Azami in this OS account. Credentials in an OS
+keyring are keyed by origin, including the port. Choose a different free
+port for the loopback health listener. Set `trial_port` and `health_port`
+in the Server terminal before running the commands below.
 
 ### Start a local server
 
@@ -83,9 +93,11 @@ localhost certificate, then leave the Server running in this terminal.
 (
   set -e
   umask 077
+  : "${trial_port:?Choose a new API port}" "${health_port:?Choose a separate health port}"
   mkdir azami-preview
   cd azami-preview
   mkdir admin
+  printf 'https://localhost:%s\n' "$trial_port" > origin
   openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=Azami-local-CA \
     -addext basicConstraints=critical,CA:TRUE -addext keyUsage=critical,keyCertSign \
     -keyout ca-key.pem -out ca.pem
@@ -97,15 +109,15 @@ localhost certificate, then leave the Server running in this terminal.
     -CAcreateserial -days 1 -extfile localhost.ext -out cert.pem
   bootstrap=$(openssl rand -hex 32)
   cat > server.toml <<TOML
-listen = "127.0.0.1:7420"
-health_port = 7421
+listen = "127.0.0.1:$trial_port"
+health_port = $health_port
 database_url = "sqlite://azami.db?mode=rwc"
 tls_cert = "$PWD/cert.pem"
 tls_key = "$PWD/key.pem"
 tls_ca = "$PWD/ca.pem"
 [enrollment_admin]
 runtime_directory = "$PWD/admin"
-https_origin = "https://localhost:7420"
+https_origin = "https://localhost:$trial_port"
 bootstrap_sha256 = "$bootstrap"
 TOML
   azami server start --config server.toml
@@ -117,11 +129,20 @@ TOML
 ### Register and start a Worker
 
 In the requesting terminal, change to `azami-preview`, select an isolated
-configuration and data directory, and import the trial certificate.
+configuration and data directory, and import the trial certificate. Use
+the following environment in every trial terminal, including the approval,
+Herdr and Worker terminals. Keep any previous launch environment for rollback.
 
 ```sh
+unset AZAMI_TOKEN HERDR_SOCKET_PATH
 export XDG_CONFIG_HOME="$PWD/config" XDG_DATA_HOME="$PWD/data"
-export AZAMI_SERVER_URL=https://localhost:7420
+export HERDR_SESSION=azami-preview
+export AZAMI_SERVER_URL="$(cat origin)"
+```
+
+In the requesting terminal, register the Operator.
+
+```sh
 azami server check-ready --config server.toml &&
   azami server trust-export "$AZAMI_SERVER_URL" --config server.toml > trust.json &&
   azami worker trust-import trust.json &&
@@ -131,8 +152,16 @@ azami server check-ready --config server.toml &&
 From a second terminal in the same directory, run
 `azami server admin approve --config server.toml`. Enter the request code,
 review the effects, enter the phrase displayed by the requester, and
-confirm. After the requester finishes, run
-`azami --json team list --operator </dev/null` in the requesting terminal.
+confirm. After the requester finishes, check that the effective origin and
+credential source match this trial before making an authenticated read:
+
+```sh
+azami --json config explain | jq -e --arg origin "$AZAMI_SERVER_URL/" '
+  .result as $r | $r.settings.server_url.value == $origin and
+  ($r.credential_source == "keyring" or $r.credential_source == "protected_file")
+' &&
+  azami --json team list --operator </dev/null
+```
 
 Now run `azami worker join "$AZAMI_SERVER_URL" --code` in the requesting
 terminal. Export the same configuration, data and origin in the second
@@ -141,8 +170,10 @@ Worker-only request. After registration, run `azami setup` in the requester.
 
 Select the Codex skills and receipt hooks and the Herdr plugin. Leave the
 Worker service unselected for this trial. At the Server URL prompt, type
-`-` and press Enter to skip registration. Start the Worker in this
-terminal and leave it running.
+`-` and press Enter to skip registration. In a separate trial terminal,
+start `herdr --session "$HERDR_SESSION"` with the same profile environment
+and leave it open. Then start the Worker in the requesting terminal
+using that Herdr session's socket.
 
 ```sh
 herdr_socket=$(herdr status server --json | jq -er 'select(.running) | .socket') &&
@@ -150,8 +181,8 @@ herdr_socket=$(herdr status server --json | jq -er 'select(.running) | .socket')
 ```
 
 When it reports `Worker connected and running.`, open a new terminal in
-`azami-preview` for the remaining steps. Start Herdr for this trial with the
-same profile environment so its picker and panes select the trial deployment.
+`azami-preview` for the remaining steps. Apply the trial environment there
+as well so the workspace commands reach the same Herdr session.
 
 ## Seat the panes
 

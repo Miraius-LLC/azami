@@ -65,6 +65,14 @@ struct Stage {
     exit: i32,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum OperatorCleanup {
+    EnrollmentNotStarted,
+    Cleared,
+    Unconfirmed,
+}
+
 struct Trial {
     root: PathBuf,
     repo: PathBuf,
@@ -75,7 +83,7 @@ struct Trial {
     herdr: PathBuf,
     session: String,
     provider_socket: Option<PathBuf>,
-    enrolled_operator: Option<(PathBuf, String)>,
+    operator_enrollment: Option<(PathBuf, String)>,
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -169,7 +177,7 @@ impl Trial {
             herdr,
             session,
             provider_socket: None,
-            enrolled_operator: None,
+            operator_enrollment: None,
         })
     }
 
@@ -406,11 +414,22 @@ impl Trial {
         cmd.args(["worker", "trust-import"]).arg(&trust_file);
         self.checked(&mut cmd, "enrollment_trust_import", None, false)?;
 
+        let mut cmd = self.command(binary);
+        cmd.args(["--json", "config", "explain"])
+            .env("AZAMI_SERVER_URL", &origin);
+        let explanation = self.checked(&mut cmd, "enrollment_config", None, false)?;
+        let explanation: Value = serde_json::from_slice(&explanation)
+            .map_err(|_| TrialError::Stage("enrollment_config"))?;
+        if !explanation["result"]["credential_source"].is_null() {
+            return Err(TrialError::Stage("enrollment_origin_already_used"));
+        }
+
         let mut cmd = self.command(&tool("bun")?);
         cmd.arg(self.repo.join(".config/trial/register.ts"))
             .arg(binary)
             .arg(&origin)
             .arg(&config);
+        self.operator_enrollment = Some((binary.to_owned(), origin.clone()));
         let enrolled = self.checked(&mut cmd, "code_enrollment", None, false)?;
         let node = std::str::from_utf8(&enrolled)
             .map_err(|_| TrialError::Stage("enrollment_node"))?
@@ -419,7 +438,6 @@ impl Trial {
         if node.is_empty() || node.lines().count() != 1 {
             return Err(TrialError::Stage("enrollment_node"));
         }
-        self.enrolled_operator = Some((binary.to_owned(), origin.clone()));
         // Runtime has no inherited Herdr selector. Named session, HOME and XDG
         // are private before the server starts, not merely checked afterward.
         let mut cmd = self.herdr();
@@ -517,31 +535,43 @@ impl Trial {
     }
 
     fn finish(&mut self, outcome: &Result<()>) -> Result<u8> {
-        let credential_removed = if let Some((binary, origin)) = self.enrolled_operator.take() {
-            let mut cmd = self.command(&binary);
-            cmd.args(["--json", "operator", "forget"])
-                .env("AZAMI_SERVER_URL", origin);
-            // An unavailable keyring can be unconfirmed even when the file was
-            // cleared. Preserve that diagnostic in the stage exit.
-            self.call(
-                &mut cmd,
-                "operator_forget",
-                None,
-                false,
-                Duration::from_secs(5),
-                false,
-            )
-            .is_ok_and(|(code, _)| code == 0)
-        } else {
-            true
-        };
-        let cleanup: Cleanup = self.processes.cleanup();
-        // The session is private to this fresh root. Remove its saved state only
-        // after successful process cleanup; never remove a live provider's files.
+        // Stop the enrollment helper before forgetting its credential. It can
+        // have saved the credential even if it never reported a Node.
+        let mut cleanup: Cleanup = self.processes.cleanup();
         let session_dir = self.root.join("config/herdr/sessions").join(&self.session);
         let clean = cleanup.remaining_pids.is_empty()
             && !cleanup.inspection_failed
             && !cleanup.signal_failed;
+        let operator_origin = self
+            .operator_enrollment
+            .as_ref()
+            .map(|(_, origin)| origin.clone());
+        let operator_cleanup = match self.operator_enrollment.take() {
+            None => OperatorCleanup::EnrollmentNotStarted,
+            Some((binary, origin)) if clean => {
+                let mut cmd = self.command(&binary);
+                cmd.args(["--json", "operator", "forget"])
+                    .env("AZAMI_SERVER_URL", origin);
+                let forgotten = self
+                    .processes
+                    .spawn(&mut cmd, "operator_forget", None, false, false)
+                    .and_then(|index| {
+                        self.processes
+                            .wait_for_cleanup(index, Duration::from_secs(5))
+                    });
+                if let Ok(code) = forgotten {
+                    self.record("operator_forget", code);
+                }
+                cleanup = self.processes.cleanup();
+                if matches!(forgotten, Ok(0)) {
+                    OperatorCleanup::Cleared
+                } else {
+                    OperatorCleanup::Unconfirmed
+                }
+            }
+            Some(_) => OperatorCleanup::Unconfirmed,
+        };
+        let credential_removed = operator_cleanup != OperatorCleanup::Unconfirmed;
         let session_removed = clean
             && (!session_dir.exists() || fs::remove_dir_all(&session_dir).is_ok())
             && self
@@ -554,6 +584,7 @@ impl Trial {
         } else if signal != 0 {
             (128 + signal) as u8
         } else if outcome.is_err()
+            || !credential_removed
             || !cleanup.remaining_pids.is_empty()
             || cleanup.inspection_failed
             || cleanup.signal_failed
@@ -562,9 +593,13 @@ impl Trial {
         } else {
             0
         };
+        let operator_cleanup_action = (!credential_removed).then_some(
+            "Keep the trial directory private. With its profile and operator_origin, run azami --json operator forget and confirm removal.",
+        );
         let result = json!({"exit": exit, "stages": self.stages, "build": self.identity, "failure": outcome.as_ref().err().map(ToString::to_string), "next_action": outcome.as_ref().err().map(TrialError::guidance),
             "processes": self.processes.children(), "cleanup": cleanup, "session": self.session, "session_removed": session_removed,
-            "interrupt_count": SIGNAL_COUNT.load(Ordering::SeqCst), "operator_cleanup_confirmed": credential_removed});
+            "interrupt_count": SIGNAL_COUNT.load(Ordering::SeqCst), "operator_cleanup_confirmed": credential_removed, "operator_cleanup": operator_cleanup,
+            "operator_origin": operator_origin, "operator_cleanup_action": operator_cleanup_action});
         write_private(
             &self.root.join("result.json"),
             &serde_json::to_vec_pretty(&result).map_err(io::Error::other)?,
@@ -577,7 +612,14 @@ impl Trial {
         if let Err(error) = outcome {
             eprintln!("next: {}", error.guidance());
         }
-        if !clean || !session_removed {
+        if let Some(action) = operator_cleanup_action {
+            eprintln!("operator_cleanup_unconfirmed: {action}");
+        }
+        if !session_removed
+            || cleanup.inspection_failed
+            || cleanup.signal_failed
+            || !cleanup.remaining_pids.is_empty()
+        {
             eprintln!(
                 "cleanup_unconfirmed: do not kill recorded PIDs. Inspect current process parent/group and executable against this trial's private paths; use only the verified private Herdr session. See docs/development.md, Cleanup ownership and failures."
             );
@@ -677,7 +719,7 @@ mod tests {
             herdr: PathBuf::new(),
             session: "fixture".into(),
             provider_socket: None,
-            enrolled_operator: None,
+            operator_enrollment: None,
         };
         let cargo = PathBuf::from(std::env::var_os("CARGO").unwrap());
         let bin = cargo.parent().unwrap();
@@ -697,6 +739,40 @@ mod tests {
         assert!(trial.processes.cleanup().remaining_pids.is_empty());
         assert_eq!(good_code, 0);
         assert_ne!(bad_code, 0);
+    }
+
+    #[test]
+    fn unconfirmed_operator_forget_fails_an_otherwise_successful_trial() {
+        let root = tempfile::tempdir().unwrap();
+        fs::create_dir(root.path().join("work")).unwrap();
+        let origin = "https://localhost:34567";
+        let cli = root.path().join("azami");
+        fs::write(
+            &cli,
+            "#!/bin/sh\n[ \"$*\" = '--json operator forget' ] && [ \"$AZAMI_SERVER_URL\" = 'https://localhost:34567' ] || exit 2\nexit 78\n",
+        )
+        .unwrap();
+        fs::set_permissions(&cli, fs::Permissions::from_mode(0o700)).unwrap();
+        let mut trial = Trial {
+            root: root.path().to_owned(),
+            repo: root.path().to_owned(),
+            env: environment(root.path()),
+            processes: Processes::default(),
+            stages: vec![],
+            identity: json!({}),
+            herdr: PathBuf::new(),
+            session: "trial-cleanup".into(),
+            provider_socket: None,
+            operator_enrollment: Some((cli, origin.into())),
+        };
+        assert_eq!(trial.finish(&Ok(())).unwrap(), 1);
+        let result: Value =
+            serde_json::from_slice(&fs::read(root.path().join("result.json")).unwrap()).unwrap();
+        assert_eq!(result["operator_origin"], origin);
+        assert_eq!(result["operator_cleanup"], "unconfirmed");
+        assert!(result["operator_cleanup_action"].is_string());
+        assert_eq!(result["stages"][0]["exit"], 78);
+        assert_eq!(result["cleanup"]["remaining_pids"], json!([]));
     }
 
     #[test]

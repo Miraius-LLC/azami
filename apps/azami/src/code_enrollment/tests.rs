@@ -840,10 +840,10 @@ fn windows_native_client_and_combined_enrollment_selects_credential_manager() {
         } else {
             Scopes::Operator
         };
-        let profile = std::path::PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap());
+        let user_profile = std::path::PathBuf::from(std::env::var_os("USERPROFILE").unwrap());
         let paths = Paths {
             worker: crate::worker_origin_path(None, None),
-            config: profile.join("config/azami/config.toml"),
+            config: user_profile.join(".config/azami/config.toml"),
             environment: azami_config::Environment::default(),
             budget: 1_000,
             token: None,
@@ -901,6 +901,10 @@ fn windows_native_client_and_combined_enrollment_selects_credential_manager() {
                 let mut explanation = Vec::new();
                 azami_cli::explain_config(true, None, &mut explanation).unwrap();
                 let report: serde_json::Value = serde_json::from_slice(&explanation).unwrap();
+                assert_eq!(
+                    report["result"]["settings"]["server_url"]["value"],
+                    format!("{origin}/")
+                );
                 assert_eq!(report["result"]["credential_source"], "keyring");
                 assert!(crate::configured_operator_client().is_ok());
                 check_native_client_trust(&origin);
@@ -943,7 +947,9 @@ fn windows_native_client_and_combined_enrollment_selects_credential_manager() {
                 .env(CHILD, phase)
                 .env(ORIGIN_ENV, &origin)
                 .env("LOCALAPPDATA", fixture.path())
-                .env("XDG_CONFIG_HOME", fixture.path().join("config"))
+                .env("USERPROFILE", fixture.path().join("profile"))
+                .env_remove("HOME")
+                .env_remove("XDG_CONFIG_HOME")
                 .env_remove("AZAMI_SERVER_URL")
                 .env_remove("AZAMI_TOKEN")
                 .env_remove(BOTH);

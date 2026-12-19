@@ -225,15 +225,17 @@ artifact.
 
 [Set the effective client origin](#verify-client-destinations) to the new
 deployment in every Worker and CLI context. Preserve the old credentials,
-Worker configuration, and launch environment for rollback.
+Worker configuration, and launch environment for rollback. In the new
+profile's shell, remove the inherited token with `unset AZAMI_TOKEN` before
+requesting enrollment. In PowerShell, use `Remove-Item Env:AZAMI_TOKEN -ErrorAction SilentlyContinue`.
 
 1. Once the new Server is Ready, verify the new HTTPS name and port and
    import trust for its private CA if required. Request the first Client
    enrollment code at that origin. A local administrator on the Server
    approves the request. Complete enrollment and save the Client credential.
 2. Run `azami --json config explain` in the Operator terminal. Confirm
-   that `server_url` is the new origin and `credential_source` selects
-   the saved Client credential. Run `azami team list --operator` to
+   that `server_url` is the new origin and `credential_source` is
+   `keyring` or `protected_file`. Then run `azami team list --operator` to
    verify an authenticated read.
 3. Enroll the Workers at the new HTTPS origin using code approval.
    Verify each Worker context uses the new origin. Review the previous
