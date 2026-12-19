@@ -292,11 +292,11 @@ const NON_POSTGRES_IGNORED: &[(&str, &str)] = &[
     ),
     (
         "azami::shared_entry_compat",
-        "shared_entry_sqlite_process_matrix_and_rollback",
+        "cutover_restores_each_sqlite_backup_with_its_matching_build",
     ),
     (
         "azami::shared_entry_compat",
-        "shared_entry_postgres_process_matrix_and_rollback",
+        "cutover_restores_each_postgres_backup_with_its_matching_build",
     ),
     ("azami::worker_receipts", "measure_server_replacement_drain"),
     ("azami-client", "tests::latency::connect_latency"),
