@@ -1033,10 +1033,7 @@ pub(super) async fn dispatch_single_task(
                 failure => failure,
             })?
             else {
-                if azami_formation::ShortReference::parse(&request.assignment_id).is_some() {
-                    return Err(Failure::task_full_id_required(&args.actor.run));
-                }
-                return Ok(false);
+                return Err(incompatible());
             };
             if request.latest
                 && !prepared.scope.capabilities.iter().any(|capability| {
@@ -1246,15 +1243,15 @@ pub(super) async fn contexts(
     team: Option<&str>,
     intent: Intent<'_>,
     binding: &mut Option<MemberConnectionBinding>,
-) -> Result<Option<PreparedContexts>, Failure> {
+) -> Result<PreparedContexts, Failure> {
     let selector = MemberArgs {
         run: team.unwrap_or_default().into(),
         as_member: String::new(),
     };
     let deadline = deadline()?;
-    let Some(prepared) = prepare(&selector, intent, None, false, binding, deadline).await? else {
-        return Ok(None);
-    };
+    let prepared = prepare(&selector, intent, None, false, binding, deadline)
+        .await?
+        .ok_or_else(incompatible)?;
     let actors = prepared
         .scope
         .actors
@@ -1328,11 +1325,11 @@ pub(super) async fn contexts(
         _ => return Err(incompatible()),
     };
     let origin = binding.as_ref().ok_or_else(incompatible)?.origin.clone();
-    Ok(Some(PreparedContexts {
+    Ok(PreparedContexts {
         actors,
         views,
         origin,
-    }))
+    })
 }
 
 pub(super) async fn wait_reader(

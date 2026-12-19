@@ -1442,6 +1442,7 @@ fn install_hooks(agent: Option<azami_cli::skills::Agent>) -> Result<HookSettings
     }
 }
 
+#[cfg(unix)]
 async fn run_scoped_read(
     inbox: Option<azami_cli::InboxArgs>,
     team: Option<String>,
@@ -1453,9 +1454,7 @@ async fn run_scoped_read(
         .map(|args| args.actor.run.as_str())
         .filter(|id| !id.is_empty())
         .or(team.as_deref());
-    let mut binding = None;
-    #[cfg(unix)]
-    if let Some(prepared) = formation_entry::contexts(
+    let prepared = formation_entry::contexts(
         team,
         inbox
             .as_ref()
@@ -1465,7 +1464,7 @@ async fn run_scoped_read(
                     open_only: !args.all,
                 }
             }),
-        &mut binding,
+        &mut None,
     )
     .await
     .map_err(|error| match (&inbox, error) {
@@ -1485,14 +1484,23 @@ async fn run_scoped_read(
         ) if team.is_some() => error,
         (None, error) => error.for_operator_read(OperatorRead::TeamShow),
         (_, error) => error,
-    })? {
-        return formation_entry::write_prepared_scoped_read(
-            prepared,
-            inbox.as_ref(),
-            json,
-            language,
-        );
-    }
+    })?;
+    formation_entry::write_prepared_scoped_read(prepared, inbox.as_ref(), json, language)
+}
+
+#[cfg(not(unix))]
+async fn run_scoped_read(
+    inbox: Option<azami_cli::InboxArgs>,
+    team: Option<String>,
+    json: bool,
+    language: Language,
+) -> Result<(), Failure> {
+    let team = inbox
+        .as_ref()
+        .map(|args| args.actor.run.as_str())
+        .filter(|id| !id.is_empty())
+        .or(team.as_deref());
+    let mut binding = None;
     let mut seats = configured_member_seats_with_binding(&mut binding)
         .await
         .map_err(|error| {
@@ -1609,24 +1617,22 @@ async fn write_member_contexts(
     let mut prepared = if operator {
         None
     } else {
-        formation_entry::contexts(
-            team,
-            if target.is_none() {
-                azami_client::formation_entry::Intent::MemberList
-            } else {
-                azami_client::formation_entry::Intent::MemberShow
-            },
-            &mut binding,
+        Some(
+            formation_entry::contexts(
+                team,
+                if target.is_none() {
+                    azami_client::formation_entry::Intent::MemberList
+                } else {
+                    azami_client::formation_entry::Intent::MemberShow
+                },
+                &mut binding,
+            )
+            .await
+            .map_err(classify_read)?,
         )
-        .await
-        .map_err(classify_read)?
     };
+    #[cfg(not(unix))]
     if !operator && target.is_none() {
-        #[cfg(unix)]
-        if prepared.is_none() {
-            return Err(formation_entry::incompatible());
-        }
-        #[cfg(not(unix))]
         return Err(classify_read(unsupported_seated_list()));
     }
     let contexts = if operator {
@@ -1636,21 +1642,17 @@ async fn write_member_contexts(
         }]
     } else {
         #[cfg(unix)]
-        let mut seats = if let Some(prepared) = &prepared {
-            prepared
-                .actors
-                .iter()
-                .map(|actor| azami_client::DiscoveredMemberSeat {
-                    run_id: actor.run.clone(),
-                    member_id: actor.as_member.clone(),
-                    ..Default::default()
-                })
-                .collect()
-        } else {
-            configured_member_seats_with_binding(&mut binding)
-                .await
-                .map_err(classify_read)?
-        };
+        let mut seats: Vec<_> = prepared
+            .as_ref()
+            .ok_or_else(formation_entry::incompatible)?
+            .actors
+            .iter()
+            .map(|actor| azami_client::DiscoveredMemberSeat {
+                run_id: actor.run.clone(),
+                member_id: actor.as_member.clone(),
+                ..Default::default()
+            })
+            .collect();
         #[cfg(not(unix))]
         let mut seats = configured_member_seats_with_binding(&mut binding)
             .await
@@ -1659,10 +1661,6 @@ async fn write_member_contexts(
             && let Some(read) = operator_read
         {
             return Err(no_read_seat(read));
-        }
-        #[cfg(unix)]
-        if prepared.is_none() {
-            select_team_seats(&mut seats, team)?;
         }
         #[cfg(not(unix))]
         select_team_seats(&mut seats, team)?;
@@ -1856,8 +1854,7 @@ async fn write_pane_contexts(
                 &mut None,
             )
             .await
-            .map_err(classify)?
-            .ok_or_else(|| classify(formation_entry::incompatible()))?;
+            .map_err(classify)?;
             let formation_entry::ContextViews::Panes(view) = prepared.views else {
                 return Err(classify(formation_entry::incompatible()));
             };
@@ -1904,8 +1901,7 @@ async fn write_seated_team_list(
             }
         }
         error => seated_list_failure(error, OperatorRead::TeamList),
-    })?
-    .ok_or_else(formation_entry::incompatible)?;
+    })?;
     let formation_entry::ContextViews::Teams(directory) = prepared.views else {
         return Err(formation_entry::incompatible());
     };

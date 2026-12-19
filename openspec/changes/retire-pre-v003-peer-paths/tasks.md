@@ -1,6 +1,6 @@
 ## 1. Seated reads (E1)
 
-- [ ] 1.1 Audit each covered operation by actor and platform. Remove the
+- [x] 1.1 Audit each covered operation by actor and platform. Remove the
   missing-Prepare fallback for shared seated Task/Team reads on Unix.
   Verify matching-peer reads with limited scope, a missing-capability or
   unimplemented Prepare with no standalone RPC, and matching Operator and

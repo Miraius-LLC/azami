@@ -136,6 +136,22 @@ impl Client {
             })?;
         let reply = match reply {
             Ok(reply) => reply,
+            Err(error)
+                if error.code == ErrorCode::Unimplemented
+                    && matches!(
+                        route,
+                        Some(
+                            Route::TaskRead
+                                | Route::TaskList
+                                | Route::TeamShow
+                                | Route::TeamList
+                                | Route::MemberShow
+                                | Route::MemberList
+                        )
+                    ) =>
+            {
+                return Err(ClientError::ProtocolIncompatible);
+            }
             Err(error) if error.code == ErrorCode::Unimplemented => {
                 let legacy = HandshakeServiceClient::new(transport, config);
                 let (_, peer) = retry_unavailable(deadline, async |deadline| {

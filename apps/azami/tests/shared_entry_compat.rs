@@ -423,39 +423,45 @@ async fn compare_real_processes(
     let prepare = Client::new(&fixture.origin, 4_000, credential).unwrap();
     let prepared = prepare
         .prepare_formation_entry(member_show_preparation())
-        .await
+        .await;
+    if shared {
+        assert!(prepared.unwrap().is_some());
+        let unauthorized = Client::new(
+            &fixture.origin,
+            4_000,
+            Credential::Worker(SecretString::from("fixture-unknown")),
+        )
         .unwrap();
-    assert_eq!(prepared.is_some(), shared);
-    let unauthorized = Client::new(
-        &fixture.origin,
-        4_000,
-        Credential::Worker(SecretString::from("fixture-unknown")),
-    )
-    .unwrap();
-    assert!(matches!(
-        unauthorized
-            .prepare_formation_entry(member_show_preparation())
-            .await,
-        Err(ClientError::RemoteAuthenticationRejected)
-    ));
+        assert!(matches!(
+            unauthorized
+                .prepare_formation_entry(member_show_preparation())
+                .await,
+            Err(ClientError::RemoteAuthenticationRejected)
+        ));
+    } else {
+        assert!(matches!(prepared, Err(ClientError::ProtocolIncompatible)));
+    }
 
     let current = Path::new(CURRENT);
     let member_args = ["member", "show", "--team", TEAM];
     let shown = fixture.invoke(current, &member_args).await;
-    if release {
-        // Release 0.0.2 predates member discovery. Compare the Operator view
-        // and preserve the preceding CLI's failure to discover a seated Member.
-        let preceding = fixture.invoke(preceding_cli, &member_args).await;
-        assert!(!shown.0, "{shown:?}");
-        assert_eq!(shown.1["code"], preceding.1["code"]);
-    } else {
-        let preceding = fixture.invoke(preceding_cli, &member_args).await;
+    let preceding = fixture.invoke(preceding_cli, &member_args).await;
+    if shared {
         assert!(shown.0 && preceding.0, "{shown:?} {preceding:?}");
         assert_eq!(
             normalized_member_view(shown.1.clone()),
             normalized_member_view(preceding.1),
         );
         assert!(shown.1.to_string().contains("leader"));
+    } else {
+        assert!(!shown.0, "{shown:?}");
+        assert_eq!(shown.1["code"], "client_protocol_incompatible");
+        if release {
+            assert!(!preceding.0, "{preceding:?}");
+        } else {
+            assert!(preceding.0, "{preceding:?}");
+            assert!(preceding.1.to_string().contains("leader"));
+        }
     }
     let current_status = fixture
         .invoke(current, &["team", "show", "--team", TEAM, "--operator"])
@@ -521,6 +527,7 @@ const PATHS: &[&str] = &[
     "FormationService/ListActiveTeams",
     "FormationService/ListMemberPanes",
     "FormationService/ReadRunStatus",
+    "FormationService/ReadInbox",
     "FormationService/CreateAssignment",
     "FormationService/CloseAssignment",
     "FormationService/CancelAssignment",
@@ -794,6 +801,7 @@ impl RpcTrace {
                                     504 => ("Gateway Timeout", "deadline_exceeded"),
                                     403 => ("Forbidden", "permission_denied"),
                                     412 => ("Precondition Failed", "failed_precondition"),
+                                    501 => ("Not Implemented", "unimplemented"),
                                     _ => unreachable!("unsupported fixture response"),
                                 };
                                 let body = serde_json::json!({"code": code, "message": message})
@@ -1569,6 +1577,57 @@ async fn shared_reads_distinguish_an_unseated_pane_from_a_seat_on_another_team()
             );
         }
     }
+    stop(&mut worker).await;
+    stop(&mut fixture.server).await;
+    herdr.abort();
+}
+
+#[tokio::test]
+async fn seated_reads_refuse_an_unimplemented_prepare_without_fallback() {
+    let binary = Path::new(CURRENT);
+    let (mut fixture, mut worker, herdr) = credential_fixture().await;
+    successful_member(&fixture, binary, PANE, CREATE, None).await;
+    successful_member(&fixture, binary, REVIEW_PANE, WRITE, Some(REPORT)).await;
+    let trace = fixture.trace.as_ref().unwrap();
+
+    for args in [
+        READ,
+        &["task", "list", "--team", TEAM],
+        &["team", "show", "--team", TEAM],
+        &["team", "list"],
+        &["member", "show", "self", "--team", TEAM],
+        &["member", "list", "--team", TEAM],
+    ] {
+        let (status, shown) = fixture.invoke_from(binary, PANE, args, None, false).await;
+        assert!(status.success(), "{args:?}: {shown}");
+        let calls = trace.take();
+        assert!(
+            calls.contains(&PREPARE_ENTRY) && calls.contains(&EXECUTE_ENTRY),
+            "{calls:?}"
+        );
+
+        trace.refuse(
+            PREPARE_ENTRY,
+            Refusal {
+                status: 501,
+                message: "route unavailable",
+            },
+            false,
+        );
+        let (status, error) = fixture.invoke_from(binary, PANE, args, None, false).await;
+        assert!(!status.success(), "{args:?}: {error}");
+        assert_eq!(
+            error["code"], "client_protocol_incompatible",
+            "{args:?}: {error}"
+        );
+        assert_eq!(trace.take_all(), [PREPARE_ENTRY], "{args:?}");
+    }
+
+    let (ok, status) = fixture
+        .invoke(binary, &["team", "show", "--team", TEAM, "--operator"])
+        .await;
+    assert!(ok, "{status}");
+    assert!(trace.take().contains(&"FormationService/ReadRunStatus"));
     stop(&mut worker).await;
     stop(&mut fixture.server).await;
     herdr.abort();
@@ -5312,20 +5371,31 @@ async fn exercise_matrix_case(
         "FormationService/SubmitReport",
     );
 
-    let reports = successful_member(&fixture, bins[cli], PANE, READ, None).await;
-    let rows = reports["result"]["reports"].as_array().unwrap();
-    assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0]["report_id"], "report:matrix-report");
-    assert_eq!(rows[0]["task_id"], "task:matrix-task");
-    assert_eq!(rows[0]["member_id"], "reviewer");
-    assert_eq!(rows[0]["kind"], "result");
-    assert_eq!(rows[0]["body"], REPORT);
-    assert_route(
-        trace,
-        cli == 1,
-        server == 1,
-        "FormationService/ListAssignmentReports",
-    );
+    let reports = if cli == 1 && server == 0 {
+        let (status, error) = fixture
+            .invoke_from(bins[cli], PANE, READ, None, false)
+            .await;
+        assert_eq!(status.code(), Some(13), "{error}");
+        assert_eq!(error["code"], "client_protocol_incompatible");
+        assert_eq!(trace.take(), [PREPARE_ENTRY]);
+        None
+    } else {
+        let reports = successful_member(&fixture, bins[cli], PANE, READ, None).await;
+        let rows = reports["result"]["reports"].as_array().unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["report_id"], "report:matrix-report");
+        assert_eq!(rows[0]["task_id"], "task:matrix-task");
+        assert_eq!(rows[0]["member_id"], "reviewer");
+        assert_eq!(rows[0]["kind"], "result");
+        assert_eq!(rows[0]["body"], REPORT);
+        assert_route(
+            trace,
+            cli == 1,
+            server == 1,
+            "FormationService/ListAssignmentReports",
+        );
+        Some(reports)
+    };
 
     let storage = azami_storage::Storage::connect(&fixture.database_url)
         .await
@@ -5363,7 +5433,7 @@ async fn exercise_matrix_case(
         fixture.restart(bins[0]).await;
         let (mut old_worker, _) = start_worker(&fixture, bins[0], &operator).await;
         let old_reports = successful_member(&fixture, bins[0], PANE, READ, None).await;
-        assert_eq!(reports, old_reports);
+        assert_eq!(reports.unwrap(), old_reports);
         let replayed = successful_member(&fixture, bins[0], REVIEW_PANE, WRITE, Some(REPORT)).await;
         assert_eq!(written, replayed);
         assert_eq!(original, history(&storage).await);
