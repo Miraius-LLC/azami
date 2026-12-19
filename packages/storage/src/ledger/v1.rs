@@ -30,6 +30,33 @@ pub(super) fn decode_event(
         .map(|payload| payload.into_transition(event_id, occurred_at, source_at))
 }
 
+#[cfg(test)]
+pub(super) fn fixture_start() -> RunStart {
+    #[derive(Deserialize)]
+    struct Fixture {
+        start: Start,
+    }
+    let payload = include_str!("../../tests/fixtures/ledger-v1.jsonl")
+        .lines()
+        .next()
+        .unwrap();
+    serde_json::from_str::<Fixture>(payload)
+        .unwrap()
+        .start
+        .into()
+}
+
+#[cfg(test)]
+/// Derive a unique, valid Team name for an isolated fixture's identifier.
+#[must_use]
+pub(super) fn fixture_team_name(id: &str) -> azami_formation::TeamName {
+    use sha2::{Digest, Sha256};
+
+    let digest = Sha256::digest(id.as_bytes());
+    azami_formation::TeamName::parse(&hex::encode(&digest[..16]))
+        .expect("fixture name is lowercase hex")
+}
+
 pub(super) fn decode_report_facts(facts: serde_json::Value) -> serde_json::Result<RunTransition> {
     let payload = serde_json::from_value::<Payload>(facts)?;
     Ok(payload.into_transition("", 0, None))
@@ -214,19 +241,16 @@ impl From<NonSubmission> for DeliveryNonSubmission {
 
 #[derive(Deserialize, Serialize)]
 enum Payload {
-    #[serde(rename = "start")]
-    RunStarted(Start),
     #[serde(rename = "run_ended")]
     RunEnded {},
     #[serde(rename = "run_started_with_communication")]
     RunStartedWithCommunication {
-        start: Start,
+        start: Box<Start>,
         operator_id: String,
         communication_tag: Option<String>,
         source_run_id: Option<String>,
         initial_seats: usize,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        name: Option<azami_formation::TeamName>,
+        name: azami_formation::TeamName,
     },
     #[serde(rename = "team_renamed")]
     TeamRenamed {
@@ -282,8 +306,6 @@ enum Payload {
         destination: Binding,
         binding_revision: String,
     },
-    #[serde(rename = "seat_member")]
-    MemberSeated { member: String, role: String },
     #[serde(rename = "issue_assignment")]
     AssignmentIssued { by: String, assignment: Work },
     #[serde(rename = "handover_assignment")]
@@ -292,8 +314,6 @@ enum Payload {
         assignment: String,
         successor: String,
     },
-    #[serde(rename = "acknowledge_assignment")]
-    AssignmentAcknowledged { by: String, assignment: String },
     #[serde(rename = "record_report")]
     // A newtype preserves the legacy object and sequence forms in a JSON Value.
     AssignmentReported(AssignmentReport),
@@ -522,16 +542,22 @@ impl TryFrom<&RunTransition> for Payload {
                     "Recovery requires its dedicated codec",
                 ));
             }
-            RunTransition::Start(start) => Self::RunStarted(Start::from(start)),
+            RunTransition::Start(_)
+            | RunTransition::StartWithSeating { name: None, .. }
+            | RunTransition::SeatMember { .. }
+            | RunTransition::HandoverTask { .. }
+            | RunTransition::AcknowledgeTask { .. } => {
+                return Err(serde::ser::Error::custom("Retired Ledger transition"));
+            }
             RunTransition::StartWithSeating {
                 start,
                 operator_id,
                 communication_tag,
                 source_run,
                 seats,
-                name,
+                name: Some(name),
             } => Self::RunStartedWithCommunication {
-                start: Start::from(start),
+                start: Box::new(Start::from(start)),
                 operator_id: operator_id.clone(),
                 communication_tag: communication_tag.clone(),
                 source_run_id: source_run.as_ref().map(|id| id.0.clone()),
@@ -628,10 +654,6 @@ impl TryFrom<&RunTransition> for Payload {
                 },
             },
             RunTransition::End => Self::RunEnded {},
-            RunTransition::SeatMember { member, role } => Self::MemberSeated {
-                member: member.0.clone(),
-                role: role.0.clone(),
-            },
             RunTransition::IssueTask {
                 by,
                 task: assignment,
@@ -644,22 +666,6 @@ impl TryFrom<&RunTransition> for Payload {
                     touching: assignment.touching.clone(),
                     acceptance: assignment.acceptance.clone(),
                 },
-            },
-            RunTransition::HandoverTask {
-                by,
-                task: assignment,
-                successor,
-            } => Self::AssignmentHandedOver {
-                by: by.0.clone(),
-                assignment: assignment.0.clone(),
-                successor: successor.0.clone(),
-            },
-            RunTransition::AcknowledgeTask {
-                by,
-                task: assignment,
-            } => Self::AssignmentAcknowledged {
-                by: by.0.clone(),
-                assignment: assignment.0.clone(),
             },
             RunTransition::RecordReport {
                 task: assignment,
@@ -791,7 +797,6 @@ impl Payload {
 
         match self {
             Payload::MessageRecorded { by } => RecordMessage { by: MemberId(by) },
-            Payload::RunStarted(start) => Start(start.into()),
             Payload::RunStartedWithCommunication {
                 start,
                 operator_id,
@@ -800,12 +805,12 @@ impl Payload {
                 initial_seats,
                 name,
             } => StartWithSeating {
-                start: start.into(),
+                start: (*start).into(),
                 operator_id,
                 communication_tag,
                 source_run: source_run_id.map(RunId),
                 seats: initial_seats,
-                name,
+                name: Some(name),
             },
             Payload::TeamRenamed {
                 operator_id,
@@ -886,10 +891,6 @@ impl Payload {
                 by: None,
             },
             Payload::RunEnded {} => End,
-            Payload::MemberSeated { member, role } => SeatMember {
-                member: MemberId(member),
-                role: RoleId(role),
-            },
             Payload::AssignmentIssued { by, assignment } => IssueTask {
                 by: MemberId(by),
                 task: Task {
@@ -908,10 +909,6 @@ impl Payload {
                 by: MemberId(by),
                 task: TaskId(assignment),
                 successor: MemberId(successor),
-            },
-            Payload::AssignmentAcknowledged { by, assignment } => AcknowledgeTask {
-                by: MemberId(by),
-                task: TaskId(assignment),
             },
             Payload::AssignmentReported(AssignmentReport { assignment, report }) => RecordReport {
                 task: TaskId(assignment),

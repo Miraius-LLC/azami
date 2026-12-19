@@ -5440,6 +5440,272 @@ async fn postgres_same_version_task_replays_after_reopen() {
     check_task_replay(Path::new(CURRENT), Some(&url), None, REPORT).await;
 }
 
+fn first_deployment_binary() -> PathBuf {
+    let binary = PathBuf::from(std::env::var_os("AZAMI_TEST_FIRST_DEPLOYMENT_BINARY").unwrap());
+    assert!(binary.is_absolute() && binary.is_file() && binary != Path::new(CURRENT));
+    binary
+}
+
+#[tokio::test]
+#[ignore = "requires the pinned first-deployment Server binary"]
+async fn first_deployment_server_reopens_on_candidate_sqlite() {
+    let parent = std::env::var_os("AZAMI_TEST_WORKER_SQLITE_DIR")
+        .map_or_else(std::env::temp_dir, PathBuf::from);
+    let sqlite = tempfile::tempdir_in(parent).unwrap();
+    let url = format!(
+        "sqlite://{}?mode=rwc",
+        sqlite.path().join("ledger.sqlite").display()
+    );
+    check_first_deployment_server(&url).await;
+}
+
+#[tokio::test]
+#[ignore = "requires the pinned first-deployment Server binary and an empty disposable PostgreSQL database"]
+async fn first_deployment_server_reopens_on_candidate_pg() {
+    let url = azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_TASK_REPLAY_URL").unwrap();
+    check_first_deployment_server(&url).await;
+}
+
+async fn check_first_deployment_server(database: &str) {
+    use azami_client::{
+        ClaimContinuationSeatRequest, ContinuationBinding, ObservedPane, ObservedSession,
+        ReadRunStatusRequest, claim_continuation_seat_request::Action,
+    };
+    use azami_formation::{MemberId, Run, RunId, RunTransition, SeatingActor};
+    use azami_protocol::azami::v1::WorkerCreateSource;
+    use azami_storage::test_fixtures::fixture_active_event_versions;
+
+    let previous = first_deployment_binary();
+    let version = Command::new(&previous)
+        .arg("--version")
+        .output()
+        .await
+        .unwrap();
+    assert!(version.status.success());
+    assert!(
+        String::from_utf8_lossy(&version.stdout)
+            .contains("commit 5ad5c2d4fb1e5fcd3116436670c3a9ea447ffb94; source clean"),
+        "unexpected first-deployment binary: {version:?}"
+    );
+    let mut fixture = Fixture::start_with_database(&previous, Some(database), false).await;
+
+    let source = azami_storage::Storage::connect(database).await.unwrap();
+    let activated = fixture_active_event_versions(&source).await.unwrap();
+    assert!(activated.contains(&("run_started_with_communication".into(), 1)));
+
+    let operator =
+        Client::new(&fixture.origin, 4_000, Credential::Client(OPERATOR.into())).unwrap();
+    let pairing = operator.grant_worker_pairing().await.unwrap();
+    let enrolled = Client::enroll_worker(&fixture.origin, 4_000, pairing.pairing_input)
+        .await
+        .unwrap();
+    let client = Client::new(
+        &fixture.origin,
+        4_000,
+        Credential::Worker(enrolled.credential),
+    )
+    .unwrap()
+    .with_delivery_offers();
+    let worker = client
+        .connect_input_worker(
+            WorkerHandshake {
+                heartbeat_interval_ms: 500,
+                ..Default::default()
+            },
+            true,
+        )
+        .await
+        .unwrap();
+    let subscription = worker.subscribe_deliveries().await.unwrap();
+    let pane = |pane_id: &str, session_id: &str, launch: &str| ObservedPane {
+        pane_id: pane_id.into(),
+        session: ObservedSession {
+            session_id: session_id.into(),
+            agent_runtime_id: Some("claude".into()),
+            foreground_launch: Some(launch.into()),
+            ..Default::default()
+        }
+        .into(),
+        ..Default::default()
+    };
+    let anchor_launch = "a".repeat(64);
+    let destination_launch = "b".repeat(64);
+    worker
+        .report_observations(
+            1,
+            WorkerObservationReport::Snapshot(Box::new(ObservationSnapshot {
+                panes: vec![
+                    pane("old-pane", "old-session", &anchor_launch),
+                    pane("new-pane", "new-session", &destination_launch),
+                ],
+                ..Default::default()
+            })),
+        )
+        .await
+        .unwrap();
+    let view = operator.read_picker_view(Default::default()).await.unwrap();
+    let original = view
+        .panes
+        .iter()
+        .find(|entry| entry.pane.pane_id == "old-pane")
+        .unwrap();
+    let create = StartRunRequest {
+        command_id: "deployment-enrolled-start".into(),
+        team_name: "deployment-enrolled".into(),
+        formation_toml:
+            "version = 1\nid = 'deployment'\ncoordinator = 'lead'\n[[roles]]\nid = 'lead'\n".into(),
+        initial_seats: vec![SeatAdd {
+            role_id: "lead".into(),
+            member_id: "deployment-lead".into(),
+            target: SeatTarget {
+                node_id: enrolled.node_id.clone(),
+                pane_id: "old-pane".into(),
+                session_id: "old-session".into(),
+                binding_revision: original.binding_revision.clone().unwrap(),
+                ..Default::default()
+            }
+            .into(),
+            ..Default::default()
+        }],
+        worker_create: WorkerCreateSource {
+            pane_id: "old-pane".into(),
+            session_id: "old-session".into(),
+            intent_digest: vec![37; 32],
+            ..Default::default()
+        }
+        .into(),
+        ..Default::default()
+    };
+    let created = client.start_run(create.clone()).await.unwrap();
+    let run = RunId(created.run_id.clone());
+    let deadline = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis()
+        + 1_900;
+    let binding = |pane: &str, session: &str| ContinuationBinding {
+        pane_id: pane.into(),
+        session_id: session.into(),
+        ..Default::default()
+    };
+    let mut claim = ClaimContinuationSeatRequest {
+        action: Action::Observe.into(),
+        prompt_id: "11111111-1111-4111-8111-111111111111".into(),
+        use_order: 1,
+        prompt_expires_at_ms: i64::try_from(deadline).unwrap(),
+        anchor: binding("old-pane", "old-session").into(),
+        destination: binding("new-pane", "new-session").into(),
+        anchor_launch,
+        foreground_launch: destination_launch,
+        anchor_transcript: "c".repeat(64),
+        destination_transcript: "d".repeat(64),
+        ..Default::default()
+    };
+    let observed = worker.claim_continuation_seat(claim.clone()).await.unwrap();
+    assert!(!observed.destination_revision.is_empty(), "{observed:?}");
+    claim.destination_revision = observed.destination_revision;
+    claim.scope_revision = observed.scope_revision;
+    claim.action = Action::Commit.into();
+    let committed = worker.claim_continuation_seat(claim.clone()).await.unwrap();
+    assert!(committed.recorded);
+    assert_eq!(committed.outcomes.len(), 1);
+    assert!(committed.outcomes[0].moved);
+    assert_eq!(committed.outcomes[0].team_id, created.run_id);
+    assert_eq!(committed.outcomes[0].member_id, "deployment-lead");
+
+    let read = ReadRunStatusRequest {
+        run_id: created.run_id.clone(),
+        ..Default::default()
+    };
+    let status = operator.read_run_status(read.clone()).await.unwrap();
+    let before = source.read_run_events(&run).await.unwrap();
+    assert_eq!(
+        before
+            .iter()
+            .map(|row| row.schema_version)
+            .collect::<Vec<_>>(),
+        [2, 1, 2, 1]
+    );
+    assert!(matches!(
+        &before[2].entry.event.transition,
+        RunTransition::MemberRebound { destination, .. } if destination.session_id == "new-session"
+    ));
+    assert_eq!(
+        before[2].seating_actor,
+        Some(SeatingActor::EnrolledWorker {
+            node_id: enrolled.node_id.clone()
+        })
+    );
+    let projection = Run::replay(
+        &before
+            .iter()
+            .map(|row| row.entry.event.clone())
+            .collect::<Vec<_>>(),
+    )
+    .unwrap();
+    let create_facts = projection.start_facts().enrolled_create.as_ref().unwrap();
+    assert_eq!(create_facts.node_id, enrolled.node_id);
+    assert_eq!(create_facts.pane_id, "old-pane");
+    assert_eq!(create_facts.intent_digest, [37; 32]);
+
+    drop(subscription);
+    fixture.restart(Path::new(CURRENT)).await;
+    let current = operator.read_run_status(read).await.unwrap();
+    assert_eq!(current.run_id, status.run_id);
+    assert_eq!(current.team_name, status.team_name);
+    assert_eq!(current.seated_roles, status.seated_roles);
+    assert_eq!(current.ledger_sequence, status.ledger_sequence);
+    let [before_member] = status
+        .member_overview
+        .as_option()
+        .unwrap()
+        .members
+        .as_slice()
+    else {
+        panic!("expected one original Member");
+    };
+    let [after_member] = current
+        .member_overview
+        .as_option()
+        .unwrap()
+        .members
+        .as_slice()
+    else {
+        panic!("expected one reopened Member");
+    };
+    assert_eq!(after_member.member_id, before_member.member_id);
+    assert_eq!(after_member.role_id, before_member.role_id);
+    assert_eq!(after_member.seat, before_member.seat);
+    assert!(!after_member.observation.as_option().unwrap().available);
+    assert_eq!(client.start_run(create).await.unwrap(), created);
+    // Use the original authenticated generation for the exact original lookup.
+    claim.action = Action::Lookup.into();
+    assert_eq!(
+        worker.claim_continuation_seat(claim).await.unwrap(),
+        committed
+    );
+    let reopened = azami_storage::Storage::connect(database).await.unwrap();
+    let candidate_active = fixture_active_event_versions(&reopened).await.unwrap();
+    assert!(activated.iter().all(|pair| candidate_active.contains(pair)));
+    let after = reopened.read_run_events(&run).await.unwrap();
+    assert_eq!(after, before);
+    let projection = Run::replay(
+        &after
+            .into_iter()
+            .map(|row| row.entry.event)
+            .collect::<Vec<_>>(),
+    )
+    .unwrap();
+    let seat = projection
+        .seat_binding(&MemberId("deployment-lead".into()))
+        .unwrap();
+    assert_eq!(
+        (&*seat.node_id, &*seat.pane_id, &*seat.session_id),
+        (&*enrolled.node_id, "new-pane", "new-session")
+    );
+    fixture.stop_server("after candidate replay").await;
+}
+
 fn preceding_cutover_binary() -> PathBuf {
     let binary = PathBuf::from(std::env::var_os("AZAMI_TEST_PRE_BASELINE_BINARY").unwrap());
     assert!(binary.is_absolute() && binary.is_file() && binary != Path::new(CURRENT));

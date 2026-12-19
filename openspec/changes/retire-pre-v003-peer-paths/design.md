@@ -125,6 +125,39 @@ retained Ledgers on both backends to check decoding of the shapes the
 baseline has already written. Retire codecs only in a separate change
 with writer and replay evidence.
 
+### Replay the first fresh Ledger without pre-baseline Report and seating codecs (L2)
+
+The December 20, 2026 cutover starts an empty SQLite 0020 or PostgreSQL
+0016 Ledger using Server build `5ad5c2d4` or later. No older Event rows
+are imported. Preserve that deployment's complete output set. Keep
+earlier Ledgers paired with their corresponding build for reading and
+rollback, as described in ADR 0013.
+
+Retire the standalone Report v1 envelope, unnamed Team starts
+(`run_started` and unnamed `run_started_with_communication`), the
+actorless `member_seated` event, standalone acknowledgements, and
+standalone handovers. Distinguish a current Member handover from a
+standalone handover through its recorded seating actor. Both use the
+same Event kind, version, and inner facts. Keep named starts, attributed
+seats, Report v2 with its existing facts format and retention behavior,
+seating v1 without an intent envelope, seating v3 with a digest, and
+Role-add batches. Keep the Delivery forms emitted by the first build,
+including unfenced reservations and simpler deferrals.
+
+Start the first build, let it become Ready on the empty target, and stop
+it cleanly before starting the candidate against that same Ledger. Reader
+registration can permanently activate a kind and version without writing a
+corresponding Event. Continue to advertise every pair the first build can
+activate, including the unnamed Team start pair. The replay boundary
+still rejects retired Event rows. Preserve the reader registration and
+activation history across replacement.
+
+Verify both backend replacements with the two actual Server builds,
+including enrolled creation, continuation rebind and their recorded
+outcomes. Check rejection of the retired and misattributed rows
+separately on current baselines. This change requires no migration or changes to
+SQLx migration history.
+
 ## Risks / Trade-offs
 
 - Some standalone routes still serve current peers. Inventory by

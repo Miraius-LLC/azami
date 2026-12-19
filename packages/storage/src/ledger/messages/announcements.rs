@@ -107,41 +107,26 @@ async fn active_candidates(
     tx: &mut LedgerTransaction,
     owner: &str,
 ) -> Result<Vec<String>, MessageError> {
-    macro_rules! candidates_sql {
-        ($owner:literal $(,)?) => {
-            concat!(
-                "SELECT run_id FROM azami_active_team_names WHERE operator_id = $1
-        UNION
-        SELECT started.run_id FROM azami_ledger_events started
-        WHERE started.event_type = 'run_started_with_communication'
-        AND ",
-                $owner,
-                " = $1
-        AND NOT EXISTS (SELECT 1 FROM azami_ledger_events ended
-            WHERE ended.run_id = started.run_id AND ended.event_type = 'run_ended')
-        ORDER BY run_id LIMIT $2"
-            )
-        };
-    }
+    const CANDIDATES: &str = "SELECT run_id FROM azami_active_team_names
+        WHERE operator_id = $1 ORDER BY run_id LIMIT $2";
     let limit = i64::try_from(CANDIDATE_LIMIT + 1).map_err(|_| MessageError::Storage)?;
-    let teams: Vec<String> =
-        match tx.connection() {
-            LedgerConnection::Sqlite(conn) => sqlx::query_scalar(candidates_sql!(
-                "json_extract(started.transition, '$.run_started_with_communication.operator_id')",
-            ))
-            .bind(owner)
-            .bind(limit)
-            .fetch_all(conn)
-            .await,
-            LedgerConnection::Postgres(conn) => sqlx::query_scalar(candidates_sql!(
-                "started.transition::jsonb -> 'run_started_with_communication' ->> 'operator_id'",
-            ))
-            .bind(owner)
-            .bind(limit)
-            .fetch_all(conn)
-            .await,
+    let teams: Vec<String> = match tx.connection() {
+        LedgerConnection::Sqlite(conn) => {
+            sqlx::query_scalar(CANDIDATES)
+                .bind(owner)
+                .bind(limit)
+                .fetch_all(conn)
+                .await
         }
-        .map_err(|_| MessageError::Storage)?;
+        LedgerConnection::Postgres(conn) => {
+            sqlx::query_scalar(CANDIDATES)
+                .bind(owner)
+                .bind(limit)
+                .fetch_all(conn)
+                .await
+        }
+    }
+    .map_err(|_| MessageError::Storage)?;
     if teams.len() > CANDIDATE_LIMIT {
         return Err(MessageError::AudienceLimit);
     }

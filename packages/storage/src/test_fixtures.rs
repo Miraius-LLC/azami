@@ -29,6 +29,22 @@ pub async fn fixture_migration_history(
     .map_err(|_| LedgerError::Read)
 }
 
+/// Read the ordered activation pairs persisted by a Server in a fixture Ledger.
+///
+/// # Errors
+/// Returns a Ledger error if the activation rows cannot be read.
+pub async fn fixture_active_event_versions(
+    storage: &Storage,
+) -> Result<Vec<(String, i64)>, LedgerError> {
+    const SQL: &str = "SELECT event_type, schema_version
+        FROM azami_ledger_active_events ORDER BY event_type, schema_version";
+    match &storage.pool {
+        crate::Pool::Sqlite(pool) => sqlx::query_as(SQL).fetch_all(pool).await,
+        crate::Pool::Postgres(pool) => sqlx::query_as(SQL).fetch_all(pool).await,
+    }
+    .map_err(|_| LedgerError::Read)
+}
+
 /// Seed an unkeyed Event in a disposable Ledger without replaying its history.
 ///
 /// Use this for malformed-history tests or a measured write workload

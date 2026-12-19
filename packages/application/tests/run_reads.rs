@@ -174,12 +174,13 @@ async fn reads_committed_work_without_delivery_and_pages_only_the_recipient() {
         ..legacy
     };
     lifecycle
-        .report(
+        .report_with_body(
             &legacy,
             &principal,
             &task,
             ReportId("legacy".into()),
             ReportKind::Progress,
+            "Fixture report",
         )
         .await
         .unwrap();
@@ -239,7 +240,7 @@ async fn reads_committed_work_without_delivery_and_pages_only_the_recipient() {
 
     let other_task = TaskId("task-0".into());
     let foreign = lifecycle
-        .report(
+        .report_with_body(
             &RunCommand {
                 command_id: "other-task-report",
                 ..modern
@@ -248,6 +249,7 @@ async fn reads_committed_work_without_delivery_and_pages_only_the_recipient() {
             &other_task,
             ReportId("other-task-report".into()),
             ReportKind::Progress,
+            "Fixture report",
         )
         .await
         .unwrap();
