@@ -110,59 +110,27 @@ protected directory with mode `0700` and files with mode `0600`.
 Use the same account, data directory, and effective origin to read the
 saved credential from a new process.
 
-When the CLI can select a credential for the configured server, the JSON
-explanation reports its kind in `result.credential_source`. For example,
-`environment` indicates a Client credential supplied by `AZAMI_TOKEN`.
-The explanation omits the token, storage path, and credential identifier.
-It only checks saved credentials when standard input is a TTY.
-On headless Linux, `protected_file` confirms the Client selected an
-existing protected file.
+Run `azami login SERVER` to register an Operator Client at the exact HTTPS
+origin. Confirm with the Server administrator. Once enrollment succeeds,
+`azami --json team list --operator </dev/null` verifies a saved credential
+from a fresh noninteractive process. Explicit Operator commands use the
+saved account even with redirected input. Use separate OS accounts to
+isolate automation that must not use the Operator store.
 
-Run `azami operator save` from the Operator's own account and enter the
-token at the hidden prompt. This saves locally for the effective
-`server_url`. The next Operator request checks whether the server accepts
-the token. For example, run `azami team list --operator` directly in a
-terminal without setting `AZAMI_TOKEN`. Saved tokens are selected only when
-standard input is a TTY. Non-interactive agents, including agents running
-under the same OS account, cannot use the saved token through a command
-with redirected standard input. A process with access to the account
-may be able to allocate its own TTY or access the store directly.
-Use separate OS accounts when those processes must be isolated.
+`azami --json config explain` reports the credential kind in
+`result.credential_source` without exposing its value, location, or ID.
+On headless Linux, `protected_file` identifies the user-owned file fallback.
+If a Keychain save fails, read the reported operation and OSStatus. Restore
+access to the Keychain or Secret Service and resume the same enrollment.
 
-If save reports that it used the protected file, an older keyring entry
-may take precedence when keyring access returns. Run `azami operator save`
-again with keyring access to replace that entry. Azami removes an existing
-protected file only when the usual credential lookup returns the newly
-saved value from the keyring. If cleanup is unconfirmed, check keyring
-access and the local credential directory before repeating the save.
+`azami operator forget` removes the saved Client for the effective origin.
+Use `azami operator revoke-self` to revoke that Client on the Server.
+Forgetting does not revoke it.
 
-On macOS, save failures report the Keychain operation and OSStatus. With
-`--json`, the `keychain` field contains `stage`, `os_status`, and `reason`.
-For an interaction refusal, check whether the default Keychain is locked
-and retry from a terminal in the logged-in macOS session. For a permission
-refusal, check that the Keychain is writable and that the Azami process
-has permission to save the item.
-
-Run `azami operator forget` for the same server origin to remove its saved
-Client token. The command reports the outcome for each store. If keyring
-removal cannot be confirmed, run it again from a session with access to
-that keyring. An unknown protected file location also reports unconfirmed.
-Check `HOME` or an absolute `XDG_DATA_HOME` before retrying. An explicit `AZAMI_TOKEN` still takes
-precedence and must be unset separately. Forgetting a token does not revoke
-it on the server.
-
-Config explanation and explicit token use leave saved files unchanged.
-An Operator can enroll their own Client credential with `azami login SERVER`
-on a compatible HTTPS Server. A Worker saves a separate credential through
-`azami worker join SERVER --code` and uses the same account and data
-directory on restart. See the [Server enrollment procedure](operations/server.md#connect-a-worker-on-another-machine)
-and [legacy pairing](conventions/cli.md#legacy-worker-pairing) for the one-time
-stdin input used by `azami worker join SERVER` without `--code`.
-
-On Linux, Secret Service can match a same-named entry in another collection.
-A locked or missing default collection can leave a save unconfirmed. Azami
-does not save a second copy after an unconfirmed write. Use an explicit
-Client token via `AZAMI_TOKEN` while access to the collection is restored.
+Workers have their own saved credentials from
+`azami worker join SERVER --code`. Start the Worker with the same account
+and profile used for enrollment. See the
+[Server enrollment procedure](operations/server.md#connect-a-worker-on-another-machine).
 
 ### Set a Worker display name
 

@@ -313,15 +313,15 @@ the base before the changes that modify it. See the
 
 ## Try the current checkout in isolation
 
-On macOS or Linux, with the checkout prerequisites and `herdr` on PATH:
+On macOS or Linux, with the checkout prerequisites, OpenSSL, and `herdr` on PATH:
 
 ```sh
 mise exec -- cargo xtask trial
 ```
 
 Run from the checkout root. The command builds its current source (including
-local changes), starts a loopback SQLite server, checks readiness, enrolls and
-connects a Worker, creates a pane in a new named Herdr session, and verifies
+local changes), starts a loopback HTTPS SQLite server, checks readiness, approves
+a combined registration through the Server's local endpoint, connects the Worker, creates a pane in a new named Herdr session, and verifies
 that the CLI lists that pane on the enrolled Node. It does not launch agents,
 install hooks, replace installed binaries, or operate the main Herdr session.
 
@@ -340,7 +340,7 @@ it is not a sandbox for untrusted source or build scripts.
 
 The command prints stage exits and a `result.json` path. The result contains
 HEAD, the observed dirty state, binary SHA-256, owned process IDs and cleanup
-results; it never includes raw child output, tokens or pairing values. Failed
+results; it omits raw child output, credentials, codes, and verification phrases. Failed
 build output is withheld too: run the ordinary build separately for compiler
 diagnostics. Pairing uses a private PTY and stdin; Worker credentials remain in
 the private data directory, never in command arguments. Treat the retained

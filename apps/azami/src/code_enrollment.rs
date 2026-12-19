@@ -254,16 +254,7 @@ pub(crate) async fn register(
     };
     run.await.map_err(|error: Error| {
         let next = if matches!(error, Error::Registry(CodeEnrollmentError::Unsupported)) {
-            if cfg!(windows) {
-                "azami --version".to_owned()
-            } else if scopes == Scopes::Worker {
-                origin_hint.map_or_else(
-                    || "azami worker join --help".into(),
-                    |origin| format!("azami worker join {}", azami_cli::quote_shell_word(&origin)),
-                )
-            } else {
-                "azami operator save --help".to_owned()
-            }
+            "azami --version".to_owned()
         } else if matches!(error, Error::Local(LocalError::WorkerOrigin)) {
             if cfg!(windows) {
                 "azami worker start".to_owned()
@@ -301,29 +292,28 @@ pub(crate) async fn approve(
             )
         },
     );
-    let run = async {
-        require_terminal(json)?;
-        let paths = Paths::capture()?;
-        let configured = paths.configured()?;
-        let origin = server.or(configured.as_deref()).ok_or(LocalError::Origin)?;
-        let client = registry_client(origin, paths.budget, false)?;
-        let store = CredentialStore::from_environment();
-        let target = CredentialTarget::new(client.origin(), CredentialScope::Client)?;
-        let operator = store
-            .resolve(&target, None, paths.token.clone(), true)?
-            .ok_or(CodeEnrollmentError::Connection(
-                ClientError::RemoteAuthenticationRejected,
-            ))?;
-        review_approval(
-            &RemoteApproval {
-                client: &client,
-                operator: &operator.secret,
-            },
-            client.origin(),
-            &Terminal { language },
-        )
-        .await
-    };
+    let run =
+        async {
+            require_terminal(json)?;
+            let paths = Paths::capture()?;
+            let configured = paths.configured()?;
+            let origin = server.or(configured.as_deref()).ok_or(LocalError::Origin)?;
+            let client = registry_client(origin, paths.budget, false)?;
+            let store = CredentialStore::from_environment();
+            let target = CredentialTarget::new(client.origin(), CredentialScope::Client)?;
+            let operator = store.resolve(&target, None, None, true)?.ok_or(
+                CodeEnrollmentError::Connection(ClientError::RemoteAuthenticationRejected),
+            )?;
+            review_approval(
+                &RemoteApproval {
+                    client: &client,
+                    operator: &operator.secret,
+                },
+                client.origin(),
+                &Terminal { language },
+            )
+            .await
+        };
     run.await.map_err(|error: Error| match error {
         Error::Registry(error) => Failure::CodeEnrollment {
             error,

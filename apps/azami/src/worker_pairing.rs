@@ -62,11 +62,21 @@ pub(crate) async fn revoke(
 ) -> Result<(), Failure> {
     let mut input =
         CredentialInput::new().map_err(|error| operator_input_error(error, REVOKE_HELP))?;
-    let prompt = (!json).then(|| azami_cli::worker_pairing_operator_prompt(language));
-    let token = input
-        .credential(prompt.as_deref(), REVOKE_HELP)
-        .await
-        .map_err(|error| operator_input_error(error, REVOKE_HELP))?;
+    let token = if origin.starts_with("https://") {
+        let target = CredentialTarget::new(origin, CredentialScope::Client)
+            .map_err(super::worker_config_failure)?;
+        CredentialStore::from_environment()
+            .resolve(&target, None, None, true)
+            .map_err(super::worker_config_failure)?
+            .ok_or(Failure::MissingOperatorCredential)?
+            .secret
+    } else {
+        let prompt = (!json).then(|| azami_cli::worker_pairing_operator_prompt(language));
+        input
+            .credential(prompt.as_deref(), REVOKE_HELP)
+            .await
+            .map_err(|error| operator_input_error(error, REVOKE_HELP))?
+    };
     let client = super::worker_trust::client(origin, deadline_ms, Credential::Client(token))?;
     if !Client::is_worker_node_id(node) {
         return Err(Failure::InvalidWorkerNodeId);

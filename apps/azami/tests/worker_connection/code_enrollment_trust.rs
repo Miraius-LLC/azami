@@ -148,9 +148,6 @@ fn run(home: &std::path::Path, command: &str, origin: &str) -> (i32, String) {
         .stdin(terminal.slave.try_clone().unwrap())
         .stderr(diagnostics.slave.try_clone().unwrap())
         .stdout(Stdio::null());
-    if approve {
-        child.env("AZAMI_TOKEN", OPERATOR);
-    }
     let mut child = child.spawn().unwrap();
     if approve {
         terminal.wait_hidden(&mut child);
@@ -221,6 +218,9 @@ async fn imported_ca_authenticates_handshake_and_enrollment_at_the_exact_origin(
     let (status, diagnostic) = run(home, "login", &origin);
     assert_eq!(status, 5, "{diagnostic}");
 
+    CredentialStore::new(Some(home.join("data/azami/credentials")), FileOnly)
+        .save_client(&origin, OPERATOR.into())
+        .unwrap();
     let (status, diagnostic) = run(home, "approve", &origin);
     assert_eq!(status, 5, "{diagnostic}");
     assert_eq!(
@@ -239,6 +239,17 @@ async fn imported_ca_authenticates_handshake_and_enrollment_at_the_exact_origin(
     other_server.abort();
 }
 
+struct FileOnly;
+impl CredentialKeyring for FileOnly {
+    fn read(&self, _: &CredentialTarget) -> Result<Option<secrecy::SecretString>, KeyringError> {
+        Err(KeyringError::Unavailable)
+    }
+
+    fn write(&self, _: &CredentialTarget, _: &secrecy::SecretString) -> Result<(), KeyringError> {
+        Err(KeyringError::Unavailable)
+    }
+}
+
 #[tokio::test]
 async fn an_operator_enrolled_over_private_tls_can_read_teams_with_the_normal_cli() {
     let scratch = tempfile::tempdir().unwrap();
@@ -247,6 +258,20 @@ async fn an_operator_enrolled_over_private_tls_can_read_teams_with_the_normal_cl
     let ca = FixtureCa::new();
     let server = Server::start(&scratch.path().join("server"), &ca, false).await;
     let origin = &server.origin;
+    let store = CredentialStore::new(Some(home.join("data/azami/credentials")), FileOnly);
+    let cli = || {
+        let mut command = azami(&home);
+        command.env("AZAMI_SERVER_URL", origin).stdin(Stdio::null());
+        command
+    };
+    let missing = cli()
+        .args(["team", "list", "--operator"])
+        .output()
+        .await
+        .unwrap();
+    assert_eq!(missing.status.code(), Some(12));
+    let report: serde_json::Value = serde_json::from_slice(&missing.stderr).unwrap();
+    assert_eq!(report["diagnostic"]["reason"], "missing_local_credential");
     let bundle = serde_json::json!({"result":{"origin":origin,"ca_pem":ca.pem}});
     import(&home, &bundle, origin).await;
 
@@ -271,10 +296,11 @@ async fn an_operator_enrolled_over_private_tls_can_read_teams_with_the_normal_cl
     )
     .await;
 
+    store.save_client(origin, candidate.into()).unwrap();
+    let source = success(cli().args(["config", "explain"]).output().await.unwrap());
+    assert_eq!(source["result"]["credential_source"], "protected_file");
     let read = success(
-        azami(&home)
-            .env("AZAMI_SERVER_URL", origin)
-            .env("AZAMI_TOKEN", candidate)
+        cli()
             .args(["team", "list", "--operator"])
             .output()
             .await
@@ -282,9 +308,7 @@ async fn an_operator_enrolled_over_private_tls_can_read_teams_with_the_normal_cl
     );
     assert_eq!(read["result"]["teams"], serde_json::json!([]));
     let revoked = success(
-        azami(&home)
-            .env("AZAMI_SERVER_URL", origin)
-            .env("AZAMI_TOKEN", candidate)
+        cli()
             .args(["operator", "revoke-self"])
             .output()
             .await
@@ -300,14 +324,14 @@ async fn an_operator_enrolled_over_private_tls_can_read_teams_with_the_normal_cl
             .unwrap(),
     );
     assert_eq!(status["result"]["status"], "revoked");
-    let denied = azami(&home)
-        .env("AZAMI_SERVER_URL", origin)
-        .env("AZAMI_TOKEN", candidate)
+    let denied = cli()
         .args(["team", "list", "--operator"])
         .output()
         .await
         .unwrap();
-    assert!(!denied.status.success());
+    assert_eq!(denied.status.code(), Some(12));
+    let report: serde_json::Value = serde_json::from_slice(&denied.stderr).unwrap();
+    assert_eq!(report["diagnostic"]["reason"], "remote_credential_rejected");
 
     let replacement = "fixture-recovered-operator-bearer";
     activate_enrollment(
@@ -317,10 +341,9 @@ async fn an_operator_enrolled_over_private_tls_can_read_teams_with_the_normal_cl
         &[(EnrollmentScope::Client, replacement)],
     )
     .await;
+    store.save_client(origin, replacement.into()).unwrap();
     let read = success(
-        azami(&home)
-            .env("AZAMI_SERVER_URL", origin)
-            .env("AZAMI_TOKEN", replacement)
+        cli()
             .args(["team", "list", "--operator"])
             .output()
             .await
@@ -404,24 +427,6 @@ async fn activate_enrollment(
 
 #[tokio::test]
 async fn setup_resumes_the_worker_from_active_combined_enrollment_with_an_operator_override() {
-    struct FileOnly;
-    impl CredentialKeyring for FileOnly {
-        fn read(
-            &self,
-            _: &CredentialTarget,
-        ) -> Result<Option<secrecy::SecretString>, KeyringError> {
-            Err(KeyringError::Unavailable)
-        }
-
-        fn write(
-            &self,
-            _: &CredentialTarget,
-            _: &secrecy::SecretString,
-        ) -> Result<(), KeyringError> {
-            Err(KeyringError::Unavailable)
-        }
-    }
-
     let scratch = tempfile::tempdir_in("/tmp").unwrap();
     let home = scratch.path().join("requester");
     let bin = home.join("bin");
