@@ -203,11 +203,16 @@ a verified seat, with `--team` to select among Teams. Use explicit
 
 ## 5. Start the server, then clients
 
-Use this procedure with a build that includes server-local enrollment
-administration from Stage 1 of `use-code-enrollment-only`. Wait for that
-build before switching the daily deployment. Use a separate effective
+Use matching builds with code-only enrollment. Use a separate effective
 configuration and data profile for the new origin. Keep the old pending
 registration state with its original profile.
+
+In the new Server configuration, remove `client_token_sha256`,
+`worker_token_sha256`, and `worker_pairing_link_ttl_ms`. Unset
+`AZAMI_CLIENT_TOKEN_SHA256` and `AZAMI_WORKER_TOKEN_SHA256` in the new
+service or container environment. Configure the
+[local enrollment administrator](server.md#local-enrollment-administration)
+for the new HTTPS origin.
 
 On the server host, verify the fresh database destination once more.
 Start the matched server and check readiness using the same configuration.
@@ -290,8 +295,11 @@ deployment and Ledger available for recovery.
 
 For verified reuse, resolve uncertain commands with the original binary,
 keep a verified backup, and stop the old processes before switching the
-components. Point the replacement at the approved database. Preserve its
-configuration, Worker enrollments, and saved Receipts. After readiness,
+components. Point the replacement at the approved database. For a Ledger
+initialized with only SQLite 0020 or PostgreSQL 0016, follow the explicit
+[code-only authentication migration](server.md#code-only-authentication-migration)
+before starting the replacement. Preserve its configuration, Worker
+enrollments, and saved Receipts. After readiness,
 check the existing Teams, seats, and outstanding Tasks using their actual
 IDs, including historical prefixes. Refresh installed skills and correct
 stale agent instructions without resending Deliveries. Resolve any failed
