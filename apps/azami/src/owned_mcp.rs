@@ -819,6 +819,11 @@ mod tests {
             epoch: "fixture-epoch".into(),
             executable: "/tmp/codex".into(),
             image: (1, 2),
+            selection: FormationEntryActor {
+                team_id: "fixture-team".into(),
+                member_id: "fixture-member".into(),
+                ..Default::default()
+            },
         };
         launch.configure(&mut command);
         configure_codex(&mut command).unwrap();
@@ -831,6 +836,12 @@ mod tests {
         assert_eq!(args[0], "-c");
         assert!(!args[1].contains("fixture-owned.sock"));
         assert!(!args[1].contains("4e4e4e4e"));
+        for id in [&launch.selection.team_id, &launch.selection.member_id] {
+            assert!(!args[1].contains(id));
+            assert!(!command.as_std().get_envs().any(|(_, value)| {
+                value.is_some_and(|value| value.to_string_lossy().contains(id))
+            }));
+        }
         let config: toml::Value = toml::from_str(args[1]).unwrap();
         let server = &config["mcp_servers"]["azami_member"];
         assert_eq!(server["args"].as_array().unwrap()[0].as_str(), Some(TOOL));
