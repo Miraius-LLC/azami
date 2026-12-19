@@ -64,7 +64,8 @@ and matching Server, Worker, and CLI builds. Retire legacy Worker pairing
 and static Worker authentication, manual Operator token input and
 environment selection, legacy rebind targets and their result matching,
 and ordinary API use of bootstrap credentials in that release. Keep the
-prior Ledger, matching binaries, and configuration together. Use that
+prior Ledger, matching binaries, effective configuration and origin,
+credential and pending stores, and service wiring together. Use that
 set for access to prior data or rollback. Subsequent retirements follow
 the normal consecutive-release policy above.
 

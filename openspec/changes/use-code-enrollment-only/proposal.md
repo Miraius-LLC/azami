@@ -8,10 +8,11 @@ code-enrolled Client credentials.
 
 ## What Changes
 
-- Keep bootstrap authority on the Server host. It approves requests that
-  include Operator access and handles administrative recovery. A registered
-  Operator may approve a Worker-only request and revoke individual enrolled
-  Client credentials or Worker Nodes.
+- Keep bootstrap authority behind a deployment-bound local endpoint. Only
+  the Server administrator may approve requests that include Client access,
+  revoke another Client credential, or reset the registry. An enrolled
+  Operator may approve Worker-only requests, revoke Workers at the same
+  origin, and revoke the exact Client credential used for the call.
 - Store code-enrolled Operator and combined credentials on Windows using the
   Credential Manager boundary already used by the native Worker.
 - Move ordinary commands, setup, the picker, and automation to stored
@@ -41,5 +42,7 @@ The change affects Server enrollment and authorization, shared clients,
 configuration, credential storage, CLI and diagnostics, setup, the picker,
 bindings, fixtures, and release documentation. The Ledger baseline refresh
 and this retirement ship in the same cutover. The prior Ledger, binaries,
-and configuration remain the rollback set. ADR 0003 records the one-time
+configuration, credential and pending stores, and service wiring remain the
+rollback set. Use separate HTTPS origins for cutover and rollback unless
+native tests prove equivalent store isolation at the same origin. ADR 0003 records the one-time
 exception to consecutive-release retirement.

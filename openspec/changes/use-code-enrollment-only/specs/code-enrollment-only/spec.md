@@ -6,9 +6,8 @@ Preview, Decide, ApprovalStatus, and CancelByOperator SHALL verify stored
 scope, origin, and current authority before disclosing or changing
 protected state. Only server-local administrators SHALL administer
 attempts containing Client scope. Enrolled Operators SHALL be permitted
-to administer Worker-only attempts at their own origin and revoke an
-individual enrolled Client credential or Worker Node. Worker and Member
-bearers SHALL NOT authorize approval or revocation.
+to administer Worker-only attempts and revoke Worker Nodes at their own
+origin. Worker and Member bearers SHALL NOT authorize approval.
 
 #### Scenario: Reject a Client effect through every Operator approval entry
 
@@ -20,13 +19,37 @@ bearers SHALL NOT authorize approval or revocation.
 
 - **WHEN** an active enrolled Operator verifies and approves a Worker-only request at the Operator's origin
 - **THEN** the existing requester flow can activate the Worker
-- **AND** that Operator can revoke a specified enrolled Client credential or Worker Node without changing bootstrap authority or invalidating unrelated registrations
-- **AND** the same approval and revocation operations reject Worker and Member bearers
+- **AND** that Operator can revoke a specified enrolled Worker Node at the same origin without changing unrelated registrations
+- **AND** a different origin and Worker or Member bearers are rejected
+
+### Requirement: Restrict revocation to the authorized credential and origin
+
+Only local administrators SHALL revoke a Client selected by credential ID.
+An enrolled Operator MAY revoke only the exact authenticated Client used
+for the call or a Worker at the same origin. Worker and Member bearers
+SHALL NOT authorize revocation.
+
+#### Scenario: Revoke the exact Client credential used on this call
+
+- **WHEN** an enrolled Operator requests self-revocation
+- **THEN** the writer checks the live authenticated Client record and its canonical origin in the same transaction that revokes it
+- **AND** a different ID, a different origin, a different credential for the same Operator, or a caller whose authority was revoked first is refused without mutation
+- **AND** the shared deployment Operator principal and a caller-supplied ID do not grant this authority
+
+#### Scenario: Lose the result of Client self-revocation
+
+- **WHEN** the self-revocation result is lost after dispatch
+- **THEN** Azami reports an unknown outcome and directs the caller to server-local administrator verification
+- **AND** rejection of a retry with the possibly revoked credential does not establish success
 
 ### Requirement: Keep bootstrap authority on the Server host
 
-Azami SHALL restrict bootstrap authority to a protected local management
-entry on the Server host and SHALL reject it on the ordinary API.
+Azami SHALL restrict bootstrap authority to the running Server's
+deployment-specific Unix socket in a private runtime directory on Linux
+and macOS. Both endpoints SHALL check the OS-verified peer UID against
+the Server service UID. Processes sharing that UID share this authority.
+Bootstrap SHALL NOT authorize the ordinary API. A container SHALL keep
+its own runtime directory and expose no management port.
 
 #### Scenario: Recover administration locally
 
@@ -34,6 +57,34 @@ entry on the Server host and SHALL reject it on the ordinary API.
 - **THEN** the server-local administrator can approve a fresh Client enrollment through the existing code and verification-phrase flow
 - **AND** unrelated active registrations and Ledger history remain
 - **AND** bootstrap cannot perform ordinary authenticated API operations
+
+### Requirement: Bind local administration to the selected deployment
+
+The management command SHALL bind the connected Server instance to the
+selected protected runtime directory and public HTTPS origin before
+accessing protected state. The Server SHALL match attempts and decisions
+to that origin.
+
+#### Scenario: Select the wrong or replaced management endpoint
+
+- **GIVEN** two deployments on the same host, or a management endpoint that has been replaced since selection
+- **WHEN** the command cannot verify the peer UID, protected directory and socket, running instance, selected deployment, or attempt origin
+- **THEN** the request is refused before disclosing protected details or making a change
+- **AND** it does not fall back to HTTPS administration
+
+#### Scenario: Fail to start with local administration
+
+- **WHEN** a Server configured for local administration cannot establish the protected runtime directory, socket, instance identity, or peer verification
+- **THEN** startup fails before Ready with local recovery guidance
+- **AND** no alternate management listener is exposed
+
+#### Scenario: Separate legacy authority during staged development
+
+- **GIVEN** a stage 1 or 2 development build retains a legacy static Client credential
+- **WHEN** that credential is presented
+- **THEN** it can authorize only retained legacy ordinary API and pairing operations
+- **AND** it cannot administer code enrollment or connect as a local administrator
+- **AND** a stage 3 build also rejects that credential for ordinary API and pairing operations and rejects its retired settings
 
 #### Scenario: Reset after restoring a backup
 
@@ -77,8 +128,8 @@ fresh Ledger with matching Server, Worker, and CLI builds. It SHALL
 reject legacy pairing and static Worker authentication, manual token
 input and selection, and both legacy rebind target formats. It SHALL
 preserve current short rebind references and recorded-result matching.
-The prior Ledger, versioned artifacts, and configuration SHALL remain
-available together for rollback.
+The new baseline SHALL retain the schema and recovery rules for new
+enrollments and SHALL copy no old registrations, attempts, or results.
 
 #### Scenario: Qualify the replacement on fresh storage
 
@@ -86,3 +137,16 @@ available together for rollback.
 - **THEN** a local administrator can approve the first Operator over the supported enrollment workflow, and that Operator can perform ordinary authenticated operations over verified HTTPS
 - **AND** retired authentication paths are rejected without creating registrations or changing seats
 - **AND** current short-reference rebind execution and result lookup continue to work
+
+### Requirement: Preserve the prior deployment for rollback
+
+The prior Ledger, matching artifacts, effective configuration and origin,
+credential and pending stores, and services SHALL remain available
+together for rollback.
+
+#### Scenario: Keep the prior credential selection usable for rollback
+
+- **GIVEN** new and prior deployments can be selected from the same machine
+- **WHEN** a Client and Worker enroll in the candidate and the operator rolls back
+- **THEN** the prior deployment's selected credentials, effective and saved origins, and pending state are unchanged and the original authenticated operation works
+- **AND** the deployments use separate HTTPS origins with isolated profile state, or use the same origin only with equivalent protected-store isolation verified on each affected native backend
