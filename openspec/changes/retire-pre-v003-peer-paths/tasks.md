@@ -140,7 +140,12 @@
 - [x] 11.2 Read populated SQLite and PostgreSQL baseline Ledgers produced
   by the first fresh-Ledger build. Compare Report facts and bodies, both
   seating plan versions, Role-add and attributed handover, and unchanged
-  command ranges. Document how to read archived Ledgers.
+  command ranges. Start and stop the actual first-deployment Server,
+  then verify candidate readiness on the same Ledger, including its
+  activation metadata, enrolled creation, and continuation rebind.
+  Compare raw rows on both backends after rejection of retired rows or
+  current rows with mismatched attribution. Document replacement and
+  how to read archived Ledgers.
 
 ## Workflow follow-up
 
