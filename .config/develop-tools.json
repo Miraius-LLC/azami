@@ -18,7 +18,7 @@
   "platforms": ["linux", "macos"],
   "platformCheck": {
     "cargoWorkspace": ".",
-    "setup": "bash .config/release/check-revision.sh && exec sh .config/release/check-native-keyring.sh"
+    "setup": "bash .config/release/check-revision.sh --platform-setup && exec sh .config/release/check-native-keyring.sh"
   },
   "release": {
     "tagPrefix": "v",
