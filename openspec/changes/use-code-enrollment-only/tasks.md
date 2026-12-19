@@ -63,7 +63,7 @@ preflight does not dispatch Complete.
   Restore the prior settings, credentials and pending state, services,
   software, and Ledger together. Update English docs, English/Japanese
   help and diagnostics, completions, and applicable role guides.
-- [ ] 2.3 Replace the static-token success fixture in `server-image-check`
+- [x] 2.3 Replace the static-token success fixture in `server-image-check`
   with the actual release Server image on disposable PostgreSQL 19.
   Import the private CA for the HTTPS origin, start Client enrollment,
   preview and explicitly approve via the local socket using the
@@ -88,6 +88,14 @@ returned to the first deployment using its original settings, Client,
 Worker, and Ledger. The Linux checkout trial enrolled through the same
 public prompts, started the Worker, and listed its Herdr pane using the
 stored Client credential.
+
+The release Dockerfile smoke passed with PostgreSQL 19 in an arm64
+container. The amd64 image built at `c93e18de` returned HTTP/2 401 on
+the anonymous probe. Its exported root filesystem also passed the
+registration, restart, saved Client read, Worker connection, revocation,
+and reconnect refusal on native amd64 with the image service UID. The
+native run used the same CLI prompts and a disposable PostgreSQL 19
+database.
 
 ## 3. Retire legacy interfaces with the new Ledger baseline
 
