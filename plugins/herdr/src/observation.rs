@@ -392,7 +392,7 @@ impl Updates {
 impl ObservationUpdates for Updates {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     fn owned_launch(&self, target: &TargetId) -> Option<azami_plugin::worker::OwnedLaunch> {
-        self.reported_owned.get(&target.0).copied()
+        self.reported_owned.get(&target.0).cloned()
     }
 
     fn continuity_only(&self, target: &TargetId) -> bool {
@@ -1322,8 +1322,9 @@ mod tests {
             let launch = OwnedLaunch {
                 provider: OwnedLaunchProvider::Codex,
                 id: [1; 16],
+                connection_generation: "generation".into(),
             };
-            send.send_replace(BTreeMap::from([(target.0.clone(), launch)]));
+            send.send_replace(BTreeMap::from([(target.0.clone(), launch.clone())]));
             assert!(matches!(subscription.updates.next().await.unwrap(),
                 ObservationChange::PaneUpdated(pane) if pane.target == target));
             assert_eq!(subscription.updates.owned_launch(&target), Some(launch));

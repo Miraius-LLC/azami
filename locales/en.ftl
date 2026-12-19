@@ -1058,7 +1058,9 @@ cli-option-rebind-operator = Recover the coordinator as the Operator who owns th
 cli-option-rebind-command-id = Set the Command ID. With --operator and no TARGET, inspect that ID without writing.
 
 cli-command-agent = Launch an interactive agent in this terminal.
-cli-command-agent-run = Launch a provider under Azami in this terminal. The Codex foreground client currently runs locally.
+cli-command-agent-run = Launch a provider under Azami in this terminal. In a verified Codex conversation, use the assigned Task tools after seating.
+cli-option-agent-run-team = Choose the Team by ID for this Codex conversation.
+cli-option-agent-run-member = Choose the Member by ID within the selected Team.
 cli-error-agent-launch-failed = Azami could not run the managed agent.
 cli-error-managed-restart-pending = This seat has a pending managed restart. Inspect its outcome before giving the seat more work.
 cli-service-managed-restart-reserved = Fresh restart reserved. Inspect this command to follow its progress.

@@ -9,10 +9,7 @@ use std::{
     time::Duration,
 };
 
-use azami_plugin::{
-    HostUnavailable, TargetId,
-    worker::{OwnedLaunch, OwnedLaunchProvider},
-};
+use azami_plugin::{HostUnavailable, TargetId, worker::OwnedLaunch};
 use rustix::process::{Pid, getsid};
 use tokio::{
     io::{AsyncReadExt as _, AsyncWriteExt as _},
@@ -59,7 +56,7 @@ impl Launches {
             if panes.contains_key(&pane.0) {
                 return false;
             }
-            panes.insert(pane.0.clone(), launch);
+            panes.insert(pane.0.clone(), launch.clone());
             true
         });
         if !inserted {
@@ -276,7 +273,7 @@ impl HerdrWorkerHost {
     pub async fn track_owned_codex<F>(
         &self,
         pane: &TargetId,
-        id: [u8; 16],
+        launch: OwnedLaunch,
         provider: (u32, (u64, u64)),
         mut owner: UnixStream,
         mut tool: UnixStream,
@@ -311,15 +308,7 @@ impl HerdrWorkerHost {
         {
             return Err(HostUnavailable);
         }
-        let registration = launches.publish(
-            pane,
-            OwnedLaunch {
-                provider: OwnedLaunchProvider::Codex,
-                id,
-            },
-            peers.owner,
-            peers.uid,
-        )?;
+        let registration = launches.publish(pane, launch, peers.owner, peers.uid)?;
         timeout(CHECK_BUDGET, async {
             owner.write_all(&[1]).await?;
             tool.write_all(&[1]).await
@@ -481,7 +470,11 @@ mod tests {
             let mut task = tokio::spawn(async move {
                 host.track_owned_codex(
                     &TargetId(pane.into()),
-                    [1; 16],
+                    OwnedLaunch {
+                        provider: azami_plugin::worker::OwnedLaunchProvider::Codex,
+                        id: [1; 16],
+                        connection_generation: "generation".into(),
+                    },
                     (provider_pid, image),
                     worker,
                     tool,

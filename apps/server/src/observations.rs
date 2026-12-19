@@ -20,8 +20,7 @@ pub struct PaneObservation {
     pub pane_id: String,
     pub label: Option<String>,
     pub session: Option<SessionObservation>,
-    // Keep this separate from the legacy session projection. Owned evidence
-    // is unavailable to legacy seating, Member credentials and Delivery.
+    // Keep owned evidence out of legacy Member credentials and Delivery.
     pub owned_launch: Option<OwnedLaunch>,
 }
 
@@ -52,6 +51,12 @@ impl OwnedLaunch {
 }
 
 impl PaneObservation {
+    pub(crate) fn owned_codex(&self) -> Option<&OwnedLaunch> {
+        self.owned_launch
+            .as_ref()
+            .filter(|launch| launch.provider == OwnedProvider::Codex)
+    }
+
     pub(crate) fn can_seat_or_deliver(&self) -> bool {
         self.session
             .as_ref()
