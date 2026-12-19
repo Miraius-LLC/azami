@@ -440,26 +440,45 @@ after dist. The compiler reported 2 min 59 s for release and 4 min 18 s
 for dist. Treat those durations as observations under shared load.
 Build-to-build variation and retired instructions were unmeasured.
 
-The tagged [mono-watch v0.1.1](https://github.com/fujimogn/mono-watch/releases/tag/v0.1.1)
-CLI was installed with `cargo install --git … --tag v0.1.1 --locked --root
-<scratch>`. Each scan used the corresponding unstripped executable and
-passed `--binary`, `--name azami`, the compiler triple and version,
-`--head` set to the measured revision, a scratch `--cache-dir`,
-`--json-out`, `--top 80` and the Cargo workspace package names for
-`--own-crates`. The `--build-conditions` labels included the profile,
-eight jobs and default compiler flags. The analysis used schema 1.
-[mono-watch v0.1.1 reference](https://github.com/fujimogn/mono-watch/blob/v0.1.1/docs/reference.md)
+The [mono-watch v0.1.1 reference](https://github.com/fujimogn/mono-watch/blob/v0.1.1/docs/reference.md)
+describes the schema 1 scan. Install the tagged CLI into a temporary
+root, and run the scan from the measured Azami checkout. Cargo metadata
+provides the workspace package names. Replace hyphens with underscores
+to match Rust's symbol names. Repeat the scan with a distinct output
+file for the identical-input check.
+
+```sh
+scratch='<scratch-directory>'
+binary='<unstripped-azami-elf>'
+profile='<release-or-dist>'
+output='<scan-json-path>'
+cargo install --git https://github.com/fujimogn/mono-watch \
+    --tag v0.1.1 --locked --root "$scratch/cli"
+own_crates=$(cargo metadata --locked --no-deps --format-version 1 |
+    bun -e '
+        const metadata = JSON.parse(await Bun.stdin.text());
+        const names = metadata.packages.map(({name}) => name.replaceAll("-", "_"));
+        console.log(names.sort().join(","));
+    ')
+"$scratch/cli/bin/mono-watch" --binary "$binary" --name azami \
+    --triple x86_64-unknown-linux-gnu --rustc "$(rustc --version)" \
+    --build-conditions "profile=$profile; jobs=8; rustflags=default" \
+    --head "$(git rev-parse HEAD)" --cache-dir "$scratch/cache" \
+    --own-crates "$own_crates" --top 80 --json-out "$output"
+```
 
 ## Mono-watch profile survey results
 
 Both builds exited 0 and reported the exact clean input revision.
-Each identical-input pair produced byte-for-byte equal text and JSON.
-The A/A spread for retained counts and bytes was zero in both pairs.
-The profile comparison consists of one release/dist pair. ELF sizes refer
-to the unstripped Cargo outputs before packaging.
+Each A/A comparison reread the same ELF and produced byte-for-byte
+equal text and JSON. The profile comparison consists of one release/dist
+build pair. ELF sizes and digests refer to the unstripped Cargo outputs
+before packaging.
 
 | Metric | Release | Dist |
 | --- | ---: | ---: |
+| ELF SHA-256 | `f197d0ec785ad213e3892c72b9094f52b369b441a7a104f02fbd90650b3eeb30` | `5f55ab8b381decfece999250cca8cafe6be470d5a582c2e18fdfee638500a446` |
+| ELF reads for A/A | 2, identical text and JSON | 2, identical text and JSON |
 | ELF file (bytes) | 54,181,232 | 37,052,088 |
 | ELF `.text` (bytes) | 30,402,614 | 24,052,806 |
 | Bytes attributed to function symbols | 30,030,242 | 23,842,856 |
@@ -497,12 +516,46 @@ an absent group means that the symbol walk did not count that key.
 
 ELF sizes use the declared symbol size capped at the next symbol. The
 tool counts one symbol per address and cannot separately count an
-inlined body. Group normalization also merges distinct closure sites.
-A small Rust program built with `-O -C symbol-mangling-version=v0`
-contains two differently behaving closures in a non-generic function.
-Both appear in the `mono_probe::demo::{closure}` group, with two symbols
-and 44 bytes total. That probe establishes a reason to inspect source
-before treating a closure group as copies of the same definition.
+inlined body. The table's copy counts can differ from the number of
+type-specific instances because the tool groups retained symbols by
+normalized name, even across distinct closure sites.
+
+Save this probe as `closure-probe.rs` in the scratch directory. It has
+two closure sites inside a non-generic function.
+
+```rust
+use std::hint::black_box;
+
+#[inline(never)]
+fn call(function: &dyn Fn(u64) -> u64, value: u64) -> u64 {
+    black_box(function)(value)
+}
+
+#[inline(never)]
+fn demo(input: u64) -> u64 {
+    let first = |value: u64| black_box(value).wrapping_add(17);
+    let second = |value: u64| black_box(value).wrapping_mul(19);
+    call(&first, input) ^ call(&second, input)
+}
+
+fn main() {
+    println!("{}", demo(black_box(3)));
+}
+```
+
+```sh
+rustc --edition=2024 -O -C symbol-mangling-version=v0 \
+    --crate-name mono_probe "$scratch/closure-probe.rs" -o "$scratch/closure-probe"
+"$scratch/closure-probe"
+"$scratch/cli/bin/mono-watch" --binary "$scratch/closure-probe" \
+    --name mono-probe --triple x86_64-unknown-linux-gnu --rustc "$(rustc --version)" \
+    --build-conditions "rustc -O; v0 symbols" --head probe \
+    --cache-dir "$scratch/cache" --no-record --own-crates mono_probe \
+    --top 120 --json-out "$scratch/closure-probe.json"
+```
+
+The probe grouped the two symbols under `mono_probe::demo::{closure}`
+and attributed 44 bytes in total.
 
 The sample TSV SHA-256 is
 `7bc732dec14abc761c89c3d7d3953fb5c0d3c40235f3f95b9c2a376c0620f0d2`.
@@ -520,14 +573,21 @@ maintainers.
 
 On hold for a source change. Investigate
 [`ConnectedWorker::delivery_reply`](../../../packages/client/src/lib.rs#L1275)
-first. This generic retry wrapper has named code above the threshold
-in both profiles. Start by checking how much of its shared retry and
-deadline handling remains in the typed futures. Keep typed RPC
-responses and the current deadline and retry behavior in any experiment.
-The adjacent
-[`retry_unavailable_with_backoff`](../../../packages/client/src/lib.rs#L2809)
-group warrants inspection when choosing that boundary. The count alone
-gives the reverse direction of the named size change for `delivery_reply`.
+first. Its normalized group exceeds the size threshold in both profiles.
+The wrapper passes a typed RPC to
+[`with_one_retry`](../../../packages/client/src/lib.rs#L2843).
+Each attempt uses the same deadline for the local timeout and the
+remaining RPC timeout. A local expiry becomes `DeadlineExceeded`, while
+[`delivery_rpc_error`](../../../packages/client/src/lib.rs#L2867) classifies
+RPC failures. `with_one_retry` retries `Unavailable` once if the budget
+still allows the retry delay. Inspect how much of that deadline and
+error handling can be shared across typed futures while preserving
+the response types and retry behavior.
+
+Separately, the dist scan counted three symbols totaling 58,976 bytes
+under
+[`retry_unavailable_with_backoff`](../../../packages/client/src/lib.rs#L2809).
+That helper serves a different retry path.
 
 The next release-build lead is
 [`begin_ledger_write_with`](../../../packages/storage/src/ledger.rs#L161).
