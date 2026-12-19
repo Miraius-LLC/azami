@@ -288,19 +288,29 @@ async fn baseline_reopens_with_updated_seed_values_after_fresh_lock_wait() {
     let address = url(&directory.path().join("ledger"));
     let pool = connect(&address).await.unwrap();
     let holder = pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
-    let open = Storage::open_ledger(
-        &address,
-        MigrationMode::Startup {
-            budget: crate::MIGRATION_STARTUP_BUDGET,
-        },
-    );
+    let startup = MigrationMode::Startup {
+        budget: crate::MIGRATION_STARTUP_BUDGET,
+    };
+    let open = async {
+        tokio::join!(
+            Storage::open_ledger(&address, startup),
+            Storage::open_ledger(&address, startup),
+        )
+    };
     tokio::pin!(open);
     tokio::select! {
-        result = &mut open => panic!("startup finished while locked: {:?}", result.err()),
+        _ = &mut open => panic!("startup finished while locked"),
         () = tokio::time::sleep(std::time::Duration::from_millis(50)) => {}
     }
     holder.rollback().await.unwrap();
-    open.await.unwrap();
+    let (first, second) = open.await;
+    assert!(first.unwrap().is_reachable().await);
+    assert!(second.unwrap().is_reachable().await);
+    let versions: Vec<i64> = sqlx::query_scalar("SELECT version FROM _sqlx_migrations")
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+    assert_eq!(versions, [20]);
     sqlx::raw_sql(
         "UPDATE azami_enrollment_control SET recovery = 1;
         UPDATE azami_message_body_usage SET bytes = 100 WHERE team = '' AND member = ''",
