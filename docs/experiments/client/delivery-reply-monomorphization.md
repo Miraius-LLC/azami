@@ -133,7 +133,7 @@ cargo test --locked -p azami-worker --lib delivery::tests::lost_begin_reoffer_re
   exactly two calls. Compare the protobuf bytes, sequence, generation
   and payload. Return the corresponding outcome or Unavailable after
   the second call. An InvalidArgument response uses one call and
-  remains a typed rejection.
+  retains the existing ServerErrorUnknown classification.
 - Use a paused clock for the shared one-retry helper. Test 24 ms and
   exactly 25 ms remaining with one call and no retry. With 26 ms
   remaining and Unavailable, issue exactly two calls 25 ms apart,
