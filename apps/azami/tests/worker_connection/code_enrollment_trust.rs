@@ -18,7 +18,7 @@ use azami_client::{
     code_enrollment::{
         AttemptLookup, CodeEnrollmentAttempt, CodeEnrollmentBearerProof, CodeEnrollmentCandidate,
         CodeEnrollmentClient, CodeEnrollmentProofRequest, CompleteCodeEnrollmentRequest,
-        DecideCodeEnrollmentRequest, Decision, EnrollmentScope, State,
+        EnrollmentScope, State,
     },
 };
 use azami_config::{
@@ -257,6 +257,7 @@ async fn an_operator_enrolled_over_private_tls_can_read_teams_with_the_normal_cl
     let candidate = "fixture-enrolled-operator-bearer";
     activate_enrollment(
         &client,
+        &server,
         "registered-operator-team-list",
         &[(EnrollmentScope::Client, candidate)],
     )
@@ -272,14 +273,41 @@ async fn an_operator_enrolled_over_private_tls_can_read_teams_with_the_normal_cl
             .unwrap(),
     );
     assert_eq!(read["result"]["teams"], serde_json::json!([]));
+    let revoked = success(
+        azami(&home)
+            .env("AZAMI_SERVER_URL", origin)
+            .env("AZAMI_TOKEN", candidate)
+            .args(["operator", "revoke-self"])
+            .output()
+            .await
+            .unwrap(),
+    );
+    let id = revoked["result"]["credential_id"].as_str().unwrap();
+    let status = success(
+        azami(&home)
+            .args(["server", "admin", "client-status", origin, id, "--config"])
+            .arg(&server.config)
+            .output()
+            .await
+            .unwrap(),
+    );
+    assert_eq!(status["result"]["status"], "revoked");
+    let denied = azami(&home)
+        .env("AZAMI_SERVER_URL", origin)
+        .env("AZAMI_TOKEN", candidate)
+        .args(["team", "list", "--operator"])
+        .output()
+        .await
+        .unwrap();
+    assert!(!denied.status.success());
 }
 
 async fn activate_enrollment(
     client: &CodeEnrollmentClient,
+    server: &Server,
     start_id: &str,
     candidates: &[(EnrollmentScope, &str)],
 ) -> CodeEnrollmentAttempt {
-    let operator = OPERATOR.into();
     let requester_proof = vec![41; 32];
     let started = client
         .start(
@@ -300,34 +328,29 @@ async fn activate_enrollment(
         )
         .await
         .unwrap();
-    let preview = client
-        .preview(
-            &operator,
-            PreviewCodeEnrollmentRequest {
-                code: started.code.unwrap().expose_secret().to_owned(),
-                ..Default::default()
-            },
-        )
+    use azami_server::enrollment_admin::{self, Request, Response};
+    let config = azami_server::Config::load(Some(&server.config), None, None).unwrap();
+    let code = started.code.unwrap().expose_secret().to_owned();
+    let Response::Preview(preview) = enrollment_admin::request(&config, Request::Preview { code })
         .await
-        .unwrap();
-    client
-        .decide(
-            &operator,
-            DecideCodeEnrollmentRequest {
-                approval_handle: preview.approval_handle,
-                decision: Decision::Approve.into(),
-                verification_phrase: Some(
-                    started
-                        .verification_phrase
-                        .unwrap()
-                        .expose_secret()
-                        .to_owned(),
-                ),
-                ..Default::default()
-            },
-        )
-        .await
-        .unwrap();
+        .unwrap()
+    else {
+        panic!("expected a preview through the local administration socket")
+    };
+    assert_eq!(preview.attempt.origin, server.origin);
+    let decision = enrollment_admin::request(
+        &config,
+        Request::Decide {
+            handle: preview.handle,
+            phrase: started
+                .verification_phrase
+                .map(|phrase| phrase.expose_secret().to_owned()),
+        },
+    )
+    .await
+    .unwrap();
+    assert!(matches!(decision, Response::Attempt(attempt)
+        if attempt.state == azami_storage::code_enrollment::State::Approved));
     let active = client
         .complete(CompleteCodeEnrollmentRequest {
             proof: CodeEnrollmentProofRequest {
@@ -393,6 +416,7 @@ async fn setup_resumes_the_worker_from_active_combined_enrollment_with_an_operat
     let start_id = "resume-combined-worker";
     let active = activate_enrollment(
         &client,
+        &server,
         start_id,
         &[
             (EnrollmentScope::Client, operator_bearer),
@@ -533,6 +557,7 @@ async fn pending_worker_join_refuses_before_redisplaying_the_code_after_changing
     let bearer = "fixture-worker-at-second-server-bearer";
     activate_enrollment(
         &client,
+        &second,
         "worker-at-second-server",
         &[(EnrollmentScope::Worker, bearer)],
     )
