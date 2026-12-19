@@ -552,6 +552,14 @@ impl WorkerConnections {
         if previous_generation.is_some_and(|previous| previous == connection.generation) {
             return Err(DeliveryDeferralReason::WorkerUnavailable);
         }
+        if previous_generation.is_some()
+            && !connection
+                .capabilities
+                .iter()
+                .any(|cap| cap == azami_protocol::WORKER_DELIVERY_RECOVERY_CAPABILITY)
+        {
+            return Err(DeliveryDeferralReason::WorkerIncompatible);
+        }
         if node
             .projection
             .input_observation_pending(&destination.pane_id)
