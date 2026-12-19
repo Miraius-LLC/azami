@@ -24,9 +24,9 @@ date = "2026-12-19"
 topic = "check"
 trial_kind = "diagnosis"
 title = "Survey retained function copies in release and dist builds"
-status = "In progress"
-reason = "Compare named function copies at one Linux revision across profiles before choosing a source candidate."
-revisit_when = "Repeat the same profile pair and measure a concrete split against a matched binary if a candidate is found."
+status = "On hold"
+reason = "The Linux profile pair prioritizes Delivery RPC retries for a source trial. The survey verifies symbol counts and sizes only."
+revisit_when = "Compare a single Delivery RPC split against matched release and dist baselines with the existing client tests."
 anchor = "mono-watch-profiles"
 +++
 
@@ -426,3 +426,129 @@ suggests concrete work can be shared. Report the earlier JSON, config,
 client and Worker leads even below the threshold. Adopt a later change
 only under a separate preregistered source comparison with correctness
 checks. No production behavior changes in this survey.
+
+## Mono-watch profile survey conditions
+
+The clean input was `247ff4ee` for both profiles. The GNU/Linux x86-64
+build ran in a KVM guest on an AMD Ryzen 9 9955HX with 32 visible CPUs,
+affinity 0–31 and eight compiler jobs. It used Rust and Cargo 1.100.1,
+LLVM 23.1.5, incremental compilation disabled, separate empty targets
+and the cached Cargo download store. The build family waited 0 s for
+the shared queue. Another workload held a concurrent slot. Load averages
+over one minute were 2.87 before release, 11.87 between profiles and 6.10
+after dist. The compiler reported 2 min 59 s for release and 4 min 18 s
+for dist. Treat those durations as observations under shared load.
+Build-to-build variation and retired instructions were unmeasured.
+
+The tagged [mono-watch v0.1.1](https://github.com/fujimogn/mono-watch/releases/tag/v0.1.1)
+CLI was installed with `cargo install --git … --tag v0.1.1 --locked --root
+<scratch>`. Each scan used the corresponding unstripped executable and
+passed `--binary`, `--name azami`, the compiler triple and version,
+`--head` set to the measured revision, a scratch `--cache-dir`,
+`--json-out`, `--top 80` and the Cargo workspace package names for
+`--own-crates`. The `--build-conditions` labels included the profile,
+eight jobs and default compiler flags. The analysis used schema 1.
+[mono-watch v0.1.1 reference](https://github.com/fujimogn/mono-watch/blob/v0.1.1/docs/reference.md)
+
+## Mono-watch profile survey results
+
+Both builds exited 0 and reported the exact clean input revision.
+Each identical-input pair produced byte-for-byte equal text and JSON.
+The A/A spread for retained counts and bytes was zero in both pairs.
+The profile comparison consists of one release/dist pair. ELF sizes refer
+to the unstripped Cargo outputs before packaging.
+
+| Metric | Release | Dist |
+| --- | ---: | ---: |
+| ELF file (bytes) | 54,181,232 | 37,052,088 |
+| ELF `.text` (bytes) | 30,402,614 | 24,052,806 |
+| Bytes attributed to function symbols | 30,030,242 | 23,842,856 |
+| Counted function symbols | 50,374 | 27,641 |
+| Function groups with at least two symbols | 2,629 | 1,631 |
+| Workspace groups with at least two symbols | 304 | 155 |
+
+Dist was smaller by 17,129,144 file bytes (31.61%) and 6,349,808
+`.text` bytes (20.89%). The tool attributed 6,673,129 bytes to workspace
+symbol names in release and 7,310,750 in dist. Profile-dependent inlining
+and symbol ownership can move bytes between attributed groups.
+
+| Function group | Release copies / bytes | Dist copies / bytes |
+| --- | ---: | ---: |
+| `azami::worker_service::apply_action::{closure}` | 4 / 126,047 | 1 / 33,965 |
+| `azami::setup::run::{closure}` | 3 / 111,186 | 1 / 56,103 |
+| `azami_storage::Storage::begin_ledger_write_with::{closure}` | 2 / 47,328 | No named group |
+| `azami_worker::connection::serve_connection::{closure}` | 2 / 38,639 | 2 / 36,680 |
+| `azami_client::ConnectedWorker::delivery_reply::{closure}::{closure}::{closure}` | 8 / 24,064 | 4 / 67,052 |
+| `azami_client::retry_unavailable_with_backoff::{closure}` | No named group | 3 / 58,976 |
+| `azami_cli::output::write_json` | 22 / 14,174 | 7 / 8,200 |
+| `azami_config::decode` | 6 / 1,965 | 5 / 56,065 |
+| `azami_client::Client::prepare_formation_attempt::{closure}` | 1 / 2,451 | 1 / 2,404 |
+| `azami_client::classify_formation_attempt_failure` | 1 / 797 | 1 / 797 |
+| `formation_attempt`, `formation_unary` and `supervise_delivery` | No separate named groups | No separate named groups |
+
+The [profile sample table](azami-mono-watch-profile-groups.tsv) keeps the
+ranked workspace and dependency groups and the earlier leads. To compare
+the two records, join schema 1 JSON arrays on the exact group key and
+inspect both the copy count and the summed bytes. The CLI found the
+release record as its own baseline with a zero delta. It reported no
+matching baseline for dist when the cache held just release. This keeps
+automatic same-condition comparisons isolated. In the joined table,
+an absent group means that the symbol walk did not count that key.
+
+ELF sizes use the declared symbol size capped at the next symbol. The
+tool counts one symbol per address and cannot separately count an
+inlined body. Group normalization also merges distinct closure sites.
+A small Rust program built with `-O -C symbol-mangling-version=v0`
+contains two differently behaving closures in a non-generic function.
+Both appear in the `mono_probe::demo::{closure}` group, with two symbols
+and 44 bytes total. That probe establishes a reason to inspect source
+before treating a closure group as copies of the same definition.
+
+The sample TSV SHA-256 is
+`7bc732dec14abc761c89c3d7d3953fb5c0d3c40235f3f95b9c2a376c0620f0d2`.
+Restricted maintainer evidence artifact
+`2026-12-19-azami-mono-watch-profiles` retains both outputs, the full
+schema 1 records, commands, closure probe, compiler reports and queue
+log. The SHA-256 of its `SHA256SUMS` manifest is
+`14009ff58047d352c3f8ab0374ccaf119c8eee84e7a49a6006516a9c1c229c00`.
+The temporary CLI, build targets, probe executable and tool caches were
+removed after the run. Original logs remain available in the evidence
+artifact. Access to restricted originals is through the project
+maintainers.
+
+## Mono-watch profile survey decision
+
+On hold for a source change. Investigate
+[`ConnectedWorker::delivery_reply`](../../../packages/client/src/lib.rs#L1275)
+first. This generic retry wrapper has named code above the threshold
+in both profiles. Start by checking how much of its shared retry and
+deadline handling remains in the typed futures. Keep typed RPC
+responses and the current deadline and retry behavior in any experiment.
+The adjacent
+[`retry_unavailable_with_backoff`](../../../packages/client/src/lib.rs#L2809)
+group warrants inspection when choosing that boundary. The count alone
+gives the reverse direction of the named size change for `delivery_reply`.
+
+The next release-build lead is
+[`begin_ledger_write_with`](../../../packages/storage/src/ledger.rs#L161).
+Two callers supply different error callbacks to common writer-acquisition
+work. Its missing dist symbol leaves the packaged impact undetermined.
+`serve_connection` ranks highly in both profiles, but the state machine
+owns shutdown and delivery ordering. Trace the counted copies before
+considering a change. The dist growth in config `decode` is consistent
+with different inlining of schema-specific TOML decoding. Investigate
+attribution before changing it. `write_json` is below the threshold in
+both profiles and the serializer still depends on the output type and
+record type. The concrete Formation preparation and classification
+helpers each have one named symbol in each profile.
+
+## Mono-watch profile survey revisit conditions
+
+At a pinned revision and the same x86-64 GNU/Linux compiler and Cargo
+inputs, inspect a single proposed `delivery_reply` split. Set a size
+threshold before building paired baseline and candidate inputs. Evaluate
+each release and dist pair within its own profile and compare the named
+group, the full `.text` section and the existing client tests for
+deadline, retries and uncertain outcomes. Repeat the baseline build for
+any timing claim. Generalization to other compilers, targets and profiles
+is undetermined.
