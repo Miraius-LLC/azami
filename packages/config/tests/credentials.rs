@@ -6,12 +6,11 @@ use std::{
 };
 
 use azami_config::{
-    ConfigExplanation, CredentialError, CredentialKeyring, CredentialScope, CredentialSource,
-    CredentialStore, CredentialTarget, ExposeSecret, KeyringError, SecretString,
-    credential_directory,
+    ConfigExplanation, CredentialKeyring, CredentialScope, CredentialSource, CredentialStore,
+    CredentialTarget, ExposeSecret, KeyringError, SecretString, credential_directory,
 };
 #[cfg(unix)]
-use azami_config::{EnrollmentRejected, RemovalStatus};
+use azami_config::{CredentialError, EnrollmentRejected, RemovalStatus};
 
 const ORIGIN: &str = "https://example.test";
 const ORIGINAL: &str = "test-credential-original";

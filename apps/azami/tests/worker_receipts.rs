@@ -1,5 +1,3 @@
-#[path = "support/enrolled_worker.rs"]
-mod enrolled_worker;
 mod support;
 
 #[cfg(unix)]
@@ -98,7 +96,7 @@ async fn worker_cutover_proceeds_with_only_closed_task_reservations() {
     let database_url = receipt_database_url(root.path(), None).await;
     let config = server_config(root.path().join("server.toml"), &database_url, &listeners);
     let server = listeners.start(&config).await;
-    let enrollment = enrolled_worker::register(&database_url, &origin, "fixture-bootstrap").await;
+    let enrollment = seed_receipt_worker(&database_url, &origin).await;
     let node = enrollment.node_id;
     let run = RunId("closed-reservation-cutover".into());
     seed_delivery(&database_url, &run, &node).await;
@@ -286,7 +284,7 @@ async fn verify_accepted_hook_receipt_recovery(database_url: Option<&str>) {
     );
     drop(listeners);
     let server = ReceiptServerProcess::start(receipt_server_binary(), &initial).await;
-    let enrollment = enrolled_worker::register(&database_url, &origin, "fixture-bootstrap").await;
+    let enrollment = seed_receipt_worker(&database_url, &origin).await;
     let runs = [
         (RunId("accepted-hook-replacement-run".into()), DELIVERY),
         (
@@ -555,7 +553,7 @@ async fn verify_oversized_codex_payload(database_url: Option<&str>) {
     let database_url = receipt_database_url(root.path(), database_url).await;
     let config = server_config(root.path().join("server.toml"), &database_url, &listeners);
     let server = listeners.start(&config).await;
-    let enrollment = enrolled_worker::register(&database_url, &origin, "fixture-bootstrap").await;
+    let enrollment = seed_receipt_worker(&database_url, &origin).await;
     let run = RunId(format!("run:oversized-payload:{}", enrollment.node_id));
     let storage = Arc::new(Storage::connect(&database_url).await.unwrap());
     let lifecycle = RunLifecycle::new(Arc::clone(&storage));
@@ -793,7 +791,7 @@ printf '%s\n' '{"id":2,"result":{}}'
     let database_url = receipt_database_url(root.path(), database_url).await;
     let config = server_config(root.path().join("server.toml"), &database_url, &listeners);
     let server = listeners.start(&config).await;
-    let enrollment = enrolled_worker::register(&database_url, &origin, "fixture-bootstrap").await;
+    let enrollment = seed_receipt_worker(&database_url, &origin).await;
     let run = RunId(format!("run:begin-input-recovery:{}", enrollment.node_id));
     let storage = Arc::new(Storage::connect(&database_url).await.unwrap());
     let lifecycle = RunLifecycle::new(Arc::clone(&storage));
@@ -1091,7 +1089,7 @@ async fn verify_running_worker_replacement(database_url: Option<&str>, interrupt
     );
     drop(listeners);
     let server = ReceiptServerProcess::start(receipt_server_binary(), &initial).await;
-    let enrollment = enrolled_worker::register(&database_url, &origin, "fixture-bootstrap").await;
+    let enrollment = seed_receipt_worker(&database_url, &origin).await;
     let node = enrollment.node_id;
     // PostgreSQL integration tests can share one Ledger.
     let run = RunId(format!("run:running-worker-replacement:{node}"));
@@ -1534,9 +1532,7 @@ async fn measure_replacement_drain(database_url: Option<&str>) {
             for (slot, binary) in binaries.into_iter().enumerate() {
                 let server = ReceiptServerProcess::start(binary, &config).await;
                 let stream = if hold {
-                    let enrollment =
-                        enrolled_worker::register(&database_url, &origin, "fixture-bootstrap")
-                            .await;
+                    let enrollment = seed_receipt_worker(&database_url, &origin).await;
                     let client = Client::new(
                         &origin,
                         RPC_DEADLINE_MS,
@@ -1622,7 +1618,7 @@ async fn native_hook_receipt_matches_the_canonical_id_and_preserves_the_ledger_b
     let database_url = receipt_database_url(root.path(), None).await;
     let config = server_config(root.path().join("server.toml"), &database_url, &listeners);
     let server = listeners.start(&config).await;
-    let enrollment = enrolled_worker::register(&database_url, &origin, "fixture-bootstrap").await;
+    let enrollment = seed_receipt_worker(&database_url, &origin).await;
     let run = RunId("native-hook-run".into());
     seed_delivery(&database_url, &run, &enrollment.node_id).await;
     let client = Client::new(
@@ -1763,7 +1759,7 @@ async fn receipt_host_keeps_one_receipt_and_one_input_after_lost_reply_and_child
     let database_url = receipt_database_url(root.path(), None).await;
     let config = server_config(root.path().join("server.toml"), &database_url, &listeners);
     let server = listeners.start(&config).await;
-    let enrollment = enrolled_worker::register(&database_url, &origin, "fixture-bootstrap").await;
+    let enrollment = seed_receipt_worker(&database_url, &origin).await;
     let run = RunId("managed-hook-replacement".into());
     seed_delivery(&database_url, &run, &enrollment.node_id).await;
     let client = Client::new(
@@ -2134,7 +2130,7 @@ async fn managed_worker_replaces_child_after_installer_disconnect_and_preserves_
     let server_config_path = server_config(root.join("server.toml"), &url, &listeners);
     let server = listeners.start(&server_config_path).await;
     stage("server ready");
-    let enrollment = enrolled_worker::register(&url, &origin, "fixture-bootstrap").await;
+    let enrollment = seed_receipt_worker(&url, &origin).await;
     let target = CredentialTarget::new(&origin, CredentialScope::Worker).unwrap();
     CredentialStore::new(Some(data.join("azami/credentials")), OsKeyring)
         .save_enrollment(&target, Ok(enrollment.credential))
@@ -2371,7 +2367,7 @@ async fn verify_receipt_recovery(recovery: Recovery) {
     let database_url = receipt_database_url(root.path(), None).await;
     let original = server_config(root.path().join("original.toml"), &database_url, &listeners);
     let mut server = listeners.start(&original).await;
-    let enrollment = enrolled_worker::register(&database_url, &origin, "fixture-bootstrap").await;
+    let enrollment = seed_receipt_worker(&database_url, &origin).await;
     let node = enrollment.node_id;
     #[cfg(unix)]
     let new_client = {
@@ -2462,6 +2458,33 @@ fn receipt_fixture_holds_both_ports_before_server_start() {
     for address in [listeners.api_address(), listeners.health_address()] {
         let error = TcpListener::bind(address).expect_err("fixture should still own its port");
         assert_eq!(error.kind(), std::io::ErrorKind::AddrInUse);
+    }
+}
+
+struct ReceiptWorker {
+    node_id: String,
+    credential: azami_config::SecretString,
+}
+
+async fn seed_receipt_worker(database_url: &str, origin: &str) -> ReceiptWorker {
+    use sha2::{Digest as _, Sha256};
+
+    let storage = Storage::open_ledger(database_url, azami_storage::MigrationMode::Explicit)
+        .await
+        .unwrap();
+    let mut random = [0_u8; 32];
+    getrandom::fill(&mut random).unwrap();
+    let bearer = hex::encode(random);
+    let digest = Sha256::digest(bearer.as_bytes()).into();
+    let node_id = format!("node:{}", hex::encode(digest));
+    // Several independent Server fixtures share this disposable PostgreSQL Ledger.
+    // These tests begin after enrollment and must leave its registry authority alone.
+    azami_storage::test_fixtures::seed_enrolled_worker(&storage, &node_id, origin, &digest)
+        .await
+        .unwrap();
+    ReceiptWorker {
+        node_id,
+        credential: bearer.into(),
     }
 }
 
