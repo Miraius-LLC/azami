@@ -30,12 +30,7 @@ impl Seat {
 }
 
 async fn worker(storage: &Storage, node: &str, id: u8) {
-    storage
-        .create_worker_pairing(node, ORIGIN, &[id; 32], std::time::Duration::from_secs(60))
-        .await
-        .unwrap();
-    storage
-        .redeem_worker_pairing(ORIGIN, &[id; 32], &[id + 64; 32])
+    crate::test_fixtures::seed_enrolled_worker(storage, node, ORIGIN, &[id + 64; 32])
         .await
         .unwrap();
 }

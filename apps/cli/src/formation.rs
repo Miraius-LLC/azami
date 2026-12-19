@@ -1,7 +1,6 @@
 //! Client setup and command arguments for Formation operations.
 
 use std::{
-    ffi::OsString,
     hash::{BuildHasher, RandomState},
     io::{Read, Write},
     path::{Path, PathBuf},
@@ -41,9 +40,7 @@ use crate::{
 
 /// Build the shared client for a Formation invocation acting as the Operator.
 ///
-/// The invocation supplies the resolved settings, the Client environment input,
-/// and an explicit stdin reader when requested. The server authenticates the
-/// Client credential and derives the actor for each Run operation.
+/// Select the locally enrolled Client credential for the resolved server.
 ///
 /// # Errors
 ///
@@ -52,21 +49,12 @@ use crate::{
 pub fn operator_client<K: CredentialKeyring>(
     settings: &ResolvedSettings<'_>,
     credentials: &CredentialStore<K>,
-    stdin: Option<&mut dyn Read>,
-    environment_token: Option<OsString>,
-    interactive: bool,
 ) -> Result<Client, Failure> {
     formation_client(
         settings,
         |origin| {
-            #[cfg(not(unix))]
-            if stdin.is_some() {
-                provisioned_ca(origin)?;
-            }
             let credential = CredentialTarget::new(origin, CredentialScope::Client)
-                .and_then(|target| {
-                    credentials.resolve(&target, stdin, environment_token, interactive)
-                })
+                .and_then(|target| credentials.resolve(&target))
                 .map_err(|error| match error {
                     azami_config::CredentialError::ProtectedStorageUnsupported => {
                         Failure::LocalProtectedStateUnsupported {

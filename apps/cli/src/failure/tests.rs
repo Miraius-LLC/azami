@@ -87,7 +87,7 @@ fn missing_role_addition_guides_the_caller_to_update_the_server() {
 #[test]
 fn renders_localized_terminal_and_canonical_json_from_the_same_failure() {
     let failure = Failure::Worker {
-        error: ClientError::WorkerPairingExpired,
+        error: ClientError::RemoteAuthenticationRejected,
         retry_command: None,
     };
     let english = failure.report();
@@ -96,14 +96,10 @@ fn renders_localized_terminal_and_canonical_json_from_the_same_failure() {
     assert_eq!(japanese.exit_code, english.exit_code);
     assert_eq!(japanese.retry_safe, english.retry_safe);
     assert_eq!(japanese.next_commands, english.next_commands);
-    assert_eq!(english.code, "client_worker_pairing_expired");
+    assert_eq!(english.code, "client_authentication_failed");
     assert_eq!(english.next_commands, ["azami worker join --help"]);
-    assert!(
-        japanese
-            .message
-            .contains("ペアリング入力の期限が切れました")
-    );
-    assert!(english.message.contains("pairing input expired"));
+    assert!(japanese.message.contains("資格情報"));
+    assert!(english.message.contains("credential"));
 
     let mut output = Vec::new();
     crate::write_json(&mut output, &english).unwrap();
@@ -258,55 +254,13 @@ fn readiness_report_and_worker_store_diagnostics_preserve_their_outputs() {
             "標準入力の報告本文が正しい UTF-8 ではありません。UTF-8 に変換して報告を送り直してください。",
         ),
         (
-            Failure::WorkerStdinUnreadable {
-                next_command: "azami worker revoke --help",
-            },
-            "invalid_configuration",
-            false,
-            "azami worker revoke --help",
-            78,
-            "Could not read the Worker input from standard input. Check that the input file or pipe is readable and try again.",
-            "Worker の入力を標準入力から読み取れませんでした。入力元のファイルやパイプを読み取れるか確認し、やり直してください。",
-        ),
-        (
-            Failure::WorkerInputEncoding {
-                next_command: "azami worker revoke --help",
-            },
-            "invalid_configuration",
-            false,
-            "azami worker revoke --help",
-            78,
-            "The Worker input on standard input is not valid UTF-8. Copy the original pairing input or Operator token again and supply only its first line.",
-            "標準入力の Worker 入力が正しい UTF-8 ではありません。元のペアリング入力または Operator トークンをコピーし直し、最初の行だけを渡してください。",
-        ),
-        (
-            Failure::WorkerInputTooLong {
-                next_command: "azami worker join --help",
-            },
-            "client_authentication_failed",
-            false,
-            "azami worker join --help",
-            12,
-            "The first line of Worker input exceeds the 4 KiB limit. Supply only the pairing input or Operator token on standard input.",
-            "Worker 入力の最初の行が上限の 4 KiB を超えています。ペアリング入力または Operator トークンだけを標準入力に渡してください。",
-        ),
-        (
-            Failure::WorkerPairingTerminalRequired,
-            "invalid_arguments",
-            false,
-            "azami worker pairing --help",
-            2,
-            "Worker pairing needs terminal standard output to display the one-time secret. In a terminal, repeat the command without redirecting standard output and without --json.",
-            "Worker のペアリングでは、一度だけ使う秘密の値を表示するため、標準出力に端末が必要です。端末で標準出力をリダイレクトせず、--json を外して実行してください。",
-        ),
-        (
             Failure::InvalidWorkerNodeId,
             "invalid_configuration",
             false,
             "azami worker revoke --help",
             78,
-            "The Node ID must be nonempty and contain only hexadecimal digits. Use the Node ID from the pairing output or Worker status.",
-            "Node ID は空にできず、16 進数字だけを使えます。ペアリングの出力か Worker の状態表示にある Node ID を使ってください。",
+            "Use the Node ID from code registration or Worker status. It must contain hexadecimal digits and may start with node:.",
+            "コード登録か Worker の状態表示にある Node ID を使ってください。16 進数字を指定し、先頭に node: を付けることもできます。",
         ),
         (
             Failure::WorkerCredentialStore,
@@ -650,11 +604,7 @@ fn catalogs_require_the_messages_used_by_cli_failures() {
             retry_command: "azami server check-ready".into(),
         },
         Failure::WorkerInputCancelled,
-        Failure::WorkerEnrollmentInterrupted,
-        Failure::WorkerEnrollmentOutcomeUnknown,
-        Failure::WorkerPairingOutcomeUnknown,
         Failure::WorkerRevocationOutcomeUnknown,
-        Failure::WorkerReplacementRequired { previous: vec![] },
         Failure::WorkerEnrollmentBusy,
         Failure::WorkerInputFailed,
         Failure::WorkerCredentialStore,
@@ -695,10 +645,6 @@ fn catalogs_require_the_messages_used_by_cli_failures() {
         ClientError::EndpointRejected,
         ClientError::TlsFailed,
         ClientError::AuthenticationFailed,
-        ClientError::WorkerPairingInvalid,
-        ClientError::WorkerPairingExpired,
-        ClientError::WorkerPairingRevoked,
-        ClientError::WorkerPairingScopeMismatch,
         ClientError::MemberCredentialRejected,
         ClientError::ProtocolIncompatible,
         ClientError::ServerErrorUnknown,
@@ -784,48 +730,6 @@ fn hidden_input_failures_share_typed_recovery_and_localized_messages() {
             assert!(report.retry_safe);
             assert_eq!(report.next_commands, ["azami worker join --help"]);
             assert!(!report.message.is_empty());
-        }
-    }
-}
-
-#[test]
-fn unconfirmed_enrollment_requires_recovery_before_another_attempt() {
-    for (failure, code, exit) in [
-        (
-            Failure::WorkerEnrollmentInterrupted,
-            "worker_enrollment_interrupted",
-            130,
-        ),
-        (
-            Failure::WorkerEnrollmentOutcomeUnknown,
-            "client_outcome_unknown",
-            9,
-        ),
-    ] {
-        for (language, may_be_enrolled, no_reuse) in [
-            (
-                Language::English,
-                "Enrollment may have completed",
-                "Do not reuse the pairing input",
-            ),
-            (
-                Language::Japanese,
-                "登録が完了した可能性",
-                "ペアリング入力は使い回さないでください",
-            ),
-        ] {
-            let report = failure.terminal_report(language);
-            assert_eq!(report.code, code);
-            assert_eq!(report.exit_code, exit);
-            assert!(!report.retry_safe);
-            assert_eq!(
-                report.next_commands,
-                ["azami worker revoke --help", "azami worker recover --help"]
-            );
-            assert!(report.message.contains(may_be_enrolled));
-            assert!(report.message.contains(no_reuse));
-            assert!(report.message.contains("azami worker recover SERVER"));
-            assert!(report.message.contains("azami worker revoke SERVER NODE"));
         }
     }
 }
@@ -1092,45 +996,6 @@ fn unverified_install_pane_explains_how_to_select_the_socket() {
     }
     assert!(en.message.contains("before registration"));
     assert!(ja.message.contains("登録前に停止"));
-}
-
-#[test]
-fn confirmed_enrollment_save_failures_report_node_and_recovery_in_both_languages() {
-    for (failure, code, en, ja, command) in [
-        (
-            Failure::WorkerEnrollmentCredentialSaveFailed {
-                node_id: "node-example".into(),
-                revoke_command: "azami worker revoke SERVER NODE".into(),
-            },
-            "worker_credential_save_failed",
-            "could not save its new Worker credential",
-            "資格情報を保存できません",
-            "azami worker revoke SERVER NODE",
-        ),
-        (
-            Failure::WorkerEnrollmentOriginSaveFailed {
-                node_id: "node-example".into(),
-                recover_command: "azami worker recover SERVER".into(),
-                error: std::io::Error::other("private write failure detail"),
-            },
-            "worker_origin_save_failed",
-            "could not save its server origin",
-            "サーバーのアドレスを保存できません",
-            "azami worker recover SERVER",
-        ),
-    ] {
-        for (language, expected) in [(Language::English, en), (Language::Japanese, ja)] {
-            let report = failure.terminal_report(language);
-            assert_eq!(report.code, code);
-            assert_eq!(report.exit_code, 78);
-            assert!(!report.retry_safe);
-            assert_eq!(report.node_id, Some("node-example"));
-            assert_eq!(report.next_commands, [command]);
-            assert!(report.message.contains("node-example"));
-            assert!(report.message.contains(expected));
-            assert!(!report.to_string().contains("private write failure detail"));
-        }
-    }
 }
 
 #[test]

@@ -261,7 +261,7 @@ async fn validate_and_apply(
         return validate_and_apply_legacy(transaction, migrations, deadline).await;
     }
 
-    let migration = compatibility::baseline(migrations, 20)?;
+    let [baseline, successor] = compatibility::migration_plan(migrations, 20, 21)?;
     let fail = |failure| {
         move |error: sqlx::Error| compatibility::database_failure(deadline, &error, failure)
     };
@@ -281,14 +281,16 @@ async fn validate_and_apply(
             .map_err(|error| {
                 compatibility::migration_error(deadline, error, MigrationFailure::Apply)
             })?;
-        set_busy_timeout(transaction, deadline).await?;
-        return transaction
-            .apply(&migrations.table_name, migration)
-            .await
-            .map(|_| ())
-            .map_err(|error| {
-                compatibility::migration_error(deadline, error, MigrationFailure::Apply)
-            });
+        for migration in [baseline, successor] {
+            set_busy_timeout(transaction, deadline).await?;
+            transaction
+                .apply(&migrations.table_name, migration)
+                .await
+                .map_err(|error| {
+                    compatibility::migration_error(deadline, error, MigrationFailure::Apply)
+                })?;
+        }
+        return Ok(());
     }
     if !objects
         .iter()
@@ -300,7 +302,7 @@ async fn validate_and_apply(
         .fetch_all(&mut **transaction)
         .await
         .map_err(fail(MigrationFailure::InvalidHistory))?;
-    compatibility::validate_history(&records, migration)?;
+    let current = compatibility::validate_history(&records, [baseline, successor])?;
 
     let actual = objects
         .iter()
@@ -312,7 +314,19 @@ async fn validate_and_apply(
             )
         });
     let actual: std::collections::HashSet<_> = actual.collect();
-    if !BASELINE_SCHEMA.lines().all(|entry| actual.contains(entry)) {
+    let expected = BASELINE_SCHEMA.lines().map(|entry| {
+        if current {
+            entry
+                .replace(
+                    " pairing_digest BLOB UNIQUE, pairing_expires_at_ms INTEGER NOT NULL,",
+                    "",
+                )
+                .replace(" static_worker BLOB,", "")
+        } else {
+            entry.to_owned()
+        }
+    });
+    if !expected.into_iter().all(|entry| actual.contains(&entry)) {
         return Err(MigrationFailure::IncompleteSchema);
     }
     let seeds: bool = sqlx::query_scalar(
@@ -324,6 +338,17 @@ async fn validate_and_apply(
     .map_err(fail(MigrationFailure::IncompleteSchema))?;
     if !seeds {
         return Err(MigrationFailure::IncompleteSchema);
+    }
+    if !current {
+        if deadline.is_some() {
+            return Err(MigrationFailure::RequiresMigration);
+        }
+        transaction
+            .apply(&migrations.table_name, successor)
+            .await
+            .map_err(|error| {
+                compatibility::migration_error(deadline, error, MigrationFailure::Apply)
+            })?;
     }
     Ok(())
 }

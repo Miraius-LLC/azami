@@ -40,7 +40,7 @@ The [release roadmap](docs/roadmap/v0-0-3.md) gives the scope and order.
 - [ ] Close when Codex Members use Azami-owned conversations on macOS and Windows and stock Codex seats are retired.
   [Owned Member checks](openspec/changes/own-member-sessions/tasks.md) · [ADR 0017](docs/adr/0017-own-member-sessions.md)
 - [ ] Close when all three stages of [code-only enrollment](openspec/changes/use-code-enrollment-only/tasks.md) pass
-  and legacy pairing, manual token storage and input, and `AZAMI_TOKEN` support are retired.
+  and the fresh-Ledger cutover accepts only code enrollment and saved credentials.
 - [ ] Close when v0.0.3 cuts over to the fresh SQLite and PostgreSQL baselines with matching builds and the remaining [legacy compatibility cleanup](docs/reviews/compat-cleanup-stage-2-plan.md) is complete.
   [Ledger baseline checks](openspec/changes/archive/2026-12-19-establish-v003-ledger-baseline/tasks.md) · [ADR 0013](docs/adr/0013-fresh-ledger-release-cutover.md)
 - [ ] Close when v0.0.3 ships stock Claude Code seats with the documented [conversation-switch limits](openspec/changes/fence-claude-conversation-attachments/design.md) and recovery steps.

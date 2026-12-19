@@ -72,17 +72,7 @@ async fn contract(storage: Storage) {
         .unwrap();
     let origin = "https://discovery.example.test";
     let digest = [43; 32];
-    storage
-        .create_worker_pairing(
-            "node",
-            origin,
-            &[42; 32],
-            std::time::Duration::from_secs(60),
-        )
-        .await
-        .unwrap();
-    storage
-        .redeem_worker_pairing(origin, &[42; 32], &digest)
+    crate::test_fixtures::seed_enrolled_worker(&storage, "node", origin, &digest)
         .await
         .unwrap();
     let binding = SeatBinding {
@@ -671,17 +661,7 @@ async fn discovery_exchange_contract(storage: Storage) {
         .unwrap();
     let origin = "https://discovery.example.test";
     let digest = [43; 32];
-    storage
-        .create_worker_pairing(
-            "node",
-            origin,
-            &[42; 32],
-            std::time::Duration::from_secs(60),
-        )
-        .await
-        .unwrap();
-    storage
-        .redeem_worker_pairing(origin, &[42; 32], &digest)
+    crate::test_fixtures::seed_enrolled_worker(&storage, "node", origin, &digest)
         .await
         .unwrap();
     let binding = SeatBinding {

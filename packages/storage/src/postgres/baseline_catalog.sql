@@ -14,7 +14,10 @@ WITH ledger_relations AS (
     SELECT jsonb_build_array('relation', relname, relkind, relpersistence) AS entry
     FROM ledger_relations
     UNION ALL
-    SELECT jsonb_build_array('column', c.relname, a.attnum, a.attname,
+    -- A dump and restore compacts physical attribute numbers after DROP COLUMN.
+    -- Compare the order of retained columns instead.
+    SELECT jsonb_build_array('column', c.relname,
+        row_number() OVER (PARTITION BY c.oid ORDER BY a.attnum), a.attname,
         format_type(a.atttypid, a.atttypmod), a.attnotnull, a.attidentity, a.attgenerated,
         pg_get_expr(d.adbin, d.adrelid))
     FROM ledger_relations c

@@ -4,9 +4,9 @@
 
 The receiving device SHALL commit the approved Client credential to the
 existing origin-scoped Operator store or the Worker credential to the
-existing protected Worker store. Implicit lookup of a saved Operator
-credential SHALL continue to require terminal stdin. An explicit input
-or `AZAMI_TOKEN` SHALL retain its existing precedence. Combined setup
+existing protected Worker store. Both interactive and non-interactive
+Operator commands SHALL select the saved Client for the effective origin.
+Combined setup
 SHALL be offered only when both stores are owned by the same local OS
 account. Separate stores SHALL NOT be described as an OS isolation boundary.
 

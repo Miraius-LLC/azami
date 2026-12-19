@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use azami_config::ServerCredentialLifetimes;
 use azami_protocol::{
-    CODE_ENROLLMENT_CAPABILITY, ENROLLMENT_CAPABILITY,
+    CODE_ENROLLMENT_CAPABILITY,
     azami::v1::{
         HandshakeRequest, HandshakeResponse, PeerCompatibility, code_enrollment_response,
         preview_code_enrollment_response, start_code_enrollment_response,
@@ -45,18 +45,14 @@ async fn enrollment_routes_only_advertise_on_tls_and_separate_operator_authority
     let key = [42; 32];
     let authority = digest(operator);
     storage
-        .configure_enrollment_registry(Some(&authority), None, None, Some(&key), false)
+        .configure_enrollment_registry(Some(&authority), Some(&key), false)
         .await
         .unwrap();
     let transport = Arc::new(
         WorkerTransport::new(
             Arc::clone(&storage),
             Duration::from_secs(30),
-            ServerCredentialLifetimes::resolve(None, None).unwrap(),
-            crate::config::TokenHashes {
-                client: Some(authority),
-                worker: None,
-            },
+            ServerCredentialLifetimes::resolve(None).unwrap(),
         )
         .with_code_enrollment(Some(key), false),
     );
@@ -80,10 +76,7 @@ async fn enrollment_routes_only_advertise_on_tls_and_separate_operator_authority
         peer: PeerCompatibility {
             version: 1,
             minimum_supported_version: 1,
-            capabilities: vec![
-                ENROLLMENT_CAPABILITY.into(),
-                CODE_ENROLLMENT_CAPABILITY.into(),
-            ],
+            capabilities: vec![CODE_ENROLLMENT_CAPABILITY.into()],
             ..Default::default()
         }
         .into(),
@@ -103,11 +96,11 @@ async fn enrollment_routes_only_advertise_on_tls_and_separate_operator_authority
             .unwrap();
         let reply: HandshakeResponse = decode_proto(&reply).unwrap();
         assert!(
-            reply
+            !reply
                 .peer
                 .capabilities
                 .iter()
-                .any(|cap| cap == ENROLLMENT_CAPABILITY)
+                .any(|cap| cap == "auth.enrollment")
         );
         assert_eq!(
             reply
@@ -174,7 +167,6 @@ async fn enrollment_routes_only_advertise_on_tls_and_separate_operator_authority
                 origin: &origin,
                 source: "local",
                 code_key: &key,
-                legacy_client: None,
             },
             request,
         )
@@ -195,7 +187,6 @@ async fn enrollment_routes_only_advertise_on_tls_and_separate_operator_authority
                 origin: &origin,
                 source: "local",
                 code_key: &key,
-                legacy_client: None,
             },
             Operation::Decide {
                 authority,
@@ -269,13 +260,13 @@ async fn enrollment_routes_only_advertise_on_tls_and_separate_operator_authority
         .await
         .unwrap();
     assert_eq!(accepted.status(), reqwest::StatusCode::OK);
-    let forbidden = http
+    let retired = http
         .post(format!("{tls_origin}/worker/pairing"))
         .bearer_auth(candidate)
         .send()
         .await
         .unwrap();
-    assert_eq!(forbidden.status(), reqwest::StatusCode::FORBIDDEN);
+    assert_eq!(retired.status(), reqwest::StatusCode::NOT_FOUND);
     let denied = rpc(&tls_origin, "CodeEnrollmentService/Preview")
         .bearer_auth(candidate)
         .body(
@@ -304,34 +295,20 @@ async fn enrollment_routes_only_advertise_on_tls_and_separate_operator_authority
         ..WorkerTransport::new(
             Arc::clone(&storage),
             Duration::from_secs(30),
-            ServerCredentialLifetimes::resolve(None, None).unwrap(),
-            crate::config::TokenHashes {
-                client: Some(authority),
-                worker: None,
-            },
+            ServerCredentialLifetimes::resolve(None).unwrap(),
         )
     });
     let foreign_origin = "https://foreign.example";
     let foreign = "node:foreign";
     let local_node = "node:local";
     let generation = "fixture-generation";
-    for (node, node_origin, pairing, worker) in [
-        (foreign, foreign_origin, [43; 32], [44; 32]),
-        (local_node, origin.as_str(), [45; 32], [46; 32]),
+    for (node, node_origin, worker) in [
+        (foreign, foreign_origin, [44; 32]),
+        (local_node, origin.as_str(), [46; 32]),
     ] {
-        assert!(
-            storage
-                .create_worker_pairing(node, node_origin, &pairing, Duration::from_secs(60))
-                .await
-                .unwrap()
-        );
-        assert_eq!(
-            storage
-                .redeem_worker_pairing(node_origin, &pairing, &worker)
-                .await
-                .unwrap(),
-            azami_storage::WorkerPairingOutcome::Enrolled(node.into())
-        );
+        azami_storage::test_fixtures::seed_enrolled_worker(&storage, node, node_origin, &worker)
+            .await
+            .unwrap();
         revoke_context.connections.connect_generation(
             node,
             generation,
@@ -383,29 +360,15 @@ async fn enrollment_routes_only_advertise_on_tls_and_separate_operator_authority
             .renew(local_node, generation)
             .is_err()
     );
-    // Exercise the public boundary even with the conflicting state that
-    // startup now refuses.
-    let conflicting = Arc::new(WorkerTransport {
-        enrollment_origin: Some(origin.clone()),
-        ..WorkerTransport::new(
-            Arc::clone(&storage),
-            Duration::from_secs(30),
-            ServerCredentialLifetimes::resolve(None, None).unwrap(),
-            crate::config::TokenHashes {
-                client: Some(digest(candidate)),
-                worker: None,
-            },
-        )
-    });
     let id = started.attempt.effects[0].credential_id.clone().unwrap();
     let mut bearer = axum::http::HeaderMap::new();
     bearer.insert(
         axum::http::header::AUTHORIZATION,
-        format!("Bearer {candidate}").parse().unwrap(),
+        format!("Bearer {operator}").parse().unwrap(),
     );
     assert!(
         revoke_client(
-            State(conflicting),
+            State(revoke_context),
             Path(id.clone()),
             axum::Extension(RequestOrigin(origin.clone())),
             bearer,
@@ -455,11 +418,7 @@ async fn check_replacement(lose_commit_ack: bool) {
         WorkerTransport::new(
             Arc::clone(&storage),
             Duration::from_secs(30),
-            ServerCredentialLifetimes::resolve(None, None).unwrap(),
-            crate::config::TokenHashes {
-                client: Some(authority),
-                worker: None,
-            },
+            ServerCredentialLifetimes::resolve(None).unwrap(),
         )
         .with_code_enrollment(Some(key), false),
     );
@@ -469,25 +428,14 @@ async fn check_replacement(lose_commit_ack: bool) {
         origin: origin.clone(),
         source: "127.0.0.1".into(),
         key,
-        legacy_client: Some(authority),
     };
     storage
-        .configure_enrollment_registry(Some(&authority), None, None, Some(&key), false)
+        .configure_enrollment_registry(Some(&authority), Some(&key), false)
         .await
         .unwrap();
-    assert!(
-        storage
-            .create_worker_pairing(node, &origin, &[34; 32], Duration::from_secs(60))
-            .await
-            .unwrap()
-    );
-    assert_eq!(
-        storage
-            .redeem_worker_pairing(&origin, &[34; 32], &old)
-            .await
-            .unwrap(),
-        azami_storage::WorkerPairingOutcome::Enrolled(node.into())
-    );
+    azami_storage::test_fixtures::seed_enrolled_worker(&storage, node, &origin, &old)
+        .await
+        .unwrap();
     let Reply::Started(started) = context()
         .execute(
             &storage,

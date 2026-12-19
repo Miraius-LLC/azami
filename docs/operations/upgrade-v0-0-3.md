@@ -210,11 +210,12 @@ a verified seat, with `--team` to select among Teams. Use explicit
 
 ## 5. Start the server, then clients
 
-Use this procedure with a build that includes server-local enrollment
-administration from Stage 1 of `use-code-enrollment-only`. Wait for that
-build before switching the daily deployment. Use a separate effective
+Use matching builds with code-only enrollment. Use a separate effective
 configuration and data profile for the new origin. Keep the old pending
 registration state with its original profile.
+
+Prepare the [code-only Server configuration](server.md#prepare-the-code-only-server-configuration)
+for the new HTTPS origin.
 
 On the server host, verify the fresh database destination once more.
 Start the matched server and check readiness using the same configuration.
@@ -295,21 +296,26 @@ If no decision exists or the Ledger is incompatible, follow the
 and select a separate empty database as in step 4. Keep the prior
 deployment and Ledger available for recovery.
 
-For verified reuse, resolve uncertain commands with the original binary,
-keep a verified backup, and stop the old processes before switching the
-components. Point the replacement at the approved database. Preserve its
-configuration, Worker enrollments, and saved Receipts. After readiness,
-check the existing Teams, seats, and outstanding Tasks using their actual
-IDs, including historical prefixes. Refresh installed skills and correct
-stale agent instructions without resending Deliveries. Resolve any failed
-checks before resuming agents. Use a rollback build that can reopen the resulting Ledger.
+Resolve uncertain commands with the original binary. For the
+`5ad5c2d4` baseline-only Ledger, follow the
+[code-only authentication migration](server.md#code-only-authentication-migration)
+for stopped backup, restore verification, startup, and rollback. For
+other approved replacements, keep a verified backup, stop the old
+processes, and point the staged components at the approved Ledger.
+Prepare a verified fallback for the resulting Ledger before switching.
+
+Preserve Worker enrollments and saved Receipts. After readiness, check
+the existing Teams, seats, and outstanding Tasks using their actual IDs,
+including historical prefixes. Refresh installed skills and correct
+stale agent instructions without resending Deliveries. Resolve any
+failed checks before resuming agents.
 
 When an older Worker build must use an explicit Worker deployment file,
 remove `[worker].display_name` from that file before starting the build.
 Older Workers ignore the default name file and preserve any name already
-stored by the Server. An older Server cannot open the v0.0.3 baseline, and the baseline Server
-refuses the preceding migration history. Use the verified compatible Ledger
-during rollback.
+stored by the Server. A pre-baseline Server cannot open the v0.0.3
+baseline, and the baseline Server refuses the preceding migration history.
+Use the verified compatible Ledger during rollback.
 
 ## Roll back deliberately
 
