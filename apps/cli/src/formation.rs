@@ -4982,7 +4982,7 @@ fn normalize_target(
 }
 
 #[cfg(test)]
-mod legacy_status_compatibility {
+mod team_status_rendering {
     use super::*;
     #[test]
     fn team_show_labels_deferral_history_and_guides_current_waits() {
@@ -5111,9 +5111,9 @@ mod legacy_status_compatibility {
     }
 
     #[test]
-    fn preserves_pre_change_json_fields() {
+    fn team_status_json_matches_current_fixture() {
         let fixtures: Vec<serde_json::Value> =
-            serde_json::from_str(include_str!("../tests/fixtures/run-status-legacy.json")).unwrap();
+            serde_json::from_str(include_str!("../tests/fixtures/team-status.json")).unwrap();
         for name in [
             "operator",
             "coordinator",
@@ -5124,6 +5124,7 @@ mod legacy_status_compatibility {
             "old-server",
             "populated-delivery",
             "ended-receipt",
+            "ended-coordinator",
         ] {
             let more_recovery_details = name == "populated-delivery";
             let mut response = azami_client::ReadRunStatusResponse {
@@ -5132,7 +5133,7 @@ mod legacy_status_compatibility {
                 seated_roles: 8,
                 open_assignments: 5,
                 ledger_sequence: 42,
-                ended: matches!(name, "ended" | "ended-receipt"),
+                ended: matches!(name, "ended" | "ended-receipt" | "ended-coordinator"),
                 recovery_details_in_inbox: more_recovery_details,
                 ..Default::default()
             };
@@ -5183,12 +5184,17 @@ mod legacy_status_compatibility {
                     ..Default::default()
                 })
                 .into();
+            }
+            if matches!(
+                name,
+                "populated-delivery" | "ended-receipt" | "ended-coordinator"
+            ) {
                 let mut receipt = DeliveryReceipt {
                     delivery_id: "delivery:late".into(),
                     event_id: "event:late-receipt".into(),
                     stage: ReceiptStage::TurnStarted.into(),
                     source: ReceiptSource::AgentHook.into(),
-                    after_run_end: name == "ended-receipt",
+                    after_run_end: name != "populated-delivery",
                     ..Default::default()
                 };
                 receipt.source_at = Some(Default::default()).into();
@@ -5200,12 +5206,21 @@ mod legacy_status_compatibility {
                 response.delivery_receipts.push(receipt);
             }
             if name != "old-server" {
+                let (scope, members): (&str, &[&str]) = match name {
+                    "coordinator" => ("run", &["member-fixture", "member-other"]),
+                    "member" => ("self", &["member-fixture"]),
+                    "ended-coordinator" => ("none", &[]),
+                    _ => ("run", &["member-fixture"]),
+                };
                 response.member_overview = Some(azami_client::RunMemberOverview {
-                    scope: if name == "member" { "self" } else { "run" }.into(),
-                    members: vec![azami_client::RunMemberStatus {
-                        member_id: "member-fixture".into(),
-                        ..Default::default()
-                    }],
+                    scope: scope.into(),
+                    members: members
+                        .iter()
+                        .map(|&member_id| azami_client::RunMemberStatus {
+                            member_id: member_id.into(),
+                            ..Default::default()
+                        })
+                        .collect(),
                     ..Default::default()
                 })
                 .into();
@@ -5213,79 +5228,84 @@ mod legacy_status_compatibility {
             let mut output = Vec::new();
             let context = crate::run_member_status::Context {
                 run: "run:legacy",
-                member: None,
+                member: match name {
+                    "coordinator" | "member" | "ended-coordinator" => Some("member-fixture"),
+                    _ => None,
+                },
                 origin: "http://127.0.0.1:9999",
             };
-            if more_recovery_details {
-                for language in [Language::English, Language::Japanese] {
-                    let mut terminal = Vec::new();
-                    render_status(response.clone(), &context, &mut terminal, false, language)
-                        .unwrap();
-                    let terminal = String::from_utf8(terminal).unwrap();
+            for (language, deferral, abandonment, late_receipt) in [
+                (
+                    Language::English,
+                    "Past deferral",
+                    "was abandoned",
+                    "recorded after Team end",
+                ),
+                (
+                    Language::Japanese,
+                    "過去の延期記録",
+                    "入力は放棄されました",
+                    "Team 終了後に記録されました",
+                ),
+            ] {
+                let mut terminal = Vec::new();
+                render_status(response.clone(), &context, &mut terminal, false, language).unwrap();
+                let terminal = String::from_utf8(terminal).unwrap();
+                if more_recovery_details {
                     assert!(
                         terminal.contains("azami task list --team='run:legacy'"),
                         "{terminal}"
                     );
                 }
+                if matches!(name, "populated-delivery" | "ended-receipt") {
+                    for text in [
+                        deferral,
+                        abandonment,
+                        "delivery:deferred",
+                        "assignment:deferred-task",
+                        "delivery:abandoned",
+                        "assignment:abandoned-task",
+                        "Input outcome could not be confirmed.",
+                    ] {
+                        assert!(terminal.contains(text), "{name}: {terminal}");
+                    }
+                }
+                if matches!(name, "ended-receipt" | "ended-coordinator") {
+                    assert!(terminal.contains(late_receipt), "{name}: {terminal}");
+                    assert!(
+                        terminal.contains("event:late-receipt"),
+                        "{name}: {terminal}"
+                    );
+                }
+                if name == "coordinator" {
+                    assert!(terminal.contains("member-other"), "{name}: {terminal}");
+                }
+                if name == "member" {
+                    assert!(!terminal.contains(late_receipt), "{name}: {terminal}");
+                    assert!(
+                        !terminal.contains("event:late-receipt"),
+                        "{name}: {terminal}"
+                    );
+                }
+                if matches!(name, "member" | "ended-coordinator") {
+                    for text in [
+                        deferral,
+                        abandonment,
+                        "delivery:deferred",
+                        "delivery:abandoned",
+                        "member-other",
+                    ] {
+                        assert!(!terminal.contains(text), "{name}: {terminal}");
+                    }
+                }
             }
             render_status(response, &context, &mut output, true, Language::English).unwrap();
-            let mut actual: serde_json::Value = serde_json::from_slice(&output).unwrap();
-            assert!(
-                actual["result"]
-                    .as_object_mut()
-                    .unwrap()
-                    .remove("member_overview")
-                    .is_some()
-            );
-            // Recovery fields were added on develop after this frozen baseline.
-            // Check them explicitly before comparing all pre-overview fields.
-            for (field, expected) in [
-                ("delivery_recovery", serde_json::json!([])),
-                ("cancellation_notices", serde_json::json!([])),
-                ("waiting_recoveries", serde_json::json!(0)),
-                ("blocked_recoveries", serde_json::json!(0)),
-                ("uncertain_recoveries", serde_json::json!(0)),
-                (
-                    "recovery_details_in_task_list",
-                    serde_json::json!(more_recovery_details),
-                ),
-            ] {
-                assert_eq!(
-                    actual["result"].as_object_mut().unwrap().remove(field),
-                    Some(expected),
-                    "{name}: {field}"
-                );
-            }
-            // Keep the frozen fixture's original Team ID key for comparison.
-            let result = actual["result"].as_object_mut().unwrap();
-            assert!(!result.contains_key("run_id"));
-            let team = result.remove("team_id").unwrap();
-            result.insert("run_id".into(), team);
-            let mut expected = fixtures
+            let actual: serde_json::Value = serde_json::from_slice(&output).unwrap();
+            let expected = &fixtures
                 .iter()
                 .find(|fixture| fixture["case"] == name)
-                .unwrap()["output"]
-                .clone();
-            // Guidance is generated presentation, not historical user content.
-            if let Some(guidance) =
-                expected["result"]["latest_pending_delivery"]["guidance"].as_str()
-            {
-                let guidance = guidance
-                    .replace("azami run abandon-input", "azami team abandon-input")
-                    .replace(
-                        "the Operator can record the reason",
-                        "the Team coordinator can record the reason",
-                    )
-                    .replace(
-                        "If work is still needed,",
-                        "Before starting work manually, check whether it has already started in the target pane. If work is still needed,",
-                    )
-                    .replace("input lease", "input reservation")
-                    .replace("azami inbox", "azami task list")
-                    .replace("azami report", "azami task write");
-                expected["result"]["latest_pending_delivery"]["guidance"] = guidance.into();
-            }
-            assert_eq!(actual, expected, "{name}");
+                .unwrap()["output"];
+            assert_eq!(&actual, expected, "{name}");
         }
     }
 }

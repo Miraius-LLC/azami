@@ -31,9 +31,9 @@
   release capture (34 JSONL rows) and ledger-v1 sample (8 lines), including
   nested transition JSON. Neither had an exact case-insensitive match in the
   Member, actor, or handover ID fields checked
-  (packages/storage/tests/fixtures/v0.0.2/events.jsonl and
+  (the [archived release capture](https://github.com/Miraius-LLC/azami/tree/353a25d23414d9a6a43e3819158dc013bc735171/packages/storage/tests/fixtures/v0.0.2) and
   packages/storage/tests/fixtures/ledger-v1.jsonl). The release capture is a
-  selected sample, as its README:37–44 explains. No database was opened, and
+  selected sample, as its README explains. No database was opened, and
   the roundtrip and smoke tests were read without executing them.
 - Existing retry handling distinguishes a committed command from a new
   insertion. The old CLI can look up a seating intent before resolving

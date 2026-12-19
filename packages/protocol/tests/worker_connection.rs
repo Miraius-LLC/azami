@@ -33,15 +33,23 @@ fn pairing_confirmation_keeps_scope_and_node_binding() {
 }
 
 #[test]
-fn a_legacy_peer_omits_worker_extensions() {
-    // HandshakeRequest containing PeerCompatibility { version: 1,
-    // minimum_supported_version: 1 }, produced before Worker fields existed.
-    let request = HandshakeRequest::decode_from_slice(&[0x0a, 4, 8, 1, 16, 1])
-        .expect("decode legacy handshake");
-    assert_eq!(request.peer.as_option().expect("peer").version, 1);
+fn omitted_worker_fields_stay_unset_on_decode() {
+    let request = roundtrip(&HandshakeRequest {
+        peer: PeerCompatibility {
+            version: 1,
+            minimum_supported_version: 1,
+            ..Default::default()
+        }
+        .into(),
+        ..Default::default()
+    });
+    let peer = request.peer.as_option().expect("peer");
+    assert_eq!(peer.version, 1);
+    assert_eq!(peer.minimum_supported_version, 1);
+    assert!(peer.capabilities.is_empty());
     assert!(request.worker.is_unset());
-    let stream =
-        SubscribeDeliveriesRequest::decode_from_slice(&[]).expect("decode legacy stream request");
+
+    let stream = roundtrip(&SubscribeDeliveriesRequest::default());
     assert!(stream.connection_generation.is_none());
 }
 

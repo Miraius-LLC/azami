@@ -1,5 +1,6 @@
 use super::*;
 use crate::{MigrationMode, Storage, StorageError};
+use sha2::{Digest, Sha256};
 use std::time::Duration;
 
 const STARTUP: MigrationMode = MigrationMode::Startup {
@@ -45,7 +46,51 @@ async fn postgres_guard_refuses_unknown_and_old_ledgers_without_writes() {
         .await
         .unwrap();
     MIGRATIONS.run(&pool).await.unwrap();
-    let retained = history(&pool).await;
+    let body = "The previous Ledger retained this Result.";
+    let payload = serde_json::json!({
+        "facts": {
+            "record_report": {
+                "assignment": "task:before-baseline",
+                "report": {"id": "report:before-baseline", "kind": "result", "by": "member"}
+            }
+        },
+        "body_sha256": hex::encode(Sha256::digest(body.as_bytes())),
+    });
+    let inserted = sqlx::query(
+        "WITH event AS (
+             INSERT INTO azami_ledger_events
+                 (event_id, run_id, assignment_id, event_type, schema_version,
+                  occurred_at, actor_member_id, command_id, transition)
+             VALUES ('report:before-baseline', 'run:before-baseline', 'task:before-baseline',
+                     'assignment_reported', 2, 1, 'member', 'before-baseline', $1)
+             RETURNING sequence, run_id, command_id
+         ), recorded AS (
+             INSERT INTO azami_ledger_command_results
+                 (command_id, run_id, first_sequence, last_sequence)
+             SELECT command_id, run_id, sequence, sequence FROM event
+             RETURNING first_sequence
+         )
+         INSERT INTO azami_report_content (event_sequence, body, redaction_state, retention_class)
+         SELECT first_sequence, $2, 'screened', 'report' FROM recorded",
+    )
+    .bind(payload.to_string())
+    .bind(body)
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert_eq!(inserted.rows_affected(), 1);
+    let snapshot = || {
+        sqlx::query_scalar::<_, String>(
+            "SELECT jsonb_build_object(
+                'migrations', (SELECT jsonb_agg(m ORDER BY version) FROM _sqlx_migrations AS m),
+                'events', (SELECT jsonb_agg(e ORDER BY sequence) FROM azami_ledger_events AS e),
+                'commands', (SELECT jsonb_agg(c ORDER BY command_id) FROM azami_ledger_command_results AS c),
+                'reports', (SELECT jsonb_agg(r ORDER BY event_sequence) FROM azami_report_content AS r)
+            )::text",
+        )
+        .fetch_one(&pool)
+    };
+    let retained = snapshot().await.unwrap();
     for mode in [STARTUP, MigrationMode::Explicit] {
         assert!(matches!(
             Storage::open_ledger(&url, mode).await,
@@ -54,7 +99,7 @@ async fn postgres_guard_refuses_unknown_and_old_ledgers_without_writes() {
                 MigrationFailure::IncompatibleGeneration
             ))
         ));
-        assert_eq!(history(&pool).await, retained);
+        assert_eq!(snapshot().await.unwrap(), retained, "{mode:?}");
     }
     pool.close().await;
     sqlx::query("DROP SCHEMA azami_guard_fixture CASCADE")

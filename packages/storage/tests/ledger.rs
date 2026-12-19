@@ -3,7 +3,10 @@ use azami_formation::{
     RunId, RunStart, RunTransition, SeatBinding, SeatingActor, SeatingChange, Task, TaskId,
     TeamName,
 };
-use azami_storage::{LedgerActor, LedgerError, MigrationMode, NewLedgerEvent, Storage, TeamRename};
+use azami_storage::{
+    LedgerActor, LedgerCommandResult, LedgerError, MigrationMode, NewLedgerEvent, Storage,
+    TeamRename,
+};
 use sqlx::{Connection, PgConnection, SqliteConnection};
 
 struct Fixture {
@@ -57,7 +60,9 @@ impl Fixture {
     }
 
     async fn with_storage(directory: tempfile::TempDir, storage: Storage) -> Self {
-        Self::with_run(directory, storage, RunId("run".into()), None).await
+        Self::with_run(directory, storage, RunId("run".into()), None)
+            .await
+            .0
     }
 
     async fn with_run(
@@ -65,7 +70,7 @@ impl Fixture {
         storage: Storage,
         run: RunId,
         name: Option<TeamName>,
-    ) -> Self {
+    ) -> (Self, [NewLedgerEvent; 3], LedgerCommandResult) {
         let _reader = storage.register_ledger_reader().await.unwrap();
         let fixture = Self {
             _directory: directory,
@@ -123,12 +128,12 @@ impl Fixture {
                 }),
             ),
         ];
-        fixture
+        let seated = fixture
             .storage
             .append_seating_command(&initial, &fixture.operator, None, |_| true)
             .await
             .unwrap();
-        fixture
+        (fixture, initial, seated)
     }
 
     fn event(
@@ -189,48 +194,32 @@ fn member_actor(member: &MemberId, role: &str, binding: &SeatBinding) -> LedgerA
     }
 }
 
-const PRE_NAMING_ASSIGNMENT: &str = r#"
-    INSERT INTO azami_ledger_events
-        (event_id, run_id, assignment_id, event_type, schema_version, occurred_at,
-         actor_member_id, actor_role_id, actor_session_id, command_id, transition)
-    VALUES ('assign', 'run:pre-naming-team', 'task:assign-1a2b3c4d000000000000000000000000', 'assignment_issued', 1, 1,
-            'lead', 'coordinator', 'session-lead', 'assign',
-            '{"issue_assignment":{"by":"lead","assignment":{"id":"task:assign-1a2b3c4d000000000000000000000000","member":"worker",
-             "summary":"Check the example","touching":[],"acceptance":["The example runs"]}}}');
-    INSERT INTO azami_ledger_command_results
-        (command_id, run_id, first_sequence, last_sequence)
-    SELECT command_id, run_id, sequence, sequence FROM azami_ledger_events WHERE event_id = 'assign';
-"#;
-
 async fn resume_active_team_from_baseline(url: &str) {
     let previous = Storage::open_ledger(url, MigrationMode::Explicit)
         .await
         .unwrap();
-    let f = Fixture::with_run(
+    let (f, initial_seating, original_seating) = Fixture::with_run(
         tempfile::tempdir().unwrap(),
         previous,
-        RunId("run:pre-naming-team".into()),
+        RunId("run:baseline-team".into()),
         Some(TeamName::parse("baseline-team").unwrap()),
     )
     .await;
     let reader = f.storage.register_ledger_reader().await.unwrap();
-    // Seed an active keyed Task before reopening the current baseline.
-    if url.starts_with("sqlite:") {
-        let mut old = SqliteConnection::connect(url).await.unwrap();
-        sqlx::raw_sql(PRE_NAMING_ASSIGNMENT)
-            .execute(&mut old)
-            .await
-            .unwrap();
-    } else {
-        let mut old = PgConnection::connect(url).await.unwrap();
-        sqlx::raw_sql(PRE_NAMING_ASSIGNMENT)
-            .execute(&mut old)
-            .await
-            .unwrap();
-    }
-    let before = f.storage.read_run_events(&f.run).await.unwrap();
     let task = TaskId("task:assign-1a2b3c4d000000000000000000000000".into());
-    let report = f.event(
+    let mut issued = f.create_task();
+    let RunTransition::IssueTask { task: details, .. } = &mut issued.event.transition else {
+        unreachable!("the fixture issues a Task");
+    };
+    details.id = task.clone();
+    let original_task = f
+        .storage
+        .append_bound_member_command(&issued, &f.lead_binding)
+        .await
+        .unwrap();
+    let before = f.storage.read_run_events(&f.run).await.unwrap();
+    assert_eq!(original_task.sequences, [before.last().unwrap().sequence]);
+    let mut report = f.event(
         "report-after-restart",
         "report-after-restart",
         member_actor(&f.worker, "worker", &f.worker_binding),
@@ -243,6 +232,13 @@ async fn resume_active_team_from_baseline(url: &str) {
             },
         },
     );
+    report.occurred_at = i64::try_from(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis(),
+    )
+    .unwrap();
     let close = f.event(
         "close-after-restart",
         "close-after-restart",
@@ -286,33 +282,99 @@ async fn resume_active_team_from_baseline(url: &str) {
         Some(&TeamName::parse("baseline-team").unwrap())
     );
     assert!(!team.task(&task).unwrap().is_closed());
+    let body = "é".repeat(32 * 1024);
     let recorded = replacement
-        .append_bound_member_report(&report, &worker_binding, "baseline report body")
+        .append_bound_member_report(&report, &worker_binding, &body)
         .await
         .unwrap();
     let another_connection = Storage::open_ledger(url, startup).await.unwrap();
     assert_eq!(
         another_connection
-            .append_bound_member_report(&report, &worker_binding, "baseline report body")
+            .append_bound_member_report(&report, &worker_binding, &body)
             .await
             .unwrap(),
         recorded,
     );
+    let bodies = another_connection
+        .read_report_bodies(&run, &recorded.sequences)
+        .await
+        .unwrap();
+    assert_eq!(bodies.len(), 1);
+    assert_eq!(
+        bodies.get(&recorded.sequences[0]).map(String::len),
+        Some(body.len())
+    );
+    assert!(
+        bodies[&recorded.sequences[0]] == body,
+        "the stored body changed"
+    );
+    assert_eq!(
+        another_connection
+            .append_bound_member_command(&issued, &lead_binding)
+            .await
+            .unwrap(),
+        original_task,
+        "a Task retry returns its original snapshot before the Report"
+    );
+    assert_eq!(
+        another_connection
+            .append_seating_command(&initial_seating, &operator, None, |_| {
+                panic!("committed seating must replay before checking a new placement")
+            })
+            .await
+            .unwrap(),
+        original_seating,
+        "the seating replay returns its original range and projection"
+    );
     let after_report = another_connection.read_run_events(&run).await.unwrap();
     assert_eq!(after_report.len(), before.len() + 1);
+    assert_eq!(after_report.last().unwrap().schema_version, 2);
+    assert_eq!(
+        recorded.projection,
+        Run::replay(
+            &after_report
+                .iter()
+                .map(|row| row.entry.event.clone())
+                .collect::<Vec<_>>()
+        )
+        .unwrap(),
+    );
+
+    let mut other_actor = issued.clone();
+    other_actor.actor.member = Some(MemberId("foreign-member".into()));
+    assert_eq!(
+        another_connection
+            .append_bound_member_command(&other_actor, &lead_binding)
+            .await,
+        Err(LedgerError::CommandConflict)
+    );
+    let mut other_intent = issued.clone();
+    let RunTransition::IssueTask {
+        task: changed_task, ..
+    } = &mut other_intent.event.transition
+    else {
+        unreachable!("the fixture issues a Task");
+    };
+    changed_task.summary.push_str(" with changed intent");
+    assert_eq!(
+        another_connection
+            .append_bound_member_command(&other_intent, &lead_binding)
+            .await,
+        Err(LedgerError::CommandConflict)
+    );
     let mut other_actor = report.clone();
     other_actor.actor.member = Some(MemberId("lead".into()));
     assert!(
         another_connection
-            .append_bound_member_report(&other_actor, &lead_binding, "baseline report body")
+            .append_bound_member_report(&other_actor, &lead_binding, &body)
             .await
             .is_err()
     );
-    assert!(
+    assert_eq!(
         another_connection
             .append_bound_member_report(&report, &worker_binding, "different intent")
-            .await
-            .is_err()
+            .await,
+        Err(LedgerError::CommandConflict)
     );
     assert_eq!(
         another_connection.read_run_events(&run).await.unwrap(),
@@ -451,7 +513,7 @@ async fn resume_active_team_from_baseline(url: &str) {
     let before_refusal = another_connection.read_run_events(&run).await.unwrap();
     assert_eq!(
         another_connection
-            .append_bound_member_report(&report, &worker_binding, "baseline report body")
+            .append_bound_member_report(&report, &worker_binding, &body)
             .await,
         Err(LedgerError::CommandConflict)
     );
