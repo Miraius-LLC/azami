@@ -102,6 +102,25 @@ the preceding chain. Keep the Event registry and Reader lease tables
 and behavior. In-use enrollment state and the Message usage byte count
 can legitimately differ from their initial values.
 
+### Compare the cutover schema
+
+For the coordinated code-enrollment cutover, compare both backends against
+a clean database built from the preceding chain. In addition to the
+minimum-generation metadata exclusion, the only authentication differences
+allowed in the comparison are these removals and their dependent schema
+objects, including legacy constraints and indexes:
+
+- `azami_worker_registrations.pairing_digest`
+- `azami_worker_registrations.pairing_expires_at_ms`
+- `azami_enrollment_control.static_worker`
+- The `azami_enrollment_retired_static` table
+
+Keep Worker bearer digests and revocation state, the code-enrollment
+registry and its required seed, and the current short-reference and
+replay structures in the comparison. Decide the final placement of the
+legacy pairing columns with Stage 3 of `use-code-enrollment-only`
+before freezing the baseline SQL and comparison fixtures.
+
 ### Keep the startup deadline and replay boundary
 
 The SQLite fresh path already uses the remaining absolute time after
