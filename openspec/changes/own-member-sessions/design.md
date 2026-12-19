@@ -206,6 +206,15 @@ an explicit Result operation. Recheck local ownership before dispatch
 and before returning any tool response, including a response already
 buffered when the launch was lost.
 
+The enrolled Worker uses the existing Prepare/Execute RPCs with an
+owned actor selection and the current Worker generation. The first
+selection can resolve the single eligible Member seat on the verified
+pane. An ambiguous selection requires an explicit authorized seat.
+Once selected, every preparation must match the same Team, Member and
+placement event. The tool channel has no operation that changes this
+selection. The Worker stops the relay when its connection generation
+changes.
+
 ### Order revocation and Result commit on the Server
 
 Use one ordered authorization gate per enrolled Node in the authoritative

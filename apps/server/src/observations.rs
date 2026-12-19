@@ -37,6 +37,20 @@ pub struct OwnedLaunch {
     pub(crate) provider: OwnedProvider,
 }
 
+impl OwnedLaunch {
+    pub(crate) fn session(&self) -> String {
+        let provider = self.runtime();
+        format!("owned:{provider}:{}", self.id)
+    }
+
+    pub(crate) fn runtime(&self) -> &'static str {
+        match self.provider {
+            OwnedProvider::Codex => "codex",
+            OwnedProvider::Antigravity => "antigravity",
+        }
+    }
+}
+
 impl PaneObservation {
     pub(crate) fn can_seat_or_deliver(&self) -> bool {
         self.session

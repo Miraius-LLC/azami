@@ -251,6 +251,7 @@ async fn start_run(
             .map_err(ledger_error)?,
         None => lifecycle.load_run(&run).await.map_err(load_error)?,
     };
+    check_owned_coordinator(&definition.coordinator, &plan.changes)?;
     let start = RunStart {
         definition,
         enrolled_create: worker_create
@@ -1074,6 +1075,18 @@ async fn apply_seating_plan(
         .transpose()?
         .flatten();
     let plan = seating_changes(request.changes)?;
+    if plan
+        .targets
+        .iter()
+        .any(|(binding, _)| binding.session_id.starts_with("owned:"))
+    {
+        let current = lifecycle
+            .load_run(&run)
+            .await
+            .map_err(load_error)?
+            .ok_or_else(|| ConnectError::not_found("Team is unavailable"))?;
+        check_owned_coordinator(&current.start_facts().definition.coordinator, &plan.changes)?;
+    }
     let revision = expected_seating_revision(&run, &request.seating_plan_revision, &plan.changes)?;
     let command = RunCommand {
         run: &run,
@@ -1216,6 +1229,29 @@ fn seating_intent_digest(intent: &[u8]) -> Result<[u8; 32], ConnectError> {
         ));
     }
     Ok(Sha256::digest(intent).into())
+}
+
+fn check_owned_coordinator(
+    coordinator: &RoleId,
+    changes: &[SeatingChange],
+) -> Result<(), ConnectError> {
+    for (role, binding) in changes.iter().filter_map(|change| match change {
+        SeatingChange::Add { role, binding, .. }
+        | SeatingChange::Transfer { role, binding, .. } => Some((role, binding)),
+        SeatingChange::Reseat {
+            destination,
+            binding,
+            ..
+        } => Some((destination, binding)),
+        SeatingChange::Vacate { .. } => None,
+    }) {
+        if role == coordinator && binding.session_id.starts_with("owned:") {
+            return Err(ConnectError::failed_precondition(
+                "target_session_ineligible",
+            ));
+        }
+    }
+    Ok(())
 }
 
 struct ConfirmedSeatingChanges {

@@ -42,6 +42,7 @@ use super::{delivery_receipt_error, now_ms};
 pub struct WorkerConnections {
     pub(crate) create_observations: Arc<tokio::sync::RwLock<()>>,
     nodes: Mutex<HashMap<String, Node>>,
+    authorization: Mutex<HashMap<String, std::sync::Weak<tokio::sync::Mutex<()>>>>,
     report_wakes: Mutex<HashMap<String, broadcast::Sender<String>>>,
     pub(super) report_wait_slots: tokio::sync::Semaphore,
     input_admissions: Mutex<HashMap<DeliveryId, Instant>>,
@@ -183,6 +184,7 @@ impl WorkerConnections {
     pub(crate) fn new(lease_timeout: Duration) -> Self {
         Self {
             create_observations: Arc::default(),
+            authorization: Mutex::default(),
             nodes: Mutex::default(),
             report_wakes: Mutex::default(),
             report_wait_slots: tokio::sync::Semaphore::new(64),
@@ -718,6 +720,29 @@ impl WorkerConnections {
             })
     }
 
+    pub(super) fn authorization_gate(&self, node_id: &str) -> Arc<tokio::sync::Mutex<()>> {
+        let mut gates = self.authorization.lock().expect("Node authorization mutex");
+        let gate = gates.entry(node_id.to_owned()).or_default();
+        if let Some(gate) = gate.upgrade() {
+            return gate;
+        }
+        let active = Arc::new(tokio::sync::Mutex::new(()));
+        *gate = Arc::downgrade(&active);
+        active
+    }
+
+    pub(super) fn owned_revision(&self, binding: &SeatBinding) -> Option<(String, String)> {
+        self.with_active_projection(&binding.node_id, |generation, projection| {
+            let PaneView::Current(pane) = projection.pane(&binding.pane_id) else {
+                return None;
+            };
+            let launch = pane.observation.owned_launch.as_ref()?;
+            (binding.session_id == launch.session())
+                .then(|| (generation.to_owned(), pane.revision.opaque_token()))
+        })
+        .flatten()
+    }
+
     pub(super) fn with_active_projection<T>(
         &self,
         node_id: &str,
@@ -816,16 +841,30 @@ impl WorkerConnections {
                                 activity: session.activity.clone(),
                                 ..Default::default()
                             })
+                            .or_else(|| {
+                                observation
+                                    .owned_launch
+                                    .as_ref()
+                                    .map(|launch| ObservedSession {
+                                        session_id: launch.session(),
+                                        agent_runtime_id: Some(launch.runtime().into()),
+                                        ..Default::default()
+                                    })
+                            })
                             .into(),
                         ..Default::default()
                     }
                     .into(),
                     freshness: freshness.into(),
-                    binding_revision: (current && observation.can_seat_or_deliver())
-                        .then(|| pane.revision.opaque_token()),
-                    seating_issue: (current && !observation.can_seat_or_deliver())
-                        .then(identity_pending_issue)
-                        .into(),
+                    binding_revision: (current
+                        && (observation.can_seat_or_deliver()
+                            || observation.owned_launch.is_some()))
+                    .then(|| pane.revision.opaque_token()),
+                    seating_issue: (current
+                        && !observation.can_seat_or_deliver()
+                        && observation.owned_launch.is_none())
+                    .then(identity_pending_issue)
+                    .into(),
                     ..Default::default()
                 }
             }));
@@ -849,6 +888,19 @@ impl WorkerConnections {
             match node.projection.pane(&binding.pane_id) {
                 PaneView::Current(_) if !node.has_live_connection(now) => {
                     return Err(SeatingBindingRejection::ObservationStale);
+                }
+                PaneView::Current(pane) if pane.observation.owned_launch.is_some() => {
+                    if !pane
+                        .observation
+                        .owned_launch
+                        .as_ref()
+                        .is_some_and(|launch| {
+                            launch.session() == binding.session_id
+                                && pane.revision.opaque_token() == *expected
+                        })
+                    {
+                        return Err(SeatingBindingRejection::SelectionChanged);
+                    }
                 }
                 PaneView::Current(pane) if !pane.observation.can_seat_or_deliver() => {
                     return Err(SeatingBindingRejection::IdentityPending);
@@ -1520,17 +1572,21 @@ impl Drop for Subscription {
         // Publish ineligibility even if guarded observation cleanup has to wait.
         self.owner
             .invalidate_subscription(&self.node_id, &self.generation);
-        if let Ok(_guard) = self.owner.create_observations.try_write() {
+        let gate = self.owner.authorization_gate(&self.node_id);
+        if let Ok(_observations) = self.owner.create_observations.try_write()
+            && let Ok(_gate) = gate.try_lock()
+        {
             self.owner.disconnect(&self.node_id, &self.generation);
-        } else {
-            let owner = Arc::clone(&self.owner);
-            let node = self.node_id.clone();
-            let generation = self.generation.clone();
-            tokio::spawn(async move {
-                let _guard = owner.create_observations.write().await;
-                owner.disconnect(&node, &generation);
-            });
+            return;
         }
+        let owner = Arc::clone(&self.owner);
+        let node = self.node_id.clone();
+        let generation = self.generation.clone();
+        tokio::spawn(async move {
+            let _observations = owner.create_observations.write().await;
+            let _gate = gate.lock().await;
+            owner.disconnect(&node, &generation);
+        });
     }
 }
 

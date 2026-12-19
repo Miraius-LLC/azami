@@ -400,6 +400,7 @@ dependencies = [
  "azami-core",
  "azami-formation",
  "azami-i18n",
+ "azami-mcp",
  "azami-message",
  "azami-plugin",
  "azami-plugin-herdr",
@@ -554,6 +555,12 @@ dependencies = [
 [[package]]
 name = "azami-mcp"
 version = "0.0.3-dev"
+dependencies = [
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+]
 
 [[package]]
 name = "azami-message"

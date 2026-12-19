@@ -16,6 +16,7 @@ azami-client = { path = "../../packages/client" }
 azami-config = { path = "../../packages/config" }
 azami-core.workspace = true
 azami-i18n = { path = "../../packages/i18n" }
+azami-mcp = { path = "../mcp" }
 azami-plugin.workspace = true
 azami-plugin-herdr.workspace = true
 azami-server.workspace = true

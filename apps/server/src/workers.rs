@@ -396,6 +396,8 @@ impl WorkerTransport {
             .map_err(|_| registry_unavailable())?;
         if changed {
             let _observations = self.connections.create_observations.write().await;
+            let gate = self.connections.authorization_gate(node_id);
+            let _gate = gate.lock().await;
             self.connections.revoke(node_id);
         }
         Ok(changed)
@@ -739,6 +741,8 @@ impl HandshakeService for WorkerTransport {
             }
             let generation = random_identifier()?;
             let _observations = self.connections.create_observations.write().await;
+            let gate = self.connections.authorization_gate(&node_id);
+            let guard = gate.lock().await;
             let _ready = self.worker_connection_phase()?;
             self.connections.connect_generation(
                 &node_id,
@@ -748,6 +752,7 @@ impl HandshakeService for WorkerTransport {
                 offered.capabilities,
             );
             drop(_ready);
+            drop(guard);
             drop(_observations);
             drop(_admission);
 
@@ -1215,6 +1220,8 @@ impl WorkerService for WorkerTransport {
         let _admission = self.admission.lock().await;
         let node = self.authenticate(&ctx).await?;
         let _observations = self.connections.create_observations.write().await;
+        let gate = self.connections.authorization_gate(&node);
+        let _gate = gate.lock().await;
         Response::ok(
             self.connections
                 .report_observations(&node, request.to_owned_message())?,

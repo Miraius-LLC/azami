@@ -34,6 +34,9 @@ pub(super) enum Error {
     Startup,
     #[error("The Codex App Server connection ended or returned an unsupported response.")]
     Connection,
+    #[cfg(unix)]
+    #[error("Could not verify the Codex conversation and its tools with the Worker.")]
+    OwnedWorker,
     #[error("Could not read or write the terminal.")]
     Console(#[source] io::Error),
 }
@@ -107,6 +110,37 @@ impl<I: AsyncWrite + Unpin, O: AsyncBufRead + Unpin> Connection<I, O> {
             "error": {"code": -32601, "message": "Unsupported foreground client request"}
         }))
         .await
+    }
+
+    #[cfg(unix)]
+    async fn verify_member_tools(&mut self, thread: &str) -> Result<(), Error> {
+        let id = self
+            .request(
+                "mcpServerStatus/list",
+                json!({
+                    "threadId": thread,
+                    "serverName": "azami_member",
+                    "detail": "toolsAndAuthOnly"
+                }),
+            )
+            .await?;
+        let status = self.response(id).await?;
+        let tools = status["data"]
+            .as_array()
+            .and_then(|servers| {
+                servers
+                    .iter()
+                    .find(|server| server["name"] == "azami_member")
+            })
+            .and_then(|server| server["tools"].as_object())
+            .ok_or(Error::OwnedWorker)?;
+        if tools.len() != 2
+            || !tools.contains_key("task_list")
+            || !tools.contains_key("task_result")
+        {
+            return Err(Error::OwnedWorker);
+        }
+        Ok(())
     }
 
     async fn start(&mut self) -> Result<String, Error> {
@@ -389,8 +423,13 @@ pub(super) fn supervisor_invocation() -> Option<std::process::ExitCode> {
         let Ok(mut lifetime) = tokio::net::UnixStream::from_std(lifetime) else {
             return;
         };
-        let Ok(mut provider) = Command::new("codex")
-            .args(["app-server", "--listen", "stdio://"])
+        let mut command = Command::new("codex");
+        command.args(["app-server", "--listen", "stdio://"]);
+        let with_member_tools = std::env::var_os(crate::owned_mcp::REFERENCE).is_some();
+        if with_member_tools && crate::owned_mcp::configure_codex(&mut command).is_err() {
+            return;
+        }
+        let Ok(mut provider) = command
             .stdin(Stdio::piped())
             .stderr(Stdio::null())
             .kill_on_drop(true)
@@ -398,6 +437,14 @@ pub(super) fn supervisor_invocation() -> Option<std::process::ExitCode> {
         else {
             return;
         };
+        if with_member_tools {
+            let Some(pid) = provider.id() else {
+                return;
+            };
+            if lifetime.write_u32(pid).await.is_err() {
+                return;
+            }
+        }
         let Some(mut input) = provider.stdin.take() else {
             return;
         };
@@ -435,11 +482,13 @@ pub(super) async fn run(json_output: bool) -> Result<(), Error> {
     let generation = hex::encode(random);
 
     #[cfg(unix)]
-    let (mut command, _lifetime) = {
+    let (mut command, lifetime) = {
         use std::os::{fd::OwnedFd, unix::net::UnixStream};
 
         let application = std::env::current_exe().map_err(Error::Launch)?;
         let (lifetime, peer) = UnixStream::pair().map_err(Error::Launch)?;
+        lifetime.set_nonblocking(true).map_err(Error::Launch)?;
+        let lifetime = tokio::net::UnixStream::from_std(lifetime).map_err(Error::Launch)?;
         let mut supervisor = Command::new(application);
         supervisor
             .arg(SUPERVISE)
@@ -472,6 +521,16 @@ pub(super) async fn run(json_output: bool) -> Result<(), Error> {
             command.env_remove(key);
         }
     }
+    #[cfg(unix)]
+    let member_launch = if json_output {
+        None
+    } else {
+        crate::owned_mcp::Launch::from_environment().map_err(|_| Error::OwnedWorker)?
+    };
+    #[cfg(unix)]
+    if let Some(launch) = &member_launch {
+        launch.configure(&mut command);
+    }
     let deadline = Instant::now() + STARTUP;
     #[cfg(unix)]
     let (mut child, input, output) = {
@@ -499,17 +558,65 @@ pub(super) async fn run(json_output: bool) -> Result<(), Error> {
         next_id: 0,
     };
     let result = async {
+        #[cfg(unix)]
+        let mut lifetime = lifetime;
+        #[cfg(unix)]
+        let mut worker = if let Some(launch) = &member_launch {
+            let connection = timeout_at(deadline, async {
+                let pid = lifetime.read_u32().await?;
+                launch.register(&random, pid).await
+            })
+            .await
+            .map_err(|_| Error::OwnedWorker)?
+            .map_err(|_| Error::OwnedWorker)?;
+            Some(connection)
+        } else {
+            None
+        };
         let thread = timeout_at(deadline, connection.start())
             .await
             .map_err(|_| Error::Startup)??;
+        #[cfg(unix)]
+        if let Some(worker) = &mut worker {
+            timeout_at(deadline, connection.verify_member_tools(&thread))
+                .await
+                .map_err(|_| Error::OwnedWorker)??;
+            timeout_at(deadline, async {
+                worker.write_u8(1).await?;
+                crate::owned_mcp::acknowledged(worker).await
+            })
+            .await
+            .map_err(|_| Error::OwnedWorker)?
+            .map_err(|_| Error::OwnedWorker)?;
+        }
         if !json_output {
             let mut output = io::stdout();
+            #[cfg(unix)]
+            let mode = if worker.is_some() {
+                ""
+            } else {
+                " (local only)"
+            };
+            #[cfg(windows)]
+            let mode = " (local only)";
             writeln!(
                 output,
-                "Codex conversation ready (local only). Type a prompt or /exit."
+                "Codex conversation ready{mode}. Type a prompt or /exit."
             )
             .map_err(Error::Console)?;
             output.flush().map_err(Error::Console)?;
+            #[cfg(unix)]
+            if let Some(worker) = &mut worker {
+                let mut closed = [0];
+                tokio::select! {
+                    biased;
+                    _ = worker.read(&mut closed) => return Err(Error::OwnedWorker),
+                    result = interact(&mut connection, &thread, &mut output) => result?,
+                }
+            } else {
+                interact(&mut connection, &thread, &mut output).await?;
+            }
+            #[cfg(windows)]
             interact(&mut connection, &thread, &mut output).await?;
         }
         Ok::<_, Error>(thread)
