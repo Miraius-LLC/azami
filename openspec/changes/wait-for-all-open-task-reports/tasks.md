@@ -39,7 +39,7 @@
   timeout before the first authorized check. Assert the exact continuation
   arguments, Task list action, unchanged timeout exit and retry safety,
   and omission of `unconfirmed_task_ids` in all-open success.
-- [ ] 2.5 After this mode lands, use the existing held-wait fixture to compare
+- [x] 2.5 After this mode lands, use the existing held-wait fixture to compare
   commit-to-body latency, RPCs, SQL and decoded rows under long idle,
   large-history and mixed-Report load.
   Confirm that omitted targets add no ID refresh RPC or per-Task RPC and that
@@ -58,8 +58,9 @@ languages, the text and JSON actions, and cursor preservation on refusal.
 
 The [PostgreSQL cost comparison](../../../docs/experiments/cli/open-task-wait-cost.md)
 records RPCs, SQL exchanges, and decoded history rows for matched and
-idle workloads. Measure the remaining long idle, large history, mixed
-load, commit-to-body latency and graceful drain cases after this mode lands.
+idle workloads. The [post-integration held-wait qualification](../../../docs/experiments/cli/open-task-wait-qualification.md)
+records the long-idle, large-history and mixed-Report comparisons, the explicit
+fast path and the 32-waiter drain on SQLite.
 
 ## 3. Update help and instructions
 
