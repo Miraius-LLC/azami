@@ -4,6 +4,7 @@ mod continuation;
 mod formation_entry;
 mod managed_restart;
 mod rebind;
+mod reconnect;
 mod registry;
 mod team_messages;
 
@@ -1193,6 +1194,19 @@ impl WorkerService for WorkerTransport {
         impl Encodable<azami_protocol::azami::v1::ClaimContinuationSeatResponse> + Send + use<'a>,
     > {
         Response::ok(self.claim_seat(&ctx, request.to_owned_message()).await?)
+    }
+
+    async fn reconnect_member_seat<'a>(
+        &'a self,
+        ctx: RequestContext,
+        request: ServiceRequest<'_, azami_protocol::azami::v1::ReconnectMemberSeatRequest>,
+    ) -> ServiceResult<
+        impl Encodable<azami_protocol::azami::v1::ReconnectMemberSeatResponse> + Send + use<'a>,
+    > {
+        Response::ok(
+            self.reconnect_seat(&ctx, request.to_owned_message())
+                .await?,
+        )
     }
 
     async fn bind_delivery_session<'a>(
