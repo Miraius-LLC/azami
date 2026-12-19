@@ -467,7 +467,7 @@ fn observation(pane: &str) -> PaneObservation {
 
 impl ObservationUpdates for Changes {
     fn owned_launch(&self, target: &TargetId) -> Option<OwnedLaunch> {
-        self.current.get(&target.0).copied()
+        self.current.get(&target.0).cloned()
     }
 
     fn next(&mut self) -> HostFuture<'_, Result<ObservationChange, ContinuityLost>> {
