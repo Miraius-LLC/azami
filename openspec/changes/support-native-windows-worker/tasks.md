@@ -22,9 +22,9 @@
   On a standard-user Windows 11 logon, a disposable private-CA Server accepted
   approval resumed after interruption and both foreground starts under the same
   Node. Sign-out and sign-in remain unverified because the follow-up
-  shared an existing interactive logon. The disposable endpoint used
-  a private CA. The public-root round trip still needs a disposable
-  Server with a publicly trusted HTTPS endpoint.
+  shared an existing interactive logon. The public-root TLS round trip
+  has not been run and is awaiting a disposable Server with a publicly
+  trusted HTTPS endpoint.
   The follow-up used a candidate on PATH in an unelevated Windows 11
   logon, with empty Azami directories and no Credential Manager entry
   for the test origin. The requester completed live code approval over
