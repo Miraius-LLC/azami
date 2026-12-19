@@ -659,8 +659,6 @@ async fn run_with_context(
 ) -> Result<(), Failure> {
     let mut binding = None;
     #[cfg(unix)]
-    let mut report_input = None;
-    #[cfg(unix)]
     if let Command::Member(azami_cli::member_current::MemberCommand::Rebind(args)) = &command {
         return formation_entry::rebind_member(args, &mut binding, json, language).await;
     }
@@ -669,15 +667,7 @@ async fn run_with_context(
         return Ok(());
     }
     #[cfg(unix)]
-    if formation_entry::dispatch_single_task(
-        &mut command,
-        &mut binding,
-        &mut report_input,
-        json,
-        language,
-    )
-    .await?
-    {
+    if formation_entry::dispatch_single_task(&mut command, &mut binding, json, language).await? {
         return Ok(());
     }
     command = match command {
@@ -728,19 +718,8 @@ async fn run_with_context(
                 }
                 error => error,
             })?;
-            if preparation.is_none() && args.tasks.is_empty() {
-                return Err(Failure::OpenTaskWaitUnsupported);
-            }
-            if preparation.is_none()
-                && args
-                    .tasks
-                    .iter()
-                    .any(|task| azami_formation::ShortReference::parse(task).is_some())
-            {
-                return Err(Failure::task_full_id_required(&args.actor.run));
-            }
             match preparation {
-                Some((actor, ReportWaitStart::Match(report))) => {
+                (actor, ReportWaitStart::Match(report)) => {
                     args.actor = actor;
                     let pending = open_wait_checkpoint::update(checkpoint, &report);
                     open_wait_checkpoint::check_stdout(&pending).map_err(Failure::OutputFailed)?;
@@ -749,7 +728,7 @@ async fn run_with_context(
                     return open_wait_checkpoint::finish(output, pending, language)
                         .map_err(Failure::OutputFailed);
                 }
-                Some((actor, ReportWaitStart::Reader(reader, open))) => {
+                (actor, ReportWaitStart::Reader(reader, open)) => {
                     args.actor = actor;
                     if args
                         .tasks
@@ -760,13 +739,12 @@ async fn run_with_context(
                     }
                     (
                         Some(TaskWaitReader {
-                            reader: TaskWaitChannel::Prepared(reader),
+                            reader,
                             binding: binding.clone().expect("verified binding"),
                         }),
                         open,
                     )
                 }
-                None => (None, None),
             }
         };
         #[cfg(not(unix))]
@@ -784,9 +762,11 @@ async fn run_with_context(
         None
     };
     let actor = match &mut command {
+        #[cfg(not(unix))]
         Command::Task(TaskCommand::Create(args)) => Some(&mut args.actor),
         Command::Task(TaskCommand::Reports(args)) => Some(&mut args.actor),
         Command::Task(TaskCommand::Wait(args)) => Some(&mut args.actor),
+        #[cfg(not(unix))]
         Command::Task(TaskCommand::Write(args)) => Some(&mut args.actor),
         _ => None,
     };
@@ -877,6 +857,7 @@ async fn run_with_context(
         _ => {}
     }
     let inferred = match &mut command {
+        #[cfg(not(unix))]
         Command::Task(TaskCommand::Write(args)) if args.task.is_empty() => {
             Some((&args.actor, &mut args.task))
         }
@@ -929,12 +910,7 @@ async fn run_with_context(
         json,
         language,
         language_option,
-        FormationDispatch {
-            binding,
-            #[cfg(unix)]
-            report_input,
-            wait,
-        },
+        FormationDispatch { binding, wait },
         worker_output,
     )
     .await;
@@ -1037,8 +1013,6 @@ fn publish_selected_output(
 
 struct FormationDispatch {
     binding: Option<MemberConnectionBinding>,
-    #[cfg(unix)]
-    report_input: Option<String>,
     wait: Option<TaskWaitPreparation>,
 }
 
@@ -1056,12 +1030,7 @@ async fn run_command(
         recorded,
         checkpoint,
     } = output;
-    let FormationDispatch {
-        mut binding,
-        #[cfg(unix)]
-        report_input,
-        wait,
-    } = formation;
+    let FormationDispatch { mut binding, wait } = formation;
     match command {
         Command::Message(_) | Command::Task(TaskCommand::List(_)) => Err(Failure::InvalidArguments),
         Command::Member(azami_cli::member_current::MemberCommand::Current(args)) => {
@@ -1310,60 +1279,14 @@ async fn run_command(
                 .await?;
             Ok(())
         }
+        #[cfg(not(unix))]
         Command::Task(TaskCommand::Create(args)) => {
             let client = configured_member_client(&args.actor, &mut binding).await?;
             *recorded = Some(args.execute(&client, &mut *output, json, language).await?);
             Ok(())
         }
         #[cfg(unix)]
-        Command::Task(TaskCommand::Write(args)) => {
-            let actor = args.actor.clone();
-            let configuration = MemberConfiguration::capture()?;
-            let settings = configuration.resolve()?;
-            *recorded = Some(
-                args.execute_with(
-                    async |request| {
-                        use std::time::Duration;
-
-                        Client::submit_report_with_member(
-                            request,
-                            Duration::from_millis(
-                                settings.non_replayable_unary_deadline_ms().get(),
-                            ),
-                            Duration::from_millis(settings.unary_deadline_ms.value.get()),
-                            async || {
-                                configured_member_connection(
-                                    &actor,
-                                    &configuration,
-                                    &settings,
-                                    &mut binding,
-                                )
-                                .await
-                            },
-                            |failure| match failure {
-                                Failure::MemberConnection(error) => *error,
-                                Failure::MemberPreparationTimedOut { .. } => {
-                                    ClientError::DeadlineExceeded
-                                }
-                                _ => ClientError::MemberCredentialRejected,
-                            },
-                            Failure::MemberConnection,
-                        )
-                        .await
-                    },
-                    report_input.map_or_else(
-                        || Box::new(io::stdin().lock()) as Box<dyn io::Read>,
-                        |body| Box::new(io::Cursor::new(body)),
-                    ),
-                    &mut *output,
-                    json,
-                    language,
-                )
-                .await?,
-            );
-            Ok(())
-        }
-        #[cfg(not(unix))]
+        Command::Task(TaskCommand::Create(_)) => Err(formation_entry::incompatible()),
         Command::Task(TaskCommand::Write(_)) => Err(Failure::MemberConnection(
             ClientError::MemberCredentialRejected,
         )),
@@ -1442,6 +1365,7 @@ fn install_hooks(agent: Option<azami_cli::skills::Agent>) -> Result<HookSettings
     }
 }
 
+#[cfg(unix)]
 async fn run_scoped_read(
     inbox: Option<azami_cli::InboxArgs>,
     team: Option<String>,
@@ -1453,9 +1377,7 @@ async fn run_scoped_read(
         .map(|args| args.actor.run.as_str())
         .filter(|id| !id.is_empty())
         .or(team.as_deref());
-    let mut binding = None;
-    #[cfg(unix)]
-    if let Some(prepared) = formation_entry::contexts(
+    let prepared = formation_entry::contexts(
         team,
         inbox
             .as_ref()
@@ -1465,7 +1387,7 @@ async fn run_scoped_read(
                     open_only: !args.all,
                 }
             }),
-        &mut binding,
+        &mut None,
     )
     .await
     .map_err(|error| match (&inbox, error) {
@@ -1485,14 +1407,23 @@ async fn run_scoped_read(
         ) if team.is_some() => error,
         (None, error) => error.for_operator_read(OperatorRead::TeamShow),
         (_, error) => error,
-    })? {
-        return formation_entry::write_prepared_scoped_read(
-            prepared,
-            inbox.as_ref(),
-            json,
-            language,
-        );
-    }
+    })?;
+    formation_entry::write_prepared_scoped_read(prepared, inbox.as_ref(), json, language)
+}
+
+#[cfg(not(unix))]
+async fn run_scoped_read(
+    inbox: Option<azami_cli::InboxArgs>,
+    team: Option<String>,
+    json: bool,
+    language: Language,
+) -> Result<(), Failure> {
+    let team = inbox
+        .as_ref()
+        .map(|args| args.actor.run.as_str())
+        .filter(|id| !id.is_empty())
+        .or(team.as_deref());
+    let mut binding = None;
     let mut seats = configured_member_seats_with_binding(&mut binding)
         .await
         .map_err(|error| {
@@ -1609,24 +1540,22 @@ async fn write_member_contexts(
     let mut prepared = if operator {
         None
     } else {
-        formation_entry::contexts(
-            team,
-            if target.is_none() {
-                azami_client::formation_entry::Intent::MemberList
-            } else {
-                azami_client::formation_entry::Intent::MemberShow
-            },
-            &mut binding,
+        Some(
+            formation_entry::contexts(
+                team,
+                if target.is_none() {
+                    azami_client::formation_entry::Intent::MemberList
+                } else {
+                    azami_client::formation_entry::Intent::MemberShow
+                },
+                &mut binding,
+            )
+            .await
+            .map_err(classify_read)?,
         )
-        .await
-        .map_err(classify_read)?
     };
+    #[cfg(not(unix))]
     if !operator && target.is_none() {
-        #[cfg(unix)]
-        if prepared.is_none() {
-            return Err(formation_entry::incompatible());
-        }
-        #[cfg(not(unix))]
         return Err(classify_read(unsupported_seated_list()));
     }
     let contexts = if operator {
@@ -1636,21 +1565,17 @@ async fn write_member_contexts(
         }]
     } else {
         #[cfg(unix)]
-        let mut seats = if let Some(prepared) = &prepared {
-            prepared
-                .actors
-                .iter()
-                .map(|actor| azami_client::DiscoveredMemberSeat {
-                    run_id: actor.run.clone(),
-                    member_id: actor.as_member.clone(),
-                    ..Default::default()
-                })
-                .collect()
-        } else {
-            configured_member_seats_with_binding(&mut binding)
-                .await
-                .map_err(classify_read)?
-        };
+        let mut seats: Vec<_> = prepared
+            .as_ref()
+            .ok_or_else(formation_entry::incompatible)?
+            .actors
+            .iter()
+            .map(|actor| azami_client::DiscoveredMemberSeat {
+                run_id: actor.run.clone(),
+                member_id: actor.as_member.clone(),
+                ..Default::default()
+            })
+            .collect();
         #[cfg(not(unix))]
         let mut seats = configured_member_seats_with_binding(&mut binding)
             .await
@@ -1659,10 +1584,6 @@ async fn write_member_contexts(
             && let Some(read) = operator_read
         {
             return Err(no_read_seat(read));
-        }
-        #[cfg(unix)]
-        if prepared.is_none() {
-            select_team_seats(&mut seats, team)?;
         }
         #[cfg(not(unix))]
         select_team_seats(&mut seats, team)?;
@@ -1856,8 +1777,7 @@ async fn write_pane_contexts(
                 &mut None,
             )
             .await
-            .map_err(classify)?
-            .ok_or_else(|| classify(formation_entry::incompatible()))?;
+            .map_err(classify)?;
             let formation_entry::ContextViews::Panes(view) = prepared.views else {
                 return Err(classify(formation_entry::incompatible()));
             };
@@ -1904,8 +1824,7 @@ async fn write_seated_team_list(
             }
         }
         error => seated_list_failure(error, OperatorRead::TeamList),
-    })?
-    .ok_or_else(formation_entry::incompatible)?;
+    })?;
     let formation_entry::ContextViews::Teams(directory) = prepared.views else {
         return Err(formation_entry::incompatible());
     };
@@ -3835,16 +3754,12 @@ async fn run_task_wait(
     #[cfg(unix)]
     let placement = initial_reader
         .as_ref()
-        .and_then(|reader| match &reader.reader {
-            TaskWaitChannel::Prepared(reader) => Some(reader.placement_event_id().to_owned()),
-            TaskWaitChannel::Legacy(_) => None,
-        });
+        .ok_or_else(formation_entry::incompatible)?
+        .reader
+        .placement_event_id()
+        .to_owned();
     #[cfg(unix)]
-    let batch_size = if placement.is_some() {
-        azami_client::formation_entry::WAIT_BATCH_SIZE
-    } else {
-        1
-    };
+    let batch_size = azami_client::formation_entry::WAIT_BATCH_SIZE;
     #[cfg(not(unix))]
     let batch_size = 1;
     use azami_client::formation_entry::{
@@ -3852,83 +3767,70 @@ async fn run_task_wait(
         execute_formation_entry_response::Result as ReadResult,
     };
     let mut reader = initial_reader;
-    let mut read = async |request: ReadCommand,
-                          args: &azami_cli::task_wait::TaskWaitArgs,
-                          command: String| {
-        task_wait_read(
-            &mut reader,
-            deadline,
-            &command,
-            async || {
-                #[cfg(unix)]
-                if let Some(expected) = placement.as_deref() {
-                    let (_, azami_client::formation_entry::ReportWaitStart::Reader(reader, _)) =
-                        formation_entry::wait_reader(
-                            args,
-                            &mut binding,
-                            Some(expected),
-                            deadline,
-                            &mut None,
-                        )
-                        .await?
-                        .ok_or(Failure::MemberConnection(ClientError::ProtocolIncompatible))?
-                    else {
-                        return Err(Failure::MemberConnection(ClientError::ProtocolIncompatible));
-                    };
-                    return Ok(TaskWaitReader {
-                        reader: TaskWaitChannel::Prepared(reader),
-                        binding: binding.clone().expect("verified binding"),
-                    });
-                }
-                #[cfg(unix)]
-                let client = {
-                    configured_member_connection(
-                        &args.actor,
-                        &configuration,
-                        &configuration.resolve()?,
-                        &mut binding,
-                    )
-                    .await?
-                };
-                #[cfg(not(unix))]
-                let client = configured_member_client(&args.actor, &mut binding).await?;
-                let reader = client
-                    .into_report_reader()
-                    .await
-                    .map_err(Failure::MemberConnection)?;
-                Ok(TaskWaitReader {
-                    reader: TaskWaitChannel::Legacy(Box::new(reader)),
+    let mut read =
+        async |request: ReadCommand, args: &azami_cli::task_wait::TaskWaitArgs, command: String| {
+            task_wait_read(
+                &mut reader,
+                deadline,
+                &command,
+                async || {
                     #[cfg(unix)]
-                    binding: binding.clone().expect("verified binding"),
-                })
-            },
-            async |reader: &TaskWaitReader| {
-                #[cfg(unix)]
-                {
-                    let (_, observed) =
-                        observe_member_connection(&configuration, &configuration.resolve()?)
-                            .await?;
-                    verify_selected_binding(Some(&reader.binding), &observed)?;
-                }
-                let response = reader.reader.execute(request.clone(), deadline).await;
-                response.map_err(|error| {
-                    #[cfg(unix)]
-                    if matches!(reader.reader, TaskWaitChannel::Prepared(_))
-                        && error == ClientError::MemberCredentialRejected
                     {
-                        return Failure::MemberConnection(error);
+                        let (_, azami_client::formation_entry::ReportWaitStart::Reader(reader, _)) =
+                            formation_entry::wait_reader(
+                                args,
+                                &mut binding,
+                                Some(&placement),
+                                deadline,
+                                &mut None,
+                            )
+                            .await?
+                        else {
+                            return Err(formation_entry::incompatible());
+                        };
+                        Ok(TaskWaitReader {
+                            reader,
+                            binding: binding.clone().expect("verified binding"),
+                        })
                     }
-                    Failure::TaskWaitReportsRead {
-                        error,
-                        command: command.clone(),
+                    #[cfg(not(unix))]
+                    {
+                        let client = configured_member_client(&args.actor, &mut binding).await?;
+                        let reader = client
+                            .into_report_reader()
+                            .await
+                            .map_err(Failure::MemberConnection)?;
+                        Ok(TaskWaitReader {
+                            reader: Box::new(reader),
+                        })
                     }
-                })
-            },
-        )
-        .await
-    };
+                },
+                async |reader: &TaskWaitReader| {
+                    #[cfg(unix)]
+                    {
+                        let (_, observed) =
+                            observe_member_connection(&configuration, &configuration.resolve()?)
+                                .await?;
+                        verify_selected_binding(Some(&reader.binding), &observed)?;
+                    }
+                    let response = reader.execute(request.clone(), deadline).await;
+                    response.map_err(|error| {
+                        #[cfg(unix)]
+                        if error == ClientError::MemberCredentialRejected {
+                            return Failure::MemberConnection(error);
+                        }
+                        Failure::TaskWaitReportsRead {
+                            error,
+                            command: command.clone(),
+                        }
+                    })
+                },
+            )
+            .await
+        };
     if args.tasks.is_empty() {
-        let mut has_open = open.ok_or(Failure::OpenTaskWaitUnsupported)?;
+        let mut has_open =
+            open.ok_or(Failure::MemberConnection(ClientError::ProtocolIncompatible))?;
         let after = args.open_wait_after(&args.actor)?;
         let command = args.open_wait_command(args.after.as_deref(), json);
         let mut request = azami_client::formation_entry::ReadOpenTaskWait {
@@ -4105,48 +4007,50 @@ async fn run_task_wait_batches(
 }
 
 struct TaskWaitReader {
-    reader: TaskWaitChannel,
+    #[cfg(unix)]
+    reader: Box<azami_client::formation_entry::PreparedReportReader>,
     #[cfg(unix)]
     binding: MemberConnectionBinding,
+    #[cfg(not(unix))]
+    reader: Box<azami_client::ReportReader>,
 }
 
-enum TaskWaitChannel {
-    Legacy(Box<azami_client::ReportReader>),
-    #[cfg(unix)]
-    Prepared(Box<azami_client::formation_entry::PreparedReportReader>),
-}
-
-impl TaskWaitChannel {
+impl TaskWaitReader {
     async fn execute(
         &self,
         command: azami_client::formation_entry::execute_formation_entry_request::Command,
         deadline: tokio::time::Instant,
     ) -> Result<azami_client::formation_entry::execute_formation_entry_response::Result, ClientError>
     {
-        use azami_client::formation_entry::{
-            execute_formation_entry_request::Command,
-            execute_formation_entry_response::Result as Reply,
-        };
+        #[cfg(unix)]
+        {
+            self.reader.read_wait(command, deadline).await
+        }
         #[cfg(not(unix))]
-        let _ = deadline;
-        match self {
-            #[cfg(unix)]
-            Self::Prepared(reader) => reader.read_wait(command, deadline).await,
-            Self::Legacy(reader) => match command {
-                Command::ReadTask(request) => reader
+        {
+            use azami_client::formation_entry::{
+                execute_formation_entry_request::Command,
+                execute_formation_entry_response::Result as Reply,
+            };
+            let _ = deadline;
+            match command {
+                Command::ReadTask(request) => self
+                    .reader
                     .read(*request)
                     .await
                     .map(|page| Reply::TaskReports(Box::new(page))),
-                Command::ReadWaitBatch(request) => Self::legacy_batch(reader, *request)
+                Command::ReadWaitBatch(request) => self
+                    .standalone_batch(*request)
                     .await
                     .map(|batch| Reply::WaitBatch(Box::new(batch))),
                 _ => Err(ClientError::ProtocolIncompatible),
-            },
+            }
         }
     }
 
-    async fn legacy_batch(
-        reader: &azami_client::ReportReader,
+    #[cfg(not(unix))]
+    async fn standalone_batch(
+        &self,
         request: azami_client::formation_entry::ReadWaitReportBatch,
     ) -> Result<azami_client::formation_entry::WaitReportBatch, ClientError> {
         use azami_client::formation_entry::{
@@ -4157,7 +4061,8 @@ impl TaskWaitChannel {
             .into_iter()
             .next()
             .ok_or(ClientError::ProtocolIncompatible)?;
-        let page = reader
+        let page = self
+            .reader
             .read(azami_client::ListAssignmentReportsRequest {
                 run_id: request.team_id,
                 assignment_id: visit.task_id.clone(),

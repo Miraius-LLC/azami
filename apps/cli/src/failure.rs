@@ -222,7 +222,6 @@ pub enum Failure {
     TaskWaitInterrupted,
     OpenTaskWaitCoordinator,
     OpenTaskWaitCursor,
-    OpenTaskWaitUnsupported,
     TaskWaitReportsRead {
         error: ClientError,
         command: String,
@@ -898,12 +897,6 @@ impl Failure {
                 ("team_actor_required", false, "azami task wait --help", 6)
             }
             Self::OpenTaskWaitCursor => ("invalid_arguments", false, "azami task wait --help", 2),
-            Self::OpenTaskWaitUnsupported => (
-                "client_protocol_incompatible",
-                false,
-                "azami task wait --help",
-                13,
-            ),
             Self::TaskWaitTimeout { command, .. } => {
                 ("task_wait_timeout", true, command.as_str(), 7)
             }
@@ -1617,7 +1610,6 @@ impl Failure {
             .to_owned(),
             Self::OpenTaskWaitCoordinator => "cli-task-wait-coordinator".to_owned(),
             Self::OpenTaskWaitCursor => "cli-task-wait-invalid-cursor".to_owned(),
-            Self::OpenTaskWaitUnsupported => "cli-task-wait-unsupported".to_owned(),
             Self::CodeEnrollment {
                 error:
                     CodeEnrollmentError::Refused {

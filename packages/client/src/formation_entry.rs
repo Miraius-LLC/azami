@@ -136,6 +136,30 @@ impl Client {
             })?;
         let reply = match reply {
             Ok(reply) => reply,
+            Err(error)
+                if error.code == ErrorCode::Unimplemented
+                    && matches!(
+                        route,
+                        Some(
+                            Route::TaskRead
+                                | Route::TaskList
+                                | Route::TeamShow
+                                | Route::TeamList
+                                | Route::MemberShow
+                                | Route::MemberList
+                                | Route::TaskCreate
+                                | Route::TaskWrite
+                                | Route::TaskClose
+                                | Route::TaskCancel
+                                | Route::TeamRename
+                                | Route::TeamClose
+                                | Route::TaskWait
+                                | Route::TaskWaitOpen
+                        )
+                    ) =>
+            {
+                return Err(ClientError::ProtocolIncompatible);
+            }
             Err(error) if error.code == ErrorCode::Unimplemented => {
                 let legacy = HandshakeServiceClient::new(transport, config);
                 let (_, peer) = retry_unavailable(deadline, async |deadline| {
@@ -160,8 +184,10 @@ impl Client {
                 }
                 return Err(ClientError::ProtocolIncompatible);
             }
+            // An earlier shared peer used this refusal for the unknown wait route.
+            // Keep the typed failure without changing the requested wait mode.
             Err(error)
-                if request.route.to_i32() == i32::from(Route::TaskWaitOpen as u8)
+                if route == Some(Route::TaskWaitOpen)
                     && error.code == ErrorCode::InvalidArgument
                     && error.message.as_deref() == Some("Invalid Formation command scope") =>
             {
@@ -448,6 +474,9 @@ impl PreparedFormationEntry {
             }
         })?;
         let response = reply.map_err(|error| {
+            if opens_wait_reader && error.code == ErrorCode::Unimplemented {
+                return ClientError::ProtocolIncompatible;
+            }
             // An explicit observation refusal from Execute proves admission
             // stopped. A missing response still needs reconciliation.
             if write
@@ -591,6 +620,9 @@ impl PreparedReportReader {
         .await
         .map_err(|_| timeout_error)?
         .map_err(|error| {
+            if error.code == ErrorCode::Unimplemented {
+                return ClientError::ProtocolIncompatible;
+            }
             if error.code == ErrorCode::DeadlineExceeded && Instant::now() >= deadline {
                 return timeout_error;
             }

@@ -370,6 +370,7 @@ const PATHS: &[&str] = &[
     "FormationService/ListActiveTeams",
     "FormationService/ListMemberPanes",
     "FormationService/ReadRunStatus",
+    "FormationService/ReadInbox",
     "FormationService/CreateAssignment",
     "FormationService/CloseAssignment",
     "FormationService/CancelAssignment",
@@ -643,8 +644,10 @@ impl RpcTrace {
                                 let (label, code) = match status {
                                     503 => ("Service Unavailable", "unavailable"),
                                     504 => ("Gateway Timeout", "deadline_exceeded"),
+                                    400 => ("Bad Request", "invalid_argument"),
                                     403 => ("Forbidden", "permission_denied"),
                                     412 => ("Precondition Failed", "failed_precondition"),
+                                    501 => ("Not Implemented", "unimplemented"),
                                     _ => unreachable!("unsupported fixture response"),
                                 };
                                 let body = serde_json::json!({"code": code, "message": message})
@@ -1436,6 +1439,57 @@ fn assert_shared_route(trace: &RpcTrace, standalone: &str) {
 }
 
 #[tokio::test]
+async fn seated_reads_refuse_an_unimplemented_prepare_without_fallback() {
+    let binary = Path::new(CURRENT);
+    let (mut fixture, mut worker, herdr) = credential_fixture().await;
+    successful_member(&fixture, binary, PANE, CREATE, None).await;
+    successful_member(&fixture, binary, REVIEW_PANE, WRITE, Some(REPORT)).await;
+    let trace = fixture.trace.as_ref().unwrap();
+
+    for args in [
+        READ,
+        &["task", "list", "--team", TEAM],
+        &["team", "show", "--team", TEAM],
+        &["team", "list"],
+        &["member", "show", "self", "--team", TEAM],
+        &["member", "list", "--team", TEAM],
+    ] {
+        let (status, shown) = fixture.invoke_from(binary, PANE, args, None, false).await;
+        assert!(status.success(), "{args:?}: {shown}");
+        let calls = trace.take();
+        assert!(
+            calls.contains(&PREPARE_ENTRY) && calls.contains(&EXECUTE_ENTRY),
+            "{calls:?}"
+        );
+
+        trace.refuse(
+            PREPARE_ENTRY,
+            Refusal {
+                status: 501,
+                message: "route unavailable",
+            },
+            false,
+        );
+        let (status, error) = fixture.invoke_from(binary, PANE, args, None, false).await;
+        assert_eq!(status.code(), Some(13), "{args:?}: {error}");
+        assert_eq!(
+            error["code"], "client_protocol_incompatible",
+            "{args:?}: {error}"
+        );
+        assert_eq!(trace.take_all(), [PREPARE_ENTRY], "{args:?}");
+    }
+
+    let (ok, status) = fixture
+        .invoke(binary, &["team", "show", "--team", TEAM, "--operator"])
+        .await;
+    assert!(ok, "{status}");
+    assert!(trace.take().contains(&"FormationService/ReadRunStatus"));
+    stop(&mut worker).await;
+    stop(&mut fixture.server).await;
+    herdr.abort();
+}
+
+#[tokio::test]
 async fn seated_list_parity_and_authority() {
     check_seated_lists(None).await;
 }
@@ -2201,8 +2255,20 @@ async fn check_message_send(database: Option<&str>) {
 
 #[tokio::test]
 async fn task_writes_keep_their_dispatch_and_reconciliation_boundaries() {
+    check_task_write_boundaries(None).await;
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable PostgreSQL database"]
+async fn postgres_task_writes_keep_their_dispatch_and_reconciliation_boundaries() {
+    let database =
+        azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_TASK_WRITE_BOUNDARIES_URL").unwrap();
+    check_task_write_boundaries(Some(&database)).await;
+}
+
+async fn check_task_write_boundaries(database: Option<&str>) {
     let binary = Path::new(CURRENT);
-    let (mut fixture, mut worker, herdr) = credential_fixture().await;
+    let (mut fixture, mut worker, herdr) = seated_fixture(binary, database, None).await;
     let storage = azami_storage::Storage::connect(&fixture.database_url)
         .await
         .unwrap();
@@ -2227,6 +2293,15 @@ async fn task_writes_keep_their_dispatch_and_reconciliation_boundaries() {
             0,
         ),
         ("execute-pending", EXECUTE_ENTRY, RpcFault::Interrupted, 9),
+        (
+            "prepare-unsupported",
+            PREPARE_ENTRY,
+            RpcFault::Refuse(Refusal {
+                status: 501,
+                message: "route unavailable",
+            }),
+            13,
+        ),
         (
             "execute-committed",
             EXECUTE_ENTRY,
@@ -2275,6 +2350,74 @@ async fn task_writes_keep_their_dispatch_and_reconciliation_boundaries() {
             );
             assert_eq!(exit.code(), Some(expected), "{kind}/{label}: {outcome}");
             assert_eq!(count, usize::from(expected == 0), "{kind}/{label}");
+            let calls = trace.take_all();
+            if route == PREPARE_ENTRY {
+                if expected == 13 {
+                    assert_eq!(calls, [PREPARE_ENTRY], "{kind}/{label}");
+                } else {
+                    assert_eq!(
+                        calls,
+                        [PREPARE_ENTRY, PREPARE_ENTRY, EXECUTE_ENTRY],
+                        "{kind}/{label}"
+                    );
+                }
+            }
+            if expected == 9 {
+                assert!(outcome.to_string().contains(command_id), "{outcome}");
+            }
+            if expected == 13 {
+                assert_eq!(outcome["code"], "client_protocol_incompatible");
+            }
+            // The fixture Worker defers every issued Task. Wait for that
+            // background Event before comparing the complete Ledger history.
+            if kind != "create" || expected == 0 {
+                let target = format!("delivery:{id}");
+                timeout(Duration::from_secs(5), async {
+                    loop {
+                        if history(&storage).await.iter().any(|row| {
+                            matches!(
+                                &row.entry.event.transition,
+                                azami_formation::RunTransition::DeferDelivery { delivery, .. }
+                                    if delivery.0 == target
+                            )
+                        }) {
+                            break;
+                        }
+                        sleep(Duration::from_millis(20)).await;
+                    }
+                })
+                .await
+                .unwrap_or_else(|_| panic!("missing deferral for {target}"));
+            }
+            if label == "execute-committed" {
+                let recorded = history(&storage).await;
+                let replay = successful_member(&fixture, binary, pane, &args, body).await;
+                assert_eq!(replay["result"], outcome["result"]);
+                let wrong_pane = if pane == PANE { REVIEW_PANE } else { PANE };
+                let (status, error) = fixture
+                    .invoke_from(binary, wrong_pane, &args, body, false)
+                    .await;
+                assert!(!status.success(), "{error}");
+                let mut changed = args.clone();
+                let changed_body = if kind == "create" {
+                    let summary = changed.iter().position(|arg| *arg == "--summary").unwrap();
+                    changed[summary + 1] = "A different intent";
+                    None
+                } else {
+                    Some("A different report body")
+                };
+                let (status, error) = fixture
+                    .invoke_from(binary, pane, &changed, changed_body, false)
+                    .await;
+                assert!(!status.success(), "{error}");
+                assert_eq!(history(&storage).await, recorded);
+                if kind != "create" {
+                    let mut read = READ.to_vec();
+                    read[5] = &task_id;
+                    let records = successful_member(&fixture, binary, PANE, &read, None).await;
+                    assert_eq!(records["result"]["reports"][0]["body"], REPORT);
+                }
+            }
         }
     }
     stop(&mut worker).await;
@@ -5349,6 +5492,84 @@ async fn observing_worker_client_without_input_capability_cannot_dispatch_input(
         Err(ClientError::ProtocolIncompatible)
     ));
     assert!(!trace.take_all().contains(&BEGIN_DELIVERY_INPUT));
+    stop(&mut worker).await;
+    stop(&mut fixture.server).await;
+    herdr.abort();
+}
+
+#[tokio::test]
+async fn task_wait_refuses_unsupported_shared_paths_without_switching_modes() {
+    let binary = Path::new(CURRENT);
+    let (mut fixture, mut worker, herdr) = credential_fixture().await;
+    successful_member(&fixture, binary, PANE, CREATE, None).await;
+    let trace = fixture.trace.as_ref().unwrap();
+    const EXPLICIT: &[&str] = &[
+        "task",
+        "wait",
+        "task:matrix-task",
+        "--team",
+        TEAM,
+        "--timeout",
+        "2",
+    ];
+    const OPEN: &[&str] = &["task", "wait", "--team", TEAM, "--timeout", "2"];
+    let unimplemented = Refusal {
+        status: 501,
+        message: "route unavailable",
+    };
+    for (args, refusal) in [
+        (EXPLICIT, unimplemented),
+        (OPEN, unimplemented),
+        (
+            OPEN,
+            Refusal {
+                status: 400,
+                message: "Invalid Formation command scope",
+            },
+        ),
+    ] {
+        trace.take_all();
+        trace.refuse(PREPARE_ENTRY, refusal, false);
+        let (status, error) = fixture.invoke_from(binary, PANE, args, None, false).await;
+        assert_eq!(status.code(), Some(13), "{args:?}: {error}");
+        assert_eq!(error["code"], "client_protocol_incompatible");
+        assert_eq!(error["retry_safe"], false);
+        assert_eq!(trace.take_all(), [PREPARE_ENTRY], "{args:?}");
+    }
+    for args in [EXPLICIT, OPEN] {
+        for (skip, expected) in [
+            (0, &[PREPARE_ENTRY, EXECUTE_ENTRY][..]),
+            (1, &[PREPARE_ENTRY, EXECUTE_ENTRY, EXECUTE_ENTRY][..]),
+        ] {
+            trace.take_all();
+            trace.refuse_after(EXECUTE_ENTRY, RpcFault::Refuse(unimplemented), false, skip);
+            let (status, error) = fixture.invoke_from(binary, PANE, args, None, false).await;
+            assert_eq!(
+                status.code(),
+                Some(13),
+                "{args:?}, Execute after {skip} successes: {error}"
+            );
+            assert_eq!(error["code"], "client_protocol_incompatible");
+            assert_eq!(error["retry_safe"], false);
+            assert_eq!(trace.take_all(), expected, "{args:?}");
+        }
+    }
+    successful_member(&fixture, binary, REVIEW_PANE, WRITE, Some(REPORT)).await;
+    trace.take_all();
+    for args in [EXPLICIT, OPEN] {
+        let result = successful_member(&fixture, binary, PANE, args, None).await;
+        assert_eq!(result["result"]["report_id"], "report:matrix-report");
+        assert_eq!(result["result"]["body"], REPORT);
+        let calls = trace.take_all();
+        assert!(
+            calls.contains(&PREPARE_ENTRY) && calls.contains(&EXECUTE_ENTRY),
+            "{calls:?}"
+        );
+        assert!(
+            !calls.contains(&"FormationService/ListAssignmentReports"),
+            "{calls:?}"
+        );
+    }
     stop(&mut worker).await;
     stop(&mut fixture.server).await;
     herdr.abort();
