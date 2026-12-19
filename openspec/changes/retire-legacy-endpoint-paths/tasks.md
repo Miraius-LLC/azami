@@ -10,13 +10,15 @@
 
 ## 2. Managed Worker and service
 
-- [ ] 2.1 (M4) Exercise old, unknown and current definitions in the
-  launchd and systemd fixtures. Rehearse the old build's repair and
-  check effective configuration, manager state and repeated install.
-- [ ] 2.2 (M2) Verify the supported host/child update and rollback matrix
-  after the M4 endpoint checks. Retire v1/v2 child negotiation and cover
-  the retained host control, replacement failure, and ordinary and late
-  Receipt forwarding across child restart.
+- [ ] 2.1 (M4) Exercise retired, supported single-process, unowned and
+  managed definitions on launchd and systemd. Cover originating-build
+  repair for retired definitions, existing restart or live replacement
+  as applicable, effective configuration, manager state and repeat install.
+- [ ] 2.2 (M2 and M4) Keep the preceding supported stable host running.
+  Replace its child with the candidate, then roll back to its stable
+  child through the same listener. Verify ordinary and late Receipts
+  after each transition. Defer the affected retirement until both
+  transitions use v3. Cover host control and replacement failure.
 
 ## 3. Native hooks and markers
 
@@ -33,7 +35,11 @@
 - [ ] 4.1 (O) Verify selected global layers and effective target before
   and after applying the existing migration. Replace unversioned global
   acceptance with a typed refusal. Cover both layers and all entry
-  points, explicit deployment, optional absence and redaction.
+  points, explicit deployment, optional absence and redaction. Exercise
+  a Worker using only saved `worker-origin` and conflicting system, user,
+  and explicit Server files. Verify the same Worker origin and effective
+  database before and after conversion for Server startup and explicit
+  migration, including each invocation's arguments and environment.
 
 ## 5. Verify the combined candidate
 

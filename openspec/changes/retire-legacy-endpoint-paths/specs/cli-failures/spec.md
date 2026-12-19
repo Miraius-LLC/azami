@@ -17,4 +17,9 @@ deployment file SHALL keep their established handling.
 #### Scenario: The operator converts the old settings
 
 - **WHEN** valid settings move into their versioned global or explicit deployment layers
-- **THEN** the same values resolve under the established precedence
+- **THEN** the same values resolve under the established precedence, including Server startup and explicit migration when system, user and deployment settings conflict
+
+#### Scenario: A Worker relies only on its saved origin
+
+- **WHEN** the global files are converted and the Worker has no explicitly configured URL
+- **THEN** Worker start continues to use the same saved origin

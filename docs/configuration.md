@@ -65,30 +65,45 @@ any backoff, retry, or Report credential refresh for that call.
 default for replayable calls. The Server uses a separate budget for
 [startup migrations](operations/server.md#startup-migrations).
 
-### Migrate an unversioned server-only user file
+### Migrate unversioned global TOML
 
-The server still accepts the unversioned user file format from v0.0.1. A local
-server may have these settings at the root:
+Earlier builds can read server-only settings without a version in the
+system or user file. Migrate these files with an account authorized to
+read and update them. When changing a shared system file, include every
+affected invocation.
 
-```toml
-listen = "127.0.0.1:7420"
-health_port = 7421
-```
-
-To use the same file for personal and server settings:
-
-1. Move any `listen`, `health_port`, `tls_cert`, `tls_key`, and `tls_ca` entries
-   into `[server]`, preserving their values.
-2. Move `database_url` to a protected deployment file or set
-   `AZAMI_DATABASE_URL` in the Server service. Configure
-   [local enrollment administration](operations/server.md#local-enrollment-administration)
-   in the protected deployment file. Keep any legacy credential hashes
-   required by an earlier release in that deployment's protected settings.
-3. Add `version = 1` at the root. Add personal settings there as needed,
-   following the versioned example above.
-4. If you moved settings to a deployment file, select it with `--config`
-   or `AZAMI_CONFIG` for server startup and migration. Keep the same
-   settings when [checking server readiness](operations/server.md#check-readiness).
+1. Before editing, privately resolve the effective settings for the CLI,
+   Worker start, Server start, and explicit Server migration as
+   applicable. Use each invocation's actual account, arguments,
+   environment, working directory and mounted files. Server TOML layers
+   apply in system, user, explicit deployment order. The `--config`
+   argument takes precedence over `AZAMI_CONFIG` when selecting the
+   deployment file. Account for environment and argument overrides,
+   including `AZAMI_DATABASE_URL`, and identify the effective database,
+   listener and TLS settings. Confirm the Worker origin separately.
+   When no URL is configured, Worker start can use its saved
+   `worker-origin` even if `azami config explain` shows no URL.
+2. Add integer `version = 1` at the root of each present unversioned
+   global file. In its existing layer move supported global Server
+   keys such as `listen`, `health_port`, `tls_cert`, `tls_key` and
+   `tls_ca` into `[server]`. If a database setting formerly won from a
+   global layer, move that effective setting into the protected explicit
+   deployment file selected by the same invocation, or the deployment's
+   environment configuration used by that invocation. When system,
+   user and explicit settings conflict, preserve the value that already
+   won. For example, if the user database overrides the system database
+   and no deployment or environment setting overrides it, carry the
+   winning user database forward. If the explicit deployment file
+   already wins, leave its setting in place. Keep
+   existing higher-priority overrides and [local enrollment
+   administration](operations/server.md#local-enrollment-administration).
+   Leave `server_url` unset for a Worker that relies on its saved origin.
+3. Resolve the settings again in the same context before starting the
+   converted deployment or running migration. Check that the effective
+   Worker origin and Server database, listener and TLS choices match.
+   Verify Server startup and migration in isolation if needed. Record
+   only `same`, `changed`, or `unverified` per invocation. Resolve
+   differences before proceeding.
 
 See [Server deployment](operations/server.md#configuration-files) for
 moving the separate v0.0.1 working-directory deployment file.

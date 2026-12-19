@@ -13,6 +13,12 @@ incompatible delivery connection.
 - **THEN** replacement retains the receipt listener and existing restart workflow
 - **AND** pending ordinary and late Receipts can finish via the supported child
 
+#### Scenario: A running stable host updates and rolls back its child
+
+- **WHEN** the preceding supported stable host switches to the candidate child and then rolls back to its stable child
+- **THEN** both transitions negotiate v3 and preserve the same host and listener
+- **AND** ordinary and late Receipts can finish through that listener after each transition
+
 #### Scenario: A selected image offers only an older child protocol
 
 - **WHEN** the host verifies that the selected image cannot negotiate v3
@@ -30,6 +36,11 @@ settings and the ordinary restart and status behavior.
 
 - **WHEN** current installation encounters a definition that requires the originating build for safe removal
 - **THEN** it reports the repair using that build and leaves the existing registration intact
+
+#### Scenario: The owned registration already supports the change
+
+- **WHEN** the owned registration supports restart as a single process or live replacement as a managed service
+- **THEN** it keeps the corresponding existing update path
 
 #### Scenario: Current service installation is repeated
 
