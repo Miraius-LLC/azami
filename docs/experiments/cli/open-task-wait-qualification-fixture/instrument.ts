@@ -48,7 +48,7 @@ replace(smoke, "    async fn postgres_member_cli_round_trip_budget() {", [
   '        if std::env::var_os("AZAMI_HOT_WATCH").is_some() {',
   '            use tracing_subscriber::prelude::*;',
   '            let sql = SqlExchanges::default();',
-  '            let _subscriber = tracing::subscriber::set_default(tracing_subscriber::registry().with(sql));',
+  '            tracing::subscriber::set_global_default(tracing_subscriber::registry().with(sql)).unwrap();',
   '            member_report_contract(ServerFixture::new("held-wait-cost"), Addition::Count {',
   '                additional_teams: 0, keep_active: false,',
   '            }, None).await;',
