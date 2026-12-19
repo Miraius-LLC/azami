@@ -53,8 +53,14 @@ pub enum Rejection {
     Unavailable,
     #[error("The Result was refused.")]
     ResultRefused,
-    #[error("The Result outcome is unknown. Reconcile the original Command ID.")]
-    OutcomeUnknown { command_id: String },
+    #[error(
+        "The Result outcome is unknown. Ask an authorized coordinator to run {next_command} and look for Report {report_id} (Command ID {command_id}). Follow the history pages if needed. Do not submit another Result to check the outcome."
+    )]
+    OutcomeUnknown {
+        command_id: String,
+        report_id: String,
+        next_command: String,
+    },
 }
 
 #[derive(Deserialize)]

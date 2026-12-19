@@ -1,7 +1,8 @@
 //! Relay two owned Member operations over the authorized Worker's connection.
 
 use azami_client::{
-    Client, ClientError, ReadInboxRequest, ReportKind, SubmitReportRequest,
+    Client, ClientError, ListAssignmentReportsRequest, ReadInboxRequest, ReportKind,
+    SubmitReportRequest,
     formation_entry::{
         FormationEntryActor, Intent, PrepareFormationEntryRequest,
         execute_formation_entry_request::Command,
@@ -9,7 +10,40 @@ use azami_client::{
     },
 };
 use azami_mcp::{Rejection, Reply, Request, Task};
+use std::{
+    future::Future,
+    pin::Pin,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+};
 use tokio::sync::watch;
+
+type ForegroundCheckFuture = Pin<Box<dyn Future<Output = bool> + Send>>;
+type ForegroundCheck = dyn Fn() -> ForegroundCheckFuture + Send + Sync;
+
+struct LaunchAuthority {
+    live: watch::Receiver<bool>,
+    foreground: Box<ForegroundCheck>,
+    revoked: AtomicBool,
+}
+
+impl LaunchAuthority {
+    fn is_live(&self) -> bool {
+        !self.revoked.load(Ordering::Relaxed)
+            && *self.live.borrow()
+            && self.live.has_changed().is_ok()
+    }
+
+    async fn confirm(&self) -> bool {
+        let current = self.is_live() && (self.foreground)().await && self.is_live();
+        if !current {
+            self.revoked.store(true, Ordering::Relaxed);
+        }
+        current
+    }
+}
 
 /// The Worker hands this channel the authorized seat selection and its own
 /// already configured Client. Tool parameters cannot change the selection.
@@ -20,36 +54,64 @@ pub(crate) struct MemberTools {
     session_id: String,
     generation: String,
     seat: FormationEntryActor,
-    live: watch::Receiver<bool>,
-    #[cfg(unix)]
-    verifier: azami_plugin_herdr::OwnedLaunchVerifier,
+    authority: Arc<LaunchAuthority>,
 }
 
-struct PendingResult<'a>(Option<&'a str>);
+struct ResultLookup {
+    command_id: String,
+    report_id: String,
+    next_command: String,
+}
 
-impl Drop for PendingResult<'_> {
+impl ResultLookup {
+    fn new(team_id: &str, task_id: &str, command_id: String) -> Self {
+        let next_command =
+            azami_cli::TaskReportsArgs::first_page_command(&ListAssignmentReportsRequest {
+                run_id: team_id.to_owned(),
+                assignment_id: task_id.to_owned(),
+                ..Default::default()
+            });
+        Self {
+            report_id: format!("report:{command_id}"),
+            command_id,
+            next_command,
+        }
+    }
+
+    fn rejection(&self) -> Rejection {
+        Rejection::OutcomeUnknown {
+            command_id: self.command_id.clone(),
+            report_id: self.report_id.clone(),
+            next_command: self.next_command.clone(),
+        }
+    }
+}
+
+struct PendingResult(Option<ResultLookup>);
+
+impl Drop for PendingResult {
     fn drop(&mut self) {
-        if let Some(command_id) = self.0 {
-            tracing::warn!(command_id, "Owned Member Result outcome is unknown");
+        if let Some(lookup) = &self.0 {
+            tracing::warn!(
+                command_id = %lookup.command_id,
+                report_id = %lookup.report_id,
+                next_command = %lookup.next_command,
+                "Owned Member Result outcome is unknown. Ask an authorized coordinator to inspect the Task history."
+            );
         }
     }
 }
 
 impl MemberTools {
-    pub(crate) async fn select(
+    async fn select(
         worker: Client,
         pane_id: String,
         session_id: String,
         generation: String,
         selection: FormationEntryActor,
-        live: watch::Receiver<bool>,
-        #[cfg(unix)] verifier: azami_plugin_herdr::OwnedLaunchVerifier,
+        authority: Arc<LaunchAuthority>,
     ) -> Result<Self, Rejection> {
-        if !session_id.starts_with("owned:")
-            || pane_id.is_empty()
-            || !*live.borrow()
-            || live.has_changed().is_err()
-        {
+        if !session_id.starts_with("owned:") || pane_id.is_empty() || !authority.is_live() {
             return Err(Rejection::Unavailable);
         }
         let intent = Intent::TaskList {
@@ -86,20 +148,14 @@ impl MemberTools {
             session_id,
             generation,
             seat: seat.clone(),
-            live,
-            #[cfg(unix)]
-            verifier,
+            authority,
         };
-        tools.ensure_live().await?;
+        tools.ensure_live()?;
         Ok(tools)
     }
 
-    async fn ensure_live(&self) -> Result<(), Rejection> {
-        if !*self.live.borrow() || self.live.has_changed().is_err() {
-            return Err(Rejection::Unavailable);
-        }
-        #[cfg(unix)]
-        if !self.verifier.verify().await {
+    fn ensure_live(&self) -> Result<(), Rejection> {
+        if !self.authority.is_live() {
             return Err(Rejection::Unavailable);
         }
         Ok(())
@@ -109,9 +165,10 @@ impl MemberTools {
         &self,
         intent: Intent<'_>,
         targets: Vec<String>,
-        command_id: Option<String>,
+        lookup: Option<ResultLookup>,
         command: Command,
-    ) -> impl std::future::Future<Output = Result<Entry, Rejection>> + Send + use<> {
+    ) -> impl std::future::Future<Output = Result<(Entry, PendingResult), Rejection>> + Send + use<>
+    {
         let tools = self.clone();
         let prepare = PrepareFormationEntryRequest {
             version: 1,
@@ -120,14 +177,17 @@ impl MemberTools {
             pane_id: self.pane_id.clone(),
             session_id: self.session_id.clone(),
             target_ids: targets,
-            command_id: command_id.clone().unwrap_or_default(),
+            command_id: lookup
+                .as_ref()
+                .map(|lookup| lookup.command_id.clone())
+                .unwrap_or_default(),
             payload_digest: intent.payload_digest().to_vec(),
             owned_actor: self.seat.clone().into(),
             owned_generation: self.generation.clone(),
             ..Default::default()
         };
         async move {
-            tools.ensure_live().await?;
+            tools.ensure_live()?;
             let prepared = tools
                 .worker
                 .clone()
@@ -141,37 +201,36 @@ impl MemberTools {
             {
                 return Err(Rejection::Unavailable);
             }
-            tools.ensure_live().await?;
-            let mut pending = PendingResult(command_id.as_deref());
-            let reply = match (prepared.execute_owned(command).await, command_id.as_deref()) {
-                (Ok(reply), _) => {
-                    pending.0 = None;
-                    reply
+            if !tools.authority.confirm().await {
+                return Err(Rejection::Unavailable);
+            }
+            let mut pending = PendingResult(lookup);
+            let reply = match prepared.execute_owned(command).await {
+                Ok(reply) => reply,
+                Err(ClientError::OutcomeUnknown) => {
+                    return Err(pending
+                        .0
+                        .as_ref()
+                        .map_or(Rejection::Unavailable, ResultLookup::rejection));
                 }
-                (Err(ClientError::OutcomeUnknown), Some(command_id)) => {
-                    return Err(Rejection::OutcomeUnknown {
-                        command_id: command_id.into(),
-                    });
-                }
-                (Err(_), command_id) => {
-                    pending.0 = None;
-                    return Err(if command_id.is_some() {
+                Err(_) => {
+                    return Err(if pending.0.take().is_some() {
                         Rejection::ResultRefused
                     } else {
                         Rejection::Unavailable
                     });
                 }
             };
-            tools.ensure_live().await?;
-            Ok(reply)
+            tools.ensure_live()?;
+            Ok((reply, pending))
         }
     }
 
-    pub(crate) async fn dispatch(self, request: Request) -> Result<Reply, Rejection> {
+    async fn dispatch(self, request: Request) -> Result<(Reply, PendingResult), Rejection> {
         match request {
             Request::TaskList { cursor } => {
                 let open_only = true;
-                let reply = self
+                let (reply, pending) = self
                     .execute(
                         Intent::TaskList {
                             cursor: cursor.as_deref(),
@@ -203,16 +262,20 @@ impl MemberTools {
                         editable_paths: entry.touching,
                     })
                     .collect();
-                Ok(Reply::Tasks {
-                    tasks,
-                    next_cursor: page.next_cursor.take(),
-                })
+                Ok((
+                    Reply::Tasks {
+                        tasks,
+                        next_cursor: page.next_cursor.take(),
+                    },
+                    pending,
+                ))
             }
             Request::TaskResult { task_id, body } => {
                 let mut nonce = [0_u8; 16];
                 getrandom::fill(&mut nonce).map_err(|_| Rejection::ResultRefused)?;
                 let command_id = format!("report-{}", hex::encode(nonce));
-                let reply = self
+                let lookup = ResultLookup::new(&self.seat.team_id, &task_id, command_id.clone());
+                let (reply, pending) = self
                     .execute(
                         Intent::TaskWrite {
                             task: Some(&task_id),
@@ -220,7 +283,7 @@ impl MemberTools {
                             body: body.as_bytes(),
                         },
                         vec![task_id.clone()],
-                        Some(command_id.clone()),
+                        Some(lookup),
                         Command::WriteTask(Box::new(SubmitReportRequest {
                             assignment_id: task_id.clone(),
                             command_id: command_id.clone(),
@@ -231,11 +294,17 @@ impl MemberTools {
                     )
                     .await?;
                 let Entry::WrittenTask(reply) = reply else {
-                    return Err(Rejection::OutcomeUnknown { command_id });
+                    return Err(pending
+                        .0
+                        .as_ref()
+                        .map_or(Rejection::Unavailable, ResultLookup::rejection));
                 };
-                Ok(Reply::Result {
-                    report_id: reply.report_id,
-                })
+                Ok((
+                    Reply::Result {
+                        report_id: reply.report_id,
+                    },
+                    pending,
+                ))
             }
         }
     }
@@ -426,14 +495,45 @@ pub(crate) async fn serve_verified(
     session_id: String,
     generation: String,
     selection: FormationEntryActor,
-    verification: (
+    (live, verifier): (
         watch::Receiver<bool>,
         azami_plugin_herdr::OwnedLaunchVerifier,
     ),
 ) -> std::io::Result<()> {
-    let (live, verifier) = verification;
+    serve_checked(
+        stream,
+        worker,
+        pane_id,
+        session_id,
+        generation,
+        selection,
+        (live, move || {
+            let verifier = verifier.clone();
+            Box::pin(async move { verifier.verify().await })
+        }),
+    )
+    .await
+}
+
+async fn serve_checked(
+    stream: impl tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send,
+    worker: Client,
+    pane_id: String,
+    session_id: String,
+    generation: String,
+    selection: FormationEntryActor,
+    (live, foreground): (
+        watch::Receiver<bool>,
+        impl Fn() -> ForegroundCheckFuture + Send + Sync + 'static,
+    ),
+) -> std::io::Result<()> {
     let (mut read, mut write) = tokio::io::split(stream);
     let mut lifetime = live.clone();
+    let authority = Arc::new(LaunchAuthority {
+        live,
+        foreground: Box::new(foreground),
+        revoked: AtomicBool::new(false),
+    });
     let session = async move {
         let mut pinned = None;
         loop {
@@ -445,13 +545,15 @@ pub(crate) async fn serve_verified(
                     session_id.clone(),
                     generation.clone(),
                     selection.clone(),
-                    live.clone(),
-                    verifier.clone(),
+                    authority.clone(),
                 )
                 .await
                 {
                     Ok(tools) => pinned = Some(tools),
                     Err(error) => {
+                        if !authority.confirm().await {
+                            return Ok(());
+                        }
                         write_frame(&mut write, &Err::<Reply, _>(error)).await?;
                         continue;
                     }
@@ -459,10 +561,16 @@ pub(crate) async fn serve_verified(
             }
             let Some(tools) = &pinned else { return Ok(()) };
             let reply = tools.clone().dispatch(request).await;
-            if !verifier.verify().await {
+            if !authority.confirm().await {
                 return Ok(());
             }
-            write_frame(&mut write, &reply).await?;
+            match reply {
+                Ok((reply, mut pending)) => {
+                    write_frame(&mut write, &Ok::<_, Rejection>(reply)).await?;
+                    pending.0 = None;
+                }
+                Err(error) => write_frame(&mut write, &Err::<Reply, _>(error)).await?,
+            }
         }
     };
     tokio::select! {
@@ -669,5 +777,157 @@ mod tests {
             .filter_map(toml::Value::as_str)
             .collect();
         assert_eq!(names, [ENDPOINT, REFERENCE]);
+    }
+
+    #[test]
+    fn unknown_result_names_the_original_report_in_the_coordinator_read() {
+        let lookup = ResultLookup::new("run:example", "task:assigned", "report-original".into());
+        let rejection = lookup.rejection();
+        let payload = serde_json::to_value(&rejection).unwrap();
+        assert_eq!(payload["command_id"], "report-original");
+        assert_eq!(payload["report_id"], "report:report-original");
+        assert_eq!(
+            payload["next_command"],
+            azami_cli::TaskReportsArgs::first_page_command(&ListAssignmentReportsRequest {
+                run_id: "run:example".into(),
+                assignment_id: "task:assigned".into(),
+                ..Default::default()
+            })
+        );
+        assert!(
+            payload["next_command"]
+                .as_str()
+                .unwrap()
+                .ends_with(" --history")
+        );
+        assert!(rejection.to_string().contains("authorized coordinator"));
+    }
+
+    #[tokio::test]
+    async fn foreground_loss_after_prepare_prevents_result_execute() {
+        foreground_loss(false).await;
+    }
+
+    #[tokio::test]
+    async fn foreground_loss_after_execute_withholds_the_buffered_reply() {
+        foreground_loss(true).await;
+    }
+
+    async fn foreground_loss(after_execute: bool) {
+        use axum::{Router, body::Body, response::Response, routing::post};
+        use azami_client::{
+            Credential, SubmitReportResponse,
+            formation_entry::{ExecuteFormationEntryResponse, PrepareFormationEntryResponse},
+        };
+        use azami_protocol::{FORMATION_ENTRY_CAPABILITY, FORMATION_PREPARATION_HEADER};
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+        let foreground = Arc::new(AtomicBool::new(true));
+        let prepares = Arc::new(AtomicUsize::new(0));
+        let executes = Arc::new(AtomicUsize::new(0));
+        let router = Router::new()
+            .route(
+                "/azami.v1.WorkerService/PrepareFormationEntry",
+                post({
+                    let foreground = Arc::clone(&foreground);
+                    let prepares = Arc::clone(&prepares);
+                    move || async move {
+                        if prepares.fetch_add(1, Ordering::SeqCst) == 1 && !after_execute {
+                            foreground.store(false, Ordering::SeqCst);
+                        }
+                        let reply = PrepareFormationEntryResponse {
+                            version: 1,
+                            actors: vec![FormationEntryActor {
+                                team_id: "run:example".into(),
+                                member_id: "member".into(),
+                                placement_event_id: "placement".into(),
+                                ..Default::default()
+                            }],
+                            capabilities: vec![FORMATION_ENTRY_CAPABILITY.into()],
+                            ..Default::default()
+                        };
+                        Response::builder()
+                            .header("content-type", "application/proto")
+                            .header(FORMATION_PREPARATION_HEADER, "fixture-proof")
+                            .body(Body::from(connectrpc::codec::encode_proto(&reply).unwrap()))
+                            .unwrap()
+                    }
+                }),
+            )
+            .route(
+                "/azami.v1.WorkerService/ExecuteFormationEntry",
+                post({
+                    let foreground = Arc::clone(&foreground);
+                    let executes = Arc::clone(&executes);
+                    move || async move {
+                        executes.fetch_add(1, Ordering::SeqCst);
+                        foreground.store(false, Ordering::SeqCst);
+                        let reply = ExecuteFormationEntryResponse {
+                            result: Some(Entry::WrittenTask(Box::new(SubmitReportResponse {
+                                report_id: "report:buffered".into(),
+                                ..Default::default()
+                            }))),
+                            ..Default::default()
+                        };
+                        Response::builder()
+                            .header("content-type", "application/proto")
+                            .body(Body::from(connectrpc::codec::encode_proto(&reply).unwrap()))
+                            .unwrap()
+                    }
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let worker = Client::new(
+            &format!("http://{}", listener.local_addr().unwrap()),
+            2_000,
+            Credential::Worker("fixture-worker".into()),
+        )
+        .unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let (mut adapter, socket) = tokio::io::duplex(4096);
+        let (live, receiver) = watch::channel(true);
+        let check = move || -> Pin<Box<dyn Future<Output = bool> + Send>> {
+            let foreground = Arc::clone(&foreground);
+            // A failed observation must stay final even if the pane returns.
+            Box::pin(async move { foreground.swap(true, Ordering::SeqCst) })
+        };
+        let relay = serve_checked(
+            socket,
+            worker,
+            "pane".into(),
+            "owned:codex:example".into(),
+            "generation".into(),
+            Default::default(),
+            (receiver, check),
+        );
+        let adapter = async {
+            write_frame(
+                &mut adapter,
+                &Request::TaskResult {
+                    task_id: "task:assigned".into(),
+                    body: "Result body".into(),
+                },
+            )
+            .await
+            .unwrap();
+            let error = read_frame::<Result<Reply, Rejection>>(&mut adapter)
+                .await
+                .err()
+                .unwrap();
+            assert_eq!(error.kind(), std::io::ErrorKind::UnexpectedEof);
+            assert!(
+                *live.borrow(),
+                "the lifetime channel stays open after foreground loss"
+            );
+        };
+        let (result, ()) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            tokio::join!(relay, adapter)
+        })
+        .await
+        .unwrap();
+        result.unwrap();
+        assert_eq!(prepares.load(Ordering::SeqCst), 2);
+        assert_eq!(executes.load(Ordering::SeqCst), usize::from(after_execute));
+        server.abort();
     }
 }
