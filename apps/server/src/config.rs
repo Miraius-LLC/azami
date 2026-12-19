@@ -60,6 +60,7 @@ pub struct Config {
 }
 
 pub(crate) struct EnrollmentAdmin {
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub(crate) runtime_directory: PathBuf,
     pub(crate) origin: String,
     pub(crate) bootstrap: TokenHash,
@@ -245,7 +246,12 @@ impl Config {
             if [token_hashes.client, token_hashes.worker].contains(&Some(bootstrap)) {
                 return Err(invalid("Use a different bootstrap authority from the legacy Client and Worker credentials"));
             }
-            Ok(EnrollmentAdmin { runtime_directory: admin.runtime_directory, origin, bootstrap })
+            Ok(EnrollmentAdmin {
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
+                runtime_directory: admin.runtime_directory,
+                origin,
+                bootstrap,
+            })
         }).transpose()?;
         let enrollment_code_key = file
             .enrollment_code_key
