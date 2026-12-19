@@ -335,22 +335,24 @@ impl LedgerTarget {
     }
 
     async fn bind(&self, connection: &mut PgConnection) -> Result<(), sqlx::Error> {
-        let verified: bool = sqlx::query_scalar(
-            "SELECT current_database() = $1 AND EXISTS (
-                SELECT 1 FROM pg_catalog.pg_namespace
-                WHERE nspname = $2 AND oid::bigint = $3 AND pg_catalog.has_schema_privilege(oid, 'USAGE')
-             )",
+        let bound: Option<String> = sqlx::query_scalar(
+            "/* Bind the new Ledger connection to its verified target. */
+             SELECT pg_catalog.set_config(
+                 'search_path', pg_catalog.format('%I, pg_temp', nspname), false
+             )
+             FROM pg_catalog.pg_namespace
+             WHERE pg_catalog.current_database() = $1
+               AND nspname = $2 AND oid::bigint = $3
+               AND pg_catalog.has_schema_privilege(oid, 'USAGE')",
         )
-        .bind(&self.database).bind(&self.schema).bind(self.oid)
-        .fetch_one(&mut *connection).await?;
-        if !verified {
-            return Err(sqlx::Error::Configuration(Box::new(
-                ConnectionFailure::InvalidSchema,
-            )));
-        }
-        sqlx::query("SELECT pg_catalog.set_config('search_path', pg_catalog.format('%I, pg_temp', $1::text), false)")
-            .bind(&self.schema).execute(connection).await?;
-        Ok(())
+        .bind(&self.database)
+        .bind(&self.schema)
+        .bind(self.oid)
+        .fetch_optional(connection)
+        .await?;
+        bound
+            .map(|_| ())
+            .ok_or_else(|| sqlx::Error::Configuration(Box::new(ConnectionFailure::InvalidSchema)))
     }
 }
 
