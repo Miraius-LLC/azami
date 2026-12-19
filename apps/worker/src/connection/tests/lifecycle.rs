@@ -1,4 +1,5 @@
 use super::*;
+use crate::delivery::tests::append_fixture_field as field;
 use std::sync::Mutex;
 use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader};
 
@@ -14,11 +15,6 @@ enum Reply {
         succeeds: bool,
     },
     Deny,
-}
-
-fn field(message: &mut Vec<u8>, tag: u8, bytes: &[u8]) {
-    message.extend([tag, u8::try_from(bytes.len()).unwrap()]);
-    message.extend(bytes);
 }
 
 async fn fixture(script: Vec<Reply>) -> (Client, tokio::task::JoinHandle<()>) {
@@ -59,6 +55,7 @@ async fn fixture(script: Vec<Reply>) -> (Client, tokio::task::JoinHandle<()>) {
                         "worker.delivery-receipts",
                         "worker.delivery-offers",
                         "worker.delivery-input",
+                        "worker.delivery-reoffer",
                     ] {
                         field(&mut peer, 26, capability.as_bytes());
                     }
