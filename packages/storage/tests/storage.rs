@@ -686,7 +686,7 @@ async fn baseline_commands_reject_missing_ranges_even_for_one_event() {
             .unwrap();
     }
 
-    // Reuse an Event ID without a corresponding recorded command range.
+    // Model Events whose Command ID has no recorded range.
     let mut connection = sqlx::SqliteConnection::connect(&url).await.unwrap();
     sqlx::query("UPDATE azami_ledger_events SET command_id = 'legacy' WHERE event_id = 'original'")
         .execute(&mut connection)
