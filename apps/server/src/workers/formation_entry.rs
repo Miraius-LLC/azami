@@ -2931,16 +2931,15 @@ mod tests {
                 &binding.node_id,
                 generation,
                 WorkerResources::default(),
-                [
-                    azami_protocol::WORKER_OBSERVATIONS_CAPABILITY,
-                    azami_protocol::WORKER_OWNED_OBSERVATIONS_CAPABILITY,
-                    azami_protocol::WORKER_DELIVERY_OFFERS_CAPABILITY,
-                    azami_protocol::WORKER_DELIVERY_INPUT_CAPABILITY,
-                    azami_protocol::WORKER_DELIVERY_REOFFER_CAPABILITY,
-                ]
-                .into_iter()
-                .map(str::to_owned)
-                .collect(),
+                azami_protocol::WORKER_NATIVE_INPUT_CAPABILITIES
+                    .iter()
+                    .copied()
+                    .chain([
+                        azami_protocol::WORKER_OBSERVATIONS_CAPABILITY,
+                        azami_protocol::WORKER_OWNED_OBSERVATIONS_CAPABILITY,
+                    ])
+                    .map(str::to_owned)
+                    .collect(),
             );
             transport
                 .connections
