@@ -134,9 +134,17 @@ impl WorkerTransport {
                     (guard, checked)
                 },
             )
-            .await
-            .map_err(rebind_error)?;
-        Ok(outcome(result))
+            .await;
+        match result {
+            Ok(result) => Ok(outcome(result)),
+            Err(LedgerError::SeatBindingChanged)
+                if current_revision().as_ref() != Some(&revision) =>
+            {
+                Ok(response(Outcome::DestinationPending))
+            }
+            Err(LedgerError::SeatBindingChanged) => Ok(response(Outcome::NoPlacement)),
+            Err(error) => Err(rebind_error(error)),
+        }
     }
 }
 
