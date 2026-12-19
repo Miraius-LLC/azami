@@ -536,10 +536,12 @@ and diagnostics. The `completion` command, `doctor`, and the setup flag
   and links human preparation through `azami help setup`. Check planned commands only when implemented.
 - Check that the distribution supplies one `azami` executable with `server` and `worker` subcommands. Verify the web UI entry point when it ships.
 - Exercise each declared failure kind, checking the enum code, retry safety, next commands, and exit code.
-- Compare a failing check with timeout and resource exhaustion, and verify retries reuse the candidate and work item.
-- Submit heavy work beyond a node's concurrency limit and verify the server queues the excess.
 - Parse JSON-mode output for representative success and failure cases.
-- Check the clap definitions for secret-bearing argv fields and exercise both stdin and environment token input.
+- Check the clap definitions for secret-bearing arguments. Verify that
+  retired stdin token options are rejected and that enrollment and Operator
+  commands refuse `AZAMI_TOKEN` with either a nonempty or an empty value.
+  Exercise live approval-code enrollment and confirm that subsequent commands
+  use the saved credential for the selected origin.
 - Verify configuration precedence and origin reporting with fixtures for all registered configuration layers and check the location reported for an unknown TOML key.
 - Exercise each install target and verify that ordinary plugin installation preserves the explicit enablement step.
 - Check manifest fixtures for required declarations, filter policies, and the bundled plugins' hook contract.

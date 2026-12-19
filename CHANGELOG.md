@@ -8,7 +8,8 @@
 
 - **Upgrade the Server, Workers, and CLI together.** Start v0.0.3 on a fresh SQLite or PostgreSQL Ledger. The Server checks the baseline, migration checksums, and schema before accepting an existing Ledger and refuses pre-baseline Ledgers without changing them. Keep the prior database, build, and configuration together for access or rollback. See the [cutover guide](docs/operations/upgrade-v0-0-3.md).
 - **Enroll with live approval codes over HTTPS.** Use [setup or the standalone registration commands](docs/getting-started.md#register-with-a-live-approval-code) for Operator access, Worker access, or both. Requests that include Operator access require a Server administrator. Enrolled Operators can approve Worker-only requests. Ordinary commands use credentials saved for the selected Server. Approval codes replace Worker pairing and static credentials. You no longer enter or save an Operator token by hand. If `AZAMI_TOKEN` is set, even to an empty value, Operator and enrollment commands reject it with `legacy_operator_token_configured`. Unset it in the new profile.
-- **Use matching builds for active work.** When an older Server or Worker lacks a required operation or Delivery capability, The CLI reports unsupported commands with a typed incompatibility error such as `client_protocol_incompatible`. When a Worker cannot deliver safely, the Server records why Delivery is waiting. Seated commands and automatic input require the current interfaces.
+- **Explain when an older Server cannot run a command.** The CLI reports a typed incompatibility error such as `client_protocol_incompatible` when the Server lacks the required command support.
+- **Explain why Delivery is waiting for Worker support.** When the Server defers Delivery because a Worker lacks a required capability, it records the reason.
 
 ### Progress
 
@@ -35,7 +36,7 @@
 
 ### Improvements
 
-- **Check pending Tasks before switching Claude Code conversations.** In a stock Claude Code pane, let Member commands finish before `/clear` or `/resume`. Pending input can miss the intended conversation or arrive if you return to the original one. The seat can briefly show the earlier conversation, and a missing Receipt does not establish that input was never sent. See [the checks for each role and how to reconcile an uncertain Result](docs/seated-run-commands.md#switching-claude-code-conversations).
+- **Check pending Tasks before switching Claude Code conversations.** In a stock Claude Code pane, let Member commands finish before `/clear` or `/resume`. Pending input can miss the intended conversation or arrive if you return to the original one. After a switch, `member show` can still display the earlier seat. The display alone cannot confirm which conversation Claude Code has selected. A missing Receipt does not establish that input was never sent. See [the checks for each role and how to reconcile an uncertain Result](docs/seated-run-commands.md#switching-claude-code-conversations).
 - **Restart a Worker when a child still holds its Receipt lock descriptor.** The old Worker releases its lock after cleaning up the Receipt socket, so a surviving child does not keep the replacement Worker from starting.
 - **Identify overlong Worker receipt socket paths.** Claude Code-only setup and attempts to start, restart, or enable a managed Worker report `worker_receipt_socket_path_too_long` with the path and how to shorten it. `worker status` still shows the service state.
 - **Retry after a Delivery input lease refusal**: `delivery_input_lease_active` is retry-safe and reports about how many seconds to wait before running the same command again.
