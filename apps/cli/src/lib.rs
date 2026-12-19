@@ -148,7 +148,7 @@ pub enum Command {
         action: formation::RunSubcommand,
     },
     /// Launch an interactive agent in this terminal.
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     Agent {
         #[command(subcommand)]
         action: AgentCommand,
@@ -202,17 +202,19 @@ pub enum Command {
     HerdrPickerPopup,
 }
 
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
 #[derive(Subcommand)]
 pub enum AgentCommand {
-    /// Launch Claude Code under Azami in this terminal.
+    /// Launch an interactive agent under Azami in this terminal.
     Run { runtime: ManagedAgentRuntime },
 }
 
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
 #[derive(Clone, Copy, clap::ValueEnum)]
 pub enum ManagedAgentRuntime {
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     Claude,
+    Codex,
 }
 
 #[derive(Subcommand)]

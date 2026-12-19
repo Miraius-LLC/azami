@@ -11,11 +11,11 @@ azami-plugin.workspace = true
 tracing.workspace = true
 
 [target.'cfg(unix)'.dependencies]
-rustix = { version = "1", features = ["fs", "net"] }
+rustix = { version = "1", features = ["fs", "net", "process"] }
 serde.workspace = true
 serde_json = "1"
 thiserror = "2"
-tokio = { workspace = true, features = ["io-util"] }
+tokio = { workspace = true, features = ["io-util", "sync"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 nix = { version = "0.32", features = ["socket", "user"] }
@@ -24,7 +24,7 @@ sysinfo = { version = "0.40.5", default-features = false, features = ["system"] 
 
 [target.'cfg(unix)'.dev-dependencies]
 tempfile = "3"
-tokio = { workspace = true, features = ["test-util"] }
+tokio = { workspace = true, features = ["process", "test-util"] }
 
 [lints]
 workspace = true

@@ -369,6 +369,8 @@ impl WorkerTransport {
             .await?;
         if changed {
             let _observations = self.connections.create_observations.write().await;
+            let gate = self.connections.authorization_gate(node);
+            let _gate = gate.lock().await;
             self.connections.revoke(node);
         }
         Ok(changed)
@@ -388,6 +390,8 @@ impl WorkerTransport {
             .await?;
         if changed {
             let _observations = self.connections.create_observations.write().await;
+            let gate = self.connections.authorization_gate(node);
+            let _gate = gate.lock().await;
             self.connections.revoke(node);
         }
         Ok(changed)
@@ -606,6 +610,7 @@ fn worker_peer(
     let mut capabilities = vec![
         WORKER_CONNECTION_CAPABILITY.to_owned(),
         WORKER_OBSERVATIONS_CAPABILITY.to_owned(),
+        azami_protocol::WORKER_OWNED_OBSERVATIONS_CAPABILITY.to_owned(),
         azami_protocol::WORKER_OBSERVATION_CONTINUITY_CAPABILITY.to_owned(),
         PICKER_VIEW_CAPABILITY.to_owned(),
         azami_protocol::ENROLLED_TEAM_CREATE_CAPABILITY.to_owned(),
@@ -739,6 +744,8 @@ impl HandshakeService for WorkerTransport {
             }
             let generation = random_identifier()?;
             let _observations = self.connections.create_observations.write().await;
+            let gate = self.connections.authorization_gate(&node_id);
+            let guard = gate.lock().await;
             let _ready = self.worker_connection_phase()?;
             self.connections.connect_generation(
                 &node_id,
@@ -748,6 +755,7 @@ impl HandshakeService for WorkerTransport {
                 capabilities,
             );
             drop(_ready);
+            drop(guard);
             drop(_observations);
             drop(_admission);
 
@@ -1165,6 +1173,8 @@ impl WorkerService for WorkerTransport {
         let _admission = self.admission.lock().await;
         let node = self.authenticate(&ctx).await?;
         let _observations = self.connections.create_observations.write().await;
+        let gate = self.connections.authorization_gate(&node);
+        let _gate = gate.lock().await;
         Response::ok(
             self.connections
                 .report_observations(&node, request.to_owned_message())?,

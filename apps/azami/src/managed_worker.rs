@@ -41,6 +41,7 @@ mod tests;
 
 pub(crate) const CHILD_TOKEN: &str = "AZAMI_MANAGED_WORKER_CHILD_TOKEN";
 const CHILD_SOCKET: &str = "AZAMI_MANAGED_WORKER_CHILD_SOCKET";
+const CHILD_INSTALLED_IMAGE: &str = "AZAMI_MANAGED_WORKER_INSTALLED_IMAGE";
 const CHILD_ADMISSION_STATUS: &str = "AZAMI_MANAGED_WORKER_ADMISSION_STATUS";
 const CHILD_REPLACEMENT: &str = "AZAMI_MANAGED_WORKER_REPLACEMENT";
 const CHILD_PROTOCOL: &str = "AZAMI_MANAGED_WORKER_CHILD_PROTOCOL";
@@ -512,6 +513,10 @@ impl<In> Drop for Link<In> {
 
 pub(crate) fn fingerprint(path: &Path) -> io::Result<String> {
     let mut file = std::fs::File::open(path)?;
+    fingerprint_file(&mut file)
+}
+
+fn fingerprint_file(file: &mut std::fs::File) -> io::Result<String> {
     if !file.metadata()?.is_file() {
         return Err(io::ErrorKind::InvalidInput.into());
     }
@@ -757,6 +762,7 @@ async fn spawn_child(
         .env(CHILD_TOKEN, &token)
         .env(CHILD_PROTOCOL, image.protocol_version.to_string())
         .env(CHILD_SOCKET, &control.path)
+        .env(CHILD_INSTALLED_IMAGE, &plan.executable)
         .env(CHILD_ADMISSION_STATUS, "1")
         .env(CHILD_REPLACEMENT, if replacing { "1" } else { "0" })
         .stdin(Stdio::null());
@@ -1633,11 +1639,20 @@ async fn serve_host(
     Ok(())
 }
 
-pub(crate) async fn run_child(
+pub(crate) async fn run_child<R>(
     token: String,
     client: &Client,
     timing: WorkerTiming,
-    provider: Arc<dyn WorkerHost>,
+    (provider, start_owned): (
+        Arc<azami_plugin_herdr::HerdrWorkerHost>,
+        impl FnOnce(
+            &Path,
+            &std::fs::File,
+            Arc<azami_plugin_herdr::HerdrWorkerHost>,
+            Client,
+            watch::Receiver<Option<azami_client::ConnectedWorker>>,
+        ) -> R,
+    ),
     (shutdown, observe): (
         impl Future<Output = ()>,
         impl Fn(azami_worker::WorkerLifecycle),
@@ -1649,21 +1664,42 @@ pub(crate) async fn run_child(
     ) -> Result<(), ClientError>,
 ) -> Result<(), Error> {
     let version = child_version(std::env::var_os(CHILD_PROTOCOL).as_deref())?;
-    let path = std::env::var_os(CHILD_SOCKET).ok_or(Error::Protocol)?;
-    let mut stream = UnixStream::connect(path).await?;
+    let path = PathBuf::from(std::env::var_os(CHILD_SOCKET).ok_or(Error::Protocol)?);
+    let mut stream = UnixStream::connect(&path).await?;
     if !same_user(&stream) {
         return Err(Error::Protocol);
     }
+    let image = fingerprint(&std::env::current_exe()?)?;
     send(
         &mut stream,
         &Hello {
             version,
             token,
-            fingerprint: fingerprint(&std::env::current_exe()?)?,
+            fingerprint: image.clone(),
         },
     )
     .await?;
     let link = Link::new(stream);
+    let (active, generation) = watch::channel(None);
+    // The managed host waits for the previous delivery child to exit before
+    // spawning its replacement. Its receipt lock also excludes foreground
+    // Workers from this directory.
+    let _owned = std::env::var_os(CHILD_INSTALLED_IMAGE)
+        .and_then(|path| std::fs::File::open(path).ok())
+        .and_then(|mut installed| {
+            fingerprint_file(&mut installed)
+                .is_ok_and(|current| current == image)
+                .then_some(installed)
+        })
+        .map(|installed| {
+            start_owned(
+                &path,
+                &installed,
+                Arc::clone(&provider),
+                client.clone(),
+                generation,
+            )
+        });
     let mut closed = link.closed.clone();
     let (ready, ready_receiver) = mpsc::channel(1);
     let (retire, retirements) = mpsc::channel(1);
@@ -1687,7 +1723,17 @@ pub(crate) async fn run_child(
                     _ = closed.wait_for(|closed| *closed) => {},
                 }
             },
-            observe,
+            |event| {
+                if matches!(
+                    event,
+                    azami_worker::WorkerLifecycle::Interrupted
+                        | azami_worker::WorkerLifecycle::Stopping
+                        | azami_worker::WorkerLifecycle::Failed
+                ) {
+                    active.send_replace(None);
+                }
+                observe(event);
+            },
         ),
         deliver,
         ManagedConnection {
@@ -1708,7 +1754,7 @@ pub(crate) async fn run_child(
                 version,
                 std::env::var_os(CHILD_REPLACEMENT).as_deref() == Some("1".as_ref()),
             ),
-            provider,
+            (provider, &active),
         )
         .await
     };
@@ -1725,7 +1771,10 @@ async fn child_bridge(
     origin: String,
     mut progress: Option<watch::Receiver<AdmissionProgress>>,
     (version, replacing): (u32, bool),
-    provider: Arc<dyn WorkerHost>,
+    (provider, active): (
+        Arc<dyn WorkerHost>,
+        &watch::Sender<Option<azami_client::ConnectedWorker>>,
+    ),
 ) -> Result<(), Error> {
     let mut uses = tokio::task::JoinSet::new();
     let mut worker: Option<azami_client::ConnectedWorker> = None;
@@ -1752,6 +1801,7 @@ async fn child_bridge(
             },
             next = ready.recv() => {
                 let Some(GenerationReady { worker: connection, open, opened }) = next else { return Ok(()); };
+                active.send_replace(None);
                 let generation = connection.generation().to_owned();
                 // The host requires retirement evidence only when opening a replacement child.
                 let retirement_ready = if replacing {
@@ -1854,6 +1904,7 @@ async fn child_bridge(
                     let exited = matches!(outcome, RetirementOutcome::Retired);
                     link.send(&FromChild::Retired { transition, outcome, refusal }).await?;
                     if exited {
+                        active.send_replace(None);
                         return Ok(());
                     }
                 }
@@ -1865,6 +1916,7 @@ async fn child_bridge(
                     }
                     timeout(START_BUDGET, opened).await.map_err(|_| Error::Timeout)?.map_err(|_| Error::Protocol)?;
                     link.send(&FromChild::Opened { generation }).await?;
+                    active.send_replace(Some(connection.clone()));
                     worker = Some(connection);
                 }
 

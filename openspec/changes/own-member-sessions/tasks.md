@@ -13,6 +13,58 @@
   children or live tool endpoint. Attempt a second conversation on the
   same launch and require exit and fresh seating to change conversations.
 
+### Codex launch evidence
+
+Codex CLI 0.179.0 returned a thread ID before the first prompt on macOS
+through `azami --json agent run codex` and on Windows 11 x64 through a
+direct App Server stdio probe as a standard user. Both used isolated
+configuration and counted zero connections to the loopback model
+endpoint. Two macOS launches returned distinct thread IDs and launch
+generations. The macOS foreground client also closed its direct Codex
+child after terminal EOF, `/exit`, and abrupt client termination before
+the first prompt. A protocol fixture exercises approval, refusal, and
+interruption for the current turn.
+
+The Azami executable built and returned an ID before input on
+Windows 11 x64 from an interactive standard-user logon at BelowNormal
+priority. No model connection was accepted. A stalled provider fixture
+and its child stopped after the Windows shutdown deadline and after
+forced termination of the foreground client. On macOS, an App Server
+`command/exec` probe started a local command and its child without a
+model turn. Both processes stopped on `/exit` and on forced termination
+of the foreground client. A separate provider fixture confirmed that
+the supervisor stopped the process group while provider stdin was
+blocked.
+
+An isolated macOS Codex App Server discovered two invocation-only stdio
+MCP fixture tools on the new thread before the first prompt. The fixture
+has no Member authority. The Server accepts typed ownership evidence
+from the authenticated Worker generation with the negotiated capability.
+It keeps the evidence out of legacy seating and Delivery.
+
+The Worker transport now carries typed evidence from its host's
+observation subscription. It removes the whole owned session from the
+wire report unless both peers negotiate ownership. A fixture publishes
+ownership for one pane, leaves the adjacent pane's session alone, and
+withdraws the owned session with the next ordered update.
+
+On Linux, an isolated Herdr 0.9.5 pane launched Codex CLI 0.179.0 via
+Azami against a loopback model endpoint and a disposable enrolled Server.
+The launcher confirmed both MCP tools and the Worker accepted the real
+adapter's connection before the first prompt. The Server observed the
+owned pane and withdrew the observation on exit. This passed with a
+foreground Worker and with the managed host and pinned delivery child.
+The managed run started the host directly using a private service
+definition. Both runs accepted zero model connections.
+
+The isolated macOS foreground Worker also passed the pre-prompt
+connection, observation and withdrawal check with zero model
+connections. This trial did not load a managed LaunchAgent.
+
+Windows terminal interaction and approval, turn-driven descendant
+cleanup, Windows owned observation, and ACP remain to be qualified. A
+full Task-to-Result cycle in a real provider pane remains to be qualified.
+
 ## 2. Integrate seating and authorization
 
 - [ ] 2.1 Connect the verified owner to Worker observation and picker.

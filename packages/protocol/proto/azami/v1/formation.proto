@@ -541,6 +541,21 @@ message ObservedSession {
 
   // Opaque launch identity for an independently verified Claude foreground.
   optional string foreground_launch = 5;
+
+  // Sent only by a Worker that verified the owner, pane and live tool channel.
+  OwnedLaunchObservation owned_launch = 6;
+}
+
+message OwnedLaunchObservation {
+  // Fresh identity of the launcher. The provider's native ID stays local.
+  string launch_id = 1;
+  OwnedLaunchProvider provider = 2;
+}
+
+enum OwnedLaunchProvider {
+  OWNED_LAUNCH_PROVIDER_UNSPECIFIED = 0;
+  OWNED_LAUNCH_PROVIDER_CODEX = 1;
+  OWNED_LAUNCH_PROVIDER_ANTIGRAVITY = 2;
 }
 
 message ObservationContinuityLost {
@@ -1571,6 +1586,9 @@ message PrepareFormationEntryRequest {
   bool reconcile_only = 9;
   optional string team_name = 10;
   PrepareTeamMessage message_write = 11;
+  // Exact authorized selection for the current owned launch.
+  FormationEntryActor owned_actor = 12;
+  string owned_generation = 13;
   bool operator_message = 23;
 }
 

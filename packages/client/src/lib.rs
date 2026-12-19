@@ -31,16 +31,17 @@ pub use azami_protocol::azami::v1::{
     ListAssignmentReportsRequest, ListAssignmentReportsResponse, ListMemberPanesRequest,
     ListMemberPanesResponse, MemberCredentialBinding, MemberCredentialRevision, MemberPane,
     ObservationContinuityLost, ObservationContinuityReason, ObservationFreshness,
-    ObservationSnapshot, ObservedPane, ObservedSession, PickerPaneObservation, PickerSeat,
-    PickerSeating, ReadInboxRequest, ReadInboxResponse, ReadPickerViewRequest,
-    ReadPickerViewResponse, ReadRunStatusRequest, ReadRunStatusResponse, ReceiptSource,
-    ReceiptStage, RecordDeliveryReceiptRequest, RenameTeamRequest, RenameTeamResponse,
-    ReportDeliveryDeferralRequest, ReportDeliveryRecoveryRequest, ReportKind, SeatAdd, SeatReseat,
-    SeatTarget, SeatTransfer, SeatVacate, SeatingChange, SeatingIssue, SeatingIssueReason,
-    SeatingRecoveryAction, StartRunRequest, StartRunResponse, SubmitReportRequest,
-    SubmitReportResponse, TaskCreateDeliveryStatus, WorkerCreateSource, WorkerHandshake,
-    WorkerResources, report_observations_request::Report as WorkerObservationReport,
-    seating_change, worker_retirement::Action as WorkerRetirementAction,
+    ObservationSnapshot, ObservedPane, ObservedSession, OwnedLaunchObservation,
+    OwnedLaunchProvider, PickerPaneObservation, PickerSeat, PickerSeating, ReadInboxRequest,
+    ReadInboxResponse, ReadPickerViewRequest, ReadPickerViewResponse, ReadRunStatusRequest,
+    ReadRunStatusResponse, ReceiptSource, ReceiptStage, RecordDeliveryReceiptRequest,
+    RenameTeamRequest, RenameTeamResponse, ReportDeliveryDeferralRequest,
+    ReportDeliveryRecoveryRequest, ReportKind, SeatAdd, SeatReseat, SeatTarget, SeatTransfer,
+    SeatVacate, SeatingChange, SeatingIssue, SeatingIssueReason, SeatingRecoveryAction,
+    StartRunRequest, StartRunResponse, SubmitReportRequest, SubmitReportResponse,
+    TaskCreateDeliveryStatus, WorkerCreateSource, WorkerHandshake, WorkerResources,
+    report_observations_request::Report as WorkerObservationReport, seating_change,
+    worker_retirement::Action as WorkerRetirementAction,
 };
 use azami_protocol::azami::v1::{
     BeginDeliveryInputRequest, ExchangeMemberCredentialRequest, FormationServiceClient,
@@ -62,7 +63,7 @@ use azami_protocol::{
     WORKER_DELIVERY_INPUT_CAPABILITY, WORKER_DELIVERY_OFFERS_CAPABILITY,
     WORKER_DELIVERY_PAYLOAD_SIZE_CAPABILITY, WORKER_DELIVERY_RECEIPTS_CAPABILITY,
     WORKER_DELIVERY_REOFFER_CAPABILITY, WORKER_OBSERVATIONS_CAPABILITY,
-    WORKER_RETIREMENT_CAPABILITY,
+    WORKER_OWNED_OBSERVATIONS_CAPABILITY, WORKER_RETIREMENT_CAPABILITY,
 };
 pub use azami_protocol::{start_run_id, valid_coordinator_guide_team_id};
 use base64::{
@@ -639,6 +640,7 @@ pub struct Client {
     delivery_offers: bool,
     worker_display_name: Option<String>,
     coordinator_guides: bool,
+    owned_observations: bool,
 }
 
 /// A negotiated, read-only report channel for one verified Member binding.
@@ -787,6 +789,7 @@ pub struct ConnectedWorker {
     observations_supported: bool,
     continuation_supported: bool,
     observation_continuity_supported: bool,
+    owned_observations_supported: bool,
     receipts_supported: bool,
     late_receipts_supported: bool,
     delivery_input_supported: bool,
@@ -962,7 +965,34 @@ pub enum WorkerObservationOutcome {
     SnapshotRequired,
 }
 
+fn filter_worker_observations(
+    report: &mut WorkerObservationReport,
+    continuity_supported: bool,
+    owned_supported: bool,
+) {
+    let filter = |pane: &mut ObservedPane| {
+        if pane.session.as_option().is_some_and(|session| {
+            (!continuity_supported && session.continuity_only)
+                || (!owned_supported
+                    && (session.owned_launch.as_option().is_some()
+                        || session.session_id.starts_with("owned:")))
+        }) {
+            pane.session = None.into();
+        }
+    };
+    match report {
+        WorkerObservationReport::Snapshot(snapshot) => snapshot.panes.iter_mut().for_each(filter),
+        WorkerObservationReport::PaneUpdated(pane) => filter(pane),
+        _ => {}
+    }
+}
+
 impl ConnectedWorker {
+    /// Whether both peers negotiated the current owned-launch observations.
+    pub fn supports_owned_observations(&self) -> bool {
+        self.owned_observations_supported
+    }
+
     pub fn node_id(&self) -> &str {
         &self.node_id
     }
@@ -1056,24 +1086,11 @@ impl ConnectedWorker {
         if !self.supports_observations() {
             return Err(ClientError::ProtocolIncompatible);
         }
-        if !self.observation_continuity_supported {
-            let omit_continuity = |pane: &mut ObservedPane| {
-                if pane
-                    .session
-                    .as_option()
-                    .is_some_and(|session| session.continuity_only)
-                {
-                    pane.session = None.into();
-                }
-            };
-            match &mut report {
-                WorkerObservationReport::Snapshot(snapshot) => {
-                    snapshot.panes.iter_mut().for_each(omit_continuity);
-                }
-                WorkerObservationReport::PaneUpdated(pane) => omit_continuity(pane),
-                _ => {}
-            }
-        }
+        filter_worker_observations(
+            &mut report,
+            self.observation_continuity_supported,
+            self.owned_observations_supported,
+        );
         let request = ReportObservationsRequest {
             connection_generation: self.generation.clone(),
             sequence,
@@ -1564,6 +1581,7 @@ impl Client {
             delivery_offers: false,
             worker_display_name: None,
             coordinator_guides: false,
+            owned_observations: false,
         })
     }
 
@@ -1816,6 +1834,13 @@ impl Client {
         self
     }
 
+    /// Offer owned observations for a Worker with a verifying local host.
+    #[must_use]
+    pub fn with_owned_observations(mut self, supported: bool) -> Self {
+        self.owned_observations = supported;
+        self
+    }
+
     /// Negotiate a generation and report this Worker's resources.
     pub async fn connect_worker(
         &self,
@@ -1895,6 +1920,11 @@ impl Client {
             report.display_name.clone_from(&self.worker_display_name);
         }
         let mut capabilities = optional_capabilities.to_vec();
+        let owned_observations = self.owned_observations
+            && optional_capabilities.contains(&WORKER_OBSERVATIONS_CAPABILITY);
+        if owned_observations {
+            capabilities.push(WORKER_OWNED_OBSERVATIONS_CAPABILITY);
+        }
         if self.delivery_offers {
             capabilities.push(WORKER_DELIVERY_OFFERS_CAPABILITY);
         }
@@ -1922,6 +1952,12 @@ impl Client {
             observation_continuity_supported: response.peer.capabilities.iter().any(|capability| {
                 capability == azami_protocol::WORKER_OBSERVATION_CONTINUITY_CAPABILITY
             }),
+            owned_observations_supported: owned_observations
+                && response
+                    .peer
+                    .capabilities
+                    .iter()
+                    .any(|capability| capability == WORKER_OWNED_OBSERVATIONS_CAPABILITY),
             observations_supported: optional_capabilities.contains(&WORKER_OBSERVATIONS_CAPABILITY)
                 && response
                     .peer

@@ -294,7 +294,7 @@ async fn team_show_requires_a_fresh_proof_during_worker_replacement() {
         let after_snapshot = proof(prepare().await);
 
         let connections = &fixture.transport.connections;
-        connections.disconnect("node", "generation");
+        connections.request_disconnect("node", "generation");
         connections.connect(
             "node",
             "replacement",

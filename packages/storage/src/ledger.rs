@@ -3066,6 +3066,7 @@ async fn append_command_with_admission(
 
     // Serialize command lookup, validation, and insertion with every ledger writer.
     let mut transaction = storage.begin_ledger_write().await?;
+    let mut commit_guard = None;
     let outcome = async {
         if let Some(admission) = &admission {
             admit_member_write_in_transaction(&mut transaction, admission).await?;
@@ -3082,7 +3083,13 @@ async fn append_command_with_admission(
             confirm_connection()?;
         }
         if let Some(admission) = &admission {
-            (admission.confirm_live)()?;
+            if let Some(gate) = &admission.commit_gate {
+                let guard = gate.clone().lock_owned().await;
+                (admission.confirm_live)()?;
+                commit_guard = Some(guard);
+            } else {
+                (admission.confirm_live)()?;
+            }
         }
         Ok(result)
     }
@@ -3103,7 +3110,31 @@ async fn append_command_with_admission(
         Err(error) => Err(error),
     };
     if let Some(admission) = admission {
-        let completion = transaction.0.complete(outcome.is_ok()).await;
+        let commit = outcome.is_ok();
+        let completion = if let Some(guard) = commit_guard {
+            // Dropping an HTTP response must not release the Node gate while
+            // the database can still commit this Result.
+            #[cfg(feature = "test-fixtures")]
+            let pause = storage
+                .pause_owned_commit
+                .lock()
+                .expect("owned commit fixture")
+                .take();
+            tokio::spawn(async move {
+                let _guard = guard;
+                let completion = transaction.0.complete(commit).await;
+                #[cfg(feature = "test-fixtures")]
+                if let Some((complete, resume)) = pause {
+                    let _ = complete.send(());
+                    let _ = resume.await;
+                }
+                completion
+            })
+            .await
+            .unwrap_or(Err(LedgerError::Write))
+        } else {
+            transaction.0.complete(commit).await
+        };
         #[cfg(feature = "test-fixtures")]
         let completion = if completion.is_ok()
             && outcome.as_ref().is_ok_and(|(_, replayed)| !replayed)

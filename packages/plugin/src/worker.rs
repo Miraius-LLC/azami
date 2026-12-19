@@ -79,6 +79,11 @@ pub trait WorkerHost: Send + Sync {
     /// Start a new subscription with its initial snapshot.
     fn observe(&self) -> HostFuture<'_, Result<ObservationSubscription, HostUnavailable>>;
 
+    /// Whether this host verifies the local owner, pane, logon and tool channel.
+    fn supports_owned_observations(&self) -> bool {
+        false
+    }
+
     /// Observe one target for ordinary Member authorization.
     fn member_binding_at<'a>(
         &'a self,
@@ -236,6 +241,10 @@ pub trait WorkerHost: Send + Sync {
 impl<T: WorkerHost + ?Sized> WorkerHost for std::sync::Arc<T> {
     fn observe(&self) -> HostFuture<'_, Result<ObservationSubscription, HostUnavailable>> {
         (**self).observe()
+    }
+
+    fn supports_owned_observations(&self) -> bool {
+        (**self).supports_owned_observations()
     }
 
     fn member_binding_at<'a>(
@@ -493,6 +502,12 @@ pub struct ObservationSubscription {
 
 /// Updates ordered within a single subscription.
 pub trait ObservationUpdates: Send {
+    /// Ownership verified for this exact pane by this subscription.
+    /// EOF or loss of the verified channel must cause an ordered change.
+    fn owned_launch(&self, _target: &TargetId) -> Option<OwnedLaunch> {
+        None
+    }
+
     /// Whether the last reported session at this pane only supports existing placement.
     fn continuity_only(&self, _target: &TargetId) -> bool {
         false
@@ -506,6 +521,18 @@ pub trait ObservationUpdates: Send {
     /// Return the next change. Loss of continuity ends this subscription
     /// and the caller must obtain a fresh snapshot.
     fn next(&mut self) -> HostFuture<'_, Result<ObservationChange, ContinuityLost>>;
+}
+
+/// An owned launch observed independently of terminal session labels.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct OwnedLaunch {
+    pub provider: OwnedLaunchProvider,
+    pub id: [u8; 16],
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum OwnedLaunchProvider {
+    Codex,
 }
 
 /// An initial view of the host's panes.

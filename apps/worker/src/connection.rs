@@ -456,9 +456,15 @@ async fn run_connections(
                 ));
             }
             let reports_observations = host.is_some() || reports.is_some();
+            let reports_owned = host
+                .as_ref()
+                .is_some_and(|host| host.supports_owned_observations())
+                || reports
+                    .as_ref()
+                    .is_some_and(ObservationReports::supports_owned_observations);
+            let client = client.clone().with_owned_observations(reports_owned);
             let worker = if input_gate_enabled {
                 client
-                    .clone()
                     .with_coordinator_guides()
                     .connect_input_worker(report.clone(), reports_observations)
                     .await?
