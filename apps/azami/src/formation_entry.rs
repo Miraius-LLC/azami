@@ -1333,7 +1333,7 @@ pub(super) async fn wait_reader(
     expected_placement: Option<&str>,
     wait_deadline: Instant,
     checkpoint: &mut Option<std::io::Result<super::open_wait_checkpoint::Checkpoint>>,
-) -> Result<Option<(MemberArgs, azami_client::formation_entry::ReportWaitStart)>, Failure> {
+) -> Result<(MemberArgs, azami_client::formation_entry::ReportWaitStart), Failure> {
     let open = args.tasks.is_empty();
     let first = open && expected_placement.is_none();
     let mut selected = args.actor.clone();
@@ -1348,14 +1348,9 @@ pub(super) async fn wait_reader(
             } else {
                 Intent::TaskWait { tasks: &targets }
             };
-            let Some(prepared) = prepare(&selected, intent, None, false, binding, deadline).await?
-            else {
-                return if pinned.is_some() || expected_placement.is_some() {
-                    Err(incompatible())
-                } else {
-                    Ok(None)
-                };
-            };
+            let prepared = prepare(&selected, intent, None, false, binding, deadline)
+                .await?
+                .ok_or_else(incompatible)?;
             let current = actor(&prepared)?;
             // The first Prepare resolves short selectors. Every reprepare
             // sends and checks the already pinned canonical targets.
@@ -1420,16 +1415,12 @@ pub(super) async fn wait_reader(
             prepared
                 .start_report_reader(expected_placement, request)
                 .await
-                .map(Some)
                 .map_err(Failure::MemberConnection)
         }
         .await
         .map_err(|error| task_wait_preparation_failure(error, wait_deadline));
         match attempt {
-            Ok(start) => return Ok(start.map(|start| (selected, start))),
-            Err(Failure::MemberConnection(ClientError::ProtocolIncompatible)) if open => {
-                return Err(Failure::OpenTaskWaitUnsupported);
-            }
+            Ok(start) => return Ok((selected, start)),
             Err(Failure::MemberConnection(error))
                 if open && error.code() == "run_actor_required" =>
             {

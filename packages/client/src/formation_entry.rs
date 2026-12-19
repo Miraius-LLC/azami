@@ -153,6 +153,8 @@ impl Client {
                                 | Route::TaskCancel
                                 | Route::TeamRename
                                 | Route::TeamClose
+                                | Route::TaskWait
+                                | Route::TaskWaitOpen
                         )
                     ) =>
             {
@@ -182,8 +184,10 @@ impl Client {
                 }
                 return Err(ClientError::ProtocolIncompatible);
             }
+            // An earlier shared peer used this refusal for the unknown wait route.
+            // Keep the typed failure without changing the requested wait mode.
             Err(error)
-                if request.route.to_i32() == i32::from(Route::TaskWaitOpen as u8)
+                if route == Some(Route::TaskWaitOpen)
                     && error.code == ErrorCode::InvalidArgument
                     && error.message.as_deref() == Some("Invalid Formation command scope") =>
             {
