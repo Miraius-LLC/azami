@@ -406,6 +406,48 @@ mod tests {
                 };
                 assert!(!compact.contains(marker), "{compact}");
                 assert!(help.contains(marker), "{help}");
+                if object == "task" {
+                    let (_, details) = help.split_once(marker).unwrap();
+                    let guidance = match language {
+                        Language::English => [
+                            "list shows the Team's open Tasks",
+                            "wait without Task IDs watches all of them",
+                            "Close and cancel require explicit Task IDs.",
+                        ],
+                        Language::Japanese => [
+                            "list は Team の未完了 Task を表示",
+                            "wait は Task ID を省くとその全件を待ちます",
+                            "close、cancel の Task ID は明示してください",
+                        ],
+                    };
+                    for sentence in guidance {
+                        assert!(details.contains(sentence), "{help}");
+                    }
+                    for obsolete in [
+                        "wait, close and cancel require explicit Tasks",
+                        "wait、close、cancel の Task は明示してください",
+                    ] {
+                        assert!(!details.contains(obsolete), "{help}");
+                    }
+                    let example: Vec<_> = details
+                        .lines()
+                        .map(str::trim)
+                        .filter(|line| line.starts_with("azami task "))
+                        .collect();
+                    assert_eq!(
+                        example,
+                        [
+                            "azami task list --team TEAM",
+                            "azami task read TASK --team TEAM"
+                        ],
+                        "{help}"
+                    );
+                    for invocation in example {
+                        root.clone()
+                            .try_get_matches_from(invocation.split_whitespace())
+                            .unwrap();
+                    }
+                }
                 let positions: Vec<_> = verbs
                     .iter()
                     .map(|verb| {

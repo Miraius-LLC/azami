@@ -46,9 +46,6 @@ The [release roadmap](docs/roadmap/v0-0-3.md) gives the scope and order.
   all CLIs have upgraded to N, remove the legacy target formats in N+1.
   Verify that successful recoveries can still be reconciled by Command ID.
   Follow [ADR 0003](docs/adr/0003-protocol-transport-and-auth.md#rpc-and-request-retirement).
-- [ ] Allow more commands to infer an omitted target when only one
-  authorized target fits the command, such as your own seat, the latest
-  item, or the only open item.
 - [ ] Revisit automatic seat moves for Claude Code background sessions when
   a provider can prove their terminal attachment.
 - [ ] Restart an exited Codex pane from outside. Close when Codex matches
