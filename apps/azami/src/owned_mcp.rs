@@ -613,7 +613,7 @@ pub(crate) struct Launch {
 #[cfg(unix)]
 impl Launch {
     pub(crate) async fn from_environment() -> std::io::Result<Option<Self>> {
-        use std::{io, os::unix::fs::MetadataExt as _};
+        use std::io;
         let Ok(pane) = std::env::var("HERDR_PANE_ID") else {
             return Ok(None);
         };
@@ -624,15 +624,16 @@ impl Launch {
         else {
             return Ok(None);
         };
+        let Some(executable) = azami_cli::skills::executable_on_path("codex") else {
+            return Ok(None);
+        };
+        let Some((executable, image)) = native_image(&executable) else {
+            return Ok(None);
+        };
         let endpoint = receipt.with_file_name("owned.sock");
         let Some(epoch) = supported_epoch(&endpoint).await else {
             return Ok(None);
         };
-        let Some(executable) = azami_cli::skills::executable_on_path("codex") else {
-            return Ok(None);
-        };
-        let executable = executable.canonicalize()?;
-        let metadata = executable.metadata()?;
         let mut reference = zeroize::Zeroizing::new([0_u8; 32]);
         getrandom::fill(&mut *reference).map_err(|_| io::ErrorKind::Other)?;
         Ok(Some(Self {
@@ -641,7 +642,7 @@ impl Launch {
             pane,
             epoch,
             executable,
-            image: (metadata.dev(), metadata.ino()),
+            image,
         }))
     }
 
@@ -672,6 +673,34 @@ impl Launch {
         acknowledged(&mut worker).await?;
         Ok(worker)
     }
+}
+
+#[cfg(unix)]
+fn native_image(path: &std::path::Path) -> Option<(std::path::PathBuf, (u64, u64))> {
+    use std::{io::Read as _, os::unix::fs::MetadataExt as _};
+
+    let executable = path.canonicalize().ok()?;
+    let mut file = std::fs::File::open(&executable).ok()?;
+    let metadata = file.metadata().ok()?;
+    let mut magic = [0; 4];
+    file.read_exact(&mut magic).ok()?;
+    // Script interpreters and wrappers can select their own program at exec.
+    // Only offer a native candidate; the Worker verifies the launched image.
+    #[cfg(target_os = "linux")]
+    let native = &magic == b"\x7fELF";
+    #[cfg(target_os = "macos")]
+    let native = matches!(
+        u32::from_be_bytes(magic),
+        0xfeed_face
+            | 0xcefa_edfe
+            | 0xfeed_facf
+            | 0xcffa_edfe
+            | 0xcafe_babe
+            | 0xbeba_feca
+            | 0xcafe_babf
+            | 0xbfba_feca
+    );
+    (native && metadata.is_file()).then_some((executable, (metadata.dev(), metadata.ino())))
 }
 
 #[cfg(unix)]
@@ -707,6 +736,21 @@ pub(crate) fn configure_codex(command: &mut tokio::process::Command) -> std::io:
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn direct_native_binary_has_the_identity_of_its_canonical_image() {
+        use std::os::unix::fs::{MetadataExt as _, symlink};
+
+        let root = tempfile::tempdir().unwrap();
+        let link = root.path().join("codex");
+        let executable = std::env::current_exe().unwrap().canonicalize().unwrap();
+        symlink(&executable, &link).unwrap();
+        let metadata = executable.metadata().unwrap();
+        assert_eq!(
+            native_image(&link),
+            Some((executable, (metadata.dev(), metadata.ino())))
+        );
+    }
 
     #[tokio::test]
     async fn an_existing_socket_must_confirm_a_negotiated_generation() {
