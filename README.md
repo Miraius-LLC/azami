@@ -34,11 +34,11 @@ reusable Formation file defines team roles and work defaults.
 Seat agents on several machines in one Formation Team. A coordinator can
 assign work to Members on other machines and read their Reports from the
 same Team. The server stores Team history in SQLite or PostgreSQL. To add a
-machine, enroll and connect a Worker. Each Worker delivers Messages to
-agent panes on its own machine.
+machine, enroll and connect a Worker. On eligible routes, the Worker
+delivers Messages to local agent panes.
 
-<img src="./docs/assets/readme/formation-topology-light.svg#gh-light-mode-only" alt="One central Azami server keeps a shared history for a coordinator and Members on separate machines. Each machine has a Worker that connects over direct TLS and delivers Messages to local agent panes." width="840">
-<img src="./docs/assets/readme/formation-topology-dark.svg#gh-dark-mode-only" alt="One central Azami server keeps a shared history for a coordinator and Members on separate machines. Each machine has a Worker that connects over direct TLS and delivers Messages to local agent panes." width="840">
+<img src="./docs/assets/readme/formation-topology-light.svg#gh-light-mode-only" alt="One central Azami server keeps a shared history for a coordinator and Members on separate machines. Each machine has a Worker that connects over direct TLS and delivers Messages to eligible local agent panes." width="840">
+<img src="./docs/assets/readme/formation-topology-dark.svg#gh-dark-mode-only" alt="One central Azami server keeps a shared history for a coordinator and Members on separate machines. Each machine has a Worker that connects over direct TLS and delivers Messages to eligible local agent panes." width="840">
 
 In one [two-machine trial](docs/experiments/formation/live-formation-with-server-replacement.md),
 both Workers reconnected after the server was replaced, and the
@@ -65,6 +65,11 @@ display alone cannot confirm the current conversation. Follow the
 [checks before switching conversations](docs/seated-run-commands.md#switching-claude-code-conversations).
 See the [v0.0.2 acceptance results](docs/release/v0-0-2.md#single-host-acceptance-results)
 for live Receipt and recovery evidence.
+
+On Windows 11 x64, an enrolled foreground Worker supports
+[manual Tasks in an owned Codex conversation](docs/architecture/agent-and-shell-integration.md#manual-tasks-in-an-owned-codex-conversation).
+A coordinator on Linux or macOS seats the Windows Member. The Member
+lists assigned Tasks and submits Results from the conversation.
 
 <img src="./docs/assets/readme/worker-machine-light.svg#gh-light-mode-only" alt="A Worker observes Herdr panes containing Claude Code and Codex Members and delivers Messages to eligible sessions. Agent hooks return turn-start evidence to the Worker." width="840">
 <img src="./docs/assets/readme/worker-machine-dark.svg#gh-dark-mode-only" alt="A Worker observes Herdr panes containing Claude Code and Codex Members and delivers Messages to eligible sessions. Agent hooks return turn-start evidence to the Worker." width="840">

@@ -3,7 +3,9 @@
 Use an [existing HTTPS server](#register-with-a-live-approval-code) or
 [try a local SQLite server](#try-a-local-sqlite-server). Both paths use
 `azami setup` to prepare the agent integrations and Herdr plugin before
-seating two Codex agents in Herdr.
+seating two Codex agents in Herdr on Linux or macOS. To add a Member from
+Windows 11 x64, follow the
+[manual Tasks guide for owned Codex](architecture/agent-and-shell-integration.md#manual-tasks-in-an-owned-codex-conversation).
 
 ## Before you start
 
