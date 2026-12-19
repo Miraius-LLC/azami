@@ -892,6 +892,12 @@ fn windows_native_client_and_combined_enrollment_selects_credential_manager() {
                         origin
                     );
                 }
+                let mismatch =
+                    azami_config::publish_user_config_if_current(&paths.config, None, || {
+                        panic!("configuration changed before publication");
+                    })
+                    .unwrap_err();
+                assert_eq!(mismatch.kind(), io::ErrorKind::WouldBlock);
                 check_native_client_trust(&origin);
                 slot.clear().unwrap();
                 assert!(load_pending(&slot).unwrap().is_none());
