@@ -46,7 +46,7 @@ pub struct ObservationReport {
 #[derive(Clone, Debug)]
 pub enum ObservationPayload {
     Snapshot(Vec<ObservedPane>),
-    PaneUpdated(ObservedPane),
+    PaneUpdated(Box<ObservedPane>),
     PaneRemoved(String),
     ContinuityLost(ContinuityLost),
 }
@@ -188,9 +188,7 @@ impl ObservationReports {
                         ..Default::default()
                     }))
                 }
-                ObservationPayload::PaneUpdated(pane) => {
-                    WorkerObservationReport::PaneUpdated(Box::new(pane))
-                }
+                ObservationPayload::PaneUpdated(pane) => WorkerObservationReport::PaneUpdated(pane),
                 ObservationPayload::PaneRemoved(id) => WorkerObservationReport::PaneRemovedId(id),
                 ObservationPayload::ContinuityLost(reason) => {
                     let reason = match reason {
@@ -270,12 +268,12 @@ impl ObservationReports {
             let observations = self.observations.as_mut().ok_or(ContinuityLost::Gap)?;
             match observations.next_change().await {
                 Ok(ObservationChange::PaneUpdated(pane)) => {
-                    ObservationPayload::PaneUpdated(observed_pane(
+                    ObservationPayload::PaneUpdated(Box::new(observed_pane(
                         &pane,
                         &self.catalog,
                         observations.continuity_only(&pane.target),
                         observations.foreground_claude_launch(&pane.target),
-                    ))
+                    )))
                 }
                 Ok(ObservationChange::PaneRemoved(target)) => {
                     ObservationPayload::PaneRemoved(target.0)

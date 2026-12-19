@@ -64,6 +64,8 @@ pub const MEMBER_CREDENTIAL_CAPABILITY: &str = "auth.member-credential";
 
 /// Capability for sending ordered observation reports for a Worker generation.
 pub const WORKER_OBSERVATIONS_CAPABILITY: &str = "worker.observations";
+/// Capability for receiving verified, launch-scoped Worker observations.
+pub const WORKER_OWNED_OBSERVATIONS_CAPABILITY: &str = "worker.owned-launch-observations";
 /// Capability for claiming seats from verified foreground conversation use.
 pub const WORKER_CONTINUATION_CAPABILITY: &str = "worker.continuation-seat";
 pub const WORKER_OBSERVATION_CONTINUITY_CAPABILITY: &str = "worker.observation-continuity";

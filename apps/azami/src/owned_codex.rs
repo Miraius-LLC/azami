@@ -14,9 +14,15 @@ use tokio::{
     time::{Instant, timeout, timeout_at},
 };
 
+#[cfg(unix)]
+use tokio::io::AsyncReadExt as _;
+
 const STARTUP: Duration = Duration::from_secs(30);
 const SHUTDOWN: Duration = Duration::from_secs(2);
 const MAX_FRAME: usize = 1024 * 1024;
+
+#[cfg(unix)]
+const SUPERVISE: &str = "--azami-owned-codex-supervisor";
 
 #[derive(Debug, thiserror::Error)]
 pub(super) enum Error {
@@ -347,6 +353,75 @@ fn terminal_text(text: &str) -> String {
         .collect()
 }
 
+#[cfg(unix)]
+pub(super) fn supervisor_invocation() -> Option<std::process::ExitCode> {
+    use nix::{
+        sys::signal::{Signal, killpg},
+        unistd::{getpgrp, getpid},
+    };
+    use std::process::ExitCode;
+
+    let mut args = std::env::args_os().skip(1);
+    if args.next()?.as_os_str() != SUPERVISE || args.next().is_some() {
+        return None;
+    }
+    let group = getpgrp();
+    if group != getpid() {
+        return Some(ExitCode::FAILURE);
+    }
+    // The parent gives the supervisor a socket as fd 2. It is separate
+    // from provider stdin, which may be blocked on a large frame.
+    let Ok(lifetime) = rustix::io::fcntl_dupfd_cloexec(io::stderr(), 3) else {
+        return Some(ExitCode::FAILURE);
+    };
+    let lifetime = std::os::unix::net::UnixStream::from(lifetime);
+    if lifetime.set_nonblocking(true).is_err() {
+        return Some(ExitCode::FAILURE);
+    }
+
+    let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    else {
+        return Some(ExitCode::FAILURE);
+    };
+    runtime.block_on(async {
+        let Ok(mut lifetime) = tokio::net::UnixStream::from_std(lifetime) else {
+            return;
+        };
+        let Ok(mut provider) = Command::new("codex")
+            .args(["app-server", "--listen", "stdio://"])
+            .stdin(Stdio::piped())
+            .stderr(Stdio::null())
+            .kill_on_drop(true)
+            .spawn()
+        else {
+            return;
+        };
+        let Some(mut input) = provider.stdin.take() else {
+            return;
+        };
+        let mut owner = tokio::io::stdin();
+        let mut closed = [0];
+        tokio::select! {
+            _ = provider.wait() => {}
+            _ = lifetime.read(&mut closed) => {
+                // Give Codex a chance to clean up its own process groups.
+                drop(input);
+                let _ = timeout(SHUTDOWN / 2, provider.wait()).await;
+            }
+            _ = tokio::io::copy(&mut owner, &mut input) => {
+                drop(input);
+                let _ = timeout(SHUTDOWN / 2, provider.wait()).await;
+            }
+        }
+    });
+    // The group leader stays alive until this signal. Its process group
+    // cannot be reassigned between provider exit and descendant cleanup.
+    let _ = killpg(group, Signal::SIGKILL);
+    Some(ExitCode::FAILURE)
+}
+
 pub(super) async fn run(json_output: bool) -> Result<(), Error> {
     use std::io::IsTerminal as _;
 
@@ -359,12 +434,30 @@ pub(super) async fn run(json_output: bool) -> Result<(), Error> {
     getrandom::fill(&mut random).map_err(|_| Error::Startup)?;
     let generation = hex::encode(random);
 
-    let mut command = Command::new("codex");
+    #[cfg(unix)]
+    let (mut command, _lifetime) = {
+        use std::os::{fd::OwnedFd, unix::net::UnixStream};
+
+        let application = std::env::current_exe().map_err(Error::Launch)?;
+        let (lifetime, peer) = UnixStream::pair().map_err(Error::Launch)?;
+        let mut supervisor = Command::new(application);
+        supervisor
+            .arg(SUPERVISE)
+            .process_group(0)
+            .stderr(Stdio::from(OwnedFd::from(peer)));
+        (supervisor, lifetime)
+    };
+    #[cfg(windows)]
+    let mut command = {
+        let mut provider = Command::new("codex");
+        provider
+            .args(["app-server", "--listen", "stdio://"])
+            .stderr(Stdio::null());
+        provider
+    };
     command
-        .args(["app-server", "--listen", "stdio://"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
         .kill_on_drop(true);
     // This launch is local until the Worker can verify ownership. In
     // particular, do not let installed provider hooks report its thread as a
@@ -379,8 +472,6 @@ pub(super) async fn run(json_output: bool) -> Result<(), Error> {
             command.env_remove(key);
         }
     }
-    #[cfg(unix)]
-    command.process_group(0);
     let deadline = Instant::now() + STARTUP;
     #[cfg(unix)]
     let (mut child, input, output) = {
@@ -438,7 +529,10 @@ pub(super) async fn run(json_output: bool) -> Result<(), Error> {
                     nix::sys::signal::Signal::SIGKILL,
                 );
             }
+            #[cfg(unix)]
             child.kill().await.map_err(Error::Launch)?;
+            #[cfg(windows)]
+            Box::into_pin(child.kill()).await.map_err(Error::Launch)?;
         }
     }
     let thread = result?;

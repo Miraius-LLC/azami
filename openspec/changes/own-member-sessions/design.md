@@ -119,6 +119,15 @@ stdio connection and remains local where the opaque ID already identifies
 the launch. A legacy session string, hook, provider label, user selector
 or saved placement alone cannot establish ownership.
 
+Use `worker.owned-launch-observations` and the optional
+`ObservedSession.owned_launch` field on the existing observation report.
+The launch ID is 128 bits in lowercase hexadecimal. The wire session ID
+is `owned:<provider>:<launch-id>`, with `codex` or `antigravity` as
+the provider. The Server reserves this prefix for typed launch evidence.
+It checks the capability, current generation, provider and identity
+before accepting the observation into the pane's current revision.
+Owned evidence stays outside the legacy session projection.
+
 Before activation, verify that every live terminal-observing or
 delivery-capable Worker has negotiated the new behavior. Retire any such
 generation that cannot prove it, including its stale observations and

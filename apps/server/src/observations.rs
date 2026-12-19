@@ -20,6 +20,21 @@ pub struct PaneObservation {
     pub pane_id: String,
     pub label: Option<String>,
     pub session: Option<SessionObservation>,
+    // Keep this separate from the legacy session projection. Owned evidence
+    // is unavailable to legacy seating, Member credentials and Delivery.
+    pub owned_launch: Option<OwnedLaunch>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum OwnedProvider {
+    Codex,
+    Antigravity,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct OwnedLaunch {
+    pub(crate) id: String,
+    pub(crate) provider: OwnedProvider,
 }
 
 impl PaneObservation {
@@ -390,6 +405,7 @@ impl ObservationProjection {
             self.current
                 && previous.observation.session_id() == pane.session_id()
                 && previous.observation.foreground_launch() == pane.foreground_launch()
+                && previous.observation.owned_launch == pane.owned_launch
         });
         let revision = matching_binding.map_or_else(
             || BindingRevision {
@@ -420,6 +436,7 @@ mod tests {
         PaneObservation {
             pane_id: PANE.into(),
             label: None,
+            owned_launch: None,
             session: Some(SessionObservation {
                 continuity_only: false,
                 foreground_launch: None,
@@ -662,6 +679,7 @@ mod receipt_time_tests {
         let pane = |id: &str| PaneObservation {
             pane_id: id.into(),
             label: None,
+            owned_launch: None,
             session: None,
         };
         let report = ObservationReport::Snapshot(vec![pane("a"), pane("b")]);

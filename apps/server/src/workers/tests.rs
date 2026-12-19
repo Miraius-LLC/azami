@@ -865,6 +865,7 @@ fn worker_peer_omits_member_exchange_for_an_unsupported_ledger() {
             ENROLLMENT_CAPABILITY,
             WORKER_CONNECTION_CAPABILITY,
             WORKER_OBSERVATIONS_CAPABILITY,
+            azami_protocol::WORKER_OWNED_OBSERVATIONS_CAPABILITY,
             azami_protocol::WORKER_OBSERVATION_CONTINUITY_CAPABILITY,
             PICKER_VIEW_CAPABILITY,
             // Team creation uses Worker enrollment independently of Member credential exchange.

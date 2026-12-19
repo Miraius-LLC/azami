@@ -615,6 +615,7 @@ fn worker_peer(
         ENROLLMENT_CAPABILITY.to_owned(),
         WORKER_CONNECTION_CAPABILITY.to_owned(),
         WORKER_OBSERVATIONS_CAPABILITY.to_owned(),
+        azami_protocol::WORKER_OWNED_OBSERVATIONS_CAPABILITY.to_owned(),
         azami_protocol::WORKER_OBSERVATION_CONTINUITY_CAPABILITY.to_owned(),
         PICKER_VIEW_CAPABILITY.to_owned(),
         azami_protocol::ENROLLED_TEAM_CREATE_CAPABILITY.to_owned(),
