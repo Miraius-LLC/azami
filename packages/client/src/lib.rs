@@ -2432,6 +2432,31 @@ impl Client {
         &self,
         request: ReadRunStatusRequest,
     ) -> Result<ReadRunStatusResponse, ClientError> {
+        self.read_status(request, true).await
+    }
+
+    /// Resolve an Operator's Team name without consuming the member overview.
+    pub async fn resolve_team_id(&self, name: &str) -> Result<String, ClientError> {
+        let status = self
+            .read_status(
+                ReadRunStatusRequest {
+                    team_name: Some(name.to_owned()),
+                    ..Default::default()
+                },
+                false,
+            )
+            .await?;
+        if status.team_name.as_deref() != Some(name) || !status.run_id.starts_with("run:") {
+            return Err(ClientError::ProtocolIncompatible);
+        }
+        Ok(status.run_id)
+    }
+
+    async fn read_status(
+        &self,
+        request: ReadRunStatusRequest,
+        require_overview: bool,
+    ) -> Result<ReadRunStatusResponse, ClientError> {
         self.retry_unary(ReplayPolicy::ReadOnly, async |deadline| {
             let (transport, config, bearer) = self.prepare()?;
             let handshake = HandshakeServiceClient::new(transport.clone(), config.clone());
@@ -2451,7 +2476,7 @@ impl Client {
                 .iter()
                 .any(|capability| capability == azami_protocol::RUN_MEMBER_STATUS_CAPABILITY);
             let client = FormationServiceClient::new(transport, config);
-            let mut response = timeout_at(
+            let response = timeout_at(
                 deadline,
                 client.read_run_status_with_options(
                     request.clone(),
@@ -2469,11 +2494,8 @@ impl Client {
                     .then_some(response)
                     .ok_or(ClientError::ProtocolIncompatible);
             }
-            if supported && response.member_overview.as_option().is_none() {
+            if require_overview && (!supported || response.member_overview.is_unset()) {
                 return Err(ClientError::ProtocolIncompatible);
-            }
-            if !supported {
-                response.member_overview = None.into();
             }
             Ok(response)
         })
@@ -3567,9 +3589,45 @@ async fn a_reader_without_input_support_rejects_admission_after_binding() {
 
 #[cfg(test)]
 #[tokio::test]
-async fn run_member_status_is_optional_but_advertised_support_requires_a_response() {
+async fn status_requires_the_fields_consumed_by_each_route() {
     use axum::{Router, routing::post};
-    for (advertised, included) in [(false, false), (true, true), (true, false), (false, true)] {
+    for (advertised, included, credential) in [
+        (
+            false,
+            false,
+            Credential::Client(SecretString::from("fixture")),
+        ),
+        (
+            true,
+            true,
+            Credential::Client(SecretString::from("fixture")),
+        ),
+        (
+            true,
+            false,
+            Credential::Client(SecretString::from("fixture")),
+        ),
+        (
+            false,
+            true,
+            Credential::Client(SecretString::from("fixture")),
+        ),
+        (
+            true,
+            true,
+            Credential::Member(SecretString::from("fixture")),
+        ),
+        (
+            false,
+            false,
+            Credential::Member(SecretString::from("fixture")),
+        ),
+        (
+            true,
+            false,
+            Credential::Member(SecretString::from("fixture")),
+        ),
+    ] {
         let router = Router::new()
             .route(
                 "/azami.v1.HandshakeService/Handshake",
@@ -3597,9 +3655,16 @@ async fn run_member_status_is_optional_but_advertised_support_requires_a_respons
             )
             .route(
                 "/azami.v1.FormationService/ReadRunStatus",
-                post(move || async move {
-                    let response = ReadRunStatusResponse {
-                        run_id: "legacy".into(),
+                post(move |bytes: axum::body::Bytes| async move {
+                    let request = ReadRunStatusRequest::decode_from_slice(&bytes).unwrap();
+                    let name = request.team_name.as_deref();
+                    let mut response = ReadRunStatusResponse {
+                        run_id: if name == Some("bad-id") {
+                            "bad-id"
+                        } else {
+                            "run:fixture"
+                        }
+                        .into(),
                         open_assignments: 3,
                         member_overview: included
                             .then(|| RunMemberOverview {
@@ -3609,6 +3674,20 @@ async fn run_member_status_is_optional_but_advertised_support_requires_a_respons
                             .into(),
                         ..Default::default()
                     };
+                    if request.message_recipients_only && request.run_id == "run:recipients" {
+                        response.member_overview = None.into();
+                        response.message_recipients = Some(Default::default()).into();
+                        response
+                            .message_recipients
+                            .as_option_mut()
+                            .unwrap()
+                            .member_ids = vec!["member-fixture".into()];
+                    }
+                    if let Some(name) = name {
+                        response.member_overview = None.into();
+                        response.team_name =
+                            Some(if name == "bad-name" { "other" } else { name }.into());
+                    }
                     (
                         [(http::header::CONTENT_TYPE, "application/proto")],
                         response.encode_to_vec(),
@@ -3618,33 +3697,50 @@ async fn run_member_status_is_optional_but_advertised_support_requires_a_respons
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-        let client = Client::new(
-            &format!("http://{addr}"),
-            5000,
-            Credential::Client(SecretString::from("fixture")),
-        )
-        .unwrap();
+        let client = Client::new(&format!("http://{addr}"), 5000, credential).unwrap();
         let response = client
             .read_run_status(ReadRunStatusRequest {
-                run_id: "legacy".into(),
+                run_id: "run:fixture".into(),
                 ..Default::default()
             })
             .await;
-        if advertised && !included {
-            assert!(matches!(response, Err(ClientError::ProtocolIncompatible)));
-        } else {
+        if advertised && included {
             let response = response.unwrap();
             assert_eq!(response.open_assignments, 3);
-            assert_eq!(response.member_overview.as_option().is_some(), advertised);
+            assert_eq!(response.member_overview.scope, "run");
+        } else {
+            assert_eq!(response.unwrap_err(), ClientError::ProtocolIncompatible);
         }
         let recipients = client
             .read_run_status(ReadRunStatusRequest {
-                run_id: "legacy".into(),
+                run_id: "run:fixture".into(),
                 message_recipients_only: true,
                 ..Default::default()
             })
             .await;
         assert!(matches!(recipients, Err(ClientError::ProtocolIncompatible)));
+        let recipients = client
+            .read_run_status(ReadRunStatusRequest {
+                run_id: "run:recipients".into(),
+                message_recipients_only: true,
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(recipients.message_recipients.member_ids, ["member-fixture"]);
+        assert!(recipients.member_overview.is_unset());
+        if matches!(client.credential, Credential::Client(_)) {
+            assert_eq!(
+                client.resolve_team_id("fixture").await.unwrap(),
+                "run:fixture"
+            );
+            for name in ["bad-name", "bad-id"] {
+                assert_eq!(
+                    client.resolve_team_id(name).await.unwrap_err(),
+                    ClientError::ProtocolIncompatible
+                );
+            }
+        }
         server.abort();
     }
 }

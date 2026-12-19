@@ -452,11 +452,8 @@ fn select_team_seats(
 
 async fn operator_team_id(client: &Client, team: &str) -> Result<String, Failure> {
     let name = azami_cli::TeamName::parse(team).map_err(|_| Failure::InvalidArguments)?;
-    let status = client
-        .read_run_status(azami_client::ReadRunStatusRequest {
-            team_name: Some(name.into()),
-            ..Default::default()
-        })
+    client
+        .resolve_team_id(name.as_str())
         .await
         .map_err(|error| {
             if error.code() == "team_name_not_found" {
@@ -464,13 +461,7 @@ async fn operator_team_id(client: &Client, team: &str) -> Result<String, Failure
             } else {
                 Failure::OperatorConnection(error)
             }
-        })?;
-    if status.team_name.as_deref() != Some(team) || !status.run_id.starts_with("run:") {
-        return Err(Failure::OperatorConnection(
-            ClientError::ProtocolIncompatible,
-        ));
-    }
-    Ok(status.run_id)
+        })
 }
 
 async fn inspect_unconfirmed_team(team: &str, operator: bool) -> Result<(), Failure> {
