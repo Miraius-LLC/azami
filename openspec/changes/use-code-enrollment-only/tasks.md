@@ -167,7 +167,11 @@ the first Client, restarted the Server, verified saved credential
 selection and an ordinary Operator read, then enrolled, connected,
 revoked, and refused reconnect for a Worker.
 
-Native x86-64 Windows MSVC at `b80679e3` passed all 907 ordinary
-tests, including the refusal of legacy inputs, the native enrollment
-resume cases, and the stale-configuration refusal. The check used an
+Native x86-64 Windows MSVC at `b80679e3` recorded Cargo exit 0 with
+907 tests passed and 51 skipped. The tests covered legacy input refusal,
+native enrollment resume, and stale-configuration refusal. The run used an
 interactive standard-user session and ran the resulting `azami.exe`.
+The wrapper exited 1 after detecting a difference in the Credential Manager
+inventory. A separate interactive task captured the inventory again and
+found zero differences from the pre-run snapshot. The cause of the initial
+difference remains unknown.
