@@ -45,6 +45,7 @@ Cross-workspace checks, CI, and build and test costs.
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
 | 2026-12-19 | Diagnosis | Survey monomorphization in the Azami release binary | On hold | The release baseline finds repeated JSON writer symbols and plausible RPC duplication, but does not isolate substantial code that a type-independent split would remove. | [Record](../check/azami-release-monomorphization.md#baseline) |
+| 2026-12-19 | Diagnosis | Survey retained function copies in release and dist builds | On hold | The Linux profile pair prioritizes Delivery RPC retries for a source trial. The survey verifies symbol counts and sizes only. | [Record](../check/azami-release-monomorphization.md#mono-watch-profiles) |
 | 2026-12-15 | CI time | Baseline the existing CI and local workspace check stages | On hold | The baseline distinguishes admission, compilation, test execution and cache transfer. Different commits and conditions prevent a paired estimate of any change. | [Record](../check/ci-stage-baseline-2026-12-15.md#preregistration) |
 | 2026-12-15 | Diagnosis | Diagnose the Rust job timeout during Docker cleanup | On hold | The runner trace places the delay in force-removal. A PostgreSQL shutdown change has no measured benefit. | [Record](../check/ci-stage-baseline-2026-12-15.md#rust-job-timeout-follow-up) |
 | 2026-12-15 | CI time | Refresh the develop CI stage baseline | On hold | The workspace check took the largest share of wall time in the seven observed successful Rust jobs. Differences in checkouts, tools and caches prevent a causal comparison. | [Record](../check/ci-stage-baseline-refresh.md) |
@@ -55,12 +56,6 @@ Cross-workspace checks, CI, and build and test costs.
 | 2026-12-07 | Latency | Record admission and active check time separately before tuning scheduling | On hold | Start with low-effort timing instrumentation. Revisit scheduling with queue occupancy, active time, and fixed capacity. | [Record](../decisions/record-admission-and-active-check-time-separately-before-tuning-scheduling.md) |
 | Unknown | Wall | Cold and warm workspace checks across macOS and Linux | On hold | The host, load and test selection differed, limiting the comparison to baseline observations. | [Record](../check/apple-silicon-macos-workspace-check.md#timing-results) |
 
-## In progress
-
-| Date | Category | Title | Decision | Reason | Details |
-| --- | --- | --- | --- | --- | --- |
-| 2026-12-19 | Diagnosis | Survey retained function copies in release and dist builds | In progress | Compare named function copies at one Linux revision across profiles before choosing a source candidate. | [Record](../check/azami-release-monomorphization.md#mono-watch-profiles) |
-
 ## Stopped
 
 | Date | Category | Title | Decision | Reason | Details |
@@ -70,6 +65,7 @@ Cross-workspace checks, CI, and build and test costs.
 ## Revisit conditions
 
 - **Survey monomorphization in the Azami release binary** — Profile generic copies and IR in azami-client on the same Linux release entry point, then compare one established candidate with matched A/A and A/B samples. ([Record](../check/azami-release-monomorphization.md#baseline))
+- **Survey retained function copies in release and dist builds** — Compare a single Delivery RPC split against matched release and dist baselines with the existing client tests. ([Record](../check/azami-release-monomorphization.md#mono-watch-profiles))
 - **Compare SSD and APFS RAM-backed SQLite test Ledgers** — Repeat the same test pass if sync becomes a materially larger share or a shared RAM volume can amortize its setup cost within the measured check. ([Record](../check/sqlite-test-ramdisk.md#results))
 - **Count SQLite sync work on SSD under production load** — Reopen if the same SSD pass shows expensive syncs or an aggregate sync share of at least 10%. ([Record](../check/sqlite-test-ramdisk.md#ssd-sync-count-follow-up))
 - **Baseline the existing CI and local workspace check stages** — Compare a matched candidate only after measuring same-SHA A/A spread for the complete required check. ([Record](../check/ci-stage-baseline-2026-12-15.md#preregistration))

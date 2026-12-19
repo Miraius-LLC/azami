@@ -77,6 +77,7 @@ for the source format.
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
 | 2026-12-19 | check | Survey monomorphization in the Azami release binary | On hold | The release baseline finds repeated JSON writer symbols and plausible RPC duplication, but does not isolate substantial code that a type-independent split would remove. | [Record](../check/azami-release-monomorphization.md#baseline) |
+| 2026-12-19 | check | Survey retained function copies in release and dist builds | On hold | The Linux profile pair prioritizes Delivery RPC retries for a source trial. The survey verifies symbol counts and sizes only. | [Record](../check/azami-release-monomorphization.md#mono-watch-profiles) |
 | 2026-12-18 | server | Observe Member reads during a Server replacement | On hold | One Server-only replacement completed every read. The trial did not exercise writes, Worker-only replacement, or fallback. | [Record](../server/operational-replacement-acceptance.md#results) |
 | 2026-12-18 | server | Qualify independent Server and managed Worker replacements | On hold | Cycle 1 had a Worker-window read failure. Cycle 2 had no read failures, with required operational effects and fallback still unobserved. | [Record](../server/operational-replacement-acceptance.md#preregistration) |
 | 2026-12-18 | worker | Observe steady-state Member read deadlines | On hold | No Team show probe timed out. The Member seat lacked permission to sample successful Team Directory reads. | [Record](../worker/managed-reconnect-stages.md#steady-state-read-probes) |
@@ -146,7 +147,6 @@ for the source format.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
-| 2026-12-19 | check | Survey retained function copies in release and dist builds | In progress | Compare named function copies at one Linux revision across profiles before choosing a source candidate. | [Record](../check/azami-release-monomorphization.md#mono-watch-profiles) |
 | 2026-12-15 | server | Screen client recovery during a development Server handoff | In progress | Check the first client-only change against the previous 66-operation replacement screen. | [Record](../server/develop-server-swap-stage-one.md) |
 
 ## Stopped
@@ -189,6 +189,7 @@ No recorded trials.
 ## Revisit conditions
 
 - **Survey monomorphization in the Azami release binary** — Profile generic copies and IR in azami-client on the same Linux release entry point, then compare one established candidate with matched A/A and A/B samples. ([Record](../check/azami-release-monomorphization.md#baseline))
+- **Survey retained function copies in release and dist builds** — Compare a single Delivery RPC split against matched release and dist baselines with the existing client tests. ([Record](../check/azami-release-monomorphization.md#mono-watch-profiles))
 - **Compare SSD and APFS RAM-backed SQLite test Ledgers** — Repeat the same test pass if sync becomes a materially larger share or a shared RAM volume can amortize its setup cost within the measured check. ([Record](../check/sqlite-test-ramdisk.md#results))
 - **Count SQLite sync work on SSD under production load** — Reopen if the same SSD pass shows expensive syncs or an aggregate sync share of at least 10%. ([Record](../check/sqlite-test-ramdisk.md#ssd-sync-count-follow-up))
 - **Observe Member reads during a Server replacement** — Repeat with paired Server-only and Worker-only windows and compare effects and Receipts by identity. ([Record](../server/operational-replacement-acceptance.md#results))
