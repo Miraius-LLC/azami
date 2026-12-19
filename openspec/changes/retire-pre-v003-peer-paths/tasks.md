@@ -20,11 +20,11 @@
 
 ## 3. Task wait (E3)
 
-- [ ] 3.1 Use the shared selection from E1. Remove Unix old-peer
+- [x] 3.1 Use the shared selection from E1. Remove Unix old-peer
   explicit-wait success and retire handling of the old unsupported-scope
   response as a fallback signal. Keep the standalone reader if a
   current supported caller still uses it, or move that caller first.
-- [ ] 3.2 Verify specified and all-open wait on current peers. Cover
+- [x] 3.2 Verify specified and all-open wait on current peers. Cover
   missing support in each mode, authority changing after Report selection,
   the original deadline and cursor, disconnect/resume, timeout and
   interruption, a closed Team, and a WAL commit racing the wait. Check
