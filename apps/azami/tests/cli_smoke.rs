@@ -1,3 +1,5 @@
+#[path = "support/enrolled_worker.rs"]
+mod enrolled_worker;
 #[path = "support/fixture_operator.rs"]
 mod fixture_operator;
 mod support;
@@ -3648,6 +3650,10 @@ mod worker_connection {
             }
         }
 
+        async fn enroll_worker(&self) -> super::enrolled_worker::EnrolledWorker {
+            super::enrolled_worker::register(&self.database_url, &self.origin, OPERATOR).await
+        }
+
         #[cfg(unix)]
         fn worker_client(&self) -> Client {
             let origin =
@@ -4882,16 +4888,7 @@ mod worker_connection {
 
         let fixture = ServerFixture::new("worker-observations");
         let server = fixture.start().await;
-        let operator = Client::new(
-            &fixture.origin,
-            1_000,
-            Credential::Client(SecretString::from(OPERATOR)),
-        )
-        .unwrap();
-        let grant = operator.grant_worker_pairing().await.unwrap();
-        let enrollment = Client::enroll_worker(&fixture.origin, 1_000, grant.pairing_input)
-            .await
-            .unwrap();
+        let enrollment = fixture.enroll_worker().await;
         let client = Client::new(
             &fixture.origin,
             1_000,
@@ -4981,10 +4978,7 @@ mod worker_connection {
         let server = fixture.start().await;
         let operator =
             Client::new(&fixture.origin, 4_000, Credential::Client(OPERATOR.into())).unwrap();
-        let grant = operator.grant_worker_pairing().await.unwrap();
-        let enrolled = Client::enroll_worker(&fixture.origin, 4_000, grant.pairing_input)
-            .await
-            .unwrap();
+        let enrolled = fixture.enroll_worker().await;
         let target = azami_config::CredentialTarget::new(
             &fixture.origin,
             azami_config::CredentialScope::Worker,
@@ -5420,10 +5414,7 @@ mod worker_connection {
             Credential::Client(SecretString::from(OPERATOR)),
         )
         .unwrap();
-        let grant = operator.grant_worker_pairing().await.unwrap();
-        let enrollment = Client::enroll_worker(&fixture.origin, 4_000, grant.pairing_input)
-            .await
-            .unwrap();
+        let enrollment = fixture.enroll_worker().await;
         #[cfg(unix)]
         {
             let store = azami_config::CredentialStore::new(
@@ -5568,10 +5559,7 @@ mod worker_connection {
             assert!(!message.contains("session-0"), "{message}");
         }
 
-        let other = operator.grant_worker_pairing().await.unwrap();
-        let other_enrollment = Client::enroll_worker(&fixture.origin, 4_000, other.pairing_input)
-            .await
-            .unwrap();
+        let other_enrollment = fixture.enroll_worker().await;
         let other_worker = Client::new(
             &fixture.origin,
             4_000,
@@ -6742,25 +6730,14 @@ mod worker_connection {
             &fixture.origin,
             OPERATOR,
         );
-        let started = std::time::Instant::now();
         let server = fixture.start().await;
-        let ready = started.elapsed();
         let operator = Client::new(
             &fixture.origin,
             4_000,
             Credential::Client(SecretString::from(OPERATOR)),
         )
         .unwrap();
-        let grant = operator.grant_worker_pairing().await.unwrap();
-        let enrollment_started = started.elapsed();
-        let enrollment = Client::enroll_worker(&fixture.origin, 4_000, grant.pairing_input)
-            .await
-            .unwrap_or_else(|error| {
-                panic!(
-                    "Worker enrollment failed: {error:?} (server ready at {ready:?}, enrollment started at {enrollment_started:?}, failed at {:?})",
-                    started.elapsed(),
-                )
-            });
+        let enrollment = fixture.enroll_worker().await;
         let worker_client = Client::new(
             &fixture.origin,
             4_000,
@@ -7036,10 +7013,7 @@ mod worker_connection {
                 } else {
                     (azami_cli::Language::English, "en", "Recorded Message")
                 };
-            let grant = operator.grant_worker_pairing().await.unwrap();
-            let recipient = Client::enroll_worker(&fixture.origin, 4_000, grant.pairing_input)
-                .await
-                .unwrap();
+            let recipient = fixture.enroll_worker().await;
             assert_ne!(recipient.node_id, enrollment.node_id);
             azami_config::CredentialStore::new(
                 Some(recipient_data.join("azami/credentials")),
@@ -12164,10 +12138,7 @@ mod worker_connection {
             Credential::Client(SecretString::from(OPERATOR)),
         )
         .unwrap();
-        let grant = operator.grant_worker_pairing().await.unwrap();
-        let enrollment = Client::enroll_worker(&fixture.origin, 1_000, grant.pairing_input)
-            .await
-            .unwrap();
+        let enrollment = fixture.enroll_worker().await;
         let target = azami_config::CredentialTarget::new(
             &fixture.origin,
             azami_config::CredentialScope::Worker,
