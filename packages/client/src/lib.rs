@@ -2457,24 +2457,19 @@ impl Client {
         request: ReadRunStatusRequest,
         require_overview: bool,
     ) -> Result<ReadRunStatusResponse, ClientError> {
+        let require_overview = require_overview && !request.message_recipients_only;
+        let capability = azami_protocol::RUN_MEMBER_STATUS_CAPABILITY;
+        let required = require_overview.then_some(capability);
+        let optional = if require_overview {
+            &[][..]
+        } else {
+            &[capability][..]
+        };
         self.retry_unary(ReplayPolicy::ReadOnly, async |deadline| {
             let (transport, config, bearer) = self.prepare()?;
             let handshake = HandshakeServiceClient::new(transport.clone(), config.clone());
-            let (_, peer) = self
-                .negotiate(
-                    &handshake,
-                    &bearer,
-                    deadline,
-                    None,
-                    None,
-                    &[azami_protocol::RUN_MEMBER_STATUS_CAPABILITY],
-                )
+            self.negotiate(&handshake, &bearer, deadline, required, None, optional)
                 .await?;
-            let supported = peer
-                .peer
-                .capabilities
-                .iter()
-                .any(|capability| capability == azami_protocol::RUN_MEMBER_STATUS_CAPABILITY);
             let client = FormationServiceClient::new(transport, config);
             let response = timeout_at(
                 deadline,
@@ -2494,7 +2489,7 @@ impl Client {
                     .then_some(response)
                     .ok_or(ClientError::ProtocolIncompatible);
             }
-            if require_overview && (!supported || response.member_overview.is_unset()) {
+            if require_overview && response.member_overview.is_unset() {
                 return Err(ClientError::ProtocolIncompatible);
             }
             Ok(response)
@@ -3591,6 +3586,7 @@ async fn a_reader_without_input_support_rejects_admission_after_binding() {
 #[tokio::test]
 async fn status_requires_the_fields_consumed_by_each_route() {
     use axum::{Router, routing::post};
+    use std::sync::atomic::{AtomicUsize, Ordering};
     for (advertised, included, credential) in [
         (
             false,
@@ -3628,6 +3624,8 @@ async fn status_requires_the_fields_consumed_by_each_route() {
             Credential::Member(SecretString::from("fixture")),
         ),
     ] {
+        let status_calls = Arc::new(AtomicUsize::new(0));
+        let calls = Arc::clone(&status_calls);
         let router = Router::new()
             .route(
                 "/azami.v1.HandshakeService/Handshake",
@@ -3655,43 +3653,46 @@ async fn status_requires_the_fields_consumed_by_each_route() {
             )
             .route(
                 "/azami.v1.FormationService/ReadRunStatus",
-                post(move |bytes: axum::body::Bytes| async move {
-                    let request = ReadRunStatusRequest::decode_from_slice(&bytes).unwrap();
-                    let name = request.team_name.as_deref();
-                    let mut response = ReadRunStatusResponse {
-                        run_id: if name == Some("bad-id") {
-                            "bad-id"
-                        } else {
-                            "run:fixture"
-                        }
-                        .into(),
-                        open_assignments: 3,
-                        member_overview: included
-                            .then(|| RunMemberOverview {
-                                scope: "run".into(),
-                                ..Default::default()
-                            })
+                post(move |bytes: axum::body::Bytes| {
+                    calls.fetch_add(1, Ordering::Relaxed);
+                    async move {
+                        let request = ReadRunStatusRequest::decode_from_slice(&bytes).unwrap();
+                        let name = request.team_name.as_deref();
+                        let mut response = ReadRunStatusResponse {
+                            run_id: if name == Some("bad-id") {
+                                "bad-id"
+                            } else {
+                                "run:fixture"
+                            }
                             .into(),
-                        ..Default::default()
-                    };
-                    if request.message_recipients_only && request.run_id == "run:recipients" {
-                        response.member_overview = None.into();
-                        response.message_recipients = Some(Default::default()).into();
-                        response
-                            .message_recipients
-                            .as_option_mut()
-                            .unwrap()
-                            .member_ids = vec!["member-fixture".into()];
+                            open_assignments: 3,
+                            member_overview: included
+                                .then(|| RunMemberOverview {
+                                    scope: "run".into(),
+                                    ..Default::default()
+                                })
+                                .into(),
+                            ..Default::default()
+                        };
+                        if request.message_recipients_only && request.run_id == "run:recipients" {
+                            response.member_overview = None.into();
+                            response.message_recipients = Some(Default::default()).into();
+                            response
+                                .message_recipients
+                                .as_option_mut()
+                                .unwrap()
+                                .member_ids = vec!["member-fixture".into()];
+                        }
+                        if let Some(name) = name {
+                            response.member_overview = None.into();
+                            response.team_name =
+                                Some(if name == "bad-name" { "other" } else { name }.into());
+                        }
+                        (
+                            [(http::header::CONTENT_TYPE, "application/proto")],
+                            response.encode_to_vec(),
+                        )
                     }
-                    if let Some(name) = name {
-                        response.member_overview = None.into();
-                        response.team_name =
-                            Some(if name == "bad-name" { "other" } else { name }.into());
-                    }
-                    (
-                        [(http::header::CONTENT_TYPE, "application/proto")],
-                        response.encode_to_vec(),
-                    )
                 }),
             );
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -3704,6 +3705,10 @@ async fn status_requires_the_fields_consumed_by_each_route() {
                 ..Default::default()
             })
             .await;
+        assert_eq!(
+            status_calls.load(Ordering::Relaxed),
+            usize::from(advertised)
+        );
         if advertised && included {
             let response = response.unwrap();
             assert_eq!(response.open_assignments, 3);

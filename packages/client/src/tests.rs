@@ -1847,7 +1847,19 @@ async fn classifies_run_preconditions_on_all_formation_reads() {
 
     let mut router = Router::new().route(
         HANDSHAKE_SERVICE_HANDSHAKE_SPEC.procedure,
-        post(|| async { handshake_response(1, 1, 1) }),
+        post(|| async {
+            protobuf(&HandshakeResponse {
+                peer: PeerCompatibility {
+                    minimum_supported_version: 1,
+                    version: 1,
+                    capabilities: vec![azami_protocol::RUN_MEMBER_STATUS_CAPABILITY.into()],
+                    ..Default::default()
+                }
+                .into(),
+                outcome: Some(Outcome::NegotiatedVersion(1)),
+                ..Default::default()
+            })
+        }),
     );
     for path in [
         FORMATION_SERVICE_READ_RUN_STATUS_SPEC.procedure,

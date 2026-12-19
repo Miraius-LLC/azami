@@ -2994,6 +2994,110 @@ async fn member_status_sends_the_resolved_unary_budget_on_the_rpc() {
 }
 
 #[tokio::test]
+async fn operator_full_status_requires_overview_support_before_reading() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    use axum::{Router, routing::post};
+    use azami_protocol::azami::v1::{
+        HandshakeResponse, PeerCompatibility, ReadRunStatusResponse, RunMemberOverview,
+        handshake_response::Outcome,
+    };
+
+    for (index, (advertised, included)) in [(true, true), (false, false), (true, false)]
+        .into_iter()
+        .enumerate()
+    {
+        let status_calls = Arc::new(AtomicUsize::new(0));
+        let calls = Arc::clone(&status_calls);
+        let router = Router::new()
+            .route(
+                "/azami.v1.HandshakeService/Handshake",
+                post(move || async move {
+                    let response = HandshakeResponse {
+                        peer: PeerCompatibility {
+                            version: 1,
+                            minimum_supported_version: 1,
+                            capabilities: advertised
+                                .then(|| azami_protocol::RUN_MEMBER_STATUS_CAPABILITY.to_owned())
+                                .into_iter()
+                                .collect(),
+                            ..Default::default()
+                        }
+                        .into(),
+                        outcome: Some(Outcome::NegotiatedVersion(1)),
+                        ..Default::default()
+                    };
+                    (
+                        [("content-type", "application/proto")],
+                        connectrpc::codec::encode_proto(&response).unwrap(),
+                    )
+                }),
+            )
+            .route(
+                "/azami.v1.FormationService/ReadRunStatus",
+                post(move || {
+                    calls.fetch_add(1, Ordering::Relaxed);
+                    async move {
+                        let response = ReadRunStatusResponse {
+                            run_id: "run:fixture".into(),
+                            member_overview: included
+                                .then(|| RunMemberOverview {
+                                    scope: "run".into(),
+                                    ..Default::default()
+                                })
+                                .into(),
+                            ..Default::default()
+                        };
+                        (
+                            [("content-type", "application/proto")],
+                            connectrpc::codec::encode_proto(&response).unwrap(),
+                        )
+                    }
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let fixture = ServerConfigFixture::new(&format!("operator-overview-{index}"));
+        fixture.write(
+            "xdg/azami/config.toml",
+            &format!("version = 1\nserver_url = '{origin}'\n"),
+        );
+        let mut command = fixture.azami();
+        command
+            .args([
+                "--json",
+                "team",
+                "show",
+                "--operator",
+                "--team",
+                "run:fixture",
+            ])
+            .env(azami_config::CLIENT_TOKEN_ENV, "fixture-operator");
+        let output = tokio::task::spawn_blocking(move || command.output().unwrap())
+            .await
+            .unwrap();
+        if included {
+            assert!(output.status.success(), "{output:?}");
+            let reply: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+            assert_eq!(reply["result"]["member_overview"]["scope"], "run");
+        } else {
+            assert_eq!(output.status.code(), Some(13), "{output:?}");
+            let reply: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
+            assert_eq!(reply["code"], "client_protocol_incompatible");
+        }
+        assert_eq!(
+            status_calls.load(Ordering::Relaxed),
+            usize::from(advertised)
+        );
+        server.abort();
+    }
+}
+
+#[tokio::test]
 async fn operator_status_obeys_its_unary_deadline() {
     use std::time::Duration;
 
