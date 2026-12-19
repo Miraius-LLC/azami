@@ -1275,7 +1275,7 @@ impl Failure {
                 use azami_config::{CredentialError, KeyringError};
                 let (code, next, exit) = match error {
                     CredentialError::InvalidToken => {
-                        ("operator_token_invalid", "azami operator save --help", 2)
+                        ("operator_token_invalid", "azami login --help", 2)
                     }
                     CredentialError::Keyring(KeyringError::MacWrite { .. }) => (
                         "operator_credential_save_unconfirmed",
@@ -1287,11 +1287,7 @@ impl Failure {
                         "azami operator --help",
                         78,
                     ),
-                    _ => (
-                        "operator_credential_save_failed",
-                        "azami operator save --help",
-                        78,
-                    ),
+                    _ => ("operator_credential_save_failed", "azami login --help", 78),
                 };
                 (code, false, resume.as_deref().unwrap_or(next), exit)
             }

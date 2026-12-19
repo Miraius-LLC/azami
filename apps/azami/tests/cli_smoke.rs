@@ -3808,10 +3808,8 @@ mod worker_connection {
 
     #[cfg(target_os = "linux")]
     #[tokio::test]
-    async fn operator_save_and_forget_use_the_disposable_headless_store() {
+    async fn operator_forget_clears_the_disposable_headless_store_and_manual_save_is_retired() {
         use super::pairing_terminal::Terminal;
-        use tokio::io::AsyncWriteExt as _;
-
         let fixture = ServerFixture::new("operator-save");
         let server = fixture.start().await;
         let invoke = |args: &[&str]| {
@@ -3827,51 +3825,19 @@ mod worker_connection {
                 .kill_on_drop(true);
             command
         };
-        let save = |input: &'static str| {
-            let mut command = invoke(&["operator", "save"]);
-            async move {
-                let mut child = command
-                    .stdin(std::process::Stdio::piped())
-                    .stdout(std::process::Stdio::piped())
-                    .stderr(std::process::Stdio::piped())
-                    .spawn()
-                    .unwrap();
-                child
-                    .stdin
-                    .take()
-                    .unwrap()
-                    .write_all(input.as_bytes())
-                    .await
-                    .unwrap();
-                child.wait_with_output().await.unwrap()
-            }
-        };
         let diagnostic = |output: &std::process::Output| {
             serde_json::from_slice::<serde_json::Value>(&output.stderr).unwrap()
         };
+        let retired = invoke(&["operator", "save"]).output().await.unwrap();
+        assert_eq!(retired.status.code(), Some(2), "{retired:?}");
+        assert!(retired.stdout.is_empty());
+        assert!(!fixture.directory.0.join("data").exists());
 
-        let output = save(OPERATOR).await;
-        assert!(output.status.success(), "{output:?}");
-        assert!(!String::from_utf8_lossy(&output.stdout).contains(OPERATOR));
-        assert!(output.stderr.is_empty(), "{output:?}");
-        let result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-        assert_eq!(result["result"]["operation"], "saved");
-        assert_eq!(result["result"]["origin"], format!("{}/", fixture.origin));
-        assert_eq!(result["result"]["source"], "protected_file");
-        assert_eq!(result["result"]["keyring_may_override"], true);
-
-        let output = save("invalid fixture credential").await;
-        assert_eq!(diagnostic(&output)["code"], "operator_token_invalid");
-        assert!(!String::from_utf8_lossy(&output.stderr).contains("invalid fixture credential"));
-
-        let reference = "op://fixture/item/token";
-        let output = save(reference).await;
-        let error = diagnostic(&output);
-        assert_eq!(error["code"], "client_authentication_failed");
-        assert_eq!(error["next_commands"][0], "azami operator save --help");
-        assert!(error["message"].as_str().unwrap().contains("1Password"));
-        assert!(!String::from_utf8_lossy(&output.stderr).contains(reference));
-
+        let _saved = super::fixture_operator::FixtureOperator::save(
+            &fixture.directory.0,
+            &fixture.origin,
+            OPERATOR,
+        );
         let operator = ["team", "list", "--operator"];
         let output = invoke(&operator).output().await.unwrap();
         assert!(output.status.success(), "{output:?}");

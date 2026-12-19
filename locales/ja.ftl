@@ -1111,11 +1111,7 @@ cli-command-member-restart = 利用者が Claude Code を終了した後、新�
 cli-option-restart-command-id = 選んだ Team の元の依頼を照会します。新しい会話は起動しません。
 
 cli-command-operator = 設定したサーバーの Operator トークンを手元で管理します。
-cli-command-operator-save = 標準入力からトークンを読み、設定したサーバー用に保存します。端末での入力は表示しません。
 cli-command-operator-forget = 設定したサーバー用に保存したトークンを削除します。
-cli-operator-saved = { $origin } の Operator トークンをキーリングに保存しました。
-cli-operator-saved-cleanup-unconfirmed = { $origin } の Operator トークンをキーリングに保存しました。古い保護ファイルの片付けは未確認です。キーリングに保存された値を読み出せないときは古い値が選ばれる場合があります。キーリングへのアクセス、HOME または絶対パスの XDG_DATA_HOME、保存先を確認してから azami operator save を再実行してください。
-cli-operator-saved-protected-file = { $origin } の Operator トークンを保護ファイルに保存しました。キーリングに再びアクセスできると、古いキーリングの値が優先される場合があります。置き換えるには、キーリングにアクセスできるセッションで azami operator save を実行してください。
 cli-operator-forgotten = { $origin } の保存済み Operator トークンをキーリングと保護ファイルから削除しました。
 cli-error-operator-token-invalid = 空白や制御文字を含まないトークンを入力してください。
 cli-error-operator-credential-save-unconfirmed = キーリングへの保存を確認できませんでした。再試行する前にキーリングを確認してください。

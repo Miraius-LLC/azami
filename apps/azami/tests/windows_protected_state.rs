@@ -58,11 +58,13 @@ async fn protected_commands_refuse_before_reading_input_or_connecting() {
                 fs::write(file, b"preserve").unwrap();
             }
         }
-        for args in [
-            &["operator", "save"][..],
-            &["operator", "forget"],
-            &["worker", "join", &origin],
-        ] {
+        let mut retired = command(root, &origin);
+        retired.args(["operator", "save"]);
+        let (exit, report) = diagnostic(retired).await;
+        assert_eq!(exit, Some(2), "{report}");
+        assert_eq!(report["retry_safe"], false);
+
+        for args in [&["operator", "forget"][..], &["worker", "join", &origin]] {
             let mut command = command(root, &origin);
             command.args(args);
             let (exit, report) = diagnostic(command).await;
