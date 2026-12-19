@@ -39,8 +39,22 @@ SHALL NOT authorize revocation.
 #### Scenario: Lose the result of Client self-revocation
 
 - **WHEN** the self-revocation result is lost after dispatch
-- **THEN** Azami reports an unknown outcome and directs the caller to server-local administrator verification
+- **THEN** Azami reports an unknown outcome with the canonical origin and the non-secret Client credential ID resolved from the authenticated record before dispatch
 - **AND** rejection of a retry with the possibly revoked credential does not establish success
+
+### Requirement: Inspect a Client after an uncertain self-revocation
+
+The protected server-local management entry SHALL let the administrator
+look up a Client's current status by canonical origin and credential ID
+without an Operator bearer. It SHALL distinguish active, revoked, and
+unknown ID without mutating the registry.
+
+#### Scenario: Inspect when the only Operator credential is unusable
+
+- **GIVEN** the only Operator loses the self-revocation response after the write commits
+- **WHEN** the administrator uses the reported origin and ID on the selected deployment's protected local entry
+- **THEN** the entry reports revoked without claiming that this proves which call revoked the credential
+- **AND** an active row reports active, an absent row reports unknown ID, and an origin mismatch is refused
 
 ### Requirement: Keep bootstrap authority on the Server host
 
@@ -93,6 +107,20 @@ to that origin.
 - **AND** the reset retains Ledger history and the existing lost-result retry behavior
 - **AND** the ordinary API remains unavailable until the deployment leaves recovery mode
 
+### Requirement: Preserve bootstrap retirement across registry resets
+
+The Server SHALL record the previous bootstrap authority's identifier
+atomically with a successful reset. A later reset SHALL reject any
+retired bootstrap authority. In the completed-reset state a matching
+retry SHALL acknowledge the existing result without applying reset again.
+
+#### Scenario: Reset repeatedly and recover a lost reply
+
+- **GIVEN** successful resets retire bootstrap A and then B in the same Ledger
+- **WHEN** a later recovery attempts to reuse A or B
+- **THEN** the reset is rejected without mutation
+- **AND** if the latest successful reset response is lost, the same replacement authority in its completed-reset state can confirm the result without an additional reset
+
 ### Requirement: Select enrolled Client credentials on supported systems
 
 Azami SHALL select stored credentials for an explicitly authorized
@@ -134,7 +162,7 @@ enrollments and SHALL copy no old registrations, attempts, or results.
 #### Scenario: Qualify the replacement on fresh storage
 
 - **WHEN** a matching deployment starts with an empty SQLite or PostgreSQL Ledger
-- **THEN** a local administrator can approve the first Operator over the supported enrollment workflow, and that Operator can perform ordinary authenticated operations over verified HTTPS
+- **THEN** a local administrator approves the first Client code and the requester completes enrollment and confirms the saved credential before the first ordinary Operator read over verified HTTPS
 - **AND** retired authentication paths are rejected without creating registrations or changing seats
 - **AND** current short-reference rebind execution and result lookup continue to work
 

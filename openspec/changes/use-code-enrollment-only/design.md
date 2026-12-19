@@ -83,7 +83,7 @@ Client. Those changes belong to protected Server administration.
 | --- | --- | --- | --- |
 | Preview, Decide (approve or deny), ApprovalStatus, CancelByOperator for a Worker-only attempt | Allow | Allow | Reject |
 | The same four operations for a Client-only or combined attempt, including the first Operator, further Operators, and recovery after losing all Operator credentials | Allow | Reject | Reject |
-| Revoke any enrolled Client by credential ID | Allow | Reject | Reject |
+| Read the status of or revoke a Client by credential ID at the selected origin | Allow | Reject | Reject |
 | Revoke the exact Client credential presented on this call | Allow by administrative ID selection | Allow for self only | Reject |
 | Revoke a specific enrolled Worker by Node ID at the selected origin | Allow | Allow | Reject |
 | Withdraw or rotate bootstrap authority, or administer Operator authority as a whole | Allow | Reject | Reject |
@@ -101,10 +101,27 @@ Operator, or authority revoked before the transaction. No shared
 principal or caller-supplied ID can delegate this right. An administrator
 alone can select another Client by ID.
 
-Self-revocation can remove the caller's only Operator credential. If its
-response is lost, report an unknown outcome and direct the caller to have
-the server-local administrator check that credential's status. A rejected
-repeat with an inactive credential is no proof of success. Keep Worker
+Before self-revocation dispatch, resolve the non-secret Client
+`credential_id` from the same authenticated enrollment record that will
+authorize the write. Use a credential-scoped read of that record if the
+selected local credential has no confirmed ID. Hold the selected
+credential and origin fixed for the invocation and keep the canonical
+origin and ID available for its result. The ID is a reconciliation
+reference, never an authorization input. The writer still rechecks the
+presented credential, origin and record. A preflight that cannot identify
+the record does not dispatch self-revocation.
+
+Self-revocation can remove the caller's only Operator credential. If
+the response is lost, report an unknown outcome with the origin and
+Client ID in text and JSON. The administrator runs the read-only Client
+status operation on the protected local entry for that deployment, using
+that origin and ID. Read the matching enrollment row, including revoked
+rows, to distinguish active, revoked, and unknown ID. A mismatched
+deployment or origin is rejected as such. No Operator bearer is needed.
+Report only the reference and current status. Revoked confirms the
+credential is inactive without attributing that state to the lost call.
+Unknown ID gives no evidence of its outcome. Do not use the revoke write
+as a lookup, and do not infer success from a failed retry. Keep Worker
 revocation's existing retry semantics. A local `operator forget` affects
 local selection only.
 
@@ -126,6 +143,16 @@ the existing backup-recovery contract. In recovery mode, use the
 server-local reset operation, preserve the existing fresh-authority
 and completed-reset retry rules, and keep ordinary API unavailable until
 recovery has completed and the Server is restarted in normal mode.
+Keep the existing `azami_enrollment_retired_static` table and its ID
+representation for retired bootstrap authorities. Each new reset records
+the predecessor bootstrap identifier in the same transaction as the
+replacement and registry invalidation. A subsequent reset must reject
+all retired bootstrap identifiers, including predecessors from earlier
+resets. In the completed-reset state, a matching retry for the current
+replacement after a lost reply returns the committed outcome with no
+second reset or history change. The new baseline table starts empty.
+The cutover removes static Worker writes and checks on this table while
+leaving the bootstrap retirement check in place.
 
 ### Windows Client and combined enrollment
 
@@ -207,9 +234,24 @@ path.
 ## 3. Retire the old interfaces at the fresh-Ledger release
 
 Remove legacy Worker pairing issuance and redemption, its capability and
-TTL, and static Worker authentication. Move fresh discovery onto the
-code-enrollment and generation contracts before dropping the legacy
+TTL, and static Worker authentication. Move fresh discovery and Member
+exchange rejection classification onto the code-enrollment and
+generation contracts before dropping the legacy `auth.enrollment`
 capability. Verify anonymous discovery and Windows foreground connect.
+
+Keep authenticated Member exchange with the enrolled Worker as the
+normal path. After an authentication rejection, use the same verified
+HTTPS origin and existing deadline for an anonymous code-enrollment
+discovery handshake, without opening a Worker generation or sending a
+replacement credential. Use the advertised capability for the requested
+Member exchange, such as `auth.member-credential`, to disambiguate the
+failure. A current peer that advertises the required capabilities
+preserves the original remote authentication rejection. A peer that
+lacks code discovery or the required Member capability is incompatible,
+including explicit rejection of anonymous discovery. Keep trust,
+transport and deadline failures separately classified. The probe grants
+no seat or exchange authority. Neither the valid nor the rejected path
+depends on `auth.enrollment` after removal.
 Remove `operator save`, manual credential stdin, `AZAMI_TOKEN` selection
 and its source, and ordinary API authentication with bootstrap material.
 Code and phrase prompts, current server-origin settings, protected trust,
@@ -232,9 +274,10 @@ Compare against a disposable database built by the preceding chain. In
 addition to the baseline plan's obsolete minimum-generation metadata
 exclusion, allow only authentication removals specified here and their
 dependent schema objects. Omit `azami_worker_registrations.pairing_digest`
-and `pairing_expires_at_ms`, their legacy constraints and indexes,
-`azami_enrollment_control.static_worker`, and
-`azami_enrollment_retired_static`. Keep worker bearer digests and
+and `pairing_expires_at_ms`, their legacy constraints and indexes, and
+`azami_enrollment_control.static_worker`. Keep
+`azami_enrollment_retired_static` in the schema comparison with its
+bootstrap history contract, along with Worker bearer digests and
 revocation state, the code-enrollment registry and its required seed,
 and current short-reference and replay structures. Record the same
 exceptions in both plans before freezing either baseline.
@@ -242,8 +285,13 @@ exceptions in both plans before freezing either baseline.
 Preserving registered credentials means retaining that schema and
 recovering enrollments made on the new Ledger after reopen. Copy no
 previous registrations, pending attempts, or command results. Qualify
-both databases from empty storage with matching binaries. Leave previous
-migration history and the archived Ledger intact. Each development Ledger
+both databases from empty storage with matching binaries. After Ready,
+start the first Client code enrollment at the new HTTPS origin, approve
+it through the local administrator, complete it, and verify the saved
+Client is selected. Only then run an authenticated Operator read, followed
+by Worker enrollment and seating. Readiness alone does not provide
+Operator authority. Leave previous migration history and the archived
+Ledger intact. Each development Ledger
 replacement still requires its own reuse or fresh-destination decision.
 
 The normal OpenSpec archive prerequisites still apply. Reconcile the
