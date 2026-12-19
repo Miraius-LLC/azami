@@ -523,7 +523,7 @@ fn client_uses_requested_stdin_then_environment_then_interactive_storage() {
     assert_eq!(selected.source, CredentialSource::Environment);
     assert_eq!(selected.secret.expose_secret(), "test-environment");
     assert!(store.resolve(&target, None, None, false).unwrap().is_none());
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     {
         let selected = store.resolve(&target, None, None, true).unwrap().unwrap();
         assert_eq!(selected.source, CredentialSource::Keyring);
@@ -538,7 +538,7 @@ fn client_uses_requested_stdin_then_environment_then_interactive_storage() {
                 .is_none()
         );
     }
-    #[cfg(not(unix))]
+    #[cfg(not(any(unix, windows)))]
     assert!(matches!(
         store.resolve(&target, None, None, true),
         Err(CredentialError::ProtectedStorageUnsupported)
