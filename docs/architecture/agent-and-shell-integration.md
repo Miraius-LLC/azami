@@ -297,9 +297,9 @@ describe non-interactive setup and provider selection.
 
 ## Herdr Formation picker
 
-The [Herdr Formation picker design](../../openspec/changes/add-herdr-formation-picker/design.md)
-uses one centered popup. Picker prepares initial seating from the server's
-Worker observations. Teams and Settings show authorized Team data and
+The Herdr Formation picker opens in a centered popup and prepares initial
+seating from the server's Worker observations. Teams and Settings show
+authorized Team data and
 effective public configuration. The checkout manifest is under
 `plugins/herdr/popup`. A release includes this manifest for setup.
 Select the Herdr plugin in `azami setup`, or use Herdr's
@@ -431,10 +431,11 @@ directories. Legacy staging remnants
 are preserved with instructions to inspect and move them aside. Default uninstall
 selects providers with installed ownership records, even without their executable.
 
-The bundled workflow uses the planned noun/Task commands. This candidate must ship
-only after that CLI cutover and Member identity support. Automated filesystem/CLI
-checks do not establish real-provider discovery, explicit activation, or seated
-workflow acceptance; those require separate disposable-provider trials before release.
+The bundled guides use the current Team, Member, and Task commands. Verify
+provider discovery, explicit skill activation, and the seated workflow in
+disposable provider sessions alongside filesystem and CLI checks.
+[ADR 0014](../adr/0014-keep-checks-and-shipping-outside-core.md) assigns check
+scheduling, CI, integration, and shipping to repositories and their tools.
 
 ### Read a role guide in Antigravity CLI
 
