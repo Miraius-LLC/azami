@@ -340,8 +340,17 @@ fn ledger_identity(config: &crate::Config, admin: &EnrollmentAdmin) -> Result<Di
     // either frame. A relative SQLite path also depends on the working directory.
     let mut mac = Hmac::<Sha256>::new_from_slice(&admin.bootstrap).expect("fixed HMAC key");
     mac.update(b"azami local enrollment deployment\0");
-    mac.update(&(url.len() as u64).to_be_bytes());
-    mac.update(url.as_bytes());
+    let postgres;
+    let selector = if azami_storage::Backend::from_url(url) == Ok(azami_storage::Backend::Postgres)
+    {
+        postgres = azami_storage::postgres_ledger_selector(url)
+            .map_err(|error| Error::Connection(io::Error::other(error)))?;
+        postgres.as_slice()
+    } else {
+        url.as_bytes()
+    };
+    mac.update(&(selector.len() as u64).to_be_bytes());
+    mac.update(selector);
     mac.update(&[u8::from(config.enrollment_recovery_required)]);
     if let Some(path) = url
         .strip_prefix("sqlite://")
@@ -530,6 +539,83 @@ mod tests {
             "12".repeat(32),
         )).unwrap();
         crate::Config::load(Some(&path), None, None).unwrap()
+    }
+
+    #[tokio::test]
+    async fn admin_socket_rejects_different_postgres_targets_with_the_same_config() {
+        const CHECK: &str = "AZAMI_TEST_ADMIN_POSTGRES_CONFIG";
+        if let Some(path) = std::env::var_os(CHECK) {
+            let config = crate::Config::load(Some(Path::new(&path)), None, None).unwrap();
+            let accepted = std::env::var("AZAMI_TEST_ADMIN_POSTGRES_ACCEPT").unwrap() == "1";
+            if accepted {
+                assert!(SelectedEndpoint::select(&config).is_ok());
+            } else {
+                assert!(matches!(
+                    SelectedEndpoint::select(&config),
+                    Err(Error::WrongInstance)
+                ));
+            }
+            return;
+        }
+        let temp = tempfile::tempdir_in("/tmp").unwrap();
+        let directory = temp.path().canonicalize().unwrap();
+        let runtime = directory.join("run");
+        fs::create_dir(&runtime).unwrap();
+        fs::set_permissions(&runtime, fs::Permissions::from_mode(0o700)).unwrap();
+        let config = configuration(&directory, "server.toml", "https://server.example");
+        let path = config.deployment_file().unwrap();
+        let original = fs::read_to_string(path).unwrap();
+        fs::write(
+            path,
+            format!("database_url = 'postgres://fixture@localhost'\n{original}"),
+        )
+        .unwrap();
+        let config = crate::Config::load(Some(path), None, None).unwrap();
+        let endpoint = Endpoint::bind(&config).unwrap();
+        for (key, value) in [
+            ("PGDATABASE", "other_ledger"),
+            ("PGHOSTADDR", "192.0.2.17"),
+            ("PGOPTIONS", "-c search_path=other_ledger"),
+        ] {
+            let expected = std::env::var(key).unwrap_or_default();
+            let different = if value == expected {
+                match key {
+                    "PGDATABASE" => "another_ledger",
+                    "PGHOSTADDR" => "192.0.2.18",
+                    _ => "-c search_path=another_ledger",
+                }
+            } else {
+                value
+            };
+            for accepted in [true, false] {
+                let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+                command
+                    .args([
+                        "--exact",
+                        concat!(
+                            module_path!(),
+                            "::admin_socket_rejects_different_postgres_targets_with_the_same_config"
+                        )
+                        .trim_start_matches("azami_server::"),
+                    ])
+                    .env(CHECK, path)
+                    .env(
+                        "AZAMI_TEST_ADMIN_POSTGRES_ACCEPT",
+                        if accepted { "1" } else { "0" },
+                    );
+                if !accepted {
+                    command.env(key, different);
+                }
+                let output = command.output().unwrap();
+                assert!(
+                    output.status.success()
+                        && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+                    "{}",
+                    String::from_utf8_lossy(&output.stdout)
+                );
+            }
+        }
+        drop(endpoint);
     }
 
     #[tokio::test]

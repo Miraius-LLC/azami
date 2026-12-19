@@ -339,12 +339,13 @@ impl Storage {
                 control,
                 approver,
             };
-            if let Some(authority) = request.approval_authority()
-                && !operation.approver_is_current(authority).await?
-            {
-                return Ok(Err(Refusal::AuthorityRejected));
+            if let Some(authority) = request.approval_authority() {
+                if !operation.approver_is_current(authority).await? {
+                    return Ok(Err(Refusal::AuthorityRejected));
+                }
+            } else {
+                db::expire(operation.tx, now, &key_id(operation.registry.code_key)).await?;
             }
-            db::expire(operation.tx, now, &key_id(operation.registry.code_key)).await?;
             operation.execute(request).await
         }
         .await;
@@ -505,9 +506,17 @@ impl Operation<'_, '_> {
                 if !self.can_review(&row) {
                     return Ok(Err(Refusal::LookupRejected));
                 }
+                let row = self.expire_reviewed(row).await?;
                 self.cancel(row).await
             }
         }
+    }
+
+    async fn expire_reviewed(&mut self, row: Row) -> Result<Row, LedgerError> {
+        db::expire(self.tx, self.now, &key_id(self.registry.code_key)).await?;
+        db::lookup(self.tx, &row.origin, Lookup::Attempt(&row.id))
+            .await?
+            .ok_or(LedgerError::InvalidEvent)
     }
 
     fn can_review(&self, row: &Row) -> bool {
@@ -720,6 +729,10 @@ impl Operation<'_, '_> {
         let Some(row) = row.filter(|row| self.can_review(row)) else {
             return self.failed_lookup(&authority).await;
         };
+        let row = self.expire_reviewed(row).await?;
+        if row.state != State::Pending {
+            return self.failed_lookup(&authority).await;
+        }
         Ok(Ok(Reply::Preview(Preview {
             handle: handle(&authority, &row.origin, &row.id),
             label: row.record.label.clone(),
@@ -763,12 +776,13 @@ impl Operation<'_, '_> {
         ) {
             return self.failed_lookup(&authority).await;
         }
-        let Some(mut row) = db::lookup(self.tx, origin, Lookup::Attempt(id)).await? else {
+        let Some(row) = db::lookup(self.tx, origin, Lookup::Attempt(id)).await? else {
             return self.failed_lookup(&authority).await;
         };
         if !self.can_review(&row) {
             return self.failed_lookup(&authority).await;
         }
+        let mut row = self.expire_reviewed(row).await?;
         if let Some(decision) = decision
             && row.state == State::Pending
         {

@@ -269,9 +269,12 @@ async fn check_enrolled_scope(storage: &Storage, current_id: &str) {
             vec![(Scope::Client, [76; 32]), (Scope::Worker, [77; 32])],
         ),
     ] {
-        let pending = started(call(storage, id, start(id, candidates)).await);
+        let pending = started(call(storage, id, start(id, candidates.clone())).await);
         let attempt_id = &pending.attempt.id;
         let reference = handle(&CLIENT, ORIGIN, attempt_id);
+        db::set_fixture_deadline(storage, attempt_id, 0).await;
+        let mut expected = pending.attempt.clone();
+        expected.expires_at_ms = 0;
         for request in [
             Request::Preview {
                 authority: CLIENT,
@@ -298,10 +301,20 @@ async fn check_enrolled_scope(storage: &Storage, current_id: &str) {
                 enrolled_review(storage, request).await,
                 Err(Refusal::LookupRejected)
             ));
+            let mut tx = storage.begin_ledger_write().await.unwrap();
+            let row = db::lookup(&mut tx, ORIGIN, Lookup::Attempt(attempt_id))
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(row.attempt(), expected);
+            for (_, digest) in &candidates {
+                assert!(db::is_reserved(&mut tx, digest).await.unwrap());
+            }
+            tx.finish(Ok(())).await.unwrap();
         }
         assert_eq!(
             attempt(call(storage, id, Request::Cancel(proof(attempt_id))).await).state,
-            State::Cancelled,
+            State::Expired,
         );
     }
 
