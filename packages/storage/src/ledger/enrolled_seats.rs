@@ -4,34 +4,17 @@ use std::collections::HashSet;
 
 use super::{EventRow, LedgerConnection, LedgerError, LedgerEvent, Run, visit_team_histories};
 
-// The named Team projection contains only active Teams. Active unnamed
-// histories can still hold seats, so also consider their start events.
-// Read binding keys from the v1 event codec to select candidates. Replay
-// resolves vacated or moved seats.
+// Read binding keys for active Teams before replay resolves vacated or moved seats.
 macro_rules! histories_sql {
     ($targets:literal, $node:literal, $pane:literal $(,)?) => {
     concat!(
-        "WITH targets(node_id, pane_id) AS (", $targets, "),
-         active AS (
-             SELECT run_id FROM azami_active_team_names
-             UNION ALL
-             SELECT started.run_id FROM azami_ledger_events AS started
-             WHERE started.event_type IN ('run_started', 'run_started_with_communication')
-               AND NOT EXISTS (
-                   SELECT 1 FROM azami_active_team_names AS named
-                   WHERE named.run_id = started.run_id
-               )
-               AND NOT EXISTS (
-                   SELECT 1 FROM azami_ledger_events AS ended
-                   WHERE ended.run_id = started.run_id AND ended.event_type = 'run_ended'
-               )
-         )
+        "WITH targets(node_id, pane_id) AS (", $targets, ")
          SELECT sequence, event_id, run_id, assignment_id, event_type, schema_version,
                 occurred_at, source_at, actor_member_id, actor_role_id, actor_session_id,
                 node_id, command_id, causation_id, transition, actor_kind, actor_operator_id
          FROM azami_ledger_events
          WHERE run_id IN (
-             SELECT active.run_id FROM active WHERE EXISTS (
+             SELECT active.run_id FROM azami_active_team_names AS active WHERE EXISTS (
                  SELECT 1 FROM azami_ledger_events AS seat
                  JOIN targets ON targets.node_id = ", $node, " AND targets.pane_id = ", $pane, "
                  WHERE seat.run_id = active.run_id

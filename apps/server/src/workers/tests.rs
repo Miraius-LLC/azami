@@ -3277,12 +3277,13 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase, url: &str) {
         };
         transport
             .lifecycle
-            .report(
+            .report_with_body(
                 &command("result"),
                 &coordinator,
                 &task,
                 ReportId("result".into()),
                 ReportKind::Result,
+                "Fixture report",
             )
             .await
             .unwrap();

@@ -189,7 +189,7 @@ async fn worker_cutover_proceeds_with_only_closed_task_reservations() {
     };
     let lifecycle = RunLifecycle::new(Arc::clone(&storage));
     lifecycle
-        .report(
+        .report_with_body(
             &RunCommand {
                 run: &run,
                 command_id: "cutover-result",
@@ -199,6 +199,7 @@ async fn worker_cutover_proceeds_with_only_closed_task_reservations() {
             &task,
             ReportId("cutover-result".into()),
             ReportKind::Result,
+            "Closed before cutover",
         )
         .await
         .unwrap();
