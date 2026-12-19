@@ -62,10 +62,13 @@ async function check() {
   await workerRequest.complete();
   const worker = terminal(["worker", "start"]);
   await worker.expect(/Worker connected and running\./);
+  worker.input("\u0003");
+  await worker.complete();
   await checked(["--json", "worker", "revoke", origin, node]);
   const refused = await run(["--json", "worker", "start"]);
-  if (refused.exit === 0 || !(JSON.parse(refused.stderr.trim().split("\n").at(-1)!).diagnostic?.reason === "remote_credential_rejected")) {
-    throw new Error("Revoked Worker did not receive a remote authentication rejection");
+  const denial = JSON.parse(refused.stderr.trim().split("\n").at(-1)!);
+  if (refused.exit !== 12 || denial.diagnostic?.reason !== "remote_credential_rejected") {
+    throw new Error(`Revoked Worker reconnect exited ${refused.exit} (${denial.code}: ${denial.diagnostic?.reason})`);
   }
   console.log("Worker enrollment, connection, revocation and rejection succeeded");
 }

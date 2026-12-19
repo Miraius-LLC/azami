@@ -415,6 +415,8 @@ fn setup_stops_if_the_input_terminal_disconnects_on_the_checklist_or_review() {
 #[test]
 #[cfg(unix)]
 fn setup_handles_a_shared_pty_disconnect_during_registration_inspection() {
+    use azami_config::{CredentialStore, OsKeyring, SecretString};
+    use core::mem::DropGuard;
     use std::net::TcpListener;
 
     use rustix::event::{PollFd, PollFlags, Timespec, poll};
@@ -435,10 +437,17 @@ fn setup_handles_a_shared_pty_disconnect_during_registration_inspection() {
         }
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let origin = format!("https://{}", listener.local_addr().unwrap());
+        let credentials =
+            CredentialStore::new(Some(root.path().join("data/azami/credentials")), OsKeyring);
+        credentials
+            .save_client(&origin, SecretString::from("fixture-operator-token"))
+            .unwrap();
+        let _cleanup = DropGuard::new((), |()| {
+            let _ = credentials.forget_client(&origin);
+        });
         let (mut terminal, mut child) = spawn_setup(
             env(root.path(), &["codex"])
                 .env("AZAMI_SERVER_URL", &origin)
-                .env("AZAMI_TOKEN", "fixture-operator-token")
                 .args(["--lang", "en", "setup", "--agent", "codex"]),
         );
         terminal.wait_output(&mut child, "Esc Cancel");
