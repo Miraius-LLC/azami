@@ -956,16 +956,23 @@ fn all_bundled_commands_parse_after_task_cutover() {
 
     for args in bundled_commands() {
         let parsed = crate::Cli::try_parse_from(&args);
-        // These bundled examples name native Unix integration entry points.
-        if !cfg!(any(target_os = "macos", target_os = "linux"))
-            && matches!(
-                args.as_slice(),
-                [_, command, action, ..]
-                    if matches!((command.as_str(), action.as_str()), ("member", "restart") | ("agent", "run"))
-            )
-        {
-            assert_eq!(parsed.err().unwrap().kind(), ErrorKind::InvalidSubcommand);
-            continue;
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        if let [_, command, action, trailing @ ..] = args.as_slice() {
+            let expected = match (command.as_str(), action.as_str(), trailing) {
+                ("member", "restart", _) => Some(ErrorKind::InvalidSubcommand),
+                ("agent", "run", [provider, ..]) if provider == "claude" => {
+                    if cfg!(windows) {
+                        Some(ErrorKind::InvalidValue)
+                    } else {
+                        Some(ErrorKind::InvalidSubcommand)
+                    }
+                }
+                _ => None,
+            };
+            if let Some(expected) = expected {
+                assert_eq!(parsed.err().unwrap().kind(), expected, "{args:?}");
+                continue;
+            }
         }
         assert!(
             parsed.is_ok() || parsed.is_err_and(|error| error.kind() == ErrorKind::DisplayHelp),

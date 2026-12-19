@@ -5,6 +5,8 @@
 mod observation;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod owned;
+#[cfg(windows)]
+pub mod windows_owned;
 #[cfg(unix)]
 mod worker;
 

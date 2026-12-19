@@ -312,18 +312,21 @@ impl MemberTools {
     }
 }
 
-#[cfg(unix)]
-mod unix {
+mod local {
     use std::{ffi::OsStr, io, path::Path, process::ExitCode, time::Duration};
 
     use azami_mcp::{Rejection, Request};
     use serde::Serialize;
     use tokio::{
         io::{AsyncReadExt as _, AsyncWriteExt as _},
-        net::UnixStream,
         sync::{mpsc, oneshot, watch},
         time::timeout,
     };
+
+    #[cfg(unix)]
+    pub(crate) type Stream = tokio::net::UnixStream;
+    #[cfg(windows)]
+    pub(crate) type Stream = azami_plugin_herdr::windows_owned::OwnedPipe;
 
     pub(crate) const TOOL: &str = "--azami-owned-mcp";
     pub(crate) const ENDPOINT: &str = "AZAMI_OWNED_MCP_ENDPOINT";
@@ -350,8 +353,14 @@ mod unix {
         },
     }
 
-    pub(crate) async fn connect(path: &Path, hello: Hello<'_>) -> io::Result<UnixStream> {
-        let mut stream = UnixStream::connect(path).await?;
+    pub(crate) async fn connect(path: &Path, hello: Hello<'_>) -> io::Result<Stream> {
+        #[cfg(unix)]
+        let mut stream = Stream::connect(path).await?;
+        #[cfg(windows)]
+        let mut stream = azami_plugin_herdr::windows_owned::connect(
+            path,
+            azami_plugin_herdr::windows_owned::image(&std::env::current_exe()?)?,
+        )?;
         let mut frame = zeroize::Zeroizing::new(serde_json::to_vec(&hello)?);
         let len = u16::try_from(frame.len()).map_err(|_| io::ErrorKind::InvalidData)?;
         stream.write_u16(len).await?;
@@ -404,7 +413,7 @@ mod unix {
         .await??;
         drop(key);
         drop(reference);
-        let (mut read, mut write) = stream.into_split();
+        let (mut read, mut write) = tokio::io::split(stream);
         let (_live, receiver) = watch::channel(true);
         let (requests, mut pending) = mpsc::channel::<(
             Request,
@@ -455,8 +464,9 @@ mod unix {
     }
 }
 
-#[cfg(unix)]
-pub(crate) use unix::{ENDPOINT, Hello, REFERENCE, TOOL, acknowledged, connect, invocation};
+pub(crate) use local::{
+    ENDPOINT, Hello, REFERENCE, Stream, TOOL, acknowledged, connect, invocation,
+};
 
 const MAX_LOCAL_FRAME: usize = 1024 * 1024;
 
@@ -492,8 +502,12 @@ fn write_frame<'a, W: tokio::io::AsyncWrite + Unpin + Send, T: serde::Serialize>
     }
 }
 
-/// Dispatch over the exact stream whose peer the Worker already verified.
 #[cfg(unix)]
+type Verifier = azami_plugin_herdr::OwnedLaunchVerifier;
+#[cfg(windows)]
+type Verifier = azami_plugin_herdr::windows_owned::OwnedLaunchVerifier;
+
+/// Dispatch over the exact stream whose peer the Worker already verified.
 pub(crate) async fn serve_verified(
     stream: impl tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send,
     worker: Client,
@@ -501,10 +515,7 @@ pub(crate) async fn serve_verified(
     session_id: String,
     generation: String,
     selection: FormationEntryActor,
-    (live, verifier): (
-        watch::Receiver<bool>,
-        azami_plugin_herdr::OwnedLaunchVerifier,
-    ),
+    (live, verifier): (watch::Receiver<bool>, Verifier),
 ) -> std::io::Result<()> {
     serve_checked(
         stream,
@@ -585,7 +596,6 @@ async fn serve_checked(
         result = session => result,
     }
 }
-#[cfg(unix)]
 async fn supported_epoch(endpoint: &std::path::Path) -> Option<String> {
     use std::{io, time::Duration};
     use tokio::io::AsyncReadExt as _;
@@ -606,7 +616,6 @@ async fn supported_epoch(endpoint: &std::path::Path) -> Option<String> {
     .and_then(Result::ok)
 }
 
-#[cfg(unix)]
 pub(crate) struct Launch {
     endpoint: std::path::PathBuf,
     reference: zeroize::Zeroizing<[u8; 32]>,
@@ -617,7 +626,6 @@ pub(crate) struct Launch {
     selection: FormationEntryActor,
 }
 
-#[cfg(unix)]
 impl Launch {
     pub(crate) async fn from_environment(
         selection: FormationEntryActor,
@@ -638,17 +646,28 @@ impl Launch {
         if pane.is_empty() {
             return Ok(None);
         }
-        let Ok(receipt) = crate::validated_receipt_socket_path(crate::Failure::HookInstallFailed)
+        #[cfg(unix)]
+        let (endpoint, program) = {
+            let Ok(receipt) =
+                crate::validated_receipt_socket_path(crate::Failure::HookInstallFailed)
+            else {
+                return Ok(None);
+            };
+            (receipt.with_file_name("owned.sock"), "codex")
+        };
+        #[cfg(windows)]
+        let (endpoint, program) = {
+            let Ok(path) = azami_plugin_herdr::windows_owned::rendezvous() else {
+                return Ok(None);
+            };
+            (path, "codex.exe")
+        };
+        let Some((executable, image)) = azami_cli::skills::executable_on_path(program)
+            .as_deref()
+            .and_then(native_image)
         else {
             return Ok(None);
         };
-        let Some(executable) = azami_cli::skills::executable_on_path("codex") else {
-            return Ok(None);
-        };
-        let Some((executable, image)) = native_image(&executable) else {
-            return Ok(None);
-        };
-        let endpoint = receipt.with_file_name("owned.sock");
         let Some(epoch) = supported_epoch(&endpoint).await else {
             return Ok(None);
         };
@@ -666,17 +685,23 @@ impl Launch {
     }
 
     pub(crate) fn configure(&self, command: &mut tokio::process::Command) {
+        #[cfg(unix)]
+        command.env(CODEX_IMAGE, &self.executable);
         command
-            .env(CODEX_IMAGE, &self.executable)
             .env(ENDPOINT, &self.endpoint)
             .env(REFERENCE, hex::encode(self.reference.as_slice()));
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn executable(&self) -> &std::path::Path {
+        &self.executable
     }
 
     pub(crate) async fn register(
         &self,
         id: &[u8; 16],
         provider_pid: u32,
-    ) -> std::io::Result<tokio::net::UnixStream> {
+    ) -> std::io::Result<Stream> {
         let mut worker = connect(
             &self.endpoint,
             Hello::Owner {
@@ -724,10 +749,16 @@ fn native_image(path: &std::path::Path) -> Option<(std::path::PathBuf, (u64, u64
     (native && metadata.is_file()).then_some((executable, (metadata.dev(), metadata.ino())))
 }
 
+#[cfg(windows)]
+fn native_image(path: &std::path::Path) -> Option<(std::path::PathBuf, (u64, u64))> {
+    let executable = path.canonicalize().ok()?;
+    let image = azami_plugin_herdr::windows_owned::image(&executable).ok()?;
+    Some((executable, image))
+}
+
 #[cfg(unix)]
 pub(crate) const CODEX_IMAGE: &str = "AZAMI_OWNED_CODEX_IMAGE";
 
-#[cfg(unix)]
 pub(crate) fn configure_codex(command: &mut tokio::process::Command) -> std::io::Result<()> {
     let application = std::env::current_exe()?;
     let application = application

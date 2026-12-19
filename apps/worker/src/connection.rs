@@ -268,13 +268,14 @@ pub async fn run_connection_with_persistent_receipts_and_connect(
     .await
 }
 
-/// Maintain an enrolled Windows generation without a provider or Delivery subscription.
+/// Maintain an enrolled Windows generation and optional observations without a Delivery subscription.
 #[cfg(windows)]
 pub async fn run_foreground_worker(
     client: &Client,
     timing: WorkerTiming,
+    host: Option<Box<dyn WorkerHost>>,
     shutdown: impl Future<Output = ()>,
-    observe: impl Fn(WorkerLifecycle),
+    (observe, on_connected): (impl Fn(WorkerLifecycle), impl FnMut(&ConnectedWorker)),
 ) -> Result<(), ClientError> {
     let stop = async {
         shutdown.await;
@@ -283,9 +284,9 @@ pub async fn run_foreground_worker(
     let result = run_connections(
         client,
         timing,
-        None,
+        host,
         stop,
-        (|_| {}, &observe),
+        (on_connected, &observe),
         async |_, _, _| Err(ClientError::ProtocolIncompatible),
         (false, &HookReceiptQueue::default(), None, true),
     )
@@ -448,13 +449,6 @@ async fn run_connections(
     loop {
         let mut lifecycle_loss = false;
         let attempt = async {
-            #[cfg(windows)]
-            if generation_only {
-                return Ok((
-                    client.connect_foreground_worker(report.clone()).await?,
-                    None,
-                ));
-            }
             let reports_observations = host.is_some() || reports.is_some();
             let reports_owned = host
                 .as_ref()
@@ -463,6 +457,15 @@ async fn run_connections(
                     .as_ref()
                     .is_some_and(ObservationReports::supports_owned_observations);
             let client = client.clone().with_owned_observations(reports_owned);
+            #[cfg(windows)]
+            if generation_only {
+                return Ok((
+                    client
+                        .connect_foreground_worker(report.clone(), reports_observations)
+                        .await?,
+                    None,
+                ));
+            }
             let worker = if input_gate_enabled {
                 client
                     .with_coordinator_guides()
