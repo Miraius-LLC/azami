@@ -89,14 +89,15 @@ use.
    Use the HTTPS origin covered by the certificate. A Server with a publicly
    trusted certificate needs no trust import.
 2. Run `azami worker join https://server.example.com:7420 --code`. Ask the
-   Operator to review and approve the request by comparing its origin and
-   verification phrase with your live terminal. Keep the code and phrase out
-   of shell history.
+   Operator to run `azami approve https://server.example.com:7420` and compare
+   the origin and verification phrase with your live terminal. Keep the
+   code and phrase out of shell history.
 3. Run `azami worker start` in that pane and leave it running. To restart it,
    run the same command with the saved enrollment.
 4. In a dedicated pane in the same Herdr session, run `azami agent run codex`.
    After the conversation is ready, a coordinator on Linux or macOS can seat
-   it as a Member from the Formation picker and create a Task for it.
+   it as a Member from the Formation picker and
+   [create a Task](../getting-started.md#send-one-task-and-read-the-result) for it.
 5. In the owned conversation, ask Codex to list its assigned Tasks and submit
    the Result for the selected Task. The coordinator can run
    `azami task read TASK_ID --team TEAM_ID --history` and

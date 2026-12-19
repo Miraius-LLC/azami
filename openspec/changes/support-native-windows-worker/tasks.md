@@ -25,6 +25,12 @@
   shared an existing interactive logon. The disposable endpoint used
   a private CA. The public-root round trip still needs a disposable
   Server with a publicly trusted HTTPS endpoint.
+  The follow-up used a candidate on PATH in an unelevated Windows 11
+  logon, with empty Azami directories and no Credential Manager entry
+  for the test origin. The requester completed live code approval over
+  name-verified private-CA HTTPS and saved its Worker credential in
+  Credential Manager. Two foreground starts in that logon authenticated
+  as the same Node with distinct connection generations.
 
 ## 2. Complete a Task from an owned Codex conversation
 
