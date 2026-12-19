@@ -31,7 +31,7 @@ pub use message_notices::MessageNoticeOffer;
 mod recovery;
 mod report_content;
 pub use recovery::DeliveryRecoveryCandidate;
-mod seating;
+pub(crate) mod seating;
 pub(super) mod team_names;
 mod v1;
 pub(crate) mod write_secrets;
@@ -39,8 +39,8 @@ pub(crate) mod write_secrets;
 use event_registry::{GatedEventKind, is_gated};
 use report_content::ReportContent;
 use seating::{
-    SeatingPreconditions, in_formation_order, is_seating_event, same_seating_actor,
-    validate_seating, validate_seating_envelopes,
+    SeatingAdmission, SeatingCommitCheck, SeatingPreconditions, in_formation_order,
+    is_seating_event, same_seating_actor, validate_seating, validate_seating_envelopes,
 };
 
 const SCHEMA_VERSION: i64 = 1;
@@ -767,6 +767,7 @@ impl Storage {
             },
             || Ok(()),
             admission,
+            None,
         )
         .await
     }
@@ -824,6 +825,7 @@ impl Storage {
             },
             || Ok(()),
             admission,
+            None,
         )
         .await
     }
@@ -871,6 +873,7 @@ impl Storage {
             },
             || Ok(()),
             admission,
+            None,
         )
         .await
     }
@@ -947,6 +950,28 @@ impl Storage {
         intent_digest: Option<[u8; 32]>,
         binding_is_current: impl FnMut(&SeatBinding) -> bool + Send,
     ) -> Result<LedgerCommandResult, LedgerError> {
+        self.append_seating_command_with_admission(
+            entries,
+            actor,
+            expected_revision,
+            intent_digest,
+            SeatingAdmission::new(binding_is_current),
+        )
+        .await
+    }
+
+    /// Commits a seating plan with an optional final check for owned targets.
+    ///
+    /// # Errors
+    /// Rejects stale or unauthorized seating and returns ledger failures.
+    pub async fn append_seating_command_with_admission(
+        &self,
+        entries: &[NewLedgerEvent],
+        actor: &SeatingActor,
+        expected_revision: Option<&[usize]>,
+        intent_digest: Option<[u8; 32]>,
+        admission: SeatingAdmission<'_>,
+    ) -> Result<LedgerCommandResult, LedgerError> {
         if entries
             .first()
             .is_some_and(|entry| matches!(entry.event.transition, RunTransition::RolesAdded { .. }))
@@ -958,7 +983,7 @@ impl Storage {
             actor,
             expected_revision,
             intent_digest,
-            binding_is_current,
+            admission,
             || Ok(()),
         )
         .await
@@ -976,6 +1001,28 @@ impl Storage {
         binding_is_current: impl FnMut(&SeatBinding) -> bool + Send,
         confirm_actor: impl FnOnce() -> Result<(), LedgerError> + Send,
     ) -> Result<LedgerCommandResult, LedgerError> {
+        self.append_role_add_with_admission(
+            entries,
+            actor,
+            revision,
+            SeatingAdmission::new(binding_is_current),
+            confirm_actor,
+        )
+        .await
+    }
+
+    /// Commits or replays a Role addition with final owned target authorization.
+    ///
+    /// # Errors
+    /// Rejects invalid plans, revoked targets and failed actor checks.
+    pub async fn append_role_add_with_admission(
+        &self,
+        entries: &[NewLedgerEvent],
+        actor: &SeatingActor,
+        revision: &[usize],
+        admission: SeatingAdmission<'_>,
+        confirm_actor: impl FnOnce() -> Result<(), LedgerError> + Send,
+    ) -> Result<LedgerCommandResult, LedgerError> {
         if !entries
             .first()
             .is_some_and(|entry| matches!(entry.event.transition, RunTransition::RolesAdded { .. }))
@@ -987,7 +1034,7 @@ impl Storage {
             actor,
             Some(revision),
             None,
-            binding_is_current,
+            admission,
             confirm_actor,
         )
         .await
@@ -999,7 +1046,7 @@ impl Storage {
         actor: &SeatingActor,
         expected_revision: Option<&[usize]>,
         intent_digest: Option<[u8; 32]>,
-        binding_is_current: impl FnMut(&SeatBinding) -> bool + Send,
+        admission: SeatingAdmission<'_>,
         confirm_actor: impl FnOnce() -> Result<(), LedgerError> + Send,
     ) -> Result<LedgerCommandResult, LedgerError> {
         if matches!(actor, SeatingActor::EnrolledWorker { .. }) {
@@ -1019,13 +1066,15 @@ impl Storage {
             actor,
             intent_digest,
             expected_revision,
-            binding_is_current: Box::new(binding_is_current),
+            binding_is_current: admission.binding_is_current,
         };
-        append_command(
+        append_command_with_admission(
             self,
             entries,
             CommandWrite::Seating(preconditions),
             confirm_actor,
+            None,
+            admission.confirm_commit,
         )
         .await
     }
@@ -1034,13 +1083,14 @@ impl Storage {
     ///
     /// # Errors
     /// Rejects invalid credentials, unavailable seats, stale observations, and conflicting commands.
-    pub async fn append_enrolled_create<G: Send>(
+    pub async fn append_enrolled_create<G: Send + 'static>(
         &self,
         entries: &[NewLedgerEvent],
         actor: &SeatingActor,
         origin: &str,
         digest: &[u8; 32],
         confirm_observations: impl Future<Output = Result<(G, bool), LedgerError>> + Send,
+        confirm_commit: Option<SeatingCommitCheck<'_>>,
     ) -> Result<LedgerCommandResult, LedgerError> {
         let SeatingActor::EnrolledWorker { node_id } = actor else {
             return Err(LedgerError::RunActorRequired);
@@ -1123,16 +1173,28 @@ impl Storage {
                         )
                         .await?;
                     }
-                    Ok((result, guard))
+                    let gates = match confirm_commit {
+                        Some(check) if !replay => Some(check.await?),
+                        _ => None,
+                    };
+                    Ok((result, guard, gates))
                 }
                 CommandAppend::TaskReplay { .. } => Err(LedgerError::InvalidCommand),
             }
         }
         .await;
-        transaction
-            .finish(result)
-            .await
-            .map(|(result, _guard)| result)
+        match result {
+            Ok((result, guard, Some(gates))) => {
+                self.complete_with_guard(transaction, (guard, gates), true)
+                    .await
+                    .map_err(|_| LedgerError::CommitUnknown)?;
+                Ok(result)
+            }
+            other => transaction
+                .finish(other)
+                .await
+                .map(|(result, _guard, _gates)| result),
+        }
     }
 
     /// Return only requested live enrollment targets that are still vacant.
@@ -3030,7 +3092,7 @@ async fn append_command(
     write: CommandWrite<'_>,
     confirm_connection: impl FnOnce() -> Result<(), LedgerError> + Send,
 ) -> Result<LedgerCommandResult, LedgerError> {
-    append_command_with_admission(storage, entries, write, confirm_connection, None).await
+    append_command_with_admission(storage, entries, write, confirm_connection, None, None).await
 }
 
 async fn append_command_with_admission(
@@ -3039,6 +3101,7 @@ async fn append_command_with_admission(
     write: CommandWrite<'_>,
     confirm_connection: impl FnOnce() -> Result<(), LedgerError> + Send,
     admission: Option<MemberWriteAdmission<'_>>,
+    confirm_seating_commit: Option<SeatingCommitCheck<'_>>,
 ) -> Result<LedgerCommandResult, LedgerError> {
     if entries.iter().any(|entry| {
         matches!(
@@ -3067,6 +3130,7 @@ async fn append_command_with_admission(
     // Serialize command lookup, validation, and insertion with every ledger writer.
     let mut transaction = storage.begin_ledger_write().await?;
     let mut commit_guard = None;
+    let mut seating_guard = None;
     let outcome = async {
         if let Some(admission) = &admission {
             admit_member_write_in_transaction(&mut transaction, admission).await?;
@@ -3091,6 +3155,11 @@ async fn append_command_with_admission(
                 (admission.confirm_live)()?;
             }
         }
+        if let Some(check) = confirm_seating_commit
+            && matches!(result, CommandAppend::Recorded(_, false))
+        {
+            seating_guard = Some(check.await?);
+        }
         Ok(result)
     }
     .await;
@@ -3112,26 +3181,9 @@ async fn append_command_with_admission(
     if let Some(admission) = admission {
         let commit = outcome.is_ok();
         let completion = if let Some(guard) = commit_guard {
-            // Dropping an HTTP response must not release the Node gate while
-            // the database can still commit this Result.
-            #[cfg(feature = "test-fixtures")]
-            let pause = storage
-                .pause_owned_commit
-                .lock()
-                .expect("owned commit fixture")
-                .take();
-            tokio::spawn(async move {
-                let _guard = guard;
-                let completion = transaction.0.complete(commit).await;
-                #[cfg(feature = "test-fixtures")]
-                if let Some((complete, resume)) = pause {
-                    let _ = complete.send(());
-                    let _ = resume.await;
-                }
-                completion
-            })
-            .await
-            .unwrap_or(Err(LedgerError::Write))
+            storage
+                .complete_with_guard(transaction, guard, commit)
+                .await
         } else {
             transaction.0.complete(commit).await
         };
@@ -3149,8 +3201,43 @@ async fn append_command_with_admission(
         let (result, status) = prepared_completion(outcome, completion);
         (admission.record_outcome)(status);
         result
+    } else if let Some(guard) = seating_guard {
+        let commit = outcome.is_ok();
+        let completion = storage
+            .complete_with_guard(transaction, guard, commit)
+            .await;
+        prepared_completion(outcome, completion).0
     } else {
         transaction.finish(outcome.map(|(result, _)| result)).await
+    }
+}
+
+impl Storage {
+    async fn complete_with_guard<G: Send + 'static>(
+        &self,
+        transaction: LedgerWriteTx,
+        guard: G,
+        commit: bool,
+    ) -> Result<(), LedgerError> {
+        // Keep authorization until SQL completion even when the caller goes away.
+        #[cfg(feature = "test-fixtures")]
+        let pause = self
+            .pause_owned_commit
+            .lock()
+            .expect("owned commit fixture")
+            .take();
+        tokio::spawn(async move {
+            let _guard = guard;
+            let completion = transaction.0.complete(commit).await;
+            #[cfg(feature = "test-fixtures")]
+            if let Some((complete, resume)) = pause {
+                let _ = complete.send(());
+                let _ = resume.await;
+            }
+            completion
+        })
+        .await
+        .unwrap_or(Err(LedgerError::Write))
     }
 }
 

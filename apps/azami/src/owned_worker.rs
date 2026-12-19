@@ -184,8 +184,18 @@ async fn attach(
                     })
                     .await;
             };
-            let track =
-                host.track_owned_codex(&pane, id, (provider_pid, provider_image), stream, tool, {
+            let launch = azami_plugin::worker::OwnedLaunch {
+                provider: azami_plugin::worker::OwnedLaunchProvider::Codex,
+                id,
+                connection_generation: epoch.as_str().into(),
+            };
+            let track = host.track_owned_codex(
+                &pane,
+                launch,
+                (provider_pid, provider_image),
+                stream,
+                tool,
+                {
                     let pane = pane.clone();
                     let epoch = epoch.clone();
                     async move |stream, live, verifier| {
@@ -204,7 +214,8 @@ async fn attach(
                         )
                         .await;
                     }
-                });
+                },
+            );
             tokio::select! {
                 biased;
                 () = revoke => Ok(()),

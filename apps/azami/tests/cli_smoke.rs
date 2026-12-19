@@ -3479,6 +3479,8 @@ mod worker_connection {
     }
 
     #[cfg(unix)]
+    mod owned_observations;
+    #[cfg(unix)]
     mod picker;
     #[cfg(unix)]
     mod private_ca;
