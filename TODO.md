@@ -41,7 +41,7 @@ The [release roadmap](docs/roadmap/v0-0-3.md) gives the scope and order.
   [Owned Member checks](openspec/changes/own-member-sessions/tasks.md) · [ADR 0017](docs/adr/0017-own-member-sessions.md)
 - [ ] Close when the [fresh-Ledger release cutover](docs/operations/upgrade-v0-0-3.md) verifies the new destination, matching builds, and code enrollment on the new origin.
 - [ ] Close when the [local compatibility cleanup](docs/reviews/compat-cleanup-stage-2-plan.md#retain-and-why) can retire old Delivery markers, managed Worker host/child protocols, hook execution, and service definitions after draining old Workers and pending Receipts.
-- [ ] Close when existing unversioned global TOML is migrated with the same effective settings and unmigrated files receive an actionable diagnostic. See [configuration migration](docs/configuration.md#migrate-an-unversioned-server-only-user-file).
+- [ ] Close when existing unversioned global TOML is migrated with the same effective settings and unmigrated files receive an actionable diagnostic. See [configuration migration](docs/configuration.md#migrate-unversioned-global-toml).
 - [ ] Close when v0.0.3 ships stock Claude Code seats with the documented [conversation-switch limits](openspec/changes/fence-claude-conversation-attachments/design.md) and recovery steps.
 
 ## Later releases
