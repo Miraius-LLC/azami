@@ -58,9 +58,11 @@ A Team is one execution of a Formation. Its coordinator is a Member seated
 in the Role that assigns work and receives reports.
 
 On each machine, the Worker observes the agent sessions in Herdr panes.
-It sends Messages directly to eligible Codex and Claude Code sessions. If
-a required check fails, it records why the Message is waiting. For stock
-Claude Code, follow the [checks before switching conversations](docs/seated-run-commands.md#switching-claude-code-conversations).
+It sends Messages directly to eligible Codex and Claude Code sessions and
+records the reason when it detects a condition that prevents Delivery. In
+stock Claude Code, a switch can leave the earlier seat visible, and that
+display alone cannot confirm the current conversation. Follow the
+[checks before switching conversations](docs/seated-run-commands.md#switching-claude-code-conversations).
 See the [v0.0.2 acceptance results](docs/release/v0-0-2.md#single-host-acceptance-results)
 for live Receipt and recovery evidence.
 

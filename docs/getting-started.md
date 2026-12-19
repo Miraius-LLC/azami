@@ -39,8 +39,10 @@ requesting or approving OS account that needs the private CA:
 azami worker trust-import azami-trust.json
 ```
 
-1. Run `azami setup` in a terminal. Select the Codex skills and receipt
-   hooks, the Herdr plugin, and the Worker service, then review and apply.
+1. Unset `AZAMI_TOKEN` in the shell where you will register, even if its
+   value is empty. Run `azami setup` in that terminal. Select the Codex
+   skills and receipt hooks, the Herdr plugin, and the Worker service,
+   then review and apply.
    At registration, enter the verified HTTPS origin and choose Worker.
    Choose Operator and Worker if this account also needs Operator access.
 2. For a Worker-only request, run `azami approve https://server.example:8443`
