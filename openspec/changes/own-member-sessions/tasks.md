@@ -203,8 +203,23 @@ body and the Command range. With a lost acknowledgement, the authorized coordina
 finds the existing Report by its original Command ID in Task history,
 and the Ledger records no additional effect.
 
-Windows qualification for 2.3 and the Claude attachment cases remain
-open in their respective work.
+On Windows 11 x64, native Herdr in a standard-user interactive logon
+ran the owned launcher, a scripted Codex App Server and the real stdio
+MCP adapter. A proxy held successful replies from a disposable HTTPS
+Server. Both withdrawal and same-pane replacement were tested at three
+points. Holding Task list after Prepare prevented read Execute. Holding
+its Execute reply, which contained the assigned Task, gave neither
+launch a tool reply after release. Holding Result after Prepare
+prevented Result Execute. In all six cases the Event, Report content
+and Command range rows stayed identical, and no model connection
+was made. The combined run stopped on a launch-verification refusal
+before its last case. Result replacement passed in a fresh fixture.
+The cause of that earlier refusal remains open.
+
+Windows also passed the four MCP foreground-loss regressions and the
+same Server Node gate contract on SQLite and on a disposable PostgreSQL
+database reached over a loopback test tunnel. Antigravity qualification
+and the Claude attachment cases remain open in their respective work.
 
 ## 3. Retire the stock Codex path and qualify the release
 
