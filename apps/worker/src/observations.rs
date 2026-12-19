@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use azami_client::{ClientError, MemberBindingFailure};
 use azami_plugin::{
     ContinuityLost, HostUnavailable, ObservationChange, ObservationSubscription,
-    ObservationUpdates, PaneObservation, SessionId, TargetId, WorkerHost,
+    ObservationUpdates, PaneObservation, SessionId, TargetId, WorkerHost, worker::OwnedLaunch,
 };
 
 /// The Worker's current pane observations from one provider subscription.
@@ -49,6 +49,10 @@ impl WorkerObservations {
         target: &TargetId,
     ) -> Option<(u32, std::num::NonZeroU64)> {
         self.updates.as_ref().ok()?.foreground_claude_launch(target)
+    }
+
+    pub(crate) fn owned_launch(&self, target: &TargetId) -> Option<OwnedLaunch> {
+        self.updates.as_ref().ok()?.owned_launch(target)
     }
 
     /// Apply and return the next ordered change. After continuity is lost,

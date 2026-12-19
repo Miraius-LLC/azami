@@ -76,7 +76,7 @@ impl WorkerConnections {
     }
 
     pub(crate) async fn complete_recovery_check(
-        &self,
+        self: &Arc<Self>,
         storage: &Storage,
         node: &str,
         identity: (&str, &str, &str),
@@ -106,7 +106,7 @@ impl WorkerConnections {
         };
         // An interrupted transaction may have committed without returning its result.
         // Retire that generation so durable fenced reoffer owns the uncertain reservation.
-        let completion = DropGuard::new((), |()| self.disconnect(node, generation));
+        let completion = DropGuard::new((), |()| self.request_disconnect(node, generation));
         let confirm = || {
             (self
                 .recovery_binding(&check.candidate.destination, generation)

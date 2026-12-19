@@ -400,6 +400,7 @@ dependencies = [
  "azami-core",
  "azami-formation",
  "azami-i18n",
+ "azami-mcp",
  "azami-message",
  "azami-plugin",
  "azami-plugin-herdr",
@@ -413,8 +414,9 @@ dependencies = [
  "crossterm",
  "getrandom 0.4.4",
  "hex",
- "nix",
+ "nix 0.32.0",
  "proc_pidinfo",
+ "process-wrap",
  "rcgen",
  "rpassword",
  "rustix",
@@ -490,7 +492,7 @@ dependencies = [
  "hyper",
  "hyper-rustls",
  "hyper-util",
- "nix",
+ "nix 0.32.0",
  "rustix",
  "rustls",
  "secrecy",
@@ -553,6 +555,12 @@ dependencies = [
 [[package]]
 name = "azami-mcp"
 version = "0.0.3-dev"
+dependencies = [
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+]
 
 [[package]]
 name = "azami-message"
@@ -580,7 +588,7 @@ name = "azami-plugin-herdr"
 version = "0.0.3-dev"
 dependencies = [
  "azami-plugin",
- "nix",
+ "nix 0.32.0",
  "proc_pidinfo",
  "rustix",
  "serde",
@@ -622,7 +630,7 @@ dependencies = [
  "getrandom 0.4.4",
  "hex",
  "hmac",
- "nix",
+ "nix 0.32.0",
  "prometheus-client",
  "reqwest",
  "secrecy",
@@ -679,7 +687,7 @@ dependencies = [
  "futures-util",
  "getrandom 0.4.4",
  "hex",
- "nix",
+ "nix 0.32.0",
  "serde",
  "serde_json",
  "sha2",
@@ -2116,6 +2124,18 @@ checksum = "743fb55ba31b18fb1ecef6bdc9aa2743314978ac084044301a7eee33fb99a20d"
 
 [[package]]
 name = "nix"
+version = "0.31.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2bc81ce8148d3b4f3274da811f11cdd824ae661ee4ef732cdb229825cf5be7f7"
+dependencies = [
+ "bitflags 2.13.2",
+ "cfg-if",
+ "cfg_aliases",
+ "libc",
+]
+
+[[package]]
+name = "nix"
 version = "0.32.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "77730ed34f01f4990cb2ea67fec715ecebc6fab9a6396cf83c5529b13f581bdc"
@@ -2459,6 +2479,19 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "29492a7b48a00ab80202528e235d2f80a04ccff3747540b4ec6881f2f2bc42d1"
 dependencies = [
  "libc",
+]
+
+[[package]]
+name = "process-wrap"
+version = "10.0.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "89291549ac1d51b93677833a3de18d4ad0bc97b25cbea8a7b3dc5377c3990dab"
+dependencies = [
+ "futures",
+ "indexmap",
+ "nix 0.31.4",
+ "tokio",
+ "windows",
 ]
 
 [[package]]
@@ -4275,7 +4308,7 @@ name = "xtask"
 version = "0.0.3-dev"
 dependencies = [
  "getrandom 0.4.4",
- "nix",
+ "nix 0.32.0",
  "proc-macro2",
  "rustix",
  "serde",

@@ -16,6 +16,7 @@ azami-client = { path = "../../packages/client" }
 azami-config = { path = "../../packages/config" }
 azami-core.workspace = true
 azami-i18n = { path = "../../packages/i18n" }
+azami-mcp = { path = "../mcp" }
 azami-plugin.workspace = true
 azami-plugin-herdr.workspace = true
 azami-server.workspace = true
@@ -30,7 +31,7 @@ sha2.workspace = true
 tempfile = "3"
 thiserror = "2"
 zeroize = "1"
-tokio = { workspace = true, features = ["process"] }
+tokio = { workspace = true, features = ["io-std", "process"] }
 toml.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
@@ -53,6 +54,7 @@ rustix = { version = "1", features = ["event", "fs", "net", "process", "termios"
 rustix = { version = "1", features = ["event", "pipe", "pty", "process"] }
 
 [target.'cfg(windows)'.dependencies]
+process-wrap = { version = "10.0.1", default-features = false, features = ["tokio1", "job-object", "kill-on-drop"] }
 rpassword = "7.5.5"
 
 [dev-dependencies]

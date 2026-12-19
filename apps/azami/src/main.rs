@@ -52,10 +52,24 @@ use azami_server::{
 mod managed_claude;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 mod managed_worker;
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+mod owned_codex;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+mod owned_mcp;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+mod owned_worker;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 mod worker_service;
 
 fn main() -> ExitCode {
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    if let Some(code) = owned_mcp::invocation() {
+        return code;
+    }
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    if let Some(code) = owned_codex::supervisor_invocation() {
+        return code;
+    }
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     if let Some(code) = managed_claude::internal_invocation() {
         return code;
@@ -274,6 +288,16 @@ async fn run_invocation(
             ..
         }))
     );
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+    let writes_result = writes_result
+        || matches!(
+            &invocation.command,
+            Ok(Some(Command::Agent {
+                action: azami_cli::AgentCommand::Run {
+                    runtime: azami_cli::ManagedAgentRuntime::Codex
+                }
+            }))
+        );
     let result = match invocation.command {
         Ok(None) => return 0,
         Ok(Some(Command::Setup { yes, agent })) => {
@@ -1340,8 +1364,22 @@ async fn run_command(
         }
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         Command::Agent {
-            action: azami_cli::AgentCommand::Run { .. },
+            action:
+                azami_cli::AgentCommand::Run {
+                    runtime: azami_cli::ManagedAgentRuntime::Claude,
+                },
         } => managed_claude::run()
+            .await
+            .map_err(|error| Failure::AgentLaunch {
+                diagnostic: error.to_string(),
+            }),
+        #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+        Command::Agent {
+            action:
+                azami_cli::AgentCommand::Run {
+                    runtime: azami_cli::ManagedAgentRuntime::Codex,
+                },
+        } => owned_codex::run(json)
             .await
             .map_err(|error| Failure::AgentLaunch {
                 diagnostic: error.to_string(),
@@ -2644,7 +2682,7 @@ async fn run_worker(
             let client = enrolled_worker_client(origin.value.as_str(), unary_deadline_ms)?;
             let shutdown = worker_shutdown()?;
             #[cfg(unix)]
-            let host = {
+            let (host, native_host) = {
                 let socket = settings
                     .worker_provider_socket
                     .as_ref()
@@ -2654,7 +2692,11 @@ async fn run_worker(
                     .map_err(|error| Failure::InvalidConfiguration {
                         diagnostic: error.to_string(),
                     })?;
-                Some(std::sync::Arc::new(host) as std::sync::Arc<dyn WorkerHost>)
+                let native_host = std::sync::Arc::new(host);
+                (
+                    Some(std::sync::Arc::clone(&native_host) as std::sync::Arc<dyn WorkerHost>),
+                    native_host,
+                )
             };
             #[cfg(not(unix))]
             let host = if settings.worker_provider_socket.is_some() {
@@ -2715,9 +2757,6 @@ async fn run_worker(
             };
             #[cfg(any(target_os = "macos", target_os = "linux"))]
             if let Ok(token) = std::env::var(managed_worker::CHILD_TOKEN) {
-                let provider = host
-                    .clone()
-                    .ok_or_else(|| worker_failure(ClientError::InvalidConfiguration))?;
                 let notices = worker_notices::WorkerNotices::new(json, language);
                 return worker_output
                     .run(&notices, async {
@@ -2725,7 +2764,7 @@ async fn run_worker(
                             token,
                             &with_display_name(client),
                             timing,
-                            provider,
+                            (native_host, owned_worker::start_dispatch),
                             (shutdown, |event| notices.observe(event)),
                             deliver,
                         )
@@ -2817,6 +2856,19 @@ async fn run_worker(
             #[cfg(unix)]
             let (active, generation) =
                 tokio::sync::watch::channel::<Option<azami_client::ConnectedWorker>>(None);
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            let _owned_relay = std::env::current_exe()
+                .and_then(std::fs::File::open)
+                .ok()
+                .and_then(|executable| {
+                    owned_worker::start_dispatch(
+                        &receipt_socket,
+                        &executable,
+                        native_host,
+                        client.clone(),
+                        generation.clone(),
+                    )
+                });
             #[cfg(unix)]
             let continuation = azami_worker::continuation::ContinuationIngress::default();
             let receive_receipt = async || {

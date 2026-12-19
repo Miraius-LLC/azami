@@ -60,6 +60,50 @@ use tokio::{net::TcpListener, task::JoinHandle};
 
 use super::{Client, ClientError, Credential, UNARY_RETRY_DELAY};
 
+#[test]
+fn owned_observations_cannot_be_downgraded_to_legacy_seats() {
+    use super::{
+        ObservationSnapshot, ObservedPane, ObservedSession, OwnedLaunchObservation,
+        OwnedLaunchProvider, WorkerObservationReport, filter_worker_observations,
+    };
+
+    let owned = ObservedPane {
+        pane_id: "owned-pane".into(),
+        session: ObservedSession {
+            session_id: format!("owned:codex:{}", "1a".repeat(16)),
+            agent_runtime_id: Some("codex".into()),
+            owned_launch: OwnedLaunchObservation {
+                launch_id: "1a".repeat(16),
+                provider: OwnedLaunchProvider::Codex.into(),
+                ..Default::default()
+            }
+            .into(),
+            ..Default::default()
+        }
+        .into(),
+        ..Default::default()
+    };
+    let mut snapshot = WorkerObservationReport::Snapshot(Box::new(ObservationSnapshot {
+        panes: vec![owned.clone()],
+        ..Default::default()
+    }));
+    filter_worker_observations(&mut snapshot, true, true);
+    assert!(
+        matches!(&snapshot, WorkerObservationReport::Snapshot(snapshot)
+        if snapshot.panes == [owned.clone()])
+    );
+    filter_worker_observations(&mut snapshot, true, false);
+    assert!(
+        matches!(&snapshot, WorkerObservationReport::Snapshot(snapshot)
+        if snapshot.panes[0].pane_id == "owned-pane"
+            && snapshot.panes[0].session.as_option().is_none())
+    );
+    let mut update = WorkerObservationReport::PaneUpdated(Box::new(owned));
+    filter_worker_observations(&mut update, false, false);
+    assert!(matches!(&update, WorkerObservationReport::PaneUpdated(pane)
+        if pane.session.as_option().is_none()));
+}
+
 pub(super) struct TestServer {
     pub(super) origin: String,
     task: JoinHandle<()>,

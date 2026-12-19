@@ -15,12 +15,12 @@ use azami_application::{DeliveryCommand, DeliveryReceiptError, RunLifecycle};
 use azami_formation::{DeliveryDeferralReason, DeliveryId, RunId, SeatBinding};
 use azami_protocol::{
     WORKER_DELIVERY_RECEIPTS_CAPABILITY, WORKER_DELIVERY_REOFFER_CAPABILITY,
-    WORKER_OBSERVATIONS_CAPABILITY,
+    WORKER_OBSERVATIONS_CAPABILITY, WORKER_OWNED_OBSERVATIONS_CAPABILITY,
     azami::v1::{
         Delivery, ObservationContinuityReason, ObservationFreshness, ObservedPane, ObservedSession,
-        PickerPaneObservation, ReportObservationsRequest, ReportObservationsResponse, SeatingIssue,
-        SeatingIssueReason, SeatingRecoveryAction, WorkerResources, report_observations_request,
-        report_observations_response,
+        OwnedLaunchProvider, PickerPaneObservation, ReportObservationsRequest,
+        ReportObservationsResponse, SeatingIssue, SeatingIssueReason, SeatingRecoveryAction,
+        WorkerResources, report_observations_request, report_observations_response,
     },
 };
 use azami_storage::{CommittedDeliveryInput, DeliveryReoffer, LedgerError, Storage};
@@ -31,8 +31,8 @@ use tokio::{
 };
 
 use crate::observations::{
-    BindingRevision, ObservationProjection, ObservationReport, PaneObservation, PaneView,
-    ReportOutcome, SessionObservation,
+    BindingRevision, ObservationProjection, ObservationReport, OwnedLaunch, OwnedProvider,
+    PaneObservation, PaneView, ReportOutcome, SessionObservation,
 };
 
 use super::{delivery_receipt_error, now_ms};
@@ -41,6 +41,7 @@ use super::{delivery_receipt_error, now_ms};
 pub struct WorkerConnections {
     pub(crate) create_observations: Arc<tokio::sync::RwLock<()>>,
     nodes: Mutex<HashMap<String, Node>>,
+    authorization: Mutex<HashMap<String, std::sync::Weak<tokio::sync::Mutex<()>>>>,
     report_wakes: Mutex<HashMap<String, broadcast::Sender<String>>>,
     pub(super) report_wait_slots: tokio::sync::Semaphore,
     input_admissions: Mutex<HashMap<DeliveryId, Instant>>,
@@ -129,7 +130,7 @@ impl RetirementPause {
 }
 
 struct Connection {
-    subscription_dropped: bool,
+    disconnect_pending: bool,
     generation: String,
     credential: Option<[u8; 32]>,
     deadline: watch::Sender<Instant>,
@@ -160,7 +161,7 @@ impl Connection {
     }
 
     fn is_live(&self, now: Instant) -> bool {
-        !self.subscription_dropped && *self.deadline.borrow() > now
+        !self.disconnect_pending && *self.deadline.borrow() > now
     }
 }
 
@@ -188,6 +189,7 @@ impl WorkerConnections {
     pub(crate) fn new(lease_timeout: Duration) -> Self {
         Self {
             create_observations: Arc::default(),
+            authorization: Mutex::default(),
             nodes: Mutex::default(),
             report_wakes: Mutex::default(),
             report_wait_slots: tokio::sync::Semaphore::new(64),
@@ -254,7 +256,7 @@ impl WorkerConnections {
         });
         node.projection.reconnect(generation);
         node.connection = Some(Connection {
-            subscription_dropped: false,
+            disconnect_pending: false,
             generation: generation.to_owned(),
             credential,
             deadline: watch::Sender::new(Instant::now() + self.lease_timeout),
@@ -424,7 +426,11 @@ impl WorkerConnections {
         ))
     }
 
-    fn recovery_observations(&self, node: &str, generation: &str) -> Option<watch::Receiver<()>> {
+    pub(super) fn recovery_observations(
+        &self,
+        node: &str,
+        generation: &str,
+    ) -> Option<watch::Receiver<()>> {
         let mut nodes = self.nodes();
         let connection = current(&mut nodes, node, generation).ok()?;
         if !connection.supports_delivery_recovery() {
@@ -716,6 +722,29 @@ impl WorkerConnections {
             })
     }
 
+    pub(super) fn authorization_gate(&self, node_id: &str) -> Arc<tokio::sync::Mutex<()>> {
+        let mut gates = self.authorization.lock().expect("Node authorization mutex");
+        let gate = gates.entry(node_id.to_owned()).or_default();
+        if let Some(gate) = gate.upgrade() {
+            return gate;
+        }
+        let active = Arc::new(tokio::sync::Mutex::new(()));
+        *gate = Arc::downgrade(&active);
+        active
+    }
+
+    pub(super) fn owned_revision(&self, binding: &SeatBinding) -> Option<(String, String)> {
+        self.with_active_projection(&binding.node_id, |generation, projection| {
+            let PaneView::Current(pane) = projection.pane(&binding.pane_id) else {
+                return None;
+            };
+            let launch = pane.observation.owned_launch.as_ref()?;
+            (binding.session_id == launch.session())
+                .then(|| (generation.to_owned(), pane.revision.opaque_token()))
+        })
+        .flatten()
+    }
+
     pub(super) fn with_active_projection<T>(
         &self,
         node_id: &str,
@@ -798,9 +827,12 @@ impl WorkerConnections {
             } else {
                 ObservationFreshness::Stale
             };
-            observations.extend(node.projection.panes().map(|pane| {
+            observations.extend(node.projection.panes().filter_map(|pane| {
                 let observation = &pane.observation;
-                PickerPaneObservation {
+                if observation.owned_launch.is_some() {
+                    return None;
+                }
+                Some(PickerPaneObservation {
                     node_id: node_id.clone(),
                     pane: ObservedPane {
                         pane_id: observation.pane_id.clone(),
@@ -825,7 +857,7 @@ impl WorkerConnections {
                         .then(identity_pending_issue)
                         .into(),
                     ..Default::default()
-                }
+                })
             }));
         }
         observations.sort_unstable_by(|left, right| {
@@ -1054,14 +1086,21 @@ impl WorkerConnections {
             ));
         }
 
+        let owned_observations = connection
+            .capabilities
+            .iter()
+            .any(|capability| capability == WORKER_OWNED_OBSERVATIONS_CAPABILITY);
+        let project = |pane| projectable_pane(pane, owned_observations);
         use report_observations_request::Report;
         let report = match request.report {
             Some(Report::Snapshot(snapshot)) => ObservationReport::Snapshot(
-                snapshot.panes.into_iter().map(projectable_pane).collect(),
+                snapshot
+                    .panes
+                    .into_iter()
+                    .map(project)
+                    .collect::<Result<_, _>>()?,
             ),
-            Some(Report::PaneUpdated(pane)) => {
-                ObservationReport::PaneUpdated(projectable_pane(*pane))
-            }
+            Some(Report::PaneUpdated(pane)) => ObservationReport::PaneUpdated(project(*pane)?),
             Some(Report::PaneRemovedId(id)) => ObservationReport::PaneRemoved(id),
             Some(Report::ContinuityLost(lost))
                 if matches!(
@@ -1116,18 +1155,40 @@ impl WorkerConnections {
         })
     }
 
-    fn invalidate_subscription(&self, node_id: &str, generation: &str) {
-        let mut nodes = self.nodes();
-        if let Some(connection) = nodes
-            .get_mut(node_id)
-            .and_then(|node| node.connection.as_mut())
-            && connection.generation == generation
+    pub(crate) fn request_disconnect(self: &Arc<Self>, node_id: &str, generation: &str) {
         {
-            connection.subscription_dropped = true;
+            let mut nodes = self.nodes();
+            let Some(connection) = nodes
+                .get_mut(node_id)
+                .and_then(|node| node.connection.as_mut())
+                .filter(|connection| connection.generation == generation)
+            else {
+                return;
+            };
+            if connection.disconnect_pending {
+                return;
+            }
+            // Stop new admissions while a Result that already owns the gate completes.
+            connection.disconnect_pending = true;
         }
+        let gate = self.authorization_gate(node_id);
+        if let Ok(_observations) = self.create_observations.try_write()
+            && let Ok(_gate) = gate.try_lock()
+        {
+            self.finish_disconnect(node_id, generation);
+            return;
+        }
+        let owner = Arc::clone(self);
+        let node = node_id.to_owned();
+        let generation = generation.to_owned();
+        tokio::spawn(async move {
+            let _observations = owner.create_observations.write().await;
+            let _gate = gate.lock().await;
+            owner.finish_disconnect(&node, &generation);
+        });
     }
 
-    pub(crate) fn disconnect(&self, node_id: &str, generation: &str) {
+    fn finish_disconnect(&self, node_id: &str, generation: &str) {
         if let Some(node) = self.nodes().get_mut(node_id)
             && node
                 .connection
@@ -1160,21 +1221,60 @@ impl WorkerConnections {
     }
 }
 
-fn projectable_pane(pane: ObservedPane) -> PaneObservation {
-    PaneObservation {
+fn projectable_pane(
+    pane: ObservedPane,
+    owned_observations: bool,
+) -> Result<PaneObservation, ConnectError> {
+    let mut projection = PaneObservation {
         pane_id: pane.pane_id,
         label: pane.label,
-        session: pane
-            .session
-            .into_option()
-            .map(|session| SessionObservation {
-                session_id: session.session_id,
-                agent_runtime_id: session.agent_runtime_id,
-                activity: session.activity,
-                continuity_only: session.continuity_only,
-                foreground_launch: session.foreground_launch,
-            }),
+        session: None,
+        owned_launch: None,
+    };
+    let Some(session) = pane.session.into_option() else {
+        return Ok(projection);
+    };
+    let invalid = || ConnectError::invalid_argument("Invalid owned launch observation");
+    if let Some(launch) = session.owned_launch.into_option() {
+        if !owned_observations {
+            return Err(ConnectError::failed_precondition(
+                "worker_owned_observations_unsupported",
+            ));
+        }
+        let (provider, runtime) = match launch.provider.as_known() {
+            Some(OwnedLaunchProvider::Codex) => (OwnedProvider::Codex, "codex"),
+            Some(OwnedLaunchProvider::Antigravity) => (OwnedProvider::Antigravity, "antigravity"),
+            _ => return Err(invalid()),
+        };
+        if launch.launch_id.len() != 32
+            || !launch
+                .launch_id
+                .bytes()
+                .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+            || session.session_id != format!("owned:{runtime}:{}", launch.launch_id)
+            || session.agent_runtime_id.as_deref() != Some(runtime)
+            || session.foreground_launch.is_some()
+            || session.continuity_only
+        {
+            return Err(invalid());
+        }
+        projection.owned_launch = Some(OwnedLaunch {
+            id: launch.launch_id,
+            provider,
+        });
+    } else {
+        if session.session_id.starts_with("owned:") {
+            return Err(invalid());
+        }
+        projection.session = Some(SessionObservation {
+            session_id: session.session_id,
+            agent_runtime_id: session.agent_runtime_id,
+            activity: session.activity,
+            continuity_only: session.continuity_only,
+            foreground_launch: session.foreground_launch,
+        });
     }
+    Ok(projection)
 }
 
 fn current<'a>(
@@ -1186,7 +1286,7 @@ fn current<'a>(
         || ConnectError::failed_precondition(LedgerError::WorkerDeliveryConnectionExpired.code());
     let node = nodes.get_mut(node_id).ok_or_else(fenced)?;
     let connection = node.connection.as_ref().ok_or_else(fenced)?;
-    if connection.generation != generation || connection.subscription_dropped {
+    if connection.generation != generation || connection.disconnect_pending {
         return Err(fenced());
     }
     if *connection.deadline.borrow() <= Instant::now() {
@@ -1485,20 +1585,8 @@ impl Subscription {
 
 impl Drop for Subscription {
     fn drop(&mut self) {
-        // Publish ineligibility even if guarded observation cleanup has to wait.
         self.owner
-            .invalidate_subscription(&self.node_id, &self.generation);
-        if let Ok(_guard) = self.owner.create_observations.try_write() {
-            self.owner.disconnect(&self.node_id, &self.generation);
-        } else {
-            let owner = Arc::clone(&self.owner);
-            let node = self.node_id.clone();
-            let generation = self.generation.clone();
-            tokio::spawn(async move {
-                let _guard = owner.create_observations.write().await;
-                owner.disconnect(&node, &generation);
-            });
-        }
+            .request_disconnect(&self.node_id, &self.generation);
     }
 }
 
@@ -1533,6 +1621,7 @@ mod tests {
                     ObservationReport::Snapshot(vec![PaneObservation {
                         pane_id: binding.pane_id.clone(),
                         label: None,
+                        owned_launch: None,
                         session: Some(SessionObservation {
                             session_id: binding.session_id.clone(),
                             agent_runtime_id: None,
@@ -1601,6 +1690,7 @@ mod tests {
         let report = ObservationReport::Snapshot(vec![PaneObservation {
             pane_id: binding.pane_id.clone(),
             label: None,
+            owned_launch: None,
             session: Some(SessionObservation {
                 continuity_only: false,
                 session_id: binding.session_id.clone(),
@@ -1662,6 +1752,7 @@ mod tests {
                     ObservationReport::Snapshot(vec![PaneObservation {
                         pane_id: binding.pane_id.clone(),
                         label: None,
+                        owned_launch: None,
                         session: Some(SessionObservation {
                             session_id: binding.session_id.clone(),
                             agent_runtime_id: None,
@@ -1695,6 +1786,7 @@ mod tests {
                 ObservationReport::PaneUpdated(PaneObservation {
                     pane_id: old.pane_id.clone(),
                     label: None,
+                    owned_launch: None,
                     session: None,
                 }),
             ),
@@ -1818,6 +1910,7 @@ mod tests {
                 ObservationReport::Snapshot(vec![PaneObservation {
                     pane_id: destination.pane_id.clone(),
                     label: None,
+                    owned_launch: None,
                     session: Some(SessionObservation {
                         continuity_only: false,
                         session_id: destination.session_id.clone(),
@@ -2120,6 +2213,112 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn owned_observation_requires_current_negotiated_worker_and_excludes_legacy_authority() {
+        use azami_protocol::azami::v1::{ObservationSnapshot, OwnedLaunchObservation};
+        use connectrpc::ErrorCode;
+        use report_observations_request::Report;
+
+        let connections = WorkerConnections::new(Duration::from_secs(10));
+        let connect = |generation: &str, owned: bool| {
+            let mut capabilities = vec![WORKER_OBSERVATIONS_CAPABILITY.into()];
+            if owned {
+                capabilities.push(WORKER_OWNED_OBSERVATIONS_CAPABILITY.into());
+            }
+            connections.connect("node", generation, WorkerResources::default(), capabilities);
+        };
+        let send = |generation: &str, sequence, report| {
+            connections.report_observations(
+                "node",
+                ReportObservationsRequest {
+                    connection_generation: generation.into(),
+                    sequence,
+                    report: Some(report),
+                    ..Default::default()
+                },
+            )
+        };
+        let launch_id = "c7ae21c8151f46fd8d32b24ee253bd29";
+        let session_id = format!("owned:codex:{launch_id}");
+        let owned = ObservedSession {
+            session_id: session_id.clone(),
+            agent_runtime_id: Some("codex".into()),
+            owned_launch: OwnedLaunchObservation {
+                launch_id: launch_id.into(),
+                provider: OwnedLaunchProvider::Codex.into(),
+                ..Default::default()
+            }
+            .into(),
+            ..Default::default()
+        };
+        let snapshot = |session: ObservedSession| {
+            Report::Snapshot(Box::new(ObservationSnapshot {
+                panes: vec![ObservedPane {
+                    pane_id: "pane".into(),
+                    session: session.into(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }))
+        };
+        connect("legacy", false);
+        assert_eq!(
+            send("legacy", 1, snapshot(owned.clone())).unwrap_err().code,
+            ErrorCode::FailedPrecondition,
+        );
+        connect("current", true);
+        assert_eq!(
+            send("legacy", 1, snapshot(owned.clone())).unwrap_err().code,
+            ErrorCode::FailedPrecondition,
+        );
+        for invalid in [
+            ObservedSession {
+                owned_launch: Default::default(),
+                ..owned.clone()
+            },
+            ObservedSession {
+                agent_runtime_id: Some("claude".into()),
+                ..owned.clone()
+            },
+        ] {
+            assert_eq!(
+                send("current", 1, snapshot(invalid)).unwrap_err().code,
+                ErrorCode::InvalidArgument,
+            );
+        }
+        send("current", 1, snapshot(owned.clone())).unwrap();
+        {
+            let nodes = connections.nodes();
+            let projection = &nodes["node"].projection;
+            let PaneView::Current(pane) = projection.pane("pane") else {
+                panic!("expected current launch observation");
+            };
+            assert_eq!(
+                pane.observation.owned_launch,
+                Some(OwnedLaunch {
+                    id: launch_id.into(),
+                    provider: OwnedProvider::Codex,
+                }),
+            );
+            assert!(pane.observation.session.is_none());
+            assert!(!pane.observation.can_seat_or_deliver());
+            assert!(
+                projection
+                    .current_binding_revision("node", "pane", &session_id)
+                    .is_none()
+            );
+        }
+        send("current", 2, Report::PaneRemovedId("pane".into())).unwrap();
+        assert_eq!(
+            send("current", 1, snapshot(owned)).unwrap_err().code,
+            ErrorCode::Aborted,
+        );
+        assert!(matches!(
+            connections.nodes()["node"].projection.pane("pane"),
+            PaneView::Unavailable,
+        ));
+    }
+
+    #[tokio::test]
     async fn an_expired_lease_cannot_be_renewed_or_receive_an_offer() {
         let connections = Arc::new(WorkerConnections::new(Duration::ZERO));
         connections.connect("node", "expired", WorkerResources::default(), Vec::new());
@@ -2158,6 +2357,7 @@ mod member_status_tests {
                 ObservationReport::Snapshot(vec![PaneObservation {
                     pane_id: "pane".into(),
                     label: Some("Review".into()),
+                    owned_launch: None,
                     session: Some(SessionObservation {
                         continuity_only: false,
                         session_id: "session".into(),

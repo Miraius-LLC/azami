@@ -514,8 +514,9 @@ async fn picker_observations_confirm_an_atomic_start_and_seating() {
     use azami_protocol::azami::v1::{
         ApplySeatingPlanRequest, FORMATION_SERVICE_APPLY_SEATING_PLAN_SPEC,
         FORMATION_SERVICE_READ_PICKER_VIEW_SPEC, FORMATION_SERVICE_START_RUN_SPEC,
-        ObservationSnapshot, ReadPickerViewRequest, ReadPickerViewResponse, SeatAdd, SeatTarget,
-        SeatVacate, SeatingChange, StartRunRequest, StartRunResponse,
+        ObservationSnapshot, OwnedLaunchObservation, OwnedLaunchProvider, ReadPickerViewRequest,
+        ReadPickerViewResponse, SeatAdd, SeatTarget, SeatVacate, SeatingChange, StartRunRequest,
+        StartRunResponse,
     };
     use azami_storage::MigrationMode;
 
@@ -528,12 +529,16 @@ async fn picker_observations_confirm_an_atomic_start_and_seating() {
         "node",
         "generation",
         WorkerResources::default(),
-        vec![WORKER_OBSERVATIONS_CAPABILITY.into()],
+        vec![
+            WORKER_OBSERVATIONS_CAPABILITY.into(),
+            azami_protocol::WORKER_OWNED_OBSERVATIONS_CAPABILITY.into(),
+        ],
     );
     let pane = |role: &str, session: &str| ObservedPane {
         pane_id: role.into(),
         session: ObservedSession {
             session_id: session.into(),
+            agent_runtime_id: Some("codex".into()),
             ..Default::default()
         }
         .into(),
@@ -553,11 +558,33 @@ async fn picker_observations_confirm_an_atomic_start_and_seating() {
             .unwrap()
     };
     use report_observations_request::Report;
+    let launch_id = "c7ae21c8151f46fd8d32b24ee253bd29";
+    let owned = SeatBinding {
+        node_id: "node".into(),
+        pane_id: "owned".into(),
+        session_id: format!("owned:codex:{launch_id}"),
+    };
     report(
         1,
         Report::Snapshot(Box::new(ObservationSnapshot {
             panes: vec![
                 pane("reviewer", "old-session"),
+                ObservedPane {
+                    pane_id: owned.pane_id.clone(),
+                    session: ObservedSession {
+                        session_id: owned.session_id.clone(),
+                        agent_runtime_id: Some("codex".into()),
+                        owned_launch: OwnedLaunchObservation {
+                            launch_id: launch_id.into(),
+                            provider: OwnedLaunchProvider::Codex.into(),
+                            ..Default::default()
+                        }
+                        .into(),
+                        ..Default::default()
+                    }
+                    .into(),
+                    ..Default::default()
+                },
                 pane("coordinator", "coordinator-session"),
                 ObservedPane {
                     pane_id: "unbound".into(),
@@ -623,6 +650,13 @@ async fn picker_observations_confirm_an_atomic_start_and_seating() {
     let initial: ReadPickerViewResponse =
         connectrpc::codec::decode_proto(&response.bytes().await.unwrap()).unwrap();
     assert!(initial.seating.as_option().is_none());
+    assert!(
+        initial
+            .panes
+            .iter()
+            .all(|entry| entry.pane.pane_id != owned.pane_id)
+    );
+    let (_, owned_revision) = connections.owned_revision(&owned).unwrap();
     let pending = initial
         .panes
         .iter()
@@ -690,6 +724,22 @@ async fn picker_observations_confirm_an_atomic_start_and_seating() {
             },
         ))
         .to_json();
+    let owned_seat = SeatAdd {
+        role_id: "reviewer".into(),
+        member_id: "owned-member".into(),
+        target: SeatTarget {
+            node_id: owned.node_id,
+            pane_id: owned.pane_id,
+            session_id: owned.session_id,
+            binding_revision: owned_revision,
+            ..Default::default()
+        }
+        .into(),
+        ..Default::default()
+    };
+    let owned_start = start(vec![owned_seat.clone()]).send().await.unwrap();
+    assert_eq!(owned_start.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(owned_start.bytes().await.unwrap(), pending_error_json);
     let pending_start = start(vec![pending_seat.clone()]).send().await.unwrap();
     assert_eq!(pending_start.status(), StatusCode::BAD_REQUEST);
     assert_eq!(pending_start.bytes().await.unwrap(), pending_error_json);
@@ -720,8 +770,18 @@ async fn picker_observations_confirm_an_atomic_start_and_seating() {
         refreshed.panes[0].binding_revision
     );
     assert_ne!(
-        initial.panes[1].binding_revision,
-        refreshed.panes[1].binding_revision
+        initial
+            .panes
+            .iter()
+            .find(|entry| entry.pane.pane_id == "reviewer")
+            .unwrap()
+            .binding_revision,
+        refreshed
+            .panes
+            .iter()
+            .find(|entry| entry.pane.pane_id == "reviewer")
+            .unwrap()
+            .binding_revision
     );
     let seats = confirm_seats(&refreshed);
     let accepted = start(seats.clone())
@@ -813,28 +873,30 @@ async fn picker_observations_confirm_an_atomic_start_and_seating() {
         .unwrap();
     let vacated: ReadPickerViewResponse =
         connectrpc::codec::decode_proto(&response.bytes().await.unwrap()).unwrap();
-    let pending_apply = unary(
-        FORMATION_SERVICE_APPLY_SEATING_PLAN_SPEC.procedure,
-        "fixture-operator",
-    )
-    .body(
-        connectrpc::codec::encode_proto(&ApplySeatingPlanRequest {
-            command_id: "seat-pending".into(),
-            run_id: run.0.clone(),
-            seating_plan_revision: vacated.seating.seating_plan_revision.clone(),
-            changes: vec![SeatingChange {
-                action: pending_seat.into(),
+    for (command_id, seat) in [("seat-pending", pending_seat), ("seat-owned", owned_seat)] {
+        let rejected = unary(
+            FORMATION_SERVICE_APPLY_SEATING_PLAN_SPEC.procedure,
+            "fixture-operator",
+        )
+        .body(
+            connectrpc::codec::encode_proto(&ApplySeatingPlanRequest {
+                command_id: command_id.into(),
+                run_id: run.0.clone(),
+                seating_plan_revision: vacated.seating.seating_plan_revision.clone(),
+                changes: vec![SeatingChange {
+                    action: seat.into(),
+                    ..Default::default()
+                }],
                 ..Default::default()
-            }],
-            ..Default::default()
-        })
-        .unwrap(),
-    )
-    .send()
-    .await
-    .unwrap();
-    assert_eq!(pending_apply.status(), StatusCode::BAD_REQUEST);
-    assert_eq!(pending_apply.bytes().await.unwrap(), pending_error_json);
+            })
+            .unwrap(),
+        )
+        .send()
+        .await
+        .unwrap();
+        assert_eq!(rejected.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(rejected.bytes().await.unwrap(), pending_error_json);
+    }
     assert_eq!(
         storage.read_run_events(&run).await.unwrap().len(),
         event_count
@@ -870,6 +932,7 @@ fn worker_peer_omits_member_exchange_for_an_unsupported_ledger() {
         [
             WORKER_CONNECTION_CAPABILITY,
             WORKER_OBSERVATIONS_CAPABILITY,
+            azami_protocol::WORKER_OWNED_OBSERVATIONS_CAPABILITY,
             azami_protocol::WORKER_OBSERVATION_CONTINUITY_CAPABILITY,
             PICKER_VIEW_CAPABILITY,
             // Team creation uses Worker enrollment independently of Member credential exchange.
@@ -4178,29 +4241,60 @@ async fn member_discovery_rejects_observation_changes_during_storage_read() {
 
 #[tokio::test]
 async fn deferred_capacity_burst_recovers_once_on_the_same_connection() {
-    deferred_capacity_burst("sqlite://:memory:", false, 7, false).await;
+    deferred_capacity_burst("sqlite://:memory:", false, 7, RecoveryCompletion::Normal).await;
 }
 
 #[tokio::test]
 async fn deferred_successor_without_outcome_does_not_block_the_same_connection() {
-    deferred_capacity_burst("sqlite://:memory:", true, 7, false).await;
+    deferred_capacity_burst("sqlite://:memory:", true, 7, RecoveryCompletion::Normal).await;
 }
 
 #[tokio::test]
 async fn deferred_candidates_after_a_completed_page_are_not_stranded() {
-    deferred_capacity_burst("sqlite://:memory:", false, 39, false).await;
+    deferred_capacity_burst("sqlite://:memory:", false, 39, RecoveryCompletion::Normal).await;
 }
 
 #[tokio::test]
 async fn deferred_ready_commit_survives_check_expiry_on_the_same_connection() {
-    deferred_capacity_burst("sqlite://:memory:", false, 7, true).await;
+    deferred_capacity_burst(
+        "sqlite://:memory:",
+        false,
+        7,
+        RecoveryCompletion::ExpireCheck,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn sqlite_recovery_cancellation_waits_for_the_node_gate() {
+    deferred_capacity_burst(
+        "sqlite://:memory:",
+        false,
+        7,
+        RecoveryCompletion::Disconnect,
+    )
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable PostgreSQL service"]
+async fn postgres_recovery_cancellation_waits_for_the_node_gate() {
+    let url = azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_URL").unwrap();
+    deferred_capacity_burst(&url, false, 7, RecoveryCompletion::Disconnect).await;
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RecoveryCompletion {
+    Normal,
+    ExpireCheck,
+    Disconnect,
 }
 
 async fn deferred_capacity_burst(
     database_url: &str,
     leave_first_unresolved: bool,
     task_count: usize,
-    expire_during_commit: bool,
+    completion: RecoveryCompletion,
 ) {
     use azami_application::{InitialSeating, RunCommand, SeatingCommand};
     use azami_formation::{
@@ -4220,15 +4314,20 @@ async fn deferred_capacity_burst(
             ServerCredentialLifetimes::resolve(None).unwrap(),
         )
     };
-    let node = "deferred-capacity-node";
+    let suffix = if completion == RecoveryCompletion::Disconnect {
+        "-disconnect"
+    } else {
+        ""
+    };
+    let node = &format!("deferred-capacity-node{suffix}");
     let origin = "https://deferred-capacity.example";
-    let credential = digest("deferred-capacity-fixture");
+    let credential = digest(&format!("deferred-capacity-fixture{suffix}"));
     azami_storage::test_fixtures::seed_enrolled_worker(&storage, node, origin, &credential)
         .await
         .unwrap();
 
     let before = make_transport();
-    let run = RunId("deferred-capacity-run".into());
+    let run = RunId(format!("deferred-capacity-run{suffix}"));
     let member = MemberId("coordinator-member".into());
     let role = RoleId("lead".into());
     let binding = SeatBinding {
@@ -4244,7 +4343,7 @@ async fn deferred_capacity_burst(
         .start_with_seating(
             &SeatingCommand {
                 run: &run,
-                command_id: "deferred-capacity-start",
+                command_id: &format!("deferred-capacity-start{suffix}"),
                 occurred_at: 1,
                 actor: &operator,
             },
@@ -4327,7 +4426,7 @@ id = 'lead'
     };
     let _subscription = connect(generation, true);
     for i in 0..task_count {
-        let command = format!("burst-{i}");
+        let command = format!("burst{suffix}-{i}");
         let delivery = DeliveryId(format!("delivery:{command}"));
         before
             .lifecycle
@@ -4345,7 +4444,7 @@ id = 'lead'
                     binding: binding.clone(),
                 },
                 Task {
-                    id: TaskId(format!("task:{i}")),
+                    id: TaskId(format!("task:{i}{suffix}")),
                     member: member.clone(),
                     summary: format!("Task {i}"),
                     touching: vec![],
@@ -4362,7 +4461,7 @@ id = 'lead'
                     node,
                     &DeliveryCommand {
                         delivery: &delivery,
-                        command_id: &format!("defer-{i}"),
+                        command_id: &format!("defer{suffix}-{i}"),
                         occurred_at: 3,
                     },
                     generation,
@@ -4378,7 +4477,7 @@ id = 'lead'
                     node,
                     &DeliveryCommand {
                         delivery: &delivery,
-                        command_id: &format!("received-{i}"),
+                        command_id: &format!("received{suffix}-{i}"),
                         occurred_at: 3,
                     },
                     None,
@@ -4498,7 +4597,53 @@ id = 'lead'
                 )
                 .await
         };
-        if expire_during_commit && i == 0 {
+        if completion == RecoveryCompletion::Disconnect {
+            let gate = before.connections.authorization_gate(node);
+            let guard = gate.lock().await;
+            let mut observations = before
+                .connections
+                .recovery_observations(node, generation)
+                .unwrap();
+            let committed = Arc::new(tokio::sync::Notify::new());
+            let resume = Arc::new(tokio::sync::Notify::new());
+            *before.connections.recovery_commit_pause.lock().unwrap() =
+                Some((Arc::clone(&committed), resume));
+            let mut recovery = Box::pin(complete());
+            tokio::time::timeout(Duration::from_secs(5), async {
+                tokio::select! {
+                    result = &mut recovery => panic!("recovery completed before cancellation: {result:?}"),
+                    () = committed.notified() => {}
+                }
+            }).await.unwrap();
+            drop(recovery);
+            assert!(before.connections.renew(node, generation).is_err());
+            assert!(
+                observations.has_changed().is_ok(),
+                "the gate retains the generation"
+            );
+            let events = storage.read_run_events(&run).await.unwrap();
+            assert_eq!(
+                events
+                    .iter()
+                    .filter(|event| matches!(
+                        event.entry.event.transition,
+                        RunTransition::RegisterDeliverySuccessor { .. }
+                    ))
+                    .count(),
+                1
+            );
+            drop(guard);
+            assert!(
+                tokio::time::timeout(Duration::from_secs(5), observations.changed())
+                    .await
+                    .unwrap()
+                    .is_err()
+            );
+            assert_eq!(storage.read_run_events(&run).await.unwrap(), events);
+            reader.retire().await.unwrap();
+            return;
+        }
+        if completion == RecoveryCompletion::ExpireCheck && i == 0 {
             let committed = Arc::new(tokio::sync::Notify::new());
             let resume = Arc::new(tokio::sync::Notify::new());
             *before.connections.recovery_commit_pause.lock().unwrap() =
@@ -4842,14 +4987,14 @@ id = 'lead'
 #[ignore = "requires a disposable PostgreSQL service"]
 async fn postgres_deferred_capacity_burst_recovers_once() {
     let url = azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_URL").unwrap();
-    deferred_capacity_burst(&url, false, 7, false).await;
+    deferred_capacity_burst(&url, false, 7, RecoveryCompletion::Normal).await;
 }
 
 #[tokio::test]
 #[ignore = "requires a disposable PostgreSQL service"]
 async fn postgres_task_reoffers_require_recovery_capability() {
     let url = azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_WORKER_RECOVERY_URL").unwrap();
-    deferred_capacity_burst(&url, true, 7, false).await;
+    deferred_capacity_burst(&url, true, 7, RecoveryCompletion::Normal).await;
 }
 
 #[tokio::test]
@@ -5370,6 +5515,7 @@ async fn prepared_write_and_revocation(storage: Storage) {
                         credential: (origin.as_str(), &credential),
                         consume: &consume,
                         confirm_live: &live,
+                        commit_gate: None,
                         record_outcome: &|outcome| {
                             assert_eq!(outcome, MemberWriteOutcome::Committed)
                         },

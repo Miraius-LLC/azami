@@ -93,9 +93,40 @@ where it can supply the required checks. Do not make terminal output,
 provider hooks, arbitrary environment selectors, or a copied socket path
 an authority source.
 
-Generate a fresh nonreusable launch ID. Publish it in the existing opaque
-session identity with the provider and conversation ID. Keep the raw
-provider ID in the local owner for addressing. Publish the candidate only
+The Unix foreground Worker keeps one local rendezvous beside its protected
+receipt socket. The launcher checks that the relay has an active Worker
+generation with negotiated ownership support before configuring MCP. The
+relay checks that same generation when it accepts the launch. Without an
+eligible generation the launcher starts a local-only conversation. The
+launcher reserves a private random reference before provider initialization. Its MCP adapter joins on a separate connection
+after stdio initialization. The launcher marks the launch ready after it
+knows the provider conversation and has confirmed the MCP connection.
+The Worker checks both kernel peers, their process generations and
+executable identities, the provider's ancestry, the shared process session,
+and the launcher's foreground membership at the configured Herdr endpoint.
+The provider's process generation and executable identity must match the
+Codex image selected for the launch. The relay rechecks live evidence
+before sending an authorized Result and releasing an authorized tool reply.
+The Worker acknowledges both sockets after verification. The launcher
+socket carries lifetime signals. The dispatcher owns the verified tool
+socket after that ACK and carries the typed requests and replies on it.
+Neither socket carries a Server credential. Break either connection or
+lose the verified pane to withdraw the observation and close the dispatcher.
+A launcher process cannot register again after withdrawal.
+
+A managed Unix delivery child uses the same rendezvous. It pins the
+installed executable's identity after matching its contents to the
+child image authenticated by the host. The host stops the old child
+before starting its replacement. The relay admits a launch after the
+host opens the child's authenticated Worker generation. Losing that
+generation closes the relay connection and withdraws the launch. A
+child replacement without a verified transfer requires a new launch
+and explicit seating. A managed host that supplies no verified installed
+image leaves owned observations disabled.
+
+Generate a fresh nonreusable launch ID. Publish it with the provider kind
+in the existing opaque session identity. Keep the conversation ID in the
+local owner for addressing. Publish the candidate only
 after the provider has returned the conversation and the Worker has
 verified the live owner, pane and tool channel. The picker continues to
 select the existing Node / pane / opaque session and Server revision.
@@ -118,6 +149,17 @@ revision on the same observation. The provider's ID comes from the live
 stdio connection and remains local where the opaque ID already identifies
 the launch. A legacy session string, hook, provider label, user selector
 or saved placement alone cannot establish ownership.
+
+Use `worker.owned-launch-observations` and the optional
+`ObservedSession.owned_launch` field on the existing observation report.
+The launch ID is 128 bits in lowercase hexadecimal. The wire session ID
+is `owned:<provider>:<launch-id>`, with `codex` or `antigravity` as
+the provider. The Server reserves this prefix for typed launch evidence.
+It checks the capability, current generation, provider and identity
+before accepting the observation into the pane's current revision.
+Owned evidence stays outside the legacy session projection. Stage 1
+retains this typed observation internally. Picker, seating, and the
+Member tools require the Stage 2 authorization path before they can use it.
 
 Before activation, verify that every live terminal-observing or
 delivery-capable Worker has negotiated the new behavior. Retire any such
@@ -181,6 +223,15 @@ and one reassigned after Prepare. Provider text is recorded only through
 an explicit Result operation. Recheck local ownership before dispatch
 and before returning any tool response, including a response already
 buffered when the launch was lost.
+
+The enrolled Worker uses the existing Prepare/Execute RPCs with an
+owned actor selection and the current Worker generation. The first
+selection can resolve the single eligible Member seat on the verified
+pane. An ambiguous selection requires an explicit authorized seat.
+Once selected, every preparation must match the same Team, Member and
+placement event. The tool channel has no operation that changes this
+selection. The Worker stops the relay when its connection generation
+changes.
 
 ### Order revocation and Result commit on the Server
 

@@ -3229,6 +3229,7 @@ async fn rebind_writer_order(storage: &Storage) {
             credential: (ORIGIN, &lead.digest),
             consume: &consume,
             confirm_live: &|| Ok(()),
+            commit_gate: None,
             record_outcome: &|_| {},
         };
         let changed = SeatBinding {
