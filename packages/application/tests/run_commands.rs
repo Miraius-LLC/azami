@@ -1557,9 +1557,12 @@ async fn reserved_delivery_with_result(
         occurred_at: 2,
     };
     f.lifecycle
-        .create_task_with_delivery(&command("issue-input"), &f.leader, task.clone(), |_| {
-            Ok("generation".into())
-        })
+        .create_task_with_fenced_delivery(
+            &command("issue-input"),
+            &f.leader,
+            task.clone(),
+            |_, _| Ok(("generation".into(), true)),
+        )
         .await
         .unwrap();
     let delivery = DeliveryId("delivery:issue-input".into());
@@ -1577,7 +1580,7 @@ async fn reserved_delivery_with_result(
                 token_digest: reference.map_or([7; 32], |value| Sha256::digest(value).into()),
             },
             (Some("native-session".into()), reference.is_some()),
-            None,
+            Some("generation"),
             || Ok(()),
         )
         .await

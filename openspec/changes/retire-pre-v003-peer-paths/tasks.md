@@ -88,11 +88,11 @@
 
 ## 7. Fenced offers (H2)
 
-- [ ] 7.1 After H1, inject an unfenced offer at the Worker boundary and
+- [x] 7.1 After H1, inject an unfenced offer at the Worker boundary and
   assert zero Bind and BeginDeliveryInput calls, zero Ledger admissions,
   and zero provider dispatches. Distinguish this fixture from the H1
   Server test that prevents reserving or sending the offer.
-- [ ] 7.2 Verify a matching fenced first offer and reoffer across
+- [x] 7.2 Verify a matching fenced first offer and reoffer across
   generations, no provider dispatch before committed admission, a
   valid late Receipt on the original attempt, and no duplicate input
   for unknown outcome. Cover the closed-Task reservation and manual
@@ -100,7 +100,7 @@
 
 ## 8. Recovery, cancellation, and size (H3)
 
-- [ ] 8.1 After H1, verify native recovery, cancellation, and oversized
+- [x] 8.1 After H1, verify native recovery, cancellation, and oversized
   behavior in a separate implementation branch from H2. Replace
   old-capability success tests with refusal where support is required.
   For missing route capability, assert no new native reservation,
@@ -111,12 +111,12 @@
 
 ## 9. Ledger writers (K)
 
-- [ ] 9.1 After H2/H3, inventory the remaining native writer substitutions.
+- [x] 9.1 After H2/H3, inventory the remaining native writer substitutions.
   Remove only those used solely for older readers. Verify Registry and
   Reader lease enforcement, reoffer on activation, committed evidence
   before input permission, current deferrals, and delayed Receipt
   correlation.
-- [ ] 9.2 Reopen populated SQLite and PostgreSQL fixtures with record
+- [x] 9.2 Reopen populated SQLite and PostgreSQL fixtures with record
   shapes already produced by the baseline. Verify decoding and the same
   observable outcomes. Preserve the decoders and the separate
   Report/seating/Delivery/observation codec follow-up.

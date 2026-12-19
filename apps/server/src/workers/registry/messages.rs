@@ -132,7 +132,7 @@ impl DeliveryRecovery {
                 member_id: offer.member.0,
                 pane_id: offer.destination.pane_id,
                 expected_session_id: offer.destination.session_id,
-                action: DeliveryAction::HandOff.into(),
+                action: DeliveryAction::FencedHandOff.into(),
                 purpose: DeliveryPurpose::TeamMessage.into(),
                 notice_attempt: offer.attempt,
                 short_reference,

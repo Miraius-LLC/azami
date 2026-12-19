@@ -250,12 +250,14 @@ impl ::buffa::Enumeration for ObservationContinuityReason {
 pub enum DeliveryAction {
     /// No action is specified. Leave the Message untouched.
     DELIVERY_ACTION_UNSPECIFIED = 0i32,
-    /// Hand off a Message whose pane handoff has not occurred.
+    /// Historical handoff without a wire indication of a committed fence.
     DELIVERY_ACTION_HAND_OFF = 1i32,
     /// Look for evidence about the prior handoff without injecting the Message.
     DELIVERY_ACTION_RECONCILE = 2i32,
     /// Read native readiness without binding or submitting any input.
     DELIVERY_ACTION_CHECK_RECOVERY = 3i32,
+    /// Hand off input after committing a reservation for this connection generation.
+    DELIVERY_ACTION_FENCED_HAND_OFF = 4i32,
 }
 impl DeliveryAction {
     ///Idiomatic alias for [`Self::DELIVERY_ACTION_UNSPECIFIED`]; `Debug` prints the variant name.
@@ -270,6 +272,9 @@ impl DeliveryAction {
     ///Idiomatic alias for [`Self::DELIVERY_ACTION_CHECK_RECOVERY`]; `Debug` prints the variant name.
     #[allow(non_upper_case_globals)]
     pub const CheckRecovery: Self = Self::DELIVERY_ACTION_CHECK_RECOVERY;
+    ///Idiomatic alias for [`Self::DELIVERY_ACTION_FENCED_HAND_OFF`]; `Debug` prints the variant name.
+    #[allow(non_upper_case_globals)]
+    pub const FencedHandOff: Self = Self::DELIVERY_ACTION_FENCED_HAND_OFF;
 }
 impl ::core::default::Default for DeliveryAction {
     fn default() -> Self {
@@ -283,6 +288,7 @@ impl ::buffa::Enumeration for DeliveryAction {
             1i32 => ::core::option::Option::Some(Self::DELIVERY_ACTION_HAND_OFF),
             2i32 => ::core::option::Option::Some(Self::DELIVERY_ACTION_RECONCILE),
             3i32 => ::core::option::Option::Some(Self::DELIVERY_ACTION_CHECK_RECOVERY),
+            4i32 => ::core::option::Option::Some(Self::DELIVERY_ACTION_FENCED_HAND_OFF),
             _ => ::core::option::Option::None,
         }
     }
@@ -295,6 +301,7 @@ impl ::buffa::Enumeration for DeliveryAction {
             Self::DELIVERY_ACTION_HAND_OFF => "DELIVERY_ACTION_HAND_OFF",
             Self::DELIVERY_ACTION_RECONCILE => "DELIVERY_ACTION_RECONCILE",
             Self::DELIVERY_ACTION_CHECK_RECOVERY => "DELIVERY_ACTION_CHECK_RECOVERY",
+            Self::DELIVERY_ACTION_FENCED_HAND_OFF => "DELIVERY_ACTION_FENCED_HAND_OFF",
         }
     }
     fn from_proto_name(name: &str) -> ::core::option::Option<Self> {
@@ -311,6 +318,9 @@ impl ::buffa::Enumeration for DeliveryAction {
             "DELIVERY_ACTION_CHECK_RECOVERY" => {
                 ::core::option::Option::Some(Self::DELIVERY_ACTION_CHECK_RECOVERY)
             }
+            "DELIVERY_ACTION_FENCED_HAND_OFF" => {
+                ::core::option::Option::Some(Self::DELIVERY_ACTION_FENCED_HAND_OFF)
+            }
             _ => ::core::option::Option::None,
         }
     }
@@ -320,6 +330,7 @@ impl ::buffa::Enumeration for DeliveryAction {
             Self::DELIVERY_ACTION_HAND_OFF,
             Self::DELIVERY_ACTION_RECONCILE,
             Self::DELIVERY_ACTION_CHECK_RECOVERY,
+            Self::DELIVERY_ACTION_FENCED_HAND_OFF,
         ]
     }
 }
