@@ -2224,7 +2224,7 @@ fn member_verification_accepts_only_known_status_and_reason_pairs() {
         ),
         (
             ConnectError::unavailable(MEMBER_OBSERVATION_UNAVAILABLE),
-            ClientError::MemberBinding(Stage::ObservationUnavailable),
+            ClientError::MemberBinding(Stage::ObservationUnavailable(None)),
         ),
     ] {
         let error = member_verification_rpc_error(error);

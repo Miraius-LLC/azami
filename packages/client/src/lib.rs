@@ -189,7 +189,7 @@ impl WorkerRetirementRefusal {
 pub enum MemberBindingFailure {
     NoPaneContext,
     ObservationMissing,
-    ObservationUnavailable,
+    ObservationUnavailable(Option<MemberObservationStage>),
     BindingChanged,
     CallerSessionMismatch,
     PreparationExpired,
@@ -198,10 +198,29 @@ pub enum MemberBindingFailure {
     VerificationTimedOut,
 }
 
+/// The known source of a temporary Member observation failure.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum MemberObservationStage {
+    LocalHerdr,
+    ServerPrepare,
+    ServerExecute,
+}
+
+impl MemberObservationStage {
+    /// Stable value used in structured CLI diagnostics.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::LocalHerdr => "local_herdr",
+            Self::ServerPrepare => "server_prepare",
+            Self::ServerExecute => "server_execute",
+        }
+    }
+}
+
 impl MemberBindingFailure {
     fn classification(self) -> ClientError {
         match self {
-            Self::ObservationUnavailable => ClientError::Unavailable,
+            Self::ObservationUnavailable(_) => ClientError::Unavailable,
             Self::PreparationTimedOut | Self::ExchangeTimedOut | Self::VerificationTimedOut => {
                 ClientError::DeadlineExceeded
             }
@@ -888,7 +907,7 @@ fn member_verification_rpc_error(error: ConnectError) -> ClientError {
             ClientError::MemberBinding(Stage::ObservationMissing)
         }
         (ErrorCode::Unavailable, Some(MEMBER_OBSERVATION_UNAVAILABLE)) => {
-            ClientError::MemberBinding(Stage::ObservationUnavailable)
+            ClientError::MemberBinding(Stage::ObservationUnavailable(None))
         }
         (ErrorCode::PermissionDenied, Some(MEMBER_OBSERVATION_CHANGED)) => {
             ClientError::MemberBinding(Stage::BindingChanged)
@@ -2359,7 +2378,7 @@ impl Client {
             )
             .await
             .map_err(|_| ClientError::DeadlineExceeded)?
-            .map_err(|error| self.classify_formation_read_error(error))?
+            .map_err(|error| self.classify_formation_read_error(error, None))?
             .into_owned();
             if request.message_recipients_only {
                 return response
@@ -2821,7 +2840,9 @@ async fn retry_unavailable_with_backoff<T>(
             Err(
                 error @ (ClientError::Unavailable
                 | ClientError::LedgerReaderUnavailable
-                | ClientError::MemberBinding(MemberBindingFailure::ObservationUnavailable)),
+                | ClientError::MemberBinding(MemberBindingFailure::ObservationUnavailable(
+                    _,
+                ))),
             ) => {
                 match error {
                     ClientError::LedgerReaderUnavailable => {
@@ -2958,7 +2979,9 @@ fn worker_rpc_error(error: ConnectError) -> ClientError {
 #[tokio::test(start_paused = true)]
 async fn member_observation_wait_preserves_the_reason_at_the_invocation_deadline() {
     let deadline = Instant::now() + Duration::from_millis(300);
-    let waiting = ClientError::MemberBinding(MemberBindingFailure::ObservationUnavailable);
+    let waiting = ClientError::MemberBinding(MemberBindingFailure::ObservationUnavailable(Some(
+        MemberObservationStage::ServerPrepare,
+    )));
     let result = timeout_at(
         deadline,
         retry_unavailable(deadline, async |_| Err::<(), _>(waiting)),

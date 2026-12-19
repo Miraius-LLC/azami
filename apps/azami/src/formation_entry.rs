@@ -332,7 +332,7 @@ impl MessageSender<'_> {
         match submit_message(proof, submit.clone()).await {
             Err(
                 error @ Error::Connection(ClientError::MemberBinding(
-                    MemberBindingFailure::ObservationUnavailable,
+                    MemberBindingFailure::ObservationUnavailable(_),
                 )),
             ) => return Err(error),
             Err(error) if message_needs_lookup(error) => {}
@@ -493,7 +493,8 @@ pub(super) fn report_observation_interrupted(error: &Failure) -> bool {
     matches!(
         error,
         Failure::MemberConnection(ClientError::MemberBinding(
-            MemberBindingFailure::ObservationMissing | MemberBindingFailure::ObservationUnavailable
+            MemberBindingFailure::ObservationMissing
+                | MemberBindingFailure::ObservationUnavailable(_)
         ))
     )
 }
@@ -513,7 +514,7 @@ async fn execute_read(
         let mut expiry = ClientError::DeadlineExceeded;
         match prepared.execute(command.clone()).await {
             Err(
-                error @ ClientError::MemberBinding(MemberBindingFailure::ObservationUnavailable),
+                error @ ClientError::MemberBinding(MemberBindingFailure::ObservationUnavailable(_)),
             ) => expiry = error,
             Err(ClientError::Unavailable | ClientError::FormationIssuerChanged) => {}
             result => return result.map_err(Failure::MemberConnection),
@@ -530,9 +531,15 @@ async fn execute_read(
             )
             .await
             {
+                Ok(Err(Failure::MemberConnection(
+                    error @ ClientError::MemberBinding(
+                        MemberBindingFailure::ObservationUnavailable(_),
+                    ),
+                ))) => expiry = error,
                 Ok(Err(error)) if report_observation_interrupted(&error) => {
-                    expiry =
-                        ClientError::MemberBinding(MemberBindingFailure::ObservationUnavailable);
+                    expiry = ClientError::MemberBinding(
+                        MemberBindingFailure::ObservationUnavailable(None),
+                    );
                 }
                 Ok(result) => break result?.ok_or_else(incompatible)?,
                 Err(_) => return Err(Failure::MemberConnection(expiry)),
@@ -598,7 +605,7 @@ async fn complete_task(
         .await
         .map_err(|error| {
             if let azami_client::TaskCompletionError::Client(
-                error @ ClientError::MemberBinding(MemberBindingFailure::ObservationUnavailable),
+                error @ ClientError::MemberBinding(MemberBindingFailure::ObservationUnavailable(_)),
             ) = error
             {
                 return Failure::MemberConnection(error).for_member(&selected);
@@ -850,7 +857,7 @@ pub(super) async fn dispatch_single_task(
                 }
                 if matches!(
                     error,
-                    ClientError::MemberBinding(MemberBindingFailure::ObservationUnavailable)
+                    ClientError::MemberBinding(MemberBindingFailure::ObservationUnavailable(_))
                 ) {
                     return Failure::MemberConnection(error).for_member(&selected);
                 }
@@ -1022,8 +1029,9 @@ pub(super) async fn dispatch_single_task(
                     azami_cli::TaskReportsArgs::read_failure(&request, error)
                 }
                 Failure::MemberConnection(
-                    error
-                    @ ClientError::MemberBinding(MemberBindingFailure::ObservationUnavailable),
+                    error @ ClientError::MemberBinding(
+                        MemberBindingFailure::ObservationUnavailable(_),
+                    ),
                 ) => azami_cli::TaskReportsArgs::read_failure(&request, error),
                 failure => failure,
             })?
