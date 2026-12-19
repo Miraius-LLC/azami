@@ -13,6 +13,23 @@
   children or live tool endpoint. Attempt a second conversation on the
   same launch and require exit and fresh seating to change conversations.
 
+### Codex launch evidence
+
+Codex CLI 0.179.0 returned a thread ID before the first prompt on macOS
+through `azami --json agent run codex` and on Windows 11 x64 through a
+direct App Server stdio probe as a standard user. Both used isolated
+configuration and counted zero connections to the loopback model
+endpoint. Two macOS launches returned distinct thread IDs and launch
+generations. The macOS foreground client also closed its direct Codex
+child after terminal EOF, `/exit`, and abrupt client termination before
+the first prompt. A protocol fixture exercises approval, refusal, and
+interruption for the current turn.
+
+Full foreground qualification on Windows, descendant cleanup during a
+turn, ACP, and launch-scoped tool registration are pending. The Codex
+foreground command is local. Worker observation and the Server ownership
+check remain pending.
+
 ## 2. Integrate seating and authorization
 
 - [ ] 2.1 Connect the verified owner to Worker observation and picker.
