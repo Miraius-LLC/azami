@@ -1753,6 +1753,11 @@ impl Storage {
             let events: Vec<_> = history.iter().map(|row| row.entry.event.clone()).collect();
             let mut projection = Run::replay(&events).map_err(|_| LedgerError::InvalidEvent)?;
             managed_restart::reject_held_delivery(&mut transaction, &projection, &history, delivery, holds).await?;
+            if projection.fenced_delivery_generation(delivery) != Some(generation) {
+                return Err(LedgerError::DeliveryTransition(
+                    TransitionError::DeliveryOfferGenerationMismatch,
+                ));
+            }
             projection
                 .apply(&entry.event)
                 .map_err(LedgerError::DeliveryTransition)?;
@@ -1854,8 +1859,6 @@ pub struct CommittedDeliveryInput {
 /// A fenced Delivery whose unchanged destination may accept a replacement offer.
 #[derive(Debug)]
 pub struct DeliveryReoffer {
-    /// Successor offers require recovery negotiation even on reconnect.
-    pub requires_recovery_capability: bool,
     pub run: RunId,
     pub delivery: DeliveryId,
     pub destination: SeatBinding,
@@ -1963,7 +1966,6 @@ impl Storage {
                             }
                             delivery.0.strip_prefix("delivery:")?;
                             Some(DeliveryReoffer {
-                                requires_recovery_capability: projection.delivery_root(delivery) != Some(delivery),
                                 run: run.clone(),
                                 delivery: delivery.clone(),
                                 destination: destination.clone(),
@@ -3487,10 +3489,7 @@ async fn append_in_transaction(
                                 }
                             }
                             Err(LedgerError::EventKindUnavailable) => {
-                                RunTransition::ReserveDeliveryOffer {
-                                    delivery: delivery.clone(),
-                                    generation,
-                                }
+                                defer(DeliveryDeferralReason::WorkerUnavailable)
                             }
                             Err(error) => return Err(error),
                         },
@@ -5821,22 +5820,14 @@ async fn worker_delivery_fence_contract(storage: Storage) {
     let mut write = storage.begin_ledger_write().await.unwrap();
     // Seed the reader gates and Run without enabling the incomplete PostgreSQL
     // server capability or depending on the seating and registry ports.
-    for (kind, version) in [
-        (GatedEventKind::DeliveryRegistered, SCHEMA_VERSION),
-        (GatedEventKind::DeliveryCapacityDeferred, SCHEMA_VERSION),
-        (
-            GatedEventKind::DeliveryFencedOfferReserved,
-            FENCED_OFFER_VERSION,
-        ),
-        (GatedEventKind::DeliverySessionBound, NATIVE_BIND_VERSION),
-        (GatedEventKind::DeliveryInputAdmitted, SCHEMA_VERSION),
-        (GatedEventKind::DeliveryInputNotSent, SCHEMA_VERSION),
-        (GatedEventKind::DeliveryDeferred, SCHEMA_VERSION),
-        (GatedEventKind::DeliveryOfferReserved, SCHEMA_VERSION),
-    ] {
+    async fn activate_fixture_gate(
+        transaction: &mut LedgerWriteTx,
+        kind: GatedEventKind,
+        version: i64,
+    ) {
         const ADD_GATE: &str = "INSERT INTO azami_ledger_active_events
             (event_type, schema_version) VALUES ($1, $2) ON CONFLICT DO NOTHING";
-        match write.connection() {
+        match transaction.connection() {
             LedgerConnection::Sqlite(conn) => sqlx::query(ADD_GATE)
                 .bind(kind.name())
                 .bind(version)
@@ -5851,6 +5842,17 @@ async fn worker_delivery_fence_contract(storage: Storage) {
                 .map(|_| ()),
         }
         .unwrap();
+    }
+    for (kind, version) in [
+        (GatedEventKind::DeliveryRegistered, SCHEMA_VERSION),
+        (GatedEventKind::DeliveryCapacityDeferred, SCHEMA_VERSION),
+        (GatedEventKind::DeliverySessionBound, NATIVE_BIND_VERSION),
+        (GatedEventKind::DeliveryInputAdmitted, SCHEMA_VERSION),
+        (GatedEventKind::DeliveryInputNotSent, SCHEMA_VERSION),
+        (GatedEventKind::DeliveryDeferred, SCHEMA_VERSION),
+        (GatedEventKind::DeliveryOfferReserved, SCHEMA_VERSION),
+    ] {
+        activate_fixture_gate(&mut write, kind, version).await;
     }
     let first = include_str!("../tests/fixtures/ledger-v1.jsonl")
         .lines()
@@ -5951,6 +5953,37 @@ async fn worker_delivery_fence_contract(storage: Storage) {
         transaction.finish(Ok(())).await.unwrap();
         checkpoints.push(expected);
     }
+
+    let manual = task("worker-fence-manual", "manual");
+    let manual_delivery = DeliveryId("delivery:worker-fence-manual".into());
+    let result = storage
+        .append_task_fenced_delivery(&manual, &binding, |_, _| Ok(("generation".into(), true)))
+        .await
+        .unwrap();
+    assert!(result.projection.task(&TaskId("manual".into())).is_some());
+    assert_eq!(
+        result.projection.delivery_deferral_reason(&manual_delivery),
+        Some(DeliveryDeferralReason::WorkerUnavailable)
+    );
+    assert!(!result.projection.delivery_is_pending(&manual_delivery));
+    assert_eq!(
+        result
+            .projection
+            .fenced_delivery_generation(&manual_delivery),
+        None
+    );
+    assert!(!storage.read_run_events(&run).await.unwrap().iter().any(|row| {
+        matches!(&row.entry.event.transition, RunTransition::ReserveDeliveryOffer { delivery, .. }
+            if delivery == &manual_delivery)
+    }));
+    let mut activation = storage.begin_ledger_write().await.unwrap();
+    activate_fixture_gate(
+        &mut activation,
+        GatedEventKind::DeliveryFencedOfferReserved,
+        FENCED_OFFER_VERSION,
+    )
+    .await;
+    activation.finish(Ok(())).await.unwrap();
 
     let create_task = task("worker-fence-assign", "worker-fence-assignment");
     storage

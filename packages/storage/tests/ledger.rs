@@ -1666,8 +1666,8 @@ async fn reassigned_delivery_cannot_admit_input_at_the_original_destination() {
     let f = Fixture::new().await;
     let assigned = f
         .storage
-        .append_task_delivery(&f.create_task(), &f.lead_binding, |_| {
-            Ok("generation".into())
+        .append_task_fenced_delivery(&f.create_task(), &f.lead_binding, |_, _| {
+            Ok(("generation".into(), true))
         })
         .await
         .unwrap();
@@ -1686,7 +1686,10 @@ async fn reassigned_delivery_cannot_admit_input_at_the_original_destination() {
         },
     );
     bind.node_id = Some("node".into());
-    f.storage.append_run_command(&[bind]).await.unwrap();
+    f.storage
+        .append_worker_delivery_evidence_for_offer(&bind, Some("generation"), || Ok(()))
+        .await
+        .unwrap();
 
     let task = TaskId("assignment".into());
     let mut outgoing = f.worker.clone();
@@ -1773,7 +1776,9 @@ async fn input_admission_requires_the_specialized_writer_and_expires_durably() {
     let f = Fixture::new().await;
     let task = f.create_task();
     f.storage
-        .append_task_delivery(&task, &f.lead_binding, |_| Ok("generation".into()))
+        .append_task_fenced_delivery(&task, &f.lead_binding, |_, _| {
+            Ok(("generation".into(), true))
+        })
         .await
         .unwrap();
     let delivery = DeliveryId("delivery:assign".into());
@@ -1791,7 +1796,10 @@ async fn input_admission_requires_the_specialized_writer_and_expires_durably() {
         },
     );
     bind.node_id = Some("node".into());
-    f.storage.append_run_command(&[bind]).await.unwrap();
+    f.storage
+        .append_worker_delivery_evidence_for_offer(&bind, Some("generation"), || Ok(()))
+        .await
+        .unwrap();
     let begin = || {
         f.storage.append_delivery_input_admission(
             &delivery,
@@ -2798,9 +2806,11 @@ async fn a_route_deadline_is_recorded_before_admission() {
             old_reader.then_some(&[("delivery_capacity_deferred", 1)][..]),
         )
         .await;
+        // The old reader case starts with a historical reservation, not a
+        // downgrade of a current fenced offer.
         f.storage
             .append_task_fenced_delivery(&f.create_task(), &f.lead_binding, |_, _| {
-                Ok(("generation".into(), true))
+                Ok(("generation".into(), !old_reader))
             })
             .await
             .unwrap();
@@ -2884,11 +2894,11 @@ async fn a_route_deadline_is_recorded_before_admission() {
 async fn worker_retirement_rejects_unfenced_reservations_even_after_event_activation() {
     let f = Fixture::with_reader_support(Some(&[("delivery_capacity_deferred", 1)])).await;
     let node = &f.worker_binding.node_id;
-    // The connection requests fencing but the writer falls back to a legacy reservation.
+    // Seed a historical reservation recorded before fenced offers were active.
     let first = f
         .storage
         .append_task_fenced_delivery(&f.create_task(), &f.lead_binding, |_, _| {
-            Ok(("retiring".into(), true))
+            Ok(("retiring".into(), false))
         })
         .await
         .unwrap();
@@ -3135,8 +3145,8 @@ async fn check_receiptless_close(f: Fixture, case: ReceiptlessClose) {
     let delivery = DeliveryId("delivery:assign".into());
     let assigned = f
         .storage
-        .append_task_delivery(&f.create_task(), &f.lead_binding, |_| {
-            Ok("generation".into())
+        .append_task_fenced_delivery(&f.create_task(), &f.lead_binding, |_, _| {
+            Ok(("generation".into(), true))
         })
         .await
         .unwrap();
@@ -3221,7 +3231,10 @@ async fn check_receiptless_close(f: Fixture, case: ReceiptlessClose) {
             },
         );
         bind.node_id = Some(f.worker_binding.node_id.clone());
-        f.storage.append_run_command(&[bind]).await.unwrap();
+        f.storage
+            .append_worker_delivery_evidence_for_offer(&bind, Some("generation"), || Ok(()))
+            .await
+            .unwrap();
         let lease = if case == ReceiptlessClose::Active {
             60_000
         } else {
