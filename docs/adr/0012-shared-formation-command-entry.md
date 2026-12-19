@@ -66,6 +66,15 @@ orders generation withdrawal against protected response release, the
 Member write commit, and native input admission using the same authorization
 boundary. A local hook acknowledgment cannot establish completed withdrawal.
 
+Use one ordered gate per enrolled Node in the authoritative Server for
+qualified owned and stock attachments. Stage reads before the guarded
+handoff to the response sender. For writes take the existing Ledger
+writer first, recheck authority under the gate, and keep the commit
+ordered through completion or a fenced unknown outcome. Loss of an
+acknowledgment does not establish rollback. Native input admission is
+separate from provider acceptance, which must remain bound to the
+original attachment.
+
 Require positive evidence that covers the decision even when a transition
 notification is lost. A launch mode without that evidence leaves the seat
 unavailable for Member operations and new input admission. Keep the existing
