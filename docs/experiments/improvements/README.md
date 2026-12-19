@@ -19,6 +19,7 @@ for the source format.
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
 | 2026-12-19 | check | Share type-independent Formation RPC work | Adopted | The queued Linux confirmation exceeded the registered .text threshold with a 0.159% reduction in both pairs. The ELF shrank and the client tests passed. | [Record](../check/azami-release-monomorphization.md#follow-up-rpc) |
+| 2026-12-19 | cli | Qualify targetless held Task waits after integration | Adopted | Targetless waits used no Task refresh or per-Task RPC, and explicit waits retained the four-RPC immediate path and the drain budget. | [Record](../cli/open-task-wait-qualification.md) |
 | 2026-12-18 | worker | Measure managed Worker reconnection stages | Adopted | Remove one retirement check RPC from ordinary managed reconnection while preserving the replacement check and fresh observation. | [Record](../worker/managed-reconnect-stages.md#results) |
 | 2026-12-17 | worker | Verify Codex thread lookup on the queue endpoint | Adopted | Only the live queue endpoint found the fresh thread. Its warm reads completed within the probe budget without starting another Codex process. | [Record](../worker/codex-store-route-probe.md#preregistration) |
 | 2026-12-16 | cli | Count the Formation entry calls for a coordinator announcement | Adopted | Both authorities used one connection and two shared-entry RPCs on SQLite and PostgreSQL. | [Record](../cli/coordinator-announcement-entry.md) |
@@ -145,7 +146,6 @@ for the source format.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
-| 2026-12-19 | cli | Qualify targetless held Task waits after integration | In progress | The post-integration latency, request cost, and explicit drain comparison is preregistered. | [Record](../cli/open-task-wait-qualification.md) |
 | 2026-12-15 | server | Screen client recovery during a development Server handoff | In progress | Check the first client-only change against the previous 66-operation replacement screen. | [Record](../server/develop-server-swap-stage-one.md) |
 
 ## Stopped
