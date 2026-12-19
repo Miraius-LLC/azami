@@ -23,7 +23,9 @@ use azami_protocol::{
         WorkerResources, report_observations_request, report_observations_response,
     },
 };
-use azami_storage::{CommittedDeliveryInput, DeliveryReoffer, LedgerError, Storage};
+use azami_storage::{
+    CommittedDeliveryInput, DeliveryReoffer, LedgerError, SeatingCommitCheck, Storage,
+};
 use connectrpc::{ConnectError, ErrorDetail, ServiceStream};
 use tokio::{
     sync::{broadcast, mpsc, watch},
@@ -42,6 +44,8 @@ pub struct WorkerConnections {
     pub(crate) create_observations: Arc<tokio::sync::RwLock<()>>,
     nodes: Mutex<HashMap<String, Node>>,
     authorization: Mutex<HashMap<String, std::sync::Weak<tokio::sync::Mutex<()>>>>,
+    #[cfg(test)]
+    seating_pause: Mutex<Option<SeatingPause>>,
     report_wakes: Mutex<HashMap<String, broadcast::Sender<String>>>,
     pub(super) report_wait_slots: tokio::sync::Semaphore,
     input_admissions: Mutex<HashMap<DeliveryId, Instant>>,
@@ -102,6 +106,20 @@ pub(crate) enum TaskOfferDispatch {
     Deferred(DeliveryDeferralReason),
     WorkerConnectionEnded,
     DeferralUnconfirmed(DeliveryDeferralReason),
+}
+
+#[cfg(test)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum SeatingCommitPoint {
+    BeforeCheck,
+    AfterCheck,
+}
+
+#[cfg(test)]
+struct SeatingPause {
+    point: SeatingCommitPoint,
+    reached: tokio::sync::oneshot::Sender<()>,
+    resume: tokio::sync::oneshot::Receiver<()>,
 }
 
 struct Node {
@@ -190,6 +208,8 @@ impl WorkerConnections {
         Self {
             create_observations: Arc::default(),
             authorization: Mutex::default(),
+            #[cfg(test)]
+            seating_pause: Mutex::default(),
             nodes: Mutex::default(),
             report_wakes: Mutex::default(),
             report_wait_slots: tokio::sync::Semaphore::new(64),
@@ -731,6 +751,73 @@ impl WorkerConnections {
         let active = Arc::new(tokio::sync::Mutex::new(()));
         *gate = Arc::downgrade(&active);
         active
+    }
+
+    pub(crate) fn owned_seating_commit(
+        &self,
+        targets: &[(SeatBinding, String)],
+    ) -> Option<SeatingCommitCheck<'_>> {
+        let owned = targets
+            .iter()
+            .filter(|(binding, _)| binding.session_id.starts_with("owned:"))
+            .cloned()
+            .collect::<Vec<_>>();
+        if owned.is_empty() {
+            return None;
+        }
+        Some(Box::pin(async move {
+            #[cfg(test)]
+            self.wait_at_seating_point(SeatingCommitPoint::BeforeCheck)
+                .await;
+
+            // Multiple owned destinations take the same Node gates in Node order.
+            let nodes = owned
+                .iter()
+                .map(|(binding, _)| binding.node_id.as_str())
+                .collect::<std::collections::BTreeSet<_>>();
+            let mut guards = Vec::with_capacity(nodes.len());
+            for node in nodes {
+                guards.push(self.authorization_gate(node).lock_owned().await);
+            }
+            self.check_seating_bindings(&owned)
+                .map_err(|_| LedgerError::TargetSessionIneligible)?;
+
+            #[cfg(test)]
+            self.wait_at_seating_point(SeatingCommitPoint::AfterCheck)
+                .await;
+
+            Ok(guards)
+        }))
+    }
+
+    #[cfg(test)]
+    pub(super) fn pause_seating_at(
+        &self,
+        point: SeatingCommitPoint,
+    ) -> (
+        tokio::sync::oneshot::Receiver<()>,
+        tokio::sync::oneshot::Sender<()>,
+    ) {
+        let (reached, wait_reached) = tokio::sync::oneshot::channel();
+        let (resume, wait_resume) = tokio::sync::oneshot::channel();
+        *self.seating_pause.lock().unwrap() = Some(SeatingPause {
+            point,
+            reached,
+            resume: wait_resume,
+        });
+        (wait_reached, resume)
+    }
+
+    #[cfg(test)]
+    async fn wait_at_seating_point(&self, point: SeatingCommitPoint) {
+        let pause = {
+            let mut pause = self.seating_pause.lock().unwrap();
+            pause.take_if(|pause| pause.point == point)
+        };
+        if let Some(pause) = pause {
+            let _ = pause.reached.send(());
+            let _ = pause.resume.await;
+        }
     }
 
     pub(super) fn owned_revision(&self, binding: &SeatBinding) -> Option<(String, String)> {

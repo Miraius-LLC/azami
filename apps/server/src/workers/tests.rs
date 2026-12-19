@@ -7,6 +7,7 @@ use azami_protocol::azami::v1::{
 };
 use futures_util::StreamExt as _;
 
+mod owned_seating;
 mod unreadable_team;
 
 #[test]
@@ -496,12 +497,13 @@ async fn enrolled_create_rejects_replaced_or_revoked_remote_seats() {
                     } else {
                         snapshot("remote", generation, 2, "replacement-session");
                     }
-                    let guard = workers.create_observations.read().await;
+                    let guard = Arc::clone(&workers.create_observations).read_owned().await;
                     workers
                         .check_seating_bindings(&targets)
                         .map_err(|_| LedgerError::TargetSessionIneligible)?;
                     Ok((guard, false))
                 },
+                None,
             )
             .await;
         assert!(matches!(outcome, Err(LedgerError::TargetSessionIneligible)));
