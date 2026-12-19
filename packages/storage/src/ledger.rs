@@ -3148,6 +3148,8 @@ async fn append_command_with_admission(
         }
         if let Some(admission) = &admission {
             if let Some(gate) = &admission.commit_gate {
+                #[cfg(feature = "test-fixtures")]
+                storage.wait_before_owned_gate().await;
                 let guard = gate.clone().lock_owned().await;
                 (admission.confirm_live)()?;
                 commit_guard = Some(guard);
@@ -3213,6 +3215,75 @@ async fn append_command_with_admission(
 }
 
 impl Storage {
+    #[cfg(feature = "test-fixtures")]
+    async fn wait_before_owned_gate(&self) {
+        let pause = self
+            .pause_owned_before_gate
+            .lock()
+            .expect("owned gate fixture")
+            .take();
+        if let Some((reached, resume)) = pause {
+            let _ = reached.send(());
+            let _ = resume.await;
+        }
+    }
+
+    /// Inspect the physical Result body and the recorded sequence range for a fixture.
+    ///
+    /// # Errors
+    /// Returns a ledger read error.
+    #[cfg(feature = "test-fixtures")]
+    #[doc(hidden)]
+    pub async fn fixture_result_body_and_range(
+        &self,
+        body: &str,
+        command: &str,
+    ) -> Result<(i64, Option<(i64, i64)>), LedgerError> {
+        let mut read = self.begin_ledger_read().await?;
+        let result = async {
+            const COUNT: &str = "SELECT COUNT(*) FROM azami_report_content WHERE body = $1";
+            let bodies = match read.connection() {
+                LedgerConnection::Sqlite(connection) => {
+                    sqlx::query_scalar(COUNT)
+                        .bind(body)
+                        .fetch_one(connection)
+                        .await
+                }
+                LedgerConnection::Postgres(connection) => {
+                    sqlx::query_scalar(COUNT)
+                        .bind(body)
+                        .fetch_one(connection)
+                        .await
+                }
+            }
+            .map_err(|_| LedgerError::Read)?;
+            let range = recorded_range(read.connection(), command)
+                .await?
+                .map(|range| (range.first_sequence, range.last_sequence));
+            Ok((bodies, range))
+        }
+        .await;
+        read.finish(result).await
+    }
+
+    /// Read the persisted body keyed by the Report Event sequence.
+    ///
+    /// # Errors
+    /// Returns a ledger read error.
+    #[cfg(feature = "test-fixtures")]
+    #[doc(hidden)]
+    pub async fn fixture_report_body_at(
+        &self,
+        run: &RunId,
+        sequence: i64,
+    ) -> Result<Option<String>, LedgerError> {
+        let mut read = self.begin_ledger_read().await?;
+        let result = report_content::read_bodies(read.connection(), run, &[sequence], i64::MIN)
+            .await
+            .map(|mut bodies| bodies.remove(&sequence));
+        read.finish(result).await
+    }
+
     async fn complete_with_guard<G: Send + 'static>(
         &self,
         transaction: LedgerWriteTx,

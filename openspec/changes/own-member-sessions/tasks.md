@@ -173,6 +173,39 @@ The Windows run passed the same SQLite authorization and seating
 regressions, along with the Worker generation and named-pipe checks.
 Antigravity acceptance remains open.
 
+### Codex launch-loss evidence
+
+On Linux and macOS, the disposable Herdr and Codex App Server fixture
+withheld a successful Prepare reply during Task list and during Result.
+Withdrawal before either reply reached the Worker prevented Execute.
+A second Task list case held the successful read reply with the assigned
+Task in it, replaced the launch in the same pane, and verified that the
+provider received no reply from the expired launch. These checks made
+zero Result Execute calls and left the SQLite Event, Report content and
+Command range rows unchanged. The tool regression also checks that
+foreground loss suppresses a buffered reply while the lifetime channel
+stays open. The provider fixture made zero model calls.
+
+On both SQLite and PostgreSQL, the Server regression also holds the
+assembled Task list immediately before the final Node gate. It checks
+that the assigned Task is in the buffered response, completes withdrawal
+or replacement, and verifies that Execute returns a typed refusal with
+no Task data. The Herdr fixture separately covers the case where the
+Server has already sent its response.
+
+The Server checks six Result cases on each backend. They test withdrawal
+and replacement before the Node gate, after the
+Report body, Event and Command range were staged. Both roll back all
+three. It pauses successful writes at COMMIT completion while the Node
+gate is held and verifies one original effect and rejection of later
+admission. The Task's Result Event sequence identifies both the stored
+body and the Command range. With a lost acknowledgement, the authorized coordinator
+finds the existing Report by its original Command ID in Task history,
+and the Ledger records no additional effect.
+
+Windows qualification for 2.3 and the Claude attachment cases remain
+open in their respective work.
+
 ## 3. Retire the stock Codex path and qualify the release
 
 - [ ] 3.1 Verify that an old Worker paired with the new Server blocks
