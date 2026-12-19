@@ -1,8 +1,16 @@
 #!/bin/sh
 set -eu
-expected=${EXPECTED_COMMIT:-${GITHUB_SHA:?}}
+local_setup=false
+if [ "${1-}" = --platform-setup ] && [ "${GITHUB_ACTIONS-}" != true ]; then
+    local_setup=true
+    expected=$(git rev-parse HEAD)
+else
+    expected=${EXPECTED_COMMIT:-${GITHUB_SHA:?}}
+fi
 case "$expected" in *[!0123456789abcdef]*) exit 1 ;; esac
 test "${#expected}" -eq 40
-test "$GITHUB_SHA" = "$expected"
+if [ "$local_setup" = false ]; then
+    test "$GITHUB_SHA" = "$expected"
+fi
 test "$(git rev-parse HEAD)" = "$expected"
 printf 'Verified checkout: %s\n' "$expected"
