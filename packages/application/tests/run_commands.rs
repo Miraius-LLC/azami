@@ -1047,7 +1047,7 @@ async fn assigns_and_reports_only_for_the_authorized_current_member() {
         )))
     ));
     lifecycle
-        .report(
+        .report_with_body(
             &RunCommand {
                 command_id: "progress",
                 occurred_at: 3,
@@ -1057,6 +1057,7 @@ async fn assigns_and_reports_only_for_the_authorized_current_member() {
             &task.id,
             ReportId("progress".into()),
             ReportKind::Progress,
+            "Fixture report",
         )
         .await
         .unwrap();
@@ -1077,12 +1078,13 @@ async fn assigns_and_reports_only_for_the_authorized_current_member() {
     let report_id = ReportId("result".into());
     assert!(matches!(
         lifecycle
-            .report(
+            .report_with_body(
                 &report,
                 &leader,
                 &task.id,
                 report_id.clone(),
-                ReportKind::Result
+                ReportKind::Result,
+                "Fixture report"
             )
             .await,
         Err(RunCommandError::Authorization(
@@ -1090,23 +1092,25 @@ async fn assigns_and_reports_only_for_the_authorized_current_member() {
         ))
     ));
     let reported = lifecycle
-        .report(
+        .report_with_body(
             &report,
             &assignee,
             &task.id,
             report_id.clone(),
             ReportKind::Result,
+            "Fixture report",
         )
         .await
         .unwrap();
     assert_eq!(
         lifecycle
-            .report(
+            .report_with_body(
                 &report,
                 &assignee,
                 &task.id,
                 report_id.clone(),
-                ReportKind::Result
+                ReportKind::Result,
+                "Fixture report"
             )
             .await
             .unwrap(),
@@ -1213,12 +1217,13 @@ async fn assigns_and_reports_only_for_the_authorized_current_member() {
         .create_task(&create_task, &leader, task.clone())
         .await;
     let report_retry = lifecycle
-        .report(
+        .report_with_body(
             &report,
             &assignee,
             &task.id,
             report_id.clone(),
             ReportKind::Result,
+            "Fixture report",
         )
         .await;
     assert!(
@@ -1231,12 +1236,13 @@ async fn assigns_and_reports_only_for_the_authorized_current_member() {
         "assign retry: {assign_retry:?}, report retry: {report_retry:?}"
     );
     let changed_report = lifecycle
-        .report(
+        .report_with_body(
             &report,
             &assignee,
             &task.id,
             ReportId("different-result".into()),
             ReportKind::Result,
+            "Fixture report",
         )
         .await;
     assert!(matches!(
@@ -1551,9 +1557,12 @@ async fn reserved_delivery_with_result(
         occurred_at: 2,
     };
     f.lifecycle
-        .create_task_with_delivery(&command("issue-input"), &f.leader, task.clone(), |_| {
-            Ok("generation".into())
-        })
+        .create_task_with_fenced_delivery(
+            &command("issue-input"),
+            &f.leader,
+            task.clone(),
+            |_, _| Ok(("generation".into(), true)),
+        )
         .await
         .unwrap();
     let delivery = DeliveryId("delivery:issue-input".into());
@@ -1571,18 +1580,19 @@ async fn reserved_delivery_with_result(
                 token_digest: reference.map_or([7; 32], |value| Sha256::digest(value).into()),
             },
             (Some("native-session".into()), reference.is_some()),
-            None,
+            Some("generation"),
             || Ok(()),
         )
         .await
         .unwrap();
     f.lifecycle
-        .report(
+        .report_with_body(
             &command("input-result"),
             &f.assignee,
             &task.id,
             ReportId("result".into()),
             ReportKind::Result,
+            "Fixture report",
         )
         .await
         .unwrap();
@@ -2223,12 +2233,13 @@ async fn late_evidence_is_read_only_and_does_not_change_command_replays() {
         .await
         .unwrap();
     f.lifecycle
-        .report(
+        .report_with_body(
             &command("input-result"),
             &f.assignee,
             &task,
             ReportId("result".into()),
             ReportKind::Result,
+            "Fixture report",
         )
         .await
         .unwrap();

@@ -107,7 +107,7 @@ async fn serves_committed_formation_reads_at_the_authenticated_boundary() {
         .await
         .unwrap();
     let legacy = lifecycle
-        .report(
+        .report_with_body(
             &RunCommand {
                 command_id: "legacy",
                 occurred_at: 2,
@@ -117,6 +117,7 @@ async fn serves_committed_formation_reads_at_the_authenticated_boundary() {
             &assignment_id,
             ReportId("legacy".into()),
             ReportKind::Progress,
+            "Fixture report",
         )
         .await
         .unwrap();
@@ -192,7 +193,7 @@ async fn serves_committed_formation_reads_at_the_authenticated_boundary() {
         assert_eq!(page.teams.len(), 1);
         assert_eq!(page.teams[0].team_id, "run");
         assert_eq!(page.teams[0].coordinator_node_id.as_deref(), Some("node"));
-        assert!(page.teams[0].team_name.is_none());
+        assert!(page.teams[0].team_name.is_some());
         assert!(page.teams[0].formation_display_name.is_none());
         assert!(page.teams[0].coordinator_node_name.is_none());
     }
@@ -515,7 +516,7 @@ async fn serves_committed_formation_reads_at_the_authenticated_boundary() {
             .unwrap();
         let result_id = format!("result-{}", id.0);
         lifecycle
-            .report(
+            .report_with_body(
                 &RunCommand {
                     command_id: &result_id,
                     ..command
@@ -524,6 +525,7 @@ async fn serves_committed_formation_reads_at_the_authenticated_boundary() {
                 &id,
                 ReportId(result_id.clone()),
                 ReportKind::Result,
+                "Fixture report",
             )
             .await
             .unwrap();

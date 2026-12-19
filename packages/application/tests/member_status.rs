@@ -23,29 +23,44 @@ fn principal(i: usize) -> RunPrincipal {
     }
 }
 async fn append(storage: &Storage, n: i64, transition: RunTransition) {
-    storage
-        .append_run_command(&[NewLedgerEvent {
-            event_id: format!("event-{n}"),
-            occurred_at: n,
-            source_at: None,
-            actor: LedgerActor {
-                member: Some(match &transition {
-                    RunTransition::IssueTask { by, .. } => by.clone(),
-                    RunTransition::RecordReport { report, .. } => report.by.clone(),
-                    _ => MemberId("member-1".into()),
-                }),
-                ..Default::default()
-            },
-            node_id: None,
-            command_id: Some(format!("command-{n}")),
-            causation_id: None,
-            event: RunEvent {
-                run: RunId("run".into()),
-                transition,
-            },
-        }])
-        .await
-        .unwrap();
+    let entry = NewLedgerEvent {
+        event_id: format!("event-{n}"),
+        occurred_at: n,
+        source_at: None,
+        actor: LedgerActor {
+            member: Some(match &transition {
+                RunTransition::IssueTask { by, .. } => by.clone(),
+                RunTransition::RecordReport { report, .. } => report.by.clone(),
+                _ => MemberId("member-1".into()),
+            }),
+            ..Default::default()
+        },
+        node_id: None,
+        command_id: Some(format!("command-{n}")),
+        causation_id: None,
+        event: RunEvent {
+            run: RunId("run".into()),
+            transition,
+        },
+    };
+    if let RunTransition::RecordReport { report, .. } = &entry.event.transition {
+        let index = report
+            .by
+            .0
+            .strip_prefix("member-")
+            .unwrap()
+            .parse()
+            .unwrap();
+        let mut entry = entry;
+        entry.actor.role = Some(RoleId(format!("role-{index}")));
+        entry.actor.session_id = Some(binding(index).session_id);
+        storage
+            .append_bound_member_report(&entry, &binding(index), "fixture report")
+            .await
+            .unwrap();
+    } else {
+        storage.append_run_command(&[entry]).await.unwrap();
+    }
 }
 #[tokio::test]
 async fn canceled_work_reports_and_multiple_tasks_have_authorized_owners() {
@@ -212,8 +227,8 @@ async fn legacy_unowned_runs_retain_their_authorization_rejection() {
     let _reader = storage.register_ledger_reader().await.unwrap();
     let lifecycle = RunLifecycle::new(storage.clone());
     let run = RunId("empty".into());
-    // Legacy Runs may contain a Start before any seating Events.
-    storage
+    // The retired start writer must refuse the historical actorless record.
+    let result = storage
         .append_run_command(&[NewLedgerEvent {
             event_id: "legacy-start".into(),
             occurred_at: 0,
@@ -236,8 +251,9 @@ async fn legacy_unowned_runs_retain_their_authorization_rejection() {
                 }),
             },
         }])
-        .await
-        .unwrap();
+        .await;
+    assert!(result.is_err());
+    assert!(storage.read_run_events(&run).await.unwrap().is_empty());
     assert!(
         lifecycle
             .read_status(&RunPrincipal::deployment_operator(), &run)

@@ -1326,9 +1326,10 @@ impl WorkerService for WorkerTransport {
         let (origin, digest) = request_credential(&ctx)?;
         let node = self.authenticate_credential(origin, &digest).await?;
         let request = request.to_owned_message();
-        if !self
+        let capabilities = self
             .connections
-            .capabilities(&node, &request.connection_generation)?
+            .capabilities(&node, &request.connection_generation)?;
+        if !capabilities
             .iter()
             .any(|cap| cap == azami_protocol::WORKER_DELIVERY_RECOVERY_CAPABILITY)
         {
@@ -1344,7 +1345,13 @@ impl WorkerService for WorkerTransport {
             Some(W::BindingChanged) => D::BindingChanged,
             Some(W::InvalidIdentity) => D::InvalidIdentity,
             Some(W::UnsupportedRuntime) => D::UnsupportedRuntime,
-            Some(W::PayloadTooLarge) => D::PayloadTooLarge,
+            Some(W::PayloadTooLarge)
+                if capabilities
+                    .iter()
+                    .any(|cap| cap == WORKER_DELIVERY_PAYLOAD_SIZE_CAPABILITY) =>
+            {
+                D::PayloadTooLarge
+            }
             _ => return Err(delivery_receipt_error(DeliveryReceiptError::InvalidCommand)),
         };
         self.connections

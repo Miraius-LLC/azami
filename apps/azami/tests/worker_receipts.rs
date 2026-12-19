@@ -184,7 +184,7 @@ async fn worker_cutover_proceeds_with_only_closed_task_reservations() {
     };
     let lifecycle = RunLifecycle::new(Arc::clone(&storage));
     lifecycle
-        .report(
+        .report_with_body(
             &RunCommand {
                 run: &run,
                 command_id: "cutover-result",
@@ -194,6 +194,7 @@ async fn worker_cutover_proceeds_with_only_closed_task_reservations() {
             &task,
             ReportId("cutover-result".into()),
             ReportKind::Result,
+            "Closed before cutover",
         )
         .await
         .unwrap();
@@ -380,7 +381,7 @@ async fn verify_accepted_hook_receipt_recovery(database_url: Option<&str>) {
             async |_, _, offer| {
                 assert_ne!(
                     offer.action.as_known(),
-                    Some(azami_client::DeliveryAction::HandOff)
+                    Some(azami_client::DeliveryAction::FencedHandOff)
                 );
                 Ok(())
             },
@@ -431,7 +432,7 @@ async fn verify_accepted_hook_receipt_recovery(database_url: Option<&str>) {
         async |_, _, offer| {
             assert_ne!(
                 offer.action.as_known(),
-                Some(azami_client::DeliveryAction::HandOff)
+                Some(azami_client::DeliveryAction::FencedHandOff)
             );
             Ok(())
         },
@@ -820,7 +821,7 @@ printf '%s\n' '{"id":2,"result":{}}'
         async |worker, gate, offer| {
             let action = offer.action.as_known().unwrap();
             let id = offer.delivery_id.clone();
-            let first = action == DeliveryAction::HandOff && {
+            let first = action == DeliveryAction::FencedHandOff && {
                 let mut original = original.lock().unwrap();
                 if original.is_none() {
                     *original = Some((id.clone(), worker.generation().to_owned()));
@@ -846,6 +847,20 @@ printf '%s\n' '{"id":2,"result":{}}'
                 );
             };
             if first {
+                let before = storage.read_run_events(&run).await.unwrap();
+                let mut unfenced = offer.clone();
+                unfenced.action = DeliveryAction::HandOff.into();
+                azami_worker::native_input::handle_offer(
+                    &CodexPayloadFixtureHost,
+                    &catalog,
+                    worker,
+                    gate,
+                    unfenced,
+                    Duration::from_secs(5),
+                )
+                .await?;
+                assert!(!Path::new(&marker).exists());
+                assert_eq!(storage.read_run_events(&run).await.unwrap(), before);
                 if retirement {
                     worker
                         .retire_delivery_generation(
@@ -904,7 +919,7 @@ printf '%s\n' '{"id":2,"result":{}}'
                     )
                     .await;
                 }
-            } else if action == DeliveryAction::HandOff {
+            } else if action == DeliveryAction::FencedHandOff {
                 let (original, generation) = original.lock().unwrap().clone().unwrap();
                 assert_ne!(id, original);
                 assert_eq!(worker.generation(), generation);
