@@ -1871,7 +1871,7 @@ async fn receipt_host_keeps_one_receipt_and_one_input_after_lost_reply_and_child
     let token = "b".repeat(64);
     let storage = Storage::connect(&database_url).await.unwrap();
     storage
-        .append_run_event(&NewLedgerEvent {
+        .append_run_command(&[NewLedgerEvent {
             event_id: "managed-test-offer".into(),
             occurred_at: 4,
             source_at: None,
@@ -1887,7 +1887,7 @@ async fn receipt_host_keeps_one_receipt_and_one_input_after_lost_reply_and_child
                     previous_generation: None,
                 },
             },
-        })
+        }])
         .await
         .unwrap();
     let bind = worker

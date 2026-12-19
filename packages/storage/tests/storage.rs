@@ -201,23 +201,36 @@ async fn rebuilds_run_and_assignment_from_reopened_sqlite_ledger() {
             let mut contradictory = entry.clone();
             contradictory.actor.member = Some(MemberId("another-member".into()));
             assert_eq!(
-                storage.append_run_event(&contradictory).await,
+                storage
+                    .append_run_command(std::slice::from_ref(&contradictory))
+                    .await,
                 Err(LedgerError::InvalidEvent)
             );
         }
-        let sequence = storage.append_run_event(&entry).await.unwrap();
+        let sequence = storage
+            .append_run_command(std::slice::from_ref(&entry))
+            .await
+            .unwrap()
+            .sequences[0];
         expected.push((sequence, entry));
         if index == 0 {
             let mut interleaved = expected[0].1.clone();
             interleaved.event_id = "other-event".into();
             interleaved.command_id = Some("other-command".into());
             interleaved.event.run = RunId("run-2".into());
-            storage.append_run_event(&interleaved).await.unwrap();
+            storage
+                .append_run_command(std::slice::from_ref(&interleaved))
+                .await
+                .unwrap();
         }
     }
     assert_eq!(
-        storage.append_run_event(&expected[0].1).await,
-        Ok(expected[0].0)
+        storage
+            .append_run_command(std::slice::from_ref(&expected[0].1))
+            .await
+            .unwrap()
+            .sequences,
+        [expected[0].0]
     );
     drop(storage);
 
@@ -252,28 +265,19 @@ async fn rejects_replayed_member_attribution_that_contradicts_the_transition() {
         .unwrap();
     storage.migrate(MigrationMode::Explicit).await.unwrap();
     let run = RunId("run-1".into());
-    storage
-        .append_run_event(&NewLedgerEvent {
-            event_id: "event-1".into(),
-            occurred_at: 0,
-            source_at: None,
-            actor: LedgerActor {
-                member: Some(MemberId("member-a".into())),
-                ..LedgerActor::default()
-            },
-            node_id: None,
-            command_id: None,
-            causation_id: None,
-            event: RunEvent {
-                run: run.clone(),
-                transition: RunTransition::AcknowledgeTask {
-                    by: MemberId("member-b".into()),
-                    task: TaskId("assignment-1".into()),
-                },
-            },
-        })
+    let mut connection = SqliteConnection::connect(&format!("sqlite://{}", database.display()))
         .await
         .unwrap();
+    sqlx::query(
+        "INSERT INTO azami_ledger_events
+         (event_id, run_id, assignment_id, event_type, schema_version, occurred_at, actor_member_id, transition)
+         VALUES ('event-1', ?, 'assignment-1', 'assignment_acknowledged', 1, 0, 'member-a', ?)",
+    )
+    .bind(&run.0)
+    .bind(r#"{"acknowledge_assignment":{"by":"member-b","assignment":"assignment-1"}}"#)
+    .execute(&mut connection)
+    .await
+    .unwrap();
 
     assert_eq!(
         storage.read_run_events(&run).await,
@@ -378,18 +382,48 @@ async fn reads_and_writes_frozen_v1_payloads() {
     for (index, entry) in rewritten_entries.iter_mut().enumerate() {
         entry.event_id = format!("new-{index}");
         entry.event.run = new_run.clone();
-        entry.command_id = (index < 2).then(|| "new-command".into());
+        entry.command_id = Some(if index < 2 {
+            "new-command".into()
+        } else {
+            format!("new-command-{index}")
+        });
     }
     storage
         .append_run_command(&rewritten_entries[..2])
         .await
         .unwrap();
-    for entry in &rewritten_entries[2..] {
-        storage.append_run_event(entry).await.unwrap();
+    // Seat the first assignee before issuing the Task, then replace that
+    // role before handover. The eight frozen payloads stay byte-for-byte.
+    for (index, entry) in rewritten_entries.iter().enumerate().skip(2) {
+        let member = match index {
+            2 => Some("worker-member"),
+            3 => Some("successor"),
+            _ => None,
+        };
+        if let Some(member) = member {
+            let seat = NewLedgerEvent {
+                event_id: format!("setup-seat-{member}"),
+                command_id: Some(format!("setup-seat-{member}")),
+                event: RunEvent {
+                    run: new_run.clone(),
+                    transition: RunTransition::SeatMember {
+                        member: MemberId(member.into()),
+                        role: RoleId("worker".into()),
+                    },
+                },
+                ..entry.clone()
+            };
+            storage.append_run_command(&[seat]).await.unwrap();
+        }
+        storage
+            .append_run_command(std::slice::from_ref(entry))
+            .await
+            .unwrap();
     }
 
     let rewritten: Vec<String> = sqlx::query_scalar(
-        "SELECT transition FROM azami_ledger_events WHERE run_id = ? ORDER BY sequence",
+        "SELECT transition FROM azami_ledger_events
+         WHERE run_id = ? AND event_id LIKE 'new-%' ORDER BY sequence",
     )
     .bind(&new_run.0)
     .fetch_all(&mut connection)
@@ -433,7 +467,7 @@ fn event(id: &str, command: Option<&str>, transition: RunTransition) -> NewLedge
 fn start() -> NewLedgerEvent {
     event(
         "start",
-        None,
+        Some("start"),
         RunTransition::Start(RunStart {
             definition: FormationDefinition::from_toml(
                 "version = 1\nid = 'team'\ncoordinator = 'lead'\n[[roles]]\nid = 'lead'\n",
@@ -461,11 +495,19 @@ fn seat(id: &str, command: Option<&str>, member: &str) -> NewLedgerEvent {
 #[tokio::test]
 async fn retry_with_a_new_event_id_returns_the_original_sequence() {
     let (_directory, _url, storage) = ledger().await;
-    storage.append_run_event(&start()).await.unwrap();
+    storage.append_run_command(&[start()]).await.unwrap();
     let entry = seat("seat", Some("seat-command"), "coordinator");
-    let original = storage.append_run_event(&entry).await.unwrap();
+    let original = storage
+        .append_run_command(std::slice::from_ref(&entry))
+        .await
+        .unwrap();
     let retry = seat("retry", Some("seat-command"), "coordinator");
-    assert_eq!(storage.append_run_event(&retry).await, Ok(original));
+    assert_eq!(
+        storage
+            .append_run_command(std::slice::from_ref(&retry))
+            .await,
+        Ok(original)
+    );
     let recorded = storage.read_run_events(&entry.event.run).await.unwrap();
     assert_eq!(recorded.len(), 2);
     assert_eq!(recorded[1].entry, entry);
@@ -474,7 +516,7 @@ async fn retry_with_a_new_event_id_returns_the_original_sequence() {
 #[tokio::test]
 async fn batch_retry_after_reopen_returns_the_original_projection() {
     let (_directory, url, storage) = ledger().await;
-    storage.append_run_event(&start()).await.unwrap();
+    storage.append_run_command(&[start()]).await.unwrap();
     let batch = [
         seat("first", Some("batch"), "first"),
         seat("second", Some("batch"), "second"),
@@ -486,7 +528,7 @@ async fn batch_retry_after_reopen_returns_the_original_projection() {
         Some(&MemberId("second".into()))
     );
     storage
-        .append_run_event(&seat("later", Some("later"), "later"))
+        .append_run_command(&[seat("later", Some("later"), "later")])
         .await
         .unwrap();
     drop(storage);
@@ -508,7 +550,7 @@ async fn batch_retry_after_reopen_returns_the_original_projection() {
 #[tokio::test]
 async fn changed_intent_is_rejected_without_writing() {
     let (_directory, _url, storage) = ledger().await;
-    storage.append_run_event(&start()).await.unwrap();
+    storage.append_run_command(&[start()]).await.unwrap();
     let batch = [
         seat("first", Some("batch"), "first"),
         seat("second", Some("batch"), "second"),
@@ -544,7 +586,10 @@ async fn changed_intent_is_rejected_without_writing() {
 async fn invalid_and_partially_written_batches_leave_no_result() {
     let (_directory, _url, storage) = ledger().await;
     let start = start();
-    storage.append_run_event(&start).await.unwrap();
+    storage
+        .append_run_command(std::slice::from_ref(&start))
+        .await
+        .unwrap();
     let mut invalid = seat("invalid", Some("batch"), "invalid");
     invalid.event.transition = RunTransition::SeatMember {
         member: MemberId("invalid".into()),
@@ -580,7 +625,7 @@ async fn invalid_and_partially_written_batches_leave_no_result() {
 #[tokio::test]
 async fn concurrent_retries_share_one_result() {
     let (_directory, url, storage) = ledger().await;
-    storage.append_run_event(&start()).await.unwrap();
+    storage.append_run_command(&[start()]).await.unwrap();
     let peer = Storage::connect(&url).await.unwrap();
     let original = [seat("first", Some("command"), "lead")];
     let retry = [seat("second", Some("command"), "lead")];
@@ -633,15 +678,15 @@ proptest! {
 #[tokio::test]
 async fn baseline_commands_reject_missing_ranges_even_for_one_event() {
     let (_directory, url, storage) = ledger().await;
-    storage.append_run_event(&start()).await.unwrap();
+    storage.append_run_command(&[start()]).await.unwrap();
     for member in ["original", "later"] {
         storage
-            .append_run_event(&seat(member, None, member))
+            .append_run_command(&[seat(member, Some(member), member)])
             .await
             .unwrap();
     }
 
-    // Model the provenance left by the event-only ledger.
+    // Reuse an Event ID without a corresponding recorded command range.
     let mut connection = sqlx::SqliteConnection::connect(&url).await.unwrap();
     sqlx::query("UPDATE azami_ledger_events SET command_id = 'legacy' WHERE event_id = 'original'")
         .execute(&mut connection)
@@ -685,7 +730,10 @@ async fn credential_test_ledger() -> (tempfile::TempDir, String, Storage) {
         credential_test_event("start", credential_test_start()),
         credential_test_event("seat", credential_test_seat("lead-member", "lead")),
     ] {
-        storage.append_run_event(&entry).await.unwrap();
+        storage
+            .append_run_command(std::slice::from_ref(&entry))
+            .await
+            .unwrap();
     }
     (directory, url, storage)
 }
@@ -697,7 +745,7 @@ fn credential_test_event(id: &str, transition: RunTransition) -> NewLedgerEvent 
         source_at: None,
         actor: LedgerActor::default(),
         node_id: None,
-        command_id: None,
+        command_id: Some(id.into()),
         causation_id: None,
         event: RunEvent {
             run: RunId("run".into()),
@@ -756,7 +804,10 @@ async fn rejects_credentials_in_new_assignment_text() {
     let synthetic = synthetic_value();
     let summary = format!("Use API_TOKEN = \"{synthetic}\".");
     let entry = issue(&summary, "The example runs");
-    let error = storage.append_run_event(&entry).await.unwrap_err();
+    let error = storage
+        .append_run_command(std::slice::from_ref(&entry))
+        .await
+        .unwrap_err();
     assert_eq!(error.code(), "ledger_contains_secret");
     assert!(!error.to_string().contains(&synthetic));
 
@@ -801,19 +852,13 @@ async fn rejects_credentials_in_formation_defaults_and_event_metadata() {
 
     let mut entry = credential_test_event("start-with-defaults", RunTransition::Start(run_start));
     entry.event.run = run.clone();
-    let error = storage.append_run_event(&entry).await.unwrap_err();
+    let error = storage
+        .append_run_command(std::slice::from_ref(&entry))
+        .await
+        .unwrap_err();
     assert_eq!(error.code(), "ledger_contains_secret");
     assert!(!error.to_string().contains(&synthetic));
 
-    entry.command_id = Some("start-with-defaults".into());
-    assert_eq!(
-        storage
-            .append_run_command(std::slice::from_ref(&entry))
-            .await
-            .unwrap_err()
-            .code(),
-        "ledger_contains_secret"
-    );
     assert!(storage.read_run_events(&run).await.unwrap().is_empty());
 
     entry.event.transition = credential_test_start();
