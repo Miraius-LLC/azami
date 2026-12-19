@@ -152,6 +152,7 @@ async fn isolate_unreadable_team(database_url: &str) {
             WORKER_OBSERVATIONS_CAPABILITY,
             WORKER_DELIVERY_OFFERS_CAPABILITY,
             WORKER_DELIVERY_INPUT_CAPABILITY,
+            WORKER_DELIVERY_RECEIPTS_CAPABILITY,
             WORKER_DELIVERY_REOFFER_CAPABILITY,
         ]
         .map(str::to_owned)

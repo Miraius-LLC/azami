@@ -2045,13 +2045,16 @@ impl Client {
                     .capabilities
                     .iter()
                     .any(|capability| capability == azami_protocol::WORKER_CONTINUATION_CAPABILITY),
-            delivery_input_supported: optional_capabilities
-                .contains(&WORKER_DELIVERY_INPUT_CAPABILITY)
-                && response
-                    .peer
-                    .capabilities
-                    .iter()
-                    .any(|capability| capability == WORKER_DELIVERY_INPUT_CAPABILITY),
+            delivery_input_supported: azami_protocol::WORKER_NATIVE_INPUT_CAPABILITIES.iter().all(
+                |capability| {
+                    capabilities.contains(capability)
+                        && response
+                            .peer
+                            .capabilities
+                            .iter()
+                            .any(|peer| peer == capability)
+                },
+            ),
             late_receipts_supported: response
                 .peer
                 .capabilities
@@ -3439,13 +3442,16 @@ async fn a_reader_without_input_support_rejects_admission_after_binding() {
     use azami_protocol::azami::v1::{BindDeliverySessionResponse, WorkerConnection};
 
     let advertised = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let omitted = Arc::new(std::sync::Mutex::new(None));
     let router = Router::new()
         .route(
             "/azami.v1.HandshakeService/Handshake",
             post({
                 let advertised = Arc::clone(&advertised);
+                let omitted = Arc::clone(&omitted);
                 move |bytes: Bytes| {
                     let advertised = Arc::clone(&advertised);
+                    let omitted = Arc::clone(&omitted);
                     async move {
                         let request = HandshakeRequest::decode_from_slice(&bytes).unwrap();
                         advertised
@@ -3456,15 +3462,14 @@ async fn a_reader_without_input_support_rejects_admission_after_binding() {
                             peer: PeerCompatibility {
                                 version: 1,
                                 minimum_supported_version: 1,
-                                capabilities: [
-                                    WORKER_CONNECTION_CAPABILITY,
-                                    WORKER_DELIVERY_RECEIPTS_CAPABILITY,
-                                    WORKER_DELIVERY_OFFERS_CAPABILITY,
-                                    WORKER_DELIVERY_INPUT_CAPABILITY,
-                                ]
-                                .into_iter()
-                                .map(str::to_owned)
-                                .collect(),
+                                capabilities: azami_protocol::WORKER_NATIVE_INPUT_CAPABILITIES
+                                    .into_iter()
+                                    .chain([WORKER_CONNECTION_CAPABILITY])
+                                    .filter(|capability| {
+                                        Some(*capability) != *omitted.lock().unwrap()
+                                    })
+                                    .map(str::to_owned)
+                                    .collect(),
                                 ..Default::default()
                             }
                             .into(),
@@ -3550,6 +3555,22 @@ async fn a_reader_without_input_support_rejects_admission_after_binding() {
         }
     );
     assert!(!rejected.retry_safe());
+    for missing in azami_protocol::WORKER_NATIVE_INPUT_CAPABILITIES {
+        *omitted.lock().unwrap() = Some(missing);
+        let worker = client
+            .connect_input_worker(WorkerHandshake::default(), false)
+            .await
+            .unwrap();
+        assert!(
+            matches!(
+                worker
+                    .begin_delivery_input("delivery", "session", &bound)
+                    .await,
+                Err(ClientError::ProtocolIncompatible)
+            ),
+            "{missing}"
+        );
+    }
     let advertised = advertised.lock().unwrap();
     assert!(
         !advertised[0]

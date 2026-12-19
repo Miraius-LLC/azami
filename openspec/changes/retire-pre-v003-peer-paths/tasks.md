@@ -60,13 +60,13 @@
 
 ## 6. Native capability negotiation (H1)
 
-- [ ] 6.1 After the handshake fixture replacement (C), keep the wire
+- [x] 6.1 After the handshake fixture replacement (C), keep the wire
   decode tests separate from authenticated Server router coverage.
   Move the shared C/H1 router fixtures on SQLite and PostgreSQL from
   pairing to current enrollment before code-enrollment stage 3 removes
   pairing. Match the positive and negative assertions before and after
   switching fixture credentials.
-- [ ] 6.2 Check the common Subscribe against the authenticated Node and
+- [x] 6.2 Check the common Subscribe against the authenticated Node and
   current generation with existing readiness rules. Check the
   negotiated capabilities for each actual native input route before
   reservation or dispatch, including Receipt capability for routes that
@@ -74,7 +74,7 @@
   missing in either direction. On the Server, assert typed refusal or
   reasoned deferral, zero new native reservations and input-capable
   offers for the refused route, and an otherwise usable common stream.
-- [ ] 6.3 Use one fixture to reconnect an authenticated Unix Worker
+- [x] 6.3 Use one fixture to reconnect an authenticated Unix Worker
   without native input capability and forward a late Receipt with its
   original command ID. Assert that the Receipt is recorded for the
   original attempt and that new fenced reservations, input-capable

@@ -216,8 +216,9 @@ reports, coordinator Role additions, cross-Team Messages, lists from
 Member seats, Task completion, Team changes, waits for open Tasks, and
 coordinator announcements.
 Use `AZAMI_TEST_POSTGRES_CODE_ENROLLMENT_URL` for the registry reset
-fixture and `AZAMI_TEST_POSTGRES_WORKER_RECOVERY_URL` for saved Worker
-origin recovery. Keep these targets separate from report fixtures that
+fixture, `AZAMI_TEST_POSTGRES_WORKER_HANDSHAKE_URL` for enrolled Worker
+handshake and Receipt-only reconnect fixtures, and
+`AZAMI_TEST_POSTGRES_WORKER_RECOVERY_URL` for saved Worker origin recovery. Keep these targets separate from report fixtures that
 use a different deployment Operator credential.
 
 Use `AZAMI_TEST_POSTGRES_REPORT_LEDGER_URL` for new report ledger cases

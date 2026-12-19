@@ -44,6 +44,8 @@ async fn offer_deferrals_distinguish_observation_loss_from_a_binding_change() {
             WORKER_OBSERVATIONS_CAPABILITY.into(),
             WORKER_DELIVERY_OFFERS_CAPABILITY.into(),
             WORKER_DELIVERY_INPUT_CAPABILITY.into(),
+            WORKER_DELIVERY_REOFFER_CAPABILITY.into(),
+            WORKER_DELIVERY_RECEIPTS_CAPABILITY.into(),
         ],
     );
     let mut subscription = connections.subscribe("node", "generation").unwrap();
@@ -988,6 +990,8 @@ async fn verified_worker_binding_exchanges_a_member_credential_for_handlers() {
             WORKER_OBSERVATIONS_CAPABILITY.into(),
             WORKER_DELIVERY_OFFERS_CAPABILITY.into(),
             WORKER_DELIVERY_INPUT_CAPABILITY.into(),
+            WORKER_DELIVERY_REOFFER_CAPABILITY.into(),
+            WORKER_DELIVERY_RECEIPTS_CAPABILITY.into(),
         ]
     };
     transport.connections.connect(
@@ -2670,6 +2674,7 @@ id = 'lead'
             WORKER_DELIVERY_REOFFER_CAPABILITY,
             WORKER_DELIVERY_OFFERS_CAPABILITY,
             WORKER_DELIVERY_INPUT_CAPABILITY,
+            WORKER_DELIVERY_RECEIPTS_CAPABILITY,
         ]
         .into_iter()
         .map(str::to_owned)
@@ -2940,22 +2945,22 @@ async fn wait_for_recovery_admission(
 
 #[tokio::test]
 async fn receipt_rpc_replays_an_existing_receipt_after_reconnect() {
-    delivery_worker_rpc(DeliveryWorkerRpcCase::Receipt).await;
+    delivery_worker_rpc(DeliveryWorkerRpcCase::Receipt, "sqlite://:memory:").await;
 }
 
 #[tokio::test]
 async fn deferral_rpc_requires_the_original_admission_and_replays_it_once() {
-    delivery_worker_rpc(DeliveryWorkerRpcCase::NoInput).await;
+    delivery_worker_rpc(DeliveryWorkerRpcCase::NoInput, "sqlite://:memory:").await;
 }
 
 #[tokio::test]
 async fn input_rpc_distinguishes_assignment_closure_from_run_end() {
-    delivery_worker_rpc(DeliveryWorkerRpcCase::Closure).await;
+    delivery_worker_rpc(DeliveryWorkerRpcCase::Closure, "sqlite://:memory:").await;
 }
 
 #[tokio::test]
 async fn compact_receipts_require_the_registered_bind_admission_for_either_id() {
-    delivery_worker_rpc(DeliveryWorkerRpcCase::CompactReceipt).await;
+    delivery_worker_rpc(DeliveryWorkerRpcCase::CompactReceipt, "sqlite://:memory:").await;
 }
 
 enum DeliveryWorkerRpcCase {
@@ -2965,7 +2970,7 @@ enum DeliveryWorkerRpcCase {
     Closure,
 }
 
-async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase) {
+async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase, url: &str) {
     use azami_application::{InitialSeating, RunCommand, SeatingCommand};
     use azami_formation::{
         FormationDefinition, ReportId, ReportKind, RoleId, RunEvent, RunStart, RunTransition,
@@ -2976,25 +2981,20 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase) {
     };
     use azami_storage::{LedgerActor, MigrationMode, NewLedgerEvent};
 
-    let storage = Arc::new(Storage::connect("sqlite://:memory:").await.unwrap());
+    let storage = Arc::new(Storage::connect(url).await.unwrap());
     storage.migrate(MigrationMode::Explicit).await.unwrap();
     let _reader = storage.register_ledger_reader().await.unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let origin = format!("http://{}", listener.local_addr().unwrap());
     let credential = "fixture-receipt-worker";
+    let authority = digest("fixture-handshake-bootstrap");
+    let key = [42; 32];
     storage
-        .create_worker_pairing(
-            "node",
-            &origin,
-            &[1; 32],
-            std::time::Duration::from_secs(60),
-        )
+        .configure_enrollment_registry(Some(&authority), None, None, Some(&key), false)
         .await
         .unwrap();
-    storage
-        .redeem_worker_pairing(&origin, &[1; 32], &digest(credential))
-        .await
-        .unwrap();
+    let node =
+        enroll_handshake_fixture_worker(&storage, &origin, &key, authority, credential).await;
     let transport = Arc::new(WorkerTransport::new(
         Arc::clone(&storage),
         Duration::from_secs(30),
@@ -3008,7 +3008,7 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase) {
     let member = MemberId("member".into());
     let role = RoleId("coordinator".into());
     let binding = SeatBinding {
-        node_id: "node".into(),
+        node_id: node.clone(),
         pane_id: "pane".into(),
         session_id: "session".into(),
     };
@@ -3078,7 +3078,7 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase) {
                 transition: RunTransition::RegisterDelivery {
                     delivery: delivery.clone(),
                     task: task.clone(),
-                    destination: binding,
+                    destination: binding.clone(),
                 },
             },
         }])
@@ -3090,7 +3090,7 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase) {
             occurred_at: 3,
             source_at: None,
             actor: LedgerActor::default(),
-            node_id: Some("node".into()),
+            node_id: Some(node.clone()),
             command_id: Some("reserve-offer".into()),
             causation_id: None,
             event: RunEvent {
@@ -3109,7 +3109,7 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase) {
     let bind_event_id = transport
         .lifecycle
         .bind_delivery_session_with_credential(
-            ("node", Some((&origin, &digest(credential)))),
+            (&node, Some((&origin, &digest(credential)))),
             &DeliveryCommand {
                 command_id: "bind",
                 delivery: &delivery,
@@ -3156,36 +3156,38 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase) {
         )
         .send()
     };
-    let hook_receipt = |bearer: &str, id: &str, session: &str, digest: [u8; 32]| {
-        http.post(format!(
-            "{origin}/azami.v1.WorkerService/RecordDeliveryReceipt"
-        ))
-        .bearer_auth(bearer)
-        .header("content-type", "application/proto")
-        .header("connect-protocol-version", "1")
-        .body(
-            connectrpc::codec::encode_proto(&RecordDeliveryReceiptRequest {
-                command_id: "fixture-hook-receipt".into(),
-                receipt: DeliveryReceipt {
-                    delivery_id: id.into(),
-                    stage: ReceiptStage::TurnStarted.into(),
-                    source: ReceiptSource::AgentHook.into(),
+    let hook_receipt =
+        |bearer: &str, id: &str, session: &str, digest: [u8; 32], generation: &str| {
+            http.post(format!(
+                "{origin}/azami.v1.WorkerService/RecordDeliveryReceipt"
+            ))
+            .bearer_auth(bearer)
+            .header("content-type", "application/proto")
+            .header("connect-protocol-version", "1")
+            .body(
+                connectrpc::codec::encode_proto(&RecordDeliveryReceiptRequest {
+                    command_id: "fixture-hook-receipt".into(),
+                    receipt: DeliveryReceipt {
+                        delivery_id: id.into(),
+                        stage: ReceiptStage::TurnStarted.into(),
+                        source: ReceiptSource::AgentHook.into(),
+                        ..Default::default()
+                    }
+                    .into(),
+                    hook_evidence: azami_protocol::azami::v1::DeliveryHookEvidence {
+                        session_id: session.into(),
+                        token_digest: digest.to_vec(),
+                        ..Default::default()
+                    }
+                    .into(),
+                    connection_generation: Some(generation.into()),
+                    require_input_admission: generation != "before",
                     ..Default::default()
-                }
-                .into(),
-                hook_evidence: azami_protocol::azami::v1::DeliveryHookEvidence {
-                    session_id: session.into(),
-                    token_digest: digest.to_vec(),
-                    ..Default::default()
-                }
-                .into(),
-                connection_generation: Some("before".into()),
-                ..Default::default()
-            })
-            .unwrap(),
-        )
-        .send()
-    };
+                })
+                .unwrap(),
+            )
+            .send()
+        };
     let received = |generation| {
         send(
             generation,
@@ -3194,7 +3196,7 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase) {
         )
     };
     transport.connections.connect(
-        "node",
+        &node,
         "before",
         WorkerResources::default(),
         vec![
@@ -3229,7 +3231,7 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase) {
         begin("session").await.unwrap().status(),
         StatusCode::BAD_REQUEST
     );
-    let _subscription = transport.connections.subscribe("node", "before").unwrap();
+    let _subscription = transport.connections.subscribe(&node, "before").unwrap();
     assert_eq!(
         begin("different-session").await.unwrap().status(),
         StatusCode::BAD_REQUEST
@@ -3238,7 +3240,7 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase) {
         transport
             .connections
             .report_observations(
-                "node",
+                &node,
                 ReportObservationsRequest {
                     connection_generation: "before".into(),
                     sequence,
@@ -3312,7 +3314,7 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase) {
         transport
             .lifecycle
             .record_delivery_receipt(
-                "node",
+                &node,
                 &late_receipt("received-after-end"),
                 None,
                 DeliveryReceiptEvidence::PaneHandoff,
@@ -3321,7 +3323,7 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase) {
             .unwrap();
         let snapshot = transport
             .current_member_seat(
-                "node",
+                &node,
                 MemberCredentialBinding {
                     run_id: run.0.clone(),
                     member_id: member.0,
@@ -3336,7 +3338,7 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase) {
         transport
             .lifecycle
             .record_delivery_receipt(
-                "node",
+                &node,
                 &late_receipt("turn-started-after-end"),
                 None,
                 DeliveryReceiptEvidence::AgentHook(DeliveryHookEvidence {
@@ -3381,7 +3383,7 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase) {
     publish(4, Some("session"), false);
     if compact {
         for id in [&delivery.0[..], reference] {
-            let refused = hook_receipt(credential, id, "native-session", token_digest)
+            let refused = hook_receipt(credential, id, "native-session", token_digest, "before")
                 .await
                 .unwrap();
             assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
@@ -3407,14 +3409,14 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase) {
     let retirement = |action| {
         transport
             .connections
-            .update_retirement("node", "before", "switch", action)
+            .update_retirement(&node, "before", "switch", action)
             .unwrap();
     };
     retirement(Action::Pause);
     assert!(matches!(
         transport.connections.reserve_task_offer(
             &SeatBinding {
-                node_id: "node".into(),
+                node_id: node.clone(),
                 pane_id: "pane".into(),
                 session_id: "session".into(),
             },
@@ -3553,7 +3555,9 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase) {
                 (credential, "different-native-session", token_digest),
                 (credential, "native-session", [5; 32]),
             ] {
-                let refused = hook_receipt(bearer, id, session, digest).await.unwrap();
+                let refused = hook_receipt(bearer, id, session, digest, "before")
+                    .await
+                    .unwrap();
                 assert!(!refused.status().is_success());
                 if bearer == credential {
                     assert!(
@@ -3566,9 +3570,15 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase) {
                 }
             }
         }
-        let recorded = hook_receipt(credential, reference, "native-session", token_digest)
-            .await
-            .unwrap();
+        let recorded = hook_receipt(
+            credential,
+            reference,
+            "native-session",
+            token_digest,
+            "before",
+        )
+        .await
+        .unwrap();
         assert_eq!(recorded.status(), StatusCode::OK, "{recorded:?}");
         let receipt_history = storage.read_run_events(&run).await.unwrap();
         let rejection = transport
@@ -3592,9 +3602,15 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase) {
                 azami_formation::TransitionError::DeliveryInputNotUnresolved
             ))
         ));
-        let replay = hook_receipt(credential, &delivery.0, "native-session", token_digest)
-            .await
-            .unwrap();
+        let replay = hook_receipt(
+            credential,
+            &delivery.0,
+            "native-session",
+            token_digest,
+            "before",
+        )
+        .await
+        .unwrap();
         assert_eq!(replay.status(), StatusCode::OK, "{replay:?}");
         assert_eq!(
             recorded.bytes().await.unwrap(),
@@ -3626,7 +3642,7 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase) {
 
     transport
         .connections
-        .connect("node", "after", WorkerResources::default(), Vec::new());
+        .connect(&node, "after", WorkerResources::default(), Vec::new());
     let expired_receipt = received("before").await.unwrap();
     let expired_bind = http
         .post(format!(
@@ -3686,6 +3702,207 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase) {
         panic!("only one receipt should remain in the ledger");
     };
     assert_eq!(stored.event_id, first.view().event_id);
+    use azami_protocol::azami::v1::{HandshakeResponse, WorkerHandshake};
+    use connectrpc::codec::{decode_proto, encode_proto};
+    let post = |rpc: &str| {
+        http.post(format!("{origin}/azami.v1.WorkerService/{rpc}"))
+            .bearer_auth(credential)
+            .header("content-type", "application/proto")
+            .header("connect-protocol-version", "1")
+    };
+    let handshake = http
+        .post(format!("{origin}/azami.v1.HandshakeService/Handshake"))
+        .bearer_auth(credential)
+        .header("content-type", "application/proto")
+        .header("connect-protocol-version", "1")
+        .body(
+            encode_proto(&HandshakeRequest {
+                peer: PeerCompatibility {
+                    version: 1,
+                    minimum_supported_version: 1,
+                    capabilities: [
+                        WORKER_CONNECTION_CAPABILITY,
+                        WORKER_OBSERVATIONS_CAPABILITY,
+                        WORKER_DELIVERY_RECEIPTS_CAPABILITY,
+                    ]
+                    .into_iter()
+                    .map(str::to_owned)
+                    .collect(),
+                    ..Default::default()
+                }
+                .into(),
+                worker: WorkerHandshake {
+                    heartbeat_interval_ms: 500,
+                    ..Default::default()
+                }
+                .into(),
+                ..Default::default()
+            })
+            .unwrap(),
+        )
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    let handshake: HandshakeResponse = decode_proto(&handshake.bytes().await.unwrap()).unwrap();
+    let generation = handshake.worker.into_option().unwrap().generation;
+    let mut receipt_stream =
+        subscribe_on_test_router(&http, &origin, credential, Some(&generation)).await;
+    assert_eq!(receipt_stream.status(), StatusCode::OK);
+    for (rpc, request) in [
+        (
+            "WorkerHeartbeat",
+            encode_proto(&WorkerHeartbeatRequest {
+                connection_generation: generation.clone(),
+                ..Default::default()
+            })
+            .unwrap(),
+        ),
+        (
+            "ReportObservations",
+            encode_proto(&ReportObservationsRequest {
+                connection_generation: generation.clone(),
+                sequence: 1,
+                report: Some(report_observations_request::Report::Snapshot(Box::new(
+                    ObservationSnapshot {
+                        panes: vec![ObservedPane {
+                            pane_id: binding.pane_id.clone(),
+                            session: ObservedSession {
+                                session_id: binding.session_id.clone(),
+                                ..Default::default()
+                            }
+                            .into(),
+                            ..Default::default()
+                        }],
+                        ..Default::default()
+                    },
+                ))),
+                ..Default::default()
+            })
+            .unwrap(),
+        ),
+    ] {
+        post(rpc)
+            .body(request)
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+    }
+    let before_late = storage.read_run_events(&run).await.unwrap();
+    assert!(matches!(
+        transport.connections.reserve_task_offer(&binding, None),
+        Err(DeliveryDeferralReason::WorkerIncompatible)
+    ));
+    let denied = post("BeginDeliveryInput")
+        .body(
+            encode_proto(&BeginDeliveryInputRequest {
+                delivery_id: delivery.0.clone(),
+                expected_session_id: binding.session_id.clone(),
+                connection_generation: generation.clone(),
+                bind_event_id,
+                ..Default::default()
+            })
+            .unwrap(),
+        )
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(denied.status(), StatusCode::BAD_REQUEST);
+    let denied: serde_json::Value = serde_json::from_slice(&denied.bytes().await.unwrap()).unwrap();
+    assert_eq!(
+        denied["code"],
+        connectrpc::ErrorCode::FailedPrecondition.as_str()
+    );
+    assert!(
+        tokio::time::timeout(Duration::from_millis(50), receipt_stream.chunk())
+            .await
+            .is_err(),
+        "the receipt-only stream should stay open without sending an offer"
+    );
+    assert_eq!(storage.read_run_events(&run).await.unwrap(), before_late);
+    let late = hook_receipt(
+        credential,
+        &delivery.0,
+        "native-session",
+        token_digest,
+        &generation,
+    )
+    .await
+    .unwrap()
+    .error_for_status()
+    .unwrap()
+    .bytes()
+    .await
+    .unwrap();
+    let replay = hook_receipt(
+        credential,
+        &delivery.0,
+        "native-session",
+        token_digest,
+        &generation,
+    )
+    .await
+    .unwrap()
+    .error_for_status()
+    .unwrap()
+    .bytes()
+    .await
+    .unwrap();
+    assert_eq!(late, replay);
+    let after_late = storage.read_run_events(&run).await.unwrap();
+    assert_eq!(&after_late[..before_late.len()], before_late.as_slice());
+    let [event] = &after_late[before_late.len()..] else {
+        panic!("a late Receipt should append exactly one event");
+    };
+    assert_eq!(
+        event.entry.command_id.as_deref(),
+        Some("fixture-hook-receipt")
+    );
+    let projection = transport.lifecycle.load_run(&run).await.unwrap().unwrap();
+    assert_eq!(projection.delivery_receipts(&delivery).len(), 2);
+
+    let manual = TaskId("manual-task".into());
+    transport
+        .lifecycle
+        .create_task_with_fenced_delivery(
+            &RunCommand {
+                run: &run,
+                command_id: "manual-task",
+                occurred_at: 6,
+            },
+            &coordinator,
+            Task {
+                id: manual.clone(),
+                member: member.clone(),
+                summary: "Continue from the Task list".into(),
+                touching: Vec::new(),
+                acceptance: vec!["Return the manual Result".into()],
+            },
+            |destination, previous| {
+                let reservation = transport
+                    .connections
+                    .reserve_task_offer(destination, previous)?;
+                Ok((reservation.generation, reservation.fenced))
+            },
+        )
+        .await
+        .unwrap();
+    let projection = transport.lifecycle.load_run(&run).await.unwrap().unwrap();
+    assert!(projection.task(&manual).is_some());
+    let manual_history = storage.read_run_events(&run).await.unwrap();
+    assert!(
+        manual_history[after_late.len()..]
+            .iter()
+            .all(|event| !matches!(
+                event.entry.event.transition,
+                RunTransition::ReserveFencedDeliveryOffer { .. }
+                    | RunTransition::ReserveDeliveryOffer { .. }
+            ))
+    );
+    drop(receipt_stream);
     server.abort();
     assert!(server.await.unwrap_err().is_cancelled());
 }
@@ -4346,6 +4563,7 @@ id = 'lead'
                 WORKER_DELIVERY_REOFFER_CAPABILITY,
                 WORKER_DELIVERY_OFFERS_CAPABILITY,
                 WORKER_DELIVERY_INPUT_CAPABILITY,
+                WORKER_DELIVERY_RECEIPTS_CAPABILITY,
                 azami_protocol::WORKER_DELIVERY_RECOVERY_CAPABILITY,
             ]
             .into_iter()
@@ -5054,6 +5272,7 @@ id = 'lead'
             WORKER_DELIVERY_REOFFER_CAPABILITY,
             WORKER_DELIVERY_OFFERS_CAPABILITY,
             WORKER_DELIVERY_INPUT_CAPABILITY,
+            WORKER_DELIVERY_RECEIPTS_CAPABILITY,
         ]
         .into_iter()
         .filter(|capability| {
@@ -5740,6 +5959,98 @@ async fn rejected_worker_display_name_write_leaves_heartbeat_and_delivery_availa
     server.abort();
 }
 
+// Seed the same registered credential as code enrollment, while the router
+// tests exercise Worker authentication independently of the enrollment RPCs.
+async fn enroll_handshake_fixture_worker(
+    storage: &Storage,
+    origin: &str,
+    key: &[u8; 32],
+    authority: [u8; 32],
+    bearer: &str,
+) -> String {
+    use azami_storage::code_enrollment::{
+        Decision, Lookup, Proof, Registry, Reply, Request, Scope, Start, State,
+    };
+
+    let requester = digest(&format!("fixture-requester-{bearer}"));
+    let candidates = || vec![(Scope::Worker, digest(bearer))];
+    let request = |operation| {
+        storage.code_enrollment(
+            Registry {
+                origin,
+                source: "local",
+                code_key: key,
+                legacy_client: None,
+            },
+            operation,
+        )
+    };
+    let Reply::Started(started) = request(Request::Start(Start {
+        id: bearer,
+        requester,
+        candidates: candidates(),
+        label: None,
+        replacement: None,
+        current_worker: None,
+    }))
+    .await
+    .unwrap()
+    .unwrap() else {
+        panic!("expected a code enrollment attempt");
+    };
+    let Reply::Preview(preview) = request(Request::Preview {
+        authority,
+        code: started.code.as_deref().unwrap(),
+    })
+    .await
+    .unwrap()
+    .unwrap() else {
+        panic!("expected a Worker approval preview");
+    };
+    assert!(matches!(request(Request::Decide {
+        authority,
+        handle: &preview.handle,
+        decision: Decision::Approve(started.phrase.as_deref().unwrap()),
+    }).await.unwrap().unwrap(), Reply::Attempt(attempt) if attempt.state == State::Approved));
+    let Reply::Completed { attempt, .. } = request(Request::Complete(
+        Proof {
+            lookup: Lookup::Attempt(&started.attempt.id),
+            requester: Some(requester),
+        },
+        candidates(),
+    ))
+    .await
+    .unwrap()
+    .unwrap() else {
+        panic!("expected a completed Worker enrollment");
+    };
+    assert_eq!(attempt.state, State::Active);
+    attempt.effects.into_iter().next().unwrap().node_id.unwrap()
+}
+
+async fn subscribe_on_test_router(
+    http: &reqwest::Client,
+    origin: &str,
+    bearer: &str,
+    generation: Option<&str>,
+) -> reqwest::Response {
+    let request = SubscribeDeliveriesRequest {
+        connection_generation: generation.map(str::to_owned),
+        ..Default::default()
+    };
+    let bytes = connectrpc::codec::encode_proto(&request).unwrap();
+    http.post(format!(
+        "{origin}/azami.v1.WorkerService/SubscribeDeliveries"
+    ))
+    .bearer_auth(bearer)
+    .header("content-type", "application/connect+proto")
+    .header("connect-protocol-version", "1")
+    .body(connectrpc::envelope::Envelope::data(bytes).encode())
+    .send()
+    .await
+    .unwrap()
+}
+
 #[tokio::test]
 async fn sqlite_baseline_accepts_worker_modes_without_observations() {
     baseline_accepts_worker_modes_without_observations("sqlite://:memory:").await;
@@ -5748,8 +6059,9 @@ async fn sqlite_baseline_accepts_worker_modes_without_observations() {
 #[tokio::test]
 #[ignore = "requires the disposable PostgreSQL service supplied by CI"]
 async fn postgres_baseline_accepts_worker_modes_without_observations() {
-    let url = azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_URL").unwrap();
+    let url = azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_WORKER_HANDSHAKE_URL").unwrap();
     baseline_accepts_worker_modes_without_observations(&url).await;
+    delivery_worker_rpc(DeliveryWorkerRpcCase::Receipt, &url).await;
 }
 
 async fn baseline_accepts_worker_modes_without_observations(url: &str) {
@@ -5765,6 +6077,12 @@ async fn baseline_accepts_worker_modes_without_observations(url: &str) {
             .unwrap(),
     );
     let _reader = storage.register_ledger_reader().await.unwrap();
+    let authority = digest("fixture-handshake-bootstrap");
+    let key = [42; 32];
+    storage
+        .configure_enrollment_registry(Some(&authority), None, None, Some(&key), false)
+        .await
+        .unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let origin = format!("http://{}", listener.local_addr().unwrap());
     let transport = Arc::new(WorkerTransport::new(
@@ -5790,17 +6108,9 @@ async fn baseline_accepts_worker_modes_without_observations(url: &str) {
         ),
     ] {
         let uuid = uuid::Uuid::new_v4().simple().to_string();
-        let node = format!("baseline-{suffix}-{uuid}");
-        let bearer = format!("baseline-worker-{uuid}");
-        let pairing = digest(&node);
-        storage
-            .create_worker_pairing(&node, &origin, &pairing, Duration::from_secs(30))
-            .await
-            .unwrap();
-        storage
-            .redeem_worker_pairing(&origin, &pairing, &digest(&bearer))
-            .await
-            .unwrap();
+        let bearer = format!("baseline-{suffix}-{uuid}");
+        let node =
+            enroll_handshake_fixture_worker(&storage, &origin, &key, authority, &bearer).await;
         let post = |method: &str| {
             http.post(format!("{origin}/azami.v1.{method}"))
                 .bearer_auth(&bearer)
@@ -5882,20 +6192,7 @@ async fn baseline_accepts_worker_modes_without_observations(url: &str) {
             .unwrap()
             .error_for_status()
             .unwrap();
-        let reply = http
-            .post(format!(
-                "{origin}/azami.v1.WorkerService/SubscribeDeliveries"
-            ))
-            .bearer_auth(&bearer)
-            .header("content-type", "application/connect+proto")
-            .header("connect-protocol-version", "1")
-            .body(
-                Envelope::data(encode_proto(&SubscribeDeliveriesRequest::default()).unwrap())
-                    .encode(),
-            )
-            .send()
-            .await
-            .unwrap();
+        let reply = subscribe_on_test_router(&http, &origin, &bearer, None).await;
         assert_eq!(reply.status(), StatusCode::OK);
         let mut body = reply.bytes().await.unwrap();
         let size = body.len();
@@ -5913,7 +6210,7 @@ async fn baseline_accepts_worker_modes_without_observations(url: &str) {
         let observation = post("WorkerService/ReportObservations")
             .body(
                 encode_proto(&ReportObservationsRequest {
-                    connection_generation: worker.generation,
+                    connection_generation: worker.generation.clone(),
                     sequence: 1,
                     report: Some(report_observations_request::Report::Snapshot(Box::default())),
                     ..Default::default()
@@ -5931,6 +6228,25 @@ async fn baseline_accepts_worker_modes_without_observations(url: &str) {
                 .unwrap()
                 .contains("worker_observations_unsupported")
         );
+        if operating_system == "linux" {
+            let stream =
+                subscribe_on_test_router(&http, &origin, &bearer, Some(&worker.generation)).await;
+            assert_eq!(stream.status(), StatusCode::OK);
+            post("WorkerService/WorkerHeartbeat")
+                .body(
+                    encode_proto(&WorkerHeartbeatRequest {
+                        connection_generation: worker.generation.clone(),
+                        ..Default::default()
+                    })
+                    .unwrap(),
+                )
+                .send()
+                .await
+                .unwrap()
+                .error_for_status()
+                .unwrap();
+            drop(stream);
+        }
     }
     server.abort();
 }

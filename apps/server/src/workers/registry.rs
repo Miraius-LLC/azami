@@ -14,7 +14,6 @@ use std::{
 use azami_application::{DeliveryCommand, DeliveryReceiptError, RunLifecycle};
 use azami_formation::{DeliveryDeferralReason, DeliveryId, RunId, SeatBinding};
 use azami_protocol::{
-    WORKER_DELIVERY_INPUT_CAPABILITY, WORKER_DELIVERY_OFFERS_CAPABILITY,
     WORKER_DELIVERY_RECEIPTS_CAPABILITY, WORKER_DELIVERY_REOFFER_CAPABILITY,
     WORKER_OBSERVATIONS_CAPABILITY,
     azami::v1::{
@@ -143,15 +142,22 @@ struct Connection {
 }
 
 impl Connection {
+    fn supports_native_input(&self) -> bool {
+        azami_protocol::WORKER_NATIVE_INPUT_CAPABILITIES
+            .iter()
+            .all(|capability| {
+                self.capabilities
+                    .iter()
+                    .any(|offered| offered == capability)
+            })
+    }
+
     fn supports_delivery_recovery(&self) -> bool {
-        [
-            WORKER_DELIVERY_OFFERS_CAPABILITY,
-            WORKER_DELIVERY_INPUT_CAPABILITY,
-            WORKER_DELIVERY_REOFFER_CAPABILITY,
-            WORKER_OBSERVATIONS_CAPABILITY,
-        ]
-        .into_iter()
-        .all(|capability| self.capabilities.iter().any(|id| id == capability))
+        self.supports_native_input()
+            && self
+                .capabilities
+                .iter()
+                .any(|offered| offered == WORKER_OBSERVATIONS_CAPABILITY)
     }
 
     fn is_live(&self, now: Instant) -> bool {
@@ -431,6 +437,9 @@ impl WorkerConnections {
     fn recovery_ready(&self, node: &str, generation: &str) -> Option<bool> {
         let mut nodes = self.nodes();
         let connection = current(&mut nodes, node, generation).ok()?;
+        if !connection.supports_delivery_recovery() {
+            return None;
+        }
         if connection
             .retirement
             .as_ref()
@@ -531,20 +540,8 @@ impl WorkerConnections {
         let connection = node
             .connection
             .as_ref()
-            .filter(|connection| {
-                connection
-                    .capabilities
-                    .iter()
-                    .any(|id| id == WORKER_DELIVERY_OFFERS_CAPABILITY)
-            })
+            .filter(|connection| connection.supports_native_input())
             .ok_or(DeliveryDeferralReason::WorkerIncompatible)?;
-        if !connection
-            .capabilities
-            .iter()
-            .any(|id| id == WORKER_DELIVERY_INPUT_CAPABILITY)
-        {
-            return Err(DeliveryDeferralReason::WorkerIncompatible);
-        }
         if connection
             .retirement
             .as_ref()
@@ -552,12 +549,7 @@ impl WorkerConnections {
         {
             return Err(DeliveryDeferralReason::WorkerMaintenance);
         }
-        let fenced = connection
-            .capabilities
-            .iter()
-            .any(|id| id == WORKER_DELIVERY_REOFFER_CAPABILITY);
-        if previous_generation.is_some_and(|previous| !fenced || previous == connection.generation)
-        {
+        if previous_generation.is_some_and(|previous| previous == connection.generation) {
             return Err(DeliveryDeferralReason::WorkerUnavailable);
         }
         if node
@@ -592,7 +584,7 @@ impl WorkerConnections {
             })?;
         Ok(TaskOfferReservation {
             generation: connection.generation.clone(),
-            fenced,
+            fenced: true,
             destination: destination.clone(),
             revision,
             permit,
@@ -994,6 +986,23 @@ impl WorkerConnections {
                 .is_none_or(mpsc::Sender::is_closed)
         {
             return Err(LedgerError::WorkerDeliveryConnectionExpired);
+        }
+        Ok(())
+    }
+
+    pub(super) fn require_native_input_connection(
+        &self,
+        node: &str,
+        generation: &str,
+    ) -> Result<(), ConnectError> {
+        let mut nodes = self.nodes();
+        let connection = current(&mut nodes, node, generation).map_err(|_| {
+            delivery_receipt_error(LedgerError::WorkerDeliveryConnectionExpired.into())
+        })?;
+        if !connection.supports_native_input() {
+            return Err(ConnectError::failed_precondition(
+                "Worker Delivery input capability required",
+            ));
         }
         Ok(())
     }
@@ -1491,7 +1500,10 @@ impl Drop for Subscription {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use azami_protocol::WORKER_CONNECTION_CAPABILITY;
+    use azami_protocol::{
+        WORKER_CONNECTION_CAPABILITY, WORKER_DELIVERY_INPUT_CAPABILITY,
+        WORKER_DELIVERY_OFFERS_CAPABILITY,
+    };
     use futures_util::StreamExt as _;
 
     #[test]
@@ -1714,26 +1726,49 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_old_subscribed_worker_cannot_reserve_assignment_input() {
-        let connections = Arc::new(WorkerConnections::new(Duration::from_secs(30)));
-        connections.connect(
-            "node",
-            "legacy",
-            WorkerResources::default(),
-            vec![WORKER_DELIVERY_OFFERS_CAPABILITY.into()],
-        );
-        let _subscription = connections.subscribe("node", "legacy").unwrap();
-        assert!(matches!(
-            connections.reserve_task_offer(
-                &SeatBinding {
-                    node_id: "node".into(),
-                    pane_id: "pane".into(),
-                    session_id: "session".into(),
-                },
-                None
-            ),
-            Err(DeliveryDeferralReason::WorkerIncompatible)
-        ));
+    async fn a_subscribed_worker_missing_any_native_capability_cannot_reserve_input() {
+        let destination = SeatBinding {
+            node_id: "node".into(),
+            pane_id: "pane".into(),
+            session_id: "session".into(),
+        };
+        for missing in azami_protocol::WORKER_NATIVE_INPUT_CAPABILITIES {
+            let connections = Arc::new(WorkerConnections::new(Duration::from_secs(30)));
+            let capabilities = azami_protocol::WORKER_NATIVE_INPUT_CAPABILITIES
+                .into_iter()
+                .chain([WORKER_OBSERVATIONS_CAPABILITY])
+                .filter(|capability| *capability != missing)
+                .map(str::to_owned)
+                .collect();
+            connections.connect(
+                "node",
+                "generation",
+                WorkerResources::default(),
+                capabilities,
+            );
+            let _subscription = connections.subscribe("node", "generation").unwrap();
+            assert!(
+                matches!(
+                    connections.reserve_task_offer(&destination, None),
+                    Err(DeliveryDeferralReason::WorkerIncompatible)
+                ),
+                "{missing}"
+            );
+            assert!(
+                connections
+                    .recovery_observations("node", "generation")
+                    .is_none(),
+                "{missing}"
+            );
+            let error = connections
+                .require_native_input_connection("node", "generation")
+                .unwrap_err();
+            assert_eq!(
+                error.code,
+                connectrpc::ErrorCode::FailedPrecondition,
+                "{missing}"
+            );
+        }
     }
 
     #[tokio::test]
@@ -1760,6 +1795,7 @@ mod tests {
             vec![
                 WORKER_DELIVERY_OFFERS_CAPABILITY.into(),
                 WORKER_DELIVERY_INPUT_CAPABILITY.into(),
+                WORKER_DELIVERY_RECEIPTS_CAPABILITY.into(),
                 WORKER_DELIVERY_REOFFER_CAPABILITY.into(),
                 WORKER_RETIREMENT_CAPABILITY.into(),
             ],
