@@ -721,7 +721,6 @@ pub(super) async fn dispatch_team_mutation(
 pub(super) async fn dispatch_single_task(
     command: &mut Command,
     binding: &mut Option<MemberConnectionBinding>,
-    saved_input: &mut Option<String>,
     json: bool,
     language: Language,
 ) -> Result<bool, Failure> {
@@ -813,7 +812,10 @@ pub(super) async fn dispatch_single_task(
                 Failure::MemberConnection(ClientError::OutcomeUnknown) => {
                     create_outcome_unknown(&request.command_id, None)
                 }
-                Failure::MemberConnection(error) if reconcile_only && error.retry_safe() => {
+                Failure::MemberConnection(error)
+                    if reconcile_only
+                        && (error.retry_safe() || error == ClientError::ProtocolIncompatible) =>
+                {
                     create_outcome_unknown(&request.command_id, None)
                 }
                 Failure::MemberPreparationTimedOut { .. } if reconcile_only => {
@@ -822,10 +824,7 @@ pub(super) async fn dispatch_single_task(
                 _ => failure,
             })?
             else {
-                if reconcile_only {
-                    return Err(create_outcome_unknown(&request.command_id, None));
-                }
-                return Ok(false);
+                return Err(incompatible());
             };
             let selected = actor(&prepared)?;
             request.run_id.clone_from(&selected.run);
@@ -886,7 +885,7 @@ pub(super) async fn dispatch_single_task(
         Command::Task(TaskCommand::Write(args)) => {
             let configuration = MemberConfiguration::capture()?;
             let budget_ms = configuration.resolve()?.unary_deadline_ms.value.get();
-            // Read stdin once, keeping the original bytes for confirmed legacy fallback.
+            // Keep one copy of the input for preparation and reconciliation.
             let body = azami_cli::read_report_input(io::stdin().lock())?;
             let bytes = body.len();
             let (mut request, supplied) = args.prepare_request(body);
@@ -913,7 +912,10 @@ pub(super) async fn dispatch_single_task(
                 let unresolved = match &failure {
                     Failure::MemberPreparationTimedOut { .. } => true,
                     Failure::MemberConnection(error) => {
-                        *error == ClientError::OutcomeUnknown || error.retry_safe()
+                        matches!(
+                            error,
+                            ClientError::OutcomeUnknown | ClientError::ProtocolIncompatible
+                        ) || error.retry_safe()
                     }
                     _ => false,
                 };
@@ -924,14 +926,7 @@ pub(super) async fn dispatch_single_task(
                 }
             })?
             else {
-                if reconcile_only {
-                    return Err(report_outcome_unknown(&request.command_id, &args.actor.run));
-                }
-                if azami_formation::ShortReference::parse(&request.assignment_id).is_some() {
-                    return Err(Failure::task_full_id_required(&args.actor.run));
-                }
-                *saved_input = Some(request.body);
-                return Ok(false);
+                return Err(incompatible());
             };
             let selected = actor(&prepared)?;
             let [target] = prepared.scope.target_ids.as_slice() else {

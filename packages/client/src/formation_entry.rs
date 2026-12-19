@@ -147,6 +147,12 @@ impl Client {
                                 | Route::TeamList
                                 | Route::MemberShow
                                 | Route::MemberList
+                                | Route::TaskCreate
+                                | Route::TaskWrite
+                                | Route::TaskClose
+                                | Route::TaskCancel
+                                | Route::TeamRename
+                                | Route::TeamClose
                         )
                     ) =>
             {
