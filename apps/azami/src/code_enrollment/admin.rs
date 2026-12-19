@@ -1,11 +1,11 @@
 //! Interactive use of the server-local enrollment management endpoint.
 
-use std::{io, path::Path};
+use std::{cell::OnceCell, io, path::Path};
 
 use azami_cli::{EnrollmentAdminCommand, Failure, Language, SuccessReport, write_json};
 use azami_server::{
     Config,
-    enrollment_admin::{self, Request, Response},
+    enrollment_admin::{self, Request, Response, SelectedEndpoint},
 };
 use azami_storage::code_enrollment::{ClientStatus, Refusal};
 
@@ -34,9 +34,16 @@ pub(crate) async fn run(
 
     let (request, credential_id) = match action {
         EnrollmentAdminCommand::Approve => {
-            return review_approval(&LocalApproval(&config), origin, &Terminal { language })
-                .await
-                .map_err(|error| error.failure(HELP.into()));
+            return review_approval(
+                &LocalApproval {
+                    config: &config,
+                    endpoint: OnceCell::new(),
+                },
+                origin,
+                &Terminal { language },
+            )
+            .await
+            .map_err(|error| error.failure(HELP.into()));
         }
         EnrollmentAdminCommand::ClientStatus {
             origin: supplied,
@@ -107,8 +114,14 @@ fn configuration(error: impl std::fmt::Display) -> Failure {
 }
 
 async fn call(config: &Config, request: Request) -> Result<Response> {
+    decode_response(enrollment_admin::request(config, request).await)
+}
+
+fn decode_response(
+    response: std::result::Result<Response, enrollment_admin::Error>,
+) -> Result<Response> {
     use enrollment_admin::Error;
-    match enrollment_admin::request(config, request).await {
+    match response {
         Ok(Response::Refused(refusal)) => {
             use azami_client::code_enrollment::Refusal as Reason;
             let reason = match refusal {
@@ -131,14 +144,35 @@ async fn call(config: &Config, request: Request) -> Result<Response> {
     }
 }
 
-struct LocalApproval<'a>(&'a Config);
+struct LocalApproval<'a> {
+    config: &'a Config,
+    endpoint: OnceCell<SelectedEndpoint>,
+}
+
+impl LocalApproval<'_> {
+    fn selected(&self) -> Result<&SelectedEndpoint> {
+        self.endpoint
+            .get()
+            .ok_or_else(|| ClientError::ProtocolIncompatible.into())
+    }
+}
 
 impl ApprovalRegistry for LocalApproval<'_> {
     async fn preview(
         &self,
         request: PreviewCodeEnrollmentRequest,
     ) -> Result<CodeEnrollmentPreview> {
-        match call(self.0, Request::Preview { code: request.code }).await? {
+        let endpoint =
+            SelectedEndpoint::select(self.config).map_err(super::Error::Administration)?;
+        let preview = decode_response(
+            endpoint
+                .request(Request::Preview { code: request.code })
+                .await,
+        )?;
+        self.endpoint
+            .set(endpoint)
+            .map_err(|_| ClientError::ProtocolIncompatible)?;
+        match preview {
             Response::Preview(preview) => Ok(CodeEnrollmentPreview {
                 approval_handle: preview.handle,
                 attempt: enrollment_admin::approval_attempt(preview.attempt).into(),
@@ -159,14 +193,18 @@ impl ApprovalRegistry for LocalApproval<'_> {
             Some(Decision::Deny) => None,
             _ => return Err(ClientError::ProtocolIncompatible.into()),
         };
-        let response = call(
-            self.0,
-            Request::Decide {
+        let response = self
+            .selected()?
+            .request(Request::Decide {
                 handle: request.approval_handle,
                 phrase,
-            },
-        )
-        .await?;
+            })
+            .await
+            .map_err(|error| match error {
+                enrollment_admin::Error::ResponseLost => error,
+                _ => enrollment_admin::Error::ApprovalEndpointChanged,
+            });
+        let response = decode_response(response)?;
         projection(response)
     }
 
@@ -174,13 +212,16 @@ impl ApprovalRegistry for LocalApproval<'_> {
         &self,
         request: CodeEnrollmentApprovalStatusRequest,
     ) -> Result<CodeEnrollmentAttempt> {
-        let response = call(
-            self.0,
-            Request::ApprovalStatus {
+        // A lost Decide response may have committed. Keep that classification
+        // if its exact Server is no longer available for read-only confirmation.
+        let response = self
+            .selected()?
+            .request(Request::ApprovalStatus {
                 handle: request.approval_handle,
-            },
-        )
-        .await?;
+            })
+            .await
+            .map_err(|_| enrollment_admin::Error::ResponseLost);
+        let response = decode_response(response)?;
         projection(response)
     }
 }

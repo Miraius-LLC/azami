@@ -2035,7 +2035,7 @@ async fn revoke_own_client(
         return Err(match error {
             ClientError::OutcomeUnknown => Failure::ClientSelfRevocationUnknown {
                 inspect: format!(
-                    "azami server admin client-status {} {}",
+                    "azami server admin client-status {} {} --config SERVER_CONFIG",
                     azami_cli::quote_shell_word(&origin),
                     azami_cli::quote_shell_word(&id),
                 ),

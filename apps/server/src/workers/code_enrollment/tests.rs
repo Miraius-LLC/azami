@@ -45,7 +45,7 @@ async fn enrollment_routes_only_advertise_on_tls_and_separate_operator_authority
     let key = [42; 32];
     let authority = digest(operator);
     storage
-        .configure_enrollment_registry(Some(&authority), None, Some(&key), false)
+        .configure_enrollment_registry(Some(&authority), None, None, Some(&key), false)
         .await
         .unwrap();
     let transport = Arc::new(
@@ -174,6 +174,7 @@ async fn enrollment_routes_only_advertise_on_tls_and_separate_operator_authority
                 origin: &origin,
                 source: "local",
                 code_key: &key,
+                legacy_client: None,
             },
             request,
         )
@@ -194,6 +195,7 @@ async fn enrollment_routes_only_advertise_on_tls_and_separate_operator_authority
                 origin: &origin,
                 source: "local",
                 code_key: &key,
+                legacy_client: None,
             },
             Operation::Decide {
                 authority,
@@ -296,6 +298,125 @@ async fn enrollment_routes_only_advertise_on_tls_and_separate_operator_authority
         matches!(denied.outcome, Some(preview_code_enrollment_response::Outcome::Rejection(rejection))
         if rejection.code == code_enrollment_rejection::Code::LookupRejected)
     );
+    let revoke_context = Arc::new(WorkerTransport {
+        enrollment_origin: Some(origin.clone()),
+        local_enrollment_authority: Some(authority),
+        ..WorkerTransport::new(
+            Arc::clone(&storage),
+            Duration::from_secs(30),
+            ServerCredentialLifetimes::resolve(None, None).unwrap(),
+            crate::config::TokenHashes {
+                client: Some(authority),
+                worker: None,
+            },
+        )
+    });
+    let foreign_origin = "https://foreign.example";
+    let foreign = "node:foreign";
+    let local_node = "node:local";
+    let generation = "fixture-generation";
+    for (node, node_origin, pairing, worker) in [
+        (foreign, foreign_origin, [43; 32], [44; 32]),
+        (local_node, origin.as_str(), [45; 32], [46; 32]),
+    ] {
+        assert!(
+            storage
+                .create_worker_pairing(node, node_origin, &pairing, Duration::from_secs(60))
+                .await
+                .unwrap()
+        );
+        assert_eq!(
+            storage
+                .redeem_worker_pairing(node_origin, &pairing, &worker)
+                .await
+                .unwrap(),
+            azami_storage::WorkerPairingOutcome::Enrolled(node.into())
+        );
+        revoke_context.connections.connect_generation(
+            node,
+            generation,
+            Some(worker),
+            Default::default(),
+            vec![],
+        );
+    }
+    let invoke = |node: &str, bearer: &str| {
+        let mut headers = axum::http::HeaderMap::new();
+        headers.insert(
+            axum::http::header::AUTHORIZATION,
+            format!("Bearer {bearer}").parse().unwrap(),
+        );
+        super::super::revoke_worker(
+            axum::extract::State(Arc::clone(&revoke_context)),
+            axum::Extension(RequestOrigin(origin.clone())),
+            headers,
+            axum::extract::Path(node.to_owned()),
+        )
+    };
+    for (node, bearer) in [(local_node, operator), (foreign, candidate)] {
+        assert_eq!(
+            invoke(node, bearer).await.unwrap_err().code,
+            connectrpc::ErrorCode::PermissionDenied,
+        );
+    }
+    assert_eq!(
+        storage
+            .authenticate_worker(foreign_origin, &[44; 32])
+            .await
+            .unwrap()
+            .as_deref(),
+        Some(foreign)
+    );
+    revoke_context
+        .connections
+        .renew(foreign, generation)
+        .unwrap();
+    for _ in 0..2 {
+        assert_eq!(
+            invoke(local_node, candidate).await.unwrap(),
+            axum::http::StatusCode::NO_CONTENT
+        );
+    }
+    assert!(
+        revoke_context
+            .connections
+            .renew(local_node, generation)
+            .is_err()
+    );
+    // Exercise the public boundary even with the conflicting state that
+    // startup now refuses.
+    let conflicting = Arc::new(WorkerTransport {
+        enrollment_origin: Some(origin.clone()),
+        ..WorkerTransport::new(
+            Arc::clone(&storage),
+            Duration::from_secs(30),
+            ServerCredentialLifetimes::resolve(None, None).unwrap(),
+            crate::config::TokenHashes {
+                client: Some(digest(candidate)),
+                worker: None,
+            },
+        )
+    });
+    let id = started.attempt.effects[0].credential_id.clone().unwrap();
+    let mut bearer = axum::http::HeaderMap::new();
+    bearer.insert(
+        axum::http::header::AUTHORIZATION,
+        format!("Bearer {candidate}").parse().unwrap(),
+    );
+    assert!(
+        revoke_client(
+            State(conflicting),
+            Path(id.clone()),
+            axum::Extension(RequestOrigin(origin.clone())),
+            bearer,
+        )
+        .await
+        .is_err()
+    );
+    assert_eq!(
+        storage.enrolled_client_status(&origin, &id).await.unwrap(),
+        registry::ClientStatus::Active
+    );
     tls.abort();
     plain.abort();
 }
@@ -348,9 +469,10 @@ async fn check_replacement(lose_commit_ack: bool) {
         origin: origin.clone(),
         source: "127.0.0.1".into(),
         key,
+        legacy_client: Some(authority),
     };
     storage
-        .configure_enrollment_registry(Some(&authority), None, Some(&key), false)
+        .configure_enrollment_registry(Some(&authority), None, None, Some(&key), false)
         .await
         .unwrap();
     assert!(
