@@ -104,6 +104,12 @@ or `$HOME/.local/share/azami/credentials` otherwise. There is no
 credential path to configure. The protected store binds saved credentials
 to the server origin and the Client or Worker scope.
 
+On Linux, a session bus can run without Secret Service. With either a
+missing bus or a bus without Secret Service, a Client save can use the
+protected directory with mode `0700` and files with mode `0600`.
+Use the same account, data directory, and effective origin to read the
+saved credential from a new process.
+
 When the CLI can select a credential for the configured server, the JSON
 explanation reports its kind in `result.credential_source`. For example,
 `environment` indicates a Client credential supplied by `AZAMI_TOKEN`.
@@ -153,8 +159,10 @@ directory on restart. See the [Server enrollment procedure](operations/server.md
 and [legacy pairing](conventions/cli.md#legacy-worker-pairing) for the one-time
 stdin input used by `azami worker join SERVER` without `--code`.
 
-On Linux, Secret Service can match a same-named entry in another collection, and saving can report an unconfirmed result if there is no default collection.
-Use an explicit Client token via `AZAMI_TOKEN` if either limitation blocks access.
+On Linux, Secret Service can match a same-named entry in another collection.
+A locked or missing default collection can leave a save unconfirmed. Azami
+does not save a second copy after an unconfirmed write. Use an explicit
+Client token via `AZAMI_TOKEN` while access to the collection is restored.
 
 ### Set a Worker display name
 

@@ -9,9 +9,11 @@
 ## 2. Acceptance
 
 - [ ] 2.1 In a disposable macOS login Keychain and a disposable Linux desktop session, save a synthetic Client through the config adapter and read it from a new process without an explicit token. Seed the old origin first and verify the new origin misses until saved and the old entry remains intact. Exercise a locked store without changing the daily user's keychain or prompts.
-- [ ] 2.2 On Linux, check both a session with no bus and a bus without Secret Service. Verify Client file fallback, modes 0700/0600, and readback from a new process. Run Worker join and managed restart without a desktop or inherited token. Verify the enrolled Node connects and stays the same across restart and, in the disposable VM, reboot followed by login.
+- [x] 2.2 On Linux, check both a session with no bus and a bus without Secret Service. Verify Client file fallback, modes 0700/0600, and readback from a new process. Run Worker join and managed restart without a desktop or inherited token. Verify the enrolled Node connects and stays the same across restart and, in the disposable VM, reboot followed by login.
 - [ ] 2.3 On macOS, run Worker join, restart in the intended login context and verify the same Node. On both platforms rehearse fresh-origin cutover with an existing enrollment. Check the pre-join diagnostic, the definitive rejection of a stale credential at the intended origin, successful fresh pairing, and preservation of the old deployment state. Verify a transient connection failure follows normal retry and reject unsafe credential files.
-- [ ] 2.4 Update configuration and cutover documentation, dependency baseline and release record. Exercise two effective origins, explicit Client token replacement and the authorized read before Worker pairing. Record actual macOS and Linux results separately. Run the workspace check and verify generated notices.
+- [x] 2.4 Update configuration and cutover documentation, dependency baseline and release record. Exercise two effective origins, explicit Client token replacement and the authorized read before Worker pairing. Record actual macOS and Linux results separately. Run the workspace check and verify generated notices.
+
+See the [acceptance record](verification.md) for per-platform results.
 
 On macOS, use the hosted [platform check](../../../.github/workflows/platform-check.yml),
 which runs `sh .config/release/check-native-keyring.sh` to create, verify and
