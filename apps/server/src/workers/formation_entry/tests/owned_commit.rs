@@ -1,8 +1,9 @@
 use super::*;
 use azami_protocol::azami::v1::{
-    ObservationSnapshot, ObservedPane, ObservedSession, OwnedLaunchObservation,
-    OwnedLaunchProvider, ReportKind, ReportObservationsRequest, ReportObservationsRequestOwnedView,
-    SubmitReportRequest, WorkerResources, WorkerService as _,
+    ExecuteFormationEntryRequestOwnedView, ObservationSnapshot, ObservedPane, ObservedSession,
+    OwnedLaunchObservation, OwnedLaunchProvider, ReadInboxRequest, ReportKind,
+    ReportObservationsRequest, ReportObservationsRequestOwnedView, SubmitReportRequest,
+    WorkerResources, WorkerService as _,
 };
 use futures_util::poll;
 
@@ -13,7 +14,7 @@ enum Loss {
 }
 
 #[tokio::test]
-async fn sqlite_owned_result_commit_and_loss_order() {
+async fn sqlite_owned_formation_entry_loss_boundaries() {
     let directory = std::env::var_os("AZAMI_TEST_WORKER_SQLITE_DIR")
         .map_or_else(tempfile::tempdir, tempfile::tempdir_in)
         .unwrap();
@@ -26,7 +27,7 @@ async fn sqlite_owned_result_commit_and_loss_order() {
 
 #[tokio::test]
 #[ignore = "requires the disposable PostgreSQL service supplied by CI"]
-async fn postgres_owned_result_commit_and_loss_order() {
+async fn postgres_owned_formation_entry_loss_boundaries() {
     let url = azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_URL").unwrap();
     contract(&url).await;
 }
@@ -39,6 +40,7 @@ async fn contract(url: &str) {
         ("withdraw", Loss::Withdrawal),
         ("replace", Loss::Replacement),
     ] {
+        verify_task_list_release(&storage, &format!("codex-task-list-{scenario}"), loss).await;
         for (order, write_first, lose_ack) in [
             ("loss-first", false, false),
             ("write-first", true, false),
@@ -136,13 +138,20 @@ fn connect(transport: &WorkerTransport, node: &str, generation: &str) {
     );
 }
 
-async fn verify_order(
-    storage: &Arc<Storage>,
-    scenario: &str,
-    loss: Loss,
-    write_first: bool,
-    lose_ack: bool,
-) {
+const TASK_SUMMARY: &str = "The assigned Task staged for the owned Member";
+
+struct OwnedTaskFixture {
+    transport: WorkerTransport,
+    ctx: RequestContext,
+    binding: SeatBinding,
+    subscription: connectrpc::ServiceStream<azami_protocol::azami::v1::Delivery>,
+    credential: [u8; 32],
+    team: RunId,
+    task: TaskId,
+    actor: FormationEntryActor,
+}
+
+async fn owned_task_fixture(storage: &Arc<Storage>, scenario: &str) -> OwnedTaskFixture {
     let token = format!("fixture-{scenario}");
     let credential = super::super::super::digest(&token);
     let (lifecycle, binding, _) = named_team_fixture_with_session(
@@ -155,8 +164,6 @@ async fn verify_order(
     .await;
     let team = RunId(format!("run:{scenario}-review"));
     let task = TaskId(format!("task:{scenario}-assigned"));
-    let body = format!("Result recorded for {scenario}");
-    let command_id = format!("{scenario}-result");
     lifecycle
         .create_task(
             &RunCommand {
@@ -178,7 +185,7 @@ async fn verify_order(
             Task {
                 id: task.clone(),
                 member: MemberId("actor".into()),
-                summary: "Check the Result boundary".into(),
+                summary: TASK_SUMMARY.into(),
                 touching: vec![],
                 acceptance: vec!["Confirm the original Command ID".into()],
             },
@@ -201,12 +208,10 @@ async fn verify_order(
     let ctx = RequestContext::new(headers).with_extensions(extensions);
 
     connect(&transport, &binding.node_id, GENERATION);
-    let mut subscription = Some(
-        transport
-            .connections
-            .subscribe(&binding.node_id, GENERATION)
-            .unwrap(),
-    );
+    let subscription = transport
+        .connections
+        .subscribe(&binding.node_id, GENERATION)
+        .unwrap();
     observe(
         &transport,
         &ctx,
@@ -223,6 +228,163 @@ async fn verify_order(
 
     let events = storage.read_run_events(&team).await.unwrap();
     let placement = azami_storage::placement_event_id(&events, &MemberId("actor".into())).unwrap();
+    let actor = FormationEntryActor {
+        team_id: team.0.clone(),
+        member_id: "actor".into(),
+        placement_event_id: placement.into(),
+        ..Default::default()
+    };
+    OwnedTaskFixture {
+        transport,
+        ctx,
+        binding,
+        subscription,
+        credential,
+        team,
+        task,
+        actor,
+    }
+}
+
+async fn verify_task_list_release(storage: &Arc<Storage>, scenario: &str, loss: Loss) {
+    let OwnedTaskFixture {
+        transport,
+        ctx,
+        binding,
+        subscription,
+        team,
+        task,
+        actor,
+        ..
+    } = owned_task_fixture(storage, scenario).await;
+    let mut subscription = Some(subscription);
+    let intent = Intent::TaskList {
+        open_only: true,
+        cursor: None,
+    };
+    let prepared = transport
+        .prepare_formation_scope(
+            &ctx,
+            PrepareFormationEntryRequest {
+                version: 1,
+                route: i32::from(intent.route() as u8).into(),
+                team_id: team.0.clone(),
+                pane_id: binding.pane_id.clone(),
+                session_id: binding.session_id.clone(),
+                payload_digest: intent.payload_digest().to_vec(),
+                owned_actor: actor.into(),
+                owned_generation: GENERATION.into(),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    let mut execute_ctx = ctx.clone();
+    execute_ctx.headers_mut().insert(
+        FORMATION_PREPARATION_HEADER,
+        prepared.headers[FORMATION_PREPARATION_HEADER].clone(),
+    );
+    let request =
+        ExecuteFormationEntryRequestOwnedView::from_owned(&ExecuteFormationEntryRequest {
+            command: Some(WireCommand::ListTasks(Box::new(ReadInboxRequest {
+                run_id: team.0,
+                open_only: true,
+                ..Default::default()
+            }))),
+            ..Default::default()
+        })
+        .unwrap();
+    let (buffered, staged) = tokio::sync::oneshot::channel();
+    let (release, resume) = tokio::sync::oneshot::channel();
+    *transport.before_owned_task_list_release.lock().unwrap() = Some((buffered, resume));
+
+    let execute = transport.execute_formation_entry(
+        execute_ctx,
+        ServiceRequest::from_parts(request.view(), request.bytes()),
+    );
+    let invalidate = async {
+        let inboxes = staged.await.unwrap();
+        let [inbox] = inboxes.contexts.as_slice() else {
+            panic!("expected the prepared Team's inbox");
+        };
+        let [entry] = inbox.entries.as_slice() else {
+            panic!("expected the assigned Task in the buffered response");
+        };
+        assert_eq!(entry.assignment_id, task.0);
+        assert_eq!(entry.summary, TASK_SUMMARY);
+
+        let gate = transport.connections.authorization_gate(&binding.node_id);
+        assert!(gate.try_lock().is_ok());
+        match loss {
+            Loss::Withdrawal => {
+                drop(subscription.take());
+                assert!(
+                    transport
+                        .connections
+                        .renew(&binding.node_id, GENERATION)
+                        .is_err()
+                );
+            }
+            Loss::Replacement => {
+                observe(&transport, &ctx, replacement_snapshot(&binding.pane_id)).await;
+                let replacement = SeatBinding {
+                    session_id: format!("owned:codex:{NEW_LAUNCH}"),
+                    ..binding.clone()
+                };
+                assert!(transport.connections.owned_revision(&replacement).is_some());
+            }
+        }
+        assert!(transport.connections.owned_revision(&binding).is_none());
+        release.send(()).unwrap();
+    };
+    let (outcome, ()) = tokio::time::timeout(Duration::from_secs(10), async {
+        tokio::join!(execute, invalidate)
+    })
+    .await
+    .unwrap();
+    let Err(error) = outcome else {
+        panic!("the Server released the buffered Task after launch loss");
+    };
+    assert_eq!(error.code, connectrpc::ErrorCode::PermissionDenied);
+    assert_eq!(
+        error.message.as_deref(),
+        Some("formation_preparation_rejected")
+    );
+    let body = error.to_json();
+    let body = std::str::from_utf8(&body).unwrap();
+    assert!(!body.contains(TASK_SUMMARY));
+    assert!(!body.contains(&task.0));
+}
+
+fn replacement_snapshot(pane: &str) -> ReportObservationsRequest {
+    snapshot(
+        GENERATION,
+        2,
+        vec![observed_owner(pane, NEW_LAUNCH), observed_coordinator()],
+    )
+}
+
+async fn verify_order(
+    storage: &Arc<Storage>,
+    scenario: &str,
+    loss: Loss,
+    write_first: bool,
+    lose_ack: bool,
+) {
+    let OwnedTaskFixture {
+        transport,
+        ctx,
+        binding,
+        subscription,
+        credential,
+        team,
+        task,
+        actor,
+    } = owned_task_fixture(storage, scenario).await;
+    let mut subscription = Some(subscription);
+    let events = storage.read_run_events(&team).await.unwrap();
+    let body = format!("Result recorded for {scenario}");
+    let command_id = format!("{scenario}-result");
     let intent = Intent::TaskWrite {
         task: Some(&task.0),
         kind: ReportKind::Result,
@@ -237,13 +399,7 @@ async fn verify_order(
         command_id: id.into(),
         target_ids: vec![task.0.clone()],
         payload_digest: intent.payload_digest().to_vec(),
-        owned_actor: FormationEntryActor {
-            team_id: team.0.clone(),
-            member_id: "actor".into(),
-            placement_event_id: placement.into(),
-            ..Default::default()
-        }
-        .into(),
+        owned_actor: actor.clone().into(),
         owned_generation: GENERATION.into(),
         ..Default::default()
     };
@@ -316,14 +472,7 @@ async fn verify_order(
                 let mut replacement = Box::pin(observe(
                     &transport,
                     &ctx,
-                    snapshot(
-                        GENERATION,
-                        2,
-                        vec![
-                            observed_owner(&binding.pane_id, NEW_LAUNCH),
-                            observed_coordinator(),
-                        ],
-                    ),
+                    replacement_snapshot(&binding.pane_id),
                 ));
                 if write_first {
                     assert!(poll!(replacement.as_mut()).is_pending());
@@ -360,6 +509,24 @@ async fn verify_order(
             panic!("exactly one committed Result")
         };
         assert_eq!(event.entry.command_id.as_deref(), Some(command_id.as_str()));
+        let azami_formation::RunTransition::RecordReport {
+            task: target,
+            report,
+        } = &event.entry.event.transition
+        else {
+            panic!("expected a Report Event");
+        };
+        assert_eq!(target, &task);
+        assert_eq!(report.kind, azami_formation::ReportKind::Result);
+        assert_eq!(report.id.0, report_id);
+        assert_eq!(
+            storage
+                .fixture_report_body_at(&team, event.sequence)
+                .await
+                .unwrap()
+                .as_deref(),
+            Some(body.as_str()),
+        );
         assert_eq!(
             storage
                 .fixture_result_body_and_range(&body, &command_id)

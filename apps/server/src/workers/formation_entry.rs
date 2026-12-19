@@ -211,6 +211,12 @@ pub(super) enum EntryError {
     Unavailable,
 }
 
+#[cfg(test)]
+pub(super) type OwnedTaskListReleasePause = (
+    tokio::sync::oneshot::Sender<azami_protocol::azami::v1::FormationEntryInboxes>,
+    tokio::sync::oneshot::Receiver<()>,
+);
+
 pub(super) struct FormationPreparations {
     capacity: usize,
     issuer: Option<HeaderValue>,
@@ -2256,6 +2262,14 @@ impl WorkerTransport {
         });
         let _guard = match &gate {
             Some(gate) => {
+                #[cfg(test)]
+                if let WireResult::TaskList(inboxes) = &result {
+                    let pause = self.before_owned_task_list_release.lock().unwrap().take();
+                    if let Some((buffered, resume)) = pause {
+                        buffered.send(inboxes.as_ref().clone()).unwrap();
+                        resume.await.unwrap();
+                    }
+                }
                 let guard = gate.lock().await;
                 self.confirm_entry_live(&pending)
                     .map_err(prepared_observation_error)?;
