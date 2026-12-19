@@ -24,43 +24,26 @@
   Node. Sign-out and sign-in, and a complete session using public roots,
   remain unverified.
 
-## 2. Complete a Task from an authorized native Codex seat
+## 2. Complete a Task from an owned Codex conversation
 
-- [ ] 2.1 In a standard-user logon, verify live identity with a read-only
-  observer before enabling Member commands. Record the identity source and
-  lifetime. Test an A→B thread switch in the same PID, late A signal,
-  adjacent pane, and relogon. Reject a live pipe from a different logon
-  of the same account and a live pipe belonging to another user. If an
-  identity-only hook is needed, verify its minimal payload and normal Codex
-  approval. Stop stage 2 if the
-  evidence cannot distinguish any of these cases.
-
-  **Stopped at the same-PID switch.** On Windows 11 with Herdr 0.9.5 and
-  Codex CLI 0.179.0, `/new` switched from A to B without changing the pane,
-  process identity, or Herdr pane revision. Herdr exposed no thread ID, and
-  the normally approved `SessionStart` hook still identified A before any
-  prompt in B. The trial made zero model calls. The remaining identity
-  cases were not completed. Resume only after a pre-input switch signal or a
-  read-only query for the current thread in the running Codex TUI is
-  available. [Codex issue #52907](https://github.com/openai/codex/issues/52907)
-
-- [ ] 2.2 Add Windows Herdr named pipe observations with same-logon
-  verification and preserve existing Member authorization. Test that the
-  manual Worker only advertises connection generation and observations and
-  that the Server defers with Worker incompatibility before reserve.
-  Exercise missing capabilities, old Windows CLI, and old coordinator
-  within the normal compatibility window. Assert no unsupported mutation
-  or fallback. Verify existing macOS and Linux Delivery still works.
-
-  The raw Herdr pipe answered a read across two logons of the same account.
-  Exercise Azami's same-logon check against that live pipe and a live pipe
-  owned by a different user. Azami's rejection was untested in the trial.
-
-- [ ] 2.3 Start with an empty standard-user Windows profile, enroll with
-  approval, and use a coordinator in a separate terminal to seat the Member
-  and create a Task. List it and write a Result in the Windows seat, then
-  read and close it from the coordinator. Verify no Receipt or Receipt hook
-  is used. Document this path in getting started and operations.
+- [ ] 2.1 In a standard-user Windows 11 x64 logon, qualify the dedicated
+  Herdr pane and owned Codex stdio launch. Record the exact thread ID
+  source before the first prompt, approval, refusal, interruption, exit
+  and picker result. The earlier stock-TUI check failed at the same-PID
+  switch. Keep it as a [regression reference](design.md#stage-2-live-identity-trial).
+- [ ] 2.2 Verify the same-logon local boundary. The raw Herdr pipe answered
+  an earlier read across two logons of the same account. Verify refusal
+  of live endpoints from a different logon and from a different user,
+  plus a stale generation, reused ID, adjacent pane and relogon. Test the
+  common disconnect checks and the Windows manual Worker's deferral before
+  reserve. Exercise missing capabilities and supported peer versions without
+  unsafe fallback. Preserve eligible native Delivery on macOS and Linux.
+- [ ] 2.3 Enroll from an empty standard-user profile. Use another terminal
+  for the coordinator. Seat the owned conversation with the picker, create
+  one Task, list it and write a Result from that seat, then read and close it
+  from the coordinator. Verify zero input permits and Receipts. Document
+  the native installed workflow and match the
+  [common acceptance checks](../own-member-sessions/tasks.md).
 
 ## 3. Publish the manual workflow through WinGet
 
@@ -71,7 +54,8 @@ build completes the manual Member workflow.
   authorized platform-check candidate job. Before either tag, record the
   source SHA, workflow run, final digest, provenance, and Authenticode
   decision. Verify local-manifest install and upgrade under a standard account
-  using the retained ZIP.
+  using the retained ZIP. Record the installed owned Codex walkthrough and
+  the linked v0.0.3 Member gates in the candidate evidence.
 - [ ] 3.2 Bind the approved run and digest to the annotated tag. Verify the
   tag workflow rejects a mismatched run, commit, version, ZIP or attestation
   before upload and publishes the retained Windows ZIP unchanged. Document

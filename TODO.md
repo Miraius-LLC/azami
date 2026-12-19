@@ -15,7 +15,10 @@ The [release roadmap](docs/roadmap/v0-0-3.md) gives the scope and order.
 2. [ ] Finish a Task across machines. Close when a coordinator sends work,
    reads the Result, and closes the Task, with the matching Delivery and
    Receipt visible. Use the [cross-machine acceptance procedure](docs/adr/0007-phase-1-scope-and-central-server.md#phase-1-acceptance)
-   for the supported native routes.
+   for eligible native routes. Also qualify Task list and Result through
+   owned Windows Codex, macOS Codex, and macOS Antigravity before release.
+   Close when the [owned Member checks](openspec/changes/own-member-sessions/tasks.md)
+   and stock Codex migration pass.
 3. [ ] Replace the Server and the live Worker separately during normal work.
    Close when the [Server replacement trial](docs/experiments/server/develop-server-swap.md)
    and [Worker activation and recovery checks](openspec/changes/converge-local-installations/tasks.md#2-stage-2-activation-and-recovery)
@@ -56,8 +59,10 @@ The [release roadmap](docs/roadmap/v0-0-3.md) gives the scope and order.
   credential from the Operator's normal terminal.
 - [ ] Report the Herdr popup border gap with wide characters upstream.
   Close when Herdr fixes it or the report is answered.
-- [ ] Seat a fresh Codex pane without pane input. Close when the first turn
-  can start through a native route. See [Codex fresh seats](docs/research/codex-fresh-seat.md).
+- [ ] Qualify automatic Delivery to an owned Codex conversation. Close
+  when qualified input targets a live owned launch and produces one
+  correlated Receipt. See the
+  [release choice](openspec/changes/own-member-sessions/design.md#release-choice-and-mixed-nodes).
 - [ ] Finish the remaining [all-open Task wait measurements](openspec/changes/wait-for-all-open-task-reports/tasks.md)
   on a live deployment.
 - [ ] Revisit Task titles, Worker rename, and selection by machine name in

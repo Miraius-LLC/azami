@@ -1,5 +1,9 @@
 # Proposal
 
+**Status** Superseded by [owned Member sessions](../own-member-sessions/proposal.md).
+This change records the stock TUI experiment and its open gates.
+Use the owned-client plan for implementation and release criteria.
+
 ## Why
 
 A new Codex pane can have a live thread before Herdr has a session to seat or

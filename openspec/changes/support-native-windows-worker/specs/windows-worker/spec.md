@@ -30,9 +30,10 @@ files SHALL preserve a complete recoverable state if interrupted.
 ### Requirement: Authorize manual work from a Windows Member seat
 
 Azami SHALL support manual Task listing and Result writing from an authorized
-Codex session in native Herdr. Local IPC SHALL use a verified local endpoint
+Azami-owned Codex conversation in a native Herdr pane. Local IPC SHALL use a verified local endpoint
 in the same Windows logon. Azami SHALL verify the live pane, process and
-provider session and use the existing current-seat authorization flow.
+provider thread returned by the owned App Server stdio connection and use
+the existing current-seat authorization flow.
 
 #### Scenario: Complete a Task manually
 
@@ -60,8 +61,13 @@ provider session and use the existing current-seat authorization flow.
 
 #### Scenario: Reject a live identity that has been replaced
 
-- **WHEN** Codex changes threads without changing PID, an old signal is replayed, an observation belongs to the adjacent pane, or the same account starts a new logon
-- **THEN** the existing seat cannot inherit those observations as fresh evidence for its old session
+- **WHEN** the owned connection closes, a new launch reuses the thread ID, a signal arrives late, the pane changes, or the same account starts a new logon
+- **THEN** the existing seat cannot inherit those observations as fresh evidence for its old launch
+
+#### Scenario: Qualify the WinGet package
+
+- **WHEN** the release candidate installs or upgrades on Windows under a standard user
+- **THEN** the installed owned Codex client passes the picker and Task-to-Result workflow before publication
 
 ### Requirement: Negotiate only manual Windows Worker capabilities
 

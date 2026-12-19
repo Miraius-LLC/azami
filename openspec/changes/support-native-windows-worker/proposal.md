@@ -3,17 +3,18 @@
 ## Why
 
 The native Windows CLI builds and checks successfully, but a Windows user
-cannot yet enroll a Worker and complete a Task from an authorized Member
-seat. A WinGet release with that manual workflow gives users an entry point
-while automatic input remains a separate follow-up.
+can enroll and restart the foreground Worker, but still needs an
+authorized Member seat to complete a Task. A WinGet release provides an
+entry point for the manual workflow. Automatic input is a separate follow-up.
 
 ## What Changes
 
 - Support approved-code enrollment, foreground Worker restart, and a manual
   Task-to-Result workflow on Windows 11 x64 under a standard user account,
-  using native Herdr and one provider, Codex.
+  using a native Herdr pane and an
+  [Azami-owned Codex conversation](../own-member-sessions/proposal.md).
 - Use Windows Credential Manager and a protected LocalAppData directory.
-  Verify the local logon, pane, processes, and provider session through the
+  Verify the local logon, pane, processes, and owned conversation through the
   existing Member authorization flow.
 - Advertise connection generation and observations for manual work. Keep
   automatic input and Delivery Receipts outside this change.
@@ -42,4 +43,4 @@ The work touches local configuration and credentials, the CLI and Worker,
 the Herdr adapter, native tests, and release tooling and documentation.
 Existing RPC methods, message schemas, server-side authority, and Ledger
 formats are sufficient for the manual workflow. Automatic input remains
-a separate change with upstream prerequisites described in the design.
+a separate change with owned-input prerequisites described in the design.
