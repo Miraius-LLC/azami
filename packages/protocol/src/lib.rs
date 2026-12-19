@@ -63,6 +63,14 @@ pub const MEMBER_CREDENTIAL_CAPABILITY: &str = "auth.member-credential";
 pub const WORKER_OBSERVATIONS_CAPABILITY: &str = "worker.observations";
 /// Capability for receiving verified, launch-scoped Worker observations.
 pub const WORKER_OWNED_OBSERVATIONS_CAPABILITY: &str = "worker.owned-launch-observations";
+
+/// This Worker participates in the deployment that retires stock Codex authority.
+pub const WORKER_OWNED_CODEX_CAPABILITY: &str = "worker.owned-codex";
+/// This Worker only maintains a generation, without observations or Delivery.
+pub const WORKER_GENERATION_ONLY_CAPABILITY: &str = "worker.generation-only";
+
+/// The requested binding belongs to an independently launched Codex session.
+pub const CODEX_OWNED_LAUNCH_REQUIRED: &str = "codex_owned_launch_required";
 /// Capability for claiming seats from verified foreground conversation use.
 pub const WORKER_CONTINUATION_CAPABILITY: &str = "worker.continuation-seat";
 pub const WORKER_OBSERVATION_CONTINUITY_CAPABILITY: &str = "worker.observation-continuity";

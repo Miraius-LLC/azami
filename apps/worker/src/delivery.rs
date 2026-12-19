@@ -1051,6 +1051,13 @@ pub mod native_input {
             return defer_native_selection(worker, offer, NativeRouteRejection::AgentUnsupported)
                 .await;
         };
+        if worker.stock_codex_retired() && agent.id.as_str() == "codex" {
+            if recovery_check {
+                return report_recovery(worker, offer, RecoveryOutcome::UnsupportedRuntime).await;
+            }
+            return defer_native_selection(worker, offer, NativeRouteRejection::AgentUnsupported)
+                .await;
+        }
         let mut endpoint = None;
         let mut rejection = NativeRouteRejection::NoEligibleRoute;
         let mut last_route = None;

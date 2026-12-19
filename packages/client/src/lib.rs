@@ -292,6 +292,11 @@ impl RunRejection {
     const DIRECT_CODES: &[(ErrorCode, &'static str, u8)] = &[
         (ErrorCode::NotFound, "run_not_found", 5),
         (ErrorCode::PermissionDenied, "run_actor_required", 6),
+        (
+            ErrorCode::PermissionDenied,
+            azami_protocol::CODEX_OWNED_LAUNCH_REQUIRED,
+            6,
+        ),
         (ErrorCode::InvalidArgument, "invalid_arguments", 2),
         (ErrorCode::InvalidArgument, "team_target_id_required", 2),
         (ErrorCode::InvalidArgument, "reserved_member_id", 2),
@@ -790,6 +795,7 @@ pub struct ConnectedWorker {
     continuation_supported: bool,
     observation_continuity_supported: bool,
     owned_observations_supported: bool,
+    stock_codex_retired: bool,
     receipts_supported: bool,
     late_receipts_supported: bool,
     delivery_input_supported: bool,
@@ -918,6 +924,12 @@ fn member_verification_rpc_error(error: ConnectError) -> ClientError {
         (ErrorCode::PermissionDenied, Some(MEMBER_PREPARATION_EXPIRED)) => {
             ClientError::MemberBinding(Stage::PreparationExpired)
         }
+        (ErrorCode::PermissionDenied, Some(azami_protocol::CODEX_OWNED_LAUNCH_REQUIRED)) => {
+            RunRejection::from_rpc(&error).map_or(
+                ClientError::MemberCredentialRejected,
+                ClientError::RunRejected,
+            )
+        }
         (ErrorCode::PermissionDenied, _) => ClientError::MemberCredentialRejected,
         (ErrorCode::Unimplemented, _) => ClientError::ProtocolIncompatible,
         _ => worker_rpc_error(error),
@@ -988,6 +1000,11 @@ fn filter_worker_observations(
 }
 
 impl ConnectedWorker {
+    /// Whether the connected Server retired the stock Codex input route.
+    pub fn stock_codex_retired(&self) -> bool {
+        self.stock_codex_retired
+    }
+
     /// Whether both peers negotiated the current owned-launch observations.
     pub fn supports_owned_observations(&self) -> bool {
         self.owned_observations_supported
@@ -1862,7 +1879,10 @@ impl Client {
         } else {
             &[]
         };
-        self.connect_worker_with_capabilities(report, capabilities)
+        let mut client = self.clone();
+        client.delivery_offers = false;
+        client
+            .connect_worker_with_capabilities(report, capabilities)
             .await
     }
 
@@ -1927,6 +1947,11 @@ impl Client {
             report.display_name.clone_from(&self.worker_display_name);
         }
         let mut capabilities = optional_capabilities.to_vec();
+        if capabilities.is_empty() && !self.delivery_offers {
+            capabilities.push(azami_protocol::WORKER_GENERATION_ONLY_CAPABILITY);
+        } else {
+            capabilities.push(azami_protocol::WORKER_OWNED_CODEX_CAPABILITY);
+        }
         let owned_observations = self.owned_observations
             && optional_capabilities.contains(&WORKER_OBSERVATIONS_CAPABILITY);
         if owned_observations {
@@ -1956,6 +1981,13 @@ impl Client {
         Ok(ConnectedWorker {
             node_id: worker.node_id,
             generation: worker.generation,
+            stock_codex_retired: capabilities
+                .contains(&azami_protocol::WORKER_OWNED_CODEX_CAPABILITY)
+                && response
+                    .peer
+                    .capabilities
+                    .iter()
+                    .any(|capability| capability == azami_protocol::WORKER_OWNED_CODEX_CAPABILITY),
             observation_continuity_supported: response.peer.capabilities.iter().any(|capability| {
                 capability == azami_protocol::WORKER_OBSERVATION_CONTINUITY_CAPABILITY
             }),

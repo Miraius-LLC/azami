@@ -274,6 +274,12 @@ impl WorkerTransport {
     fn notice_code(&self, notice: &MessageNotice) -> &'static str {
         match notice {
             MessageNotice::State(code) => code,
+            MessageNotice::Pending { destination, .. }
+                if destination.session_id.starts_with("owned:")
+                    || azami_storage::is_stock_codex_session(&destination.session_id) =>
+            {
+                "binding_changed"
+            }
             MessageNotice::Pending {
                 codex_thread_missing: true,
                 ..

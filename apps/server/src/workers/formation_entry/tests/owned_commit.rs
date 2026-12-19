@@ -36,6 +36,7 @@ async fn contract(url: &str) {
     let storage = Arc::new(Storage::connect(url).await.unwrap());
     storage.migrate(MigrationMode::Explicit).await.unwrap();
     let _reader = storage.register_ledger_reader().await.unwrap();
+    verify_saved_stock_placement(&storage).await;
     for (scenario, loss) in [
         ("withdraw", Loss::Withdrawal),
         ("replace", Loss::Replacement),
@@ -48,6 +49,262 @@ async fn contract(url: &str) {
         ] {
             let scenario = format!("codex-{scenario}-{order}");
             verify_order(&storage, &scenario, loss, write_first, lose_ack).await;
+        }
+    }
+}
+
+async fn verify_saved_stock_placement(storage: &Arc<Storage>) {
+    const STOCK: &str = r#"["herdr:codex","codex","existing-thread"]"#;
+    const TOKEN: &str = "stored-stock-codex-worker";
+    let credential = super::super::super::digest(TOKEN);
+    let (lifecycle, binding, _) =
+        named_team_fixture_with_session(storage, true, STOCK, "stored-stock-codex", credential)
+            .await;
+    let transport = WorkerTransport::new(
+        Arc::clone(storage),
+        Duration::from_secs(60),
+        azami_config::ServerCredentialLifetimes::resolve(None).unwrap(),
+    );
+    let mut headers = axum::http::HeaderMap::new();
+    headers.insert(
+        axum::http::header::AUTHORIZATION,
+        format!("Bearer {TOKEN}").parse().unwrap(),
+    );
+    let mut extensions = axum::http::Extensions::new();
+    extensions.insert(super::super::super::RequestOrigin(NAMED_ORIGIN.into()));
+    let ctx = RequestContext::new(headers).with_extensions(extensions);
+    connect(&transport, &binding.node_id, GENERATION);
+    let _subscription = transport
+        .connections
+        .subscribe(&binding.node_id, GENERATION)
+        .unwrap();
+    let stock = ObservedPane {
+        pane_id: binding.pane_id.clone(),
+        session: ObservedSession {
+            session_id: STOCK.into(),
+            ..Default::default()
+        }
+        .into(),
+        ..Default::default()
+    };
+    observe(
+        &transport,
+        &ctx,
+        snapshot(GENERATION, 1, vec![stock, observed_coordinator()]),
+    )
+    .await;
+    let list = Intent::TaskList {
+        open_only: true,
+        cursor: None,
+    };
+    let team = RunId("run:stored-stock-codex-review".into());
+    let before = storage.read_run_events(&team).await.unwrap();
+    let refusal = transport
+        .prepare_formation_scope(
+            &ctx,
+            PrepareFormationEntryRequest {
+                version: 1,
+                route: i32::from(list.route() as u8).into(),
+                team_id: team.0.clone(),
+                pane_id: binding.pane_id.clone(),
+                session_id: binding.session_id.clone(),
+                payload_digest: list.payload_digest().to_vec(),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(
+        refusal.message.as_deref(),
+        Some(azami_protocol::CODEX_OWNED_LAUNCH_REQUIRED)
+    );
+
+    let credential_request =
+        azami_protocol::azami::v1::MemberCredentialBindingOwnedView::from_owned(
+            &azami_protocol::azami::v1::MemberCredentialBinding {
+                run_id: team.0.clone(),
+                member_id: "actor".into(),
+                pane_id: binding.pane_id.clone(),
+                session_id: binding.session_id.clone(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let issued = transport
+        .prepare_member_credential(
+            ctx.clone(),
+            ServiceRequest::from_parts(credential_request.view(), credential_request.bytes()),
+        )
+        .await;
+    let Err(refusal) = issued else {
+        panic!("prepared a legacy credential for stock Codex")
+    };
+    assert_eq!(
+        refusal.message.as_deref(),
+        Some(azami_protocol::CODEX_OWNED_LAUNCH_REQUIRED)
+    );
+    assert!(matches!(
+        transport.connections.reserve_task_offer(&binding, None),
+        Err(azami_formation::DeliveryDeferralReason::NoEligibleNativeRoute),
+    ));
+    assert!(
+        transport
+            .connections
+            .check_seating_bindings(&[(binding.clone(), "old picker revision".into())])
+            .is_err()
+    );
+
+    let ordinary = SeatBinding {
+        pane_id: "third".into(),
+        session_id: "third".into(),
+        ..binding.clone()
+    };
+    assert!(
+        transport
+            .formation_observation(&ordinary)
+            .unwrap()
+            .is_some()
+    );
+    observe(&transport, &ctx, replacement_snapshot(&binding.pane_id)).await;
+    let replacement = SeatBinding {
+        session_id: format!("owned:codex:{NEW_LAUNCH}"),
+        ..binding.clone()
+    };
+    let (_, revision) = transport.connections.owned_revision(&replacement).unwrap();
+    assert!(
+        transport
+            .connections
+            .check_rebind(&binding, &replacement, &revision)
+            .is_ok()
+    );
+    assert!(
+        transport
+            .connections
+            .check_rebind(&replacement, &binding, &revision)
+            .is_err()
+    );
+    assert!(matches!(
+        transport.connections.reserve_task_offer(&replacement, None),
+        Err(azami_formation::DeliveryDeferralReason::NoEligibleNativeRoute),
+    ));
+    assert_eq!(storage.read_run_events(&team).await.unwrap(), before);
+    verify_retired_receipts(storage, &lifecycle, &team, &binding).await;
+}
+
+// These reservations and admissions model records left by the earlier matched
+// deployment. The migration does not create a session or an admission for them.
+async fn verify_retired_receipts(
+    storage: &Storage,
+    lifecycle: &RunLifecycle,
+    team: &RunId,
+    binding: &SeatBinding,
+) {
+    use azami_application::{DeliveryCommand, DeliveryReceiptError, DeliveryReceiptEvidence};
+    use azami_formation::{
+        DeliveryHookEvidence, DeliveryId, DeliveryInputBinding, TransitionError,
+    };
+
+    let coordinator = RunPrincipal::Member {
+        placement_event: None,
+        run: team.clone(),
+        member: MemberId("another".into()),
+        role: RoleId("lead".into()),
+        binding: SeatBinding {
+            pane_id: "third".into(),
+            session_id: "third".into(),
+            ..binding.clone()
+        },
+    };
+    for (command_id, admit) in [("retired-unadmitted", false), ("retired-admitted", true)] {
+        lifecycle
+            .create_task_with_delivery(
+                &RunCommand {
+                    run: team,
+                    command_id,
+                    occurred_at: 2,
+                },
+                &coordinator,
+                Task {
+                    id: TaskId(format!("task:{command_id}")),
+                    member: MemberId("actor".into()),
+                    summary: "Preserve evidence from the original deployment".into(),
+                    touching: vec![],
+                    acceptance: vec!["Check one receipt".into()],
+                },
+                |_| Ok("original-generation".into()),
+            )
+            .await
+            .unwrap();
+        let delivery = DeliveryId(format!("delivery:{command_id}"));
+        let evidence = DeliveryHookEvidence {
+            session_id: binding.session_id.clone(),
+            token_digest: [17; 32],
+        };
+        let bind = lifecycle
+            .bind_delivery_session_with_credential(
+                (&binding.node_id, None),
+                &DeliveryCommand {
+                    delivery: &delivery,
+                    command_id: &format!("{command_id}-bind"),
+                    occurred_at: 3,
+                },
+                evidence.clone(),
+                (Some("existing-thread".into()), false),
+                Some("original-generation"),
+                || Ok(()),
+            )
+            .await
+            .unwrap();
+        if admit {
+            storage
+                .append_delivery_input_admission(
+                    &delivery,
+                    &binding.node_id,
+                    DeliveryInputBinding {
+                        generation: "original-generation",
+                        expected_session_id: &binding.session_id,
+                        bind_event_id: &bind,
+                    },
+                    (500, 500),
+                    || Ok(()),
+                )
+                .await
+                .unwrap()
+                .unwrap();
+        }
+        let before = storage.read_run_events(team).await.unwrap();
+        let command = DeliveryCommand {
+            delivery: &delivery,
+            command_id: &format!("{command_id}-receipt"),
+            occurred_at: i64::MAX / 2,
+        };
+        let receipt = || {
+            lifecycle.record_delivery_receipt(
+                &binding.node_id,
+                &command,
+                None,
+                DeliveryReceiptEvidence::AgentHook(DeliveryHookEvidence {
+                    session_id: "existing-thread".into(),
+                    ..evidence.clone()
+                }),
+            )
+        };
+        let result = receipt().await;
+        if admit {
+            let first = result.unwrap();
+            assert_eq!(receipt().await.unwrap(), first);
+            assert_eq!(
+                storage.read_run_events(team).await.unwrap().len(),
+                before.len() + 1
+            );
+        } else {
+            assert!(matches!(
+                result,
+                Err(DeliveryReceiptError::Ledger(
+                    LedgerError::DeliveryTransition(TransitionError::InvalidReceiptEvidence)
+                ))
+            ));
+            assert_eq!(storage.read_run_events(team).await.unwrap(), before);
         }
     }
 }

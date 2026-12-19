@@ -44,6 +44,7 @@ pub struct WorkerConnections {
     pub(crate) create_observations: Arc<tokio::sync::RwLock<()>>,
     nodes: Mutex<HashMap<String, Node>>,
     authorization: Mutex<HashMap<String, std::sync::Weak<tokio::sync::Mutex<()>>>>,
+    owned_codex_active: std::sync::atomic::AtomicBool,
     #[cfg(test)]
     seating_pause: Mutex<Option<SeatingPause>>,
     report_wakes: Mutex<HashMap<String, broadcast::Sender<String>>>,
@@ -65,6 +66,7 @@ pub struct WorkerConnections {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum SeatingBindingRejection {
     IdentityPending,
+    StockCodex,
     NoUsableSeat,
     ObservationStale,
     SelectionChanged,
@@ -78,6 +80,7 @@ impl SeatingBindingRejection {
                 "azami.v1.SeatingIssue",
                 &identity_pending_issue(),
             )),
+            Self::StockCodex => super::stock_codex_rejected(),
             Self::NoUsableSeat => ConnectError::failed_precondition("target_seat_unavailable"),
             Self::ObservationStale => ConnectError::failed_precondition("target_observation_stale"),
             Self::SelectionChanged => ConnectError::failed_precondition("target_selection_changed"),
@@ -160,6 +163,12 @@ struct Connection {
 }
 
 impl Connection {
+    fn generation_only(&self) -> bool {
+        self.capabilities
+            .iter()
+            .any(|capability| capability == azami_protocol::WORKER_GENERATION_ONLY_CAPABILITY)
+    }
+
     fn supports_native_input(&self) -> bool {
         azami_protocol::WORKER_NATIVE_INPUT_CAPABILITIES
             .iter()
@@ -208,6 +217,7 @@ impl WorkerConnections {
         Self {
             create_observations: Arc::default(),
             authorization: Mutex::default(),
+            owned_codex_active: std::sync::atomic::AtomicBool::new(false),
             #[cfg(test)]
             seating_pause: Mutex::default(),
             nodes: Mutex::default(),
@@ -256,9 +266,76 @@ impl WorkerConnections {
         node_id: &str,
         generation: &str,
         resources: WorkerResources,
-        capabilities: Vec<String>,
+        mut capabilities: Vec<String>,
     ) {
+        if capabilities
+            .iter()
+            .any(|c| c == WORKER_OWNED_OBSERVATIONS_CAPABILITY)
+        {
+            capabilities.push(azami_protocol::WORKER_OWNED_CODEX_CAPABILITY.into());
+        }
         self.connect_generation(node_id, generation, None, resources, capabilities);
+    }
+
+    // Called under the Worker admission lock shared with generation publication.
+    pub(super) fn negotiate_owned_codex(
+        &self,
+        capabilities: &[String],
+    ) -> Result<(), ConnectError> {
+        use std::sync::atomic::Ordering;
+        let has = |capability: &str| capabilities.iter().any(|value| value == capability);
+        let generation_only = has(azami_protocol::WORKER_GENERATION_ONLY_CAPABILITY);
+        if generation_only
+            && capabilities.iter().any(|value| {
+                value != azami_protocol::WORKER_GENERATION_ONLY_CAPABILITY
+                    && value != azami_protocol::WORKER_CONNECTION_CAPABILITY
+            })
+        {
+            return Err(ConnectError::invalid_argument(
+                "worker_generation_only_conflict",
+            ));
+        }
+        if generation_only {
+            return Ok(());
+        }
+        if !has(azami_protocol::WORKER_OWNED_CODEX_CAPABILITY) {
+            return if self.owned_codex_active.load(Ordering::Acquire) {
+                Err(ConnectError::failed_precondition(
+                    "worker_owned_codex_upgrade_required",
+                ))
+            } else {
+                Ok(())
+            };
+        }
+        let now = Instant::now();
+        let mut blocked = false;
+        for node in self.nodes().values_mut() {
+            let Some(connection) = &node.connection else {
+                continue;
+            };
+            if connection.generation_only()
+                || connection
+                    .capabilities
+                    .iter()
+                    .any(|capability| capability == azami_protocol::WORKER_OWNED_CODEX_CAPABILITY)
+            {
+                continue;
+            }
+            // A disconnect pending on the Node gate has not been fenced yet.
+            if connection.disconnect_pending || *connection.deadline.borrow() > now {
+                blocked = true;
+            } else {
+                node.projection.expire(&connection.generation);
+                node.connection = None;
+            }
+        }
+        if blocked {
+            return Err(ConnectError::failed_precondition(
+                "worker_owned_codex_activation_blocked",
+            ));
+        }
+        self.owned_codex_active.store(true, Ordering::Release);
+        Ok(())
     }
 
     pub(super) fn connect_generation(
@@ -381,6 +458,11 @@ impl WorkerConnections {
         let subscription = {
             let mut nodes = self.nodes();
             let connection = current(&mut nodes, node_id, generation)?;
+            if connection.generation_only() {
+                return Err(ConnectError::failed_precondition(
+                    "worker_delivery_disabled",
+                ));
+            }
             if connection.deliveries.is_some() {
                 return Err(ConnectError::already_exists("Worker is already subscribed"));
             }
@@ -556,6 +638,11 @@ impl WorkerConnections {
         destination: &SeatBinding,
         previous_generation: Option<&str>,
     ) -> Result<TaskOfferReservation, DeliveryDeferralReason> {
+        if destination.session_id.starts_with("owned:")
+            || azami_storage::is_stock_codex_session(&destination.session_id)
+        {
+            return Err(DeliveryDeferralReason::NoEligibleNativeRoute);
+        }
         let nodes = self.nodes();
         let now = Instant::now();
         let node = nodes
@@ -878,6 +965,9 @@ impl WorkerConnections {
         else {
             return unavailable("session_mismatch");
         };
+        if session.is_stock_codex() {
+            return unavailable(azami_protocol::CODEX_OWNED_LAUNCH_REQUIRED);
+        }
         let now = Instant::now();
         let received = pane
             .received_at
@@ -937,6 +1027,13 @@ impl WorkerConnections {
                         ..Default::default()
                     });
                 }
+                if observation
+                    .session
+                    .as_ref()
+                    .is_some_and(SessionObservation::is_stock_codex)
+                {
+                    return None;
+                }
                 Some(PickerPaneObservation {
                     node_id: node_id.clone(),
                     pane: ObservedPane {
@@ -978,6 +1075,9 @@ impl WorkerConnections {
         let nodes = self.nodes();
         let now = Instant::now();
         for (binding, expected) in targets {
+            if azami_storage::is_stock_codex_session(&binding.session_id) {
+                return Err(SeatingBindingRejection::StockCodex);
+            }
             let node = nodes
                 .get(&binding.node_id)
                 .ok_or(SeatingBindingRejection::NoUsableSeat)?;
@@ -992,6 +1092,15 @@ impl WorkerConnections {
                     }) {
                         return Err(SeatingBindingRejection::SelectionChanged);
                     }
+                }
+                PaneView::Current(pane)
+                    if pane
+                        .observation
+                        .session
+                        .as_ref()
+                        .is_some_and(SessionObservation::is_stock_codex) =>
+                {
+                    return Err(SeatingBindingRejection::StockCodex);
                 }
                 PaneView::Current(pane) if !pane.observation.can_seat_or_deliver() => {
                     return Err(SeatingBindingRejection::IdentityPending);
@@ -1023,16 +1132,20 @@ impl WorkerConnections {
             && self.with_active_projection(&old.node_id, |_, projection| {
                 let old_is_gone = match projection.pane(&old.pane_id) {
                     PaneView::Unavailable => projection.is_current(),
-                    PaneView::Current(pane) => pane
-                        .observation
-                        .session
-                        .as_ref()
-                        .is_some_and(|session| session.session_id != old.session_id),
+                    PaneView::Current(pane) => {
+                        if let Some(launch) = pane.observation.owned_codex() {
+                            launch.session() != old.session_id
+                        } else {
+                            pane.observation.session.as_ref().is_some_and(|session| {
+                                session.is_stock_codex() || session.session_id != old.session_id
+                            })
+                        }
+                    }
                     PaneView::Stale(_) => false,
                 };
                 old_is_gone
                     && projection
-                        .current_input_binding_revision(&new.node_id, &new.pane_id, &new.session_id)
+                        .current_seating_binding_revision(new)
                         .is_some_and(|current| current.opaque_token() == revision)
             }) == Some(true);
         if eligible {
@@ -1168,11 +1281,12 @@ impl WorkerConnections {
         let connection = current(&mut nodes, node, generation).map_err(|_| {
             delivery_receipt_error(LedgerError::WorkerDeliveryConnectionExpired.into())
         })?;
-        if requires_hook_support
-            && !connection
-                .capabilities
-                .iter()
-                .any(|capability| capability == WORKER_DELIVERY_RECEIPTS_CAPABILITY)
+        if connection.generation_only()
+            || (requires_hook_support
+                && !connection
+                    .capabilities
+                    .iter()
+                    .any(|capability| capability == WORKER_DELIVERY_RECEIPTS_CAPABILITY))
         {
             return Err(ConnectError::failed_precondition(
                 "worker_delivery_receipts_unsupported",
@@ -1199,10 +1313,17 @@ impl WorkerConnections {
             ));
         }
 
-        let owned_observations = connection
-            .capabilities
-            .iter()
-            .any(|capability| capability == WORKER_OWNED_OBSERVATIONS_CAPABILITY);
+        let owned_observations = [
+            WORKER_OWNED_OBSERVATIONS_CAPABILITY,
+            azami_protocol::WORKER_OWNED_CODEX_CAPABILITY,
+        ]
+        .iter()
+        .all(|required| {
+            connection
+                .capabilities
+                .iter()
+                .any(|capability| capability == required)
+        });
         let project = |pane| projectable_pane(pane, owned_observations);
         use report_observations_request::Report;
         let report = match request.report {

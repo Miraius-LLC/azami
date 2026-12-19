@@ -15,6 +15,13 @@ pub struct SessionObservation {
     pub foreground_launch: Option<String>,
 }
 
+impl SessionObservation {
+    pub(crate) fn is_stock_codex(&self) -> bool {
+        self.agent_runtime_id.as_deref() == Some("codex")
+            || azami_storage::is_stock_codex_session(&self.session_id)
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PaneObservation {
     pub pane_id: String,
@@ -60,7 +67,7 @@ impl PaneObservation {
     pub(crate) fn can_seat_or_deliver(&self) -> bool {
         self.session
             .as_ref()
-            .is_some_and(|session| !session.continuity_only)
+            .is_some_and(|session| !session.continuity_only && !session.is_stock_codex())
     }
 
     fn session_id(&self) -> Option<&str> {
@@ -226,7 +233,8 @@ impl ObservationProjection {
     pub(crate) fn input_observation_pending(&self, pane_id: &str) -> bool {
         !self.current
             || matches!(self.pane(pane_id), PaneView::Current(pane)
-            if !pane.observation.can_seat_or_deliver())
+            if pane.observation.owned_launch.is_none()
+                && pane.observation.session.as_ref().is_none_or(|session| session.continuity_only))
     }
 
     /// Resolve a fresh binding for the expected Node, pane and session.
@@ -240,11 +248,33 @@ impl ObservationProjection {
             return None;
         }
         match self.pane(pane_id) {
-            PaneView::Current(pane) if pane.observation.session_id() == Some(session_id) => {
+            PaneView::Current(pane)
+                if pane.observation.session.as_ref().is_some_and(|session| {
+                    session.session_id == session_id && !session.is_stock_codex()
+                }) =>
+            {
                 Some(&pane.revision)
             }
             _ => None,
         }
+    }
+
+    pub(crate) fn current_seating_binding_revision(
+        &self,
+        binding: &SeatBinding,
+    ) -> Option<&BindingRevision> {
+        if self.node_id != binding.node_id {
+            return None;
+        }
+        if let PaneView::Current(pane) = self.pane(&binding.pane_id)
+            && pane
+                .observation
+                .owned_codex()
+                .is_some_and(|launch| launch.session() == binding.session_id)
+        {
+            return Some(&pane.revision);
+        }
+        self.current_input_binding_revision(&binding.node_id, &binding.pane_id, &binding.session_id)
     }
 
     pub(crate) fn current_input_binding_revision(

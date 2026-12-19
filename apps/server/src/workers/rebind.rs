@@ -50,7 +50,9 @@ impl WorkerTransport {
                 server_epoch: epoch.clone(),
             };
             let binding = target.binding();
-            if (!owner || old.pane_id == binding.pane_id)
+            if (!binding.session_id.starts_with("owned:")
+                || role != &run.start_facts().definition.coordinator)
+                && (!owner || old.pane_id == binding.pane_id)
                 && run.rebind_target_is_vacant(&member, &binding)
                 && self
                     .connections
@@ -112,6 +114,16 @@ impl WorkerTransport {
             .map_err(rebind_error)?;
         let target = self.confirm_saved_target(saved).map_err(rebind_error)?;
         let destination = target.binding();
+        if destination.session_id.starts_with("owned:") {
+            let (run, _) = self
+                .storage
+                .read_rebind_placement(&team, &authority, &member)
+                .await
+                .map_err(rebind_error)?;
+            if run.member_role(&member) == Some(&run.start_facts().definition.coordinator) {
+                return Err(rebind_error(LedgerError::TargetSessionIneligible));
+            }
+        }
         let outcome = self
             .storage
             .rebind_member_with_reference(
@@ -153,7 +165,7 @@ impl WorkerTransport {
             .connections
             .with_active_projection(&saved.node, |_, projection| {
                 projection
-                    .current_input_binding_revision(&saved.node, &saved.pane, &saved.session)
+                    .current_seating_binding_revision(&saved.binding())
                     .map(|revision| revision.opaque_token())
                     .filter(|revision| epoch != &saved.server_epoch || revision == &saved.revision)
             })

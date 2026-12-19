@@ -2234,6 +2234,13 @@ fn active_delivery_bind<'a>(
         .map(|row| &row.entry)
 }
 
+/// Recognize the stored Herdr identity of an independently launched Codex session.
+pub fn is_stock_codex_session(session: &str) -> bool {
+    session.starts_with('[')
+        && serde_json::from_str::<[String; 3]>(session)
+            .is_ok_and(|[source, agent, _]| source == "herdr:codex" && agent == "codex")
+}
+
 async fn validate_receipt_admission(
     transaction: &mut LedgerWriteTx,
     rows: &[LedgerEvent],
@@ -3833,19 +3840,33 @@ async fn project_command(
             Vec::new(),
         )
     };
-    if matches!(
-        first.event.transition,
-        RunTransition::RecordDeliveryReceipt { .. }
-    ) {
-        let require_input_admission = matches!(
-            &write,
-            CommandWrite::WorkerEvidence {
-                require_input_admission: true,
-                ..
+    let receipt_projection =
+        if let RunTransition::RecordDeliveryReceipt { delivery, .. } = &first.event.transition {
+            let history = rows
+                .iter()
+                .map(|row| row.entry.event.clone())
+                .collect::<Vec<_>>();
+            let projection = replay_delivery_projection(&history)?;
+            let destination = projection.delivery_destination(delivery);
+            if destination.is_some_and(|binding| binding.session_id.starts_with("owned:")) {
+                return Err(LedgerError::DeliveryTransition(
+                    TransitionError::InvalidReceiptEvidence,
+                ));
             }
-        );
-        validate_receipt_admission(transaction, &rows, first, require_input_admission).await?;
-    }
+            let require_input_admission = destination
+                .is_some_and(|binding| is_stock_codex_session(&binding.session_id))
+                || matches!(
+                    &write,
+                    CommandWrite::WorkerEvidence {
+                        require_input_admission: true,
+                        ..
+                    }
+                );
+            validate_receipt_admission(transaction, &rows, first, require_input_admission).await?;
+            Some(projection)
+        } else {
+            None
+        };
     let admissions = match (&write, &first.event.transition) {
         (
             CommandWrite::BoundMember {
@@ -3914,7 +3935,10 @@ async fn project_command(
             RunTransition::RecordDeliveryReceipt { .. } | RunTransition::DeferDelivery { .. }
         )
     {
-        let projection = replay_delivery_projection(&history)?;
+        let projection = match receipt_projection {
+            Some(projection) => projection,
+            None => replay_delivery_projection(&history)?,
+        };
         return apply_delivery_event(projection, &first.event);
     }
     match write {

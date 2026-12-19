@@ -436,6 +436,9 @@ impl WorkerTransport {
                     && seat.session_id == binding.session_id
             })
             .ok_or_else(member_binding_rejected)?;
+        if azami_storage::is_stock_codex_session(&binding.session_id) {
+            return Err(stock_codex_rejected());
+        }
         let role = run
             .member_role(&member)
             .cloned()
@@ -603,6 +606,10 @@ fn discovery_revision(
         .flatten()
 }
 
+fn stock_codex_rejected() -> ConnectError {
+    ConnectError::permission_denied(azami_protocol::CODEX_OWNED_LAUNCH_REQUIRED)
+}
+
 fn member_binding_rejected() -> ConnectError {
     ConnectError::permission_denied("Member binding is no longer current")
 }
@@ -615,6 +622,8 @@ fn worker_peer(
         WORKER_CONNECTION_CAPABILITY.to_owned(),
         WORKER_OBSERVATIONS_CAPABILITY.to_owned(),
         azami_protocol::WORKER_OWNED_OBSERVATIONS_CAPABILITY.to_owned(),
+        azami_protocol::WORKER_OWNED_CODEX_CAPABILITY.to_owned(),
+        azami_protocol::WORKER_GENERATION_ONLY_CAPABILITY.to_owned(),
         azami_protocol::WORKER_OBSERVATION_CONTINUITY_CAPABILITY.to_owned(),
         PICKER_VIEW_CAPABILITY.to_owned(),
         azami_protocol::ENROLLED_TEAM_CREATE_CAPABILITY.to_owned(),
@@ -751,6 +760,7 @@ impl HandshakeService for WorkerTransport {
             let gate = self.connections.authorization_gate(&node_id);
             let guard = gate.lock().await;
             let _ready = self.worker_connection_phase()?;
+            self.connections.negotiate_owned_codex(&capabilities)?;
             self.connections.connect_generation(
                 &node_id,
                 &generation,

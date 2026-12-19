@@ -8,6 +8,8 @@
 pub mod code_enrollment;
 mod compatibility;
 mod ledger;
+
+pub use ledger::is_stock_codex_session;
 #[cfg(test)]
 mod legacy_migration_fixture;
 #[cfg(test)]
