@@ -993,6 +993,8 @@ fn start_fake_herdr_with_reviewer_and_process(
     let listener = UnixListener::bind(socket).unwrap();
     let destination_session = socket.with_file_name("fixture-review-session");
     let leader_session = socket.with_file_name("fixture-leader-session");
+    let delay_snapshot = socket.with_file_name("fixture-delay-snapshot");
+    let close_snapshot = socket.with_file_name("fixture-close-snapshot");
     let gate = Arc::new(Mutex::new(gate));
     tokio::spawn(async move {
         while let Ok((stream, _)) = listener.accept().await {
@@ -1000,6 +1002,8 @@ fn start_fake_herdr_with_reviewer_and_process(
             let mut foreground = foreground.clone();
             let destination_session = destination_session.clone();
             let leader_session = leader_session.clone();
+            let delay_snapshot = delay_snapshot.clone();
+            let close_snapshot = close_snapshot.clone();
             tokio::spawn(async move {
                 let mut stream = BufReader::new(stream);
                 let mut line = String::new();
@@ -1010,6 +1014,12 @@ fn start_fake_herdr_with_reviewer_and_process(
                 let response = match request["method"].as_str() {
                     Some("events.subscribe") => serde_json::json!({"type":"subscription_started"}),
                     Some("session.snapshot") => {
+                        if delay_snapshot.exists() {
+                            sleep(Duration::from_secs(6)).await;
+                        }
+                        if close_snapshot.exists() {
+                            return;
+                        }
                         let pause = {
                             let mut gate = gate.lock().unwrap();
                             if gate.as_ref().is_some_and(|pause| {
@@ -8819,6 +8829,265 @@ async fn report_read_waits_for_a_missing_session_without_retrying_a_different_se
 }
 
 #[tokio::test]
+async fn task_writes_identify_observation_failures_by_stage() {
+    let binary = Path::new(CURRENT);
+    let parent = std::env::var_os("AZAMI_TEST_WORKER_SQLITE_DIR")
+        .map_or_else(std::env::temp_dir, PathBuf::from);
+    let database = tempfile::tempdir_in(parent).unwrap();
+    let url = format!(
+        "sqlite://{}?mode=rwc",
+        database.path().join("ledger.sqlite").display()
+    );
+    let (mut fixture, mut worker, herdr) = seated_fixture(binary, Some(&url), None).await;
+    let storage = azami_storage::Storage::connect(&url).await.unwrap();
+    let operator = Client::new(
+        &fixture.origin,
+        4_000,
+        Credential::Client(fixture.operator_bearer.as_str().into()),
+    )
+    .unwrap();
+    successful_member(&fixture, binary, PANE, CREATE, None).await;
+    successful_member(&fixture, binary, REVIEW_PANE, WRITE, Some(REPORT)).await;
+
+    // Keep the CLI's own session visible even when the Worker snapshot stalls.
+    let worker_delay = fixture.socket.with_file_name("fixture-delay-snapshot");
+    let local = tempfile::Builder::new()
+        .permissions(std::fs::Permissions::from_mode(0o700))
+        .tempdir_in("/tmp")
+        .unwrap();
+    fixture.socket = local.path().join("herdr.sock");
+    let local_herdr = start_fake_herdr(&fixture.socket);
+    let local_close = local.path().join("fixture-close-snapshot");
+    std::fs::write(
+        fixture.directory.path().join("config/azami/config.toml"),
+        format!(
+            "version = 1\nserver_url = {:?}\n[client]\nunary_deadline_ms = 4000\n",
+            fixture.origin
+        ),
+    )
+    .unwrap();
+
+    let create_id = "observation-create";
+    let close_id = "observation-close";
+    let mut create = CREATE.to_vec();
+    *create.last_mut().unwrap() = create_id;
+    let close = [
+        "task",
+        "close",
+        "task:matrix-task",
+        "--team",
+        TEAM,
+        "--command-id",
+        close_id,
+    ];
+    let commands = [&create[..], &close[..]];
+    let trace = fixture.trace.as_ref().unwrap();
+    let before = history(&storage).await;
+
+    // A directory in place of the receipt lock fails metadata validation
+    // before the CLI can contact Herdr. Keep the Worker socket untouched.
+    let runtime = local.path().join("metadata-runtime");
+    let mut directories = std::fs::DirBuilder::new();
+    directories.recursive(true).mode(0o700);
+    directories
+        .create(runtime.join("azami-hooks/receipt.lock"))
+        .unwrap();
+    trace.take();
+    let output = timeout(
+        Duration::from_secs(5),
+        fixture_command(fixture.directory.path(), binary)
+            .env("HERDR_PANE_ID", PANE)
+            .env("HERDR_SOCKET_PATH", &fixture.socket)
+            .env("XDG_RUNTIME_DIR", &runtime)
+            .args(["--lang", "en", "--json"])
+            .args(&create)
+            .stdin(Stdio::null())
+            .kill_on_drop(true)
+            .output(),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let report: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
+    assert_eq!(output.status.code(), Some(8), "{report}");
+    assert_eq!(report["code"], "client_unavailable");
+    assert_eq!(report["retry_safe"], true);
+    assert_eq!(
+        report["next_commands"],
+        serde_json::json!(["azami worker status"])
+    );
+    assert_eq!(
+        report["diagnostic"]["reason"],
+        "member_observation_unavailable"
+    );
+    assert!(
+        !report["diagnostic"]
+            .as_object()
+            .unwrap()
+            .contains_key("observation_stage"),
+        "{report}"
+    );
+    assert!(
+        !report["message"].as_str().unwrap().contains("local Herdr"),
+        "{report}"
+    );
+    assert!(trace.take().is_empty());
+    assert_eq!(history(&storage).await, before);
+
+    std::fs::write(&local_close, "").unwrap();
+    for args in commands {
+        trace.take();
+        let (status, report) = fixture.invoke_from(binary, PANE, args, None, false).await;
+        assert_eq!(status.code(), Some(8), "{report}");
+        assert_eq!(report["code"], "client_unavailable");
+        assert_eq!(report["retry_safe"], true);
+        assert_eq!(
+            report["next_commands"],
+            serde_json::json!(["azami worker status"])
+        );
+        assert_eq!(
+            report["diagnostic"]["reason"],
+            "member_observation_unavailable"
+        );
+        assert_eq!(report["diagnostic"]["observation_stage"], "local_herdr");
+        assert!(report["message"].as_str().unwrap().contains("local Herdr"));
+        assert!(trace.take().is_empty());
+    }
+    assert_eq!(history(&storage).await, before);
+    std::fs::remove_file(local_close).unwrap();
+
+    let wait_for_projection = async |present: bool| {
+        timeout(Duration::from_secs(18), async {
+            loop {
+                let view = operator.read_picker_view(Default::default()).await.unwrap();
+                if view
+                    .panes
+                    .iter()
+                    .any(|entry| entry.pane.pane_id == PANE && entry.binding_revision.is_some())
+                    == present
+                {
+                    break;
+                }
+                sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .unwrap();
+    };
+    wait_for_projection(true).await;
+    std::fs::write(&worker_delay, "").unwrap();
+    wait_for_projection(false).await;
+    for args in commands {
+        trace.take();
+        let (status, report) = fixture.invoke_from(binary, PANE, args, None, false).await;
+        assert_eq!(status.code(), Some(8), "{report}");
+        assert_eq!(report["code"], "client_unavailable");
+        assert_eq!(report["retry_safe"], true);
+        assert_eq!(
+            report["next_commands"],
+            serde_json::json!(["azami worker status"])
+        );
+        assert_eq!(
+            report["diagnostic"]["reason"],
+            "member_observation_unavailable"
+        );
+        assert_eq!(report["diagnostic"]["observation_stage"], "server_prepare");
+        assert!(
+            report["message"]
+                .as_str()
+                .unwrap()
+                .contains("while preparing")
+        );
+        let paths = trace.take();
+        assert!(
+            paths.len() > 1 && paths.iter().all(|path| *path == PREPARE_ENTRY),
+            "{paths:?}"
+        );
+    }
+    assert_eq!(history(&storage).await, before);
+    std::fs::remove_file(&worker_delay).unwrap();
+    wait_for_projection(true).await;
+
+    // Pause a prepared write while the same snapshot delay invalidates its proof.
+    std::fs::write(
+        fixture.directory.path().join("config/azami/config.toml"),
+        format!(
+            "version = 1\nserver_url = {:?}\n[client]\nunary_deadline_ms = 9500\n",
+            fixture.origin
+        ),
+    )
+    .unwrap();
+    trace.take();
+    let (arrived, resume) = trace.pause_execute();
+    {
+        let operation = fixture.invoke_from(binary, PANE, &create, None, false);
+        let mut operation = std::pin::pin!(operation);
+        tokio::select! {
+            early = &mut operation => panic!("write returned before Execute: {early:?}"),
+            reached = arrived => reached.unwrap(),
+        }
+        std::fs::write(&worker_delay, "").unwrap();
+        wait_for_projection(false).await;
+        resume.send(()).unwrap();
+        let (status, report) = operation.await;
+        assert_eq!(status.code(), Some(8), "{report}");
+        assert_eq!(report["code"], "client_unavailable");
+        assert_eq!(report["retry_safe"], true);
+        assert_eq!(
+            report["next_commands"],
+            serde_json::json!(["azami worker status"])
+        );
+        assert_eq!(
+            report["diagnostic"]["reason"],
+            "member_observation_unavailable"
+        );
+        assert_eq!(report["diagnostic"]["observation_stage"], "server_execute");
+        assert!(
+            report["message"]
+                .as_str()
+                .unwrap()
+                .contains("when executing")
+        );
+        assert_eq!(trace.take(), [PREPARE_ENTRY, EXECUTE_ENTRY]);
+    }
+    assert_eq!(history(&storage).await, before);
+    std::fs::remove_file(worker_delay).unwrap();
+    wait_for_projection(true).await;
+    for args in commands {
+        trace.take();
+        successful_member(&fixture, binary, PANE, args, None).await;
+        let paths = trace.take();
+        assert_eq!(
+            paths.iter().filter(|path| **path == EXECUTE_ENTRY).count(),
+            1,
+            "{args:?}: {paths:?}"
+        );
+    }
+    let after = history(&storage).await;
+    assert!(after.starts_with(&before));
+    let effects: Vec<_> = after[before.len()..]
+        .iter()
+        .filter_map(|event| {
+            let operation = match event.entry.event.transition {
+                azami_formation::RunTransition::IssueTask { .. } => "create",
+                azami_formation::RunTransition::CloseTask { .. } => "close",
+                _ => return None,
+            };
+            Some((operation, event.entry.command_id.as_deref()))
+        })
+        .collect();
+    assert_eq!(
+        effects,
+        [("create", Some(create_id)), ("close", Some(close_id))]
+    );
+
+    stop(&mut worker).await;
+    stop(&mut fixture.server).await;
+    local_herdr.abort();
+    herdr.abort();
+}
+
+#[tokio::test]
 async fn prepared_writes_refused_during_worker_disconnect_are_safe_to_retry() {
     let binary = Path::new(CURRENT);
     let (mut fixture, mut worker, herdr) = credential_fixture().await;
@@ -8902,6 +9171,13 @@ async fn prepared_writes_refused_during_worker_disconnect_are_safe_to_retry() {
         assert_eq!(
             refusal["diagnostic"]["reason"],
             "member_observation_unavailable"
+        );
+        assert_eq!(refusal["diagnostic"]["observation_stage"], "server_execute");
+        assert!(
+            refusal["message"]
+                .as_str()
+                .unwrap()
+                .contains("when executing")
         );
         assert_eq!(
             trace

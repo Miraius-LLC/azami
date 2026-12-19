@@ -330,7 +330,9 @@ fn member_verification_has_localized_value_free_guidance_and_parseable_commands(
             "socket を比べてください",
         ),
         (
-            Failure::MemberConnection(ClientError::MemberBinding(Stage::ObservationUnavailable)),
+            Failure::MemberConnection(ClientError::MemberBinding(Stage::ObservationUnavailable(
+                None,
+            ))),
             "member_observation_unavailable",
             "client_unavailable",
             8,
@@ -425,7 +427,9 @@ fn member_verification_has_localized_value_free_guidance_and_parseable_commands(
         assert_eq!(localized.exit_code, exit);
         let retry_safe = matches!(
             failure,
-            Failure::MemberConnection(ClientError::MemberBinding(Stage::ObservationUnavailable))
+            Failure::MemberConnection(ClientError::MemberBinding(Stage::ObservationUnavailable(
+                None
+            )))
         );
         assert_eq!(localized.retry_safe, retry_safe);
         let parsed = crate::Cli::try_parse_from(next.split_whitespace());
@@ -1074,7 +1078,7 @@ fn task_close_with_a_result_explains_the_active_input_lease_in_both_languages() 
 fn task_report_read_observation_timeout_keeps_the_retry_diagnostic() {
     let failure = crate::formation::TaskReportsArgs::read_failure(
         &Default::default(),
-        ClientError::MemberBinding(MemberBindingFailure::ObservationUnavailable),
+        ClientError::MemberBinding(MemberBindingFailure::ObservationUnavailable(None)),
     );
     let mut output = Vec::new();
     crate::write_json(&mut output, &failure.report()).unwrap();
@@ -1286,4 +1290,49 @@ fn input_lease_retry_notes_round_up_and_omit_elapsed_deadlines() {
         Some("あと約 5 秒待って、同じコマンドを再実行してください。"),
     );
     assert_eq!(input_lease_retry_note(1_000, now, Language::English), None);
+}
+
+#[test]
+fn temporary_member_observation_diagnostic_identifies_its_stage_in_both_languages() {
+    use azami_client::MemberObservationStage;
+
+    for (stage, english, japanese) in [
+        (
+            MemberObservationStage::LocalHerdr,
+            "local Herdr",
+            "ローカルの Herdr",
+        ),
+        (
+            MemberObservationStage::ServerPrepare,
+            "while preparing",
+            "準備する段階",
+        ),
+        (
+            MemberObservationStage::ServerExecute,
+            "when executing",
+            "実行する段階",
+        ),
+    ] {
+        let failure = Failure::MemberConnection(ClientError::MemberBinding(
+            MemberBindingFailure::ObservationUnavailable(Some(stage)),
+        ));
+        for (language, phrase) in [(Language::English, english), (Language::Japanese, japanese)] {
+            let report = failure.terminal_report(language);
+            assert!(report.to_string().contains(phrase), "{report}");
+            let json = serde_json::to_value(report).unwrap();
+            assert_eq!(json["code"], "client_unavailable");
+            assert_eq!(json["exit_code"], 8);
+            assert_eq!(json["retry_safe"], true);
+            assert_eq!(
+                json["next_commands"],
+                serde_json::json!(["azami worker status"])
+            );
+            assert_eq!(
+                json["diagnostic"]["reason"],
+                "member_observation_unavailable"
+            );
+            assert_eq!(json["diagnostic"]["observation_stage"], stage.as_str());
+            assert!(json["message"].as_str().unwrap().contains(phrase));
+        }
+    }
 }

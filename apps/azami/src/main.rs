@@ -2304,7 +2304,9 @@ async fn observe_member_connection(
         })?
         .map_err(|_| {
             Failure::MemberConnection(ClientError::MemberBinding(
-                MemberBindingFailure::ObservationUnavailable,
+                MemberBindingFailure::ObservationUnavailable(Some(
+                    azami_client::MemberObservationStage::LocalHerdr,
+                )),
             ))
         })?
         .ok_or_else(no_observation)?;
@@ -2334,15 +2336,14 @@ async fn observe_member_connection(
 fn member_host(
     settings: &ResolvedSettings<'_>,
 ) -> Result<azami_plugin_herdr::HerdrWorkerHost, Failure> {
-    let unavailable = || {
-        Failure::MemberConnection(ClientError::MemberBinding(
-            MemberBindingFailure::ObservationUnavailable,
-        ))
-    };
     let provider = if settings.worker_provider_socket.is_none() {
         let socket = azami_worker::hook_receipts::socket_path()
             .and_then(|path| azami_worker::hook_receipts::active_provider_socket(&path))
-            .map_err(|_| unavailable())?;
+            .map_err(|_| {
+                Failure::MemberConnection(ClientError::MemberBinding(
+                    MemberBindingFailure::ObservationUnavailable(None),
+                ))
+            })?;
         socket.map(azami_plugin_herdr::HerdrWorkerProvider::new)
     } else {
         None

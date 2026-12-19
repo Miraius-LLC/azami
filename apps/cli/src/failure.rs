@@ -1200,7 +1200,7 @@ impl Failure {
             }
             Self::MemberConnection(error @ ClientError::MemberBinding(stage)) => (
                 error.code(),
-                *stage == MemberBindingFailure::ObservationUnavailable,
+                matches!(stage, MemberBindingFailure::ObservationUnavailable(_)),
                 member_binding_guidance(*stage).2,
                 error.exit_code(),
             ),
@@ -1343,6 +1343,19 @@ impl Failure {
             Self::ServerListener { log_code } => *log_code,
             _ => code,
         };
+        let observation_stage = match self.member_binding_stage() {
+            Some(MemberBindingFailure::ObservationUnavailable(Some(stage))) => Some(stage.as_str()),
+            _ => None,
+        };
+        let mut message = self.message(code, language);
+        if let Some(stage) = observation_stage {
+            message.push(' ');
+            message.push_str(&crate::diagnostics::render(
+                language,
+                "cli-member-observation-stage",
+                &[("stage", MessageValue::Text(stage))],
+            ));
+        }
         FailureReport {
             actor: None,
             observed_progress: None,
@@ -1350,7 +1363,7 @@ impl Failure {
             failed_task_id: None,
             code,
             log_code,
-            message: self.message(code, language),
+            message,
             cause: match self {
                 Self::LedgerUnavailable { cause, .. } => Some(cause),
                 Self::ServerMigrationTimedOut { .. } => Some("startup_deadline_exceeded"),
@@ -1375,7 +1388,7 @@ impl Failure {
                     vec![detail.help.as_str(), next_command]
                 }
                 Self::MemberConnection(ClientError::MemberBinding(
-                    MemberBindingFailure::ObservationUnavailable,
+                    MemberBindingFailure::ObservationUnavailable(_),
                 )) => vec![next_command],
                 Self::MemberConnection(ClientError::MemberBinding(_))
                 | Self::MemberPreparationTimedOut { .. } => {
@@ -1406,7 +1419,11 @@ impl Failure {
                         (code == "client_member_credential_rejected")
                             .then_some(crate::DiagnosticReason::MemberBindingRejected)
                     })
-                    .map(crate::Diagnostic::credential),
+                    .map(|reason| {
+                        let mut diagnostic = crate::Diagnostic::credential(reason);
+                        diagnostic.observation_stage = observation_stage;
+                        diagnostic
+                    }),
             },
             setup: match self {
                 Self::SetupIncomplete { setup, .. } => Some(setup),
@@ -1968,7 +1985,7 @@ fn member_binding_guidance(
             "cli-member-observation-missing",
             "azami worker status",
         ),
-        Stage::ObservationUnavailable => (
+        Stage::ObservationUnavailable(_) => (
             Reason::MemberObservationUnavailable,
             "cli-member-observation-unavailable",
             "azami worker status",
