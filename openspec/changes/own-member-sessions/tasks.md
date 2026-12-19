@@ -166,12 +166,20 @@ Command range rows unchanged. The tool regression also checks that
 foreground loss suppresses a buffered reply while the lifetime channel
 stays open. The provider fixture made zero model calls.
 
-The Server regression runs six cases on each of SQLite and PostgreSQL.
-It tests withdrawal and replacement before the Node gate, after the
+On both SQLite and PostgreSQL, the Server regression also holds the
+assembled Task list immediately before the final Node gate. It checks
+that the assigned Task is in the buffered response, completes withdrawal
+or replacement, and verifies that Execute returns a typed refusal with
+no Task data. The Herdr fixture separately covers the case where the
+Server has already sent its response.
+
+The Server checks six Result cases on each backend. They test withdrawal
+and replacement before the Node gate, after the
 Report body, Event and Command range were staged. Both roll back all
 three. It pauses successful writes at COMMIT completion while the Node
 gate is held and verifies one original effect and rejection of later
-admission. With a lost acknowledgement, the authorized coordinator
+admission. The Task's Result Event sequence identifies both the stored
+body and the Command range. With a lost acknowledgement, the authorized coordinator
 finds the existing Report by its original Command ID in Task history,
 and the Ledger records no additional effect.
 

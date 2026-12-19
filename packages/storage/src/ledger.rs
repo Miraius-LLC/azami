@@ -3266,6 +3266,24 @@ impl Storage {
         read.finish(result).await
     }
 
+    /// Read the persisted body keyed by the Report Event sequence.
+    ///
+    /// # Errors
+    /// Returns a ledger read error.
+    #[cfg(feature = "test-fixtures")]
+    #[doc(hidden)]
+    pub async fn fixture_report_body_at(
+        &self,
+        run: &RunId,
+        sequence: i64,
+    ) -> Result<Option<String>, LedgerError> {
+        let mut read = self.begin_ledger_read().await?;
+        let result = report_content::read_bodies(read.connection(), run, &[sequence], i64::MIN)
+            .await
+            .map(|mut bodies| bodies.remove(&sequence));
+        read.finish(result).await
+    }
+
     async fn complete_with_guard<G: Send + 'static>(
         &self,
         transaction: LedgerWriteTx,
