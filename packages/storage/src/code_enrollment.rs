@@ -330,7 +330,18 @@ impl Storage {
         }
         .await;
         match result {
-            Ok(Ok(reply)) => {
+            Ok(Ok(reply)) => Ok(Ok(self.confirm_enrollment_write(tx, Ok(reply)).await?)),
+            other => tx.finish(other).await,
+        }
+    }
+
+    async fn confirm_enrollment_write<T>(
+        &self,
+        tx: LedgerWriteTx,
+        result: Result<T, LedgerError>,
+    ) -> Result<T, LedgerError> {
+        match result {
+            Ok(reply) => {
                 tx.commit_confirmed().await?;
                 #[cfg(feature = "test-fixtures")]
                 if self
@@ -339,7 +350,7 @@ impl Storage {
                 {
                     return Err(LedgerError::CommitUnknown);
                 }
-                Ok(Ok(reply))
+                Ok(reply)
             }
             result => tx.finish(result).await,
         }
@@ -360,7 +371,7 @@ impl Storage {
     pub async fn reset_enrollment_registry(&self, authority: &Digest) -> Result<bool, LedgerError> {
         let mut tx = self.begin_ledger_write().await?;
         let result = db::reset(&mut tx, authority).await;
-        tx.finish(result).await
+        self.confirm_enrollment_write(tx, result).await
     }
 
     pub async fn revoke_enrolled_client(
@@ -417,7 +428,7 @@ impl Storage {
             db::revoke_client(&mut tx, origin, expected_id).await
         }
         .await;
-        tx.finish(result).await
+        self.confirm_enrollment_write(tx, result).await
     }
 
     pub async fn authenticate_enrolled_client(

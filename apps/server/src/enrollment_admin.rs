@@ -475,7 +475,36 @@ mod tests {
                 worker: None,
             },
         );
-        let serve = endpoint.serve(admin, None, &storage, &workers, &phase, &active);
+        let code_key = [23; 32];
+        let candidate = [24; 32];
+        let proof = [25; 32];
+        storage
+            .configure_enrollment_registry(Some(&admin.bootstrap), None, Some(&code_key), false)
+            .await
+            .unwrap();
+        let registry = || enrollment::Registry {
+            origin,
+            source: "fixture",
+            code_key: &code_key,
+        };
+        let Ok(Reply::Started(started)) = storage
+            .code_enrollment(
+                registry(),
+                enrollment::Request::Start(enrollment::Start {
+                    id: "client-status-test",
+                    requester: proof,
+                    candidates: vec![(enrollment::Scope::Client, candidate)],
+                    label: None,
+                    replacement: None,
+                    current_worker: None,
+                }),
+            )
+            .await
+            .unwrap()
+        else {
+            panic!("expected a pending Client")
+        };
+        let serve = endpoint.serve(admin, Some(code_key), &storage, &workers, &phase, &active);
         let lookup = || Request::ClientStatus {
             credential_id: "credential:missing".into(),
         };
@@ -493,6 +522,61 @@ mod tests {
             assert!(matches!(
                 request(&config, lookup()).await.unwrap(),
                 Response::ClientStatus(ClientStatus::Unknown),
+            ));
+            let Response::Preview(preview) = request(
+                &config,
+                Request::Preview {
+                    code: started.code.unwrap(),
+                },
+            )
+            .await
+            .unwrap() else {
+                panic!("expected a Client preview")
+            };
+            assert!(matches!(request(&config, Request::Decide {
+                handle: preview.handle,
+                phrase: started.phrase,
+            }).await.unwrap(), Response::Attempt(attempt) if attempt.state == enrollment::State::Approved));
+            let Ok(Reply::Completed { attempt, .. }) = storage
+                .code_enrollment(
+                    registry(),
+                    enrollment::Request::Complete(
+                        enrollment::Proof {
+                            lookup: enrollment::Lookup::Attempt(&started.attempt.id),
+                            requester: Some(proof),
+                        },
+                        vec![(enrollment::Scope::Client, candidate)],
+                    ),
+                )
+                .await
+                .unwrap()
+            else {
+                panic!("expected a completed Client")
+            };
+            let id = &attempt.effects[0].credential_id;
+            let status = || Request::ClientStatus {
+                credential_id: id.clone(),
+            };
+            assert!(matches!(
+                request(&config, status()).await.unwrap(),
+                Response::ClientStatus(ClientStatus::Active)
+            ));
+            storage.lose_next_prepared_commit_acknowledgement();
+            assert!(matches!(
+                storage
+                    .revoke_own_enrolled_client(origin, id, &candidate)
+                    .await,
+                Err(LedgerError::CommitUnknown)
+            ));
+            assert!(
+                !storage
+                    .authenticate_enrolled_client(origin, &candidate)
+                    .await
+                    .unwrap()
+            );
+            assert!(matches!(
+                request(&config, status()).await.unwrap(),
+                Response::ClientStatus(ClientStatus::Revoked)
             ));
             phase.send_replace(ServerPhase::Draining);
             assert!(matches!(

@@ -255,6 +255,16 @@ async fn run_invocation(
                 | Command::HookReceipt
         ))
     );
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    let writes_result = writes_result
+        || matches!(
+            invocation.command,
+            Ok(Some(Command::Server {
+                action: ServerCommand::Admin { .. },
+                ..
+            }))
+        );
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     let service_result = matches!(
         &invocation.command,
