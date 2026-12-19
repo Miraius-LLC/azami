@@ -5,8 +5,7 @@
 At the v0.0.3 cutover, startup and explicit migration SHALL classify the
 effective destination under its migration lock before any schema, data,
 or history changes. They SHALL initialize an empty destination, reopen a
-matching baseline, or refuse it. PostgreSQL SHALL pin the effective
-database and schema for inspection and writes.
+matching baseline, or refuse it. A matching database SHALL satisfy the startup structure and seed checks.
 
 #### Scenario: Initialize an empty Ledger
 
@@ -28,11 +27,42 @@ database and schema for inspection and writes.
 - **AND** the diagnostic for a previous Ledger directs the operator to its previous build for access and a separate empty destination for initialization
 - **AND** SQLite may perform normal journal recovery
 
-#### Scenario: Refuse a PostgreSQL schema mismatch
+#### Scenario: Refuse a matching history with damaged structure or seeds
 
-- **WHEN** the intended PostgreSQL schema cannot be resolved or pinned, or the selected target is unsuitable and another schema contains matching table names
-- **THEN** the Server refuses without using the other schema's history or objects
-- **AND** neither schema changes
+- **WHEN** the baseline history matches but a required relation, column, key, index, or constraint is missing or invalid
+- **THEN** startup and explicit migration refuse without changing schema, rows, history, or sequence state
+- **AND** both verify the Ledger Event and command-result tables, Event sequence allocation, and the Team name projection table and enabled triggers
+- **AND** PostgreSQL verifies that the Event trigger invokes the expected function in the fixed schema and that the function's Ledger references stay there
+- **AND** both verify the enrollment control singleton with key `1` and the global Message usage row with key `('', '')`, including their fixed keys and valid constraints
+- **AND** legitimate changes to enrollment state or allocated Message bytes satisfy the seed checks
+
+### Requirement: Keep PostgreSQL operations in the selected Ledger schema
+
+The Server SHALL select one PostgreSQL database and schema from its
+effective deployment connection settings. Every migration, runtime pool
+connection, reconnection, and Ledger trigger SHALL use that target.
+An absent, inaccessible, or ambiguous target SHALL fail closed without
+falling back to a later schema.
+
+#### Scenario: Reject a missing explicitly selected schema
+
+- **WHEN** the selected schema is absent or invisible and a later search-path entry contains a valid Ledger
+- **THEN** startup and explicit migration refuse the configured destination without using the later Ledger
+- **AND** both schemas retain their schema objects, rows, history, and sequence state
+
+#### Scenario: Ignore temporary and secondary history shadows
+
+- **WHEN** a temporary schema and a secondary schema contain migration history tables with the same name as the selected Ledger history
+- **THEN** the locked classification uses only the selected schema's objects and history
+- **AND** a selected schema with Ledger objects but missing its own history is refused
+- **AND** neither shadow influences classification or receives Ledger changes
+
+#### Scenario: Use the same schema on a new runtime connection
+
+- **WHEN** a runtime pool creates or reconnects a connection after the successful startup check
+- **THEN** Task writes and Team name reservation and release use the original fixed target
+- **AND** an unverified connection cannot execute a Ledger operation
+- **AND** schema objects, rows, history, and sequence state in any secondary schema remain unchanged
 
 ### Requirement: Bound startup while initializing the baseline
 
@@ -54,24 +84,58 @@ same destination checks without the startup deadline.
 - **AND** if a transaction is open and commit has not begun, it awaits rollback and leaves no partial baseline
 - **AND** once commit or rollback starts, the Server waits for its result outside the startup deadline
 
+#### Scenario: Reconcile a lost initialization commit result
+
+- **WHEN** the result of initialization COMMIT is unknown
+- **THEN** the Server checks the same destination on a fresh connection under the migration lock
+- **AND** a complete committed baseline is verified and reopened, an empty destination may be initialized within the applicable budget, and any other state is refused
+
 #### Scenario: The PostgreSQL estimate exceeds the remaining time
 
 - **WHEN** the otherwise permitted PostgreSQL baseline exceeds the existing startup estimate check
 - **THEN** the Server reports `ledger_migration_timeout` with cause `startup_budget_insufficient` and stays unready
 - **AND** it leaves the destination unchanged
 
-### Requirement: Preserve replay on the new Ledger
+## MODIFIED Requirements
 
-The new baseline SHALL preserve recorded-command recovery for the same
-authorized actor and intent. A recorded Command ID with a missing result
-range SHALL be refused before another mutation.
+### Requirement: Make lifecycle commands safe to retry
 
-#### Scenario: Retry a recorded command after restarting
+Both adapters SHALL validate ordered Events against lifecycle replay.
+On a baseline Ledger, keyed writers SHALL commit Events and their result
+range in the same transaction. A Command ID identifies one intent across
+the deployment, including the Team, ordered transitions, and actor's
+Member and Role. Event IDs, timestamps, sessions, Nodes, and causation IDs
+record the original delivery and MAY differ on retry.
 
-- **WHEN** the original actor retries a committed Command ID with the original intent after reopening the baseline
-- **THEN** the saved outcome is returned and the Event count stays unchanged
+#### Scenario: Retry a committed command
 
-#### Scenario: Refuse an unsafe retry
+- **WHEN** the original actor retries the same intent, including after later lifecycle changes or with different Event IDs
+- **THEN** the adapter returns the original outcome and Command range, including Team state through the last recorded Event
+- **AND** replay decodes the original Events using their stored version
+- **AND** it creates no duplicate Task or Report
+- **AND** an eligible Task reoffer follows the existing admission and observation requirements independently of the recorded command result
 
-- **WHEN** a retry changes the actor or intent, or its recorded Command ID is missing the result range
-- **THEN** the Server refuses and the Event count stays unchanged
+#### Scenario: Reuse a command ID for different work
+
+- **WHEN** the retry changes the Team, actor, or ordered transitions for an existing Command ID
+- **THEN** the adapter returns `ledger_command_conflict` and writes nothing
+
+#### Scenario: Fail to commit a multi-event command
+
+- **WHEN** validation or persistence fails for any Event in a command
+- **THEN** neither the range nor any Event from the attempt commits
+
+#### Scenario: Refuse a recorded baseline Command ID without a range
+
+- **WHEN** a v0.0.3 baseline Ledger records a Command ID on Events but lacks its result range
+- **THEN** the adapter refuses the retry without adding an Event or treating the ID as unused
+
+#### Scenario: Retry a command stored before batch results
+
+- **WHEN** a pre-baseline Ledger handled by its matching build contains exactly one older Event with the Command ID
+- **THEN** a matching retry returns its sequence and the Team state through that Event
+
+#### Scenario: Reject an ambiguous legacy command ID
+
+- **WHEN** a pre-baseline Command ID appears on multiple older Events without a batch boundary
+- **THEN** the adapter returns `ledger_command_conflict` and writes nothing

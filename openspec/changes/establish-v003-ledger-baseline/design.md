@@ -41,14 +41,37 @@ Freeze the baseline before keeping the first database created with it.
 ### Classify under the lock
 
 Use the storage adapters' migration and writer locks. SQLite inspects
-its database after `BEGIN IMMEDIATE`. PostgreSQL resolves the effective
-database and schema using the deployment's connection settings and keeps
-that target on the locked migration connection. Use qualified catalog
-and history reads or isolate name resolution to that schema for SQLx
-operations. Confirm the same target for inspection, history, and DDL
-inside the lock. Reject a missing or ambiguous target, and prevent a
-temporary or secondary schema from satisfying its object or history
-checks. This also applies to explicit migration.
+its database after `BEGIN IMMEDIATE`. PostgreSQL applies locked
+classification after it has bound the connection to the deployment
+target. Explicit migration goes through the same checks.
+
+### Bind the PostgreSQL deployment target once
+
+Resolve the database from the effective PostgreSQL connection options,
+including the driver's normal database default, and verify it on the
+connected server with `current_database()`. For a configured
+`search_path`, take its first declared application schema before name
+resolution removes missing or inaccessible entries. Resolve a leading
+`"$user"` to the connected role. Use `public` when the path is the
+unconfigured PostgreSQL default. Reject an empty, ambiguous, system or
+temporary target, or a selected namespace that does not exist or is
+inaccessible to the configured role. Later entries cannot substitute for
+it even when they contain a usable Ledger. `current_schema()` alone
+cannot distinguish a missing first entry from successful selection of a
+later one. Use the existing PostgreSQL connection settings for selection.
+
+Verify the database and selected namespace on every new pool connection
+before exposing it to runtime SQL, including replacement connections.
+Use the same pool construction boundary for startup, explicit migration,
+and runtime. Bind catalog checks and relation references to the selected
+namespace. Where SQLx uses unqualified history names, isolate lookup and
+creation to the fixed namespace and prevent temporary or secondary
+objects from resolving as Ledger tables. Use qualified permanent
+references or pin equivalent resolution for runtime SQL, including
+sequences. Bind the Team name projection trigger to the function in the
+selected namespace and the function's Ledger references to that same
+namespace independently of the caller's session path. A connection that
+fails verification cannot perform Ledger reads or writes.
 
 | Locked state | Action |
 |---|---|
@@ -61,7 +84,13 @@ Ledger, direct the operator to open it with its original build and point
 the new build at a separate empty database. Keep distinct diagnostics for
 a bad target, bad history, and a startup timeout. The successful
 history record and required objects are the existing-database checks.
-Compare the complete schema in the acceptance suite.
+The required structure and fixed seed keys are listed in the spec.
+Compare the complete schema and initial values in the acceptance suite.
+The baseline omits `azami_ledger_compatibility.minimum_generation` and
+its old compatibility table. Exclude that table from equivalence with
+the preceding chain. Keep the Event registry and Reader lease tables
+and behavior. In-use enrollment state and the Message usage byte count
+can legitimately differ from their initial values.
 
 ### Keep the startup deadline and replay boundary
 
@@ -69,8 +98,14 @@ The SQLite fresh path already uses the remaining absolute time after
 waiting for the lock. Keep the same deadline through checks and DDL and
 remove the combined migration estimate and SQLite exception needed by the
 old chain. A deadline reached before commit leads to an awaited rollback.
-An already-started commit or rollback runs to its result. Readiness
-follows successful initialization and existing Server admission.
+An already-started commit or rollback runs to its result. A lost commit
+acknowledgment leaves initialization unresolved. Close the uncertain
+connection, then classify the same target under its migration lock on
+a new connection within the applicable deadline or on the next
+invocation. A complete baseline establishes commit. An empty target can
+still be initialized under the normal rules. Refuse any other state
+without writing. Readiness follows verified initialization and existing
+Server admission.
 
 Keep the PostgreSQL startup estimate check for its single baseline and
 its existing lock and statement timeout handling. Preserve the current
@@ -78,8 +113,12 @@ pre-admission rejection behavior. Treat a deadline before commit as a
 rollback on both adapters. Explicit migration uses the same locked
 classification and atomicity.
 
-Keep the Command result range and actor/intent checks. On the new
-baseline a recorded ID with a missing range is a refusal. A range lookup
+Keep the Command result range, actor/intent checks and original outcome.
+Audit current keyed writers on both adapters so their Events and range
+commit atomically. On the new baseline a recorded ID with a missing
+range is a refusal. The single-Event fallback applies only to the
+pre-baseline Ledger with its matching build. Verify an existing eligible
+Task reoffer separately from exact-ID command recovery. A range lookup
 miss must be distinguished from an unused ID before any new write. The
 normal exact-ID reconciliation path stays in use. Preserve the supported
 Worker modes, including Windows generation-only and Worker connections
@@ -105,23 +144,38 @@ for a Worker capability that its mode legitimately omits.
 Mainline integration and daily deployment are separate decisions.
 Prepare matching artifacts and verify them on isolated SQLite and
 PostgreSQL destinations. Keep the daily Server on its original build
-and Ledger until the maintainer approves the cutover window and
-destination.
+and Ledger until the maintainer approves the cutover window, effective
+destination, and rollback point.
 
-1. Use the original deployment to settle uncertain Commands and
-   Deliveries with their original IDs. Pause new work and stop the
-   Workers, Server, and automatic restarts.
-2. Preserve the original build, configuration, effective origin, and
-   Ledger as a unit. Take a consistent backup and verify a restore
-   against that build in isolation. Preserve the matching local service
-   and registration context for rollback.
+1. Stop new writes. Use the original deployment and original IDs to
+   settle uncertain Commands and Deliveries. Verify the old Workers,
+   Server, and automatic restarts have stopped.
+2. Preserve the old build, effective settings and origin, credential and
+   enrollment context, and Ledger as one unit. Restore its backup into
+   an isolated destination and read its history with the original build.
 3. Select a separate empty database or SQLite file using the existing
    [cutover guide](../../../docs/operations/upgrade-v0-0-3.md). Verify
-   the effective target and start the matching Server, Workers, and CLI.
-   Check readiness and required Node connections. Register and seat the
-   intended participants, then verify a Task through Result and a
-   Message before resuming work.
-4. To roll back, pause the new writers and retain the new Ledger
-   separately. Restore the original build, database and configuration,
-   then verify readiness and reconnect the original clients. Writes in
-   the two Ledgers stay with their own deployment.
+   the effective target and bring the matching Server to Ready. Verify
+   an authenticated Operator read before registering and connecting the
+   new Workers and clients.
+4. Verify seating, a Task through Result, and a Message on the new
+   deployment. Resume writes after these checks pass. Old IDs and
+   unresolved Deliveries remain with their original deployment.
+5. To roll back, stop the new writers and automatic restarts and verify
+   that they have stopped. Preserve the new Ledger separately. Restore
+   the original build, database, effective settings, and credential and
+   enrollment context. Verify readiness and reconnect the original
+   clients. Writes in the two Ledgers stay with their own deployment.
+
+### Apply and archive the specifications
+
+The preceding startup guard's ordinary additive admission and SQLite
+combined-bound exception apply only to the old chain. For a v0.0.3
+baseline build, this change governs startup and explicit migration. Merge
+the scope clarification to the startup guard first or with this change.
+Archive the implemented startup guard and apply its qualified delta
+before archiving the baseline change. Apply the baseline requirements
+and its replay amendment to the consolidated Run Ledger spec together
+after implementation and validation. This sequence keeps both historical
+and current behavior explicit without tying mainline to the operational
+cutover date.
