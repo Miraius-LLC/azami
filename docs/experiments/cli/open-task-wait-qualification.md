@@ -86,6 +86,18 @@ The compiled fixture SHA-256 is
 The CLI SHA-256 is
 `36e527b29e81f9b688bb38b3fa07e282d26de7c64dc8ff2165b0ad91dec6bd4e`.
 
+### Instrumentation correction before the restarted matrix
+
+The first matrix stopped in the explicit idle warm-up with exit 101.
+The Report body was correct, but the counter tried to tag the enclosing
+RPC span from inside the handler and missed the writer marker. No
+timing sample was emitted. Move the marker to explicit handler spans
+and exclude their SQL through the tracing scope. Keep the workload,
+pair order, budget and criteria. The restarted matrix uses fixture
+SHA-256 `d225963a0d66089e4d920acb7aab29a458eaee653687300e83157eb8ebdb030e`
+and CLI SHA-256
+`a3668d2653d021baee88a9504c05e991180ed947c0d8054ae36066f021048ce3`.
+
 ## Results
 
 Measurement pending.
