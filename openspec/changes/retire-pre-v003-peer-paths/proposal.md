@@ -11,13 +11,14 @@ recorded evidence.
   and explicit Task waits on Unix (E1–E3). Keep current independent
   Operator and non-Unix paths and the existing retired RPC responses.
 - **BREAKING** Require the current Team member overview on full status
-  reads that use it (F). Preserve limited views and recipient-only
-  lookups.
+  reads that use it (F). Preserve limited views, recipient-only lookups,
+  and Operator Team name resolution.
 - **BREAKING** Reject the old supplied seating intent before a write
   (G). Preserve replay of current requests and stored intent digests.
 - **BREAKING** Require the current fenced offer and related Delivery
-  capabilities for native input (H1–H3). Keep observation-only and
-  manual operation available under their current restrictions.
+  capabilities for native input (H1–H3). Keep the existing Receipt stream,
+  observation, heartbeat, and manual operation available within their
+  current authority.
 - Stop emitting weaker Delivery records solely to keep an old Ledger
   reader active (K). Keep current event gates and decoding of records
   already written to the v0.0.3 baseline.

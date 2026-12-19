@@ -36,12 +36,18 @@
   fixture before removing old full-status success. Preserve the opaque
   ID, deferral, abandonment, and late Receipt assertions in terminal and
   JSON output and assert their omission from limited views where required.
-- [ ] 4.2 Test full-status incompatibility for both unadvertised support
-  and an advertised but omitted overview. Keep positive recipient-only
-  and limited-view fixtures, including missing and stale observations
-  and a closed Team. Check that status continues to honor the selected
-  actor and Team. Keep Member authentication discovery in the
-  code-enrollment change.
+- [ ] 4.2 Test matching-build Unix seated Team and Member full status
+  through Prepare/Execute without a separate overview capability in
+  Prepare or an added Handshake. Assert typed incompatibility when the
+  Execute result omits the overview. Keep limited visibility, missing
+  and stale observations, closed Team, and actor/Team scope covered.
+- [ ] 4.3 Test matching-build non-Unix seated full status and Operator
+  full status separately. In each independent path, assert typed
+  incompatibility for missing Handshake capability and for an omitted
+  overview field despite advertisement. Test recipient-only status
+  with only the recipient field and valid and mismatched Operator Team
+  name-to-ID replies without an overview. Keep Member authentication
+  discovery in the code-enrollment change.
 
 ## 5. Seating intent (G)
 
@@ -54,32 +60,52 @@
 
 ## 6. Native capability negotiation (H1)
 
-- [ ] 6.1 Replace the old handshake fixture with a current message missing
-  a required capability. Keep wire-decoding and authenticated Server
-  refusal assertions separate. Keep generation-only, missing observation,
-  and reconnect with the original Receipt ID covered.
-- [ ] 6.2 Check each native route's current capability set at negotiate and
-  Subscribe. Verify missing required support in either direction refuses
-  native input before offer or input. Test same-version generation-only
-  Windows, observation-only or missing observation, manual seating, and
-  absent provider without input permission.
+- [ ] 6.1 After the handshake fixture replacement (C), keep the wire
+  decode tests separate from authenticated Server router coverage.
+  Move the shared C/H1 router fixtures on SQLite and PostgreSQL from
+  pairing to current enrollment before code-enrollment stage 3 removes
+  pairing. Match the positive and negative assertions before and after
+  switching fixture credentials.
+- [ ] 6.2 Check the common Subscribe against the authenticated Node and
+  current generation with existing readiness rules. Check the
+  negotiated capabilities for each actual native input route before
+  reservation or dispatch, including Receipt capability for routes that
+  Bind. Test matching native success and each required capability
+  missing in either direction. On the Server, assert typed refusal or
+  reasoned deferral, zero new native reservations and input-capable
+  offers for the refused route, and an otherwise usable common stream.
+- [ ] 6.3 Use one fixture to reconnect an authenticated Unix Worker
+  without native input capability and forward a late Receipt with its
+  original command ID. Assert that the Receipt is recorded for the
+  original attempt and that new fenced reservations, input-capable
+  offers, and input permissions are all zero. Exercise the Unix
+  observation-only and no-observation Subscribe paths and confirm
+  heartbeat and applicable observation still work. Keep Windows
+  generation-only without Subscribe, manual seating, and provider-absent
+  cases covered.
 
 ## 7. Fenced offers (H2)
 
-- [ ] 7.1 After H1, replace native unfenced-success assertions with
-  refusal before input. Verify fenced first offer and reoffer across
-  generations, no input before recorded admission, a valid late Receipt,
-  and no duplicate input for unknown outcome. Cover the closed-Task
-  reservation and manual continuation.
+- [ ] 7.1 After H1, inject an unfenced offer at the Worker boundary and
+  assert zero Bind and BeginDeliveryInput calls, zero Ledger admissions,
+  and zero provider dispatches. Distinguish this fixture from the H1
+  Server test that prevents reserving or sending the offer.
+- [ ] 7.2 Verify a matching fenced first offer and reoffer across
+  generations, no provider dispatch before committed admission, a
+  valid late Receipt on the original attempt, and no duplicate input
+  for unknown outcome. Cover the closed-Task reservation and manual
+  continuation before removing the old success assertions.
 
 ## 8. Recovery, cancellation, and size (H3)
 
 - [ ] 8.1 After H1, verify native recovery, cancellation, and oversized
   behavior in a separate implementation branch from H2. Replace
   old-capability success tests with refusal where support is required.
-  Test current destinations, reasoned deferral, oversized payload,
-  reoffer, and a correlated late Receipt. Keep current simple deferral
-  readable and test manual and missing-observation cases.
+  For missing route capability, assert no new native reservation,
+  input-capable offer, or admission for the affected route. Test current
+  destinations, reasoned deferral, oversized payload, reoffer, and a
+  correlated late Receipt. Keep current simple deferral readable and
+  test manual and missing-observation cases.
 
 ## 9. Ledger writers (K)
 
