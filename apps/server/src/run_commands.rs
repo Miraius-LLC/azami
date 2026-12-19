@@ -2156,6 +2156,14 @@ pub(crate) mod tests {
             Some(run.0.as_str())
         );
         assert!(view.seating.is_set());
+        assert!(
+            !view
+                .seating
+                .seats
+                .iter()
+                .any(|seat| seat.role_id == "reviewer")
+        );
+        assert!(view.seating.role_ids.iter().any(|role| role == "reviewer"));
 
         let committed = storage.read_run_events(&run).await.unwrap();
         let wrong_actor = seat_request_as(request_to_vacate.clone(), "fixture-worker")
@@ -2190,13 +2198,15 @@ pub(crate) mod tests {
                 .status()
                 .is_success()
         );
-        assert!(
-            lookup(current_intent, "fixture-operator")
-                .await
-                .unwrap()
-                .status()
-                .is_success()
+        let replay = lookup(current_intent, "fixture-operator").await.unwrap();
+        assert!(replay.status().is_success());
+        let replay: ReadPickerViewResponse =
+            connectrpc::codec::decode_proto(&replay.bytes().await.unwrap()).unwrap();
+        assert_eq!(
+            replay.committed_seating_run_id.as_deref(),
+            Some(run.0.as_str())
         );
+        assert_eq!(replay.seating, view.seating);
         assert_eq!(storage.read_run_events(&run).await.unwrap(), committed);
 
         for _ in 0..2 {
