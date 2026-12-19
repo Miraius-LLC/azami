@@ -11,7 +11,8 @@ both launches and the Team still has work in progress.
 
 - Add `azami member reconnect` for a fresh foreground Claude Code
   conversation in the same live Herdr pane. Use the enrolled Worker to
-  verify both launches and confirm that the old process generation ended.
+  verify the new caller and confirm that all matching old launches in
+  its retained history ended.
 - Apply the same rules to a coordinator and every other Member. Preserve
   the Member, Role, work and Messages. Carry forward eligible pending
   Delivery through the shared placement write.

@@ -30,7 +30,7 @@ handles same-process Claude continuation.
 
 | Form | Implication |
 | --- | --- |
-| `azami member reconnect` | Clearly requests self-recovery from the current conversation. The CLI derives the old Member and new destination from verified evidence. |
+| `azami member reconnect` | Requests self-recovery and uses verified evidence to select the seat. |
 | `azami member rebind` with no arguments | Has the same number of words and avoids a new subcommand. Omitting a previously required Member would switch from an authorized caller managing a specified Member to a verified unseated caller claiming its own seat. Preview already uses an omitted target. |
 
 Use `azami member reconnect [--team TEAM-ID]`. The standalone name
@@ -43,33 +43,40 @@ distinct intent even when it uses the rebind writer.
 
 ### Prove the caller and the previous process exit locally
 
-On a same-UID local connection, get the CLI's PID from the kernel and
-capture its process generation and ancestry while the peer is live.
-Resolve the canonical Herdr pane and its foreground Claude process
-independently and require the exact process generation in that ancestry.
-Correlate Claude's current native ID with its per-PID registration and
-current binding. Where a CLI process exposes a session marker, require
-agreement. The continuation hook's marker belongs to a hook invocation.
-A normal CLI command needs to work through verified ancestry and
-registration when the shell child lacks that marker. Never derive a
-binding from a caller-supplied UUID or display label. Native Delivery
-keeps its existing live socket verification.
+Capture the same-UID CLI peer's kernel PID, process generation and
+ancestry while the local connection is live. For each Herdr foreground
+read, pair the canonical pane and foreground response with the kernel
+peer UID, PID and start identity from that same connection. If a check
+requires more than one read, every response must have the same peer
+generation. Mixing responses across a restart or live handoff could
+authorize a different pane with a restored ID.
+
+Require the exact foreground Claude process generation in the caller's
+ancestry. Match its current binding to its per-PID registration. Require
+a caller session marker to agree when present. Without a marker, accept
+only one matching registration for the current foreground Claude.
+Immediately before sending the claim, recheck the same Herdr peer and
+pane, Claude process generation and its binding. Refuse a changed
+binding, including a conversation switch within the same Claude process.
+Native Delivery keeps its existing live socket verification.
 [Caller ancestry](../../../plugins/herdr/src/worker.rs#L553),
 [Claude runtime observation](../../../plugins/herdr/src/worker.rs#L1113),
-[existing hook qualification](../../../plugins/herdr/src/worker.rs#L1073).
-
-Use the existing bounded Claude launch history. Record the OS user and
-kernel-verified Herdr peer process generation with the old Node,
-canonical pane and binding. Compare that stamp against the current
-Herdr socket peer, using PID and start identity. Observations across a
-server restart or handoff do not qualify, even if Herdr restores the
-same pane ID. If the provider cannot establish the same running server
-instance through the check, report unknown. A PID or a socket path
-alone could match an unrelated pane that inherited its public ID.
-Herdr 0.9.5 allocates IDs within a running workspace and can restore
-them from a snapshot. [Pane numbering](https://github.com/herdrdev/herdr/blob/v0.9.5/src/workspace.rs#L1143-L1150),
-[restored pane IDs](https://github.com/herdrdev/herdr/blob/v0.9.5/src/persist/restore.rs#L327-L350),
 [Herdr peer check](../../../plugins/herdr/src/observation.rs#L891).
+
+Store the old foreground observation and its original Herdr peer stamp
+together in the existing bounded Claude launch history. Never attach a
+current peer stamp to an earlier observation. Match the old seat's Node,
+OS user, Herdr instance, canonical pane and binding in the current
+authenticated Worker's local history. Require at least one matching launch and positive exit for every match. Checking only the newest launch
+could displace an older live Claude that used the same binding.
+
+A Server reconnect can use the same Worker process's retained history.
+The Server needs the old Ledger placement and the new connection's
+current revision. It does not require an old observation on either
+Server connection. If the old observation is absent after Worker
+replacement, eviction, or a first upgrade after Claude has exited, it
+cannot be reconstructed for the claim.
+[Bounded launch history](../../../plugins/herdr/src/observation.rs#L34).
 
 | Old process result | Meaning |
 | --- | --- |
@@ -84,63 +91,49 @@ registration, absent pane in a projection, or failed socket connect
 must never count as an exit. An exit hook can inform observation but
 cannot prove the process stopped. This prevents both transient errors
 and a live displaced background Claude from causing a move.
-[Bounded launch history](../../../plugins/herdr/src/observation.rs#L34),
-[process identity](../../../plugins/herdr/src/worker.rs#L883).
+[Process identity](../../../plugins/herdr/src/worker.rs#L883).
 
 ### Fence once and reconcile the original write
 
-Use the enrolled Worker's authenticated channel to submit a dedicated
-reconnect intent from that verified local request. Resolve the possible
-active placements by their old binding on that Node and target, using
-only retained matching launch evidence. Pin exactly one old placement
-Event, Team, Member, new verified binding and observation revision,
-Worker generation and Command ID. Both caller and foreground generation
-must still match when the Worker sends the claim. Reuse the observation
-guard and recheck enrollment, generation, placement and revision at
-commit. No client field can select an arbitrary source or destination.
-The enrolled Worker supplies runtime facts only for its own Node.
+Give reconnect one dedicated authorization entry to the shared rebind
+writer. An authenticated Worker submits the verified local claim for
+exactly one seat on its own Node and canonical pane. The writer checks
+that the source and destination have that same Node and pane. Pin the
+old placement Event, Team, Member, destination binding and observation
+revision, current Worker connection generation, and Command ID. Use the
+existing observation guard through commit. A change of placement,
+revision, enrollment or current connection invalidates the write.
 
-Use the shared rebind writer. One commit records the transfer and
-fences old Member proofs and new input admission on the old placement.
-Keep the same Member, Role, Tasks, Reports and retained Messages. For
-Tasks reuse the existing definitive non-submission rules. For an
-eligible pending unexpired Message notice, advance the existing row
-and preserve its deadline, slot and retry budget. Keep earlier admission records and late Receipts on their original
-Delivery. Only the existing proof of non-submission can qualify a Task
-after earlier admission. Possible input is never replayed. This avoids giving the replacement a second copy of an
-instruction the old conversation may have acted on.
+Keep the Member, Role, Tasks, Reports and retained Messages. Enable the
+existing notice handoff for this same-pane write. Advance only pending,
+unexpired, unadmitted notices whose Message body is retained, preserving
+the original deadline, slot and retry budget. A Task after admission
+qualifies only with definitive non-submission for that exact admission.
+Fence old Member proofs and new input admission in the same commit.
+Keep prior admissions, possible input and late Receipts on their
+original Delivery.
 [Shared writer](../../../packages/storage/src/ledger/rebind.rs#L517).
 
-Generate a Command ID before dispatch and include it in the write
-outcome and any uncertain result. Use the original ID for a read-only
-`azami member reconnect --command-id COMMAND-ID` lookup. The Server
-returns only a reconnect outcome for the verified destination caller,
-bound to the original Team, intent and placement result. A matching
-ID alone confers no access. Reuse the existing command record and
-lookup semantics. A result that cannot be confirmed conveys no license
-to replay the write. Lookup creates no placement or notice. A lookup
-still requires current caller proof and must not transfer authority
-back to a retired session. The operator's explicit rebind, reference
-and reconciliation stay under owner authority.
-[Continuation write and lookup](../../../packages/storage/src/ledger/continuation.rs),
-[owner recovery contract](../recover-coordinator-seat/specs/coordinator-seat-recovery/spec.md).
+The CLI creates the Command ID before sending the local request and
+includes it in the request, outcome and uncertain-result diagnostic,
+including loss of the Worker-to-CLI reply. Store reconnect as a distinct
+intent in the existing Command record. For read-only
+`azami member reconnect --command-id COMMAND-ID`, authenticate the
+current caller against the recorded successor's current placement Event
+and destination. Neither the old launch history nor the original Worker
+connection generation is required for lookup. The ID gives no access
+to another caller's outcome or another intent. Lookup creates no
+placement or notice.
+[Command record and lookup](../../../packages/storage/src/ledger/continuation.rs).
 
 ### Return the reason and the next action
 
-Use the existing typed CLI failure contract in English and Japanese,
-with the same codes, retry guidance and outcomes in JSON. For a new
-native binding that is still becoming observable, say what evidence
-is missing and when retrying reconnect is appropriate. If the old
-process is alive, ask the user to exit it before retrying. If more
-than one Team qualifies, list those Team IDs and show the filtered
-invocation. If evidence is lost or the route is outside scope, explain
-that waiting will not recreate the original observation and direct the
-caller to the existing coordinator rebind for another Member or the
-owner recovery instructions for a coordinator. When the write outcome
-is uncertain, show the Command ID lookup. A refusal neither switches
-identity nor starts a new Team.
-[CLI failures](../../specs/cli-failures/spec.md),
-[manual recovery commands](../../../docs/seated-run-commands.md).
+Use the existing typed CLI failure contract in English and Japanese.
+The [reconnect scenarios](specs/coordinator-seat-recovery/spec.md)
+define the next action for each refusal and for an uncertain reply.
+Use the existing [manual recovery commands](../../../docs/seated-run-commands.md)
+when the required proof is unavailable.
+[CLI failures](../../specs/cli-failures/spec.md).
 
 ## Risks / Trade-offs
 

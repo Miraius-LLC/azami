@@ -38,10 +38,10 @@ replacement binding on the same enrolled Node and target.
 - **THEN** the read-only result reports the recorded placement outcome if present
 - **AND** it creates neither another placement nor a notice
 
-### Requirement: Verify recovery independently of terminal presentation
+### Requirement: Verify owner rebind without requiring Herdr
 
-Recovery SHALL use the enrolled Worker's opaque target and current
-session binding without depending on Herdr. A replacement SHALL gain
+Owner rebind SHALL verify the Worker's opaque target and current
+session binding without requiring Herdr. A replacement SHALL gain
 Member authority and native Delivery only when its provider can
 verify that binding and resolve the caller to it.
 

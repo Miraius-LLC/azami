@@ -2,17 +2,17 @@
 
 ## 1. Verify local caller and exit evidence
 
-- [ ] 1.1 Reuse local peer credentials and Herdr foreground resolution for an explicit CLI request. Verify the caller against the current Claude registration after a bare restart using existing binaries where possible. Keep native Delivery qualification independent.
-- [ ] 1.2 Record the OS user and Herdr peer generation in the existing bounded launch history. Classify old process state as alive, ended or unknown on macOS and Linux. Test positive absence, PID reuse, live foreground and background processes, and ambiguous OS queries.
-- [ ] 1.3 Check that different panes, reused display IDs on a new Herdr instance, live handoff, lost Worker history and unsupported providers fail without moving a seat.
+- [ ] 1.1 Capture the canonical pane and foreground with the Herdr kernel peer stamp from the same connection. Store the original stamp in the bounded history. Reject a Herdr swap between reads even when the pane ID matches.
+- [ ] 1.2 Verify local CLI ancestry and the current registration, including a markerless call with one match. Recheck the peer, pane, Claude generation and binding before sending. Refuse a same-process binding switch that could transfer the seat to another conversation.
+- [ ] 1.3 Distinguish alive, ended and unknown on macOS and Linux. Require exit for all matching recorded launches. Cover a live older match and an ambiguous OS lookup so neither can retire a live seat.
 
 ## 2. Recover one placement and report its outcome
 
-- [ ] 2.1 Add `azami member reconnect [--team TEAM-ID]` and its read-only Command ID form. Add localized typed diagnostics for missing evidence, live source, ambiguity and uncertain writes.
-- [ ] 2.2 Add the reconnect intent to the Worker channel and regenerate bindings if needed. Filter only eligible stale placements for the verified caller. Pin the source placement, Worker generation and destination observation revision and recheck them at the shared write.
-- [ ] 2.3 Preserve Member, Role and retained work. Verify one successor, old proof and admission fencing, eligible Message notice handoff, and no replay of admitted or uncertain input. Exercise competing requests and read-only reconciliation on both Ledger backends.
+- [ ] 2.1 Add a dedicated reconnect entry to the shared writer, limited to one seat on the same Node and pane. Pin the old Event and current destination revision and connection through commit. Cover competing claims, a cross-pane request, notice handoff and input fencing on both Ledger backends.
+- [ ] 2.2 Use the current authenticated Worker's retained launch history. Test a successful Server reconnect with the same Worker process and refusal after Worker replacement or eviction leaves no old observation.
+- [ ] 2.3 Add the CLI and typed reason-specific guidance from the spec. Generate the Command ID before the local send. After a lost Worker-to-CLI reply, verify the current successor can look up the result without old evidence. Refuse disclosure to another caller or for another intent.
 
 ## 3. Verify the public workflow
 
-- [ ] 3.1 In a disposable Herdr session and Ledger, demonstrate a coordinator and a Member recovering after a plain foreground Claude restart. Cover abrupt exit as well as normal exit, multi-Team selection, and a lost reply. Keep the existing clear and owner recovery cases.
-- [ ] 3.2 Update seated command guidance and help. Describe same-pane reuse, the scope limits and the existing fallback. Run the workspace and strict OpenSpec checks.
+- [ ] 3.1 In a disposable Herdr session and Ledger, recover a coordinator and a Member after plain Claude restarts, including an abrupt exit. Verify that ambiguous Team selection causes no move.
+- [ ] 3.2 Update seated command help and guidance for same-pane reuse, limits and fallback. Run the workspace and strict OpenSpec checks.

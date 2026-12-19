@@ -2,59 +2,133 @@
 
 ## ADDED Requirements
 
-### Requirement: Reconnect a Member from a replacement Claude conversation in the same live pane
+### Requirement: Verify a replacement Claude conversation in the same live pane
 
-On macOS and Linux, `azami member reconnect` SHALL recover a stale
-Member or coordinator only from a verified new foreground Claude
-conversation on the same enrolled Node, OS user, live Herdr server
-instance and canonical pane. The Worker SHALL have observed the old
-Claude generation there and SHALL positively verify its exit. It SHALL
-authenticate the local peer and match caller ancestry and current
-conversation binding. Worker enrollment alone SHALL NOT authorize a move.
+On macOS and Linux, reconnect SHALL authenticate the local CLI peer
+and verify its ancestry against the current foreground Claude. Each
+canonical pane and foreground response SHALL carry the Herdr peer UID,
+PID and start identity from the connection that supplied it. Reads in
+the same check SHALL agree on the peer generation. The Worker SHALL
+retain that original stamp with each old launch observation.
+
+#### Scenario: Herdr is replaced between foreground reads
+
+- **WHEN** a second read comes from a different Herdr peer generation, even if it returns the same canonical pane ID
+- **THEN** reconnect refuses the claim and keeps the earlier observation's original stamp
+
+#### Scenario: A caller has no session marker
+
+- **WHEN** the CLI peer lacks a session marker but its ancestry matches the verified foreground Claude and exactly one current registration identifies that Claude's binding
+- **THEN** the missing marker does not prevent recovery
+- **AND** a marker, if present, must agree with the registration
+
+#### Scenario: Claude switches conversation before the claim is sent
+
+- **WHEN** the Worker rechecks the Herdr peer and pane, Claude process generation and binding immediately before sending and any of them has changed
+- **THEN** it refuses the claim, including a binding switch within an unchanged Claude process
+
+### Requirement: Recover one stale placement from the current Worker's launch history
+
+Reconnect SHALL use the current authenticated Worker's retained
+observations for the same enrolled Node, OS user, Herdr generation,
+canonical pane and old binding. It SHALL require at least one match
+and positive exit evidence for every matching launch. The Server SHALL check the Ledger
+source placement and current destination revision. A dedicated
+reconnect authorization SHALL limit the shared writer to one seat on
+the same Node and canonical pane.
 
 #### Scenario: A fresh Claude follows a normal exit in the same pane
 
-- **WHEN** the Worker observed the old foreground Claude, the OS confirms its exit, and a plain new Claude in that same running Herdr pane invokes reconnect with a verified different binding
+- **WHEN** a plain new Claude requests reconnect with a verified different binding, and all recorded generations matching the old binding have positively ended
 - **THEN** the Server transfers the single eligible placement in one write, preserving its Team, Member and Role, whether the caller replaces a coordinator or another Member
 - **AND** the new placement can use its Tasks, Reports and retained Messages without an Operator token
 
 #### Scenario: Claude crashes without a session hook
 
-- **WHEN** the previously observed Claude crashes and no SessionEnd hook runs, but the Worker positively verifies the old process generation has ended and the replacement meets the same-pane requirements
-- **THEN** reconnect can recover the seat without a hook from the old process
+- **WHEN** the previous Claude crashes without a SessionEnd hook but its exit and the other reconnect conditions are verified
+- **THEN** the replacement can reconnect
 
-#### Scenario: Exit or continuity is unproven
+#### Scenario: The Worker reopens its Server connection
 
-- **WHEN** the old Claude is alive, the OS cannot positively establish exit, the Worker never observed the launch or lost its history, the machine or Herdr restarted, Herdr handed off through a live update, the target or OS user differs, or the requesting provider is unsupported
-- **THEN** reconnect changes no placement and reports the failed evidence and the next appropriate action
-- **AND** a pane label, reused PID or missing observation does not substitute for positive exit and continuity evidence
-
-#### Scenario: The replacement identity is not ready
-
-- **WHEN** the foreground caller exists but the Worker cannot yet verify its new native conversation binding
-- **THEN** reconnect changes no placement and distinguishes waiting for a verified new binding from loss of the old process evidence
-
-#### Scenario: The caller has more than one eligible placement
-
-- **WHEN** the verified replacement could recover more than one placement
-- **THEN** reconnect changes no placement and asks for an immutable Team ID using `--team`, revealing only Teams supported by the caller's same-pane evidence
-- **AND** a selection that still leaves zero or more than one eligible placement does not select a Member arbitrarily
+- **WHEN** the same Worker process retains the qualifying history and reports the verified destination on its new authenticated connection
+- **THEN** recovery can use that history without a Server observation of the old binding on either connection
 
 #### Scenario: The evidence changes during the write
 
-- **WHEN** the Worker connection generation, enrollment, source placement or new binding revision no longer matches the checked request before the write takes effect
+- **WHEN** the enrollment, current Worker connection generation, source placement Event or destination revision changes before commit
 - **THEN** the shared writer refuses the stale request
-- **AND** two requests against the same old placement cannot both advance it
+- **AND** requests against the same old placement cannot both advance it
 
-#### Scenario: Old input was already admitted or is uncertain
+#### Scenario: Pending or earlier input exists
 
-- **WHEN** a placement is reconnected and an earlier Delivery may already have sent input, or admission lacks definitive evidence of non-submission
-- **THEN** reconnect does not replay that input and late Receipts remain attached to the original attempt
-- **AND** only eligible pending work follows the existing rebind rules, preserving the identity and remaining budget of an eligible Message notice
-- **AND** the old placement can no longer authorize Member requests or new input admission
+- **WHEN** the dedicated reconnect entry advances the placement
+- **THEN** it fences old Member proofs and new input admission on the old placement and applies the existing same-pane notice handoff for pending, unexpired, unadmitted notices with retained bodies
+- **AND** a Task with earlier admission qualifies only with definitive non-submission for that admission
+- **AND** possible or sent input is never replayed, and late Receipts stay with the original Delivery
 
-#### Scenario: The reconnect response is lost
+### Requirement: Give the caller a specific next action
 
-- **WHEN** the verified successor reconciles the original reconnect Command ID
-- **THEN** the Server checks the original intent and destination binding and reports the recorded outcome or that an outcome cannot be confirmed
-- **AND** reconciliation writes no placement or Delivery and reveals no other caller's outcome
+Reconnect refusals SHALL change no placement. The CLI SHALL return
+a typed reason, retry guidance and the corresponding next action.
+
+#### Scenario: The destination revision is not ready
+
+- **WHEN** the new binding is still being verified or its revision is not yet current on the Server
+- **THEN** explain the missing observation and suggest retrying reconnect once the new binding is verified and current
+
+#### Scenario: At least one matching old launch is alive
+
+- **WHEN** any recorded launch matching the old binding is still alive, even if a newer matching launch has exited
+- **THEN** tell the caller to exit the old Claude before retrying
+
+#### Scenario: The old process state is unknown
+
+- **WHEN** a process lookup fails, is ambiguous, or otherwise cannot distinguish exit from a live process
+- **THEN** report that exit could not be verified and direct the caller to authorized manual recovery if the OS evidence cannot be restored
+
+#### Scenario: The old observation is missing
+
+- **WHEN** the launch was never observed, was evicted, or was lost when the Worker process was replaced
+- **THEN** report the missing history and direct a Member to the current coordinator and a coordinator to the Team's owning Operator
+
+#### Scenario: The replacement is on a different pane or Herdr instance
+
+- **WHEN** the pane, Node, OS user or live Herdr peer differs, including after restart or live handoff
+- **THEN** identify the failed continuity check and direct the caller to authorized manual recovery
+- **AND** for a coordinator moving to a different pane or Node, point to existing seat setup because owner rebind requires the same Node and target
+
+#### Scenario: The provider is outside reconnect scope
+
+- **WHEN** the caller uses Codex or another unsupported provider
+- **THEN** report the unsupported provider and point to the existing recovery workflow for that seat
+
+#### Scenario: There is more than one eligible Team
+
+- **WHEN** more than one Team has a qualifying placement
+- **THEN** suggest `--team TEAM-ID` and show only qualifying Team IDs
+
+#### Scenario: Team selection yields no unique placement
+
+- **WHEN** the selected Team has no eligible placement or still has more than one
+- **THEN** report the selection outcome and direct the caller to correct the Team or ask the current coordinator or owning Operator for recovery
+- **AND** do not select a Member automatically
+
+### Requirement: Reconcile the original reconnect command without writing
+
+The CLI SHALL generate the Command ID before sending the local
+request. It SHALL send that ID with the request and report it for
+an uncertain result. Lookup SHALL authorize the current recorded
+successor against the reconnect intent, current placement Event and
+destination, even after the original Worker connection or launch
+history is gone. Lookup SHALL write no placement or Delivery.
+
+#### Scenario: The Worker-to-CLI response is lost after commit
+
+- **WHEN** the write commits but the CLI receives no confirmed result
+- **THEN** the CLI reports the original ID and shows `azami member reconnect --command-id COMMAND-ID`
+- **AND** lookup by the current successor reports the recorded outcome, or that the outcome cannot be confirmed if no result is available
+
+#### Scenario: Another caller or intent uses the same Command ID
+
+- **WHEN** the caller is not the current recorded successor or the ID refers to a different intent
+- **THEN** lookup reveals no outcome
