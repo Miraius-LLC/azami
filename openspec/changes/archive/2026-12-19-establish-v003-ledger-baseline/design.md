@@ -106,25 +106,24 @@ can legitimately differ from their initial values.
 
 For the coordinated code-enrollment cutover, compare both backends against
 a clean database built from the preceding chain. In addition to the
-minimum-generation metadata exclusion, the candidate authentication
-removals are the following legacy fields and their dependent structures:
+minimum-generation metadata exclusion, limit authentication differences
+to these removals and their dependent constraints and indexes:
 
 - `azami_worker_registrations.pairing_digest`
 - `azami_worker_registrations.pairing_expires_at_ms`
 - `azami_enrollment_control.static_worker`
 
-Preserve the recorded identifiers of retired bootstrap authorities so
-backup recovery reset continues to reject their reuse. The current
-`azami_enrollment_retired_static` table serves that check as well as
-legacy static Worker handling. The storage location for retired bootstrap
-identifiers and any resulting comparison exception are pending the
-code-enrollment retirement design.
+Keep `azami_enrollment_retired_static (id)` in the required schema and the
+comparison. SQLite 0020 and PostgreSQL 0016 create it empty. On the new
+Ledger, each successful backup-recovery reset records the predecessor
+bootstrap authority in the same transaction as the replacement and
+registry invalidation. Later resets reject every retired bootstrap ID.
+Old rows remain with the original Ledger. Static Worker handling on the
+table is retired with Stage 3 of `use-code-enrollment-only`.
 
 Keep Worker bearer digests and revocation state, the code-enrollment
 registry and its required seed, and the current short-reference and
-replay structures in the comparison. Resolve the pairing columns and
-retired-bootstrap storage with Stage 3 of `use-code-enrollment-only`.
-Freeze the baseline SQL and comparison fixtures after those decisions.
+replay structures in the comparison.
 
 ### Keep the startup deadline and replay boundary
 
@@ -189,9 +188,12 @@ destination, and rollback point.
    an isolated destination and read its history with the original build.
 3. Select a separate empty database or SQLite file using the existing
    [cutover guide](../../../../docs/operations/upgrade-v0-0-3.md). Verify
-   the effective target and bring the matching Server to Ready. Verify
-   an authenticated Operator read before registering and connecting the
-   new Workers and clients.
+   the effective target and bring the matching Server to Ready. At the
+   new HTTPS origin, request the first Client enrollment code and have
+   a local Server administrator approve it. Complete enrollment and
+   confirm the saved Client credential is selected at that origin.
+   Verify an authenticated Operator read, then register and connect the
+   new Workers.
 4. Verify seating, a Task through Result, and a Message on the new
    deployment. Resume writes after these checks pass. Old IDs and
    unresolved Deliveries remain with their original deployment.

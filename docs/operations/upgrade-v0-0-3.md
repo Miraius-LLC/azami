@@ -221,28 +221,20 @@ artifact.
 deployment in every Worker and CLI context. Preserve the old credentials,
 Worker configuration, and launch environment for rollback.
 
-1. For HTTPS, follow the [Server enrollment procedure](server.md#connect-a-worker-on-another-machine)
-   to verify the new name and port, import trust for a private CA, and
-   use code approval where supported. Use the initial Operator token configured when
-   creating the new server, kept in its protected location. In a requesting Operator
-   terminal, remove any old `AZAMI_TOKEN` override so the enrolled credential
-   can be selected after login.
-2. For HTTP loopback, a Server without code enrollment, or a Worker moving
-   from a different saved origin, use the
-   [legacy pairing procedure](../conventions/cli.md#legacy-worker-pairing).
-   If ordinary Operator commands use `AZAMI_TOKEN`, replace it with the
-   new deployment's token. Run `azami --json config explain` to verify
-   the selected origin, then `azami team list --operator` to confirm the
-   new token with an authenticated read before pairing. Use the new
-   deployment's Operator token on standard input for pairing, and use
-   the fresh pairing input for the new origin. Review the previous Worker
-   enrollment and its seats before confirming a replacement. Keep the old Node
-   registration and its credential for rollback. Stop the old Worker and
-   defer revoking its Node until the rollback window closes.
-3. Run `azami --json config explain` in each CLI context. Verify the new
-   `server_url` and, in the Operator terminal, `credential_source`. Check
-   the protected input source for commands that read a token from stdin,
-   including legacy pairing and Worker revocation, separately.
+1. Once the new Server is Ready, verify the new HTTPS name and port and
+   import trust for its private CA if required. Request the first Client
+   enrollment code at that origin. A local administrator on the Server
+   approves the request. Complete enrollment and save the Client credential.
+2. Run `azami --json config explain` in the Operator terminal. Confirm
+   that `server_url` is the new origin and `credential_source` selects
+   the saved Client credential. Run `azami team list --operator` to
+   verify an authenticated read.
+3. Enroll the Workers at the new HTTPS origin using code approval.
+   Verify each Worker context uses the new origin. Review the previous
+   Worker enrollment and seating before changing the client context.
+   Keep the old Node registrations and credentials for rollback. Keep the
+   old Workers stopped and defer revoking the old Nodes until the rollback
+   window closes.
 4. Run `azami setup` in each client account to refresh the local agent
    integrations. Select managed service installation in setup for a
    Worker using the default service settings. For a managed Worker with
