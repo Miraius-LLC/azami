@@ -29,14 +29,13 @@ be resolved, keep the old pair and evidence available for approved
 recovery, and defer the affected removal. Never forward old evidence to
 the fresh Ledger or infer non-submission from an empty spool.
 
-- **M4 before M2 in deployment.** With a build that can inspect the old
-  registration, stop its automatic launcher and confirm it cannot respawn
-  the old host. Converge or explicitly repair the registration with the
-  existing installer. Prove the loaded definition and executable, not
-  merely the unit file on disk. Land M4 independently once its migration
-  and refusal tests pass. Then deploy M2 only when the retained update and
-  rollback builds can negotiate v3. Keep an earlier host and child paired
-  if rollback still requires them.
+- **M4 before M2 in deployment.** For a retired definition that needs its
+  originating build, stop its automatic launcher, confirm it cannot
+  respawn, and repair it with the existing installer and matching old
+  executable. Keep the existing one-time restart for an owned supported
+  single-process registration and live replacement for a supported
+  managed registration. Use the running stable-host acceptance below
+  before either removal affects the supported update or rollback path.
 - **M3 before M1 in deployment.** Converge verified hooks while the
   matching build still understands their old execution path. Drain or
   close native sessions whose in-memory hooks can still produce old
@@ -79,8 +78,15 @@ listener and lock, pinned child recovery, activation record, and queued
 ordinary and late Receipts. A stable host can serve a different supported
 build of its child.
 
-Exercise current installation, live replacement, loss of a child's
-confirmation, and rollback with an owned host. Verify that unsupported
+For both M2 and M4, start with the immediately preceding supported
+stable release's managed host and child actually running. Keep that host
+and its listener open, live-replace the child with the candidate, and
+send ordinary and late Receipts through the same listener. Then use the
+supported rollback to the stable child on that host and verify both
+Receipt classes again. Keep the host identity and listener ownership
+through both transitions. Hold the affected retirement until the
+stable-host → candidate-child → stable-child matrix passes using v3 in
+both directions. Verify that unsupported
 negotiation keeps the old child or fails before opening another delivery
 connection. Demonstrate forwarding after restart and that late evidence
 is neither lost nor submitted by a child that cannot check admission.
@@ -115,8 +121,10 @@ launchd and systemd refusal to overwrite unknown definitions. Retire
 obsolete launch forms only after verified repair. Keep a typed
 diagnostic and the matching old executable's stop/uninstall path for an
 installed definition the current installer cannot safely claim. Validate
-an old owned definition, an unowned override, and current install,
-restart and unchanged reinstallation on both managers. An inactive or
+a retired definition requiring the originating build, an owned
+single-process registration using its existing restart, an unowned
+override, and current managed live update and unchanged reinstallation
+on both managers. An inactive or
 unavailable manager is a separate outcome from a missing service.
 
 ### O — Global TOML
@@ -129,10 +137,13 @@ with the existing typed missing-version diagnostic and migration
 guidance. Keep missing optional files, the versioned global envelope,
 and the separate explicit deployment file selected by the existing
 precedence rules. A missing version in a present file must fail before a
-fallback could select another origin or database. Test system and user
-layers, CLI explain and Server startup and migration, effective values
-after conversion, and redaction. Keep [the migration
-guide](../../../docs/configuration.md#migrate-an-unversioned-server-only-user-file)
+fallback could select another origin or database. Verify the CLI,
+a Worker using only its saved origin, and Server startup and explicit
+migration with conflicting system, user and deployment files. Compare
+the effective targets before and after conversion with the actual
+launch arguments, environment and working directory, keeping resolved
+values private. Keep [the migration
+guide](../../../docs/configuration.md#migrate-unversioned-global-toml)
 available after refusal is implemented. Reconcile this delta with
 [the shared config change](../add-shared-config/) when those requirements
 are archived.
