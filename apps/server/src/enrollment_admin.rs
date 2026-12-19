@@ -17,11 +17,10 @@ use serde::{Deserialize, Serialize};
 use tokio::{
     io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader},
     net::{UnixListener, UnixStream},
-    sync::{RwLock, watch},
     time::timeout,
 };
 
-use crate::{ServerPhase, config::EnrollmentAdmin};
+use crate::{ApiAdmission, ServerPhase, config::EnrollmentAdmin};
 
 const SOCKET: &str = "enrollment.sock";
 const IDENTITY: &str = "enrollment.instance";
@@ -179,8 +178,7 @@ impl Endpoint {
         code_key: Option<Digest>,
         storage: &Arc<Storage>,
         workers: &crate::workers::WorkerTransport,
-        phase: &watch::Sender<ServerPhase>,
-        active: &RwLock<()>,
+        admission: &ApiAdmission,
     ) -> io::Result<()> {
         loop {
             let (mut stream, _) = self.listener.accept().await?;
@@ -201,8 +199,9 @@ impl Endpoint {
                 continue;
             }
             let response = {
-                let _admission = active.read().await;
-                if *phase.borrow() != ServerPhase::Ready {
+                let _admission = admission.active.read().await;
+                if *admission.phase.borrow() != ServerPhase::Ready || !admission.reader.is_current()
+                {
                     Response::Refused(enrollment::Refusal::RegistryUnavailable)
                 } else {
                     execute(config, code_key.as_ref(), storage, workers, frame.request).await
@@ -464,8 +463,17 @@ mod tests {
                 .await
                 .unwrap(),
         );
-        let (phase, _) = watch::channel(ServerPhase::Ready);
-        let active = RwLock::new(());
+        let (phase, observed_phase) = tokio::sync::watch::channel(ServerPhase::Ready);
+        let admission = ApiAdmission {
+            reader: Arc::new(
+                storage
+                    .register_ledger_reader_with_progress(|_| {})
+                    .await
+                    .unwrap(),
+            ),
+            phase: observed_phase,
+            active: Arc::new(tokio::sync::RwLock::new(())),
+        };
         let workers = crate::workers::WorkerTransport::new(
             Arc::clone(&storage),
             Duration::from_secs(30),
@@ -504,7 +512,7 @@ mod tests {
         else {
             panic!("expected a pending Client")
         };
-        let serve = endpoint.serve(admin, Some(code_key), &storage, &workers, &phase, &active);
+        let serve = endpoint.serve(admin, Some(code_key), &storage, &workers, &admission);
         let lookup = || Request::ClientStatus {
             credential_id: "credential:missing".into(),
         };
@@ -583,6 +591,15 @@ mod tests {
                 request(&config, lookup()).await.unwrap(),
                 Response::Refused(enrollment::Refusal::RegistryUnavailable),
             ));
+
+            let socket = runtime.join(SOCKET);
+            fs::rename(&socket, runtime.join("retired.sock")).unwrap();
+            let replacement = UnixListener::bind(&socket).unwrap();
+            assert!(matches!(
+                request(&config, lookup()).await,
+                Err(Error::WrongInstance)
+            ));
+            drop(replacement);
         };
         tokio::select! {
             () = checks => {},
