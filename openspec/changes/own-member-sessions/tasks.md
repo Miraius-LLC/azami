@@ -294,3 +294,8 @@ picker revision. The fixtures made zero model calls.
 Windows passed the Server cutover and owned launcher and MCP
 regressions in a standard user's interactive logon. A native Windows
 Herdr cutover with the previous and candidate CLIs remains to be run.
+
+The workspace run passed 1,335 standard tests. On the PostgreSQL retry,
+74 of 76 passed. The two CLI coordinator suites reported unknown
+outcomes during writes whose COMMIT exceeded one second. The owned
+cutover regressions passed on both backends.
