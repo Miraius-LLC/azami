@@ -238,6 +238,8 @@ fn localize(mut command: Command, catalog: &Catalog, parent: Option<&str>) -> Co
                 "member" => "member",
                 _ => id,
             },
+            _ if parent == Some("agent") && name == "run" && id == "team" => "agent-run-team",
+            _ if parent == Some("agent") && name == "run" && id == "member" => "agent-run-member",
             _ if parent == Some("task") && name == "wait" && id == "after" => "task-wait-after",
             Some("NAME-OR-ID" | "TEAM") => "team",
             Some("TEAM-ID") => "run",

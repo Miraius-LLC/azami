@@ -28,7 +28,7 @@ use azami_protocol::azami::v1::{
     WorkerCreateSource, seating_change::Action,
 };
 use azami_protocol::start_run_id;
-use azami_storage::LedgerError;
+use azami_storage::{LedgerError, SeatingAdmission};
 use connectrpc::{
     ConnectError, ErrorDetail, RequestContext, Response, ServiceResult, handler::FnHandler,
 };
@@ -284,7 +284,7 @@ async fn start_run(
                 name,
                 (origin, &digest),
                 async {
-                    let guard = workers.create_observations.read().await;
+                    let guard = Arc::clone(&workers.create_observations).read_owned().await;
                     workers
                         .check_seating_bindings(&plan.targets)
                         .map_err(|_| LedgerError::TargetSessionIneligible)?;
@@ -293,6 +293,7 @@ async fn start_run(
                         && workers.supports_coordinator_guide(&identity.node_id);
                     Ok((guard, guide))
                 },
+                workers.owned_seating_commit(&plan.targets),
             )
             .await
             .map_err(ledger_error)?
@@ -303,7 +304,7 @@ async fn start_run(
             .map_err(authorization_error)?;
         let mut confirmed = None;
         lifecycle
-            .start_named_with_seating(
+            .start_named_with_admission(
                 &SeatingCommand {
                     run: &run,
                     command_id: &request.command_id,
@@ -319,10 +320,13 @@ async fn start_run(
                 },
                 name,
                 principal.placement_event(),
-                |_| {
-                    confirmed
-                        .get_or_insert_with(|| workers.check_seating_bindings(&plan.targets))
-                        .is_ok()
+                SeatingAdmission {
+                    binding_is_current: Box::new(|_| {
+                        confirmed
+                            .get_or_insert_with(|| workers.check_seating_bindings(&plan.targets))
+                            .is_ok()
+                    }),
+                    confirm_commit: workers.owned_seating_commit(&plan.targets),
                 },
             )
             .await
@@ -1083,20 +1087,23 @@ async fn apply_seating_plan(
     };
     let mut confirmed = None;
     let confirm_actor = || confirm_role_add_actor(&principal, &context);
-    let check = |_: &SeatBinding| {
-        confirmed
-            .get_or_insert_with(|| workers.check_seating_bindings(&plan.targets))
-            .is_ok()
+    let admission = SeatingAdmission {
+        binding_is_current: Box::new(|_| {
+            confirmed
+                .get_or_insert_with(|| workers.check_seating_bindings(&plan.targets))
+                .is_ok()
+        }),
+        confirm_commit: workers.owned_seating_commit(&plan.targets),
     };
     let outcome = if let Some(intent) = &role_add {
         if intent.pairs.len() != plan.changes.len()
             || intent.pairs.iter().zip(&plan.changes).any(|(entry, change)| !matches!(change, SeatingChange::Add { role, .. } if role.0 == entry.role)) {
             return Err(ConnectError::invalid_argument("Invalid Role addition plan"));
         }
-        lifecycle.add_roles(&command, &principal, &revision, &plan.changes, intent.digest, check, confirm_actor).await
+        lifecycle.add_roles(&command, &principal, &revision, &plan.changes, intent.digest, admission, confirm_actor).await
     } else {
         let digest = request.seating_intent.as_deref().map(seating_intent_digest).transpose()?;
-        lifecycle.seat(&command, &principal, &revision, &plan.changes, digest, check).await
+        lifecycle.seat_with_admission(&command, &principal, &revision, &plan.changes, digest, admission).await
     }.map_err(|error| match error {
         RunCommandError::Ledger(error) => seating_ledger_error(error, confirmed),
         other => command_error(other),

@@ -96,6 +96,30 @@ full Task-to-Result cycle in a real provider pane remains to be qualified.
   as withdrawal and exercise the same gate with qualified Claude
   attachment evidence in the Claude change.
 
+### Codex seating evidence
+
+On Linux and macOS, Herdr 0.9.5 ran a disposable Codex App Server
+protocol fixture and the real Azami stdio MCP adapter. The pane had no
+eligible picker revision while the fixture withheld its thread ID.
+After verification, the actual Formation picker seated the owned pane.
+With a separate coordinator seat, the fixture listed its assigned Task,
+submitted a Result, and the coordinator read and closed it. Audit checks
+found no launch reference in the temporary files or terminal history and
+confirmed that the provider did not inherit the credential environment
+sentinel. No model connection was accepted.
+
+The fixture then returned the same native conversation ID on a fresh
+launch in the same pane. The picker returned a different launch binding
+and revision, and the fresh launch could not list Tasks under the
+previous placement. On both systems, installed Codex CLI 0.179.0 also
+registered the two tools and reached an eligible picker observation
+before input, with zero connections to the loopback model endpoint.
+
+Server checks cover an adjacent pane, an expired Worker generation, an
+out-of-order observation, the coordinator role, ambiguous placements,
+cross-Team and cross-Member requests, and reassignment after Prepare.
+Windows Codex and Antigravity acceptance remain open.
+
 ## 3. Retire the stock Codex path and qualify the release
 
 - [ ] 3.1 Verify that an old Worker paired with the new Server blocks

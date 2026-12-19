@@ -206,7 +206,17 @@ pub enum Command {
 #[derive(Subcommand)]
 pub enum AgentCommand {
     /// Launch an interactive agent under Azami in this terminal.
-    Run { runtime: ManagedAgentRuntime },
+    Run {
+        runtime: ManagedAgentRuntime,
+        /// Select the Team by ID for the owned Codex conversation.
+        #[cfg(unix)]
+        #[arg(long, value_name = "TEAM-ID", value_parser = clap::builder::NonEmptyStringValueParser::new())]
+        team: Option<String>,
+        /// Select a Member by ID within the selected Team.
+        #[cfg(unix)]
+        #[arg(long, value_name = "MEMBER-ID", requires = "team", value_parser = clap::builder::NonEmptyStringValueParser::new())]
+        member: Option<String>,
+    },
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]

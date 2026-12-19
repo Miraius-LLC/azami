@@ -485,8 +485,7 @@ impl WorkerTransport {
             || request.owned_actor.as_option().is_some()
             || !request.owned_generation.is_empty()
         {
-            // Launch qualification records observations without authorizing Members.
-            return Err(EntryError::Rejected.rpc_error());
+            return self.prepare_owned_scope(ctx, request, scope).await;
         }
         if request.operator_message {
             return self.prepare_operator_scope(ctx, request, scope).await;
@@ -814,7 +813,6 @@ impl WorkerTransport {
         .map_err(preparation_storage_error)?
     }
 
-    #[cfg(test)]
     async fn prepare_owned_scope(
         &self,
         ctx: &RequestContext,
@@ -2865,6 +2863,53 @@ mod tests {
         .await;
         let team = RunId("run:owned-tools-review".into());
         let other_team = RunId("run:owned-tools-lead".into());
+        let coordinator_binding = SeatBinding {
+            pane_id: "third".into(),
+            session_id: "third".into(),
+            ..binding.clone()
+        };
+        let operator = SeatingActor::Operator {
+            operator_id: "owned-tools-operator".into(),
+        };
+        let start = lifecycle
+            .load_run(&team)
+            .await
+            .unwrap()
+            .unwrap()
+            .start_facts()
+            .clone();
+        lifecycle
+            .start_named_with_seating(
+                &SeatingCommand {
+                    run: &RunId("run:owned-tools-ambiguous".into()),
+                    command_id: "start-owned-tools-ambiguous",
+                    occurred_at: 1,
+                    actor: &operator,
+                },
+                InitialSeating {
+                    start,
+                    operator_id: "owned-tools-operator".into(),
+                    communication_tag: None,
+                    source_run: None,
+                    seats: vec![
+                        SeatingChange::Add {
+                            role: RoleId("lead".into()),
+                            member: MemberId("another".into()),
+                            binding: coordinator_binding.clone(),
+                        },
+                        SeatingChange::Add {
+                            role: RoleId("review".into()),
+                            member: MemberId("other-actor".into()),
+                            binding: binding.clone(),
+                        },
+                    ],
+                },
+                TeamName::parse("owned-tools-ambiguous").unwrap(),
+                None,
+                |_| true,
+            )
+            .await
+            .unwrap();
         for (run, suffix, member, coordinator, coordinator_binding) in [
             (
                 &team,
@@ -3038,8 +3083,7 @@ mod tests {
                              actor: FormationEntryActor,
                              generation: &str| {
             let request = owned_request(intent, target, command, actor, generation);
-            let scope = RequestedEntry::try_from(&request).unwrap();
-            transport.prepare_owned_scope(&ctx, request, scope).await
+            transport.prepare_formation_scope(&ctx, request).await
         };
         let extract = |prepared: Response<PrepareFormationEntryResponse>| {
             let proof = prepared.headers[FORMATION_PREPARATION_HEADER]
@@ -3072,6 +3116,27 @@ mod tests {
             .await
             .is_err()
         );
+        assert!(
+            prepare(list, None, "", FormationEntryActor::default(), "generation")
+                .await
+                .is_err()
+        );
+        let (selection, _) = extract(
+            prepare(
+                list,
+                None,
+                "",
+                FormationEntryActor {
+                    team_id: actor.team_id.clone(),
+                    member_id: actor.member_id.clone(),
+                    ..Default::default()
+                },
+                "generation",
+            )
+            .await
+            .unwrap(),
+        );
+        assert_eq!(selection.placements[0].event_id, actor.placement_event_id);
         let (pending, proof) = extract(
             prepare(list, None, "", actor.clone(), "generation")
                 .await
@@ -3108,6 +3173,7 @@ mod tests {
             body: b"owned result",
         };
         let before = storage.read_run_events(&team).await.unwrap();
+        let other_before = storage.read_run_events(&other_team).await.unwrap();
         for task in ["task:owned-other-member", "task:owned-other-team"] {
             assert!(
                 prepare(
@@ -3122,28 +3188,24 @@ mod tests {
             );
         }
         assert_eq!(storage.read_run_events(&team).await.unwrap(), before);
+        assert_eq!(
+            storage.read_run_events(&other_team).await.unwrap(),
+            other_before
+        );
 
         let task = "task:owned-assigned";
-        for request in [
-            owned_request(list, None, "", actor.clone(), "generation"),
-            owned_request(
-                report(task),
-                Some(task),
-                "stage-one-denied",
-                actor.clone(),
-                "generation",
-            ),
-        ] {
-            let rejection = transport
-                .prepare_formation_scope(&ctx, request)
-                .await
-                .unwrap_err();
-            assert_eq!(
-                rejection.message.as_deref(),
-                Some("formation_preparation_rejected")
-            );
-        }
-        assert_eq!(storage.read_run_events(&team).await.unwrap(), before);
+
+        let mut general = owned_request(list, None, "", actor.clone(), "generation");
+        general.owned_actor = Default::default();
+        general.owned_generation.clear();
+        let rejection = transport
+            .prepare_formation_scope(&ctx, general)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            rejection.message.as_deref(),
+            Some("formation_preparation_rejected")
+        );
         let command = |command_id: &str| {
             WireCommand::WriteTask(Box::new(SubmitReportRequest {
                 command_id: command_id.into(),
@@ -3316,7 +3378,7 @@ mod tests {
                 report(task),
                 Some(task),
                 "owned-committed",
-                actor,
+                actor.clone(),
                 "replacement"
             )
             .await
@@ -3367,13 +3429,87 @@ mod tests {
         let Some(WireResult::TaskReports(page)) = page.body.result else {
             panic!("expected the Coordinator's Report history");
         };
-        let [report] = page.reports.as_slice() else {
+        let [recorded] = page.reports.as_slice() else {
             panic!("expected only the original Result")
         };
-        assert_eq!(report.report_id, "report:owned-committed");
-        assert_eq!(report.kind.as_known(), Some(ReportKind::Result));
-        assert_eq!(report.body.as_deref(), Some("owned result"));
+        assert_eq!(recorded.report_id, "report:owned-committed");
+        assert_eq!(recorded.kind.as_known(), Some(ReportKind::Result));
+        assert_eq!(recorded.body.as_deref(), Some("owned result"));
         assert_eq!(storage.read_run_events(&team).await.unwrap(), committed);
+
+        let _new_subscription = connect("reassignment");
+        transport
+            .connections
+            .report_observations(
+                &binding.node_id,
+                observations("reassignment", 1, vec![owned_pane()]),
+            )
+            .unwrap();
+        let command_id = "owned-reassigned-write";
+        let (pending, proof) = extract(
+            prepare(
+                report(task),
+                Some(task),
+                command_id,
+                actor.clone(),
+                "reassignment",
+            )
+            .await
+            .unwrap(),
+        );
+        let successor = MemberId("successor".into());
+        let transfer = [SeatingChange::Transfer {
+            role: RoleId("review".into()),
+            outgoing: MemberId(actor.member_id),
+            successor: successor.clone(),
+            binding: SeatBinding {
+                pane_id: "successor".into(),
+                session_id: "successor".into(),
+                ..binding.clone()
+            },
+            tasks: vec![TaskId(task.into())],
+        }];
+        let projection = lifecycle.load_run(&team).await.unwrap().unwrap();
+        lifecycle
+            .apply_seating_plan(
+                &SeatingCommand {
+                    run: &team,
+                    command_id: "owned-transfer",
+                    occurred_at: 4,
+                    actor: &SeatingActor::Member {
+                        member: MemberId("another".into()),
+                        role: RoleId("lead".into()),
+                        session_id: "third".into(),
+                    },
+                },
+                &projection.seating_revision(&transfer),
+                &transfer,
+                |_| true,
+            )
+            .await
+            .unwrap();
+        let projected = lifecycle.load_run(&team).await.unwrap().unwrap();
+        assert_eq!(
+            projected.task(&TaskId(task.into())).unwrap().task().member,
+            successor
+        );
+        let after_transfer = storage.read_run_events(&team).await.unwrap();
+        assert!(
+            transport
+                .execute_prepared_write(
+                    command(command_id),
+                    &pending,
+                    &proof,
+                    NAMED_ORIGIN,
+                    &credential,
+                )
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            storage.read_run_events(&team).await.unwrap(),
+            after_transfer
+        );
     }
 
     #[tokio::test]
