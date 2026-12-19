@@ -34,6 +34,16 @@
   identity-only hook is needed, verify its minimal payload and normal Codex
   approval. Stop stage 2 if the
   evidence cannot distinguish any of these cases.
+
+  **Stopped at the same-PID switch.** On Windows 11 with Herdr 0.9.5 and
+  Codex CLI 0.179.0, `/new` switched from A to B without changing the pane,
+  process identity, or Herdr pane revision. Herdr exposed no thread ID, and
+  the normally approved `SessionStart` hook still identified A before any
+  prompt in B. The trial made zero model calls. The remaining identity
+  cases were not completed. Resume only after a pre-input switch signal or a
+  read-only query for the current thread in the running Codex TUI is
+  available. [Codex issue #52907](https://github.com/openai/codex/issues/52907)
+
 - [ ] 2.2 Add Windows Herdr named pipe observations with same-logon
   verification and preserve existing Member authorization. Test that the
   manual Worker only advertises connection generation and observations and
@@ -41,6 +51,11 @@
   Exercise missing capabilities, old Windows CLI, and old coordinator
   within the normal compatibility window. Assert no unsupported mutation
   or fallback. Verify existing macOS and Linux Delivery still works.
+
+  The raw Herdr pipe answered a read across two logons of the same account.
+  Exercise Azami's same-logon check against that live pipe and a live pipe
+  owned by a different user. Azami's rejection was untested in the trial.
+
 - [ ] 2.3 Start with an empty standard-user Windows profile, enroll with
   approval, and use a coordinator in a separate terminal to seat the Member
   and create a Task. List it and write a Result in the Windows seat, then
@@ -48,6 +63,9 @@
   is used. Document this path in getting started and operations.
 
 ## 3. Publish the manual workflow through WinGet
+
+Hold Windows WinGet publication until stage 2 passes and the installable
+build completes the manual Member workflow.
 
 - [ ] 3.1 Build, optionally sign, and attest the final Windows ZIP in the
   authorized platform-check candidate job. Before either tag, record the
