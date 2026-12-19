@@ -2,7 +2,7 @@
 
 ### Requirement: Keep Claude Member authorization current through execution
 
-A qualified macOS stock Claude Code seat SHALL require positive evidence of the current conversation attachment. The Server SHALL compare its nonreusable attachment generation with the generation in the preparation or active read scope at the final release of protected content and at Result commit. The final decision and withdrawal of the attachment SHALL be ordered by the same Server authorization boundary.
+A qualified macOS stock Claude Code seat SHALL require positive evidence of the current conversation attachment. The Server SHALL compare its nonreusable attachment generation with the generation in the preparation or active read scope at the final handoff of protected content and at Member write commit. The final decision and withdrawal of the attachment SHALL be ordered by the same Server authorization boundary.
 
 #### Scenario: Switch conversations after preparation
 
@@ -31,3 +31,27 @@ A qualified macOS stock Claude Code seat SHALL require positive evidence of the 
 - **WHEN** Claude compacts the conversation and current evidence confirms the same attachment generation and UUID
 - **THEN** ordinarily authorized reads and writes continue
 - **AND** the compact lifecycle event alone does not retire the generation
+
+#### Scenario: Lose the client reply after a write starts
+
+- **GIVEN** a Member write passes the final generation check while holding the existing Ledger writer
+- **WHEN** the client disconnects or the COMMIT reply is lost
+- **THEN** the Server orders completion against withdrawal or fences the unresolved write against later commit
+- **AND** Azami retains the original Command ID for authorized reconciliation and does not infer rollback from the missing reply
+
+#### Scenario: Retire authority while a read is staged
+
+- **GIVEN** a protected response is staged privately
+- **WHEN** withdrawal wins before the sender takes ownership of the response
+- **THEN** Azami discards the staged response without handing it to the sender
+- **AND** retirement leaves placement and existing authorized seat recovery paths intact
+
+### Requirement: Use one final attachment check across Claude Member routes
+
+Task read and list, each held read page, explicit Message read, Member Command ID lookup, and Result and Progress writes SHALL use the corresponding final attachment check. The Server SHALL reject current-seat credentials and standalone or legacy paths that bypass that check.
+
+#### Scenario: Use a previously issued seat credential
+
+- **GIVEN** a current-seat credential was issued to an attachment that has since retired
+- **WHEN** a caller uses the credential for a protected operation through a standalone or legacy path
+- **THEN** Azami refuses the operation before releasing payload or committing a write
