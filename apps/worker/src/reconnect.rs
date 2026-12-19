@@ -246,8 +246,8 @@ mod tests {
 
     #[tokio::test]
     async fn lost_local_reply_keeps_the_original_command_for_lookup() {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("reconnect.sock");
+        let directory = tempfile::tempdir_in("/tmp").unwrap();
+        let path = directory.path().join("private/reconnect.sock");
         let listener = Listener::bind(&path).unwrap();
         let request = Request {
             command: "reconnect-original".into(),
