@@ -54,7 +54,7 @@
   and match the
   [common acceptance checks](../own-member-sessions/tasks.md).
   Starting from the empty Azami state in 1.3, the enrolled Windows Worker
-  used Herdr 0.9.5 and a disposable Codex App Server with the real stdio tools.
+  used Herdr 0.9.5 and a scripted Codex App Server with the real stdio tools.
   A separate Linux coordinator used the picker to seat the owned pane,
   created one Task, read its Result and closed it. The Windows conversation
   listed the assigned Task and wrote the Result. There were zero native
