@@ -142,6 +142,7 @@ mod target_tests {
             "AZAMI_TEST_POSTGRES_STAGE_B_URL",
             "AZAMI_TEST_POSTGRES_MESSAGE_E2E_URL",
             "AZAMI_TEST_POSTGRES_TASK_COMPLETION_URL",
+            "AZAMI_TEST_POSTGRES_TASK_REPLAY_URL",
             "AZAMI_TEST_POSTGRES_TEAM_MUTATION_URL",
             "AZAMI_TEST_POSTGRES_MEMBER_REBIND_URL",
             "AZAMI_TEST_POSTGRES_SEATED_LIST_URL",
@@ -239,6 +240,8 @@ mod target_tests {
 }
 
 pub(crate) static BASELINE_MIGRATIONS: Migrator = sqlx::migrate!("./migrations/postgres");
+pub(crate) const MIGRATION_HISTORY_QUERY: &str =
+    "SELECT version, checksum, success FROM _sqlx_migrations ORDER BY version";
 
 #[cfg(test)]
 pub(crate) static MIGRATIONS: Migrator = sqlx::migrate!("./tests/fixtures/pre-baseline/postgres");
@@ -645,11 +648,10 @@ async fn validate_and_apply(
     if !history_exists {
         return Err(MigrationFailure::UnrecognizedLedger);
     }
-    let records =
-        sqlx::query_as("SELECT version, checksum, success FROM _sqlx_migrations ORDER BY version")
-            .fetch_all(&mut *connection)
-            .await
-            .map_err(fail(MigrationFailure::InvalidHistory))?;
+    let records = sqlx::query_as(MIGRATION_HISTORY_QUERY)
+        .fetch_all(&mut *connection)
+        .await
+        .map_err(fail(MigrationFailure::InvalidHistory))?;
     compatibility::validate_history(&records, migration)?;
 
     let actual: Vec<String> = sqlx::query_scalar(include_str!("postgres/baseline_catalog.sql"))

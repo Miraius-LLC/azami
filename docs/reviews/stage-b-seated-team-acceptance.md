@@ -27,9 +27,10 @@ contract.
 ### Reproduce the focused checks
 
 Use the [shared heavy-check queue](../development.md#set-up-and-check-a-checkout).
-Build the old CLI into a fresh target directory so Cargo cannot reuse
-build products from another revision. Run this from the current checkout
-after installing its toolchain.
+To reproduce the historical previous-client check, run the following from a
+checkout of `83e5c5505405e7eb6a6b86abd2f46c5f97226925` after installing its
+toolchain. Build the old CLI into a fresh target directory so Cargo cannot
+reuse build products from another revision.
 
 ```sh
 previous=$(mktemp -d)
