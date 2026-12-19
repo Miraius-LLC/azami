@@ -110,16 +110,43 @@ and file bytes. Compare normalized verification outputs and exit codes.
 Normalize only scratch paths, revision labels, and timestamps or reported
 durations outside the assertions.
 
-Run `cargo test --locked -p azami-client --lib` on both revisions outside
-the timed builds. With the same loopback RPC scenarios on both sides,
-check typed success for Bind and Event IDs, identical request data and
-one retry on Unavailable, insufficient retry budget, exhaustion of the
-original deadline, unchanged rejection classification, observation
-reporting, and no automatic retry of input admission. Reuse existing
-tests where they assert these outcomes. Register any needed fixture
-parameters and digest before running it, and run the same assertions on
-both revisions. Compare RPC counts, request IDs and error classifications
-directly.
+Run the same tests on both revisions outside the timed builds. Apply the
+same test-only changes to A and B for verification. Keep the measured
+baseline at the original commit and the measured candidate diff limited
+to production code. Run these commands from the workspace root:
+
+```sh
+cargo test --locked -p azami-client --lib
+cargo test --locked -p azami-client --lib tests::worker_observation_retry_preserves_request_and_outcome -- --exact
+cargo test --locked -p azami-client --lib tests::unary_retry_keeps_the_original_deadline_and_requires_more_than_the_delay -- --exact
+cargo test --locked -p azami-worker --lib connection::tests::a_lost_begin_response_allows_reconnect_without_retrying_admission -- --exact
+cargo test --locked -p azami-worker --lib connection::tests::expired_bind_and_receipt_reconnect_without_repeating_either_rpc -- --exact
+cargo test --locked -p azami-worker --lib delivery::tests::a_lost_begin_response_consumes_the_local_admission_attempt -- --exact
+cargo test --locked -p azami-worker --lib delivery::tests::evidence_only_and_unspecified_offers_never_request_admission_or_input -- --exact
+cargo test --locked -p azami-worker --lib delivery::tests::reconcile_builds_a_receipt_only_from_existing_proof_without_submitting -- --exact
+cargo test --locked -p azami-worker --lib delivery::tests::lost_begin_reoffer_reconciles_the_original_delivery_without_input -- --exact
+```
+
+- The observation loopback starts with generation `generation`,
+  sequence 7 and a pane removal for `fixture-pane`. First Unavailable
+  followed by Accepted, SnapshotRequired, or another Unavailable uses
+  exactly two calls. Compare the protobuf bytes, sequence, generation
+  and payload. Return the corresponding outcome or Unavailable after
+  the second call. An InvalidArgument response uses one call and
+  remains a typed rejection.
+- Use a paused clock for the shared one-retry helper. Test 24 ms and
+  exactly 25 ms remaining with one call and no retry. With 26 ms
+  remaining and Unavailable, issue exactly two calls 25 ms apart,
+  passing the same absolute deadline on both calls. Return the second
+  result.
+- Use the existing Worker gate, reconnect, and evidence-only tests.
+  Supplement them with a loopback Worker fixture. An Unavailable Begin
+  response leaves the outcome unknown after one Begin RPC. Reoffer the
+  original Delivery ID as Reconcile, run its evidence lookup and record
+  its Receipt with the original correlation and Command IDs. Begin
+  stays at one and provider input stays at zero. The existing
+  expired-Bind/Receipt test retains its two distinct RPCs, one each, and
+  the typed generation-expired rejection.
 
 ### Samples and decision rule
 
@@ -154,8 +181,8 @@ Treat a shift in named attribution alone as inconclusive.
 
 A build-instruction increase across all three pairs in either profile
 that exceeds both its A/A spread and 1% of the paired baseline is a
-reason to leave the change on hold. If instructions are unavailable,
-leave build cost unresolved and report any wall-time tradeoff separately.
+reason to leave the change on hold. If retired instructions cannot be collected,
+retain the size observations and leave adoption on hold.
 A consistent wall-time regression beyond both A/A spread and 5% in
 comparable load conditions also leaves the change on hold pending
 explanation. Smaller differences or mixed signs are inconclusive. Do
