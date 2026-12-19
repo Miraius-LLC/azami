@@ -14,9 +14,16 @@
   authenticated Client record in the writer. Reject another ID, a
   different origin, a different credential mapped to the same Operator,
   and a caller revoked before the write. Drop the self-revocation
-  response and verify unknown-outcome guidance to the administrator.
-  Exercise first Operator enrollment, full credential loss recovery,
-  and the separate backup reset including its lost-response retry.
+  response after commit and verify the origin and non-secret Client ID
+  reach the operator in text and JSON. With no usable Operator bearer,
+  use the protected local Client status lookup and confirm revoked,
+  active, and unknown-ID results, cross-origin refusal, and no writes.
+  Exercise first Operator enrollment and full credential loss recovery.
+  On SQLite and PostgreSQL, run consecutive backup resets that retire
+  A and then B, reject both as later replacements, and verify the
+  retired identifiers survive reopen. Drop a successful reset reply;
+  a matching retry in the completed-reset state must confirm success
+  without mutating registrations or retirement history a second time.
 - [ ] 1.3 Extend Windows Credential Manager and protected pending storage
   to Client-only and combined enrollment. Verify exact-origin CA,
   refusal before Complete when storage cannot be confirmed, interrupted
@@ -60,18 +67,29 @@
   comparison before freezing SQLite 0020 or PostgreSQL 0016. Allow the
   baseline's existing metadata exclusion plus the exact legacy pairing
   and static-auth structures listed in design. Compare all retained
-  schema and seeds. Verify new registrations and their recovery after
+  schema and seeds, including the empty bootstrap retirement table.
+  Verify new registrations and their recovery after
   reopen and confirm no old registration, attempt, or result is copied.
   Integrate both changes in the same candidate after stages 1 and 2.
 - [ ] 3.2 Remove pairing issuance and redemption, its capability and
   TTL, static Worker authentication, manual token save/input, the
   environment credential source, both legacy rebind formats and result
   reconstruction, and legacy ordinary API use. Add the typed retired
-  environment diagnostic. Regenerate bindings and verify anonymous
-  enrollment discovery and foreground Worker negotiation.
+  environment diagnostic. Move Member exchange's rejection probe off
+  `auth.enrollment` while preserving remote authentication rejection
+  versus incompatible peer. Regenerate bindings and verify anonymous
+  code discovery and foreground Worker negotiation.
 - [ ] 3.3 Gate removal on the stage 2 positive paths plus negative checks
   on the matching fresh SQLite deployment and PostgreSQL 19 release
-  image. Reject old pairing issuance/redemption and static Client/Worker
+  image. After Ready, approve and complete the first Client code and
+  confirm saved credential selection before the first authenticated
+  Operator read. Test Member exchange with a valid current Worker,
+  a revoked and an otherwise rejected Worker on a current peer, and a
+  peer missing code discovery or the requested exchange capability.
+  Require success, remote authentication rejection, and protocol
+  incompatibility respectively, without the legacy capability or
+  opening a Worker generation to classify rejection.
+  Reject old pairing issuance/redemption and static Client/Worker
   bearers on the former Server entry points, and reject old settings
   before Ready. Reject old save, credential stdin, and rebind inputs
   without changes to registrations, seats, or command outcomes.

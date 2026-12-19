@@ -64,7 +64,8 @@ skills SHALL bypass the check. Text and JSON SHALL use
 #### Scenario: Lose the result of Client self-revocation
 
 - **WHEN** the connection is lost after dispatch and Client self-revocation cannot be confirmed
-- **THEN** text and JSON report an unknown outcome and guide the caller to server-local administrator verification
+- **THEN** text and JSON report an unknown outcome with the canonical origin and non-secret Client credential ID and guide the caller to the read-only status check on the protected local management entry
+- **AND** the result discloses no credential value
 - **AND** guidance does not direct the caller to retry using the possibly revoked Client credential
 
 ## REMOVED Requirements

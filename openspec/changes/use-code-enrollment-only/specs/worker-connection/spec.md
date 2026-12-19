@@ -48,6 +48,23 @@ output is supported, its single result SHALL carry `node_id`,
 - **WHEN** an authorized Operator revokes a specific Worker at the configured origin
 - **THEN** the CLI reports the confirmed revocation without reading or showing a bearer
 
+### Requirement: Preserve Member exchange failure classification after pairing retirement
+
+Member exchange SHALL authenticate the enrolled Worker and require the
+requested Member capability. On authentication rejection, it SHALL use
+anonymous code-enrollment capability discovery at the verified origin
+to distinguish a supporting peer's rejection from an incompatible peer.
+This discovery SHALL grant no authority or Worker generation.
+
+#### Scenario: Distinguish valid, rejected, and incompatible exchange
+
+- **GIVEN** a current peer supports the required exchange
+- **WHEN** a valid enrolled Worker requests it
+- **THEN** exchange succeeds without legacy pairing discovery
+- **AND** a revoked or otherwise rejected Worker on that peer receives remote authentication rejection
+- **AND** a peer missing the required discovery or exchange capability is reported as incompatible
+- **AND** a trust, transport, or deadline failure keeps its own classification
+
 ## REMOVED Requirements
 
 ### Requirement: Identify the Worker pairing result

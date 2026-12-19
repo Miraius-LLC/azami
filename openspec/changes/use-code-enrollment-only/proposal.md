@@ -13,6 +13,8 @@ code-enrolled Client credentials.
   revoke another Client credential, or reset the registry. An enrolled
   Operator may approve Worker-only requests, revoke Workers at the same
   origin, and revoke the exact Client credential used for the call.
+  The local administrator can verify that credential's status after
+  a lost response and retains bootstrap retirement history across resets.
 - Store code-enrolled Operator and combined credentials on Windows using the
   Credential Manager boundary already used by the native Worker.
 - Move ordinary commands, setup, the picker, and automation to stored
@@ -20,7 +22,8 @@ code-enrolled Client credentials.
 - Retire legacy pairing and static Worker credentials, manual token input,
   `AZAMI_TOKEN` selection, the two legacy rebind targets and their replay
   encodings, and ordinary API access with bootstrap authority at the v0.0.3
-  cutover.
+  cutover. Preserve the distinction between Member exchange capability
+  mismatch and rejection of an enrolled Worker.
 
 ## Capabilities
 
