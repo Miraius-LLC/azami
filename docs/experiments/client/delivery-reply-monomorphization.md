@@ -3,9 +3,9 @@ date = "2026-12-19"
 topic = "client"
 trial_kind = "size"
 title = "Share type-independent Delivery RPC retry work"
-status = "On hold"
-reason = "The release and dist symbol survey identifies a candidate. Implementation and paired measurements await review of the preregistration."
-revisit_when = "After review, compare the pinned Linux release and dist Azami builds and apply the registered size, build-cost, and correctness criteria."
+status = "Declined"
+reason = "All dist pairs saved 128 bytes of .text against the registered 8 KiB floor. The Delivery reply symbol group was unchanged and both ELF files grew."
+revisit_when = "Use matched Linux release and dist Azami builds when source or emitted-code inspection identifies substantial duplicated retry work. Keep the registered size, build-cost, and correctness criteria."
 +++
 
 # Share type-independent Delivery RPC retry work
@@ -195,22 +195,107 @@ processes and build artifacts were cleaned up.
 
 ## Conditions
 
-Actual machine conditions and candidate revision are pending.
+Ran December 19, 2026 on a GNU/Linux x86-64 development host with Linux
+7.3.6 and an AMD Ryzen 9 9955HX KVM guest. The build had 32 visible
+CPUs, affinity 0–31 and eight Cargo jobs. It used Rust and Cargo 1.100.1,
+LLVM 23.1.5, mono-watch v0.1.1 and perf 7.3.7. The observed baseline was
+`480a306634f11c607fc27ac4a575d4f75d457ba3`, and the production-only candidate was
+`c6efe4ae142fa9ec479bf53ea8d47e83b3c0fb44`. The lockfile SHA-256 was
+`05713392ad6f9dc4002d864dacd28b4bb46b6cdfdf7bef00786ba59777ff43e6`.
+Builds reused source downloads, removed each target before the next
+sample and reported the expected clean input revision.
+Each profile had one unmeasured warm-up.
+
+Pairs acquired their own slots in a two-slot build queue and ran one
+build at a time for this trial. Other work sometimes occupied the second
+slot. One-minute load during measured build boundaries ranged from
+`2.84` to `11.10`. Keep the wall-clock observations
+descriptive because the amount of competing work changed. Queue wait and
+the symbol scan are outside the compiler wall time and instruction totals.
+
+The test-only fixture patch had SHA-256
+`65663d170982c9395fcc67e347aa6c6ebc687d0da109ebeaadcaeb0af3fe9361`.
+Both revisions passed the client library suite (68 passed, one ignored),
+two focused client cases, and six exact Worker cases.
+A first fixture build failed before sampling because the generated
+SnapshotRequired response stores a boxed message. The amended fixture
+passed on both revisions. This setup failure is in the originals.
 
 ## Results
 
-Not measured. No candidate implementation, build, or sample exists for
-this trial. No raw records or digests have been created.
+Ten pairs completed, five per profile with two A/A and three A/B.
+All 20 sampled builds and symbol scans succeeded. The two A/A pairs per
+profile matched on ELF hashes, sizes and full scan JSON. Repeated mono-watch
+reads of the same ELF during the first two rounds also matched.
+
+| Profile | A ELF SHA-256 | B ELF SHA-256 | A → B .text (B) | A → B ELF (B) |
+| --- | --- | --- | ---: | ---: |
+| release | `71d44974d127728ee09a210392c387ad02e05e16fdeacd097542412ee3cf9238` | `62169b4e224c34737ddcdbcca72d8319b304cc19ba2948a0f64166f65bb0b749` | 30,402,614 → 30,402,614 | 54,180,968 → 54,186,160 |
+| dist | `ad291132468f5e31564ab4c3d8ac4d523628219dd3ba74ea3255ce50eee3642c` | `e7f023d21d1527c4ffe62b9ae6b6f28763e845482dbb737ffeb5194b01a0a35a` | 24,052,806 → 24,052,678 | 37,052,176 → 37,052,552 |
+
+Each row reports the observed run order. The metric columns read A to B
+even for the B/A rows. A/A rows read from the first build to the second.
+Instruction values are user-mode retired instructions in trillions.
+
+| Profile | Round and order | Δ .text (B) | Δ ELF (B) | Instructions (×10¹²) | Build wall (s) |
+| --- | --- | ---: | ---: | ---: | ---: |
+| release | 1 A/A | 0 | 0 | 3.467494 → 3.467445 | 143.23 → 155.81 |
+| release | 2 A/B | 0 | +5,192 | 3.467174 → 3.467181 | 128.99 → 121.01 |
+| release | 3 B/A | 0 | +5,192 | 3.467377 → 3.466828 | 118.09 → 114.85 |
+| release | 4 A/A | 0 | 0 | 3.467406 → 3.467232 | 110.35 → 113.36 |
+| release | 5 A/B | 0 | +5,192 | 3.467267 → 3.467056 | 114.49 → 120.30 |
+| dist | 1 A/A | 0 | 0 | 2.898059 → 2.898680 | 220.95 → 231.83 |
+| dist | 2 A/B | −128 | +376 | 2.898572 → 2.898367 | 180.00 → 210.87 |
+| dist | 3 B/A | −128 | +376 | 2.898837 → 2.899176 | 184.01 → 201.15 |
+| dist | 4 A/A | 0 | 0 | 2.898273 → 2.898821 | 175.29 → 174.84 |
+| dist | 5 A/B | −128 | +376 | 2.898374 → 2.898855 | 198.96 → 199.51 |
+
+| Profile | Max A/A .text spread (B) | Max A/A instruction spread | Max A/A wall spread (s) | Median A/B instruction change | Median A/B wall change (s) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| release | 0 | 174,394,310 | 12.58 | −210,888,611 | -3.24 |
+| dist | 0 | 620,709,137 | 10.88 | +338,971,213 | 17.14 |
+
+The A/B instruction differences ranged from -0.0158% to +0.0166%.
+No profile reached the registered 1% instruction-regression threshold.
+Dist elapsed time increased in all three pairs by 0.55 to 30.87 seconds.
+One increase fell within the 10.88-second dist A/A spread. Release
+changes had mixed signs. Competing load limits interpretation of
+these wall-time observations.
+
+| Profile | Normalized mono-watch group | A copies / bytes | B copies / bytes |
+| --- | --- | ---: | ---: |
+| release | `ConnectedWorker::delivery_reply::{closure}::{closure}::{closure}` | 8 / 24,064 | 8 / 24,064 |
+| release | `wait_for_unary_retry::{closure}` | No named group | 4 / 1,828 |
+| dist | `ConnectedWorker::delivery_reply::{closure}::{closure}::{closure}` | 4 / 67,052 | 4 / 67,052 |
+| dist | `wait_for_unary_retry::{closure}` | No named group | 1 / 496 |
+
+Both profiles retained the same Delivery reply group counts and bytes.
+The concrete helper gained a named group, while the main group's unchanged
+size gives no evidence that this split eliminated substantial duplicated
+code. The symbol counts can differ from type-specific instance counts.
+
+Restricted maintainer evidence `2026-12-19-azami-delivery-reply-monomorphization`
+retains the 20 full scan records, fixture setup and test logs, compiler and perf
+output, queue observations, patches and analysis scripts. Contact the
+project maintainers for those originals. Its `SHA256SUMS` has digest
+`faf1024524e1489853455a68cf31eb3001ba7baa4035103646a52e3e1889ba04`.
+The executable hashes above identify the measured inputs to the scans. The temporary scanner, builds
+and test checkout were removed after preserving and verifying the logs.
 
 ## Decision
 
-On hold pending review of the preregistration. The earlier profile
-survey gives a source lead. Machine dependence for the proposed change
-is undetermined.
+Declined. Each of the three dist pairs saved 128 bytes of `.text` against the
+8 KiB minimum. Release `.text` stayed flat and the complete ELF grew
+in both profiles. The behavioral checks passed. Leave the candidate
+implementation out of the shipped change and retain this result and
+the verification patch for follow-up. These size results apply to the
+tested GNU/Linux target and toolchain. Other targets are unmeasured.
 
 ## Revisit conditions
 
-After preregistration review, freeze the one candidate and run the
-matched Linux release and dist Azami builds above. Apply the registered
-`.text` threshold, A/A spread, build-cost checks and unchanged RPC
-behavior before deciding whether to adopt.
+Reopen if source or emitted-code inspection identifies substantial
+type-independent work still duplicated across the actual Delivery
+callers. Preregister one candidate and rerun the matched Linux release
+and dist `azami` builds and behavior checks. Apply the same 8 KiB
+dist `.text` floor or record a new threshold and rationale before
+measuring a different proposal.
