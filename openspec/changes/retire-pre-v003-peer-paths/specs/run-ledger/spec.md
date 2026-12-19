@@ -20,6 +20,26 @@ and current same-ID replay.
 - **THEN** the operation is refused without another Event or duplicate Member
 - **AND** the original result remains available to its authorized caller
 
+### Requirement: Replay the records produced on a fresh release Ledger
+
+A Server using the v0.0.3 baseline SHALL replay the Report, seating,
+and Task history written by the first fresh-Ledger deployment. It SHALL
+reject standalone Report version 1 envelopes, unnamed Team starts,
+actorless seat records, standalone Task acknowledgement, and standalone
+Task handover during ledger replay. Earlier Ledgers remain readable
+using the build that wrote them.
+
+#### Scenario: First-deployment records are reopened
+
+- **WHEN** the current build reads a populated baseline Ledger written by the first fresh-Ledger build on either backend
+- **THEN** it preserves Report version 2 facts and retained bodies, seating with and without supplied intent, Role-add records, and current attributed Member handover
+- **AND** rereading those records does not change their Events or command ranges
+
+#### Scenario: A retired record is encountered
+
+- **WHEN** a baseline ledger read reaches one of the retired record shapes
+- **THEN** replay returns a typed ledger error without changing the stored rows
+
 ### Requirement: Preserve current Delivery event gates and records
 
 The Ledger SHALL keep Event Registry and Reader lease checks for

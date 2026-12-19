@@ -312,6 +312,10 @@ deployment context and obtain acceptance before reverting. Verify the
 v0.0.3 Workers, Server, and automatic restarts have stopped. Preserve the
 v0.0.3 database and client state separately for inspection.
 
+Read archived Ledgers with their corresponding Server build. Keep their
+Event rows out of the fresh Ledger. The current baseline reader rejects
+older standalone Report and seating records.
+
 To return to the preceding deployment, use its saved configuration,
 saved Client and Worker credential and pending enrollment state, service
 definitions and restart policy, Ledger, and matching Server, Worker, and CLI

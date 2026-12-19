@@ -49,7 +49,7 @@ async fn check_baseline_event_encodings(storage: Storage) {
     };
     let cases = [
         (
-            "run_started_with_communication",
+            "run_started_with_name",
             "run_started_with_communication",
             1,
             RunTransition::StartWithSeating {
@@ -67,7 +67,7 @@ async fn check_baseline_event_encodings(storage: Storage) {
                 communication_tag: Some("codec-channel".into()),
                 source_run: Some(RunId("run:source".into())),
                 seats: 1,
-                name: None,
+                name: Some(azami_formation::TeamName::parse("codec-team").unwrap()),
             },
             Some(&operator),
             json!({
@@ -75,6 +75,7 @@ async fn check_baseline_event_encodings(storage: Storage) {
                 "source_run_id": "run:source",
                 "operator_id": "codec-operator",
                 "initial_seats": 1,
+                "name": "codec-team",
             }),
         ),
         (
@@ -220,4 +221,124 @@ async fn check_baseline_event_encodings(storage: Storage) {
         assert_eq!(decoded.entry, entry);
         assert_eq!(decoded.seating_actor.as_ref(), actor);
     }
+}
+
+#[tokio::test]
+async fn sqlite_replays_the_first_deployment_ledger() {
+    let directory = tempfile::tempdir_in(
+        std::env::var_os("AZAMI_TEST_WORKER_SQLITE_DIR")
+            .unwrap_or_else(|| std::env::temp_dir().into_os_string()),
+    )
+    .unwrap();
+    let url = format!(
+        "sqlite://{}?mode=rwc",
+        directory.path().join("deployment.db").display()
+    );
+    check_first_deployment_ledger(&url).await;
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable PostgreSQL service supplied by CI"]
+async fn postgres_replays_the_first_deployment_ledger() {
+    let base = crate::test_postgres_url("AZAMI_TEST_POSTGRES_URL").unwrap();
+    let control = crate::postgres::connect(&base).await.unwrap();
+    sqlx::query("CREATE SCHEMA azami_first_deployment")
+        .execute(&control)
+        .await
+        .unwrap();
+    let mut url = url::Url::parse(&base).unwrap();
+    url.query_pairs_mut()
+        .append_pair("options", "-csearch_path=azami_first_deployment");
+    check_first_deployment_ledger(url.as_str()).await;
+    sqlx::query("DROP SCHEMA azami_first_deployment CASCADE")
+        .execute(&control)
+        .await
+        .unwrap();
+}
+
+async fn check_first_deployment_ledger(url: &str) {
+    const CAPTURE: &str = include_str!("../../tests/fixtures/first-deployment-ledger.sql");
+    let storage = Storage::open_ledger(url, crate::MigrationMode::Explicit)
+        .await
+        .unwrap();
+    match &storage.pool {
+        Pool::Sqlite(pool) => sqlx::raw_sql(CAPTURE).execute(pool).await.map(|_| ()),
+        Pool::Postgres(pool) => sqlx::raw_sql(CAPTURE).execute(pool).await.map(|_| ()),
+    }
+    .unwrap();
+    let run = RunId("run:deployment-fixture".into());
+    let before = storage.read_run_events(&run).await.unwrap();
+    drop(storage);
+    let reopened = Storage::open_ledger(
+        url,
+        crate::MigrationMode::Startup {
+            budget: crate::MIGRATION_STARTUP_BUDGET,
+        },
+    )
+    .await
+    .unwrap();
+    let history = reopened.read_run_events(&run).await.unwrap();
+    assert_eq!(history, before);
+    assert_eq!(
+        history
+            .iter()
+            .map(|row| row.schema_version)
+            .collect::<Vec<_>>(),
+        [1, 1, 1, 1, 1, 1, 1, 3, 1, 1, 2]
+    );
+    assert_eq!(history[7].seating_intent_digest, Some([2; 32]));
+    assert!(matches!(
+        &history[9].entry.event.transition,
+        RunTransition::SeatingHandover { by: Some(member), .. } if member.0 == "lead-member"
+    ));
+    let events = history
+        .iter()
+        .map(|row| row.entry.event.clone())
+        .collect::<Vec<_>>();
+    let projection = Run::replay(&events).unwrap();
+    assert_eq!(projection.name().unwrap().as_str(), "deployment-fixture");
+    assert!(
+        projection
+            .effective_roles()
+            .any(|role| role.id.0 == "review")
+    );
+    let task = projection.task(&TaskId("task:deployment".into())).unwrap();
+    assert_eq!(task.task().member.0, "successor");
+    assert_eq!(task.reports()[0].id.0, "report:deployment");
+    let report = history.last().unwrap();
+    let sequences = [report.sequence];
+    let mut tx = reopened.begin_ledger_read().await.unwrap();
+    let retained = report_content::read_bodies(
+        tx.connection(),
+        &run,
+        &sequences,
+        report.entry.occurred_at - 1,
+    )
+    .await
+    .unwrap();
+    assert_eq!(retained[&report.sequence], "Verified deployment");
+    let expired =
+        report_content::read_bodies(tx.connection(), &run, &sequences, report.entry.occurred_at)
+            .await
+            .unwrap();
+    assert!(expired.is_empty());
+    tx.finish(Ok(())).await.unwrap();
+
+    let ranges = "SELECT command_id, first_sequence, last_sequence FROM azami_ledger_command_results ORDER BY first_sequence";
+    let actual: Vec<(String, i64, i64)> = match &reopened.pool {
+        Pool::Sqlite(pool) => sqlx::query_as(ranges).fetch_all(pool).await,
+        Pool::Postgres(pool) => sqlx::query_as(ranges).fetch_all(pool).await,
+    }
+    .unwrap();
+    assert_eq!(
+        actual,
+        [
+            ("start", 1, 3),
+            ("issue", 4, 4),
+            ("add-role", 5, 7),
+            ("transfer", 8, 10),
+            ("report", 11, 11)
+        ]
+        .map(|(id, first, last)| (id.to_owned(), first, last))
+    );
 }
