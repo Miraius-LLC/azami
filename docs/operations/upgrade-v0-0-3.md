@@ -205,9 +205,9 @@ a verified seat, with `--team` to select among Teams. Use explicit
 
 Use this procedure with a build that includes server-local enrollment
 administration from Stage 1 of `use-code-enrollment-only`. Wait for that
-build before switching the daily deployment. For earlier builds, use the
-[Server enrollment procedure](server.md#connect-a-worker-on-another-machine)
-with the configured initial Operator credential.
+build before switching the daily deployment. Use a separate effective
+configuration and data profile for the new origin. Keep the old pending
+registration state with its original profile.
 
 On the server host, verify the fresh database destination once more.
 Start the matched server and check readiness using the same configuration.
@@ -225,15 +225,17 @@ artifact.
 
 [Set the effective client origin](#verify-client-destinations) to the new
 deployment in every Worker and CLI context. Preserve the old credentials,
-Worker configuration, and launch environment for rollback.
+Worker configuration, and launch environment for rollback. In the new
+profile's shell, remove the inherited token with `unset AZAMI_TOKEN` before
+requesting enrollment. In PowerShell, use `Remove-Item Env:AZAMI_TOKEN -ErrorAction SilentlyContinue`.
 
 1. Once the new Server is Ready, verify the new HTTPS name and port and
    import trust for its private CA if required. Request the first Client
    enrollment code at that origin. A local administrator on the Server
    approves the request. Complete enrollment and save the Client credential.
 2. Run `azami --json config explain` in the Operator terminal. Confirm
-   that `server_url` is the new origin and `credential_source` selects
-   the saved Client credential. Run `azami team list --operator` to
+   that `server_url` is the new origin and `credential_source` is
+   `keyring` or `protected_file`. Then run `azami team list --operator` to
    verify an authenticated read.
 3. Enroll the Workers at the new HTTPS origin using code approval.
    Verify each Worker context uses the new origin. Review the previous
@@ -311,7 +313,9 @@ v0.0.3 Workers, Server, and automatic restarts have stopped. Preserve the
 v0.0.3 database and client state separately for inspection.
 
 To return to the preceding deployment, use its saved configuration,
-Ledger, and matching Server, Workers, and CLI. Restore its verified backup into a separate
+saved Client and Worker credential and pending enrollment state, service
+definitions and restart policy, Ledger, and matching Server, Worker, and CLI
+builds. Restore its verified backup into a separate
 destination if the original Ledger is unavailable. Verify the recovery
 cutoff and obtain acceptance of any records lost since that backup before
 restoring. Start the old server on its original origin and check readiness

@@ -316,9 +316,9 @@ Install matching Azami builds on the Server and for each OS account
 that will request or approve enrollment or connect to the Server.
 
 1. On the Server host, set the reachable API address and port in `listen`,
-   the certificate and private key paths in `tls_cert` and `tls_key`, and
-   the [SHA-256 digest of the initial Operator token](../getting-started.md#start-a-local-server)
-   in `client_token_sha256`. Set `database_url` explicitly. Start the Server and
+   and the certificate and private key paths in `tls_cert` and `tls_key`.
+   Set `database_url` explicitly and configure
+   [local enrollment administration](#local-enrollment-administration). Start the Server and
    [check readiness](#check-readiness) on its host. Use the same HTTPS
    origin, including any nondefault port, on the requesting and approving
    machines. The commands below use `https://server.example.com:7420`.
@@ -338,16 +338,17 @@ that will request or approve enrollment or connect to the Server.
    ```sh
    azami worker trust-import azami-trust.json
    ```
-3. Prepare [the agent and Herdr](../getting-started.md). Clear any inherited
-   `AZAMI_TOKEN` in the requesting terminal before enrollment so an
-   Operator login can select the newly enrolled credential. To register a
-   Worker, start code enrollment in a terminal for its account.
+3. Prepare [the agent and Herdr](../getting-started.md). To register a Worker,
+   start code enrollment in a terminal for its own account.
 
    ```sh
    azami worker join https://server.example.com:7420 --code
    ```
 
    For an Operator Client, use `azami login https://server.example.com:7420`.
+   Keep any old launch environment for rollback. In the new profile's shell,
+   first run `unset AZAMI_TOKEN` or, in PowerShell,
+   `Remove-Item Env:AZAMI_TOKEN -ErrorAction SilentlyContinue`.
    Add `--with-worker` when the same OS account needs both credentials.
 
    For the first Operator, and for any request that includes Client
@@ -366,7 +367,9 @@ that will request or approve enrollment or connect to the Server.
 4. Start the registered Worker using one foreground or
    [managed service](../worker-service.md#install-and-inspect) path.
    In a terminal with the enrolled Operator credential, select the
-   same origin and check the observed panes.
+   same origin. Run `azami --json config explain` and confirm that
+   `server_url` is that origin and `credential_source` is `keyring` or
+   `protected_file`. Then check the observed panes.
 
    ```sh
    AZAMI_SERVER_URL=https://server.example.com:7420 azami --json pane list --operator
@@ -473,17 +476,10 @@ mounted above. For example, put `postgres-ca.pem` there and set
 the database host name consistent with its certificate and grant the
 container user read access to the CA certificate.
 
-Before first startup, set `operator_token_file` to an unused path in
-an existing protected directory. Generate the first Operator's Client
-token, then print its SHA-256 digest.
-
-```sh
-(umask 077; set -C; openssl rand -hex 32 > "$operator_token_file") &&
-  printf '%s' "$(cat "$operator_token_file")" | openssl dgst -sha256 -r
-```
-
-Put the digest (the first field) in `client_token_sha256` in the
-deployment TOML. Give the Operator the token through a protected channel.
+Before first startup, configure the
+[local enrollment administration endpoint](#local-enrollment-administration).
+Give its runtime directory to the container's service UID and publish only
+the HTTPS API port.
 
 For both startup paths below, follow the server log in a separate
 terminal. Wait for `Server listening` from the current startup, then
@@ -511,21 +507,23 @@ docker exec CONTAINER_ID azami server trust-export "$AZAMI_SERVER_URL" \
   --config /run/azami/server.toml > azami-trust.json
 ```
 
-On the Operator machine, set `operator_token_file` to the private file
-containing the initial Operator token. Verify authenticated access before
-approving the first registration.
+In the new profile's Operator shell, run `unset AZAMI_TOKEN` before
+`azami login "$AZAMI_SERVER_URL"`. Preserve any previous launch environment
+for rollback. Approve through the local administration endpoint inside the
+running container. Run `azami --json config explain` and confirm that
+`server_url` matches the configured HTTPS origin and `credential_source` is
+`keyring` or `protected_file`. Then check an authenticated read.
 
 ```sh
-AZAMI_TOKEN="$(cat "$operator_token_file")" azami --json pane list --operator
+azami --json team list --operator </dev/null
 ```
-
-An empty pane list is expected before enrolling a Worker.
 
 ### Docker Compose reference
 
 Use [deploy/compose.yaml](../../deploy/compose.yaml) with the published
 release image. Obtain the version tag and SHA-256 registry digest
-from the release image reference. While a published image is pending,
+from the release image reference. Set `enrollment_admin.runtime_directory`
+to `/run/azami/admin` for this Compose service. While a published image is pending,
 follow [Build and run from source](#build-and-run-from-source).
 
 Set these values in a Compose interpolation file, such as `deployment.env`.
@@ -744,6 +742,8 @@ commit with `docker run --rm --pull=never --entrypoint azami IMAGE_ID --version`
 A stable version prints only its version number.
 Set `image_id` to the verified image ID, including the `sha256:` prefix.
 Set `config_path` and `tls_dir` to the absolute paths prepared above.
+Set `enrollment_admin.runtime_directory` in the Server TOML to
+`/run/azami/admin`, the private runtime mount used below.
 Set `api_host` to the host IP reachable by authorized clients and
 `published_port` and `api_port` to the host and container API ports.
 Choose a unique `container_name` for this replacement so the previous
@@ -754,6 +754,7 @@ run_local_image() {
   docker run --pull=never --platform linux/amd64 \
     --env AZAMI_CONFIG=/run/azami/server.toml \
     --env "PORT=$api_port" \
+    --tmpfs /run/azami/admin:uid=10001,gid=10001,mode=0700 \
     --mount "type=bind,source=$config_path,target=/run/azami/server.toml,readonly" \
     --mount "type=bind,source=$tls_dir,target=/run/azami/tls,readonly" "$@"
 }
