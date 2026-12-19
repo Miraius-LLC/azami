@@ -486,7 +486,7 @@ impl Trial {
                 return Err(TrialError::Stage("worker"));
             }
             let mut cmd = trial.command(binary);
-            cmd.args(["--json", "pane", "list"])
+            cmd.args(["--json", "pane", "list", "--operator"])
                 .env("AZAMI_SERVER_URL", &origin);
             let (code, output) = trial.call(
                 &mut cmd,
