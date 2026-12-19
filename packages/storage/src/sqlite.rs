@@ -1,10 +1,13 @@
 use crate::{Backend, ConnectionFailure, MigrationFailure, StorageError, compatibility};
-use sqlx::migrate::Migrator;
+use sqlx::migrate::{Migrate as _, Migrator};
 use sqlx::pool::PoolConnection;
 use sqlx::{Connection, Sqlite, SqliteConnection, SqlitePool, Transaction};
 use tokio::time::Instant;
 
-pub(crate) static MIGRATIONS: Migrator = sqlx::migrate!("./migrations/sqlite");
+pub(crate) static BASELINE_MIGRATIONS: Migrator = sqlx::migrate!("./migrations/sqlite");
+
+#[cfg(test)]
+pub(crate) static MIGRATIONS: Migrator = sqlx::migrate!("./tests/fixtures/pre-baseline/sqlite");
 
 #[cfg(test)]
 mod admission_tests;
@@ -63,7 +66,8 @@ pub(super) async fn migrate(
     pool: &SqlitePool,
     deadline: Option<Instant>,
 ) -> Result<(), MigrationFailure> {
-    migrate_with(pool, &MIGRATIONS, deadline).await
+    let first = migrate_with(pool, &BASELINE_MIGRATIONS, deadline).await;
+    compatibility::reconcile_commit(first, migrate_with(pool, &BASELINE_MIGRATIONS, deadline)).await
 }
 
 pub(crate) async fn migrate_with(
@@ -72,23 +76,39 @@ pub(crate) async fn migrate_with(
     deadline: Option<Instant>,
 ) -> Result<(), MigrationFailure> {
     let failed = |error| compatibility::database_failure(deadline, &error, MigrationFailure::Apply);
-    let connection =
+    let mut connection =
         compatibility::within_startup(deadline, async { pool.acquire().await.map_err(failed) })
             .await?;
     let mut lease = MigrationConnection {
-        connection,
+        connection: &mut connection,
         restore_busy_timeout: None,
     };
     let result = lease.migrate(migrations, deadline).await;
-    lease.finish(result, deadline).await
+    let result = lease.finish(result, deadline).await;
+    close_uncertain_migration_connection(connection, result).await
 }
 
-struct MigrationConnection {
+async fn close_uncertain_migration_connection(
     connection: PoolConnection<Sqlite>,
+    result: Result<(), MigrationFailure>,
+) -> Result<(), MigrationFailure> {
+    if matches!(
+        result,
+        Err(MigrationFailure::StartupTimeout | MigrationFailure::CommitUnconfirmed)
+    ) {
+        // A timed-out BEGIN may still be running on SQLite's worker.
+        // Await close so its cancellation and any rollback finish first.
+        let _ = connection.close().await;
+    }
+    result
+}
+
+struct MigrationConnection<'a> {
+    connection: &'a mut PoolConnection<Sqlite>,
     restore_busy_timeout: Option<i32>,
 }
 
-impl Drop for MigrationConnection {
+impl Drop for MigrationConnection<'_> {
     fn drop(&mut self) {
         if self.restore_busy_timeout.is_some() {
             // Cancellation or restoration failure must not leave a changed
@@ -98,20 +118,22 @@ impl Drop for MigrationConnection {
     }
 }
 
-impl MigrationConnection {
+impl MigrationConnection<'_> {
     async fn finish(
         mut self,
         result: Result<(), MigrationFailure>,
         deadline: Option<Instant>,
     ) -> Result<(), MigrationFailure> {
-        if matches!(result, Err(MigrationFailure::StartupTimeout)) {
-            // The SQLite worker can still be completing a cancelled request.
-            // Leave the modified handler marked so Drop closes the connection
-            // instead of waiting on that worker or returning it to the pool.
+        if matches!(
+            result,
+            Err(MigrationFailure::StartupTimeout | MigrationFailure::CommitUnconfirmed)
+        ) {
+            // Close the worker without queuing another PRAGMA behind its work.
+            self.connection.close_on_drop();
             return result;
         }
         if let Some(original) = self.restore_busy_timeout {
-            set_busy_timeout_ms(&mut self.connection, original)
+            set_busy_timeout_ms(self.connection, original)
                 .await
                 .map_err(|error| {
                     compatibility::database_failure(deadline, &error, MigrationFailure::Apply)
@@ -126,26 +148,28 @@ impl MigrationConnection {
         migrations: &Migrator,
         deadline: Option<Instant>,
     ) -> Result<(), MigrationFailure> {
-        let failed = |error| {
-            if not_a_database(&error) {
-                MigrationFailure::UnrecognizedLedger
-            } else {
-                compatibility::database_failure(deadline, &error, MigrationFailure::Apply)
-            }
-        };
+        let failed = |error| migration_connection_failure(deadline, error);
         compatibility::within_startup(deadline, async {
             if deadline.is_some() {
                 let timeout = sqlx::query_scalar("PRAGMA busy_timeout")
-                    .fetch_one(&mut *self.connection)
+                    .fetch_one(&mut **self.connection)
                     .await
                     .map_err(failed)?;
                 self.restore_busy_timeout = Some(timeout);
-                set_busy_timeout(&mut self.connection, deadline).await?;
+                set_busy_timeout(self.connection, deadline).await?;
             }
             Ok(())
         })
         .await?;
+        self.migrate_locked(migrations, deadline).await
+    }
 
+    async fn migrate_locked(
+        &mut self,
+        migrations: &Migrator,
+        deadline: Option<Instant>,
+    ) -> Result<(), MigrationFailure> {
+        let failed = |error| migration_connection_failure(deadline, error);
         // Hold the file's write lock throughout inspection and migration.
         let mut transaction = compatibility::within_startup(deadline, async {
             self.connection
@@ -156,7 +180,14 @@ impl MigrationConnection {
         .await?;
         let result = compatibility::within_startup(deadline, async {
             validate_and_apply(&mut transaction, migrations, deadline).await?;
-            set_busy_timeout(&mut transaction, deadline).await
+            if let Some(original) = self.restore_busy_timeout {
+                // COMMIT uses the deployment's usual SQLite busy handling.
+                set_busy_timeout_ms(&mut transaction, original)
+                    .await
+                    .map_err(failed)?;
+                self.restore_busy_timeout = None;
+            }
+            Ok(())
         })
         .await;
         let result = result.and_then(|()| {
@@ -167,12 +198,23 @@ impl MigrationConnection {
         });
         // Finish commit or rollback once started so its outcome is known.
         match result {
-            Ok(()) => transaction.commit().await.map_err(failed),
+            Ok(()) => transaction
+                .commit()
+                .await
+                .map_err(|error| compatibility::commit_failure(deadline, &error)),
             Err(failure) => {
                 transaction.rollback().await.map_err(failed)?;
                 Err(failure)
             }
         }
+    }
+}
+
+fn migration_connection_failure(deadline: Option<Instant>, error: sqlx::Error) -> MigrationFailure {
+    if not_a_database(&error) {
+        MigrationFailure::UnrecognizedLedger
+    } else {
+        compatibility::database_failure(deadline, &error, MigrationFailure::Apply)
     }
 }
 
@@ -204,7 +246,90 @@ async fn set_busy_timeout_ms(
     Ok(())
 }
 
+const BASELINE_SCHEMA: &str = include_str!("sqlite_baseline_catalog.txt");
+
 async fn validate_and_apply(
+    transaction: &mut Transaction<'_, Sqlite>,
+    migrations: &Migrator,
+    deadline: Option<Instant>,
+) -> Result<(), MigrationFailure> {
+    #[cfg(test)]
+    if !std::ptr::eq(migrations, &BASELINE_MIGRATIONS) {
+        return validate_and_apply_legacy(transaction, migrations, deadline).await;
+    }
+
+    let migration = compatibility::baseline(migrations, 20)?;
+    let fail = |failure| {
+        move |error: sqlx::Error| compatibility::database_failure(deadline, &error, failure)
+    };
+    let objects: Vec<(String, String, String)> = sqlx::query_as(
+        "SELECT type, name, sql FROM main.sqlite_schema
+         WHERE name NOT GLOB 'sqlite_*' AND sql IS NOT NULL ORDER BY type, name",
+    )
+    .fetch_all(&mut **transaction)
+    .await
+    .map_err(fail(MigrationFailure::Apply))?;
+
+    if objects.is_empty() {
+        set_busy_timeout(transaction, deadline).await?;
+        transaction
+            .ensure_migrations_table(&migrations.table_name)
+            .await
+            .map_err(|error| {
+                compatibility::migration_error(deadline, error, MigrationFailure::Apply)
+            })?;
+        set_busy_timeout(transaction, deadline).await?;
+        return transaction
+            .apply(&migrations.table_name, migration)
+            .await
+            .map(|_| ())
+            .map_err(|error| {
+                compatibility::migration_error(deadline, error, MigrationFailure::Apply)
+            });
+    }
+    if !objects
+        .iter()
+        .any(|(kind, name, _)| kind == "table" && name == "_sqlx_migrations")
+    {
+        return Err(MigrationFailure::UnrecognizedLedger);
+    }
+    let records = sqlx::query_as(
+        "SELECT version, checksum, success = 1 AND typeof(success) = 'integer'
+         FROM main._sqlx_migrations ORDER BY version",
+    )
+    .fetch_all(&mut **transaction)
+    .await
+    .map_err(fail(MigrationFailure::InvalidHistory))?;
+    compatibility::validate_history(&records, migration)?;
+
+    let actual = objects
+        .iter()
+        .filter(|(_, name, _)| name != "_sqlx_migrations")
+        .map(|(kind, name, sql)| {
+            format!(
+                "{kind}\t{name}\t{}",
+                sql.split_whitespace().collect::<Vec<_>>().join(" ")
+            )
+        });
+    let actual: std::collections::HashSet<_> = actual.collect();
+    if !BASELINE_SCHEMA.lines().all(|entry| actual.contains(entry)) {
+        return Err(MigrationFailure::IncompleteSchema);
+    }
+    let seeds: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM main.azami_enrollment_control WHERE singleton = 1)
+         AND EXISTS(SELECT 1 FROM main.azami_message_body_usage WHERE team = '' AND member = '')",
+    )
+    .fetch_one(&mut **transaction)
+    .await
+    .map_err(fail(MigrationFailure::IncompleteSchema))?;
+    if !seeds {
+        return Err(MigrationFailure::IncompleteSchema);
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+async fn validate_and_apply_legacy(
     transaction: &mut Transaction<'_, Sqlite>,
     migrations: &Migrator,
     deadline: Option<Instant>,
@@ -216,7 +341,7 @@ async fn validate_and_apply(
     .fetch_all(&mut **transaction)
     .await
     .map_err(|error| compatibility::database_failure(deadline, &error, MigrationFailure::Apply))?;
-    let relations = compatibility::Relations::classify(&entries, migrations);
+    let relations = crate::legacy_migration_fixture::Relations::classify(&entries, migrations);
     if relations.history_exists {
         let malformed: bool = sqlx::query_scalar(
             "SELECT EXISTS (SELECT 1 FROM _sqlx_migrations
@@ -249,7 +374,7 @@ async fn validate_and_apply(
         None
     };
 
-    let plan = compatibility::plan(
+    let plan = crate::legacy_migration_fixture::plan(
         &mut **transaction,
         crate::Backend::Sqlite,
         migrations,
@@ -258,9 +383,13 @@ async fn validate_and_apply(
         deadline,
     )
     .await?;
-    compatibility::apply::<Sqlite>(transaction, migrations, plan, deadline, move |connection| {
-        Box::pin(set_busy_timeout(connection, deadline))
-    })
+    crate::legacy_migration_fixture::apply::<Sqlite>(
+        transaction,
+        migrations,
+        plan,
+        deadline,
+        move |connection| Box::pin(set_busy_timeout(connection, deadline)),
+    )
     .await
 }
 
@@ -378,7 +507,7 @@ async fn rejects_a_restore_missing_the_applied_ledger_table() {
         );
     }
     let recorded: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM _sqlx_migrations WHERE version = 2")
+        sqlx::query_scalar("SELECT COUNT(*) FROM _sqlx_migrations WHERE version = 20")
             .fetch_one(&pool)
             .await
             .unwrap();
@@ -427,8 +556,8 @@ async fn fresh_sqlite_expiry_rolls_back_after_the_first_schema_write() {
         handle.set_update_hook({
             let written = Arc::clone(&written);
             move |update| {
-                // The metadata row can only be written after CREATE TABLE.
-                if update.table == "azami_ledger_compatibility" {
+                // The seed can only be written after CREATE TABLE.
+                if update.table == "azami_message_body_usage" {
                     written.store(true, Ordering::Relaxed);
                 }
             }
@@ -543,7 +672,122 @@ async fn sqlite_additive_startup_refuses_the_previous_image() {
 
 #[cfg(test)]
 #[tokio::test]
-async fn sqlite_startup_timeout_does_not_wait_for_busy_handler_restoration() {
+async fn sqlite_begin_timeout_waits_for_worker_rollback() {
+    use std::{
+        future::{Future, poll_fn},
+        sync::{Arc, mpsc},
+        task::Poll,
+        time::Duration,
+    };
+    use tokio::{sync::Notify, time::sleep_until};
+
+    let directory = tempfile::tempdir().unwrap();
+    let url = format!(
+        "sqlite://{}?mode=rwc",
+        directory.path().join("ledger.db").display()
+    );
+    let pool = connect(&url).await.unwrap();
+    let mut observer = SqliteConnection::connect(&url).await.unwrap();
+    let writer = observer.begin_with("BEGIN IMMEDIATE").await.unwrap();
+    let mut connection = pool.acquire().await.unwrap();
+    let original = sqlx::query_scalar("PRAGMA busy_timeout")
+        .fetch_one(&mut *connection)
+        .await
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(1);
+    set_busy_timeout(&mut connection, Some(deadline))
+        .await
+        .unwrap();
+
+    let begin_entered = Arc::new(Notify::new());
+    let rollback_entered = Arc::new(Notify::new());
+    let (release_begin, blocked_begin) = mpsc::channel();
+    let (release_rollback, blocked_rollback) = mpsc::channel();
+    {
+        let mut handle = connection.lock_handle().await.unwrap();
+        let mut first_step = Some(blocked_begin);
+        handle.set_progress_handler(1, {
+            let begin_entered = Arc::clone(&begin_entered);
+            move || {
+                if let Some(blocked) = first_step.take() {
+                    begin_entered.notify_one();
+                    let _ = blocked.recv();
+                }
+                true
+            }
+        });
+        handle.set_rollback_hook({
+            let rollback_entered = Arc::clone(&rollback_entered);
+            move || {
+                rollback_entered.notify_one();
+                let _ = blocked_rollback.recv();
+            }
+        });
+    }
+
+    let finish = async {
+        let mut lease = MigrationConnection {
+            connection: &mut connection,
+            restore_busy_timeout: Some(original),
+        };
+        // The worker hook is installed after the startup PRAGMAs so it pauses BEGIN.
+        let result = lease
+            .migrate_locked(&BASELINE_MIGRATIONS, Some(deadline))
+            .await;
+        let result = lease.finish(result, Some(deadline)).await;
+        close_uncertain_migration_connection(connection, result).await
+    };
+    tokio::pin!(finish);
+    tokio::select! {
+        result = &mut finish => panic!("migration finished before BEGIN: {result:?}"),
+        () = begin_entered.notified() => {}
+    }
+    sleep_until(deadline).await;
+    poll_fn(|cx| {
+        assert!(
+            finish.as_mut().poll(cx).is_pending(),
+            "migration returned while BEGIN was paused"
+        );
+        Poll::Ready(())
+    })
+    .await;
+
+    // Release the contending writer so the cancelled BEGIN can acquire the lock
+    // and SQLx must roll back the transaction it could not acknowledge.
+    writer.rollback().await.unwrap();
+    release_begin.send(()).unwrap();
+    tokio::select! {
+        biased;
+        result = &mut finish => panic!("migration returned before rolling back BEGIN: {result:?}"),
+        () = rollback_entered.notified() => {}
+    }
+    poll_fn(|cx| {
+        assert!(
+            finish.as_mut().poll(cx).is_pending(),
+            "migration returned during BEGIN rollback"
+        );
+        Poll::Ready(())
+    })
+    .await;
+    release_rollback.send(()).unwrap();
+    assert_eq!(finish.await, Err(MigrationFailure::StartupTimeout));
+    observer
+        .begin_with("BEGIN IMMEDIATE")
+        .await
+        .unwrap()
+        .rollback()
+        .await
+        .unwrap();
+    let objects: i64 = sqlx::query_scalar("SELECT count(*) FROM sqlite_schema")
+        .fetch_one(&mut observer)
+        .await
+        .unwrap();
+    assert_eq!(objects, 0);
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn sqlite_startup_timeout_closes_without_restoring_the_busy_handler() {
     use std::sync::{Arc, mpsc};
     use std::time::Duration;
     use tokio::sync::Notify;
@@ -589,11 +833,16 @@ async fn sqlite_startup_timeout_does_not_wait_for_busy_handler_restoration() {
             }
         });
 
-    let lease = MigrationConnection {
-        connection,
-        restore_busy_timeout: Some(original),
+    let finish = async {
+        let lease = MigrationConnection {
+            connection: &mut connection,
+            restore_busy_timeout: Some(original),
+        };
+        let result = lease
+            .finish(Err(MigrationFailure::StartupTimeout), Some(Instant::now()))
+            .await;
+        close_uncertain_migration_connection(connection, result).await
     };
-    let finish = lease.finish(Err(MigrationFailure::StartupTimeout), Some(Instant::now()));
     let outcome = timeout(Duration::from_secs(3), async {
         tokio::select! {
             biased;
@@ -648,12 +897,11 @@ async fn sqlite_startup_keeps_the_connection_and_restores_its_busy_timeout() {
         .fetch_one(&mut *connection)
         .await
         .unwrap();
-    let generation: i64 =
-        sqlx::query_scalar("SELECT minimum_generation FROM azami_ledger_compatibility")
-            .fetch_one(&mut *connection)
-            .await
-            .unwrap();
-    assert_eq!(generation, 1);
+    let version: i64 = sqlx::query_scalar("SELECT version FROM _sqlx_migrations")
+        .fetch_one(&mut *connection)
+        .await
+        .unwrap();
+    assert_eq!(version, 20);
     assert_eq!(current, original);
 }
 
@@ -673,7 +921,7 @@ async fn sqlite_applies_team_naming_migration_on_an_existing_ledger() {
     migrate_with(&pool, &previous, None).await.unwrap();
     let startup_deadline = || Some(Instant::now() + std::time::Duration::from_secs(10));
     assert_eq!(
-        migrate(&pool, startup_deadline()).await,
+        migrate_with(&pool, &MIGRATIONS, startup_deadline()).await,
         Err(MigrationFailure::RequiresMigration)
     );
     let unchanged: i64 = sqlx::query_scalar("SELECT MAX(version) FROM _sqlx_migrations")
@@ -764,7 +1012,7 @@ async fn sqlite_applies_team_naming_migration_on_an_existing_ledger() {
     assert_eq!(before.len(), 2);
 
     assert_eq!(
-        migrate(&pool, startup_deadline()).await,
+        migrate_with(&pool, &MIGRATIONS, startup_deadline()).await,
         Err(MigrationFailure::RequiresMigration)
     );
     assert_eq!(history().await.unwrap(), expected);
@@ -818,7 +1066,7 @@ async fn sqlite_applies_team_naming_migration_on_an_existing_ledger() {
                  VALUES ('legacy-node', 'https://legacy.example', $1, 0)")
         .bind(&[37_u8; 32][..]).execute(&pool).await.unwrap();
     assert_eq!(
-        migrate(&pool, startup_deadline()).await,
+        migrate_with(&pool, &MIGRATIONS, startup_deadline()).await,
         Err(MigrationFailure::RequiresMigration)
     );
     assert_eq!(history().await.unwrap(), expected);
@@ -845,7 +1093,9 @@ async fn sqlite_applies_team_naming_migration_on_an_existing_ledger() {
         .unwrap();
     assert_eq!(digest, [37; 32]);
     assert_eq!(history().await.unwrap(), expected);
-    migrate(&pool, startup_deadline()).await.unwrap();
+    migrate_with(&pool, &MIGRATIONS, startup_deadline())
+        .await
+        .unwrap();
     let names = MIGRATIONS
         .iter()
         .find(|migration| migration.version == 19)
