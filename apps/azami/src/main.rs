@@ -61,6 +61,10 @@ mod worker_service;
 
 fn main() -> ExitCode {
     #[cfg(any(target_os = "macos", target_os = "linux"))]
+    if let Some(code) = owned_codex::supervisor_invocation() {
+        return code;
+    }
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     if let Some(code) = managed_claude::internal_invocation() {
         return code;
     }

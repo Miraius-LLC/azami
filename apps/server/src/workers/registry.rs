@@ -16,12 +16,12 @@ use azami_formation::{DeliveryDeferralReason, DeliveryId, RunId, SeatBinding};
 use azami_protocol::{
     WORKER_DELIVERY_INPUT_CAPABILITY, WORKER_DELIVERY_OFFERS_CAPABILITY,
     WORKER_DELIVERY_RECEIPTS_CAPABILITY, WORKER_DELIVERY_REOFFER_CAPABILITY,
-    WORKER_OBSERVATIONS_CAPABILITY,
+    WORKER_OBSERVATIONS_CAPABILITY, WORKER_OWNED_OBSERVATIONS_CAPABILITY,
     azami::v1::{
         Delivery, ObservationContinuityReason, ObservationFreshness, ObservedPane, ObservedSession,
-        PickerPaneObservation, ReportObservationsRequest, ReportObservationsResponse, SeatingIssue,
-        SeatingIssueReason, SeatingRecoveryAction, WorkerResources, report_observations_request,
-        report_observations_response,
+        OwnedLaunchProvider, PickerPaneObservation, ReportObservationsRequest,
+        ReportObservationsResponse, SeatingIssue, SeatingIssueReason, SeatingRecoveryAction,
+        WorkerResources, report_observations_request, report_observations_response,
     },
 };
 use azami_storage::{CommittedDeliveryInput, DeliveryReoffer, LedgerError, Storage};
@@ -32,8 +32,8 @@ use tokio::{
 };
 
 use crate::observations::{
-    BindingRevision, ObservationProjection, ObservationReport, PaneObservation, PaneView,
-    ReportOutcome, SessionObservation,
+    BindingRevision, ObservationProjection, ObservationReport, OwnedLaunch, OwnedProvider,
+    PaneObservation, PaneView, ReportOutcome, SessionObservation,
 };
 
 use super::{delivery_receipt_error, now_ms};
@@ -1039,14 +1039,21 @@ impl WorkerConnections {
             ));
         }
 
+        let owned_observations = connection
+            .capabilities
+            .iter()
+            .any(|capability| capability == WORKER_OWNED_OBSERVATIONS_CAPABILITY);
+        let project = |pane| projectable_pane(pane, owned_observations);
         use report_observations_request::Report;
         let report = match request.report {
             Some(Report::Snapshot(snapshot)) => ObservationReport::Snapshot(
-                snapshot.panes.into_iter().map(projectable_pane).collect(),
+                snapshot
+                    .panes
+                    .into_iter()
+                    .map(project)
+                    .collect::<Result<_, _>>()?,
             ),
-            Some(Report::PaneUpdated(pane)) => {
-                ObservationReport::PaneUpdated(projectable_pane(*pane))
-            }
+            Some(Report::PaneUpdated(pane)) => ObservationReport::PaneUpdated(project(*pane)?),
             Some(Report::PaneRemovedId(id)) => ObservationReport::PaneRemoved(id),
             Some(Report::ContinuityLost(lost))
                 if matches!(
@@ -1145,21 +1152,60 @@ impl WorkerConnections {
     }
 }
 
-fn projectable_pane(pane: ObservedPane) -> PaneObservation {
-    PaneObservation {
+fn projectable_pane(
+    pane: ObservedPane,
+    owned_observations: bool,
+) -> Result<PaneObservation, ConnectError> {
+    let mut projection = PaneObservation {
         pane_id: pane.pane_id,
         label: pane.label,
-        session: pane
-            .session
-            .into_option()
-            .map(|session| SessionObservation {
-                session_id: session.session_id,
-                agent_runtime_id: session.agent_runtime_id,
-                activity: session.activity,
-                continuity_only: session.continuity_only,
-                foreground_launch: session.foreground_launch,
-            }),
+        session: None,
+        owned_launch: None,
+    };
+    let Some(session) = pane.session.into_option() else {
+        return Ok(projection);
+    };
+    let invalid = || ConnectError::invalid_argument("Invalid owned launch observation");
+    if let Some(launch) = session.owned_launch.into_option() {
+        if !owned_observations {
+            return Err(ConnectError::failed_precondition(
+                "worker_owned_observations_unsupported",
+            ));
+        }
+        let (provider, runtime) = match launch.provider.as_known() {
+            Some(OwnedLaunchProvider::Codex) => (OwnedProvider::Codex, "codex"),
+            Some(OwnedLaunchProvider::Antigravity) => (OwnedProvider::Antigravity, "antigravity"),
+            _ => return Err(invalid()),
+        };
+        if launch.launch_id.len() != 32
+            || !launch
+                .launch_id
+                .bytes()
+                .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+            || session.session_id != format!("owned:{runtime}:{}", launch.launch_id)
+            || session.agent_runtime_id.as_deref() != Some(runtime)
+            || session.foreground_launch.is_some()
+            || session.continuity_only
+        {
+            return Err(invalid());
+        }
+        projection.owned_launch = Some(OwnedLaunch {
+            id: launch.launch_id,
+            provider,
+        });
+    } else {
+        if session.session_id.starts_with("owned:") {
+            return Err(invalid());
+        }
+        projection.session = Some(SessionObservation {
+            session_id: session.session_id,
+            agent_runtime_id: session.agent_runtime_id,
+            activity: session.activity,
+            continuity_only: session.continuity_only,
+            foreground_launch: session.foreground_launch,
+        });
     }
+    Ok(projection)
 }
 
 fn current<'a>(
@@ -1516,6 +1562,7 @@ mod tests {
                     ObservationReport::Snapshot(vec![PaneObservation {
                         pane_id: binding.pane_id.clone(),
                         label: None,
+                        owned_launch: None,
                         session: Some(SessionObservation {
                             session_id: binding.session_id.clone(),
                             agent_runtime_id: None,
@@ -1584,6 +1631,7 @@ mod tests {
         let report = ObservationReport::Snapshot(vec![PaneObservation {
             pane_id: binding.pane_id.clone(),
             label: None,
+            owned_launch: None,
             session: Some(SessionObservation {
                 continuity_only: false,
                 session_id: binding.session_id.clone(),
@@ -1645,6 +1693,7 @@ mod tests {
                     ObservationReport::Snapshot(vec![PaneObservation {
                         pane_id: binding.pane_id.clone(),
                         label: None,
+                        owned_launch: None,
                         session: Some(SessionObservation {
                             session_id: binding.session_id.clone(),
                             agent_runtime_id: None,
@@ -1678,6 +1727,7 @@ mod tests {
                 ObservationReport::PaneUpdated(PaneObservation {
                     pane_id: old.pane_id.clone(),
                     label: None,
+                    owned_launch: None,
                     session: None,
                 }),
             ),
@@ -1777,6 +1827,7 @@ mod tests {
                 ObservationReport::Snapshot(vec![PaneObservation {
                     pane_id: destination.pane_id.clone(),
                     label: None,
+                    owned_launch: None,
                     session: Some(SessionObservation {
                         continuity_only: false,
                         session_id: destination.session_id.clone(),
@@ -2079,6 +2130,112 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn owned_observation_requires_current_negotiated_worker_and_excludes_legacy_authority() {
+        use azami_protocol::azami::v1::{ObservationSnapshot, OwnedLaunchObservation};
+        use connectrpc::ErrorCode;
+        use report_observations_request::Report;
+
+        let connections = WorkerConnections::new(Duration::from_secs(10));
+        let connect = |generation: &str, owned: bool| {
+            let mut capabilities = vec![WORKER_OBSERVATIONS_CAPABILITY.into()];
+            if owned {
+                capabilities.push(WORKER_OWNED_OBSERVATIONS_CAPABILITY.into());
+            }
+            connections.connect("node", generation, WorkerResources::default(), capabilities);
+        };
+        let send = |generation: &str, sequence, report| {
+            connections.report_observations(
+                "node",
+                ReportObservationsRequest {
+                    connection_generation: generation.into(),
+                    sequence,
+                    report: Some(report),
+                    ..Default::default()
+                },
+            )
+        };
+        let launch_id = "c7ae21c8151f46fd8d32b24ee253bd29";
+        let session_id = format!("owned:codex:{launch_id}");
+        let owned = ObservedSession {
+            session_id: session_id.clone(),
+            agent_runtime_id: Some("codex".into()),
+            owned_launch: OwnedLaunchObservation {
+                launch_id: launch_id.into(),
+                provider: OwnedLaunchProvider::Codex.into(),
+                ..Default::default()
+            }
+            .into(),
+            ..Default::default()
+        };
+        let snapshot = |session: ObservedSession| {
+            Report::Snapshot(Box::new(ObservationSnapshot {
+                panes: vec![ObservedPane {
+                    pane_id: "pane".into(),
+                    session: session.into(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }))
+        };
+        connect("legacy", false);
+        assert_eq!(
+            send("legacy", 1, snapshot(owned.clone())).unwrap_err().code,
+            ErrorCode::FailedPrecondition,
+        );
+        connect("current", true);
+        assert_eq!(
+            send("legacy", 1, snapshot(owned.clone())).unwrap_err().code,
+            ErrorCode::FailedPrecondition,
+        );
+        for invalid in [
+            ObservedSession {
+                owned_launch: Default::default(),
+                ..owned.clone()
+            },
+            ObservedSession {
+                agent_runtime_id: Some("claude".into()),
+                ..owned.clone()
+            },
+        ] {
+            assert_eq!(
+                send("current", 1, snapshot(invalid)).unwrap_err().code,
+                ErrorCode::InvalidArgument,
+            );
+        }
+        send("current", 1, snapshot(owned.clone())).unwrap();
+        {
+            let nodes = connections.nodes();
+            let projection = &nodes["node"].projection;
+            let PaneView::Current(pane) = projection.pane("pane") else {
+                panic!("expected current launch observation");
+            };
+            assert_eq!(
+                pane.observation.owned_launch,
+                Some(OwnedLaunch {
+                    id: launch_id.into(),
+                    provider: OwnedProvider::Codex,
+                }),
+            );
+            assert!(pane.observation.session.is_none());
+            assert!(!pane.observation.can_seat_or_deliver());
+            assert!(
+                projection
+                    .current_binding_revision("node", "pane", &session_id)
+                    .is_none()
+            );
+        }
+        send("current", 2, Report::PaneRemovedId("pane".into())).unwrap();
+        assert_eq!(
+            send("current", 1, snapshot(owned)).unwrap_err().code,
+            ErrorCode::Aborted,
+        );
+        assert!(matches!(
+            connections.nodes()["node"].projection.pane("pane"),
+            PaneView::Unavailable,
+        ));
+    }
+
+    #[tokio::test]
     async fn an_expired_lease_cannot_be_renewed_or_receive_an_offer() {
         let connections = Arc::new(WorkerConnections::new(Duration::ZERO));
         connections.connect("node", "expired", WorkerResources::default(), Vec::new());
@@ -2117,6 +2274,7 @@ mod member_status_tests {
                 ObservationReport::Snapshot(vec![PaneObservation {
                     pane_id: "pane".into(),
                     label: Some("Review".into()),
+                    owned_launch: None,
                     session: Some(SessionObservation {
                         continuity_only: false,
                         session_id: "session".into(),

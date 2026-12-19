@@ -163,6 +163,75 @@ impl ::buffa::Enumeration for EnrollmentScope {
 #[allow(non_camel_case_types)]
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 #[repr(i32)]
+pub enum OwnedLaunchProvider {
+    OWNED_LAUNCH_PROVIDER_UNSPECIFIED = 0i32,
+    OWNED_LAUNCH_PROVIDER_CODEX = 1i32,
+    OWNED_LAUNCH_PROVIDER_ANTIGRAVITY = 2i32,
+}
+impl OwnedLaunchProvider {
+    ///Idiomatic alias for [`Self::OWNED_LAUNCH_PROVIDER_UNSPECIFIED`]; `Debug` prints the variant name.
+    #[allow(non_upper_case_globals)]
+    pub const Unspecified: Self = Self::OWNED_LAUNCH_PROVIDER_UNSPECIFIED;
+    ///Idiomatic alias for [`Self::OWNED_LAUNCH_PROVIDER_CODEX`]; `Debug` prints the variant name.
+    #[allow(non_upper_case_globals)]
+    pub const Codex: Self = Self::OWNED_LAUNCH_PROVIDER_CODEX;
+    ///Idiomatic alias for [`Self::OWNED_LAUNCH_PROVIDER_ANTIGRAVITY`]; `Debug` prints the variant name.
+    #[allow(non_upper_case_globals)]
+    pub const Antigravity: Self = Self::OWNED_LAUNCH_PROVIDER_ANTIGRAVITY;
+}
+impl ::core::default::Default for OwnedLaunchProvider {
+    fn default() -> Self {
+        Self::OWNED_LAUNCH_PROVIDER_UNSPECIFIED
+    }
+}
+impl ::buffa::Enumeration for OwnedLaunchProvider {
+    fn from_i32(value: i32) -> ::core::option::Option<Self> {
+        match value {
+            0i32 => ::core::option::Option::Some(Self::OWNED_LAUNCH_PROVIDER_UNSPECIFIED),
+            1i32 => ::core::option::Option::Some(Self::OWNED_LAUNCH_PROVIDER_CODEX),
+            2i32 => ::core::option::Option::Some(Self::OWNED_LAUNCH_PROVIDER_ANTIGRAVITY),
+            _ => ::core::option::Option::None,
+        }
+    }
+    fn to_i32(&self) -> i32 {
+        *self as i32
+    }
+    fn proto_name(&self) -> &'static str {
+        match self {
+            Self::OWNED_LAUNCH_PROVIDER_UNSPECIFIED => {
+                "OWNED_LAUNCH_PROVIDER_UNSPECIFIED"
+            }
+            Self::OWNED_LAUNCH_PROVIDER_CODEX => "OWNED_LAUNCH_PROVIDER_CODEX",
+            Self::OWNED_LAUNCH_PROVIDER_ANTIGRAVITY => {
+                "OWNED_LAUNCH_PROVIDER_ANTIGRAVITY"
+            }
+        }
+    }
+    fn from_proto_name(name: &str) -> ::core::option::Option<Self> {
+        match name {
+            "OWNED_LAUNCH_PROVIDER_UNSPECIFIED" => {
+                ::core::option::Option::Some(Self::OWNED_LAUNCH_PROVIDER_UNSPECIFIED)
+            }
+            "OWNED_LAUNCH_PROVIDER_CODEX" => {
+                ::core::option::Option::Some(Self::OWNED_LAUNCH_PROVIDER_CODEX)
+            }
+            "OWNED_LAUNCH_PROVIDER_ANTIGRAVITY" => {
+                ::core::option::Option::Some(Self::OWNED_LAUNCH_PROVIDER_ANTIGRAVITY)
+            }
+            _ => ::core::option::Option::None,
+        }
+    }
+    fn values() -> &'static [Self] {
+        &[
+            Self::OWNED_LAUNCH_PROVIDER_UNSPECIFIED,
+            Self::OWNED_LAUNCH_PROVIDER_CODEX,
+            Self::OWNED_LAUNCH_PROVIDER_ANTIGRAVITY,
+        ]
+    }
+}
+#[allow(non_camel_case_types)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[repr(i32)]
 pub enum ObservationContinuityReason {
     OBSERVATION_CONTINUITY_REASON_UNSPECIFIED = 0i32,
     OBSERVATION_CONTINUITY_REASON_GAP = 1i32,
@@ -10411,6 +10480,13 @@ pub struct ObservedSession {
     ///
     /// Field 5: `foreground_launch`
     pub foreground_launch: ::core::option::Option<::buffa::alloc::string::String>,
+    /// Sent only by a Worker that verified the owner, pane and live tool channel.
+    ///
+    /// Field 6: `owned_launch`
+    pub owned_launch: ::buffa::MessageField<
+        OwnedLaunchObservation,
+        ::buffa::Inline<OwnedLaunchObservation>,
+    >,
     #[doc(hidden)]
     pub __buffa_unknown_fields: ::buffa::UnknownFields,
 }
@@ -10422,6 +10498,7 @@ impl ::core::fmt::Debug for ObservedSession {
             .field("activity", &self.activity)
             .field("continuity_only", &self.continuity_only)
             .field("foreground_launch", &self.foreground_launch)
+            .field("owned_launch", &self.owned_launch)
             .finish()
     }
 }
@@ -10480,7 +10557,7 @@ impl ::buffa::Message for ObservedSession {
     /// above [`::buffa::MAX_MESSAGE_BYTES`] that the encode entry
     /// points reject, never a silently wrapped size.
     #[allow(clippy::let_and_return)]
-    fn compute_size(&self, _cache: &mut ::buffa::SizeCache) -> u32 {
+    fn compute_size(&self, __cache: &mut ::buffa::SizeCache) -> u32 {
         #[allow(unused_imports)]
         use ::buffa::Enumeration as _;
         let mut size = 0u64;
@@ -10499,12 +10576,20 @@ impl ::buffa::Message for ObservedSession {
         if let Some(ref v) = self.foreground_launch {
             size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
         }
+        if self.owned_launch.is_set() {
+            let __slot = __cache.reserve();
+            let inner_size = self.owned_launch.compute_size(__cache);
+            __cache.set(__slot, inner_size);
+            size
+                += 1u64 + ::buffa::encoding::varint_len(inner_size as u64) as u64
+                    + inner_size as u64;
+        }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
         ::buffa::saturate_size(size)
     }
     fn write_to(
         &self,
-        _cache: &mut ::buffa::SizeCache,
+        __cache: &mut ::buffa::SizeCache,
         buf: &mut impl ::buffa::EncodeSink,
     ) {
         #[allow(unused_imports)]
@@ -10523,6 +10608,14 @@ impl ::buffa::Message for ObservedSession {
         }
         if let Some(ref v) = self.foreground_launch {
             ::buffa::types::put_string_field(5u32, v, buf);
+        }
+        if self.owned_launch.is_set() {
+            ::buffa::types::put_len_delimited_header(
+                6u32,
+                u64::from(__cache.consume_next()),
+                buf,
+            );
+            self.owned_launch.write_to(__cache, buf);
         }
         self.__buffa_unknown_fields.write_to(buf);
     }
@@ -10587,6 +10680,17 @@ impl ::buffa::Message for ObservedSession {
                     buf,
                 )?;
             }
+            6u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::Message::merge_length_delimited(
+                    self.owned_launch.get_or_insert_default(),
+                    buf,
+                    ctx,
+                )?;
+            }
             _ => {
                 self.__buffa_unknown_fields
                     .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
@@ -10600,11 +10704,137 @@ impl ::buffa::Message for ObservedSession {
         self.activity = ::core::option::Option::None;
         self.continuity_only = false;
         self.foreground_launch = ::core::option::Option::None;
+        self.owned_launch = ::buffa::MessageField::none();
         self.__buffa_unknown_fields.clear();
     }
 }
 impl ::buffa::ExtensionSet for ObservedSession {
     const PROTO_FQN: &'static str = "azami.v1.ObservedSession";
+    fn unknown_fields(&self) -> &::buffa::UnknownFields {
+        &self.__buffa_unknown_fields
+    }
+    fn unknown_fields_mut(&mut self) -> &mut ::buffa::UnknownFields {
+        &mut self.__buffa_unknown_fields
+    }
+}
+#[derive(Clone, PartialEq, Default)]
+pub struct OwnedLaunchObservation {
+    /// Fresh identity of the launcher. The provider's native ID stays local.
+    ///
+    /// Field 1: `launch_id`
+    pub launch_id: ::buffa::alloc::string::String,
+    /// Field 2: `provider`
+    pub provider: ::buffa::EnumValue<OwnedLaunchProvider>,
+    #[doc(hidden)]
+    pub __buffa_unknown_fields: ::buffa::UnknownFields,
+}
+impl ::core::fmt::Debug for OwnedLaunchObservation {
+    fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+        f.debug_struct("OwnedLaunchObservation")
+            .field("launch_id", &self.launch_id)
+            .field("provider", &self.provider)
+            .finish()
+    }
+}
+impl OwnedLaunchObservation {
+    /// Protobuf type URL for this message, for use with `Any::pack` and
+    /// `Any::unpack_if`.
+    ///
+    /// Format: `type.googleapis.com/<fully.qualified.TypeName>`
+    pub const TYPE_URL: &'static str = "type.googleapis.com/azami.v1.OwnedLaunchObservation";
+}
+::buffa::impl_default_instance!(OwnedLaunchObservation);
+impl ::buffa::MessageName for OwnedLaunchObservation {
+    const PACKAGE: &'static str = "azami.v1";
+    const NAME: &'static str = "OwnedLaunchObservation";
+    const FULL_NAME: &'static str = "azami.v1.OwnedLaunchObservation";
+    const TYPE_URL: &'static str = "type.googleapis.com/azami.v1.OwnedLaunchObservation";
+}
+impl ::buffa::Message for OwnedLaunchObservation {
+    /// Returns the total encoded size in bytes.
+    ///
+    /// Accumulates in `u64` (which cannot overflow for in-memory
+    /// data) and saturates to `u32` at return, so a message whose
+    /// encoded size exceeds the 2 GiB protobuf limit yields a value
+    /// above [`::buffa::MAX_MESSAGE_BYTES`] that the encode entry
+    /// points reject, never a silently wrapped size.
+    #[allow(clippy::let_and_return)]
+    fn compute_size(&self, _cache: &mut ::buffa::SizeCache) -> u32 {
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        let mut size = 0u64;
+        if !self.launch_id.is_empty() {
+            size += 1u64 + ::buffa::types::string_encoded_len(&self.launch_id) as u64;
+        }
+        {
+            let val = self.provider.to_i32();
+            if val != 0 {
+                size += 1u64 + ::buffa::types::int32_encoded_len(val) as u64;
+            }
+        }
+        size += self.__buffa_unknown_fields.encoded_len() as u64;
+        ::buffa::saturate_size(size)
+    }
+    fn write_to(
+        &self,
+        _cache: &mut ::buffa::SizeCache,
+        buf: &mut impl ::buffa::EncodeSink,
+    ) {
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        if !self.launch_id.is_empty() {
+            ::buffa::types::put_string_field(1u32, &self.launch_id, buf);
+        }
+        {
+            let val = self.provider.to_i32();
+            if val != 0 {
+                ::buffa::types::put_int32_field(2u32, val, buf);
+            }
+        }
+        self.__buffa_unknown_fields.write_to(buf);
+    }
+    fn merge_field(
+        &mut self,
+        tag: ::buffa::encoding::Tag,
+        buf: &mut impl ::buffa::bytes::Buf,
+        ctx: ::buffa::DecodeContext<'_>,
+    ) -> ::core::result::Result<(), ::buffa::DecodeError> {
+        #[allow(unused_imports)]
+        use ::buffa::bytes::Buf as _;
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        match tag.field_number() {
+            1u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(&mut self.launch_id, buf)?;
+            }
+            2u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::Varint,
+                )?;
+                self.provider = ::buffa::EnumValue::from(
+                    ::buffa::types::decode_int32(buf)?,
+                );
+            }
+            _ => {
+                self.__buffa_unknown_fields
+                    .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
+            }
+        }
+        ::core::result::Result::Ok(())
+    }
+    fn clear(&mut self) {
+        self.launch_id.clear();
+        self.provider = ::buffa::EnumValue::from(0);
+        self.__buffa_unknown_fields.clear();
+    }
+}
+impl ::buffa::ExtensionSet for OwnedLaunchObservation {
+    const PROTO_FQN: &'static str = "azami.v1.OwnedLaunchObservation";
     fn unknown_fields(&self) -> &::buffa::UnknownFields {
         &self.__buffa_unknown_fields
     }
@@ -49137,6 +49367,12 @@ pub mod __buffa {
             ///
             /// Field 5: `foreground_launch`
             pub foreground_launch: ::core::option::Option<&'a str>,
+            /// Sent only by a Worker that verified the owner, pane and live tool channel.
+            ///
+            /// Field 6: `owned_launch`
+            pub owned_launch: ::buffa::MessageFieldView<
+                super::super::__buffa::view::OwnedLaunchObservationView<'a>,
+            >,
             pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
         }
         impl<'a> ::buffa::MessageView<'a> for ObservedSessionView<'a> {
@@ -49214,6 +49450,31 @@ pub mod __buffa {
                             ::buffa::types::borrow_str(&mut cur)?,
                         );
                     }
+                    6u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        let __sub_ctx = ctx.descend()?;
+                        let sub = ::buffa::types::borrow_bytes(&mut cur)?;
+                        match view.owned_launch.as_mut() {
+                            Some(existing) => {
+                                ::buffa::MessageView::merge_into_view(
+                                    existing,
+                                    sub,
+                                    __sub_ctx,
+                                )?
+                            }
+                            None => {
+                                view.owned_launch = ::buffa::MessageFieldView::set(
+                                    <super::super::__buffa::view::OwnedLaunchObservationView as ::buffa::MessageView>::decode_view_ctx(
+                                        sub,
+                                        __sub_ctx,
+                                    )?,
+                                );
+                            }
+                        }
+                    }
                     _ => {
                         ::buffa::encoding::skip_field_depth(tag, &mut cur, ctx.depth())?;
                         let span_len = before_tag.len() - cur.len();
@@ -49248,6 +49509,15 @@ pub mod __buffa {
                     activity: self.activity.map(|s| s.to_string()),
                     continuity_only: self.continuity_only,
                     foreground_launch: self.foreground_launch.map(|s| s.to_string()),
+                    owned_launch: match self.owned_launch.as_option() {
+                        Some(v) => {
+                            ::buffa::MessageField::<
+                                super::super::OwnedLaunchObservation,
+                                ::buffa::Inline<super::super::OwnedLaunchObservation>,
+                            >::some(v.to_owned_from_source(__buffa_src)?)
+                        }
+                        None => ::buffa::MessageField::none(),
+                    },
                     __buffa_unknown_fields: self
                         .__buffa_unknown_fields
                         .to_owned()?
@@ -49258,7 +49528,7 @@ pub mod __buffa {
         }
         impl<'a> ::buffa::ViewEncode<'a> for ObservedSessionView<'a> {
             #[allow(clippy::needless_borrow, clippy::let_and_return)]
-            fn compute_size(&self, _cache: &mut ::buffa::SizeCache) -> u32 {
+            fn compute_size(&self, __cache: &mut ::buffa::SizeCache) -> u32 {
                 #[allow(unused_imports)]
                 use ::buffa::Enumeration as _;
                 let mut size = 0u64;
@@ -49280,13 +49550,21 @@ pub mod __buffa {
                 if let Some(ref v) = self.foreground_launch {
                     size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
                 }
+                if self.owned_launch.is_set() {
+                    let __slot = __cache.reserve();
+                    let inner_size = self.owned_launch.compute_size(__cache);
+                    __cache.set(__slot, inner_size);
+                    size
+                        += 1u64 + ::buffa::encoding::varint_len(inner_size as u64) as u64
+                            + inner_size as u64;
+                }
                 size += self.__buffa_unknown_fields.encoded_len() as u64;
                 ::buffa::saturate_size(size)
             }
             #[allow(clippy::needless_borrow)]
             fn write_to(
                 &self,
-                _cache: &mut ::buffa::SizeCache,
+                __cache: &mut ::buffa::SizeCache,
                 buf: &mut impl ::buffa::EncodeSink,
             ) {
                 #[allow(unused_imports)]
@@ -49305,6 +49583,14 @@ pub mod __buffa {
                 }
                 if let Some(ref v) = self.foreground_launch {
                     ::buffa::types::put_string_field(5u32, v, buf);
+                }
+                if self.owned_launch.is_set() {
+                    ::buffa::types::put_len_delimited_header(
+                        6u32,
+                        u64::from(__cache.consume_next()),
+                        buf,
+                    );
+                    self.owned_launch.write_to(__cache, buf);
                 }
                 self.__buffa_unknown_fields.write_to(buf);
             }
@@ -49437,6 +49723,17 @@ pub mod __buffa {
             pub fn foreground_launch(&self) -> ::core::option::Option<&'_ str> {
                 self.0.reborrow().foreground_launch
             }
+            /// Sent only by a Worker that verified the owner, pane and live tool channel.
+            ///
+            /// Field 6: `owned_launch`
+            #[must_use]
+            pub fn owned_launch(
+                &self,
+            ) -> &::buffa::MessageFieldView<
+                super::super::__buffa::view::OwnedLaunchObservationView<'_>,
+            > {
+                &self.0.reborrow().owned_launch
+            }
         }
         impl ::core::convert::From<::buffa::OwnedView<ObservedSessionView<'static>>>
         for ObservedSessionOwnedView {
@@ -49459,6 +49756,282 @@ pub mod __buffa {
         impl ::buffa::HasMessageView for super::super::ObservedSession {
             type View<'a> = ObservedSessionView<'a>;
             type ViewHandle = ObservedSessionOwnedView;
+        }
+        #[derive(Clone, Debug, Default)]
+        pub struct OwnedLaunchObservationView<'a> {
+            /// Fresh identity of the launcher. The provider's native ID stays local.
+            ///
+            /// Field 1: `launch_id`
+            pub launch_id: &'a str,
+            /// Field 2: `provider`
+            pub provider: ::buffa::EnumValue<super::super::OwnedLaunchProvider>,
+            pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
+        }
+        impl<'a> ::buffa::MessageView<'a> for OwnedLaunchObservationView<'a> {
+            type Owned = super::super::OwnedLaunchObservation;
+            fn decode_view(
+                buf: &'a [u8],
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                let __limit = ::core::cell::Cell::new(
+                    ::buffa::DEFAULT_UNKNOWN_FIELD_LIMIT,
+                );
+                let __elem = ::core::cell::Cell::new(
+                    ::buffa::DEFAULT_ELEMENT_MEMORY_LIMIT,
+                );
+                <Self as ::buffa::MessageView>::decode_view_ctx(
+                    buf,
+                    ::buffa::DecodeContext::new(::buffa::RECURSION_LIMIT, &__limit)
+                        .with_element_memory(&__elem),
+                )
+            }
+            fn decode_view_with_ctx(
+                buf: &'a [u8],
+                ctx: ::buffa::DecodeContext<'_>,
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                <Self as ::buffa::MessageView>::decode_view_ctx(buf, ctx)
+            }
+            #[inline]
+            fn merge_view_field(
+                &mut self,
+                tag: ::buffa::encoding::Tag,
+                cur: &'a [u8],
+                before_tag: &'a [u8],
+                ctx: ::buffa::DecodeContext<'_>,
+            ) -> ::core::result::Result<&'a [u8], ::buffa::DecodeError> {
+                let _ = ctx;
+                #[allow(unused_variables)]
+                let view = self;
+                let mut cur = cur;
+                match tag.field_number() {
+                    1u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        view.launch_id = ::buffa::types::borrow_str(&mut cur)?;
+                    }
+                    2u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::Varint,
+                        )?;
+                        view.provider = ::buffa::EnumValue::from(
+                            ::buffa::types::decode_int32(&mut cur)?,
+                        );
+                    }
+                    _ => {
+                        ::buffa::encoding::skip_field_depth(tag, &mut cur, ctx.depth())?;
+                        let span_len = before_tag.len() - cur.len();
+                        view.__buffa_unknown_fields
+                            .push_record(before_tag, span_len, ctx)?;
+                    }
+                }
+                ::core::result::Result::Ok(cur)
+            }
+            fn to_owned_message(
+                &self,
+            ) -> ::core::result::Result<
+                super::super::OwnedLaunchObservation,
+                ::buffa::DecodeError,
+            > {
+                self.to_owned_from_source(None)
+            }
+            #[allow(clippy::useless_conversion, clippy::needless_update)]
+            fn to_owned_from_source(
+                &self,
+                __buffa_src: ::core::option::Option<&::buffa::bytes::Bytes>,
+            ) -> ::core::result::Result<
+                super::super::OwnedLaunchObservation,
+                ::buffa::DecodeError,
+            > {
+                #[allow(unused_imports)]
+                use ::buffa::alloc::string::ToString as _;
+                let _ = __buffa_src;
+                ::core::result::Result::Ok(super::super::OwnedLaunchObservation {
+                    launch_id: self.launch_id.to_string(),
+                    provider: self.provider,
+                    __buffa_unknown_fields: self
+                        .__buffa_unknown_fields
+                        .to_owned()?
+                        .into(),
+                    ..::core::default::Default::default()
+                })
+            }
+        }
+        impl<'a> ::buffa::ViewEncode<'a> for OwnedLaunchObservationView<'a> {
+            #[allow(clippy::needless_borrow, clippy::let_and_return)]
+            fn compute_size(&self, _cache: &mut ::buffa::SizeCache) -> u32 {
+                #[allow(unused_imports)]
+                use ::buffa::Enumeration as _;
+                let mut size = 0u64;
+                if !self.launch_id.is_empty() {
+                    size
+                        += 1u64
+                            + ::buffa::types::string_encoded_len(&self.launch_id) as u64;
+                }
+                {
+                    let val = self.provider.to_i32();
+                    if val != 0 {
+                        size += 1u64 + ::buffa::types::int32_encoded_len(val) as u64;
+                    }
+                }
+                size += self.__buffa_unknown_fields.encoded_len() as u64;
+                ::buffa::saturate_size(size)
+            }
+            #[allow(clippy::needless_borrow)]
+            fn write_to(
+                &self,
+                _cache: &mut ::buffa::SizeCache,
+                buf: &mut impl ::buffa::EncodeSink,
+            ) {
+                #[allow(unused_imports)]
+                use ::buffa::Enumeration as _;
+                if !self.launch_id.is_empty() {
+                    ::buffa::types::put_string_field(1u32, &self.launch_id, buf);
+                }
+                {
+                    let val = self.provider.to_i32();
+                    if val != 0 {
+                        ::buffa::types::put_int32_field(2u32, val, buf);
+                    }
+                }
+                self.__buffa_unknown_fields.write_to(buf);
+            }
+        }
+        impl<'a> ::buffa::MessageName for OwnedLaunchObservationView<'a> {
+            const PACKAGE: &'static str = "azami.v1";
+            const NAME: &'static str = "OwnedLaunchObservation";
+            const FULL_NAME: &'static str = "azami.v1.OwnedLaunchObservation";
+            const TYPE_URL: &'static str = "type.googleapis.com/azami.v1.OwnedLaunchObservation";
+        }
+        ::buffa::impl_default_view_instance!(OwnedLaunchObservationView);
+        ::buffa::impl_view_reborrow!(OwnedLaunchObservationView);
+        /** Self-contained, `'static` owned view of a `OwnedLaunchObservation` message.
+
+ Wraps [`::buffa::OwnedView`]`<`[`OwnedLaunchObservationView`]`<'static>>`: the decoded view and the [`::buffa::bytes::Bytes`] buffer it borrows from travel together, so the handle is `'static` and `Send + Sync` — suitable for async handlers, spawned tasks, and anywhere a `'static` bound is required.
+
+ Field accessors return borrows tied to `&self`. Use [`Self::view`] to get the full [`OwnedLaunchObservationView`] when you need struct patterns, iteration helpers, or to pass the view to lifetime-parameterised code.*/
+        #[derive(Clone, Debug)]
+        pub struct OwnedLaunchObservationOwnedView(
+            ::buffa::OwnedView<OwnedLaunchObservationView<'static>>,
+        );
+        impl OwnedLaunchObservationOwnedView {
+            /// Decode an owned view from a [`::buffa::bytes::Bytes`] buffer.
+            ///
+            /// The view borrows directly from the buffer's data; the buffer is
+            /// retained inside the returned handle.
+            ///
+            /// # Errors
+            ///
+            /// Returns [`::buffa::DecodeError`] if the buffer contains invalid
+            /// protobuf data.
+            pub fn decode(
+                bytes: ::buffa::bytes::Bytes,
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                ::core::result::Result::Ok(
+                    OwnedLaunchObservationOwnedView(::buffa::OwnedView::decode(bytes)?),
+                )
+            }
+            /// Decode with custom [`::buffa::DecodeOptions`] (recursion limit,
+            /// max message size).
+            ///
+            /// # Errors
+            ///
+            /// Returns [`::buffa::DecodeError`] if the buffer is invalid or
+            /// exceeds the configured limits.
+            pub fn decode_with_options(
+                bytes: ::buffa::bytes::Bytes,
+                opts: &::buffa::DecodeOptions,
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                ::core::result::Result::Ok(
+                    OwnedLaunchObservationOwnedView(
+                        ::buffa::OwnedView::decode_with_options(bytes, opts)?,
+                    ),
+                )
+            }
+            /// Build from an owned message via an encode → decode round-trip.
+            ///
+            /// # Errors
+            ///
+            /// Returns [`::buffa::DecodeError::MessageTooLarge`] if the
+            /// message's encoded size exceeds the 2 GiB protobuf limit, or
+            /// another [`::buffa::DecodeError`] if the re-encoded bytes are
+            /// somehow invalid (should not happen for well-formed messages).
+            pub fn from_owned(
+                msg: &super::super::OwnedLaunchObservation,
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                ::core::result::Result::Ok(
+                    OwnedLaunchObservationOwnedView(::buffa::OwnedView::from_owned(msg)?),
+                )
+            }
+            /// Borrow the full [`OwnedLaunchObservationView`] with its lifetime tied to `&self`.
+            #[must_use]
+            pub fn view(&self) -> &OwnedLaunchObservationView<'_> {
+                self.0.reborrow()
+            }
+            /// Convert to the owned message type.
+            ///
+            /// Infallible: this type's constructors wire-decode their
+            /// buffer, and a view produced by wire decoding always
+            /// converts. Delegates to [`::buffa::OwnedView::to_owned_message`],
+            /// whose contract also governs handles converted from a raw
+            /// [`::buffa::OwnedView`].
+            #[must_use]
+            pub fn to_owned_message(&self) -> super::super::OwnedLaunchObservation {
+                self.0.to_owned_message()
+            }
+            /// The underlying bytes buffer.
+            #[must_use]
+            pub fn bytes(&self) -> &::buffa::bytes::Bytes {
+                self.0.bytes()
+            }
+            /// Consume the handle, returning the underlying bytes buffer.
+            #[must_use]
+            pub fn into_bytes(self) -> ::buffa::bytes::Bytes {
+                self.0.into_bytes()
+            }
+            /// Fresh identity of the launcher. The provider's native ID stays local.
+            ///
+            /// Field 1: `launch_id`
+            #[must_use]
+            pub fn launch_id(&self) -> &'_ str {
+                self.0.reborrow().launch_id
+            }
+            /// Field 2: `provider`
+            #[must_use]
+            pub fn provider(
+                &self,
+            ) -> ::buffa::EnumValue<super::super::OwnedLaunchProvider> {
+                self.0.reborrow().provider
+            }
+        }
+        impl ::core::convert::From<
+            ::buffa::OwnedView<OwnedLaunchObservationView<'static>>,
+        > for OwnedLaunchObservationOwnedView {
+            fn from(
+                inner: ::buffa::OwnedView<OwnedLaunchObservationView<'static>>,
+            ) -> Self {
+                OwnedLaunchObservationOwnedView(inner)
+            }
+        }
+        impl ::core::convert::From<OwnedLaunchObservationOwnedView>
+        for ::buffa::OwnedView<OwnedLaunchObservationView<'static>> {
+            fn from(wrapper: OwnedLaunchObservationOwnedView) -> Self {
+                wrapper.0
+            }
+        }
+        impl ::core::convert::AsRef<
+            ::buffa::OwnedView<OwnedLaunchObservationView<'static>>,
+        > for OwnedLaunchObservationOwnedView {
+            fn as_ref(
+                &self,
+            ) -> &::buffa::OwnedView<OwnedLaunchObservationView<'static>> {
+                &self.0
+            }
+        }
+        impl ::buffa::HasMessageView for super::super::OwnedLaunchObservation {
+            type View<'a> = OwnedLaunchObservationView<'a>;
+            type ViewHandle = OwnedLaunchObservationOwnedView;
         }
         #[derive(Clone, Debug, Default)]
         pub struct ObservationContinuityLostView<'a> {
@@ -94324,6 +94897,10 @@ pub use self::__buffa::view::ObservedPaneOwnedView;
 pub use self::__buffa::view::ObservedSessionView;
 #[doc(inline)]
 pub use self::__buffa::view::ObservedSessionOwnedView;
+#[doc(inline)]
+pub use self::__buffa::view::OwnedLaunchObservationView;
+#[doc(inline)]
+pub use self::__buffa::view::OwnedLaunchObservationOwnedView;
 #[doc(inline)]
 pub use self::__buffa::view::ObservationContinuityLostView;
 #[doc(inline)]

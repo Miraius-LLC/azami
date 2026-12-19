@@ -25,10 +25,26 @@ child after terminal EOF, `/exit`, and abrupt client termination before
 the first prompt. A protocol fixture exercises approval, refusal, and
 interruption for the current turn.
 
-Full foreground qualification on Windows, descendant cleanup during a
-turn, ACP, and launch-scoped tool registration are pending. The Codex
-foreground command is local. Worker observation and the Server ownership
-check remain pending.
+The Azami executable built and returned an ID before input on
+Windows 11 x64 from an interactive standard-user logon at BelowNormal
+priority. No model connection was accepted. A stalled provider fixture
+and its child stopped after the Windows shutdown deadline and after
+forced termination of the foreground client. On macOS, an App Server
+`command/exec` probe started a local command and its child without a
+model turn. Both processes stopped on `/exit` and on forced termination
+of the foreground client. A separate provider fixture confirmed that
+the supervisor stopped the process group while provider stdin was
+blocked.
+
+An isolated macOS Codex App Server discovered two invocation-only stdio
+MCP fixture tools on the new thread before the first prompt. The fixture
+has no Member authority. The Server can receive typed ownership evidence
+from a Worker generation with the negotiated capability. It keeps that
+evidence out of legacy seating and Delivery while the verified local
+owner channel and scoped Member operations are pending.
+
+Windows terminal interaction and approval, turn-driven descendant
+cleanup, ACP, and scoped Member tool registration remain to be qualified.
 
 ## 2. Integrate seating and authorization
 
