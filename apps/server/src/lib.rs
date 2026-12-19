@@ -778,15 +778,16 @@ async fn serve_inner(
         .with_server_phase(phase.subscribe()),
     );
     let active_api = Arc::new(RwLock::new(()));
+    let admission = ApiAdmission {
+        reader: Arc::clone(&reader),
+        phase: phase.subscribe(),
+        active: Arc::clone(&active_api),
+    };
     let api_service = api_router(
         Arc::clone(&workers),
         config.token_hashes,
         tls.is_some(),
-        ApiAdmission {
-            reader: Arc::clone(&reader),
-            phase: phase.subscribe(),
-            active: Arc::clone(&active_api),
-        },
+        admission.clone(),
     )
     .into_make_service_with_connect_info::<SocketAddr>();
     let api_server = async move {
@@ -812,14 +813,7 @@ async fn serve_inner(
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         if let Some((endpoint, config)) = admin.as_ref().zip(config.enrollment_admin.as_ref()) {
             return endpoint
-                .serve(
-                    config,
-                    enrollment_code_key,
-                    &storage,
-                    &workers,
-                    &phase,
-                    &active_api,
-                )
+                .serve(config, enrollment_code_key, &storage, &workers, &admission)
                 .await;
         }
         std::future::pending::<io::Result<()>>().await
