@@ -38,7 +38,18 @@ impl WorkerTransport {
         drop(gates);
         match canceled {
             Ok((recipients, mut unconfirmed)) => {
-                self.push_closure_notices(team, &recipients).await;
+                // Withdrawal has committed. Dispatch may continue after the reply.
+                if !recipients.is_empty() {
+                    let connections = Arc::clone(&self.connections);
+                    let storage = Arc::clone(&self.storage);
+                    let team = team.clone();
+                    let dispatch = recipients.clone();
+                    tokio::spawn(async move {
+                        connections
+                            .push_closure_notices(&storage, &team, &dispatch)
+                            .await;
+                    });
+                }
                 unconfirmed.extend(
                     self.wait_for_closure_notices(
                         &format!("team-close:cancel:{command}"),
@@ -56,17 +67,6 @@ impl WorkerTransport {
         }
     }
 
-    async fn push_closure_notices(&self, team: &RunId, recipients: &[ClosureRecipient]) {
-        futures_util::future::join_all(recipients.iter().map(|seat| async move {
-            self.push_direct_to(&MessageEndpoint {
-                team: team.clone(),
-                member: seat.member.clone(),
-            })
-            .await;
-        }))
-        .await;
-    }
-
     pub(crate) async fn announce_closure(
         &self,
         team: &RunId,
@@ -75,8 +75,12 @@ impl WorkerTransport {
         deadline: tokio::time::Instant,
     ) -> Vec<String> {
         let notice = format!("team-close:advance:{command}");
-        let _ =
-            tokio::time::timeout_at(deadline, self.push_closure_notices(team, &recipients)).await;
+        let _ = tokio::time::timeout_at(
+            deadline,
+            self.connections
+                .push_closure_notices(&self.storage, team, &recipients),
+        )
+        .await;
         self.wait_for_closure_notices(&notice, recipients, deadline)
             .await
     }
@@ -272,18 +276,51 @@ impl WorkerTransport {
     }
 
     pub(crate) async fn push_direct_to(&self, recipient: &MessageEndpoint) {
-        match self.storage.direct_message_seat(recipient).await {
-            Ok(Some((node, pane))) => self.push_direct_node(&node, Some(&pane)).await,
+        self.connections
+            .push_direct_to(&self.storage, recipient)
+            .await;
+    }
+
+    pub(crate) async fn push_direct_node(&self, node: &str, pane: Option<&str>) {
+        self.connections
+            .push_direct_node(&self.storage, node, pane)
+            .await;
+    }
+}
+
+impl WorkerConnections {
+    async fn push_closure_notices(
+        &self,
+        storage: &Storage,
+        team: &RunId,
+        recipients: &[ClosureRecipient],
+    ) {
+        futures_util::future::join_all(recipients.iter().map(|seat| async move {
+            self.push_direct_to(
+                storage,
+                &MessageEndpoint {
+                    team: team.clone(),
+                    member: seat.member.clone(),
+                },
+            )
+            .await;
+        }))
+        .await;
+    }
+
+    async fn push_direct_to(&self, storage: &Storage, recipient: &MessageEndpoint) {
+        match storage.direct_message_seat(recipient).await {
+            Ok(Some((node, pane))) => self.push_direct_node(storage, &node, Some(&pane)).await,
             Ok(None) => {}
             Err(error) => tracing::debug!(%error, "Could not read the direct delivery seat"),
         }
     }
 
-    pub(crate) async fn push_direct_node(&self, node: &str, pane: Option<&str>) {
-        let Some((generation, dispatch)) = self.connections.direct_gate(node) else {
+    async fn push_direct_node(&self, storage: &Storage, node: &str, pane: Option<&str>) {
+        let Some((generation, dispatch)) = self.direct_gate(node) else {
             return;
         };
-        let Some(windows) = self.connections.direct_windows(node) else {
+        let Some(windows) = self.direct_windows(node) else {
             return;
         };
         let _dispatch = dispatch.lock().await;
@@ -291,8 +328,7 @@ impl WorkerTransport {
             if pane.is_none_or(|pane| pane == target)
                 && let (Some(session), Some(window)) =
                     (&observation.session, &observation.window_id)
-                && let Err(error) = self
-                    .storage
+                && let Err(error) = storage
                     .remember_direct_window(node, target, session, window)
                     .await
             {
@@ -302,8 +338,7 @@ impl WorkerTransport {
         let observed_window = pane
             .and_then(|pane| windows.get(pane))
             .and_then(|window| window.window_id.as_deref());
-        let messages = match self
-            .storage
+        let messages = match storage
             .waiting_direct_messages_for_window(node, pane, observed_window)
             .await
         {
@@ -317,8 +352,7 @@ impl WorkerTransport {
             .iter()
             .map(|item| item.delivery_id.as_str())
             .collect();
-        self.connections
-            .forget_completed_direct(node, &generation, pane, &waiting);
+        self.forget_completed_direct(node, &generation, pane, &waiting);
         let mut notices = Vec::new();
         for mut message in messages {
             let Some(window) = message.window_id.as_deref() else {
@@ -333,18 +367,11 @@ impl WorkerTransport {
                 let Some(session) = observation.session.as_deref() else {
                     continue;
                 };
-                if !self.connections.needs_direct_offer(
-                    node,
-                    &generation,
-                    &message.delivery_id,
-                    pane,
-                    window,
-                ) {
+                if !self.needs_direct_offer(node, &generation, &message.delivery_id, pane, window) {
                     continue;
                 }
                 let reference = preferred_reference(&message);
-                let (reference, retransmission) = match self
-                    .storage
+                let (reference, retransmission) = match storage
                     .claim_direct_offer(&message.delivery_id, node, window, session, &reference)
                     .await
                 {
@@ -356,14 +383,13 @@ impl WorkerTransport {
                     }
                 };
                 message.pane_id.clone_from(pane);
-                self.connections.send_direct(
+                self.send_direct(
                     node,
                     &generation,
                     wire_offer(message, reference, retransmission),
                 );
             } else {
-                match self
-                    .storage
+                match storage
                     .record_direct_window_unavailable(
                         &message.delivery_id,
                         node,
@@ -382,7 +408,7 @@ impl WorkerTransport {
         }
         drop(_dispatch);
         for recipient in notices {
-            Box::pin(self.push_direct_to(&recipient)).await;
+            Box::pin(self.push_direct_to(storage, &recipient)).await;
         }
     }
 }

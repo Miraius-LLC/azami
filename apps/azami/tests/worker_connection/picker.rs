@@ -1157,7 +1157,7 @@ async fn picker_requires_fresh_confirmation_when_a_seat_is_added() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn picker_rejects_a_seat_change_before_confirmation_without_announcing() {
+async fn picker_rejects_a_replaced_seat_before_confirmation_without_announcing() {
     enrolled_team_create_fixture(
         ServerFixture::new("picker-disband-before-confirmation"),
         Some(Scenario::Disband(Disband::SeatChangeBeforeConfirmation)),
@@ -1333,15 +1333,26 @@ pub(super) async fn exercise_disband(
     }
     assert!(!read().await.unwrap().ended);
     if case == Disband::SeatChangeBeforeConfirmation {
+        let removed = invoke(&[
+            "member",
+            "delete",
+            "--team",
+            team,
+            &member.member_id,
+            "--command-id",
+            "disband-seat-removed-before-confirmation",
+        ])
+        .await
+        .unwrap();
+        assert!(removed.status.success(), "{removed:?}");
         let added = invoke(&[
             "member",
             "add",
             "--team",
             team,
-            "--new-role",
-            "docs@docs desk",
+            "verify@docs desk",
             "--command-id",
-            "disband-seat-added-before-confirmation",
+            "disband-seat-replaced-before-confirmation",
         ])
         .await
         .unwrap();
@@ -1354,7 +1365,16 @@ pub(super) async fn exercise_disband(
         assert!(!frame.contains("C confirm closure"), "{frame}");
         let status = read().await.unwrap();
         assert!(!status.ended);
-        assert_eq!(status.seated_roles, 3);
+        assert_eq!(status.seated_roles, 2);
+        let replacement = status
+            .member_overview
+            .as_option()
+            .unwrap()
+            .members
+            .iter()
+            .find(|seat| seat.role_id == "verify")
+            .unwrap();
+        assert_ne!(replacement.member_id, member.member_id);
         while let Ok(Ok(Some(offer))) =
             tokio::time::timeout(Duration::from_millis(100), deliveries.receive()).await
         {

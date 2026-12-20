@@ -201,6 +201,7 @@ the Team keeps the windows and conversations open.
 - **AND** the Server withdraws the advance notices that could still be offered
 - **AND** it corrects notices with confirmed or possible handoff at the original placements
 - **AND** the result lists the original Roles whose corrections are unconfirmed, including departed or replaced seats
+- **AND** after withdrawal commits, the Server waits for correction handoff only within the original five-second budget
 
 #### Scenario: A closure has no fresh notice result
 
