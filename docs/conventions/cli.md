@@ -148,7 +148,13 @@ write outcomes and report page-token recovery retain their existing guidance.
 ### Failure codes and recovery
 
 When the CLI knows the original Command ID for `client_outcome_unknown`,
-it prints the ID immediately after the code on the first terminal error line.
+it prints the quoted ID immediately after the code on the first terminal error
+line.
+
+```text
+client_outcome_unknown: Command ID "example-write". Check the outcome before resending.
+```
+
 Use the suggested lookup before resending. If Message preparation times out
 before the CLI receives an ID, the terminal reports that the Message was not
 sent. JSON failure reports retain their existing fields and guidance.

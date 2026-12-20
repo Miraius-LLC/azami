@@ -1058,7 +1058,7 @@ mod tests {
         assert_eq!(
             japanese.lines().next(),
             Some(
-                "client_outcome_unknown: Command ID message-write-original。再送前に結果を照合してください。"
+                "client_outcome_unknown: Command ID \"message-write-original\"。再送前に結果を照合してください。"
             )
         );
         let after = after.report();
@@ -1074,7 +1074,7 @@ mod tests {
                 .lines()
                 .next()
                 .unwrap()
-                .starts_with("client_outcome_unknown: Command ID message-write-original"),
+                .starts_with("client_outcome_unknown: Command ID \"message-write-original\""),
             "{terminal}"
         );
         assert_eq!(after.code, "client_outcome_unknown");

@@ -1370,7 +1370,7 @@ fn outcome_unknown_first_line_keeps_formation_command_ids() {
             let terminal = report.to_string();
             let first = terminal.lines().next().unwrap();
             assert!(
-                first.starts_with("client_outcome_unknown: Command ID original-command"),
+                first.starts_with("client_outcome_unknown: Command ID \"original-command\""),
                 "{terminal}"
             );
             assert!(
