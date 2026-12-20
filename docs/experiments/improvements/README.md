@@ -153,6 +153,7 @@ for the source format.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-20 | storage | Count Event rows returned during seat discovery | In progress | Compare full replay with Node and pane candidate selection on the same synthetic Ledger. | [Record](../storage/discovery-candidate-histories.md) |
 | 2026-12-15 | server | Screen client recovery during a development Server handoff | In progress | Check the first client-only change against the previous 66-operation replacement screen. | [Record](../server/develop-server-swap-stage-one.md) |
 
 ## Stopped

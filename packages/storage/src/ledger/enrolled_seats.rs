@@ -59,6 +59,80 @@ pub(super) async fn visit_target_histories(
     visit_team_histories(|cx| rows.as_mut().poll_next(cx), visit).await
 }
 
+// A matching historical placement is only a candidate. Team replay still
+// decides whether the binding, session and role are current. A noncanonical
+// binding must reach the decoder instead of being filtered out by SQL.
+macro_rules! binding_histories_sql {
+    ($parse:literal, $node:literal, $pane:literal $(,)?) => {
+        concat!(
+            "WITH seat_payloads AS (
+                 SELECT run_id, ", $parse, " AS binding
+                 FROM azami_ledger_events
+                 WHERE event_type IN ('member_seated_with_actor', 'member_transferred',
+                                      'member_reseated', 'member_rebound')
+             ), seat_keys AS (
+                 SELECT run_id, ", $node, " AS node, ", $pane, " AS pane FROM seat_payloads
+             )
+             SELECT sequence, event_id, run_id, assignment_id, event_type, schema_version,
+                    occurred_at, source_at, actor_member_id, actor_role_id, actor_session_id, node_id,
+                    command_id, causation_id, transition, actor_kind, actor_operator_id
+             FROM azami_ledger_events AS candidate
+             WHERE run_id IN (
+                 SELECT run_id FROM seat_keys
+                 WHERE node IS NULL OR pane IS NULL OR (node = $1 AND pane = $2)
+             )
+               AND (NOT $3 OR NOT EXISTS (
+                 SELECT 1 FROM azami_ledger_events AS ended
+                 WHERE ended.run_id = candidate.run_id AND ended.event_type = 'run_ended'
+               ))
+             ORDER BY run_id, sequence"
+        )
+    };
+}
+
+pub(super) async fn visit_binding_histories(
+    connection: LedgerConnection<'_>,
+    binding: &azami_formation::SeatBinding,
+    active_only: bool,
+    visit: impl FnMut(&mut Vec<LedgerEvent>) -> Result<(), LedgerError>,
+) -> Result<(), LedgerError> {
+    let mut rows = match connection {
+        LedgerConnection::Sqlite(conn) => {
+            const SQL: &str = binding_histories_sql!(
+                "CASE WHEN json_valid(transition) THEN
+                    CASE WHEN json_type(transition, '$.' || event_type || '.binding') = 'object'
+                         THEN json_extract(transition, '$.' || event_type || '.binding') END
+                 END",
+                "CASE WHEN json_type(binding, '$.node_id') = 'text'
+                      THEN json_extract(binding, '$.node_id') END",
+                "CASE WHEN json_type(binding, '$.pane_id') = 'text'
+                      THEN json_extract(binding, '$.pane_id') END",
+            );
+            sqlx::query_as::<_, EventRow>(SQL)
+                .bind(&binding.node_id)
+                .bind(&binding.pane_id)
+                .bind(active_only)
+                .fetch(conn)
+        }
+        LedgerConnection::Postgres(conn) => {
+            const SQL: &str = binding_histories_sql!(
+                "CASE WHEN transition IS JSON OBJECT WITH UNIQUE KEYS
+                      THEN CAST(transition AS json) -> event_type -> 'binding' END",
+                "CASE WHEN json_typeof(binding -> 'node_id') = 'string' THEN binding ->> 'node_id' END",
+                "CASE WHEN json_typeof(binding -> 'pane_id') = 'string' THEN binding ->> 'pane_id' END",
+            );
+            sqlx::query_as::<_, EventRow>(SQL)
+                .bind(&binding.node_id)
+                .bind(&binding.pane_id)
+                .bind(active_only)
+                .fetch(conn)
+        }
+    };
+    #[cfg(test)]
+    super::member_discovery_tests::count_history_statement();
+    visit_team_histories(|cx| rows.as_mut().poll_next(cx), visit).await
+}
+
 pub(super) async fn occupied_panes(
     connection: LedgerConnection<'_>,
     targets: &HashSet<(String, String)>,

@@ -147,6 +147,7 @@ async fn contract(storage: Storage) {
         Err(LedgerError::WorkerCredentialRejected)
     ));
     member_entry_placement_contract(&storage, origin, &digest).await;
+    discovery_integrity_contract(&storage, &binding).await;
     let team = RunId("first".into());
     let placement = storage
         .with_member_entry(
@@ -938,6 +939,11 @@ async fn member_entry_placement_contract(storage: &Storage, origin: &str, digest
     .await;
     transaction.finish(Ok(())).await.unwrap();
     assert!(read().await.unwrap().is_empty());
+    for target in [&binding, &replacement, &added] {
+        let previous = discovery_sample(storage, target, false).await.0;
+        let current = discovery_sample(storage, target, true).await.0;
+        assert_eq!(current, previous);
+    }
     for (binding, event_id) in [
         (&replacement, "placement-transfer-1"),
         (&added, "placement-additive-2"),
@@ -1012,5 +1018,207 @@ async fn append_placement_history(
         )
         .await
         .unwrap();
+    }
+}
+
+async fn discovery_sample(
+    storage: &Storage,
+    binding: &SeatBinding,
+    scoped: bool,
+) -> (Result<Vec<ActiveMemberSeat>, LedgerError>, usize, u128) {
+    let mut transaction = storage.begin_ledger_read().await.unwrap();
+    let mut seats = Vec::new();
+    let mut rows = 0;
+    let visit = |history: &mut Vec<LedgerEvent>| {
+        rows += history.len();
+        collect_discovery_seats(history, binding, &mut seats)
+    };
+    let started = std::time::Instant::now();
+    let result = if scoped {
+        enrolled_seats::visit_binding_histories(transaction.connection(), binding, false, visit)
+            .await
+    } else {
+        visit_discovery_histories(transaction.connection(), None, None, false, visit).await
+    };
+    let micros = started.elapsed().as_micros();
+    let result = transaction.finish(result.map(|()| seats)).await;
+    (result, rows, micros)
+}
+
+async fn discovery_integrity_contract(storage: &Storage, binding: &SeatBinding) {
+    // The old and new paths agree before a selected Team contains bad data.
+    let before = discovery_sample(storage, binding, false).await.0;
+    let after = discovery_sample(storage, binding, true).await.0;
+    assert_eq!(before, after);
+    assert!(before.is_ok());
+
+    let event_id = "first-1";
+    let original = read_discovery_payload(storage, event_id).await;
+    replace_discovery_payload(storage, event_id, "{").await;
+    for scoped in [false, true] {
+        assert_eq!(
+            discovery_sample(storage, binding, scoped).await.0,
+            Err(LedgerError::InvalidEvent)
+        );
+    }
+    replace_discovery_payload(storage, event_id, &original).await;
+
+    // The targeted route no longer incidentally validates unrelated Teams.
+    // Explicit history reads still surface their corrupt events.
+    let event_id = "other-0";
+    let original = read_discovery_payload(storage, event_id).await;
+    let before = discovery_sample(storage, binding, true).await.0.unwrap();
+    replace_discovery_payload(storage, event_id, "{").await;
+    assert_eq!(
+        discovery_sample(storage, binding, false).await.0,
+        Err(LedgerError::InvalidEvent)
+    );
+    assert_eq!(
+        discovery_sample(storage, binding, true).await.0.unwrap(),
+        before
+    );
+    assert_eq!(
+        storage.read_run_events(&RunId("other".into())).await,
+        Err(LedgerError::InvalidEvent)
+    );
+
+    replace_discovery_payload(storage, event_id, &original).await;
+}
+
+async fn read_discovery_payload(storage: &Storage, id: &str) -> String {
+    let mut tx = storage.begin_ledger_read().await.unwrap();
+    const SQL: &str = "SELECT transition FROM azami_ledger_events WHERE event_id = $1";
+    let payload = match tx.connection() {
+        LedgerConnection::Sqlite(conn) => sqlx::query_scalar(SQL).bind(id).fetch_one(conn).await,
+        LedgerConnection::Postgres(conn) => sqlx::query_scalar(SQL).bind(id).fetch_one(conn).await,
+    }
+    .unwrap();
+    tx.finish(Ok(payload)).await.unwrap()
+}
+
+async fn replace_discovery_payload(storage: &Storage, id: &str, payload: &str) {
+    let mut tx = storage.begin_ledger_write().await.unwrap();
+    const SQL: &str = "UPDATE azami_ledger_events SET transition = $1 WHERE event_id = $2";
+    match tx.connection() {
+        LedgerConnection::Sqlite(conn) => sqlx::query(SQL)
+            .bind(payload)
+            .bind(id)
+            .execute(conn)
+            .await
+            .map(|_| ()),
+        LedgerConnection::Postgres(conn) => sqlx::query(SQL)
+            .bind(payload)
+            .bind(id)
+            .execute(conn)
+            .await
+            .map(|_| ()),
+    }
+    .unwrap();
+    tx.finish(Ok(())).await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "performance trial uses a synthetic 70,000-Event Ledger"]
+async fn sqlite_discovery_rows_trial() {
+    let directory = tempfile::tempdir().unwrap();
+    let url = format!(
+        "sqlite://{}?mode=rwc",
+        directory.path().join("discovery.sqlite").display()
+    );
+    discovery_rows_trial(Storage::connect(&url).await.unwrap(), "sqlite").await;
+}
+
+#[tokio::test]
+#[ignore = "performance trial requires a fresh disposable PostgreSQL database"]
+async fn postgres_discovery_rows_trial() {
+    let url = crate::test_postgres_url("AZAMI_TEST_POSTGRES_URL").unwrap();
+    discovery_rows_trial(Storage::connect(&url).await.unwrap(), "postgres").await;
+}
+
+async fn discovery_rows_trial(storage: Storage, backend: &str) {
+    storage
+        .migrate(crate::MigrationMode::Explicit)
+        .await
+        .unwrap();
+    let binding = SeatBinding {
+        node_id: "trial-node".into(),
+        pane_id: "trial-pane".into(),
+        session_id: "trial-session".into(),
+    };
+    let other = SeatBinding {
+        pane_id: "trial-other-pane".into(),
+        ..binding.clone()
+    };
+    for selected in ["selected-one", "selected-two"] {
+        seed(&storage, selected, &binding, false).await;
+    }
+    for index in 0..22 {
+        seed(&storage, &format!("active-trial-{index:02}"), &other, false).await;
+    }
+    for index in 0..64 {
+        seed(&storage, &format!("ended-trial-{index:02}"), &other, false).await;
+    }
+    // Repeat a valid stateless Message transition before closing each Team.
+    // The trial measures Event reads and replay, without Message-body IO.
+    const FILL: &str = r#"
+        WITH RECURSIVE ordinal(n) AS (
+            VALUES (1) UNION ALL SELECT n + 1 FROM ordinal WHERE n < 1090
+        )
+        INSERT INTO azami_ledger_events (
+            event_id, run_id, event_type, schema_version, occurred_at, transition
+        )
+        SELECT run_id || '-message-' || n, run_id, 'message_recorded', 1, 2,
+               '{"message_recorded":{"by":"member"}}'
+        FROM azami_ledger_events CROSS JOIN ordinal
+        WHERE event_type = 'run_started_with_name' AND run_id LIKE 'ended-trial-%'
+    "#;
+    let mut tx = storage.begin_ledger_write().await.unwrap();
+    let inserted = match tx.connection() {
+        LedgerConnection::Sqlite(conn) => sqlx::query(FILL)
+            .execute(conn)
+            .await
+            .unwrap()
+            .rows_affected(),
+        LedgerConnection::Postgres(conn) => sqlx::query(FILL)
+            .execute(conn)
+            .await
+            .unwrap()
+            .rows_affected(),
+    };
+    assert_eq!(inserted, 69_760);
+    for index in 0..64 {
+        let team = format!("ended-trial-{index:02}");
+        append_placement_history(
+            &mut tx,
+            &RunId(team.clone()),
+            &format!("{team}-end"),
+            [RunTransition::End],
+        )
+        .await;
+    }
+    tx.finish(Ok(())).await.unwrap();
+
+    let reference = discovery_sample(&storage, &binding, false).await.0.unwrap();
+    assert_eq!(reference.len(), 2);
+    assert_eq!(
+        discovery_sample(&storage, &binding, true).await.0.unwrap(),
+        reference
+    );
+    let sample = async |phase, pair, position, scoped| {
+        let (actual, rows, micros) = discovery_sample(&storage, &binding, scoped).await;
+        assert_eq!(actual.unwrap(), reference);
+        assert_eq!(rows, if scoped { 4 } else { 70_000 });
+        println!(
+            "discovery_sample backend={backend} phase={phase} pair={pair} order={position} scoped={scoped} rows={rows} micros={micros}"
+        );
+    };
+    for pair in 0..5 {
+        sample("AA", pair, 0, false).await;
+        sample("AA", pair, 1, false).await;
+    }
+    for pair in 0..10 {
+        let first = pair % 2 == 1;
+        sample("AB", pair, 0, first).await;
+        sample("AB", pair, 1, !first).await;
     }
 }

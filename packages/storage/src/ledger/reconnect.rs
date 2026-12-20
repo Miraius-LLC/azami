@@ -51,7 +51,7 @@ impl Storage {
             let mut eligible = Vec::new();
             let mut blocked = None;
             let mut missing = false;
-            visit_discovery_histories(tx.connection(), request.team, None, true, |rows| {
+            let inspect = |rows: &mut Vec<LedgerEvent>| {
                 let events: Vec<_> = rows.iter().map(|row| row.entry.event.clone()).collect();
                 let run = Run::replay(&events).map_err(|_| LedgerError::InvalidEvent)?;
                 for role in run.effective_roles() {
@@ -80,7 +80,15 @@ impl Storage {
                     }
                 }
                 Ok(())
-            })
+            };
+            visit_member_histories(
+                tx.connection(),
+                request.destination,
+                request.team,
+                None,
+                true,
+                inspect,
+            )
             .await?;
             let [(team, member, previous)] = eligible.as_slice() else {
                 let outcome = if eligible.is_empty() {
