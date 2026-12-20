@@ -9558,7 +9558,7 @@ mod worker_connection {
             let mut preparation = Some(preparation);
             let mut committed_report_body = None;
             let mut injecting_report_faults = false;
-            let mut first_attempt_timeout_ms = 0;
+            let mut first_attempt = None;
             loop {
                 let (stream, _) = proxy.accept().await.unwrap();
                 let mut frontend = BufReader::new(stream);
@@ -9632,12 +9632,18 @@ mod worker_connection {
                                     .then(|| value.trim().parse::<u64>().unwrap())
                             })
                             .expect("Report requests carry the remaining invocation budget");
+                        let remaining = Duration::from_millis(timeout_ms);
                         if matches!(fault, ReportFault::LoseReply) {
-                            first_attempt_timeout_ms = timeout_ms;
+                            first_attempt = Some((tokio::time::Instant::now(), remaining));
                         } else {
+                            let (started, original) = first_attempt.unwrap();
+                            let elapsed = started.elapsed();
+                            // Allow for rounding and local proxy receive latency.
+                            let tolerance = Duration::from_millis(75);
                             assert!(
-                                timeout_ms <= first_attempt_timeout_ms,
-                                "Report recovery extended the budget from {first_attempt_timeout_ms}ms to {timeout_ms}ms",
+                                remaining <= original
+                                    && remaining <= original.saturating_sub(elapsed) + tolerance,
+                                "Report recovery extended the budget: {original:?} originally, {elapsed:?} elapsed, {remaining:?} remaining",
                             );
                         }
                     }
@@ -9653,6 +9659,9 @@ mod worker_connection {
                             match fault {
                                 ReportFault::Forward => unreachable!("handled above"),
                                 ReportFault::LoseReply => {
+                                    // Spend part of the invocation budget so a reset
+                                    // is distinguishable from wire timing noise.
+                                    tokio::time::sleep(Duration::from_millis(250)).await;
                                     frontend.write_all(TRUNCATED_REPORT_REPLY).await.unwrap();
                                 }
                                 ReportFault::ServerDeadline(observed) => {

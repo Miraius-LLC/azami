@@ -570,7 +570,7 @@ struct RpcTrace {
     address: SocketAddr,
     paths: Arc<Mutex<Vec<&'static str>>>,
     requests: Arc<Mutex<Vec<(usize, &'static str)>>>,
-    execute_pause: Arc<Mutex<Option<ExecutePause>>>,
+    request_pause: Arc<Mutex<Option<RequestPause>>>,
     deferral_pause: Arc<Mutex<Option<DeferralPause>>>,
     refused_command: Arc<Mutex<Option<String>>>,
     response_sizes: Arc<Mutex<Vec<usize>>>,
@@ -579,7 +579,8 @@ struct RpcTrace {
     listener: tokio::task::JoinHandle<()>,
 }
 
-type ExecutePause = (
+type RequestPause = (
+    &'static str,
     tokio::sync::oneshot::Sender<()>,
     tokio::sync::oneshot::Receiver<()>,
 );
@@ -598,8 +599,8 @@ impl RpcTrace {
         let observations = Arc::clone(&paths);
         let requests = Arc::new(Mutex::new(Vec::new()));
         let accepted = Arc::clone(&requests);
-        let execute_pause = Arc::new(Mutex::new(None::<ExecutePause>));
-        let pause = Arc::clone(&execute_pause);
+        let request_pause = Arc::new(Mutex::new(None::<RequestPause>));
+        let pause = Arc::clone(&request_pause);
         let deferral_pause = Arc::new(Mutex::new(None::<DeferralPause>));
         let deferred = Arc::clone(&deferral_pause);
         let refused_command = Arc::new(Mutex::new(None));
@@ -667,12 +668,17 @@ impl RpcTrace {
                                     }
                                     accepted.lock().unwrap().push((connection, *path));
                                     observations.lock().unwrap().push(*path);
-                                    if *path == EXECUTE_ENTRY {
-                                        let pause = pause.lock().unwrap().take();
-                                        if let Some((arrived, resume)) = pause {
-                                            let _ = arrived.send(());
-                                            let _ = resume.await;
+                                    let paused = {
+                                        let mut pause = pause.lock().unwrap();
+                                        if pause.as_ref().is_some_and(|(route, ..)| route == path) {
+                                            pause.take()
+                                        } else {
+                                            None
                                         }
+                                    };
+                                    if let Some((_, arrived, resume)) = paused {
+                                        let _ = arrived.send(());
+                                        let _ = resume.await;
                                     }
                                     let refusal = {
                                         let mut refusal = refused.lock().unwrap();
@@ -808,7 +814,7 @@ impl RpcTrace {
             address,
             paths,
             requests,
-            execute_pause,
+            request_pause,
             deferral_pause,
             refused_command,
             response_sizes,
@@ -860,9 +866,19 @@ impl RpcTrace {
         tokio::sync::oneshot::Receiver<()>,
         tokio::sync::oneshot::Sender<()>,
     ) {
+        self.pause_request(EXECUTE_ENTRY)
+    }
+
+    fn pause_request(
+        &self,
+        route: &'static str,
+    ) -> (
+        tokio::sync::oneshot::Receiver<()>,
+        tokio::sync::oneshot::Sender<()>,
+    ) {
         let (arrived, wait) = tokio::sync::oneshot::channel();
         let (resume, proceed) = tokio::sync::oneshot::channel();
-        *self.execute_pause.lock().unwrap() = Some((arrived, proceed));
+        *self.request_pause.lock().unwrap() = Some((route, arrived, proceed));
         (wait, resume)
     }
 
@@ -2476,6 +2492,129 @@ async fn unresolved_member_add_supplies_the_exact_repeat_for_an_existing_role() 
     let recorded = successful_member(&fixture, binary, PANE, &args, None).await;
     assert_eq!(recorded["result"]["added"][0]["pane_id"], SUCCESSOR_PANE);
     assert_eq!(history(&storage).await, before);
+    stop(&mut worker).await;
+    stop(&mut fixture.server).await;
+    herdr.abort();
+}
+
+#[tokio::test]
+#[ignore = "requires an older CLI in AZAMI_TEST_MEMBER_ADD_PREVIOUS_CLI"]
+async fn previous_cli_accepts_existing_role_commit_without_a_seat_receipt() {
+    use azami_application::{RunCommand, RunLifecycle, RunPrincipal};
+    use azami_formation::{RoleId, RunId, RunTransition, SeatingChange};
+    use sha2::{Digest as _, Sha256};
+
+    let current = Path::new(CURRENT);
+    let previous = std::env::var_os("AZAMI_TEST_MEMBER_ADD_PREVIOUS_CLI").unwrap();
+    let (mut fixture, mut worker, herdr) = credential_fixture().await;
+    let (added, result) = fixture
+        .invoke(
+            current,
+            &[
+                "member",
+                "add",
+                "--operator",
+                "--team",
+                TEAM,
+                "--new-role",
+                "spare@successor",
+            ],
+        )
+        .await;
+    assert!(added, "{result}");
+    let spare = result["result"]["added"][0]["member_id"].as_str().unwrap();
+    for member in ["reviewer", spare] {
+        let (deleted, result) = fixture
+            .invoke(
+                current,
+                &["member", "delete", member, "--operator", "--team", TEAM],
+            )
+            .await;
+        assert!(deleted, "{result}");
+    }
+
+    let storage = Arc::new(
+        azami_storage::Storage::connect(&fixture.database_url)
+            .await
+            .unwrap(),
+    );
+    let lifecycle = RunLifecycle::new(Arc::clone(&storage));
+    let run = RunId(TEAM.into());
+    let id = "existing-role-without-receipt";
+    let trace = fixture.trace.as_ref().unwrap();
+    let (arrived, resume) = trace.pause_request(APPLY_SEATING_PLAN);
+    let args = [
+        "member",
+        "add",
+        "--operator",
+        "--team",
+        TEAM,
+        "--add",
+        "review@successor",
+        "--command-id",
+        id,
+    ];
+    let commit_without_receipt = async {
+        timeout(Duration::from_secs(5), arrived)
+            .await
+            .unwrap()
+            .unwrap();
+        // Record the authorized intent before Apply reaches the Server,
+        // with a historical allocation that cannot supply the requested receipt.
+        let change = SeatingChange::Add {
+            role: RoleId("spare".into()),
+            member: azami_formation::MemberId("historical-member".into()),
+            binding: azami_formation::SeatBinding {
+                node_id: "historical-node".into(),
+                pane_id: "historical-pane".into(),
+                session_id: "historical-session".into(),
+            },
+        };
+        let revision = lifecycle
+            .load_run(&run)
+            .await
+            .unwrap()
+            .unwrap()
+            .seating_revision(std::slice::from_ref(&change));
+        let intent = serde_json::json!([
+            2, "member-add", TEAM, "operator", "", [{"role": "review", "label": "successor"}],
+        ]);
+        lifecycle
+            .seat(
+                &RunCommand {
+                    run: &run,
+                    command_id: id,
+                    occurred_at: 2,
+                },
+                &RunPrincipal::Operator {
+                    operator_id: "operator".into(),
+                },
+                &revision,
+                &[change],
+                Some(Sha256::digest(intent.to_string()).into()),
+                |_| true,
+            )
+            .await
+            .unwrap();
+        resume.send(()).unwrap();
+    };
+    let ((status, value), ()) = tokio::join!(
+        fixture.invoke_from(Path::new(&previous), PANE, &args, None, true),
+        commit_without_receipt,
+    );
+    assert!(status.success(), "{status}: {value}");
+    assert_eq!(value["result"]["command_id"], id);
+    assert_eq!(
+        history(&storage)
+            .await
+            .iter()
+            .filter(|row| {
+                row.entry.command_id.as_deref() == Some(id)
+                    && matches!(row.entry.event.transition, RunTransition::ChangeSeat(_))
+            })
+            .count(),
+        1
+    );
     stop(&mut worker).await;
     stop(&mut fixture.server).await;
     herdr.abort();
