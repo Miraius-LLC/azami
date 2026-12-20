@@ -10,8 +10,13 @@ use tokio::{
 };
 
 const MAX_FRAME: u64 = 1024 * 1024;
-const TASK_LIST: &str = "task_list";
-const TASK_RESULT: &str = "task_result";
+/// The registered name of the launch-scoped Member MCP server.
+pub const MEMBER_SERVER_NAME: &str = "azami_member";
+
+/// List the Tasks assigned to the bound Member.
+pub const TASK_LIST: &str = "task_list";
+/// Submit a Result for a Task assigned to the bound Member.
+pub const TASK_RESULT: &str = "task_result";
 
 /// The only operations accepted from the provider. The verified owner
 /// channel supplies the Server, Team, Member and placement.

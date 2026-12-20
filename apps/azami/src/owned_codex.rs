@@ -97,7 +97,7 @@ impl<I: AsyncWrite + Unpin, O: AsyncBufRead + Unpin> Connection<I, O> {
                 "mcpServerStatus/list",
                 json!({
                     "threadId": thread,
-                    "serverName": "azami_member",
+                    "serverName": azami_mcp::MEMBER_SERVER_NAME,
                     "detail": "toolsAndAuthOnly"
                 }),
             )
@@ -108,13 +108,13 @@ impl<I: AsyncWrite + Unpin, O: AsyncBufRead + Unpin> Connection<I, O> {
             .and_then(|servers| {
                 servers
                     .iter()
-                    .find(|server| server["name"] == "azami_member")
+                    .find(|server| server["name"] == azami_mcp::MEMBER_SERVER_NAME)
             })
             .and_then(|server| server["tools"].as_object())
             .ok_or(Error::OwnedWorker)?;
         if tools.len() != 2
-            || !tools.contains_key("task_list")
-            || !tools.contains_key("task_result")
+            || !tools.contains_key(azami_mcp::TASK_LIST)
+            || !tools.contains_key(azami_mcp::TASK_RESULT)
         {
             return Err(Error::OwnedWorker);
         }
@@ -177,9 +177,67 @@ struct Approval {
     accepts: bool,
 }
 
+#[derive(Clone, Copy)]
+enum PendingStart {
+    Manual(u64),
+    Automatic(u64),
+}
+
+impl PendingStart {
+    fn request(self) -> u64 {
+        match self {
+            Self::Manual(request) | Self::Automatic(request) => request,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum TurnControl<'a> {
+    Started(&'a str),
+    Completed(&'a str),
+    StartFailed,
+    StartClosed,
+    None,
+}
+
+impl<'a> TurnControl<'a> {
+    fn resolve(
+        signal: TurnSignal<'a>,
+        pending: Option<PendingStart>,
+        automatic: Option<&AutomaticStart>,
+    ) -> Self {
+        match (signal, pending) {
+            (TurnSignal::Started(Some(turn)), Some(PendingStart::Manual(_))) => Self::Started(turn),
+            (TurnSignal::Completed(turn), _) => Self::Completed(turn),
+            (
+                TurnSignal::Response {
+                    request,
+                    current_thread,
+                    turn,
+                },
+                Some(start),
+            ) if start.request() == request => {
+                if matches!(start, PendingStart::Automatic(_))
+                    && (!current_thread
+                        || automatic.is_some_and(|start| start.completed_before_response(turn)))
+                {
+                    // An early completion may still substantiate a Receipt.
+                    // It cannot open a target for approvals or interrupts.
+                    Self::StartClosed
+                } else if let Some(turn) = turn.filter(|_| current_thread) {
+                    Self::Started(turn)
+                } else {
+                    Self::StartFailed
+                }
+            }
+            _ => Self::None,
+        }
+    }
+}
+
 #[derive(Default)]
 struct Interaction {
-    starting: Option<u64>,
+    starting: Option<PendingStart>,
     turn: Option<String>,
     approval: Option<Approval>,
     file_changes: BTreeMap<String, String>,
@@ -191,18 +249,22 @@ impl Interaction {
         &mut self,
         connection: &mut Connection<I, O>,
         thread: &str,
-        message: Value,
+        message: &Value,
+        control: TurnControl<'_>,
         display: &mut impl Write,
     ) -> Result<(), Error> {
         let params = &message["params"];
         let current = params["threadId"].as_str() == Some(thread);
         let method = message["method"].as_str();
-        if method.is_some() && !message["id"].is_null() {
+        if !matches!(control, TurnControl::None) {
+            self.apply_turn_control(connection, thread, control, display)
+                .await?;
+        } else if method.is_some() && !message["id"].is_null() {
             if current
                 && self.turn.as_deref() == params["turnId"].as_str()
                 && self.turn.is_some()
                 && self.approval.is_none()
-                && let Some(subject) = self.approval_subject(&message)
+                && let Some(subject) = self.approval_subject(message)
             {
                 let accepts = match params["availableDecisions"].as_array() {
                     Some(decisions) => decisions.iter().any(|value| value == "accept"),
@@ -223,15 +285,6 @@ impl Interaction {
         } else if let Some(method) = method {
             if current {
                 match method {
-                    "turn/started" if self.starting.is_some() => {
-                        self.turn = params["turn"]["id"].as_str().map(str::to_owned);
-                        if self.turn.is_some() {
-                            self.starting = None;
-                            if std::mem::take(&mut self.interrupt_on_start) {
-                                self.interrupt(connection, thread).await?;
-                            }
-                        }
-                    }
                     "item/started" if self.turn.as_deref() == params["turnId"].as_str() => {
                         let item = &params["item"];
                         if item["type"] == "fileChange"
@@ -252,12 +305,6 @@ impl Interaction {
                             self.file_changes.remove(id);
                         }
                     }
-                    "turn/completed" if self.turn.as_deref() == params["turn"]["id"].as_str() => {
-                        self.turn = None;
-                        self.approval = None;
-                        self.file_changes.clear();
-                        writeln!(display).map_err(Error::Console)?;
-                    }
                     "item/agentMessage/delta"
                         if self.turn.as_deref() == params["turnId"].as_str() =>
                     {
@@ -276,17 +323,43 @@ impl Interaction {
                     _ => {}
                 }
             }
-        } else if self.starting.is_some() && self.starting == message["id"].as_u64() {
-            self.starting = None;
-            self.turn = message["result"]["turn"]["id"].as_str().map(str::to_owned);
-            if self.turn.is_none() {
-                writeln!(display, "Codex did not start the turn.").map_err(Error::Console)?;
-            }
-            if std::mem::take(&mut self.interrupt_on_start) {
-                self.interrupt(connection, thread).await?;
-            }
         }
         display.flush().map_err(Error::Console)
+    }
+
+    async fn apply_turn_control<I: AsyncWrite + Unpin, O: AsyncBufRead + Unpin>(
+        &mut self,
+        connection: &mut Connection<I, O>,
+        thread: &str,
+        control: TurnControl<'_>,
+        display: &mut impl Write,
+    ) -> Result<(), Error> {
+        match control {
+            TurnControl::Started(turn) => {
+                self.starting = None;
+                self.turn = Some(turn.to_owned());
+                if std::mem::take(&mut self.interrupt_on_start) {
+                    self.interrupt(connection, thread).await?;
+                }
+            }
+            TurnControl::Completed(turn) if self.turn.as_deref() == Some(turn) => {
+                self.turn = None;
+                self.approval = None;
+                self.file_changes.clear();
+                writeln!(display).map_err(Error::Console)?;
+            }
+            TurnControl::StartFailed => {
+                self.starting = None;
+                self.interrupt_on_start = false;
+                writeln!(display, "Codex did not start the turn.").map_err(Error::Console)?;
+            }
+            TurnControl::StartClosed => {
+                self.starting = None;
+                self.interrupt_on_start = false;
+            }
+            TurnControl::Completed(_) | TurnControl::None => {}
+        }
+        Ok(())
     }
 
     async fn input<I: AsyncWrite + Unpin, O: AsyncBufRead + Unpin>(
@@ -321,17 +394,11 @@ impl Interaction {
                     .map_err(Error::Console)?;
             }
             prompt => {
-                self.starting = Some(
+                self.starting = Some(PendingStart::Manual(
                     connection
-                        .request(
-                            "turn/start",
-                            json!({
-                                "threadId": thread,
-                                "input": [{ "type": "text", "text": prompt }]
-                            }),
-                        )
+                        .request("turn/start", turn_start_params(thread, prompt))
                         .await?,
-                );
+                ));
             }
         }
         display.flush().map_err(Error::Console)?;
@@ -646,7 +713,6 @@ pub(super) async fn run(
                 &mut output,
                 worker_disconnected(worker),
                 language,
-                None,
             )
             .await?;
         }
@@ -764,6 +830,14 @@ impl ConsoleInput {
             Self::Typing(console) => console.busy(),
         }
     }
+
+    fn has_pending_prompt(&self) -> bool {
+        match self {
+            Self::Lines(_) => false,
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            Self::Typing(console) => console.has_pending_prompt(),
+        }
+    }
 }
 
 async fn interact<I: AsyncWrite + Unpin, O: AsyncBufRead + Unpin>(
@@ -772,8 +846,24 @@ async fn interact<I: AsyncWrite + Unpin, O: AsyncBufRead + Unpin>(
     display: &mut impl Write,
     disconnected: impl Future<Output = ()>,
     language: azami_i18n::Language,
-    deliveries: Option<DeliveryOffers>,
 ) -> Result<(), Error> {
+    let input = open_console_input(display, language)?;
+    interact_with_console(
+        connection,
+        thread,
+        display,
+        input,
+        disconnected,
+        None,
+        azami_client::suspend_aware_now,
+    )
+    .await
+}
+
+fn open_console_input(
+    display: &mut impl Write,
+    language: azami_i18n::Language,
+) -> Result<ConsoleInput, Error> {
     use std::io::BufRead as _;
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     use std::io::IsTerminal as _;
@@ -808,16 +898,7 @@ async fn interact<I: AsyncWrite + Unpin, O: AsyncBufRead + Unpin>(
             .map_err(Error::Console)?;
         ConsoleInput::Lines(input)
     };
-    interact_with_console(
-        connection,
-        thread,
-        display,
-        input,
-        disconnected,
-        deliveries,
-        azami_client::suspend_aware_now,
-    )
-    .await
+    Ok(input)
 }
 
 #[cfg(all(test, windows))]
@@ -879,27 +960,43 @@ async fn interact_with_worker<I: AsyncWrite + Unpin, O: AsyncBufRead + Unpin>(
     language: azami_i18n::Language,
 ) -> Result<(), Error> {
     let (offers, deliveries) = mpsc::channel(1);
-    let (lost, disconnected) = oneshot::channel();
-    let bridge = async {
-        let _ = relay_worker_delivery(stream, offers).await;
-        let _ = lost.send(());
-    };
-    let interaction = interact(
+    let input = open_console_input(display, language)?;
+    interact_with_delivery_bridge(
         connection,
         thread,
         display,
+        input,
         async {
-            let _ = disconnected.await;
+            let _ = relay_worker_delivery(stream, offers).await;
         },
-        language,
+        deliveries,
+        azami_client::suspend_aware_now,
+    )
+    .await
+}
+
+#[cfg(unix)]
+async fn interact_with_delivery_bridge<I: AsyncWrite + Unpin, O: AsyncBufRead + Unpin>(
+    connection: &mut Connection<I, O>,
+    thread: &str,
+    display: &mut impl Write,
+    input: ConsoleInput,
+    bridge: impl Future<Output = ()>,
+    deliveries: mpsc::Receiver<DeliveryOffer>,
+    suspend_now: impl Fn() -> Option<Duration>,
+) -> Result<(), Error> {
+    // The foreground select polls the bridge before each input attempt,
+    // including an immediate write in the same poll that accepted Submit.
+    interact_with_console(
+        connection,
+        thread,
+        display,
+        input,
+        bridge,
         Some(DeliveryOffers::Owner(deliveries)),
-    );
-    tokio::pin!(interaction, bridge);
-    tokio::select! {
-        biased;
-        () = &mut bridge => interaction.await,
-        result = &mut interaction => result,
-    }
+        suspend_now,
+    )
+    .await
 }
 
 #[cfg(unix)]
@@ -997,6 +1094,72 @@ impl DeliveryWrite {
     }
 }
 
+#[derive(Clone, Copy)]
+enum TurnSignal<'a> {
+    Response {
+        request: u64,
+        current_thread: bool,
+        turn: Option<&'a str>,
+    },
+    Started(Option<&'a str>),
+    Completed(&'a str),
+    Other,
+}
+
+impl<'a> TurnSignal<'a> {
+    fn parse(thread: &str, message: &'a Value) -> Self {
+        let turn_id = |value: &'a Value| value["turn"]["id"].as_str().filter(|id| !id.is_empty());
+        let params = &message["params"];
+        match message["method"].as_str() {
+            None if message["method"].is_null() => {
+                let Some(request) = message["id"].as_u64() else {
+                    return Self::Other;
+                };
+                let response = &message["result"];
+                let response_thread = &response["threadId"];
+                Self::Response {
+                    request,
+                    current_thread: response_thread.is_null()
+                        || response_thread.as_str() == Some(thread),
+                    turn: turn_id(response),
+                }
+            }
+            Some(method) if message["id"].is_null() && params["threadId"] == thread => match method
+            {
+                "turn/started" => Self::Started(turn_id(params)),
+                "turn/completed" => turn_id(params).map_or(Self::Other, Self::Completed),
+                _ => Self::Other,
+            },
+            _ => Self::Other,
+        }
+    }
+}
+
+struct AutomaticStart {
+    request: u64,
+    notice: Option<String>,
+    completed: bool,
+    approval: Option<Value>,
+}
+
+impl AutomaticStart {
+    fn observe(&mut self, signal: TurnSignal<'_>) {
+        match signal {
+            TurnSignal::Started(Some(turn)) if self.notice.is_none() => {
+                self.notice = Some(turn.to_owned());
+            }
+            TurnSignal::Completed(turn) if self.notice.as_deref() == Some(turn) => {
+                self.completed = true;
+            }
+            _ => {}
+        }
+    }
+
+    fn completed_before_response(&self, turn: Option<&str>) -> bool {
+        self.completed && self.notice.as_deref() == turn
+    }
+}
+
 struct StartEvidence {
     outcome: oneshot::Sender<DeliveryOutcome>,
     request: u64,
@@ -1005,27 +1168,33 @@ struct StartEvidence {
     notification: Option<String>,
 }
 
+fn turn_start_params(thread: &str, prompt: &str) -> Value {
+    json!({
+        "threadId": thread,
+        "input": [{"type": "text", "text": prompt}]
+    })
+}
+
 impl StartEvidence {
-    fn observe(&mut self, thread: &str, message: &Value) -> Option<DeliveryOutcome> {
+    fn observe(&mut self, signal: TurnSignal<'_>) -> Option<DeliveryOutcome> {
         if Instant::now() >= self.deadline {
             return Some(DeliveryOutcome::Unknown);
         }
-        let turn = if message["method"].is_null() && message["id"].as_u64() == Some(self.request) {
-            let response = &message["result"];
-            if !response["threadId"].is_null() && response["threadId"].as_str() != Some(thread) {
-                return Some(DeliveryOutcome::Unknown);
+        let (slot, turn) = match signal {
+            TurnSignal::Response {
+                request,
+                current_thread,
+                turn,
+            } if request == self.request => {
+                if !current_thread {
+                    return Some(DeliveryOutcome::Unknown);
+                }
+                (&mut self.response, turn)
             }
-            response["turn"]["id"]
-                .as_str()
-                .map(|id| (&mut self.response, id))
-        } else if message["method"] == "turn/started" && message["params"]["threadId"] == thread {
-            message["params"]["turn"]["id"]
-                .as_str()
-                .map(|id| (&mut self.notification, id))
-        } else {
-            return None;
+            TurnSignal::Started(turn) => (&mut self.notification, turn),
+            _ => return None,
         };
-        let Some((slot, id)) = turn.filter(|(_, id)| !id.is_empty()) else {
+        let Some(id) = turn else {
             return Some(DeliveryOutcome::Unknown);
         };
         if slot.as_deref().is_some_and(|previous| previous != id) {
@@ -1124,26 +1293,19 @@ async fn interact_with_console<I: AsyncWrite + Unpin, O: AsyncBufRead + Unpin>(
     let mut admissions = BTreeMap::<String, Duration>::new();
     let mut write: Option<DeliveryWrite> = None;
     let mut evidence: Option<StartEvidence> = None;
-    let mut automatic_request = None;
+    let mut automatic: Option<AutomaticStart> = None;
     // Provider IDs can arrive late for as long as this connection is open.
     let mut automatic_turns = BTreeMap::<String, u64>::new();
-    let mut early_approval = None;
     let mut deferred_lines = VecDeque::new();
     let result = loop {
         // A partial JSON line owns stdin until it is finished or the
         // connection closes. Interactive writes must never enter that line.
         let partial = write.as_ref().is_some_and(|write| write.offset != 0);
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
-        if !partial
+        let can_send_prompt = !partial
             && state.starting.is_none()
             && state.turn.is_none()
             && state.approval.is_none()
-            && let Some(console) = input.terminal()
-            && let Some(prompt) = console.take_prompt()
-        {
-            state.input(connection, thread, &prompt, display).await?;
-            console.status(display).map_err(Error::Console)?;
-        }
+            && input.has_pending_prompt();
         tokio::select! {
             biased;
             () = &mut disconnected => break Err(Error::OwnedWorker),
@@ -1153,14 +1315,6 @@ async fn interact_with_console<I: AsyncWrite + Unpin, O: AsyncBufRead + Unpin>(
                 }
                 input.receive().await
             } => {
-                #[cfg(any(target_os = "linux", target_os = "macos"))]
-                if partial && matches!(&event,
-                    ConsoleEvent::Key(crossterm::event::Event::Key(key))
-                    if matches!(key.code, crossterm::event::KeyCode::Char('c' | 'd'))
-                        && key.modifiers.contains(crossterm::event::KeyModifiers::CONTROL)
-                ) {
-                    break Ok(());
-                }
                 #[cfg(any(target_os = "linux", target_os = "macos"))]
                 if let ConsoleEvent::Echo(ref bytes) = event {
                     if let Err(error) = display.write_all(bytes).and_then(|()| display.flush()) {
@@ -1244,6 +1398,15 @@ async fn interact_with_console<I: AsyncWrite + Unpin, O: AsyncBufRead + Unpin>(
                 }
                 state.interrupt(connection, thread).await?;
             }
+            () = std::future::ready(()), if can_send_prompt => {
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
+                if let Some(console) = input.terminal()
+                    && let Some(prompt) = console.take_prompt()
+                {
+                    state.input(connection, thread, &prompt, display).await?;
+                    console.status(display).map_err(Error::Console)?;
+                }
+            }
             () = evidence_deadline(evidence.as_ref()) => {
                 let expired = evidence.take().expect("only a live correlation has a deadline");
                 let _ = expired.outcome.send(DeliveryOutcome::Unknown);
@@ -1275,39 +1438,35 @@ async fn interact_with_console<I: AsyncWrite + Unpin, O: AsyncBufRead + Unpin>(
                 if provider_request && let Some(write) = write.take() {
                     write.abandoned();
                 }
-                let verified_auto_response = automatic_request.is_some_and(|request| {
-                    message["method"].is_null() && message["id"].as_u64() == Some(request)
-                });
-                let auto_start_pending = automatic_request.is_some() && automatic_request == state.starting;
-                let result = &message["result"];
-                let response_matches_thread = result["threadId"].is_null() || result["threadId"].as_str() == Some(thread);
-                if let Some(request) = automatic_request
-                    && verified_auto_response && response_matches_thread
-                    && let Some(turn) = result["turn"]["id"].as_str().filter(|id| !id.is_empty())
-                    && !automatic_turns.contains_key(turn)
+                let signal = TurnSignal::parse(thread, &message);
+                let auto_request = automatic.as_ref().map(|start| start.request);
+                let auto_start_pending = matches!(state.starting, Some(PendingStart::Automatic(request)) if auto_request == Some(request));
+                if let TurnSignal::Response { request, current_thread: true, turn: Some(turn) } = signal
+                    && auto_request == Some(request) && !automatic_turns.contains_key(turn)
                 {
                     automatic_turns.insert(turn.to_owned(), request);
                 }
-
-                let started = if message["method"] == "turn/started"
-                    && message["params"]["threadId"] == thread
-                {
-                    message["params"]["turn"]["id"].as_str().filter(|id| !id.is_empty())
-                } else {
-                    None
+                let started = match signal {
+                    TurnSignal::Started(turn) => turn,
+                    _ => None,
                 };
                 let start_owner = started.and_then(|turn| automatic_turns.get(turn).copied());
                 let prior_start = start_owner.is_some_and(|request| {
-                    state.starting.is_some_and(|starting| starting != request)
+                    state.starting.is_some_and(|starting| starting.request() != request)
                 });
+                if auto_start_pending && !prior_start
+                    && let Some(automatic) = &mut automatic
+                {
+                    automatic.observe(signal);
+                }
                 let outcome = evidence.as_mut().and_then(|evidence| {
                     if start_owner.is_some_and(|owner| owner != evidence.request)
-                        || (state.starting.is_some_and(|starting| starting != evidence.request)
+                        || (state.starting.is_some_and(|starting| starting.request() != evidence.request)
                             && started.zip(evidence.response.as_deref()).is_some_and(|(start, expected)| start != expected))
                     {
                         return None;
                     }
-                    evidence.observe(thread, &message)
+                    evidence.observe(signal)
                 });
                 if let Some(outcome) = outcome
                     && let Some(confirmed) = evidence.take()
@@ -1315,9 +1474,9 @@ async fn interact_with_console<I: AsyncWrite + Unpin, O: AsyncBufRead + Unpin>(
                     let _ = confirmed.outcome.send(outcome);
                 }
                 if auto_start_pending && provider_request && message["params"]["threadId"] == thread
-                    && early_approval.is_none()
+                    && let Some(automatic) = &mut automatic && automatic.approval.is_none()
                 {
-                    early_approval = Some(message);
+                    automatic.approval = Some(message);
                     continue;
                 }
 
@@ -1327,19 +1486,15 @@ async fn interact_with_console<I: AsyncWrite + Unpin, O: AsyncBufRead + Unpin>(
                 #[cfg(windows)]
                 let typing = false;
                 let mut output: &mut dyn Write = if typing { &mut rendered } else { display };
-                // A notification alone cannot select the target of approvals or interrupts.
-                if !(prior_start || (auto_start_pending && started.is_some())) {
-                    if auto_start_pending && verified_auto_response && !response_matches_thread {
-                        state.starting = None;
-                        state.interrupt_on_start = false;
-                    } else {
-                        state.frame(connection, thread, message, &mut output).await?;
+                if !(prior_start || (auto_start_pending && matches!(signal, TurnSignal::Started(_)))) {
+                    let control = TurnControl::resolve(signal, state.starting, automatic.as_ref());
+                    state.frame(connection, thread, &message, control, &mut output).await?;
+                    if auto_start_pending
+                        && matches!(control, TurnControl::Started(_) | TurnControl::StartFailed | TurnControl::StartClosed)
+                        && let Some(approval) = automatic.as_mut().and_then(|start| start.approval.take())
+                    {
+                        state.frame(connection, thread, &approval, TurnControl::None, &mut output).await?;
                     }
-                }
-                if auto_start_pending && verified_auto_response
-                    && let Some(approval) = early_approval.take()
-                {
-                    state.frame(connection, thread, approval, &mut output).await?;
                 }
                 #[cfg(any(target_os = "linux", target_os = "macos"))]
                 if !rendered.is_empty() && let Some(console) = input.terminal() {
@@ -1347,11 +1502,11 @@ async fn interact_with_console<I: AsyncWrite + Unpin, O: AsyncBufRead + Unpin>(
                 }
             }
             offer = delivery_offer(&mut deliveries), if !partial => {
+                let idle = write.is_none() && evidence.is_none() && state.starting.is_none()
+                    && state.turn.is_none() && state.approval.is_none() && !input.busy();
                 let admitted = match offer {
                     #[cfg(unix)]
                     DeliveryOffer::Ready(reply) => {
-                        let idle = write.is_none() && evidence.is_none() && state.starting.is_none()
-                            && state.turn.is_none() && state.approval.is_none() && !input.busy();
                         let _ = reply.send(idle);
                         #[cfg(any(target_os = "linux", target_os = "macos"))]
                         if !idle && let Some(console) = input.terminal() {
@@ -1380,9 +1535,7 @@ async fn interact_with_console<I: AsyncWrite + Unpin, O: AsyncBufRead + Unpin>(
                     continue;
                 }
                 admissions.insert(admitted.id.clone(), admitted.expires);
-                if write.is_some() || evidence.is_some() || state.starting.is_some()
-                    || state.turn.is_some() || state.approval.is_some() || input.busy()
-                {
+                if !idle {
                     let _ = admitted.outcome.send(DeliveryOutcome::NotSubmitted);
                     #[cfg(any(target_os = "linux", target_os = "macos"))]
                     if let Some(console) = input.terminal() {
@@ -1392,15 +1545,13 @@ async fn interact_with_console<I: AsyncWrite + Unpin, O: AsyncBufRead + Unpin>(
                 }
                 connection.next_id += 1;
                 let request = connection.next_id;
+                let prompt = format!(
+                    "Read your assigned Task {} with {} and submit its Result with {}.",
+                    admitted.task_id, azami_mcp::TASK_LIST, azami_mcp::TASK_RESULT
+                );
                 let Ok(frame) = encode_frame(&json!({
                     "id": request, "method": "turn/start",
-                    "params": {
-                        "threadId": thread,
-                        "input": [{"type": "text", "text": format!(
-                            "Read your assigned Task {} with task_list and submit its Result with task_result.",
-                            admitted.task_id
-                        )}]
-                    }
+                    "params": turn_start_params(thread, &prompt)
                 })) else {
                     let _ = admitted.outcome.send(DeliveryOutcome::NotSubmitted);
                     continue;
@@ -1417,8 +1568,13 @@ async fn interact_with_console<I: AsyncWrite + Unpin, O: AsyncBufRead + Unpin>(
                             if let Some(console) = input.terminal() {
                                 console.task_started(display).map_err(Error::Console)?;
                             }
-                            state.starting = Some(writing.request);
-                            automatic_request = Some(writing.request);
+                            state.starting = Some(PendingStart::Automatic(writing.request));
+                            automatic = Some(AutomaticStart {
+                                request: writing.request,
+                                notice: None,
+                                completed: false,
+                                approval: None,
+                            });
                             evidence = Some(StartEvidence {
                                 outcome: writing.admitted.outcome,
                                 request: writing.request,
@@ -1517,9 +1673,111 @@ mod tests {
         )
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn verifies_the_registered_member_mcp_name_and_tools() {
+        let (client, provider) = duplex(4096);
+        let (output, input) = split(client);
+        let (read, mut provider) = split(provider);
+        let mut frames = BufReader::new(read).lines();
+        let mut connection = Connection {
+            input,
+            output: BufReader::new(output),
+            frame: Vec::new(),
+            next_id: 0,
+        };
+        let (result, ()) = tokio::join!(connection.verify_member_tools(THREAD), async {
+            let request = provider_frame(&mut frames).await;
+            assert_eq!(request["method"], "mcpServerStatus/list");
+            assert_eq!(
+                request["params"]["serverName"],
+                azami_mcp::MEMBER_SERVER_NAME
+            );
+            let response = json!({
+                "id": request["id"], "result": {"data": [{
+                    "name": azami_mcp::MEMBER_SERVER_NAME,
+                    "tools": {(azami_mcp::TASK_LIST): {}, (azami_mcp::TASK_RESULT): {}}
+                }]}
+            });
+            provider
+                .write_all(format!("{response}\n").as_bytes())
+                .await
+                .unwrap();
+        },);
+        result.unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(start_paused = true)]
+    async fn known_lifetime_loss_during_admission_prevents_the_provider_write() {
+        let (client, mut provider) = duplex(4096);
+        let (output, input) = split(client);
+        let mut connection = Connection {
+            input,
+            output: BufReader::new(output),
+            frame: Vec::new(),
+            next_id: 0,
+        };
+        let (_terminal, input) = mpsc::channel(1);
+        let (offers, deliveries) = mpsc::channel(1);
+        let (admitted, outcome) = offer("one-permit", Duration::from_secs(2));
+        let mut display = Vec::new();
+        let revoked = std::cell::Cell::new(false);
+        let bridge = async {
+            offers.send(DeliveryOffer::Submit(admitted)).await.unwrap();
+            std::future::poll_fn(|_| {
+                if revoked.get() {
+                    std::task::Poll::Ready(())
+                } else {
+                    std::task::Poll::Pending
+                }
+            })
+            .await;
+        };
+        let result = timeout(
+            Duration::from_secs(6),
+            interact_with_delivery_bridge(
+                &mut connection,
+                THREAD,
+                &mut display,
+                ConsoleInput::Lines(input),
+                bridge,
+                deliveries,
+                || {
+                    // The bridge learns about the revocation while the owner
+                    // accepts the permit, before its first provider write.
+                    revoked.set(true);
+                    Some(Duration::ZERO)
+                },
+            ),
+        )
+        .await
+        .unwrap();
+        assert!(matches!(result, Err(Error::OwnedWorker)));
+        drop(connection);
+        let mut bytes = Vec::new();
+        provider.read_to_end(&mut bytes).await.unwrap();
+        assert!(
+            bytes.is_empty(),
+            "revocation allowed {} provider bytes",
+            bytes.len()
+        );
+        assert_eq!(outcome.await.unwrap(), DeliveryOutcome::NotSubmitted);
+    }
+
     #[cfg(unix)]
     #[tokio::test]
     async fn worker_lifetime_stream_starts_one_turn_and_waits_for_its_receipt_ack() {
+        worker_delivery_round_trip(false).await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn worker_lifetime_stream_reports_an_early_completion_once_and_returns_to_idle() {
+        worker_delivery_round_trip(true).await;
+    }
+
+    #[cfg(unix)]
+    async fn worker_delivery_round_trip(completed_before_response: bool) {
         use crate::owned_worker::{
             OwnedDeliveryOutcome, OwnedDeliveryReply, OwnedDeliveryRequest, read_delivery_frame,
             write_delivery_frame,
@@ -1537,38 +1795,40 @@ mod tests {
         };
         let (terminal, input) = mpsc::channel(1);
         let (offers, deliveries) = mpsc::channel(1);
-        let (lost, disconnected) = oneshot::channel();
         let mut display = Vec::new();
         let clock = Instant::now();
-        let (owner, (), ()) = timeout(Duration::from_secs(5), async {
+        let (owner, ()) = timeout(Duration::from_secs(5), async {
             tokio::join!(
-                interact_with_console(
+                interact_with_delivery_bridge(
                     &mut connection, THREAD, &mut display, ConsoleInput::Lines(input),
-                    async { let _ = disconnected.await; },
-                    Some(DeliveryOffers::Owner(deliveries)), || Some(clock.elapsed()),
+                    async { let _ = relay_worker_delivery(owner_socket, offers).await; },
+                    deliveries, || Some(clock.elapsed()),
                 ),
                 async {
-                    let _ = relay_worker_delivery(owner_socket, offers).await;
-                    let _ = lost.send(());
-                },
-                async {
                     let ready = || OwnedDeliveryRequest::Ready { task_id: "task:fixture".into() };
+                    let submit = || OwnedDeliveryRequest::Submit {
+                        admission_event_id: "admission:fixture".into(),
+                        task_id: "task:fixture".into(),
+                        expires: Duration::from_secs(2),
+                    };
                     write_delivery_frame(&mut worker, &ready()).await.unwrap();
                     assert!(matches!(
                         read_delivery_frame::<OwnedDeliveryReply>(&mut worker).await.unwrap(),
                         OwnedDeliveryReply::Ready { idle: true }
                     ));
-                    write_delivery_frame(&mut worker, &OwnedDeliveryRequest::Submit {
-                        admission_event_id: "admission:fixture".into(),
-                        task_id: "task:fixture".into(),
-                        expires: Duration::from_secs(2),
-                    }).await.unwrap();
+                    write_delivery_frame(&mut worker, &submit()).await.unwrap();
                     let start = provider_frame(&mut frames).await;
                     assert_eq!(start["method"], "turn/start");
                     assert!(start["params"]["input"][0]["text"].as_str().unwrap().contains("task:fixture"));
                     let started = json!({"method":"turn/started","params":{"threadId":THREAD,"turn":{"id":"one-turn"}}});
                     let response = json!({"id":start["id"],"result":{"turn":{"id":"one-turn"}}});
-                    provider.write_all(format!("{started}\n{response}\n").as_bytes()).await.unwrap();
+                    let done = json!({"method":"turn/completed","params":{"threadId":THREAD,"turn":{"id":"one-turn"}}});
+                    let events = if completed_before_response {
+                        format!("{started}\n{done}\n{response}\n")
+                    } else {
+                        format!("{started}\n{response}\n")
+                    };
+                    provider.write_all(events.as_bytes()).await.unwrap();
                     assert!(matches!(
                         read_delivery_frame::<OwnedDeliveryReply>(&mut worker).await.unwrap(),
                         OwnedDeliveryReply::Outcome { outcome: OwnedDeliveryOutcome::TurnStarted { turn_id } }
@@ -1579,10 +1839,17 @@ mod tests {
                     write_delivery_frame(&mut worker, &ready()).await.unwrap();
                     assert!(matches!(
                         read_delivery_frame::<OwnedDeliveryReply>(&mut worker).await.unwrap(),
-                        OwnedDeliveryReply::Ready { idle: false }
+                        OwnedDeliveryReply::Ready { idle } if idle == completed_before_response
                     ));
-                    let done = json!({"method":"turn/completed","params":{"threadId":THREAD,"turn":{"id":"one-turn"}}});
-                    provider.write_all(format!("{done}\n").as_bytes()).await.unwrap();
+                    if completed_before_response {
+                        write_delivery_frame(&mut worker, &submit()).await.unwrap();
+                        assert!(matches!(
+                            read_delivery_frame::<OwnedDeliveryReply>(&mut worker).await.unwrap(),
+                            OwnedDeliveryReply::Outcome { outcome: OwnedDeliveryOutcome::Ignored }
+                        ));
+                    } else {
+                        provider.write_all(format!("{done}\n").as_bytes()).await.unwrap();
+                    }
                     terminal.send(Ok("/exit".into())).await.unwrap();
                     drop(worker);
                 },
@@ -2550,11 +2817,449 @@ mod tests {
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
+    struct ConsoleDisplay<F> {
+        bytes: Vec<u8>,
+        on_flush: F,
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    impl<F: FnMut(&[u8])> Write for ConsoleDisplay<F> {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.bytes.extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            (self.on_flush)(&self.bytes);
+            self.bytes.clear();
+            Ok(())
+        }
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn console_key(
+        code: crossterm::event::KeyCode,
+        modifiers: crossterm::event::KeyModifiers,
+    ) -> io::Result<crossterm::event::Event> {
+        use crossterm::event::{Event, KeyEvent};
+        Ok(Event::Key(KeyEvent::new(code, modifiers)))
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[tokio::test(start_paused = true)]
+    async fn completed_turn_does_not_release_a_prompt_when_cancel_or_disconnect_is_ready() {
+        use crossterm::event::{Event, KeyCode, KeyModifiers};
+
+        for disconnect in [false, true] {
+            let (client, provider) = duplex(4096);
+            let (output, input) = split(client);
+            let (read, mut provider) = split(provider);
+            let mut frames = BufReader::new(read).lines();
+            let mut connection = Connection {
+                input,
+                output: BufReader::new(output),
+                frame: Vec::new(),
+                next_id: 0,
+            };
+            let (console, terminal) = typing::Console::fixture(azami_i18n::Language::English);
+            let (pending, waiting) = oneshot::channel();
+            let (disconnect_worker, disconnected) = oneshot::channel();
+            let mut pending = Some(pending);
+            let mut disconnect_worker = Some(disconnect_worker);
+            let mut fired = false;
+            let mut display = ConsoleDisplay {
+                bytes: Vec::new(),
+                on_flush: |bytes: &[u8]| {
+                    if String::from_utf8_lossy(bytes).contains("Prompt waiting")
+                        && let Some(pending) = pending.take()
+                    {
+                        pending.send(()).unwrap();
+                    } else if pending.is_none() && bytes == b"\n" && !fired {
+                        // Completion renders a newline before the owner
+                        // polls any of its inputs again.
+                        fired = true;
+                        if disconnect {
+                            disconnect_worker.take().unwrap().send(()).unwrap();
+                        } else {
+                            terminal
+                                .try_send(console_key(KeyCode::Char('c'), KeyModifiers::CONTROL))
+                                .unwrap();
+                            terminal
+                                .try_send(console_key(KeyCode::Char('d'), KeyModifiers::CONTROL))
+                                .unwrap();
+                        }
+                    }
+                },
+            };
+            let race = async {
+                tokio::join!(
+                    interact_with_console(
+                        &mut connection,
+                        THREAD,
+                        &mut display,
+                        ConsoleInput::Typing(console),
+                        async {
+                            let _ = disconnected.await;
+                        },
+                        None,
+                        || None,
+                    ),
+                    async {
+                        terminal
+                            .send(Ok(Event::Paste("first".into())))
+                            .await
+                            .unwrap();
+                        terminal
+                            .send(console_key(KeyCode::Enter, KeyModifiers::NONE))
+                            .await
+                            .unwrap();
+                        let start = provider_frame(&mut frames).await;
+                        assert_eq!(start["method"], "turn/start");
+                        let response =
+                            json!({"id": start["id"], "result": {"turn": {"id": "first-turn"}}});
+                        provider
+                            .write_all(format!("{response}\n").as_bytes())
+                            .await
+                            .unwrap();
+                        terminal
+                            .send(Ok(Event::Paste("cancel this".into())))
+                            .await
+                            .unwrap();
+                        terminal
+                            .send(console_key(KeyCode::Enter, KeyModifiers::NONE))
+                            .await
+                            .unwrap();
+                        timeout(Duration::from_secs(1), waiting)
+                            .await
+                            .unwrap()
+                            .unwrap();
+                        let completed = json!({"method": "turn/completed", "params": {"threadId": THREAD, "turn": {"id": "first-turn"}}});
+                        provider
+                            .write_all(format!("{completed}\n").as_bytes())
+                            .await
+                            .unwrap();
+                    },
+                )
+            };
+            let (result, ()) = timeout(Duration::from_secs(3), race)
+                .await
+                .expect("console must exit after cancellation or disconnect");
+            assert!(fired, "the race is triggered during completion rendering");
+            drop(connection);
+            let next = frames.next_line().await.unwrap();
+            assert_eq!(
+                next, None,
+                "unexpected provider frame (disconnect={disconnect})"
+            );
+            if disconnect {
+                assert!(matches!(result, Err(Error::OwnedWorker)));
+            } else {
+                result.unwrap();
+            }
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn automatic_turn_completed_before_response_is_not_reopened() {
+        let (client, provider) = duplex(4096);
+        let (output, input) = split(client);
+        let (read, mut provider) = split(provider);
+        let mut frames = BufReader::new(read).lines();
+        let mut connection = Connection {
+            input,
+            output: BufReader::new(output),
+            frame: Vec::new(),
+            next_id: 0,
+        };
+        let (terminal, input) = mpsc::channel(1);
+        let (offers, deliveries) = mpsc::channel(1);
+        let mut display = Vec::new();
+        let (result, ()) = tokio::join!(
+            interact_with_deliveries(
+                &mut connection,
+                THREAD,
+                &mut display,
+                input,
+                std::future::pending(),
+                Some(DeliveryOffers::Fixture(deliveries)),
+                || Some(Duration::ZERO),
+            ),
+            async {
+                let (permit, receipt) = offer("completed-before-response", Duration::from_secs(2));
+                offers.send(permit).await.unwrap();
+                let start = provider_frame(&mut frames).await;
+                assert_eq!(start["method"], "turn/start");
+                let started = json!({"method": "turn/started", "params": {"threadId": THREAD, "turn": {"id": "auto"}}});
+                let approval = json!({"id": "old-approval", "method": "item/commandExecution/requestApproval",
+                    "params": {"threadId": THREAD, "turnId": "auto", "command": "fixture", "cwd": "fixture"}});
+                let completed = json!({"method": "turn/completed", "params": {"threadId": THREAD, "turn": {"id": "auto"}}});
+                let response = json!({"id": start["id"], "result": {"turn": {"id": "auto"}}});
+                provider
+                    .write_all(
+                        format!("{started}\n{approval}\n{completed}\n{response}\n").as_bytes(),
+                    )
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    receipt.await.unwrap(),
+                    DeliveryOutcome::TurnStarted("auto".into())
+                );
+                let (duplicate, outcome) =
+                    offer("completed-before-response", Duration::from_secs(2));
+                offers.send(duplicate).await.unwrap();
+                assert_eq!(outcome.await.unwrap(), DeliveryOutcome::Ignored);
+                terminal.send(Ok("/approve".into())).await.unwrap();
+                terminal.send(Ok("/interrupt".into())).await.unwrap();
+                terminal.send(Ok("next prompt".into())).await.unwrap();
+                let rejected = provider_frame(&mut frames).await;
+                assert_eq!(rejected["id"], "old-approval");
+                assert_eq!(rejected["error"]["code"], -32601);
+                let next = provider_frame(&mut frames).await;
+                assert_eq!(next["method"], "turn/start");
+                assert_eq!(next["params"]["input"][0]["text"], "next prompt");
+                terminal.send(Ok("/exit".into())).await.unwrap();
+            },
+        );
+        result.unwrap();
+        drop(connection);
+        assert!(frames.next_line().await.unwrap().is_none());
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[tokio::test(start_paused = true)]
+    async fn pending_prompt_survives_turn_controls_and_is_sent_once() {
+        use crossterm::event::{Event, KeyCode, KeyModifiers};
+        use tokio::sync::mpsc;
+
+        let (client, provider) = duplex(4096);
+        let (output, input) = split(client);
+        let (read, mut provider) = split(provider);
+        let mut frames = BufReader::new(read).lines();
+        let mut connection = Connection {
+            input,
+            output: BufReader::new(output),
+            frame: Vec::new(),
+            next_id: 0,
+        };
+        let (console, terminal) = typing::Console::fixture(azami_i18n::Language::English);
+        let (pending, waiting) = oneshot::channel();
+        let mut pending = Some(pending);
+        let mut display = ConsoleDisplay {
+            bytes: Vec::new(),
+            on_flush: |bytes: &[u8]| {
+                if String::from_utf8_lossy(bytes).contains("Prompt waiting")
+                    && let Some(pending) = pending.take()
+                {
+                    pending.send(()).unwrap();
+                }
+            },
+        };
+        let (offers, deliveries) = mpsc::channel(1);
+        let type_line = |line: &'static str| {
+            let terminal = terminal.clone();
+            async move {
+                terminal.send(Ok(Event::Paste(line.into()))).await.unwrap();
+                terminal
+                    .send(console_key(KeyCode::Enter, KeyModifiers::NONE))
+                    .await
+                    .unwrap();
+            }
+        };
+        let (result, ()) = tokio::join!(
+            interact_with_console(
+                &mut connection,
+                THREAD,
+                &mut display,
+                ConsoleInput::Typing(console),
+                std::future::pending(),
+                Some(DeliveryOffers::Fixture(deliveries)),
+                || Some(Duration::ZERO),
+            ),
+            async {
+                type_line("first").await;
+                let start = provider_frame(&mut frames).await;
+                let response = json!({"id": start["id"], "result": {"turn": {"id": "first"}}});
+                provider
+                    .write_all(format!("{response}\n").as_bytes())
+                    .await
+                    .unwrap();
+                type_line("keep this prompt").await;
+                timeout(Duration::from_secs(1), waiting)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                let (attempt, outcome) = offer("while-prompt-waits", Duration::from_secs(2));
+                offers.send(attempt).await.unwrap();
+                assert_eq!(outcome.await.unwrap(), DeliveryOutcome::NotSubmitted);
+
+                for (command, decision) in [
+                    ("/deny", "decline"),
+                    ("/approve", "accept"),
+                    ("/interrupt", "cancel"),
+                ] {
+                    let approval = json!({"id": command, "method": "item/commandExecution/requestApproval",
+                        "params": {"threadId": THREAD, "turnId": "first", "command": "fixture", "cwd": "fixture"}});
+                    let (probe, seen) = offer(command, Duration::from_secs(2));
+                    provider
+                        .write_all(format!("{approval}\n").as_bytes())
+                        .await
+                        .unwrap();
+                    // The owner polls provider frames before new delivery offers.
+                    offers.send(probe).await.unwrap();
+                    assert_eq!(seen.await.unwrap(), DeliveryOutcome::NotSubmitted);
+                    type_line(command).await;
+                    assert_eq!(
+                        provider_frame(&mut frames).await,
+                        json!({"id": command, "result": {"decision": decision}})
+                    );
+                }
+                let interrupt = provider_frame(&mut frames).await;
+                assert_eq!(interrupt["method"], "turn/interrupt");
+                assert_eq!(interrupt["params"]["turnId"], "first");
+                let completed = json!({"method": "turn/completed", "params": {"threadId": THREAD, "turn": {"id": "first"}}});
+                provider
+                    .write_all(format!("{completed}\n").as_bytes())
+                    .await
+                    .unwrap();
+                let next = provider_frame(&mut frames).await;
+                assert_eq!(next["method"], "turn/start");
+                assert_eq!(next["params"]["input"][0]["text"], "keep this prompt");
+                type_line("/exit").await;
+            },
+        );
+        result.unwrap();
+        drop(connection);
+        assert!(frames.next_line().await.unwrap().is_none());
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[tokio::test(start_paused = true)]
+    async fn ctrl_d_keeps_the_draft_during_a_partial_delivery_write() {
+        edit_during_partial_delivery('d', "Draft kept.", "keep this draft").await;
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[tokio::test(start_paused = true)]
+    async fn ctrl_c_cancels_only_the_draft_during_a_partial_delivery_write() {
+        edit_during_partial_delivery('c', "Waiting |", "replacement draft").await;
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    async fn edit_during_partial_delivery(control: char, status: &str, expected: &str) {
+        use crossterm::event::{Event, KeyCode, KeyModifiers};
+
+        let (client, provider) = duplex(4096);
+        let (output, input) = split(client);
+        let (mut read, mut provider) = split(provider);
+        let released = std::cell::Cell::new(false);
+        let mut connection = Connection {
+            input: BlockedInput {
+                provider: input,
+                bytes_left: 6,
+                released: Some(&released),
+                polled: None,
+            },
+            output: BufReader::new(output),
+            frame: Vec::new(),
+            next_id: 0,
+        };
+        let (console, terminal) = typing::Console::fixture(azami_i18n::Language::English);
+        let (kept, draft_kept) = oneshot::channel();
+        let mut kept = Some(kept);
+        let mut display = ConsoleDisplay {
+            bytes: Vec::new(),
+            on_flush: |bytes: &[u8]| {
+                if String::from_utf8_lossy(bytes).contains(status)
+                    && let Some(kept) = kept.take()
+                {
+                    kept.send(()).unwrap();
+                }
+            },
+        };
+        let (offers, deliveries) = mpsc::channel(1);
+        let clock = Instant::now();
+        let (result, ()) = tokio::join!(
+            interact_with_console(
+                &mut connection,
+                THREAD,
+                &mut display,
+                ConsoleInput::Typing(console),
+                std::future::pending(),
+                Some(DeliveryOffers::Fixture(deliveries)),
+                || Some(clock.elapsed()),
+            ),
+            async {
+                let (permit, outcome) = offer("automatic-permit", Duration::from_secs(2));
+                offers.send(permit).await.unwrap();
+                let mut prefix = [0; 6];
+                timeout(Duration::from_secs(1), read.read_exact(&mut prefix))
+                    .await
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(&prefix, b"{\"id\":");
+                terminal
+                    .send(Ok(Event::Paste("keep this draft".into())))
+                    .await
+                    .unwrap();
+                terminal
+                    .send(console_key(KeyCode::Char(control), KeyModifiers::CONTROL))
+                    .await
+                    .unwrap();
+                timeout(Duration::from_secs(1), draft_kept)
+                    .await
+                    .expect("editing must leave the conversation open")
+                    .unwrap();
+                released.set(true);
+                provider.write_all(b"{}\n").await.unwrap();
+                let mut frames = BufReader::new(read).lines();
+                let suffix = timeout(Duration::from_secs(1), frames.next_line())
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .unwrap();
+                let automatic: Value =
+                    serde_json::from_str(&format!("{}{suffix}", str::from_utf8(&prefix).unwrap()))
+                        .unwrap();
+                assert_eq!(automatic["method"], "turn/start");
+                let response = json!({"id": automatic["id"], "result": {"turn": {"id": "auto"}}});
+                let started = json!({"method": "turn/started", "params": {"threadId": THREAD, "turn": {"id": "auto"}}});
+                let completed = json!({"method": "turn/completed", "params": {"threadId": THREAD, "turn": {"id": "auto"}}});
+                provider
+                    .write_all(format!("{response}\n{started}\n{completed}\n").as_bytes())
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    outcome.await.unwrap(),
+                    DeliveryOutcome::TurnStarted("auto".into())
+                );
+                if control == 'c' {
+                    terminal
+                        .send(Ok(Event::Paste(expected.into())))
+                        .await
+                        .unwrap();
+                }
+                terminal
+                    .send(console_key(KeyCode::Enter, KeyModifiers::NONE))
+                    .await
+                    .unwrap();
+                let manual = provider_frame(&mut frames).await;
+                assert_eq!(manual["method"], "turn/start");
+                assert_eq!(manual["params"]["input"][0]["text"], expected);
+                terminal
+                    .send(console_key(KeyCode::Char('d'), KeyModifiers::CONTROL))
+                    .await
+                    .unwrap();
+            },
+        );
+        result.unwrap();
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[tokio::test(start_paused = true)]
     async fn typing_terminal_stop_beats_readiness_after_a_partial_provider_write() {
         use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
 
-        for stop in ["eof", "/exit", "ctrl-c"] {
+        for stop in ["eof", "/exit", "ctrl-c", "idle-ctrl-d"] {
             let (client, mut provider) = duplex(4096);
             let (output, input) = split(client);
             let released = std::cell::Cell::new(false);
@@ -2611,10 +3316,14 @@ mod tests {
                                 ))))
                                 .unwrap();
                         }
-                        "eof" => {}
+                        "idle-ctrl-d" => {
+                            terminal
+                                .try_send(console_key(KeyCode::Char('d'), KeyModifiers::CONTROL))
+                                .unwrap();
+                        }
+                        "eof" => drop(terminal),
                         _ => unreachable!(),
                     }
-                    drop(terminal);
                     provider.write_all(b"x").await.unwrap();
                     assert_eq!(outcome.await.unwrap(), DeliveryOutcome::Unknown);
                 },
@@ -2817,30 +3526,35 @@ Start-Sleep 60
             serde_json::from_str(&frames.next_line().await.unwrap().unwrap()).unwrap();
         assert_eq!(start["method"], "turn/start");
         assert_eq!(start["params"]["threadId"], "owned-thread");
+        let response = json!({"id": start["id"], "result": {"turn": {"id": "fixture-turn"}}});
+        let control = TurnControl::resolve(
+            TurnSignal::parse("owned-thread", &response),
+            state.starting,
+            None,
+        );
         state
             .frame(
                 &mut connection,
                 "owned-thread",
-                json!({
-                    "id": start["id"], "result": {"turn": {"id": "fixture-turn"}}
-                }),
+                &response,
+                control,
                 &mut display,
             )
             .await
             .unwrap();
-        state.frame(&mut connection, "owned-thread", json!({
+        state.frame(&mut connection, "owned-thread", &json!({
             "method": "item/agentMessage/delta",
             "params": {"threadId": "owned-thread", "turnId": "fixture-turn", "delta": "fixture response"}
-        }), &mut display).await.unwrap();
+        }), TurnControl::None, &mut display).await.unwrap();
         assert!(
             String::from_utf8(display.clone())
                 .unwrap()
                 .contains("fixture response")
         );
-        state.frame(&mut connection, "owned-thread", json!({
+        state.frame(&mut connection, "owned-thread", &json!({
             "id": 23, "method": "item/commandExecution/requestApproval",
             "params": {"threadId": "owned-thread", "turnId": "fixture-turn", "command": "fixture command", "cwd": "fixture directory"}
-        }), &mut display).await.unwrap();
+        }), TurnControl::None, &mut display).await.unwrap();
         assert!(
             !state
                 .input(&mut connection, "owned-thread", "/exit", &mut display)
@@ -2899,7 +3613,8 @@ Start-Sleep 60
                 .frame(
                     &mut connection,
                     "owned-thread",
-                    approval(id, thread),
+                    &approval(id, thread),
+                    TurnControl::None,
                     &mut display,
                 )
                 .await
