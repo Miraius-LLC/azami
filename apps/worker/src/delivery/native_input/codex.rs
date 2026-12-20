@@ -102,10 +102,19 @@ async fn response(connection: &mut WebSocketStream<UnixStream>, id: i64) -> Opti
     None
 }
 
-pub(super) fn record_queue_reply(reply: Option<Value>, delivery: &str) -> bool {
+pub(super) enum QueueReply {
+    Accepted,
+    Refused,
+    Uncertain,
+}
+
+pub(super) fn record_queue_reply(reply: Option<Value>, delivery: &str) -> QueueReply {
+    let refused = reply.as_ref().is_some_and(|reply| {
+        reply.get("result").is_none() && reply.get("error").is_some_and(Value::is_object)
+    });
     let reason = match reply {
         Some(reply) if reply.get("result").is_some() && reply.get("error").is_none() => {
-            return true;
+            return QueueReply::Accepted;
         }
         Some(reply) => reply["error"]["message"]
             .as_str()
@@ -131,5 +140,9 @@ pub(super) fn record_queue_reply(reply: Option<Value>, delivery: &str) -> bool {
         "reason": reason,
     });
     emit(Priority::Cause, format_args!("{event}"));
-    false
+    if refused {
+        QueueReply::Refused
+    } else {
+        QueueReply::Uncertain
+    }
 }

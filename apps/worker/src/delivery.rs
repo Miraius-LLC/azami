@@ -874,7 +874,7 @@ pub mod native_input {
         target: &TargetId,
         text: &str,
         deadline: Instant,
-    ) -> bool {
+    ) -> SubmissionOutcome {
         try_direct_input_with(host, agents, offer, target, text, deadline, codex_queue).await
     }
 
@@ -886,18 +886,18 @@ pub mod native_input {
         text: &str,
         deadline: Instant,
         find_queue: impl AsyncFn(&str, Instant) -> Result<CodexQueue, NativeRouteRejection>,
-    ) -> bool {
+    ) -> SubmissionOutcome {
         let Some(Ok(sessions)) = until(deadline, host.native_sessions_at(target)).await else {
-            return false;
+            return SubmissionOutcome::Unavailable;
         };
         let mut sessions = sessions
             .into_iter()
             .filter(|session| session.target == *target);
         let Some(identity) = sessions.next().filter(|_| sessions.next().is_none()) else {
-            return false;
+            return SubmissionOutcome::Unavailable;
         };
         let Some(agent) = agents.resolve_herdr_alias(&identity.agent_label) else {
-            return false;
+            return SubmissionOutcome::Unavailable;
         };
         for &route in &agent.native_routes {
             let submitted = match route {
@@ -906,34 +906,47 @@ pub mod native_input {
                         continue;
                     };
                     let session = SessionId(identity.id.clone());
-                    matches!(
-                        queue_codex(
-                            &endpoint,
-                            &identity.id,
-                            &offer.delivery_id,
-                            Submission {
-                                target,
-                                expected_session: &session,
-                                text,
-                                deadline
-                            },
-                            || false,
-                        )
-                        .await,
-                        SubmissionOutcome::ConfirmedHandoff(_)
+                    match queue_codex(
+                        &endpoint,
+                        &identity.id,
+                        &offer.delivery_id,
+                        Submission {
+                            target,
+                            expected_session: &session,
+                            text,
+                            deadline,
+                        },
+                        || false,
                     )
+                    .await
+                    {
+                        Ok(codex::QueueReply::Accepted) => {
+                            SubmissionOutcome::ConfirmedHandoff(HandoffEvidence {
+                                receipt_id: None,
+                                observed_at: None,
+                            })
+                        }
+                        Ok(codex::QueueReply::Refused) => {
+                            SubmissionOutcome::DefinitiveNonSubmission(
+                                NonSubmissionReason::RejectedBeforeInput,
+                            )
+                        }
+                        Ok(codex::QueueReply::Uncertain) => SubmissionOutcome::Uncertain,
+                        Err(reason) => SubmissionOutcome::DefinitiveNonSubmission(reason),
+                    }
                 }
                 #[cfg(any(target_os = "linux", target_os = "macos"))]
                 NativeRoute::SessionSocket => {
                     submit_direct_claude(host, target, text, deadline).await
                 }
-                _ => false,
+                _ => SubmissionOutcome::Unavailable,
             };
-            if submitted {
-                return true;
+            match submitted {
+                SubmissionOutcome::Unavailable => {}
+                outcome => return outcome,
             }
         }
-        false
+        SubmissionOutcome::Unavailable
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -942,25 +955,28 @@ pub mod native_input {
         target: &TargetId,
         text: &str,
         deadline: Instant,
-    ) -> bool {
+    ) -> SubmissionOutcome {
         use tokio::{io::AsyncWriteExt as _, net::UnixStream};
 
         let Some(Ok((socket, identity))) =
             until(deadline, host.native_socket_with_identity(target)).await
         else {
-            return false;
+            return SubmissionOutcome::Unavailable;
         };
         let Some(Ok(mut stream)) = until(deadline, UnixStream::connect(&socket.path)).await else {
-            return false;
+            return SubmissionOutcome::Unavailable;
         };
         if verified_claude_peer(&stream, socket.process_id).is_err() {
-            return false;
+            return SubmissionOutcome::Unavailable;
         }
         let payload = claude_payload(&identity.id, text);
-        matches!(
-            until(deadline, stream.write_all(payload.as_bytes())).await,
-            Some(Ok(()))
-        )
+        match until(deadline, stream.write_all(payload.as_bytes())).await {
+            Some(Ok(())) => SubmissionOutcome::ConfirmedHandoff(HandoffEvidence {
+                receipt_id: None,
+                observed_at: None,
+            }),
+            _ => SubmissionOutcome::Uncertain,
+        }
     }
 
     fn can_reobserve_foreground(reason: NativeRouteRejection) -> bool {
@@ -2243,8 +2259,8 @@ pub mod native_input {
         permit_expired: impl Fn() -> bool,
     ) -> SubmissionOutcome {
         match queue_codex(endpoint, session, delivery_id, request, permit_expired).await {
-            SubmissionOutcome::ConfirmedHandoff(_) => SubmissionOutcome::Uncertain,
-            outcome => outcome,
+            Ok(_) => SubmissionOutcome::Uncertain,
+            Err(reason) => SubmissionOutcome::DefinitiveNonSubmission(reason),
         }
     }
 
@@ -2254,15 +2270,13 @@ pub mod native_input {
         delivery_id: &str,
         request: Submission<'_>,
         permit_expired: impl Fn() -> bool,
-    ) -> SubmissionOutcome {
+    ) -> Result<codex::QueueReply, NonSubmissionReason> {
         let before_input = || {
-            SubmissionOutcome::DefinitiveNonSubmission(
-                if Instant::now() >= request.deadline || permit_expired() {
-                    NonSubmissionReason::DeadlineExpired
-                } else {
-                    NonSubmissionReason::RejectedBeforeInput
-                },
-            )
+            if Instant::now() >= request.deadline || permit_expired() {
+                NonSubmissionReason::DeadlineExpired
+            } else {
+                NonSubmissionReason::RejectedBeforeInput
+            }
         };
         let ready = until(request.deadline, async {
             let mut connection = CodexConnection::open(endpoint).await?;
@@ -2271,10 +2285,10 @@ pub mod native_input {
         })
         .await;
         let Some(Some(mut connection)) = ready else {
-            return before_input();
+            return Err(before_input());
         };
         let Ok(message_id) = correlation_token() else {
-            return before_input();
+            return Err(before_input());
         };
         let queue = serde_json::json!({
             "id": 2,
@@ -2286,22 +2300,14 @@ pub mod native_input {
             },
         });
         if Instant::now() >= request.deadline || permit_expired() {
-            return before_input();
+            return Err(before_input());
         }
         let reply = until(request.deadline, async {
             connection.send(&queue.to_string()).await?;
             connection.reply(2).await
         })
         .await;
-        if codex::record_queue_reply(reply.flatten(), delivery_id) {
-            // A queue reply confirms enqueue, not consumption by the target turn.
-            SubmissionOutcome::ConfirmedHandoff(HandoffEvidence {
-                receipt_id: None,
-                observed_at: None,
-            })
-        } else {
-            SubmissionOutcome::Uncertain
-        }
+        Ok(codex::record_queue_reply(reply.flatten(), delivery_id))
     }
 
     #[cfg(target_os = "linux")]
@@ -3268,7 +3274,7 @@ printf '%s\n' '{"id":2,"result":{}}'
             };
             let text = "Complete message.\nSecond line.";
             let agents = AgentCatalog::bundled().unwrap();
-            assert!(
+            assert!(matches!(
                 try_direct_input_with(
                     &host,
                     &agents,
@@ -3284,8 +3290,9 @@ printf '%s\n' '{"id":2,"result":{}}'
                         })
                     },
                 )
-                .await
-            );
+                .await,
+                SubmissionOutcome::ConfirmedHandoff(_)
+            ));
             assert_eq!(host.changes.load(Ordering::Relaxed), 1);
             let transcript = std::fs::read_to_string(directory.path().join("transcript")).unwrap();
             let request: serde_json::Value = serde_json::from_str(&transcript).unwrap();

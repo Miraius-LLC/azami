@@ -18,12 +18,13 @@ use tokio::{task::JoinSet, time::sleep};
 use crate::host::ObservationPayload;
 
 const FIRST_RETRY: Duration = Duration::from_millis(250);
-const MAX_RETRY: Duration = Duration::from_secs(5);
+const MAX_RETRY: Duration = Duration::from_secs(30);
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum AttemptOutcome {
     Complete,
     Retry,
+    Uncertain,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -32,6 +33,8 @@ pub(super) enum DirectFailure {
     MissingBody,
     #[error("Could not submit the delivery to the recipient's window.")]
     WindowUnavailable,
+    #[error("Could not confirm delivery. The body may already be in the recipient's window.")]
+    Uncertain,
 }
 
 pub(super) async fn submit(
@@ -52,8 +55,12 @@ pub(super) async fn submit(
         }
         None => Err(DirectFailure::WindowUnavailable),
     };
-    let retry = matches!(outcome, Err(DirectFailure::WindowUnavailable));
-    if retry && retrying {
+    let disposition = match outcome {
+        Err(DirectFailure::WindowUnavailable) => AttemptOutcome::Retry,
+        Err(DirectFailure::Uncertain) => AttemptOutcome::Uncertain,
+        _ => AttemptOutcome::Complete,
+    };
+    if disposition == AttemptOutcome::Retry && retrying {
         return Ok(AttemptOutcome::Retry);
     }
     let (outcome, reason) = match outcome {
@@ -68,11 +75,7 @@ pub(super) async fn submit(
             ..Default::default()
         })
         .await?;
-    Ok(if retry {
-        AttemptOutcome::Retry
-    } else {
-        AttemptOutcome::Complete
-    })
+    Ok(disposition)
 }
 
 async fn submit_body(
@@ -105,7 +108,7 @@ async fn submit_body(
         #[cfg(not(unix))]
         {
             let _ = agents;
-            false
+            SubmissionOutcome::Unavailable
         }
     };
     submit_current(native, async {
@@ -122,20 +125,32 @@ async fn submit_body(
 }
 
 async fn submit_current(
-    native: impl Future<Output = bool>,
+    native: impl Future<Output = SubmissionOutcome>,
     fallback: impl Future<Output = SubmissionOutcome>,
 ) -> Result<(), DirectFailure> {
-    if native.await || matches!(fallback.await, SubmissionOutcome::ConfirmedHandoff(_)) {
-        Ok(())
-    } else {
-        Err(DirectFailure::WindowUnavailable)
+    let native = native.await;
+    if matches!(native, SubmissionOutcome::ConfirmedHandoff(_)) {
+        return Ok(());
+    }
+    match (native, fallback.await) {
+        (_, SubmissionOutcome::ConfirmedHandoff(_)) => Ok(()),
+        (
+            SubmissionOutcome::Unavailable | SubmissionOutcome::DefinitiveNonSubmission(_),
+            SubmissionOutcome::Unavailable | SubmissionOutcome::DefinitiveNonSubmission(_),
+        ) => Err(DirectFailure::WindowUnavailable),
+        _ => Err(DirectFailure::Uncertain),
     }
 }
 
 // Track the lifetime of targets that have received offers. The existing
 // observation stream invalidates retries when it sees a target disappear.
 #[derive(Default)]
-pub(super) struct DirectWindows(Mutex<HashMap<String, Arc<()>>>);
+pub(super) struct DirectWindows(Mutex<HashMap<String, Arc<DirectWindow>>>);
+
+#[derive(Default)]
+struct DirectWindow {
+    uncertain: Mutex<HashSet<String>>,
+}
 
 impl DirectWindows {
     pub(super) fn observe(&self, observation: &ObservationPayload) {
@@ -154,7 +169,7 @@ impl DirectWindows {
         }
     }
 
-    fn window(&self, target: &str) -> Arc<()> {
+    fn window(&self, target: &str) -> Arc<DirectWindow> {
         self.0
             .lock()
             .unwrap()
@@ -174,7 +189,7 @@ impl DirectWindows {
 
 struct Attempt {
     offer: Delivery,
-    window: Arc<()>,
+    window: Arc<DirectWindow>,
     retry_delay: Option<Duration>,
 }
 
@@ -186,7 +201,7 @@ enum Event {
 #[derive(Default)]
 pub(super) struct DirectDeliveries {
     windows: Arc<DirectWindows>,
-    offers: HashMap<String, Arc<()>>,
+    offers: HashMap<String, Arc<DirectWindow>>,
     waiting: HashMap<String, VecDeque<Attempt>>,
     events: JoinSet<Event>,
 }
@@ -202,6 +217,14 @@ impl DirectDeliveries {
         submit: &impl Fn(Delivery, bool) -> F,
     ) {
         let window = self.windows.window(&offer.pane_id);
+        if window
+            .uncertain
+            .lock()
+            .unwrap()
+            .contains(&offer.delivery_id)
+        {
+            return;
+        }
         if self
             .offers
             .get(&offer.delivery_id)
@@ -248,6 +271,15 @@ impl DirectDeliveries {
                             });
                         }
                         AttemptOutcome::Complete => {
+                            self.offers.remove(&attempt.offer.delivery_id);
+                        }
+                        AttemptOutcome::Uncertain => {
+                            attempt
+                                .window
+                                .uncertain
+                                .lock()
+                                .unwrap()
+                                .insert(attempt.offer.delivery_id.clone());
                             self.offers.remove(&attempt.offer.delivery_id);
                         }
                     }
@@ -398,7 +430,11 @@ mod tests {
 
     #[tokio::test]
     async fn native_acceptance_skips_the_terminal_fallback() {
-        submit_current(std::future::ready(true), async {
+        let accepted = SubmissionOutcome::ConfirmedHandoff(azami_plugin::HandoffEvidence {
+            receipt_id: None,
+            observed_at: None,
+        });
+        submit_current(std::future::ready(accepted), async {
             panic!("native acceptance must not submit the body twice")
         })
         .await
@@ -406,15 +442,29 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_failed_native_route_returns_the_single_fallback_result() {
+    async fn a_blocked_agent_can_retry_after_one_fallback() {
         let attempts = std::cell::Cell::new(0);
-        let result = submit_current(std::future::ready(false), async {
+        let result = submit_current(std::future::ready(SubmissionOutcome::Unavailable), async {
             attempts.set(attempts.get() + 1);
-            SubmissionOutcome::Unavailable
+            SubmissionOutcome::DefinitiveNonSubmission(
+                azami_plugin::NonSubmissionReason::AgentBlocked,
+            )
         })
         .await;
         assert!(matches!(result, Err(DirectFailure::WindowUnavailable)));
         assert_eq!(attempts.get(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_possible_submission_is_not_a_retryable_failure() {
+        for (native, terminal) in [
+            (SubmissionOutcome::Uncertain, SubmissionOutcome::Unavailable),
+            (SubmissionOutcome::Unavailable, SubmissionOutcome::Uncertain),
+        ] {
+            let result =
+                submit_current(std::future::ready(native), std::future::ready(terminal)).await;
+            assert!(matches!(result, Err(DirectFailure::Uncertain)));
+        }
     }
 
     #[tokio::test]
@@ -557,5 +607,31 @@ mod tests {
         deliveries.advance(&submit).await.unwrap();
         assert!(deliveries.events.is_empty());
         assert!(deliveries.offers.is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_uncertain_delivery_ignores_reoffers_in_the_same_window() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let mut deliveries = DirectDeliveries::default();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let submit = |_: Delivery, retrying: bool| {
+            let calls = calls.clone();
+            async move {
+                assert!(!retrying);
+                calls.fetch_add(1, Ordering::Relaxed);
+                Ok(AttemptOutcome::Uncertain)
+            }
+        };
+        let offer = Delivery {
+            delivery_id: "uncertain".into(),
+            pane_id: "pane".into(),
+            ..Default::default()
+        };
+        deliveries.push(offer.clone(), &submit);
+        deliveries.advance(&submit).await.unwrap();
+        deliveries.push(offer, &submit);
+        assert_eq!(calls.load(Ordering::Relaxed), 1);
+        assert!(deliveries.events.is_empty());
     }
 }
