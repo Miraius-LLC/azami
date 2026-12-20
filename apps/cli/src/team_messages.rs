@@ -145,7 +145,7 @@ pub struct MessageFailure {
     pub lookup: bool,
     pub team_address: bool,
     pub candidates: Vec<(String, String)>,
-    pub skipped_unseated_teams: Vec<String>,
+    pub skipped_unseated_teams: Box<[String]>,
 }
 
 pub fn message_failure(error: MessageCallError, next: impl Into<String>) -> Failure {
@@ -155,7 +155,7 @@ pub fn message_failure(error: MessageCallError, next: impl Into<String>) -> Fail
         lookup: false,
         team_address: false,
         candidates: Vec::new(),
-        skipped_unseated_teams: Vec::new(),
+        skipped_unseated_teams: Box::default(),
     })
 }
 

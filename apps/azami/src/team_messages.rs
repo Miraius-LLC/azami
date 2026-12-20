@@ -698,7 +698,7 @@ fn write_failure(
         next: next.into(),
         lookup: false,
         candidates: Vec::new(),
-        skipped_unseated_teams: Vec::new(),
+        skipped_unseated_teams: Box::default(),
     })
 }
 
@@ -715,7 +715,7 @@ pub(super) fn empty_announcement(skipped_unseated_teams: Vec<String>, operator: 
         lookup: false,
         team_address: false,
         candidates: Vec::new(),
-        skipped_unseated_teams,
+        skipped_unseated_teams: skipped_unseated_teams.into_boxed_slice(),
     })
 }
 
@@ -743,7 +743,7 @@ fn lookup_failure(error: MessageCallError, command: &str) -> Failure {
         next: next.into(),
         lookup: true,
         candidates: Vec::new(),
-        skipped_unseated_teams: Vec::new(),
+        skipped_unseated_teams: Box::default(),
         team_address: false,
     })
 }
