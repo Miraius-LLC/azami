@@ -200,7 +200,13 @@ subject to the existing reconciliation.
 Before adding to the queue, the Worker checks whether the selected App Server
 reports that conversation as active. For active conversations, keep the distinct
 queue acceptance route and the previous handoff stage for JSON consumers. An
-idle, unloaded, or unverified conversation stays unconfirmed after queue
+idle or unverified conversation stays unconfirmed after queue
 acceptance until the existing start Receipt or history confirms pickup. The
 sender can ask the recipient to reopen the original conversation and check the
 existing delivery before resending.
+
+When a Unix App Server reports the exact thread as unloaded before queue input,
+the Worker leaves the delivery waiting in Azami. It listens on that connection
+for the thread's loaded notification and gives a reconnecting TUI a short grace
+period before sending the existing thread-missing notice. A loaded notification
+wakes the offer for a fresh input check. The Worker never resumes the thread.

@@ -183,22 +183,62 @@ pub(super) enum QueueReply {
     EndpointUnavailable,
 }
 
-pub(super) async fn thread_is_active(
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum ThreadStatus {
+    Idle,
+    Active,
+    NotLoaded,
+}
+
+impl ThreadStatus {
+    pub(super) fn parse(status: &Value) -> Option<Self> {
+        match status["type"].as_str()? {
+            "idle" => Some(Self::Idle),
+            "active" => Some(Self::Active),
+            "notLoaded" => Some(Self::NotLoaded),
+            _ => None,
+        }
+    }
+
+    pub(super) fn is_loaded(self) -> bool {
+        matches!(self, Self::Idle | Self::Active)
+    }
+}
+
+pub(super) fn is_loaded_notification(message: &Value, session: &str) -> bool {
+    message["method"] == "thread/status/changed"
+        && message["params"]["threadId"] == session
+        && ThreadStatus::parse(&message["params"]["status"]).is_some_and(ThreadStatus::is_loaded)
+}
+
+pub(super) async fn thread_status(
     connection: &mut super::CodexConnection,
     session: &str,
-) -> bool {
-    let mut request_id = 6;
-    let result = read(
-        connection,
-        &mut request_id,
-        "thread/read",
-        json!({"threadId": session, "includeTurns": false}),
-    )
-    .await;
-    result.is_some_and(|result| {
-        let thread = &result["thread"];
-        thread["id"] == session && thread["status"]["type"] == "active"
-    })
+    loaded: &mut bool,
+) -> Option<ThreadStatus> {
+    connection
+        .send(
+            &json!({
+                "id": 6, "method": "thread/read",
+                "params": {"threadId": session, "includeTurns": false}
+            })
+            .to_string(),
+        )
+        .await?;
+    let reply = connection
+        .read_reply_with(6, |message| {
+            *loaded |= is_loaded_notification(message, session)
+        })
+        .await
+        .ok()?;
+    if reply.get("error").is_some() {
+        return None;
+    }
+    let thread = &reply["result"]["thread"];
+    if thread["id"].as_str()? != session {
+        return None;
+    }
+    ThreadStatus::parse(&thread["status"])
 }
 
 pub(super) enum SubmissionEvidence {

@@ -162,6 +162,14 @@ told once with the reason.
 - **AND** the Worker SHALL reconcile any further offer without submitting the input again
 - **AND** queue acceptance for an active conversation SHALL retain its separate queued status
 
+#### Scenario: The selected Codex App Server reports the thread as unloaded
+
+- **WHEN** the exact destination thread is unloaded before queue input
+- **THEN** the Worker SHALL keep the delivery waiting in Azami without enqueuing it
+- **AND** a brief reconnect SHALL be given time to load the thread before the sender receives one thread-missing notice
+- **AND** a loaded notification for the same thread SHALL wake the waiting offer for a fresh destination check
+- **AND** the Worker SHALL leave resuming the thread to the recipient's Codex client
+
 ### Requirement: Show how far each item got
 
 The sender SHALL see waiting, handed off to the window, started, or unknown.
