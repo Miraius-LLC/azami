@@ -1116,7 +1116,14 @@ async fn apply_seating_plan(
             SeatingChange::Add { role, .. } => Some(role.0.as_str()),
             _ => None,
         });
-        committed_role_add_seats(&outcome.projection, roles, confirm_actor)?
+        let receipt = committed_role_add_seats(&outcome.projection, roles, confirm_actor);
+        if role_add.is_some() {
+            receipt?
+        } else {
+            // Older clients treat this response as an acknowledgement. They
+            // cannot classify a lost receipt after the write has committed.
+            receipt.unwrap_or_default()
+        }
     } else {
         Vec::new()
     };
