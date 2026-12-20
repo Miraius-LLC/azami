@@ -152,3 +152,4 @@ pub const WORKER_DELIVERY_RECOVERY_CAPABILITY: &str = "worker.delivery_recovery"
 pub const WORKER_CANCELLATION_NOTICE_CAPABILITY: &str = "worker.cancellation-notice";
 /// Minimal same-owner active Team directory with context-bound paging.
 pub const ACTIVE_TEAM_DIRECTORY_CAPABILITY: &str = "formation.active-team-directory";
+pub mod owned_session;

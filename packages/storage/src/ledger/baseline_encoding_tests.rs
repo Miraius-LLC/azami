@@ -84,14 +84,36 @@ async fn check_baseline_event_encodings(storage: Storage) {
             2,
             RunTransition::BindDeliverySession {
                 delivery: delivery.clone(),
-                evidence: evidence.clone(),
-                native_session_id: Some("codec-native-session".into()),
+                evidence: azami_formation::DeliveryBindEvidence::native(
+                    evidence.clone(),
+                    Some("codec-native-session".into()),
+                ),
             },
             None,
             json!({
                 "delivery_id": "delivery:codec",
                 "evidence": {"session_id": "codec-session", "token_digest": vec![24; 32]},
                 "native_session_id": "codec-native-session",
+            }),
+        ),
+        (
+            "delivery_session_bound",
+            "delivery_session_bound",
+            3,
+            RunTransition::BindDeliverySession {
+                delivery: delivery.clone(),
+                evidence: azami_formation::DeliveryBindEvidence::Owned {
+                    session_id: "owned:codex:0123456789abcdef0123456789abcdef".into(),
+                    revision_digest: [25; 32],
+                },
+            },
+            None,
+            json!({
+                "delivery_id": "delivery:codec",
+                "evidence": {
+                    "session_id": "owned:codex:0123456789abcdef0123456789abcdef",
+                    "token_digest": vec![25; 32],
+                },
             }),
         ),
         (
@@ -176,12 +198,23 @@ async fn check_baseline_event_encodings(storage: Storage) {
     // These cases exercise the codec in isolation. Lifecycle and command
     // admission are verified separately with complete histories.
     for (kind, variant, version, transition, actor, facts) in cases {
+        let fixture_id = if matches!(
+            &transition,
+            RunTransition::BindDeliverySession {
+                evidence: azami_formation::DeliveryBindEvidence::Owned { .. },
+                ..
+            }
+        ) {
+            format!("{kind}-owned")
+        } else {
+            kind.to_owned()
+        };
         let entry = NewLedgerEvent {
-            event_id: kind.into(),
+            event_id: fixture_id.clone(),
             occurred_at: 10,
             source_at: Some(9),
             node_id: Some("codec-node".into()),
-            command_id: Some(format!("codec:{kind}")),
+            command_id: Some(format!("codec:{fixture_id}")),
             causation_id: Some("codec:cause".into()),
             actor: LedgerActor::default(),
             event: RunEvent {
@@ -191,7 +224,10 @@ async fn check_baseline_event_encodings(storage: Storage) {
         };
         let mut tx = storage.begin_ledger_write().await.unwrap();
         let result = append(tx.connection(), &entry, actor, None, None).await;
-        let sequence = tx.finish(result).await.unwrap();
+        let sequence = tx
+            .finish(result)
+            .await
+            .unwrap_or_else(|error| panic!("cannot encode {kind} v{version}: {error}"));
         let row: EventRow = match &storage.pool {
             Pool::Sqlite(pool) => {
                 sqlx::query_as(READ_RANGE)

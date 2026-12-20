@@ -352,7 +352,7 @@ fn observed_pane(
         };
         let launch_id = hex::encode(owned.id);
         result.session = ObservedSession {
-            session_id: format!("owned:{runtime}:{launch_id}"),
+            session_id: azami_client::OwnedSessionProvider::Codex.session_id(&launch_id),
             agent_runtime_id: Some(runtime.into()),
             owned_launch: OwnedLaunchObservation {
                 launch_id,

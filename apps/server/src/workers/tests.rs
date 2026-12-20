@@ -2717,11 +2717,14 @@ id = 'lead'
                     command_id: &format!("{command}-bind"),
                     occurred_at: 3,
                 },
-                DeliveryHookEvidence {
-                    session_id: "session".into(),
-                    token_digest: [7; 32],
-                },
-                (Some("native-session".into()), false),
+                DeliveryBindEvidence::native(
+                    DeliveryHookEvidence {
+                        session_id: "session".into(),
+                        token_digest: [7; 32],
+                    },
+                    Some("native-session".into()),
+                ),
+                false,
                 Some(old),
                 || Ok(()),
             )
@@ -2848,8 +2851,8 @@ id = 'lead'
             .bind_delivery_session_with_credential(
                 (node, Some((origin, &credential))),
                 &command,
-                evidence.clone(),
-                (Some("native-session".into()), false),
+                DeliveryBindEvidence::native(evidence.clone(), Some("native-session".into())),
+                false,
                 Some(old),
                 || Ok(()),
             )
@@ -2865,8 +2868,8 @@ id = 'lead'
         .bind_delivery_session_with_credential(
             (node, Some((origin, &credential))),
             &command,
-            evidence,
-            (Some("native-session".into()), false),
+            DeliveryBindEvidence::native(evidence, Some("native-session".into())),
+            false,
             Some("new-generation"),
             || Ok(()),
         )
@@ -3205,11 +3208,14 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase, url: &str) {
                 delivery: &delivery,
                 occurred_at: 3,
             },
-            DeliveryHookEvidence {
-                session_id: "session".into(),
-                token_digest,
-            },
-            (Some("native-session".into()), compact),
+            DeliveryBindEvidence::native(
+                DeliveryHookEvidence {
+                    session_id: "session".into(),
+                    token_digest,
+                },
+                Some("native-session".into()),
+            ),
+            compact,
             Some("before"),
             || Ok(()),
         )
@@ -4757,11 +4763,14 @@ id = 'lead'
                     command_id: &format!("bind-{i}"),
                     occurred_at: 4,
                 },
-                DeliveryHookEvidence {
-                    session_id: "session".into(),
-                    token_digest: [8; 32],
-                },
-                (Some("native".into()), false),
+                DeliveryBindEvidence::native(
+                    DeliveryHookEvidence {
+                        session_id: "session".into(),
+                        token_digest: [8; 32],
+                    },
+                    Some("native".into()),
+                ),
+                false,
                 Some(generation),
                 || Ok(()),
             )

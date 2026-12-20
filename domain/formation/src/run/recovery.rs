@@ -495,11 +495,11 @@ mod tests {
             run,
             RunTransition::BindDeliverySession {
                 delivery: delivery.clone(),
-                evidence: DeliveryHookEvidence {
+                evidence: DeliveryBindEvidence::NativeHook {
                     session_id: "session".into(),
                     token_digest: [7; 32],
+                    native_session_id: Some("native".into()),
                 },
-                native_session_id: Some("native".into()),
             },
         )
         .unwrap();

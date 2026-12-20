@@ -350,6 +350,57 @@ async fn verify_owned_delivery_receipt(
         assert!(offer.owned_binding_revision.is_some());
         return;
     }
+    let before_bind = storage.read_run_events(&team).await.unwrap();
+    let old_receipt = wire::RecordDeliveryReceiptRequestOwnedView::from_owned(
+        &wire::RecordDeliveryReceiptRequest {
+            command_id: format!("{scenario}-native-received"),
+            connection_generation: Some(GENERATION.into()),
+            receipt: wire::DeliveryReceipt {
+                delivery_id: delivery_id.clone(),
+                stage: wire::ReceiptStage::Received.into(),
+                source: wire::ReceiptSource::Worker.into(),
+                ..Default::default()
+            }
+            .into(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert!(
+        transport
+            .record_delivery_receipt(
+                ctx.clone(),
+                ServiceRequest::from_parts(old_receipt.view(), old_receipt.bytes()),
+            )
+            .await
+            .is_err()
+    );
+    let old_non_submission = wire::ReportDeliveryDeferralRequestOwnedView::from_owned(
+        &wire::ReportDeliveryDeferralRequest {
+            command_id: format!("{scenario}-native-deadline"),
+            connection_generation: GENERATION.into(),
+            delivery_id: delivery_id.clone(),
+            reason: wire::DeliveryDeferralReason::NoEligibleNativeRoute.into(),
+            non_submission: wire::DeliveryNonSubmission {
+                route: wire::DeliveryNativeRoute::SessionSocket.into(),
+                reason: wire::DeliveryNonSubmissionReason::DeadlineExpired.into(),
+                ..Default::default()
+            }
+            .into(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert!(
+        transport
+            .report_delivery_deferral(
+                ctx.clone(),
+                ServiceRequest::from_parts(old_non_submission.view(), old_non_submission.bytes()),
+            )
+            .await
+            .is_err()
+    );
+    assert_eq!(storage.read_run_events(&team).await.unwrap(), before_bind);
     let revision = transport
         .connections
         .owned_task_offer_revision(&binding, GENERATION)

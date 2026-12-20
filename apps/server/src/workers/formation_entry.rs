@@ -5,6 +5,7 @@ use std::{
 };
 
 use azami_formation::SeatBinding;
+use azami_protocol::owned_session::ExternalSession;
 use azami_protocol::{azami::v1::PrepareFormationEntryRequest, formation_entry::Route};
 use azami_storage::{MemberPlacement, MemberTaskSelection, RecordedMemberCommand};
 use secrecy::SecretString;
@@ -175,7 +176,7 @@ pub(super) struct PreparedEntry {
 
 impl PreparedEntry {
     fn is_owned(&self) -> bool {
-        self.binding.session_id.starts_with("owned:")
+        !ExternalSession::classify(&self.binding.session_id).is_native()
     }
 
     fn same_scope(&self, current: &Self) -> bool {
@@ -495,7 +496,7 @@ impl WorkerTransport {
             request.version = 1;
         }
         let scope = RequestedEntry::try_from(&request).map_err(EntryError::rpc_error)?;
-        if request.session_id.starts_with("owned:")
+        if !ExternalSession::classify(&request.session_id).is_native()
             || request.owned_actor.as_option().is_some()
             || !request.owned_generation.is_empty()
         {

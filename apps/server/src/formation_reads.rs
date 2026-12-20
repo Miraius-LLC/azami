@@ -377,7 +377,7 @@ fn wire_deferral(notice: azami_application::DeliveryDeferralNotice) -> DeliveryD
         let route = match details.route {
             Route::SessionQueue => DeliveryNativeRoute::SessionQueue,
             Route::SessionSocket => DeliveryNativeRoute::SessionSocket,
-            Route::OwnedCodex => DeliveryNativeRoute::OwnedCodex,
+            Route::Owned => DeliveryNativeRoute::OwnedCodex,
         };
         let reason = match details.reason {
             Reason::DeadlineExpired => DeliveryNonSubmissionReason::DeadlineExpired,

@@ -82,6 +82,62 @@ pub struct DeliveryHookEvidence {
     pub token_digest: [u8; 32],
 }
 
+/// Evidence recorded when binding a Delivery to its receiving session.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DeliveryBindEvidence {
+    NativeHook {
+        session_id: String,
+        token_digest: [u8; 32],
+        native_session_id: Option<String>,
+    },
+    Owned {
+        session_id: String,
+        revision_digest: [u8; 32],
+    },
+}
+
+impl DeliveryBindEvidence {
+    #[must_use]
+    pub fn native(hook: DeliveryHookEvidence, native_session_id: Option<String>) -> Self {
+        Self::NativeHook {
+            session_id: hook.session_id,
+            token_digest: hook.token_digest,
+            native_session_id,
+        }
+    }
+
+    #[must_use]
+    pub fn session_id(&self) -> &str {
+        match self {
+            Self::NativeHook { session_id, .. } | Self::Owned { session_id, .. } => session_id,
+        }
+    }
+
+    #[must_use]
+    pub const fn route(&self) -> DeliveryRoute {
+        match self {
+            Self::NativeHook { .. } => DeliveryRoute::Native,
+            Self::Owned { .. } => DeliveryRoute::Owned,
+        }
+    }
+
+    fn permits_new_input(&self) -> bool {
+        match self {
+            Self::NativeHook {
+                native_session_id, ..
+            } => native_session_id.is_some(),
+            Self::Owned { .. } => true,
+        }
+    }
+}
+
+/// The route established by a verified offer or a recorded Bind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeliveryRoute {
+    Native,
+    Owned,
+}
+
 /// Correlation from a verified owned provider connection.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OwnedDeliveryEvidence {
@@ -151,7 +207,17 @@ impl DeliveryDeferralReason {
 pub enum DeliveryNativeRoute {
     SessionQueue,
     SessionSocket,
-    OwnedCodex,
+    Owned,
+}
+
+impl DeliveryNativeRoute {
+    #[must_use]
+    pub const fn delivery_route(self) -> DeliveryRoute {
+        match self {
+            Self::SessionQueue | Self::SessionSocket => DeliveryRoute::Native,
+            Self::Owned => DeliveryRoute::Owned,
+        }
+    }
 }
 
 /// The Worker established that the selected route sent no input.
@@ -195,12 +261,6 @@ pub struct DeliveryInputAdmission {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct BoundDeliveryHook {
-    binding: DeliveryHookEvidence,
-    native_session_id: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
 struct DeliveryState {
     task: Option<TaskId>,
     task_generation: usize,
@@ -213,7 +273,7 @@ struct DeliveryState {
     fenced_generations: HashSet<String>,
     destination: SeatBinding,
     retired: bool,
-    hook: Option<BoundDeliveryHook>,
+    bound: Option<DeliveryBindEvidence>,
     input: Option<DeliveryInputAdmission>,
     input_abandoned: bool,
     notice_retry: Option<(u32, i64, bool)>,
@@ -234,7 +294,7 @@ impl DeliveryState {
             fenced_generations: HashSet::new(),
             destination,
             retired: false,
-            hook: None,
+            bound: None,
             input: None,
             input_abandoned: false,
             notice_retry: None,
@@ -376,8 +436,7 @@ pub enum RunTransition {
     },
     BindDeliverySession {
         delivery: DeliveryId,
-        evidence: DeliveryHookEvidence,
-        native_session_id: Option<String>,
+        evidence: DeliveryBindEvidence,
     },
     RecordDeliveryReceipt {
         delivery: DeliveryId,
@@ -983,11 +1042,9 @@ impl Run {
                 generation,
                 reason,
             } => self.defer_delivery(delivery, generation.as_deref(), *reason),
-            RunTransition::BindDeliverySession {
-                delivery,
-                evidence,
-                native_session_id,
-            } => self.bind_delivery_session(delivery, evidence, native_session_id.as_deref()),
+            RunTransition::BindDeliverySession { delivery, evidence } => {
+                self.bind_delivery_session(delivery, evidence)
+            }
             RunTransition::RecordDeliveryReceipt {
                 delivery,
                 receipt,
@@ -1231,7 +1288,7 @@ impl Run {
         state.fenced_generations.insert(generation.to_owned());
         if previous_generation.is_some() {
             state.offered_generation = Some(generation.to_owned());
-            state.hook = None;
+            state.bound = None;
         }
         Ok(())
     }
@@ -1327,14 +1384,9 @@ impl Run {
             return Err(TransitionError::DeliveryOfferGenerationMismatch);
         }
         if state.destination.session_id != admission.expected_session_id
-            || !state.hook.as_ref().is_some_and(|hook| {
-                hook.binding.session_id == admission.expected_session_id
-                    && (replaying
-                        || if state.destination.session_id.starts_with("owned:codex:") {
-                            hook.native_session_id.is_none()
-                        } else {
-                            hook.native_session_id.is_some()
-                        })
+            || !state.bound.as_ref().is_some_and(|bound| {
+                bound.session_id() == admission.expected_session_id
+                    && (replaying || bound.permits_new_input())
             })
             || admission.bind_event_id.trim().is_empty()
         {
@@ -1355,11 +1407,10 @@ impl Run {
         details: DeliveryNonSubmission,
     ) -> Result<(), TransitionError> {
         if self
-            .delivery_destination(delivery)
-            .is_some_and(|destination| {
-                destination.session_id.starts_with("owned:codex:")
-                    != (details.route == DeliveryNativeRoute::OwnedCodex)
-            })
+            .deliveries
+            .get(delivery)
+            .and_then(|state| state.bound.as_ref())
+            .is_some_and(|bound| bound.route() != details.route.delivery_route())
         {
             return Err(TransitionError::InvalidReceiptEvidence);
         }
@@ -1422,8 +1473,7 @@ impl Run {
     fn bind_delivery_session(
         &mut self,
         delivery: &DeliveryId,
-        evidence: &DeliveryHookEvidence,
-        native_session_id: Option<&str>,
+        evidence: &DeliveryBindEvidence,
     ) -> Result<(), TransitionError> {
         if self.is_cancellation_delivery(delivery) || self.is_message_notice(delivery) {
             self.eligible_delivery(delivery)?;
@@ -1435,18 +1485,16 @@ impl Run {
         if state.retired || state.deferred.is_some() {
             return Err(TransitionError::DeliveryOutcomeRecorded);
         }
-        if state.destination.session_id != evidence.session_id
-            || native_session_id.is_some_and(|id| id.trim().is_empty())
+        if state.destination.session_id != evidence.session_id()
+            || matches!(evidence, DeliveryBindEvidence::NativeHook { native_session_id: Some(native), .. }
+                if native.trim().is_empty())
         {
             return Err(TransitionError::InvalidReceiptEvidence);
         }
-        if state.hook.is_some() {
+        if state.bound.is_some() {
             return Err(TransitionError::DeliveryAlreadyBound);
         }
-        state.hook = Some(BoundDeliveryHook {
-            binding: evidence.clone(),
-            native_session_id: native_session_id.map(str::to_owned),
-        });
+        state.bound = Some(evidence.clone());
         Ok(())
     }
 
@@ -1467,31 +1515,34 @@ impl Run {
         }
         if ((state.retired || state.task.is_none()) && state.input.is_none())
             || receipt.after_run_end != self.ended
-            || (!replaying
-                && state.destination.session_id.starts_with("owned:")
-                    != (receipt.source == DeliveryReceiptSource::OwnedProvider))
         {
             return Err(TransitionError::InvalidReceiptEvidence);
         }
         let verified = match (receipt.stage, receipt.source, hook_evidence, owned_evidence) {
-            (DeliveryReceiptStage::Received, DeliveryReceiptSource::Worker, None, None) => true,
+            (DeliveryReceiptStage::Received, DeliveryReceiptSource::Worker, None, None) => {
+                !matches!(state.bound, Some(DeliveryBindEvidence::Owned { .. }))
+            }
             (
                 DeliveryReceiptStage::TurnStarted,
                 DeliveryReceiptSource::AgentHook,
                 Some(hook),
                 None,
             ) => {
-                state.hook.as_ref().is_some_and(|bound| {
-                    // Old receipts remain readable, but an old Bind does
-                    // not establish native identity for a new hook receipt.
-                    let session = match bound.native_session_id.as_deref() {
+                if let Some(DeliveryBindEvidence::NativeHook {
+                    session_id,
+                    native_session_id,
+                    token_digest,
+                }) = &state.bound
+                {
+                    let session = match native_session_id.as_deref() {
                         Some(native) => Some(native),
-                        None if replaying => Some(bound.binding.session_id.as_str()),
+                        None if replaying => Some(session_id.as_str()),
                         None => None,
                     };
-                    session == Some(hook.session_id.as_str())
-                        && bound.binding.token_digest == hook.token_digest
-                })
+                    session == Some(hook.session_id.as_str()) && *token_digest == hook.token_digest
+                } else {
+                    false
+                }
             }
             (
                 DeliveryReceiptStage::TurnStarted,
@@ -1499,12 +1550,9 @@ impl Run {
                 None,
                 Some(proof),
             ) => {
-                state.destination.session_id.starts_with("owned:codex:")
+                matches!(&state.bound, Some(DeliveryBindEvidence::Owned { session_id, .. })
+                    if *session_id == proof.session_id)
                     && state.destination.session_id == proof.session_id
-                    && state
-                        .hook
-                        .as_ref()
-                        .is_some_and(|bound| bound.native_session_id.is_none())
                     && state.input.as_ref().is_some_and(|admission| {
                         admission.expected_session_id == proof.session_id
                             && admission.bind_event_id == proof.bind_event_id
@@ -1790,7 +1838,7 @@ impl Run {
             .deliveries
             .get_mut(delivery)
             .expect("verified Message notice");
-        if state.hook.is_some()
+        if state.bound.is_some()
             || state.input.is_some()
             || state.deferred.is_some()
             || state.input_abandoned
@@ -1820,7 +1868,7 @@ impl Run {
             return None;
         }
         if state.offered_generation.is_none() {
-            return state.hook.is_none().then_some((destination, None));
+            return state.bound.is_none().then_some((destination, None));
         }
         self.delivery_reoffer_target_for(delivery, generation)
             .map(|(_, previous)| (destination, Some(previous.to_owned())))

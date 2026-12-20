@@ -583,7 +583,7 @@ async fn attach(
                     let epoch = epoch.clone();
                     #[cfg(unix)]
                     let dispatch = async move |owner, stream, live, verifier| {
-                        let session = format!("owned:codex:{}", hex::encode(id));
+                        let session = azami_client::OwnedSessionProvider::Codex.session_id(&hex::encode(id));
                         let seat = Arc::new(crate::owned_mcp::OwnedSeat::verified(
                             worker,
                             pane.0.clone(),
@@ -613,7 +613,7 @@ async fn attach(
                             stream,
                             worker,
                             pane.0,
-                            format!("owned:codex:{}", hex::encode(id)),
+                            azami_client::OwnedSessionProvider::Codex.session_id(&hex::encode(id)),
                             epoch,
                             azami_client::formation_entry::FormationEntryActor {
                                 team_id: team,
@@ -684,7 +684,7 @@ mod tests {
             .unwrap();
         let relay = OwnedTaskRelay::new(receipt_path);
         let (mut owner, worker) = tokio::net::UnixStream::pair().unwrap();
-        let launch = "owned:codex:fixture";
+        let launch = "owned:codex:0123456789abcdef0123456789abcdef";
         let key: OwnedDestination = ("pane".into(), launch.into(), "generation".into());
         let foreground = std::sync::atomic::AtomicBool::new(true);
         let drive = async {

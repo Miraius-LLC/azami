@@ -1,10 +1,10 @@
 //! Authorization and ledger writes for Run commands.
 
 use azami_formation::{
-    DeliveryDeferralReason, DeliveryHookEvidence, DeliveryId, DeliveryNonSubmissionReport,
-    DeliveryReceiptRecord, DeliveryReceiptSource, DeliveryReceiptStage, MemberId, Report, ReportId,
-    ReportKind, Run, RunEvent, RunId, RunTransition, SeatBinding, SeatingActor, SeatingChange,
-    Task, TaskId,
+    DeliveryBindEvidence, DeliveryDeferralReason, DeliveryHookEvidence, DeliveryId,
+    DeliveryNonSubmissionReport, DeliveryReceiptRecord, DeliveryReceiptSource,
+    DeliveryReceiptStage, MemberId, Report, ReportId, ReportKind, Run, RunEvent, RunId,
+    RunTransition, SeatBinding, SeatingActor, SeatingChange, Task, TaskId,
 };
 use azami_storage::{
     LedgerActor, LedgerCommandResult, LedgerError, MemberWriteAdmission, NewLedgerEvent,
@@ -137,8 +137,8 @@ impl RunLifecycle {
         self.bind_delivery_session_with_credential(
             (node_id, None),
             command,
-            evidence,
-            (native_session_id, false),
+            DeliveryBindEvidence::native(evidence, native_session_id),
+            false,
             generation,
             confirm_connection,
         )
@@ -153,8 +153,8 @@ impl RunLifecycle {
         &self,
         (node_id, credential): DeliveryWorker<'_>,
         command: &DeliveryCommand<'_>,
-        evidence: DeliveryHookEvidence,
-        (native_session_id, register_reference): (Option<String>, bool),
+        evidence: DeliveryBindEvidence,
+        register_reference: bool,
         generation: Option<&str>,
         confirm_connection: impl FnOnce() -> Result<(), LedgerError> + Send,
     ) -> Result<String, DeliveryReceiptError> {
@@ -162,11 +162,11 @@ impl RunLifecycle {
             (node_id, credential),
             command,
             (None, generation, false, register_reference),
+            None,
             confirm_connection,
             |_| RunTransition::BindDeliverySession {
                 delivery: command.delivery.clone(),
                 evidence,
-                native_session_id,
             },
         )
         .await
@@ -204,6 +204,7 @@ impl RunLifecycle {
             command,
             source_at,
             evidence,
+            None,
             confirm_connection,
         )
         .await
@@ -219,6 +220,7 @@ impl RunLifecycle {
         command: &DeliveryCommand<'_>,
         source_at: Option<i64>,
         evidence: DeliveryReceiptEvidence,
+        check_route: Option<azami_storage::DeliveryRouteCheck<'_>>,
         confirm_connection: impl FnOnce() -> Result<(), LedgerError> + Send,
     ) -> Result<String, DeliveryReceiptError> {
         let require_input_admission = matches!(evidence, DeliveryReceiptEvidence::LateAgentHook(_));
@@ -247,6 +249,7 @@ impl RunLifecycle {
             (node_id, credential),
             command,
             (source_at, None, require_input_admission, false),
+            check_route,
             confirm_connection,
             |event_id| RunTransition::RecordDeliveryReceipt {
                 delivery: command.delivery.clone(),
@@ -302,6 +305,7 @@ impl RunLifecycle {
             generation,
             reason,
             non_submission,
+            None,
             confirm_connection,
         )
         .await
@@ -318,6 +322,7 @@ impl RunLifecycle {
         generation: &str,
         reason: DeliveryDeferralReason,
         non_submission: Option<DeliveryNonSubmissionReport<'_>>,
+        check_route: Option<azami_storage::DeliveryRouteCheck<'_>>,
         confirm_connection: impl FnOnce() -> Result<(), LedgerError> + Send,
     ) -> Result<String, DeliveryReceiptError> {
         if command.command_id.trim().is_empty() || command.delivery.0.trim().is_empty() {
@@ -330,6 +335,7 @@ impl RunLifecycle {
                 reason,
                 command.occurred_at,
                 (non_submission, credential),
+                check_route,
                 confirm_connection,
             )
             .await?
@@ -346,6 +352,7 @@ impl RunLifecycle {
             bool,
             bool,
         ),
+        check_route: Option<azami_storage::DeliveryRouteCheck<'_>>,
         confirm_connection: impl FnOnce() -> Result<(), LedgerError> + Send,
         transition: impl FnOnce(String) -> RunTransition,
     ) -> Result<String, DeliveryReceiptError> {
@@ -377,7 +384,7 @@ impl RunLifecycle {
                 generation,
                 credential,
                 require_input_admission,
-                register_reference,
+                (register_reference, check_route),
                 confirm_connection,
             )
             .await?;

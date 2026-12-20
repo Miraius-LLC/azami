@@ -24,11 +24,7 @@ pub struct PaneObservation {
     pub owned_launch: Option<OwnedLaunch>,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum OwnedProvider {
-    Codex,
-    Antigravity,
-}
+pub(crate) use azami_protocol::owned_session::OwnedSessionProvider as OwnedProvider;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct OwnedLaunch {
@@ -39,15 +35,11 @@ pub struct OwnedLaunch {
 
 impl OwnedLaunch {
     pub(crate) fn session(&self) -> String {
-        let provider = self.runtime();
-        format!("owned:{provider}:{}", self.id)
+        self.provider.session_id(&self.id)
     }
 
     pub(crate) fn runtime(&self) -> &'static str {
-        match self.provider {
-            OwnedProvider::Codex => "codex",
-            OwnedProvider::Antigravity => "antigravity",
-        }
+        self.provider.runtime()
     }
 }
 

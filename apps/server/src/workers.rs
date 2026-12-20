@@ -37,8 +37,8 @@ use azami_application::{
 };
 use azami_config::{DEFAULT_DELIVERY_DEADLINE_MS, DeliveryInputTiming, ServerCredentialLifetimes};
 use azami_formation::{
-    DeliveryDeferralReason, DeliveryHookEvidence, DeliveryId, DeliveryInputBinding, MemberId,
-    RoleId, Run, RunId,
+    DeliveryBindEvidence, DeliveryDeferralReason, DeliveryHookEvidence, DeliveryId,
+    DeliveryInputBinding, MemberId, RoleId, Run, RunId,
 };
 use azami_protocol::{
     MEMBER_CREDENTIAL_CAPABILITY, MEMBER_CREDENTIAL_HEADER, MEMBER_PREPARATION_HEADER,
@@ -1239,7 +1239,8 @@ impl WorkerService for WorkerTransport {
             delivery: &delivery,
             occurred_at: now_ms()?,
         };
-        if request.session_id.starts_with("owned:") {
+        let session = azami_protocol::owned_session::ExternalSession::classify(&request.session_id);
+        if !session.is_native() {
             use sha2::{Digest as _, Sha256};
 
             let invalid = || ConnectError::failed_precondition("delivery_receipt_evidence_invalid");
@@ -1247,7 +1248,7 @@ impl WorkerService for WorkerTransport {
                 .owned_binding_revision
                 .as_deref()
                 .ok_or_else(invalid)?;
-            if !request.session_id.starts_with("owned:codex:")
+            if !session.is_owned_codex()
                 || request.native_session_id.is_some()
                 || !request.token_digest.is_empty()
                 || !request.short_reference_digest.is_empty()
@@ -1274,11 +1275,11 @@ impl WorkerService for WorkerTransport {
                 .bind_delivery_session_with_credential(
                     (&node, Some((origin, &digest))),
                     &command,
-                    DeliveryHookEvidence {
+                    DeliveryBindEvidence::Owned {
                         session_id: request.session_id.clone(),
-                        token_digest: Sha256::digest(revision).into(),
+                        revision_digest: Sha256::digest(revision).into(),
                     },
-                    (None, false),
+                    false,
                     Some(&request.connection_generation),
                     confirm,
                 )
@@ -1302,8 +1303,8 @@ impl WorkerService for WorkerTransport {
                 .bind_delivery_session_with_credential(
                     (&node, Some((origin, &digest))),
                     &command,
-                    evidence,
-                    (request.native_session_id.clone(), register_reference),
+                    DeliveryBindEvidence::native(evidence, request.native_session_id.clone()),
+                    register_reference,
                     Some(&request.connection_generation),
                     || {
                         self.connections
@@ -1560,7 +1561,7 @@ impl WorkerService for WorkerTransport {
                 let route = match details.route.as_known() {
                     Some(WireRoute::SessionQueue) => Route::SessionQueue,
                     Some(WireRoute::SessionSocket) => Route::SessionSocket,
-                    Some(WireRoute::OwnedCodex) => Route::OwnedCodex,
+                    Some(WireRoute::OwnedCodex) => Route::Owned,
                     _ => return Err(invalid()),
                 };
                 let reason = match details.reason.as_known() {
@@ -1656,6 +1657,10 @@ impl WorkerService for WorkerTransport {
                 &request.connection_generation,
                 reason,
                 non_submission,
+                Some(&|binding| {
+                    self.connections
+                        .verify_delivery_route(binding, &request.connection_generation)
+                }),
                 || {
                     self.connections
                         .confirm_delivery_generation(&node, &request.connection_generation)
@@ -1796,6 +1801,7 @@ impl WorkerService for WorkerTransport {
                 &command,
                 source_at,
                 evidence,
+                Some(&|binding| self.connections.verify_delivery_route(binding, generation)),
                 || {
                     self.connections
                         .confirm_delivery_generation(&node, generation)

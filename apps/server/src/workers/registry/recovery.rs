@@ -259,7 +259,7 @@ impl DeliveryRecovery {
             else {
                 continue;
             };
-            if candidate.destination.session_id.starts_with("owned:codex:")
+            if ExternalSession::classify(&candidate.destination.session_id).is_owned_codex()
                 && !self
                     .connections
                     .refresh_owned_delivery_events(&self.storage)

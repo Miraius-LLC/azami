@@ -2666,8 +2666,10 @@ async fn coordinator_notice_rebind_preserves_schedule(storage: &Storage) {
         &admitted_id,
         RunTransition::BindDeliverySession {
             delivery: admitted_id.clone(),
-            evidence: evidence.clone(),
-            native_session_id: Some("fixture-native-session".into()),
+            evidence: azami_formation::DeliveryBindEvidence::native(
+                evidence.clone(),
+                Some("fixture-native-session".into()),
+            ),
         },
     );
     storage
@@ -3012,11 +3014,11 @@ async fn coordinator_notice_rebind_preserves_schedule(storage: &Storage) {
             id,
             RunTransition::BindDeliverySession {
                 delivery: id.clone(),
-                evidence: DeliveryHookEvidence {
+                evidence: azami_formation::DeliveryBindEvidence::NativeHook {
                     session_id: binding.session_id.clone(),
                     token_digest: [23; 32],
+                    native_session_id: Some(generation.into()),
                 },
-                native_session_id: Some(generation.into()),
             },
         );
         storage
@@ -3479,9 +3481,7 @@ async fn postgres_continuation_claims_pin_their_cross_team_scope() {
 }
 
 async fn continuation_contract(storage: Storage) {
-    use azami_formation::{
-        DeliveryDeferralReason, DeliveryHookEvidence, DeliveryId, DeliveryInputBinding,
-    };
+    use azami_formation::{DeliveryDeferralReason, DeliveryId, DeliveryInputBinding};
 
     use crate::continuation::ContinuationUse;
 
@@ -3576,11 +3576,11 @@ async fn continuation_contract(storage: Storage) {
             run: team.clone(),
             transition: RunTransition::BindDeliverySession {
                 delivery: delivery.clone(),
-                evidence: DeliveryHookEvidence {
+                evidence: azami_formation::DeliveryBindEvidence::NativeHook {
                     session_id: a.session_id.clone(),
                     token_digest: [29; 32],
+                    native_session_id: Some("old-native".into()),
                 },
-                native_session_id: Some("old-native".into()),
             },
         },
     };
@@ -3959,7 +3959,7 @@ async fn same_pane_reconnect_contract(storage: Storage) {
     use std::collections::BTreeMap;
 
     use crate::reconnect::{ReconnectOutcome, ReconnectWrite, SourceState};
-    use azami_formation::{DeliveryHookEvidence, DeliveryId, DeliveryInputBinding};
+    use azami_formation::{DeliveryId, DeliveryInputBinding};
 
     storage.migrate(MigrationMode::Explicit).await.unwrap();
     let _reader = storage.register_ledger_reader().await.unwrap();
@@ -4111,11 +4111,11 @@ async fn same_pane_reconnect_contract(storage: Storage) {
             run: team.clone(),
             transition: RunTransition::BindDeliverySession {
                 delivery: prior.clone(),
-                evidence: DeliveryHookEvidence {
+                evidence: azami_formation::DeliveryBindEvidence::NativeHook {
                     session_id: source.clone(),
                     token_digest: [45; 32],
+                    native_session_id: Some("original-claude".into()),
                 },
-                native_session_id: Some("original-claude".into()),
             },
         },
     };

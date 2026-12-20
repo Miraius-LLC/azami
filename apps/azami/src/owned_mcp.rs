@@ -211,7 +211,12 @@ impl MemberTools {
         authority: Arc<LaunchAuthority>,
         read_placement: bool,
     ) -> Result<Self, Rejection> {
-        if !session_id.starts_with("owned:") || pane_id.is_empty() || !authority.is_live() {
+        if !matches!(
+            azami_client::ExternalSession::classify(&session_id),
+            azami_client::ExternalSession::Owned { .. }
+        ) || pane_id.is_empty()
+            || !authority.is_live()
+        {
             return Err(Rejection::Unavailable);
         }
         let intent = Intent::TaskList {
@@ -1102,7 +1107,7 @@ mod tests {
         let seat = OwnedSeat::checked(
             worker,
             "pane".into(),
-            "owned:codex:fixture".into(),
+            "owned:codex:0123456789abcdef0123456789abcdef".into(),
             "generation".into(),
             FormationEntryActor::default(),
             (active, true),
@@ -1261,7 +1266,7 @@ mod tests {
             socket,
             worker,
             "pane".into(),
-            "owned:codex:example".into(),
+            "owned:codex:fedcba9876543210fedcba9876543210".into(),
             "generation".into(),
             Default::default(),
             (receiver, check),

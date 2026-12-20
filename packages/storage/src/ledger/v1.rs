@@ -4,11 +4,12 @@
 //! conversions here so Rust type and field names can evolve independently.
 
 use azami_formation::{
-    DeliveryDeferralReason, DeliveryHookEvidence, DeliveryId, DeliveryInputAdmission,
-    DeliveryNativeRoute, DeliveryNonSubmission, DeliveryNonSubmissionReason, DeliveryReceiptRecord,
-    DeliveryReceiptSource, DeliveryReceiptStage, FormationDefinition, FormationId, MemberId,
-    Report, ReportId, ReportKind, Role, RoleId, RunId, RunStart, RunTransition, SeatBinding,
-    SeatingChange, Task, TaskDefaults, TaskId,
+    DeliveryBindEvidence, DeliveryDeferralReason, DeliveryHookEvidence, DeliveryId,
+    DeliveryInputAdmission, DeliveryNativeRoute, DeliveryNonSubmission,
+    DeliveryNonSubmissionReason, DeliveryReceiptRecord, DeliveryReceiptSource,
+    DeliveryReceiptStage, FormationDefinition, FormationId, MemberId, Report, ReportId, ReportKind,
+    Role, RoleId, RunId, RunStart, RunTransition, SeatBinding, SeatingChange, Task, TaskDefaults,
+    TaskId,
 };
 use serde::{Deserialize, Serialize};
 
@@ -17,7 +18,7 @@ pub(super) fn encode(transition: &RunTransition) -> serde_json::Result<String> {
 }
 
 pub(super) fn decode(json: &str) -> serde_json::Result<RunTransition> {
-    decode_event(json, "", 0, None)
+    decode_event(json, "", 0, None, super::SCHEMA_VERSION)
 }
 
 pub(super) fn decode_event(
@@ -25,9 +26,24 @@ pub(super) fn decode_event(
     event_id: &str,
     occurred_at: i64,
     source_at: Option<i64>,
+    version: i64,
 ) -> serde_json::Result<RunTransition> {
-    serde_json::from_str::<Payload>(json)
-        .map(|payload| payload.into_transition(event_id, occurred_at, source_at))
+    let payload = serde_json::from_str::<Payload>(json)?;
+    let owned_bind = version == super::OWNED_BIND_VERSION;
+    if owned_bind
+        && matches!(
+            &payload,
+            Payload::DeliverySessionBound {
+                native_session_id: Some(_),
+                ..
+            }
+        )
+    {
+        return Err(serde_json::Error::io(
+            std::io::ErrorKind::InvalidData.into(),
+        ));
+    }
+    Ok(payload.into_transition(event_id, occurred_at, source_at, owned_bind))
 }
 
 #[cfg(test)]
@@ -59,7 +75,7 @@ pub(super) fn fixture_team_name(id: &str) -> azami_formation::TeamName {
 
 pub(super) fn decode_report_facts(facts: serde_json::Value) -> serde_json::Result<RunTransition> {
     let payload = serde_json::from_value::<Payload>(facts)?;
-    Ok(payload.into_transition("", 0, None))
+    Ok(payload.into_transition("", 0, None, false))
 }
 
 #[derive(Deserialize, Serialize)]
@@ -204,7 +220,7 @@ impl From<DeliveryNativeRoute> for NativeRoute {
         match value {
             DeliveryNativeRoute::SessionQueue => Self::SessionQueue,
             DeliveryNativeRoute::SessionSocket => Self::SessionSocket,
-            DeliveryNativeRoute::OwnedCodex => Self::OwnedCodex,
+            DeliveryNativeRoute::Owned => Self::OwnedCodex,
         }
     }
 }
@@ -214,7 +230,7 @@ impl From<NativeRoute> for DeliveryNativeRoute {
         match value {
             NativeRoute::SessionQueue => Self::SessionQueue,
             NativeRoute::SessionSocket => Self::SessionSocket,
-            NativeRoute::OwnedCodex => Self::OwnedCodex,
+            NativeRoute::OwnedCodex => Self::Owned,
         }
     }
 }
@@ -730,15 +746,26 @@ impl TryFrom<&RunTransition> for Payload {
                 assignment_id: assignment.0.clone(),
                 destination: destination.into(),
             },
-            RunTransition::BindDeliverySession {
-                delivery,
-                evidence,
-                native_session_id,
-            } => Self::DeliverySessionBound {
-                delivery_id: delivery.0.clone(),
-                evidence: evidence.into(),
-                native_session_id: native_session_id.clone(),
-            },
+            RunTransition::BindDeliverySession { delivery, evidence } => {
+                let (digest, native_session_id) = match evidence {
+                    DeliveryBindEvidence::NativeHook {
+                        token_digest,
+                        native_session_id,
+                        ..
+                    } => (*token_digest, native_session_id.clone()),
+                    DeliveryBindEvidence::Owned {
+                        revision_digest, ..
+                    } => (*revision_digest, None),
+                };
+                Self::DeliverySessionBound {
+                    delivery_id: delivery.0.clone(),
+                    evidence: HookEvidence {
+                        session_id: evidence.session_id().into(),
+                        token_digest: digest,
+                    },
+                    native_session_id,
+                }
+            }
             RunTransition::ReserveDeliveryOffer {
                 delivery,
                 generation,
@@ -835,6 +862,7 @@ impl Payload {
         event_id: &str,
         occurred_at: i64,
         source_at: Option<i64>,
+        owned_bind: bool,
     ) -> RunTransition {
         use RunTransition::*;
 
@@ -979,8 +1007,14 @@ impl Payload {
                 native_session_id,
             } => BindDeliverySession {
                 delivery: DeliveryId(delivery_id),
-                evidence: evidence.into(),
-                native_session_id,
+                evidence: if owned_bind {
+                    DeliveryBindEvidence::Owned {
+                        session_id: evidence.session_id,
+                        revision_digest: evidence.token_digest,
+                    }
+                } else {
+                    DeliveryBindEvidence::native(evidence.into(), native_session_id)
+                },
             },
             Payload::DeliveryOfferReserved {
                 delivery,

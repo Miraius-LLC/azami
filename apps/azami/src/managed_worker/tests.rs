@@ -464,7 +464,7 @@ async fn reconnect_child_parks_owned_receipts_until_a_v6_child_can_read_them() {
         }
         .into(),
         owned_evidence: wire::OwnedDeliveryEvidence {
-            session_id: "owned:codex:fixture".into(),
+            session_id: "owned:codex:0123456789abcdef0123456789abcdef".into(),
             bind_event_id: "bind".into(),
             admission_event_id: "admission".into(),
             admission_generation: identity.generation.clone(),

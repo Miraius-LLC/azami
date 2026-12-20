@@ -43,8 +43,9 @@ pub(crate) fn validate_received_offer(offer: &Delivery) -> Result<(), OfferRejec
     {
         return Err(OfferRejection::Binding);
     }
-    if offer.owned_binding_revision.is_some()
-        != offer.expected_session_id.starts_with("owned:codex:")
+    let session = azami_client::ExternalSession::classify(&offer.expected_session_id);
+    if !(session.is_native() && offer.owned_binding_revision.is_none()
+        || session.is_owned_codex() && offer.owned_binding_revision.is_some())
         || (offer.owned_binding_revision.is_some()
             && offer.purpose.as_known() != Some(DeliveryPurpose::Work))
     {
@@ -6426,7 +6427,8 @@ pub mod hook_receipts {
                     || request.hook_evidence.as_option().is_some()
                     || request.command_id
                         != azami_client::owned_delivery_receipt_command_id(&receipt.delivery_id)
-                    || !evidence.session_id.starts_with("owned:codex:")
+                    || !azami_client::ExternalSession::classify(&evidence.session_id)
+                        .is_owned_codex()
                     || [
                         &evidence.bind_event_id,
                         &evidence.admission_event_id,
@@ -7732,7 +7734,7 @@ pub mod hook_receipts {
                 }
                 .into(),
                 owned_evidence: OwnedDeliveryEvidence {
-                    session_id: "owned:codex:fixture".into(),
+                    session_id: "owned:codex:0123456789abcdef0123456789abcdef".into(),
                     bind_event_id: "original-bind".into(),
                     admission_event_id: "original-admission".into(),
                     admission_generation: "original-generation".into(),

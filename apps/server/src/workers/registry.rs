@@ -16,6 +16,7 @@ use std::{
 
 use azami_application::{DeliveryCommand, DeliveryReceiptError, RunLifecycle};
 use azami_formation::{DeliveryDeferralReason, DeliveryId, RunId, SeatBinding};
+use azami_protocol::owned_session::ExternalSession;
 use azami_protocol::{
     WORKER_DELIVERY_RECEIPTS_CAPABILITY, WORKER_DELIVERY_REOFFER_CAPABILITY,
     WORKER_OBSERVATIONS_CAPABILITY, WORKER_OWNED_OBSERVATIONS_CAPABILITY,
@@ -177,7 +178,8 @@ impl Connection {
         projection: &'a ObservationProjection,
         destination: &SeatBinding,
     ) -> Result<&'a BindingRevision, DeliveryDeferralReason> {
-        if destination.session_id.starts_with("owned:codex:") {
+        let session = ExternalSession::classify(&destination.session_id);
+        if session.is_owned_codex() {
             let PaneView::Current(pane) = projection.pane(&destination.pane_id) else {
                 return Err(DeliveryDeferralReason::ObservationUnavailable);
             };
@@ -190,6 +192,9 @@ impl Connection {
                 return Err(DeliveryDeferralReason::WorkerUnavailable);
             }
             return Ok(&pane.revision);
+        }
+        if !session.is_native() {
+            return Err(DeliveryDeferralReason::BindingChanged);
         }
         projection
             .current_input_binding_revision(
@@ -246,7 +251,7 @@ fn require_retirement_capability(connection: &Connection) -> Result<(), ConnectE
 fn owned_offer_revision(binding: &SeatBinding, revision: &BindingRevision) -> Option<String> {
     use sha2::{Digest as _, Sha256};
 
-    if !binding.session_id.starts_with("owned:codex:") {
+    if !ExternalSession::classify(&binding.session_id).is_owned_codex() {
         return None;
     }
     let mut digest = Sha256::new();
@@ -540,6 +545,24 @@ impl WorkerConnections {
             .map(|_| ())
     }
 
+    pub(super) fn verify_delivery_route(
+        &self,
+        binding: &SeatBinding,
+        generation: &str,
+    ) -> Result<azami_formation::DeliveryRoute, LedgerError> {
+        let session = ExternalSession::classify(&binding.session_id);
+        if session.is_native() {
+            return Ok(azami_formation::DeliveryRoute::Native);
+        }
+        if session.is_owned_codex() {
+            self.confirm_input_binding(binding, generation)?;
+            return Ok(azami_formation::DeliveryRoute::Owned);
+        }
+        Err(LedgerError::DeliveryTransition(
+            azami_formation::TransitionError::InvalidReceiptEvidence,
+        ))
+    }
+
     pub(super) fn confirm_owned_bind(
         &self,
         node_id: &str,
@@ -641,7 +664,7 @@ impl WorkerConnections {
         let node = nodes.get(&destination.node_id).ok_or_else(changed)?;
         let projection = &node.projection;
         if !projection.is_current()
-            || (!destination.session_id.starts_with("owned:")
+            || (ExternalSession::classify(&destination.session_id).is_native()
                 && projection.input_observation_pending(&destination.pane_id))
         {
             return Err(LedgerError::DeliveryObservationUnavailable);
@@ -718,11 +741,13 @@ impl WorkerConnections {
             .connection
             .as_ref()
             .filter(|connection| connection.supports_native_input())
-            .ok_or(if destination.session_id.starts_with("owned:codex:") {
-                DeliveryDeferralReason::WorkerUnavailable
-            } else {
-                DeliveryDeferralReason::WorkerIncompatible
-            })?;
+            .ok_or(
+                if ExternalSession::classify(&destination.session_id).is_owned_codex() {
+                    DeliveryDeferralReason::WorkerUnavailable
+                } else {
+                    DeliveryDeferralReason::WorkerIncompatible
+                },
+            )?;
         if connection
             .retirement
             .as_ref()
@@ -742,7 +767,7 @@ impl WorkerConnections {
             return Err(DeliveryDeferralReason::WorkerIncompatible);
         }
         if !node.projection.is_current()
-            || (!destination.session_id.starts_with("owned:")
+            || (ExternalSession::classify(&destination.session_id).is_native()
                 && node
                     .projection
                     .input_observation_pending(&destination.pane_id))
@@ -752,7 +777,7 @@ impl WorkerConnections {
         let revision = connection
             .task_offer_binding(&node.projection, destination)?
             .clone();
-        if destination.session_id.starts_with("owned:codex:")
+        if ExternalSession::classify(&destination.session_id).is_owned_codex()
             && !self.owned_delivery_events_active.load(Ordering::Relaxed)
         {
             return Err(DeliveryDeferralReason::WorkerUnavailable);
@@ -807,7 +832,7 @@ impl WorkerConnections {
                 return TaskOfferDispatch::WorkerConnectionEnded;
             };
             if !node.projection.is_current()
-                || (!destination.session_id.starts_with("owned:")
+                || (ExternalSession::classify(&destination.session_id).is_native()
                     && node
                         .projection
                         .input_observation_pending(&destination.pane_id))
@@ -924,7 +949,7 @@ impl WorkerConnections {
     ) -> Option<SeatingCommitCheck<'_>> {
         let owned = targets
             .iter()
-            .filter(|(binding, _)| binding.session_id.starts_with("owned:"))
+            .filter(|(binding, _)| !ExternalSession::classify(&binding.session_id).is_native())
             .cloned()
             .collect::<Vec<_>>();
         if owned.is_empty() {
@@ -1519,18 +1544,17 @@ fn projectable_pane(
                 "worker_owned_observations_unsupported",
             ));
         }
-        let (provider, runtime) = match launch.provider.as_known() {
-            Some(OwnedLaunchProvider::Codex) => (OwnedProvider::Codex, "codex"),
-            Some(OwnedLaunchProvider::Antigravity) => (OwnedProvider::Antigravity, "antigravity"),
+        let provider = match launch.provider.as_known() {
+            Some(OwnedLaunchProvider::Codex) => OwnedProvider::Codex,
+            Some(OwnedLaunchProvider::Antigravity) => OwnedProvider::Antigravity,
             _ => return Err(invalid()),
         };
-        if launch.launch_id.len() != 32
-            || !launch
-                .launch_id
-                .bytes()
-                .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
-            || session.session_id != format!("owned:{runtime}:{}", launch.launch_id)
-            || session.agent_runtime_id.as_deref() != Some(runtime)
+        if ExternalSession::classify(&session.session_id)
+            != (ExternalSession::Owned {
+                provider,
+                launch_id: &launch.launch_id,
+            })
+            || session.agent_runtime_id.as_deref() != Some(provider.runtime())
             || session.foreground_launch.is_some()
             || session.continuity_only
         {
@@ -1542,7 +1566,7 @@ fn projectable_pane(
             task_delivery_supported: launch.task_delivery_supported,
         });
     } else {
-        if session.session_id.starts_with("owned:") {
+        if !ExternalSession::classify(&session.session_id).is_native() {
             return Err(invalid());
         }
         projection.session = Some(SessionObservation {
@@ -1734,7 +1758,7 @@ impl DeliveryRecovery {
                     self.candidates.push_back(candidate);
                     continue;
                 };
-                if destination.session_id.starts_with("owned:codex:")
+                if ExternalSession::classify(&destination.session_id).is_owned_codex()
                     && !self
                         .connections
                         .refresh_owned_delivery_events(&self.storage)

@@ -58,6 +58,7 @@ pub use azami_protocol::azami::v1::{
     MemberStatusObservation, MemberStatusSeat, OpenTaskStatus, RunMemberOverview, RunMemberStatus,
     StatusCancellation, StatusReport,
 };
+pub use azami_protocol::owned_session::{ExternalSession, OwnedSessionProvider};
 use azami_protocol::{
     MEMBER_CREDENTIAL_CAPABILITY, MEMBER_CREDENTIAL_HEADER, MEMBER_IDENTITY_CAPABILITY,
     MEMBER_PREPARATION_HEADER, PICKER_VIEW_CAPABILITY, WORKER_CONNECTION_CAPABILITY,
@@ -986,7 +987,7 @@ fn filter_worker_observations(
             (!continuity_supported && session.continuity_only)
                 || (!owned_supported
                     && (session.owned_launch.as_option().is_some()
-                        || session.session_id.starts_with("owned:")))
+                        || !ExternalSession::classify(&session.session_id).is_native()))
         }) {
             pane.session = None.into();
         }
