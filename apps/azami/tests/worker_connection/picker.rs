@@ -23,6 +23,7 @@ use super::{ServerFixture, enrolled_team_create_fixture};
 pub(super) enum Scenario {
     Create(&'static str, Guide),
     ShortReview,
+    ReadGuards,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -52,6 +53,22 @@ struct Popup {
 
 impl Popup {
     fn open(fixture: &ServerFixture, socket: &Path, language: &str) -> Self {
+        Self::open_with_host(
+            fixture,
+            socket,
+            socket,
+            language,
+            std::env::var_os("PATH").unwrap_or_default(),
+        )
+    }
+
+    fn open_with_host(
+        fixture: &ServerFixture,
+        socket: &Path,
+        opening: &Path,
+        language: &str,
+        command_path: std::ffi::OsString,
+    ) -> Self {
         let master = openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY).unwrap();
         fcntl_setfd(&master, FdFlags::CLOEXEC).unwrap();
         grantpt(&master).unwrap();
@@ -69,8 +86,9 @@ impl Popup {
             .env_remove("AZAMI_SERVER_URL")
             .env_remove(azami_config::CLIENT_TOKEN_ENV)
             .env("HERDR_PANE_ID", "not-the-launching-window")
-            .env("HERDR_SOCKET_PATH", socket)
-            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+            .env("HERDR_SOCKET_PATH", opening)
+            .env("PATH", command_path)
+            .env("XDG_RUNTIME_DIR", opening.parent().unwrap())
             .env(azami_config::WORKER_PROVIDER_SOCKET_ENV, socket)
             .env(
                 "HERDR_PLUGIN_CONTEXT_JSON",
@@ -500,14 +518,12 @@ pub(super) async fn exercise_short(fixture: &ServerFixture, socket: &Path, opera
         ),
     ] {
         let mut popup = Popup::open(fixture, socket, language);
-        let draft = tokio::task::block_in_place(|| {
-            popup.frame(if language == "ja" {
-                "←→ 役割を割り当て"
-            } else {
-                "←→ assign role"
-            })
-        });
-        assert!(draft.contains(ready));
+        let draft = tokio::task::block_in_place(|| popup.frame(ready));
+        assert!(draft.contains(if language == "ja" {
+            "←→ 役割を割り当て"
+        } else {
+            "←→ assign role"
+        }));
         popup.press(b"ndemo\r\x1b[C\r");
         let vacant = tokio::task::block_in_place(|| popup.frame(confirm));
         assert!(vacant.contains(if language == "ja" {
@@ -593,4 +609,108 @@ pub(super) async fn exercise_short(fixture: &ServerFixture, socket: &Path, opera
             assert_eq!(status.vacant_role_ids, ["verify"]);
         }
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn picker_refuses_mixed_observations_and_can_close_while_git_waits() {
+    enrolled_team_create_fixture(
+        ServerFixture::new("picker-read-guards"),
+        Some(Scenario::ReadGuards),
+    )
+    .await;
+}
+
+pub(super) async fn exercise_read_guards(
+    fixture: &ServerFixture,
+    socket: &Path,
+    operator: &Client,
+    align_observations: impl FnOnce(),
+) {
+    let foreign = socket.with_extension("foreign");
+    let _other_socket = tokio::net::UnixListener::bind(&foreign).unwrap();
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let mut wrong = Popup::open_with_host(fixture, socket, &foreign, "en", path.clone());
+    let frame = tokio::task::block_in_place(|| wrong.frame("different Herdr session"));
+    assert!(
+        !frame.contains("lead desk") && !frame.contains("No pane observations"),
+        "{frame}"
+    );
+    drop(wrong);
+
+    let runtime = foreign.parent().unwrap();
+    let receipt = azami_worker::hook_receipts::socket_path_for_runtime(Some(runtime)).unwrap();
+    let listener = azami_worker::hook_receipts::Listener::bind(&receipt).unwrap();
+    listener.publish_provider_socket(&foreign).unwrap();
+    let mut conflicting = Popup::open(fixture, socket, "en");
+    tokio::task::block_in_place(|| conflicting.frame("different Herdr session"));
+    drop(conflicting);
+    drop(listener);
+
+    let mut changing = Popup::open(fixture, socket, "en");
+    let frame = tokio::task::block_in_place(|| changing.frame("Session changed (R refresh)"));
+    assert!(frame.contains("verify desk"), "{frame}");
+    changing.press(b"ndemo\r\x1b[C\x1b[B\x1b[D\r");
+    let review = tokio::task::block_in_place(|| changing.frame("Review initial seating"));
+    assert!(review.contains("verify — Unseated"), "{review}");
+    assert!(!review.contains("verify  →  verify desk"), "{review}");
+    assert!(
+        operator
+            .list_active_teams(ListActiveTeamsRequest::default())
+            .await
+            .unwrap()
+            .teams
+            .is_empty()
+    );
+    align_observations();
+    changing.press(b"\x1b");
+    tokio::task::block_in_place(|| changing.frame("Session changed (R refresh)"));
+    changing.press(b"r");
+    tokio::task::block_in_place(|| changing.frame("verify desk  ·  Ready"));
+    drop(changing);
+
+    use std::os::unix::fs::PermissionsExt as _;
+    let stub = fixture.directory.0.join("slow-git");
+    std::fs::create_dir(&stub).unwrap();
+    std::fs::write(
+        stub.join("git"),
+        "#!/bin/sh\n: > \"$0.started\"\nexec /bin/sleep 15\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(stub.join("git"), std::fs::Permissions::from_mode(0o700)).unwrap();
+    let git_started = stub.join("git.started");
+    let path =
+        std::env::join_paths(std::iter::once(stub).chain(std::env::split_paths(&path))).unwrap();
+    let mut slow = Popup::open_with_host(fixture, socket, socket, "en", path.clone());
+    tokio::task::block_in_place(|| slow.frame("Reading windows"));
+    tokio::time::timeout(Duration::from_secs(1), async {
+        while !git_started.exists() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("Git is running before Escape");
+    slow.press(b"\x1b");
+    tokio::time::timeout(Duration::from_secs(1), async {
+        loop {
+            if let Some(status) = slow.child.try_wait().unwrap() {
+                assert!(status.success(), "{status}");
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("Escape closes Picker while Git is still outstanding");
+
+    let started = Instant::now();
+    let mut timeout = Popup::open_with_host(fixture, socket, socket, "en", path);
+    let shown = tokio::task::block_in_place(|| timeout.frame("Could not verify some repositories"));
+    assert!(
+        started.elapsed() < Duration::from_secs(4),
+        "one timeout for the whole list"
+    );
+    assert!(!shown.contains("verify desk"), "{shown}");
+    timeout.press(b"l");
+    let shown = tokio::task::block_in_place(|| timeout.frame("Repository unverified"));
+    assert!(shown.contains("verify desk"), "{shown}");
 }

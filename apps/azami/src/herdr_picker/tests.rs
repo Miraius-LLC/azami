@@ -539,6 +539,8 @@ async fn switching_place_hides_other_windows_and_never_joins_a_remote_pane_to_a_
                 group_id: "tab-1".into(),
                 nearby: true,
                 activity: Activity::Idle,
+                session: None,
+                repo_unverified: false,
             },
             PickerWindow {
                 id: "Foreign".into(),
@@ -547,6 +549,8 @@ async fn switching_place_hides_other_windows_and_never_joins_a_remote_pane_to_a_
                 group_id: "tab-2".into(),
                 nearby: false,
                 activity: Activity::Blocked,
+                session: None,
+                repo_unverified: false,
             },
         ],
         observed,

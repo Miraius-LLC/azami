@@ -30,7 +30,7 @@ pub(super) async fn run(
 ) -> io::Result<()> {
     let mut screen = Screen::open(io::stdout())?;
     let style = Style::detect(io::stdout().is_terminal(), Background::Terminal);
-    loop {
+    'redraw: loop {
         let (width, height) = terminal::size()?;
         draw(
             screen.output(),
@@ -41,6 +41,18 @@ pub(super) async fn run(
             height,
             style,
         )?;
+        while let Some(read) = popup.pane_load.as_mut() {
+            if event::poll(std::time::Duration::from_millis(1))? {
+                break;
+            }
+            tokio::select! {
+                read = read.as_mut() => {
+                    popup.finish_panes(read);
+                    continue 'redraw;
+                }
+                () = tokio::time::sleep(std::time::Duration::from_millis(35)) => {}
+            }
+        }
         if let Event::Key(key) = event::read()? {
             if matches!(key.kind, KeyEventKind::Release) {
                 continue;
@@ -462,6 +474,8 @@ fn picker(
                 PaneState::Pending => "herdr-picker-identity-pending",
                 PaneState::Stale => "herdr-picker-stale",
                 PaneState::Unavailable => "herdr-picker-unavailable",
+                PaneState::SessionChanged => "herdr-picker-session-changed",
+                PaneState::RepoUnverified => "herdr-picker-repo-unverified",
             };
             let role = pane
                 .binding
@@ -514,6 +528,8 @@ fn picker(
             PaneState::Unavailable if popup.seats.is_empty() => {
                 lines.push(t("herdr-picker-unavailable-help"))
             }
+            PaneState::SessionChanged => lines.push(t("herdr-picker-session-changed-help")),
+            PaneState::RepoUnverified => lines.push(t("herdr-picker-repo-unverified-help")),
             _ => {}
         }
     }
