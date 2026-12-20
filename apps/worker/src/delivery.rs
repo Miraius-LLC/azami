@@ -2361,49 +2361,14 @@ pub mod native_input {
     }
 
     async fn codex_daemon_socket_at(home: &std::path::Path) -> std::io::Result<Option<PathBuf>> {
-        use std::io::{Error, ErrorKind};
-        use std::os::unix::{
-            ffi::OsStrExt as _,
-            fs::{FileTypeExt as _, MetadataExt as _},
-        };
+        codex::resolve_protected_alias(&home.join("app-server-control/app-server-control.sock"))
+            .await
+    }
 
-        let directory = home.join("app-server-control");
-        let name = "app-server-control.sock";
-        let target = match tokio::fs::read_link(directory.join(name)).await {
-            Ok(target) => target,
-            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
-            Err(error) => return Err(error),
-        };
-
-        // Codex uses an alias for its protected local endpoint. A socket bound
-        // directly at the alias can be an SSH forward.
-        let alias = tokio::fs::canonicalize(directory).await?.join(name);
-        let digest = Sha256::digest(alias.as_os_str().as_bytes());
-        let uid = nix::unistd::geteuid().as_raw();
-        let protected = tokio::fs::canonicalize("/tmp")
-            .await?
-            .join(format!("codex-daemon-{uid}"));
-        let endpoint = protected.join(hex::encode(digest));
-        if target != endpoint {
-            return Err(Error::from(ErrorKind::PermissionDenied));
-        }
-        let metadata = match tokio::fs::symlink_metadata(&protected).await {
-            Ok(metadata) => metadata,
-            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
-            Err(error) => return Err(error),
-        };
-        if !metadata.is_dir() || metadata.uid() != uid || metadata.mode() & 0o777 != 0o700 {
-            return Err(Error::from(ErrorKind::PermissionDenied));
-        }
-        let metadata = match tokio::fs::symlink_metadata(&endpoint).await {
-            Ok(metadata) => metadata,
-            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
-            Err(error) => return Err(error),
-        };
-        if !metadata.file_type().is_socket() || metadata.uid() != uid {
-            return Err(Error::from(ErrorKind::PermissionDenied));
-        }
-        Ok(Some(endpoint))
+    /// Compute the private Codex endpoint corresponding to a rendezvous alias.
+    /// This provides a cleanup path even if Codex died before publishing the alias.
+    pub fn codex_protected_socket_path(alias: &std::path::Path) -> std::io::Result<PathBuf> {
+        codex::protected_socket_path(alias)
     }
 
     struct CodexStdio {
@@ -2458,10 +2423,13 @@ pub mod native_input {
             path: &std::path::Path,
             window: Option<&azami_plugin::worker::CodexWindowSocket>,
         ) -> std::io::Result<Self> {
-            if let Some(window) = window {
-                codex::verify_window_socket_path(window).await?;
-            }
-            let stream = tokio::net::UnixStream::connect(path).await?;
+            let path = match window {
+                Some(window) => {
+                    std::borrow::Cow::Owned(codex::verify_window_socket_path(window).await?)
+                }
+                None => std::borrow::Cow::Borrowed(path),
+            };
+            let stream = tokio::net::UnixStream::connect(path.as_ref()).await?;
             if stream.peer_cred()?.uid() != nix::unistd::geteuid().as_raw() {
                 return Err(std::io::ErrorKind::PermissionDenied.into());
             }

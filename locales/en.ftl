@@ -1112,7 +1112,7 @@ cli-option-rebind-operator = Recover the coordinator as the Operator who owns th
 cli-option-rebind-command-id = Set the Command ID. With --operator and no TARGET, inspect that ID without writing.
 
 cli-command-agent = Launch an interactive agent in this terminal.
-cli-command-agent-run = Launch Claude Code under Azami in this terminal. Without a verified Worker observation, only local launch is available.
+cli-command-agent-run = Launch Claude Code or Codex under Azami in this terminal. Codex uses a private App Server for this launch.
 cli-error-agent-launch-failed = Azami could not run the managed agent.
 cli-error-managed-restart-pending = This seat has a pending managed restart. Inspect its outcome before giving the seat more work.
 cli-service-managed-restart-reserved = Fresh restart reserved. Inspect this command to follow its progress.

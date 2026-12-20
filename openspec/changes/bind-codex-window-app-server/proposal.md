@@ -22,3 +22,7 @@ Server crash to one window.
 The Herdr provider and Worker change. The Ledger and wire contracts stay
 unchanged. Ordinary terminal seating and the default launch command are
 outside this change.
+
+An opt-in `azami agent run codex` command gives the dedicated listener
+the same lifetime as the terminal launch. It also opens in an ordinary
+terminal. Herdr remains the seating provider for this delivery change.

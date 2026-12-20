@@ -22,3 +22,22 @@ thread agree. The existing Member authority and input checks SHALL apply.
 - **WHEN** the dedicated listener is unavailable or belongs to another process or thread
 - **THEN** the Worker reports non-submission and submits no input through a different listener
 - **AND** if input may already have been sent, it retains the uncertain outcome and reconciles that attempt without another input
+
+### Requirement: Own the lifetime of a dedicated Codex launch
+
+On Unix hosts that support the terminal integration, `azami agent run
+codex` SHALL launch a dedicated local App Server and its foreground TUI.
+The command SHALL use a private listener unique to the launch. It SHALL
+clean up its processes and listener when the TUI exits or either Azami
+launch process is stopped. An ordinary terminal SHALL be sufficient to
+start the command.
+
+#### Scenario: A launch is interrupted before the TUI is ready
+
+- **WHEN** the launcher or guardian exits while the listener is starting
+- **THEN** the surviving owner stops the launched processes and removes the private listener
+
+#### Scenario: The guardian exits while the TUI is open
+
+- **WHEN** the guardian is stopped after the TUI starts
+- **THEN** the launcher stops the process group and restores its terminal

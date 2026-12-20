@@ -12,4 +12,14 @@ The isolated launcher SIGKILL record has SHA-256
 `ad442d67e82eba3ff39bb29022fda76699b63e4bf82267314566e67fdd2e9e4c`.
 The live Herdr foreground client and App Server had the same guardian,
 and both processes and the socket disappeared after launcher death.
-The launcher itself remains a design for the next change.
+That separate-watcher prototype preceded the opt-in command below.
+
+## 3. Opt-in launch and live acceptance
+
+- [x] 3.1 Launch the App Server and TUI together from `azami agent run codex`.
+- [x] 3.2 Verify normal exit, parent loss, guardian loss, and interruption during startup.
+- [x] 3.3 Send Messages through the Server and Worker to real Codex in idle, busy, and interrupted cases.
+- [x] 3.4 Record the launcher process count, footprint, and default-launch integration plan.
+
+See the [launch and delivery record](../../../docs/experiments/worker/codex-window-launch.md)
+for the real macOS results and the retained footprints.

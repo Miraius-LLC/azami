@@ -1,0 +1,97 @@
++++
+date = "2026-12-21"
+topic = "worker"
+trial_kind = "memory"
+title = "Check the dedicated Codex launcher and live Message route"
+status = "Adopted"
+reason = "The opt-in four-process launch cleaned up after either owner died, and isolated Server and Worker Messages reached real Codex."
++++
+
+# Check the dedicated Codex launcher and live Message route
+
+## Preregistration
+
+Use a disposable Codex profile and loopback model with the existing
+dedicated route as the baseline (`b9adad0d`). Compare explicit Unix
+listener behavior on stdin EOF with a launcher that can clean up after
+either owner dies. Check normal exit, interruption before the listener
+binds, and loss of the launcher or guardian with a live TUI. Take
+three per-process physical-footprint and RSS readings while idle.
+Verify the idle, working and post-input App Server crash cases through
+the real Server and Worker. Count original user items in Codex history.
+Timing is descriptive, with no matched production A/A.
+
+## Conditions
+
+The candidate adds `azami agent run codex` in
+[`managed_codex.rs`](../../../apps/azami/src/managed_codex.rs) and resolves
+the protected Codex alias in
+[`native_input/codex.rs`](../../../apps/worker/src/delivery/native_input/codex.rs).
+An arm64 Apple M5 Pro host ran macOS 27.3 and Codex 0.179.0 with Herdr 0.9.5
+for routing. The launcher tests used a plain PTY. Test processes used
+disposable profiles. The real Server and Worker used a loopback SQLite
+fixture, and Codex used a loopback mock Responses service. No real model
+calls ran. One-minute load was about 21 on the shared host. CPU placement
+and other users' workloads were uncontrolled. Machine dependence is
+undetermined.
+
+## Results
+
+| Case | Time from seated send | History evidence |
+| --- | ---: | --- |
+| First idle after seating | 4,775.708 ms to first visible item | One input |
+| Following idle Message | 335.424 ms to first visible item | One input |
+| Working, with a 500 ms controlled tool hold | 704.191 ms to first visible item | One input in the original turn |
+| App Server stopped before the mock model replied | 218.018 ms to model request containing the input | One interrupted input after resuming the same thread |
+
+A preliminary live run exposed Codex's protected socket alias. The
+original Worker accepted regular Unix sockets and rejected the real alias.
+After using the existing Codex alias rules and retaining the connected
+peer check, the real Worker delivered to the running TUI. Earlier fixture
+attempts also used the wrong PTY device path, an incompatible sender role
+or a restart command typed before terminal input modes were restored.
+Those runs are excluded from the table. The crash control stopped the
+server after the input appeared in the model request, while the mock
+response was blocked. It does not measure loss before admission. The
+final run used the installed hook's real Worker receipt address. All
+four recipient rows recorded start and handoff once. The earlier
+history-only run took 4,719.489 ms on the first idle Message, 200.290 ms
+on the following idle Message, 604.480 ms during a tool, and 638.606 ms
+to the blocked model request in the crash case. The first idle delay
+was observed twice. The experiment did not isolate its source.
+
+Closing stdin on a standalone Unix App Server left the listener alive.
+The opt-in command reduced the earlier prototype's five processes to four
+by moving the EOF watcher into the guardian's event loop. In the final
+idle readings, the Azami launcher and guardian used 9.329 and 3.266 MiB
+of physical footprint respectively, totaling 12.595 MiB in all three
+samples. Summed RSS was 27.891 MiB. These are the two Azami processes only.
+The App Server and TUI are additional. Normal exit, launcher SIGKILL and
+guardian SIGKILL each removed both children, the rendezvous alias and the
+protected socket and lock. Both kill cases also passed while the App
+Server was held before bind.
+
+[Selected evidence](codex-window-launch.jsonl) retains the numeric samples
+and launcher outcomes. Original journal digests are
+`3cae40d6f28551d5e61bfb1bfe6d0103204482e18fcfb9b0beb3edac8e5ed3ea`
+for the history-only run,
+`1e0bfb28839b30d6c5266c37b0625c87ba9c62b230129780bb2404cf577a68c9`
+for live delivery with Worker receipts, and
+`0c0e3c60e0c65a53807d00226478d694b489590189b13b3af66d7601793563b1`
+for lifecycle and memory. The fixture processes were stopped.
+
+## Decision
+
+Use the four-process launcher for opt-in use. A single launcher relying
+on stdin EOF would leave this Codex listener running, and cleanup on the
+next launch would allow it to remain until a user reopened a terminal.
+Do not opt current shell launches in automatically. The current routing
+support uses Herdr observation. Launch itself also works without Herdr.
+
+## Revisit conditions
+
+Before default rollout, repeat the live fixture on Linux. Include a
+matched cold and warm delivery series and measure whether one can reduce
+launcher overhead without losing cleanup after the launcher or guardian
+dies. Keep the original two interruption controls and count surviving
+processes and protected socket files.

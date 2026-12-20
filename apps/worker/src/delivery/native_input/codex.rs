@@ -15,9 +15,59 @@ use tokio_tungstenite::{
 use super::until;
 use crate::diagnostics::{Priority, emit};
 
+pub(super) fn protected_socket_path(alias: &Path) -> std::io::Result<std::path::PathBuf> {
+    use sha2::{Digest as _, Sha256};
+    use std::{io::ErrorKind, os::unix::ffi::OsStrExt as _};
+
+    let directory = alias.parent().ok_or(ErrorKind::InvalidInput)?;
+    let name = alias.file_name().ok_or(ErrorKind::InvalidInput)?;
+    let alias = directory.canonicalize()?.join(name);
+    let hash = Sha256::digest(alias.as_os_str().as_bytes());
+    let uid = nix::unistd::geteuid().as_raw();
+    Ok(Path::new("/tmp")
+        .canonicalize()?
+        .join(format!("codex-daemon-{uid}/{}", hex::encode(hash))))
+}
+
+pub(super) async fn resolve_protected_alias(
+    alias: &Path,
+) -> std::io::Result<Option<std::path::PathBuf>> {
+    use std::{
+        io::ErrorKind,
+        os::unix::fs::{FileTypeExt as _, MetadataExt as _},
+    };
+    let target = match tokio::fs::read_link(alias).await {
+        Ok(path) => path,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    let endpoint = protected_socket_path(alias)?;
+    if target != endpoint {
+        return Err(ErrorKind::PermissionDenied.into());
+    }
+    let parent = endpoint.parent().ok_or(ErrorKind::InvalidInput)?;
+    let metadata = match tokio::fs::symlink_metadata(parent).await {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    let uid = nix::unistd::geteuid().as_raw();
+    if !metadata.is_dir() || metadata.uid() != uid || metadata.mode() & 0o777 != 0o700 {
+        return Err(ErrorKind::PermissionDenied.into());
+    }
+    match tokio::fs::symlink_metadata(&endpoint).await {
+        Ok(metadata) if metadata.file_type().is_socket() && metadata.uid() == uid => {
+            Ok(Some(endpoint))
+        }
+        Ok(_) => Err(ErrorKind::PermissionDenied.into()),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
 pub(super) async fn verify_window_socket_path(
     window: &azami_plugin::worker::CodexWindowSocket,
-) -> std::io::Result<()> {
+) -> std::io::Result<std::path::PathBuf> {
     use std::{
         io::ErrorKind,
         os::unix::fs::{FileTypeExt as _, MetadataExt as _},
@@ -25,17 +75,23 @@ pub(super) async fn verify_window_socket_path(
     let uid = nix::unistd::geteuid().as_raw();
     let parent = window.path.parent().ok_or(ErrorKind::InvalidInput)?;
     let directory = tokio::fs::symlink_metadata(parent).await?;
-    let socket = tokio::fs::symlink_metadata(&window.path).await?;
     if !window.path.is_absolute()
         || !directory.is_dir()
         || directory.uid() != uid
         || directory.mode() & 0o777 != 0o700
-        || !socket.file_type().is_socket()
-        || socket.uid() != uid
     {
         return Err(ErrorKind::PermissionDenied.into());
     }
-    Ok(())
+    let socket = tokio::fs::symlink_metadata(&window.path).await?;
+    if socket.file_type().is_symlink() {
+        return resolve_protected_alias(&window.path)
+            .await?
+            .ok_or_else(|| ErrorKind::NotFound.into());
+    }
+    if !socket.file_type().is_socket() || socket.uid() != uid {
+        return Err(ErrorKind::PermissionDenied.into());
+    }
+    Ok(window.path.clone())
 }
 
 pub(super) fn verify_window_peer(
@@ -441,4 +497,28 @@ pub(super) fn record_queue_reply(reply: Option<Value>, delivery: &str) -> QueueR
     } else {
         QueueReply::Uncertain
     }
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn a_dedicated_alias_does_not_redirect_to_another_owned_socket() {
+    use azami_plugin::worker::CodexWindowSocket;
+    use std::num::NonZeroU64;
+    use std::os::unix::fs::{PermissionsExt as _, symlink};
+
+    let directory = tempfile::tempdir_in("/tmp").unwrap();
+    std::fs::set_permissions(directory.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    let path = directory.path().join("app.sock");
+    let other = directory.path().join("other.sock");
+    let _unused = std::os::unix::net::UnixListener::bind(&other).unwrap();
+    symlink(other, &path).unwrap();
+    let hint = CodexWindowSocket {
+        path,
+        client: (1, NonZeroU64::MIN),
+        launcher: (1, NonZeroU64::MIN),
+    };
+    assert_eq!(
+        verify_window_socket_path(&hint).await.unwrap_err().kind(),
+        std::io::ErrorKind::PermissionDenied,
+    );
 }

@@ -26,16 +26,9 @@ the verified window, and preserve the current seat authority.
   non-submission through the existing outcome path. After possible input,
   only reconcile the original attempt. A replacement connection must
   establish the destination again.
-- Keep one command by providing the launcher with Azami in a later change.
-  A private directory for each invocation prevents collisions. A guardian
-  starts the TUI and App Server as siblings. An EOF watcher observes a
-  pipe whose write end exists only in the outer launcher. On launcher loss
-  it signals the guardian, which stops and reaps its children and removes
-  their socket. The isolated macOS fixture killed the outer launcher with
-  SIGKILL after the real TUI was ready and observed both children exit
-  and the socket disappear. Keep the current dotfiles command unchanged.
-  The next launch change should also test interruption during startup and
-  guardian failure, and choose the appropriate platform cleanup primitive.
+- Use the opt-in command to keep the launcher and guardian separate.
+  The guardian reads the owner's stream itself so cleanup needs no
+  separate EOF watcher. The default shell command remains unchanged.
 
 ## Risks / Trade-offs
 
@@ -43,3 +36,14 @@ the verified window, and preserve the current seat authority.
   windows in the local fixture. Keep one App Server per opted-in window.
 - Only the live foreground pane can identify a dedicated launch.
   During observation transitions, use existing deferral handling.
+
+## Foreground launch command
+
+Use `azami agent run codex -- <arguments>` in a foreground terminal. The
+outer Azami process gives the terminal to a private guardian process
+group. The guardian starts the App Server and TUI as siblings and watches
+the parent's control stream itself. The launcher waits for guardian
+termination without reaping its process group leader, so it can stop its
+own group if the guardian dies. Either surviving Azami process can remove
+the private socket. The dotfiles wrapper can call the opt-in command
+later while preserving the user's arguments.

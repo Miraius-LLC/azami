@@ -40,9 +40,9 @@ const FRAME_BUDGET: Duration = Duration::from_millis(500);
 pub enum LaunchError {
     #[error("Run this command from the foreground of an interactive terminal.")]
     ForegroundRequired,
-    #[error("The managed Claude launch or terminal operation failed: {0}")]
+    #[error("The managed agent launch or terminal operation failed: {0}")]
     Io(#[from] io::Error),
-    #[error("The managed Claude terminal operation failed: {0}")]
+    #[error("The managed agent terminal operation failed: {0}")]
     Terminal(#[from] rustix::io::Errno),
 }
 
@@ -125,7 +125,7 @@ fn report_start() -> io::Result<()> {
     })
 }
 
-struct Terminal {
+pub(crate) struct Terminal {
     tty: File,
     owner: Pid,
     original: Termios,
@@ -133,7 +133,7 @@ struct Terminal {
 }
 
 impl Terminal {
-    fn foreground() -> Result<Self, LaunchError> {
+    pub(crate) fn foreground() -> Result<Self, LaunchError> {
         let tty = OpenOptions::new()
             .read(true)
             .write(true)
@@ -158,7 +158,11 @@ impl Terminal {
         })
     }
 
-    fn restore(&self) -> Result<(), LaunchError> {
+    pub(crate) fn give_foreground_to(&self, group: Pid) -> Result<(), LaunchError> {
+        Ok(tcsetpgrp(&self.tty, group)?)
+    }
+
+    pub(crate) fn restore(&self) -> Result<(), LaunchError> {
         // Only this synchronous section runs with SIGTTOU blocked. The
         // waiting parent is a background process group until it reclaims TTY.
         let mut blocked = SigSet::empty();
@@ -220,10 +224,10 @@ impl Launch {
             .and_then(|pid| i32::try_from(pid).ok())
             .and_then(Pid::from_raw)
             .ok_or_else(|| io::Error::other("Claude child has no process group"))?;
-        if let Err(error) = tcsetpgrp(&terminal.tty, group) {
+        if let Err(error) = terminal.give_foreground_to(group) {
             // The helper cannot exec Claude before it has foreground control.
             let _ = child.wait().await;
-            return Err(error.into());
+            return Err(error);
         }
         Ok(Self {
             child,
