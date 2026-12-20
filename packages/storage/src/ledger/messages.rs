@@ -49,7 +49,9 @@ pub(super) mod direct;
 #[cfg(test)]
 pub(crate) mod tests;
 pub use announcements::{AnnouncementReceipt, AnnouncementRecipient, AnnouncementScope};
-pub use direct::DirectMessage;
+pub use direct::{
+    DirectDeliveryDecodeError, DirectMessage, MalformedDirectDelivery, WaitingDirectMessages,
+};
 
 /// Private correspondence failures. None includes submitted text or credentials.
 #[derive(Debug, Error, PartialEq, Eq)]

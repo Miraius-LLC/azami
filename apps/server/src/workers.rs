@@ -146,6 +146,7 @@ pub(crate) struct WorkerTransport {
     before_message_observation_recheck: Mutex<Option<fn(&WorkerConnections)>>,
     #[cfg(test)]
     fail_next_direct_claim: Arc<std::sync::atomic::AtomicBool>,
+    direct_dispatch: Arc<direct_delivery::DirectDispatchState>,
     managed_launches: Mutex<managed_restart::ManagedLaunches>,
     lifetimes: ServerCredentialLifetimes,
     delivery_input_timing: DeliveryInputTiming,
@@ -176,6 +177,7 @@ impl WorkerTransport {
             before_message_observation_recheck: Mutex::default(),
             #[cfg(test)]
             fail_next_direct_claim: Arc::default(),
+            direct_dispatch: Arc::default(),
             managed_launches: Mutex::default(),
             lifetimes,
             delivery_input_timing: DeliveryInputTiming::default(),

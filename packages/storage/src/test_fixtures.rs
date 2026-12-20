@@ -51,6 +51,66 @@ use crate::{
     ledger::{LedgerConnection, append_worker_event_in_write, read_run_events_through},
 };
 
+/// Create the direct-delivery fault fixture in its own PostgreSQL schema.
+///
+/// # Panics
+/// Panics if the disposable database is missing or the schema cannot be created.
+pub async fn direct_delivery_fault_fixture_url() -> String {
+    use sqlx::Connection as _;
+
+    let url = crate::test_postgres_url("AZAMI_TEST_POSTGRES_URL")
+        .expect("a disposable PostgreSQL test database");
+    let mut connection = sqlx::PgConnection::connect(&url)
+        .await
+        .expect("connect to the fixture database");
+    sqlx::query("CREATE SCHEMA azami_direct_delivery_fault_fixture")
+        .execute(&mut connection)
+        .await
+        .expect("create the fixture schema");
+    let mut url = url::Url::parse(&url).expect("validated fixture URL");
+    url.query_pairs_mut().append_pair(
+        "options",
+        "-csearch_path=azami_direct_delivery_fault_fixture",
+    );
+    url.into()
+}
+
+/// Replace the body of a fixture Message with invalid UTF-8.
+///
+/// # Errors
+/// Returns an error if exactly one fixture body cannot be updated.
+pub async fn corrupt_fixture_message_body(
+    storage: &Storage,
+    delivery: &str,
+) -> Result<(), LedgerError> {
+    let mut tx = storage.begin_ledger_write().await?;
+    let sql = "UPDATE azami_message_bodies SET body = $2 WHERE sequence =
+               (SELECT message_sequence FROM azami_direct_deliveries WHERE delivery_id = $1)";
+    let invalid = [0xff_u8];
+    let result = match tx.connection() {
+        LedgerConnection::Sqlite(conn) => sqlx::query(sql)
+            .bind(delivery)
+            .bind(&invalid[..])
+            .execute(conn)
+            .await
+            .map(|result| result.rows_affected()),
+        LedgerConnection::Postgres(conn) => sqlx::query(sql)
+            .bind(delivery)
+            .bind(&invalid[..])
+            .execute(conn)
+            .await
+            .map(|result| result.rows_affected()),
+    };
+    let result = result.map_err(|_| LedgerError::Write).and_then(|rows| {
+        if rows == 1 {
+            Ok(())
+        } else {
+            Err(LedgerError::InvalidEvent)
+        }
+    });
+    tx.finish(result).await
+}
+
 /// Expire a fixture reference and return its Command ID after the production sweep.
 ///
 /// # Errors

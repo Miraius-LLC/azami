@@ -18,17 +18,29 @@ use sha2::Sha256;
 
 #[tokio::test]
 async fn sqlite_direct_delivery_uses_committed_messages_and_waiting_outcomes() {
-    direct_delivery("sqlite://:memory:").await;
+    direct_delivery("sqlite://:memory:", false).await;
 }
 
 #[tokio::test]
 #[ignore = "requires the disposable PostgreSQL service supplied by CI"]
 async fn postgres_direct_delivery_uses_committed_messages_and_waiting_outcomes() {
     let url = azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_URL").unwrap();
-    direct_delivery(&url).await;
+    direct_delivery(&url, false).await;
 }
 
-async fn direct_delivery(url: &str) {
+#[tokio::test]
+async fn sqlite_direct_delivery_isolates_broken_rows_and_retries_seats_once() {
+    direct_delivery("sqlite://:memory:", true).await;
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable PostgreSQL service supplied by CI"]
+async fn postgres_direct_delivery_isolates_broken_rows_and_retries_seats_once() {
+    let url = azami_storage::test_fixtures::direct_delivery_fault_fixture_url().await;
+    direct_delivery(&url, true).await;
+}
+
+async fn direct_delivery(url: &str, failures: bool) {
     let fixture = Fixture::with_database(url).await;
     for team in ["a", "run:b", "run:c", "run:legacy"] {
         fixture.seed(team, "owner").await;
@@ -284,6 +296,119 @@ async fn direct_delivery(url: &str) {
 
     let mut first = connect("generation");
     observe("generation", 1, "run:b", "run:b", "recipient-window").await;
+    if failures {
+        use std::{collections::HashSet, sync::atomic::Ordering};
+
+        let transport = &fixture.transport;
+        let retry_gate = transport.direct_dispatch.seat_retry_gate.lock().await;
+        transport
+            .direct_dispatch
+            .fail_seat
+            .store(true, Ordering::Relaxed);
+        let broken = send("run:c", "Broken Message").await;
+        let broken = format!("delivery:{broken}");
+        azami_storage::test_fixtures::corrupt_fixture_message_body(&transport.storage, &broken)
+            .await
+            .unwrap();
+        let mut waiting = HashSet::new();
+        for index in 0..10 {
+            waiting.insert(send("run:b", &format!("Waiting Message {index}")).await);
+        }
+        assert_eq!(
+            transport
+                .direct_dispatch
+                .pending_recipients
+                .lock()
+                .unwrap()
+                .len(),
+            2
+        );
+        drop(retry_gate);
+        // Keep seat lookup unavailable so recovery has to dispatch both windows
+        // through the Node's subscription.
+        while !waiting.is_empty() {
+            let delivery = next(&mut first).await;
+            assert!(waiting.remove(&delivery.message.message_id));
+        }
+        transport.push_direct_node("node", None).await;
+        assert!(
+            transport
+                .direct_dispatch
+                .pending_recipients
+                .lock()
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            *transport.direct_dispatch.logged_malformed.lock().unwrap(),
+            HashSet::from([broken.clone()])
+        );
+        let waiting = transport
+            .storage
+            .waiting_direct_messages_for_window("node", None, None)
+            .await
+            .unwrap();
+        assert_eq!(waiting.malformed[0].delivery_id, broken);
+        let retry = transport
+            .connections
+            .direct_retry("node", "generation")
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(1), async {
+            while retry.load(Ordering::Acquire) != 0 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("a malformed row must not keep the Node retry running");
+        transport.connections.disconnect("node", "generation");
+        transport.connections.connect(
+            "bystander",
+            "other-generation",
+            WorkerResources::default(),
+            vec![WORKER_DIRECT_DELIVERY_CAPABILITY.into()],
+        );
+        let _bystander = transport
+            .connections
+            .subscribe("bystander", "other-generation")
+            .unwrap();
+        let retry_gate = transport.direct_dispatch.seat_retry_gate.lock().await;
+        let recipient = azami_formation::message::MessageEndpoint {
+            team: RunId("run:b".into()),
+            member: MemberId("leader".into()),
+        };
+        assert_eq!(
+            transport
+                .storage
+                .direct_message_seat(&recipient)
+                .await
+                .unwrap(),
+            Some(("node".into(), "run:b".into()))
+        );
+        transport.push_direct_to(&recipient).await;
+        let pending = &transport.direct_dispatch.pending_recipients;
+        assert_eq!(pending.lock().unwrap().len(), 1);
+        transport
+            .direct_dispatch
+            .fail_seat
+            .store(false, Ordering::Relaxed);
+        drop(retry_gate);
+        tokio::time::timeout(Duration::from_secs(1), async {
+            while !pending.lock().unwrap().is_empty() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("a disconnected recipient must release the seat retry");
+        assert_eq!(
+            transport
+                .connections
+                .direct_retry("bystander", "other-generation")
+                .unwrap()
+                .load(Ordering::Acquire),
+            0
+        );
+        return;
+    }
     observe(
         "generation",
         2,
