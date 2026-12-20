@@ -94,8 +94,9 @@ matching server before restarting Workers or resuming CLI sessions.
 ### Convert the parent/child Worker once
 
 For the one-time conversion from a parent/child service, `azami worker
-install` leaves the running service alone and reports the need for a
-planned restart. Choose a quiet interval and let active input and
+install` leaves the running service active. It reports the need for a
+planned restart when it can confirm that the selected build differs.
+For the conversion, choose a quiet interval and let active input and
 accepted Receipts finish. Then run `azami worker restart` and verify the
 same Node and a single service PID. The existing registration, hook path
 and spool are reused. New hooks can be interrupted during this planned

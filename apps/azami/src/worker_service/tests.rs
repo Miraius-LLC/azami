@@ -1128,7 +1128,7 @@ async fn missing_pid_never_allows_restart_or_uninstall_without_stopped_evidence(
 
 #[tokio::test]
 async fn worker_install_uses_known_build_differences_for_restart_guidance() {
-    let (_temp, paths, plan) = fixture();
+    let (_temp, paths, _) = fixture();
     let manager = FakeManager::default();
     let mut status = describe_registration(&paths, &manager, false)
         .await
