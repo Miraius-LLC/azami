@@ -516,6 +516,7 @@ const PATHS: &[&str] = &[
     PREPARE_ENTRY,
     EXECUTE_ENTRY,
     "WorkerService/DiscoverMemberSeats",
+    "WorkerService/RecordDeliveryReceipt",
     REPORT_DEFERRAL,
     PREPARE_CREDENTIAL,
     EXCHANGE_CREDENTIAL,
@@ -7714,12 +7715,19 @@ async fn current_worker_delivers_on_the_previous_server() {
 async fn joined_worker_and_server_deliver_to_native_claude_and_codex() {
     let current = Path::new(CURRENT);
     let body = "The joined Worker sent the whole body on the native route.";
-    for (provider, route) in [("claude", "session_socket"), ("codex", "session_queue")] {
-        let mut fixture = Fixture::start(current, false).await;
+    for (provider, route, lose_reply) in [
+        ("claude", "session_socket", false),
+        ("codex", "session_queue", false),
+        ("codex", "session_queue", true),
+    ] {
+        let mut fixture = Fixture::start_with_database(current, false, None, lose_reply).await;
         let root = fixture.directory.path();
         let log = root.join("native-delivery-server.log");
         let capture = root.join("home/native-input");
         std::fs::write(root.join("native-delivery-windows"), b"").unwrap();
+        if lose_reply {
+            std::fs::write(root.join("home/lose-native-reply"), b"").unwrap();
+        }
         std::fs::write(&log, b"").unwrap();
         fixture.restart(current).await;
 
@@ -7742,6 +7750,44 @@ async fn joined_worker_and_server_deliver_to_native_claude_and_codex() {
         let (mut fixture, mut worker, herdr) = seat_fixture(fixture, current, herdr).await;
         send_fixture_direct_message(&fixture, current, body).await;
         await_fixture_native_input(&capture, body).await;
+        if lose_reply {
+            let root = fixture.directory.path();
+            let input = std::fs::read_to_string(&capture).unwrap();
+            let queue: serde_json::Value =
+                serde_json::from_str(input.lines().next().unwrap()).unwrap();
+            let codex_home = root.join("home/.codex");
+            std::fs::create_dir(&codex_home).unwrap();
+            let hook = serde_json::json!({
+                "hook_event_name": "UserPromptSubmit",
+                "session_id": queue["params"]["threadId"],
+                "turn_id": "started-turn",
+                "prompt": queue["params"]["input"][0]["text"],
+            });
+            let mut process = fixture_command(root, current)
+                .args(["hook-receipt", "--worker-socket"])
+                .arg(root.join("runtime/azami-hooks/receipt.sock"))
+                .arg("--codex-home")
+                .arg(codex_home)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .kill_on_drop(true)
+                .spawn()
+                .unwrap();
+            process
+                .stdin
+                .take()
+                .unwrap()
+                .write_all(hook.to_string().as_bytes())
+                .await
+                .unwrap();
+            let output = process.wait_with_output().await.unwrap();
+            assert!(
+                output.status.success() && output.stderr.is_empty(),
+                "{output:?}"
+            );
+            std::fs::write(root.join("home/drop-native-reply"), b"").unwrap();
+        }
         timeout(Duration::from_secs(10), async {
             loop {
                 let logs = std::fs::read_to_string(&log).unwrap();
@@ -7750,9 +7796,13 @@ async fn joined_worker_and_server_deliver_to_native_claude_and_codex() {
                     .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
                     .any(|entry| {
                         let fields = &entry["fields"];
-                        fields["event"] == "direct_delivery_outcome"
-                            && fields["route"] == route
-                            && fields["handed_off"] == true
+                        if lose_reply {
+                            fields["event"] == "direct_delivery_started"
+                        } else {
+                            fields["event"] == "direct_delivery_outcome"
+                                && fields["route"] == route
+                                && fields["handed_off"] == true
+                        }
                     })
                 {
                     break;
@@ -7768,6 +7818,23 @@ async fn joined_worker_and_server_deliver_to_native_claude_and_codex() {
             )
         });
         stop(&mut worker).await;
+        if lose_reply {
+            assert_eq!(
+                std::fs::read_to_string(&capture).unwrap().lines().count(),
+                1
+            );
+            assert_eq!(
+                fixture
+                    .trace
+                    .as_ref()
+                    .unwrap()
+                    .take()
+                    .into_iter()
+                    .filter(|path| *path == "WorkerService/RecordDeliveryReceipt")
+                    .count(),
+                1
+            );
+        }
         if let Some(peer) = &mut native {
             peer.process.kill().await.unwrap();
         }
@@ -7820,7 +7887,11 @@ case "$*" in
     case "$initialized" in *'"method":"initialized"'*) ;; *) exit 1 ;; esac
     IFS= read -r queue
     case "$queue" in *'"method":"thread/queue/add"'*'"threadId":"6e688cde-8d18-440c-9a85-b77809b99a24"'*) ;; *) exit 1 ;; esac
-    printf '%s\n' "$queue" > "$HOME/native-input"
+    printf '%s\n' "$queue" >> "$HOME/native-input"
+    if [ -f "$HOME/lose-native-reply" ]; then
+      while [ ! -f "$HOME/drop-native-reply" ]; do /bin/sleep 0.01; done
+      exit 0
+    fi
     printf '%s\n' '{"id":2,"result":{}}'
     ;;
   *) exit 1 ;;

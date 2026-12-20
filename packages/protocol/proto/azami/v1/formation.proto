@@ -95,7 +95,7 @@ service WorkerService {
   rpc ReportManagedClaude(ReportManagedClaudeRequest) returns (ManagedRestartStatus);
 }
 
-// Outcomes for Workers that advertise worker.direct-delivery-window.
+// Outcomes for Workers that advertise worker.direct-delivery-window-v2.
 service DirectDeliveryService {
   rpc ReportDirectDeliveryOutcome(ReportDirectDeliveryOutcomeRequest) returns (ReportDirectDeliveryOutcomeResponse);
 }
@@ -118,6 +118,7 @@ enum DirectDeliveryOutcome {
   DIRECT_DELIVERY_OUTCOME_UNSPECIFIED = 0;
   DIRECT_DELIVERY_OUTCOME_HANDED_OFF = 1;
   DIRECT_DELIVERY_OUTCOME_NOT_HANDED_OFF = 2;
+  DIRECT_DELIVERY_OUTCOME_INPUT_UNKNOWN = 3;
 }
 
 enum DirectDeliveryRoute {
@@ -219,6 +220,7 @@ message TeamMessageReceipt {
   int64 accepted_unix_ms = 6;
   string notice_state = 7;
   optional string notice_reason = 8;
+  optional string delivery_stage = 9;
   bool operator_sender = 20;
 }
 
@@ -232,6 +234,7 @@ message CoordinatorAnnouncementRecipient {
   string member_id = 2;
   string notice_state = 3;
   optional string notice_reason = 4;
+  optional string delivery_stage = 5;
 }
 
 message TeamMessagePending { uint64 remaining_ms = 1; }
@@ -657,6 +660,8 @@ enum DeliveryAction {
   // Submit the whole body to pane_id and report one direct outcome.
   // The current conversation in the pane receives it. No Bind or Begin is needed.
   DELIVERY_ACTION_DIRECT_HAND_OFF = 5;
+  // Stop any pending input from the identified direct offer.
+  DELIVERY_ACTION_WITHDRAW_DIRECT = 6;
 }
 
 // A server-managed handoff of an Assignment Message to an existing pane.
@@ -701,6 +706,8 @@ message Delivery {
 
   // Required for direct handoff. The Worker checks the live window before input.
   optional string window_id = 15;
+  // The same Delivery may already have reached the recipient.
+  bool retransmission = 16;
 }
 
 // Historical offers default to work. Unknown purposes never authorize input.

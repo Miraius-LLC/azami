@@ -15,6 +15,12 @@ its stored body expires.
 - **THEN** the recipient's conversation receives the whole body without reading the Server
 - **AND** one outcome is recorded after the item itself
 
+#### Scenario: An older Worker already received an offer
+
+- **WHEN** the Server has reserved an offer on the previous route
+- **THEN** the same delivery stays on that route after the Worker is replaced
+- **AND** an offer on the direct route excludes a later reservation on the previous route
+
 #### Scenario: Send while other items are waiting
 
 - **WHEN** another window cannot receive its item
@@ -48,6 +54,12 @@ the text into the window. The terminal plugin SHALL contain the whole fallback.
 - **AND** the Message stays waiting and the sender receives one reason
 - **AND** a later confirmed placement can redirect the Message to the new window
 
+#### Scenario: A seat moves while input is queued
+
+- **WHEN** the Server commits a move to a different window
+- **THEN** it withdraws the pending offer from the original Worker
+- **AND** the Worker checks the withdrawal locally before writing input
+
 #### Scenario: An existing seat has no window identity
 
 - **WHEN** a window reports the conversation recorded on the seat
@@ -69,4 +81,12 @@ told once with the reason.
 
 - **WHEN** the Worker disconnects before reporting an outcome
 - **THEN** the Server sends the item again after the Worker returns
-- **AND** both inputs carry the same delivery reference
+- **AND** both inputs use the same delivery ID
+- **AND** retries on the same Codex thread use the same client message ID
+
+#### Scenario: Handoff and turn start are separate evidence
+
+- **WHEN** the native route accepts input
+- **THEN** the Message is marked handed off to the window
+- **AND** the status is marked started only after a matching prompt hook
+- **AND** the hook can resolve a recorded offer after the Worker reconnects

@@ -312,6 +312,7 @@ impl WorkerTransport {
     fn notice_code(&self, notice: &MessageNotice) -> &'static str {
         match notice {
             MessageNotice::State(code) => code,
+            MessageNotice::Direct { compatibility, .. } => compatibility,
             MessageNotice::Pending {
                 codex_thread_missing: true,
                 ..
@@ -344,8 +345,9 @@ impl WorkerTransport {
 
     fn wire_write_receipt(&self, write: MessageWriteReceipt) -> TeamMessageReceipt {
         let mut receipt = wire_receipt(write.receipt);
-        (receipt.notice_state, receipt.notice_reason) =
-            notice_fields(self.notice_code(&write.notice));
+        let code = self.notice_code(&write.notice);
+        (receipt.notice_state, receipt.notice_reason) = notice_fields(code);
+        receipt.delivery_stage = Some(delivery_stage(&write.notice, code).into());
         receipt
     }
 
@@ -377,19 +379,36 @@ impl WorkerTransport {
                 .recipients
                 .into_iter()
                 .map(|recipient| {
-                    let (notice_state, notice_reason) =
-                        notice_fields(self.notice_code(&recipient.notice));
+                    let code = self.notice_code(&recipient.notice);
+                    let (notice_state, notice_reason) = notice_fields(code);
                     CoordinatorAnnouncementRecipient {
                         team_id: recipient.endpoint.team.0,
                         member_id: recipient.endpoint.member.0,
                         notice_state,
                         notice_reason,
+                        delivery_stage: Some(delivery_stage(&recipient.notice, code).into()),
                         ..Default::default()
                     }
                 })
                 .collect(),
             ..Default::default()
         }))
+    }
+}
+
+fn delivery_stage(notice: &MessageNotice, code: &str) -> &'static str {
+    if let MessageNotice::Direct { stage, .. } = notice {
+        return stage;
+    }
+    match code {
+        "received" => "handed_off",
+        "turn_started" => "started",
+        "pending"
+        | "retrying"
+        | "retrying_codex_thread_missing"
+        | "binding_changed"
+        | "observation_unavailable" => "waiting",
+        _ => "unknown",
     }
 }
 

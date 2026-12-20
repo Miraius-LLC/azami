@@ -1733,6 +1733,33 @@ impl WorkerService for WorkerTransport {
                     "delivery_receipt_evidence_invalid",
                 ));
             }
+            match self
+                .storage
+                .record_direct_start(
+                    &reference_digest,
+                    &node,
+                    &hook.session_id,
+                    (origin, &digest),
+                )
+                .await
+            {
+                Ok(Some(delivery)) => {
+                    self.connections
+                        .withdraw_direct_where(|id, _, _, _, _| id == delivery);
+                    tracing::info!(event = "direct_delivery_started", delivery_id = %delivery);
+                    return Response::ok(RecordDeliveryReceiptResponse {
+                        event_id: format!("direct-started:{delivery}"),
+                        ..Default::default()
+                    });
+                }
+                Ok(None) => {}
+                Err(azami_storage::messages::MessageError::Source) => {
+                    return Err(ConnectError::failed_precondition(
+                        "delivery_receipt_evidence_invalid",
+                    ));
+                }
+                Err(error) => return Err(team_messages::message_error(error)),
+            }
             self.storage
                 .delivery_for_reference(&reference_digest)
                 .await

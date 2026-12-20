@@ -204,6 +204,7 @@ impl WorkerTransport {
             )
             .await
             .map_err(rebind_error)?;
+        self.withdraw_moved_direct_offers(&team).await;
         self.push_direct_node(&destination.node_id, Some(&destination.pane_id))
             .await;
         rebind_result(outcome, &member)

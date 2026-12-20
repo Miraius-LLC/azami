@@ -1101,6 +1101,7 @@ async fn apply_seating_plan(
         other => command_error(other),
     })?;
     if let Ok(transport) = crate::workers_for_member(context.extensions()) {
+        transport.withdraw_moved_direct_offers(&run).await;
         futures_util::future::join_all(plan.targets.iter().map(|(binding, _)| {
             transport.push_direct_node(&binding.node_id, Some(&binding.pane_id))
         }))
@@ -1308,7 +1309,13 @@ async fn end_run(
     request: EndRunRequest,
 ) -> ServiceResult<EndRunResponse> {
     let principal = require_run_operator(hashes, &context).await?;
-    end_run_with_authority(lifecycle, &principal, request, None).await
+    let response = end_run_with_authority(lifecycle, &principal, request, None).await?;
+    if let Ok(transport) = crate::workers_for_member(context.extensions()) {
+        transport
+            .withdraw_moved_direct_offers(&RunId(response.body.run_id.clone()))
+            .await;
+    }
+    Ok(response)
 }
 
 pub(crate) async fn end_run_with_authority(

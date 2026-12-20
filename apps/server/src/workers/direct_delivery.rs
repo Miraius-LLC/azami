@@ -10,6 +10,34 @@ use azami_storage::messages::DirectMessage;
 use sha2::{Digest as _, Sha256};
 
 impl WorkerTransport {
+    pub(crate) async fn withdraw_moved_direct_offers(&self, team: &RunId) {
+        // Do not miss an offer that selected the old seat while its write
+        // was committing. Dispatch and withdrawal use the same gates.
+        let gates = self.connections.direct_dispatch_gates();
+        if gates.is_empty() {
+            return;
+        }
+        let mut guards = Vec::with_capacity(gates.len());
+        for gate in gates {
+            guards.push(gate.lock_owned().await);
+        }
+        match self.storage.direct_seats_for_team(team).await {
+            Ok(seats) => self
+                .connections
+                .withdraw_direct_where(|_, node, run, member, pane| {
+                    run == team.0
+                        && !seats
+                            .get(member)
+                            .is_some_and(|(current_node, current_pane)| {
+                                current_node == node && current_pane == pane
+                            })
+                }),
+            Err(error) => {
+                tracing::warn!(%error, "Could not withdraw direct offers for changed seats")
+            }
+        }
+    }
+
     pub(crate) async fn push_direct_to(&self, recipient: &MessageEndpoint) {
         match self.storage.direct_message_seat(recipient).await {
             Ok(Some((node, pane))) => self.push_direct_node(&node, Some(&pane)).await,
@@ -66,12 +94,40 @@ impl WorkerTransport {
             let mut matching = windows
                 .iter()
                 .filter(|(_, pane)| pane.window_id.as_deref() == Some(window));
-            if let Some((pane, _)) = matching.next()
+            if let Some((pane, observation)) = matching.next()
                 && matching.next().is_none()
             {
+                let Some(session) = observation.session.as_deref() else {
+                    continue;
+                };
+                if !self.connections.needs_direct_offer(
+                    node,
+                    &generation,
+                    &message.delivery_id,
+                    pane,
+                    window,
+                ) {
+                    continue;
+                }
+                let reference = preferred_reference(&message);
+                let (reference, retransmission) = match self
+                    .storage
+                    .claim_direct_offer(&message.delivery_id, node, window, session, &reference)
+                    .await
+                {
+                    Ok(Some(claim)) => claim,
+                    Ok(None) => continue,
+                    Err(error) => {
+                        tracing::debug!(%error, "Could not commit the direct delivery offer");
+                        continue;
+                    }
+                };
                 message.pane_id.clone_from(pane);
-                self.connections
-                    .send_direct(node, &generation, wire_offer(message));
+                self.connections.send_direct(
+                    node,
+                    &generation,
+                    wire_offer(message, reference, retransmission),
+                );
             } else {
                 match self
                     .storage
@@ -98,11 +154,14 @@ impl WorkerTransport {
     }
 }
 
-fn wire_offer(item: DirectMessage) -> Delivery {
-    let short_reference = ShortReference::from_message_id(&item.message_id).map_or_else(
+fn preferred_reference(item: &DirectMessage) -> String {
+    ShortReference::from_message_id(&item.message_id).map_or_else(
         || hex::encode(&Sha256::digest(item.delivery_id.as_bytes())[..4]),
         |reference| reference.to_string(),
-    );
+    )
+}
+
+fn wire_offer(item: DirectMessage, short_reference: String, retransmission: bool) -> Delivery {
     let operator_sender = item.source_team.is_empty() && item.message_id.starts_with("message:");
     Delivery {
         delivery_id: item.delivery_id,
@@ -113,6 +172,7 @@ fn wire_offer(item: DirectMessage) -> Delivery {
         purpose: DeliveryPurpose::TeamMessage.into(),
         action: DeliveryAction::DirectHandOff.into(),
         short_reference,
+        retransmission,
         message: Message {
             message_id: item.message_id,
             body: item.body,
@@ -136,10 +196,13 @@ impl DirectDeliveryService for WorkerTransport {
         let (origin, digest) = request_credential(&ctx)?;
         let node = self.authenticate_credential(origin, &digest).await?;
         let request = request.to_owned_message();
-        let failure = match request.outcome.as_known() {
-            Some(DirectDeliveryOutcome::HandedOff) if request.reason.is_empty() => None,
+        let (failure, input_unknown) = match request.outcome.as_known() {
+            Some(DirectDeliveryOutcome::HandedOff) if request.reason.is_empty() => (None, false),
             Some(DirectDeliveryOutcome::NotHandedOff) if !request.reason.trim().is_empty() => {
-                Some(request.reason.as_str())
+                (Some(request.reason.as_str()), false)
+            }
+            Some(DirectDeliveryOutcome::InputUnknown) if !request.reason.trim().is_empty() => {
+                (Some(request.reason.as_str()), true)
             }
             _ => {
                 return Err(ConnectError::invalid_argument(
@@ -162,7 +225,14 @@ impl DirectDeliveryService for WorkerTransport {
         }
         let (recorded, pending) = self
             .storage
-            .record_direct_message_outcome(delivery, &node, window, (origin, &digest), failure)
+            .record_direct_message_outcome(
+                delivery,
+                &node,
+                window,
+                (origin, &digest),
+                failure,
+                input_unknown,
+            )
             .await
             .map_err(team_messages::message_error)?;
         if recorded {

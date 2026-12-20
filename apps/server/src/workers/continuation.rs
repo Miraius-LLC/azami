@@ -177,6 +177,10 @@ impl WorkerTransport {
             })
             .await
             .map_err(rebind_error)?;
+        for team in result.teams.iter().filter(|team| team.moved) {
+            self.withdraw_moved_direct_offers(&azami_formation::RunId(team.team.clone()))
+                .await;
+        }
         self.push_direct_node(&destination.node_id, Some(&destination.pane_id))
             .await;
         Ok(recorded_response(result))

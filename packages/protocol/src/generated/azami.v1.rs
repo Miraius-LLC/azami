@@ -7,6 +7,7 @@ pub enum DirectDeliveryOutcome {
     DIRECT_DELIVERY_OUTCOME_UNSPECIFIED = 0i32,
     DIRECT_DELIVERY_OUTCOME_HANDED_OFF = 1i32,
     DIRECT_DELIVERY_OUTCOME_NOT_HANDED_OFF = 2i32,
+    DIRECT_DELIVERY_OUTCOME_INPUT_UNKNOWN = 3i32,
 }
 impl DirectDeliveryOutcome {
     ///Idiomatic alias for [`Self::DIRECT_DELIVERY_OUTCOME_UNSPECIFIED`]; `Debug` prints the variant name.
@@ -18,6 +19,9 @@ impl DirectDeliveryOutcome {
     ///Idiomatic alias for [`Self::DIRECT_DELIVERY_OUTCOME_NOT_HANDED_OFF`]; `Debug` prints the variant name.
     #[allow(non_upper_case_globals)]
     pub const NotHandedOff: Self = Self::DIRECT_DELIVERY_OUTCOME_NOT_HANDED_OFF;
+    ///Idiomatic alias for [`Self::DIRECT_DELIVERY_OUTCOME_INPUT_UNKNOWN`]; `Debug` prints the variant name.
+    #[allow(non_upper_case_globals)]
+    pub const InputUnknown: Self = Self::DIRECT_DELIVERY_OUTCOME_INPUT_UNKNOWN;
 }
 impl ::core::default::Default for DirectDeliveryOutcome {
     fn default() -> Self {
@@ -38,6 +42,9 @@ impl ::buffa::Enumeration for DirectDeliveryOutcome {
                     Self::DIRECT_DELIVERY_OUTCOME_NOT_HANDED_OFF,
                 )
             }
+            3i32 => {
+                ::core::option::Option::Some(Self::DIRECT_DELIVERY_OUTCOME_INPUT_UNKNOWN)
+            }
             _ => ::core::option::Option::None,
         }
     }
@@ -55,6 +62,9 @@ impl ::buffa::Enumeration for DirectDeliveryOutcome {
             Self::DIRECT_DELIVERY_OUTCOME_NOT_HANDED_OFF => {
                 "DIRECT_DELIVERY_OUTCOME_NOT_HANDED_OFF"
             }
+            Self::DIRECT_DELIVERY_OUTCOME_INPUT_UNKNOWN => {
+                "DIRECT_DELIVERY_OUTCOME_INPUT_UNKNOWN"
+            }
         }
     }
     fn from_proto_name(name: &str) -> ::core::option::Option<Self> {
@@ -70,6 +80,9 @@ impl ::buffa::Enumeration for DirectDeliveryOutcome {
                     Self::DIRECT_DELIVERY_OUTCOME_NOT_HANDED_OFF,
                 )
             }
+            "DIRECT_DELIVERY_OUTCOME_INPUT_UNKNOWN" => {
+                ::core::option::Option::Some(Self::DIRECT_DELIVERY_OUTCOME_INPUT_UNKNOWN)
+            }
             _ => ::core::option::Option::None,
         }
     }
@@ -78,6 +91,7 @@ impl ::buffa::Enumeration for DirectDeliveryOutcome {
             Self::DIRECT_DELIVERY_OUTCOME_UNSPECIFIED,
             Self::DIRECT_DELIVERY_OUTCOME_HANDED_OFF,
             Self::DIRECT_DELIVERY_OUTCOME_NOT_HANDED_OFF,
+            Self::DIRECT_DELIVERY_OUTCOME_INPUT_UNKNOWN,
         ]
     }
 }
@@ -425,6 +439,8 @@ pub enum DeliveryAction {
     /// Submit the whole body to pane_id and report one direct outcome.
     /// The current conversation in the pane receives it. No Bind or Begin is needed.
     DELIVERY_ACTION_DIRECT_HAND_OFF = 5i32,
+    /// Stop any pending input from the identified direct offer.
+    DELIVERY_ACTION_WITHDRAW_DIRECT = 6i32,
 }
 impl DeliveryAction {
     ///Idiomatic alias for [`Self::DELIVERY_ACTION_UNSPECIFIED`]; `Debug` prints the variant name.
@@ -442,6 +458,9 @@ impl DeliveryAction {
     ///Idiomatic alias for [`Self::DELIVERY_ACTION_DIRECT_HAND_OFF`]; `Debug` prints the variant name.
     #[allow(non_upper_case_globals)]
     pub const DirectHandOff: Self = Self::DELIVERY_ACTION_DIRECT_HAND_OFF;
+    ///Idiomatic alias for [`Self::DELIVERY_ACTION_WITHDRAW_DIRECT`]; `Debug` prints the variant name.
+    #[allow(non_upper_case_globals)]
+    pub const WithdrawDirect: Self = Self::DELIVERY_ACTION_WITHDRAW_DIRECT;
 }
 impl ::core::default::Default for DeliveryAction {
     fn default() -> Self {
@@ -456,6 +475,7 @@ impl ::buffa::Enumeration for DeliveryAction {
             2i32 => ::core::option::Option::Some(Self::DELIVERY_ACTION_RECONCILE),
             3i32 => ::core::option::Option::Some(Self::DELIVERY_ACTION_CHECK_RECOVERY),
             5i32 => ::core::option::Option::Some(Self::DELIVERY_ACTION_DIRECT_HAND_OFF),
+            6i32 => ::core::option::Option::Some(Self::DELIVERY_ACTION_WITHDRAW_DIRECT),
             _ => ::core::option::Option::None,
         }
     }
@@ -469,6 +489,7 @@ impl ::buffa::Enumeration for DeliveryAction {
             Self::DELIVERY_ACTION_RECONCILE => "DELIVERY_ACTION_RECONCILE",
             Self::DELIVERY_ACTION_CHECK_RECOVERY => "DELIVERY_ACTION_CHECK_RECOVERY",
             Self::DELIVERY_ACTION_DIRECT_HAND_OFF => "DELIVERY_ACTION_DIRECT_HAND_OFF",
+            Self::DELIVERY_ACTION_WITHDRAW_DIRECT => "DELIVERY_ACTION_WITHDRAW_DIRECT",
         }
     }
     fn from_proto_name(name: &str) -> ::core::option::Option<Self> {
@@ -488,6 +509,9 @@ impl ::buffa::Enumeration for DeliveryAction {
             "DELIVERY_ACTION_DIRECT_HAND_OFF" => {
                 ::core::option::Option::Some(Self::DELIVERY_ACTION_DIRECT_HAND_OFF)
             }
+            "DELIVERY_ACTION_WITHDRAW_DIRECT" => {
+                ::core::option::Option::Some(Self::DELIVERY_ACTION_WITHDRAW_DIRECT)
+            }
             _ => ::core::option::Option::None,
         }
     }
@@ -498,6 +522,7 @@ impl ::buffa::Enumeration for DeliveryAction {
             Self::DELIVERY_ACTION_RECONCILE,
             Self::DELIVERY_ACTION_CHECK_RECOVERY,
             Self::DELIVERY_ACTION_DIRECT_HAND_OFF,
+            Self::DELIVERY_ACTION_WITHDRAW_DIRECT,
         ]
     }
 }
@@ -4408,6 +4433,8 @@ pub struct TeamMessageReceipt {
     pub notice_state: ::buffa::alloc::string::String,
     /// Field 8: `notice_reason`
     pub notice_reason: ::core::option::Option<::buffa::alloc::string::String>,
+    /// Field 9: `delivery_stage`
+    pub delivery_stage: ::core::option::Option<::buffa::alloc::string::String>,
     /// Field 20: `operator_sender`
     pub operator_sender: bool,
     #[doc(hidden)]
@@ -4424,6 +4451,7 @@ impl ::core::fmt::Debug for TeamMessageReceipt {
             .field("accepted_unix_ms", &self.accepted_unix_ms)
             .field("notice_state", &self.notice_state)
             .field("notice_reason", &self.notice_reason)
+            .field("delivery_stage", &self.delivery_stage)
             .field("operator_sender", &self.operator_sender)
             .finish()
     }
@@ -4444,6 +4472,16 @@ impl TeamMessageReceipt {
         value: impl Into<::buffa::alloc::string::String>,
     ) -> Self {
         self.notice_reason = Some(value.into());
+        self
+    }
+    #[must_use = "with_* setters return `self` by value; assign or chain the result"]
+    #[inline]
+    ///Sets [`Self::delivery_stage`] to `Some(value)`, consuming and returning `self`.
+    pub fn with_delivery_stage(
+        mut self,
+        value: impl Into<::buffa::alloc::string::String>,
+    ) -> Self {
+        self.delivery_stage = Some(value.into());
         self
     }
 }
@@ -4502,6 +4540,9 @@ impl ::buffa::Message for TeamMessageReceipt {
         if let Some(ref v) = self.notice_reason {
             size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
         }
+        if let Some(ref v) = self.delivery_stage {
+            size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
+        }
         if self.operator_sender {
             size += 2u64 + ::buffa::types::BOOL_ENCODED_LEN as u64;
         }
@@ -4538,6 +4579,9 @@ impl ::buffa::Message for TeamMessageReceipt {
         }
         if let Some(ref v) = self.notice_reason {
             ::buffa::types::put_string_field(8u32, v, buf);
+        }
+        if let Some(ref v) = self.delivery_stage {
+            ::buffa::types::put_string_field(9u32, v, buf);
         }
         if self.operator_sender {
             ::buffa::types::put_bool_field(20u32, self.operator_sender, buf);
@@ -4616,6 +4660,18 @@ impl ::buffa::Message for TeamMessageReceipt {
                     buf,
                 )?;
             }
+            9u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(
+                    self
+                        .delivery_stage
+                        .get_or_insert_with(::buffa::alloc::string::String::new),
+                    buf,
+                )?;
+            }
             20u32 => {
                 ::buffa::encoding::check_wire_type(
                     tag,
@@ -4639,6 +4695,7 @@ impl ::buffa::Message for TeamMessageReceipt {
         self.accepted_unix_ms = 0i64;
         self.notice_state.clear();
         self.notice_reason = ::core::option::Option::None;
+        self.delivery_stage = ::core::option::Option::None;
         self.operator_sender = false;
         self.__buffa_unknown_fields.clear();
     }
@@ -4809,6 +4866,8 @@ pub struct CoordinatorAnnouncementRecipient {
     pub notice_state: ::buffa::alloc::string::String,
     /// Field 4: `notice_reason`
     pub notice_reason: ::core::option::Option<::buffa::alloc::string::String>,
+    /// Field 5: `delivery_stage`
+    pub delivery_stage: ::core::option::Option<::buffa::alloc::string::String>,
     #[doc(hidden)]
     pub __buffa_unknown_fields: ::buffa::UnknownFields,
 }
@@ -4819,6 +4878,7 @@ impl ::core::fmt::Debug for CoordinatorAnnouncementRecipient {
             .field("member_id", &self.member_id)
             .field("notice_state", &self.notice_state)
             .field("notice_reason", &self.notice_reason)
+            .field("delivery_stage", &self.delivery_stage)
             .finish()
     }
 }
@@ -4838,6 +4898,16 @@ impl CoordinatorAnnouncementRecipient {
         value: impl Into<::buffa::alloc::string::String>,
     ) -> Self {
         self.notice_reason = Some(value.into());
+        self
+    }
+    #[must_use = "with_* setters return `self` by value; assign or chain the result"]
+    #[inline]
+    ///Sets [`Self::delivery_stage`] to `Some(value)`, consuming and returning `self`.
+    pub fn with_delivery_stage(
+        mut self,
+        value: impl Into<::buffa::alloc::string::String>,
+    ) -> Self {
+        self.delivery_stage = Some(value.into());
         self
     }
 }
@@ -4873,6 +4943,9 @@ impl ::buffa::Message for CoordinatorAnnouncementRecipient {
         if let Some(ref v) = self.notice_reason {
             size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
         }
+        if let Some(ref v) = self.delivery_stage {
+            size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
+        }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
         ::buffa::saturate_size(size)
     }
@@ -4894,6 +4967,9 @@ impl ::buffa::Message for CoordinatorAnnouncementRecipient {
         }
         if let Some(ref v) = self.notice_reason {
             ::buffa::types::put_string_field(4u32, v, buf);
+        }
+        if let Some(ref v) = self.delivery_stage {
+            ::buffa::types::put_string_field(5u32, v, buf);
         }
         self.__buffa_unknown_fields.write_to(buf);
     }
@@ -4941,6 +5017,18 @@ impl ::buffa::Message for CoordinatorAnnouncementRecipient {
                     buf,
                 )?;
             }
+            5u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(
+                    self
+                        .delivery_stage
+                        .get_or_insert_with(::buffa::alloc::string::String::new),
+                    buf,
+                )?;
+            }
             _ => {
                 self.__buffa_unknown_fields
                     .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
@@ -4953,6 +5041,7 @@ impl ::buffa::Message for CoordinatorAnnouncementRecipient {
         self.member_id.clear();
         self.notice_state.clear();
         self.notice_reason = ::core::option::Option::None;
+        self.delivery_stage = ::core::option::Option::None;
         self.__buffa_unknown_fields.clear();
     }
 }
@@ -11535,6 +11624,10 @@ pub struct Delivery {
     ///
     /// Field 15: `window_id`
     pub window_id: ::core::option::Option<::buffa::alloc::string::String>,
+    /// The same Delivery may already have reached the recipient.
+    ///
+    /// Field 16: `retransmission`
+    pub retransmission: bool,
     #[doc(hidden)]
     pub __buffa_unknown_fields: ::buffa::UnknownFields,
 }
@@ -11555,6 +11648,7 @@ impl ::core::fmt::Debug for Delivery {
             .field("short_reference", &self.short_reference)
             .field("destination_team_name", &self.destination_team_name)
             .field("window_id", &self.window_id)
+            .field("retransmission", &self.retransmission)
             .finish()
     }
 }
@@ -11662,6 +11756,9 @@ impl ::buffa::Message for Delivery {
         if let Some(ref v) = self.window_id {
             size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
         }
+        if self.retransmission {
+            size += 2u64 + ::buffa::types::BOOL_ENCODED_LEN as u64;
+        }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
         ::buffa::saturate_size(size)
     }
@@ -11724,6 +11821,9 @@ impl ::buffa::Message for Delivery {
         }
         if let Some(ref v) = self.window_id {
             ::buffa::types::put_string_field(15u32, v, buf);
+        }
+        if self.retransmission {
+            ::buffa::types::put_bool_field(16u32, self.retransmission, buf);
         }
         self.__buffa_unknown_fields.write_to(buf);
     }
@@ -11849,6 +11949,13 @@ impl ::buffa::Message for Delivery {
                     buf,
                 )?;
             }
+            16u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::Varint,
+                )?;
+                self.retransmission = ::buffa::types::decode_bool(buf)?;
+            }
             _ => {
                 self.__buffa_unknown_fields
                     .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
@@ -11871,6 +11978,7 @@ impl ::buffa::Message for Delivery {
         self.short_reference.clear();
         self.destination_team_name.clear();
         self.window_id = ::core::option::Option::None;
+        self.retransmission = false;
         self.__buffa_unknown_fields.clear();
     }
 }
@@ -37328,6 +37436,8 @@ pub mod __buffa {
             pub notice_state: &'a str,
             /// Field 8: `notice_reason`
             pub notice_reason: ::core::option::Option<&'a str>,
+            /// Field 9: `delivery_stage`
+            pub delivery_stage: ::core::option::Option<&'a str>,
             /// Field 20: `operator_sender`
             pub operator_sender: bool,
             pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
@@ -37424,6 +37534,15 @@ pub mod __buffa {
                         )?;
                         view.notice_reason = Some(::buffa::types::borrow_str(&mut cur)?);
                     }
+                    9u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        view.delivery_stage = Some(
+                            ::buffa::types::borrow_str(&mut cur)?,
+                        );
+                    }
                     20u32 => {
                         ::buffa::encoding::check_wire_type(
                             tag,
@@ -37468,6 +37587,7 @@ pub mod __buffa {
                     accepted_unix_ms: self.accepted_unix_ms,
                     notice_state: self.notice_state.to_string(),
                     notice_reason: self.notice_reason.map(|s| s.to_string()),
+                    delivery_stage: self.delivery_stage.map(|s| s.to_string()),
                     operator_sender: self.operator_sender,
                     __buffa_unknown_fields: self
                         .__buffa_unknown_fields
@@ -37529,6 +37649,9 @@ pub mod __buffa {
                 if let Some(ref v) = self.notice_reason {
                     size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
                 }
+                if let Some(ref v) = self.delivery_stage {
+                    size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
+                }
                 if self.operator_sender {
                     size += 2u64 + ::buffa::types::BOOL_ENCODED_LEN as u64;
                 }
@@ -37570,6 +37693,9 @@ pub mod __buffa {
                 }
                 if let Some(ref v) = self.notice_reason {
                     ::buffa::types::put_string_field(8u32, v, buf);
+                }
+                if let Some(ref v) = self.delivery_stage {
+                    ::buffa::types::put_string_field(9u32, v, buf);
                 }
                 if self.operator_sender {
                     ::buffa::types::put_bool_field(20u32, self.operator_sender, buf);
@@ -37708,6 +37834,11 @@ pub mod __buffa {
             #[must_use]
             pub fn notice_reason(&self) -> ::core::option::Option<&'_ str> {
                 self.0.reborrow().notice_reason
+            }
+            /// Field 9: `delivery_stage`
+            #[must_use]
+            pub fn delivery_stage(&self) -> ::core::option::Option<&'_ str> {
+                self.0.reborrow().delivery_stage
             }
             /// Field 20: `operator_sender`
             #[must_use]
@@ -38048,6 +38179,8 @@ pub mod __buffa {
             pub notice_state: &'a str,
             /// Field 4: `notice_reason`
             pub notice_reason: ::core::option::Option<&'a str>,
+            /// Field 5: `delivery_stage`
+            pub delivery_stage: ::core::option::Option<&'a str>,
             pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
         }
         impl<'a> ::buffa::MessageView<'a> for CoordinatorAnnouncementRecipientView<'a> {
@@ -38114,6 +38247,15 @@ pub mod __buffa {
                         )?;
                         view.notice_reason = Some(::buffa::types::borrow_str(&mut cur)?);
                     }
+                    5u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        view.delivery_stage = Some(
+                            ::buffa::types::borrow_str(&mut cur)?,
+                        );
+                    }
                     _ => {
                         ::buffa::encoding::skip_field_depth(tag, &mut cur, ctx.depth())?;
                         let span_len = before_tag.len() - cur.len();
@@ -38147,6 +38289,7 @@ pub mod __buffa {
                     member_id: self.member_id.to_string(),
                     notice_state: self.notice_state.to_string(),
                     notice_reason: self.notice_reason.map(|s| s.to_string()),
+                    delivery_stage: self.delivery_stage.map(|s| s.to_string()),
                     __buffa_unknown_fields: self
                         .__buffa_unknown_fields
                         .to_owned()?
@@ -38180,6 +38323,9 @@ pub mod __buffa {
                 if let Some(ref v) = self.notice_reason {
                     size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
                 }
+                if let Some(ref v) = self.delivery_stage {
+                    size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
+                }
                 size += self.__buffa_unknown_fields.encoded_len() as u64;
                 ::buffa::saturate_size(size)
             }
@@ -38202,6 +38348,9 @@ pub mod __buffa {
                 }
                 if let Some(ref v) = self.notice_reason {
                     ::buffa::types::put_string_field(4u32, v, buf);
+                }
+                if let Some(ref v) = self.delivery_stage {
+                    ::buffa::types::put_string_field(5u32, v, buf);
                 }
                 self.__buffa_unknown_fields.write_to(buf);
             }
@@ -38323,6 +38472,11 @@ pub mod __buffa {
             #[must_use]
             pub fn notice_reason(&self) -> ::core::option::Option<&'_ str> {
                 self.0.reborrow().notice_reason
+            }
+            /// Field 5: `delivery_stage`
+            #[must_use]
+            pub fn delivery_stage(&self) -> ::core::option::Option<&'_ str> {
+                self.0.reborrow().delivery_stage
             }
         }
         impl ::core::convert::From<
@@ -51543,6 +51697,10 @@ pub mod __buffa {
             ///
             /// Field 15: `window_id`
             pub window_id: ::core::option::Option<&'a str>,
+            /// The same Delivery may already have reached the recipient.
+            ///
+            /// Field 16: `retransmission`
+            pub retransmission: bool,
             pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
         }
         impl<'a> ::buffa::MessageView<'a> for DeliveryView<'a> {
@@ -51703,6 +51861,13 @@ pub mod __buffa {
                         )?;
                         view.window_id = Some(::buffa::types::borrow_str(&mut cur)?);
                     }
+                    16u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::Varint,
+                        )?;
+                        view.retransmission = ::buffa::types::decode_bool(&mut cur)?;
+                    }
                     _ => {
                         ::buffa::encoding::skip_field_depth(tag, &mut cur, ctx.depth())?;
                         let span_len = before_tag.len() - cur.len();
@@ -51748,6 +51913,7 @@ pub mod __buffa {
                     short_reference: self.short_reference.to_string(),
                     destination_team_name: self.destination_team_name.to_string(),
                     window_id: self.window_id.map(|s| s.to_string()),
+                    retransmission: self.retransmission,
                     __buffa_unknown_fields: self
                         .__buffa_unknown_fields
                         .to_owned()?
@@ -51844,6 +52010,9 @@ pub mod __buffa {
                 if let Some(ref v) = self.window_id {
                     size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
                 }
+                if self.retransmission {
+                    size += 2u64 + ::buffa::types::BOOL_ENCODED_LEN as u64;
+                }
                 size += self.__buffa_unknown_fields.encoded_len() as u64;
                 ::buffa::saturate_size(size)
             }
@@ -51915,6 +52084,9 @@ pub mod __buffa {
                 }
                 if let Some(ref v) = self.window_id {
                     ::buffa::types::put_string_field(15u32, v, buf);
+                }
+                if self.retransmission {
+                    ::buffa::types::put_bool_field(16u32, self.retransmission, buf);
                 }
                 self.__buffa_unknown_fields.write_to(buf);
             }
@@ -52106,6 +52278,13 @@ pub mod __buffa {
             #[must_use]
             pub fn window_id(&self) -> ::core::option::Option<&'_ str> {
                 self.0.reborrow().window_id
+            }
+            /// The same Delivery may already have reached the recipient.
+            ///
+            /// Field 16: `retransmission`
+            #[must_use]
+            pub fn retransmission(&self) -> bool {
+                self.0.reborrow().retransmission
             }
         }
         impl ::core::convert::From<::buffa::OwnedView<DeliveryView<'static>>>
@@ -100717,7 +100896,7 @@ pub const DIRECT_DELIVERY_SERVICE_REPORT_DIRECT_DELIVERY_OUTCOME_SPEC: ::connect
         ::connectrpc::StreamType::Unary,
     )
     .with_idempotency_level(::connectrpc::IdempotencyLevel::Unknown);
-/// Outcomes for Workers that advertise worker.direct-delivery-window.
+/// Outcomes for Workers that advertise worker.direct-delivery-window-v2.
 ///
 /// # Implementing handlers
 ///

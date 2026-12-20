@@ -2,7 +2,7 @@ use super::*;
 use azami_formation::RunTransition;
 use azami_protocol::{
     FORMATION_PREPARATION_HEADER, WORKER_DELIVERY_OFFERS_CAPABILITY,
-    WORKER_DIRECT_DELIVERY_CAPABILITY,
+    WORKER_DELIVERY_RECEIPTS_CAPABILITY, WORKER_DIRECT_DELIVERY_CAPABILITY,
     azami::v1::{
         DeliveryAction, DeliveryDeferralReason, DirectDeliveryOutcome,
         ExecuteFormationEntryRequest, ExecuteFormationEntryResponse, PrepareFormationEntryRequest,
@@ -40,6 +40,7 @@ async fn direct_delivery(url: &str) {
             vec![
                 WORKER_OBSERVATIONS_CAPABILITY.into(),
                 WORKER_DELIVERY_OFFERS_CAPABILITY.into(),
+                WORKER_DELIVERY_RECEIPTS_CAPABILITY.into(),
                 WORKER_DIRECT_DELIVERY_CAPABILITY.into(),
             ],
         );
@@ -168,12 +169,16 @@ async fn direct_delivery(url: &str) {
         };
         assert_eq!(
             receipt.notice_state,
-            if team == "run:legacy" {
+            if matches!(
+                text,
+                "Use legacy delivery until the window is known" | "Unreserved legacy candidate"
+            ) {
                 "binding_changed"
             } else {
                 "pending"
             }
         );
+        assert_eq!(receipt.delivery_stage.as_deref(), Some("waiting"));
         receipt.message_id
     };
     let report = async |generation: &str,
@@ -376,16 +381,9 @@ async fn direct_delivery(url: &str) {
         .message_notice_candidates("node", "legacy")
         .await
         .unwrap();
-    assert_eq!(legacy.len(), 2);
     assert!(
-        legacy
-            .iter()
-            .any(|offer| offer.delivery.0 == retry.delivery_id)
-    );
-    assert!(
-        !legacy
-            .iter()
-            .any(|offer| offer.delivery.0 == independent.delivery_id)
+        legacy.is_empty(),
+        "offered direct Messages cannot reappear on the legacy route"
     );
 
     // An unrelated named session has reused the recipient's pane number.
@@ -437,6 +435,7 @@ async fn direct_delivery(url: &str) {
         "Use legacy delivery until the window is known",
     )
     .await;
+    let direct_message = send("run:legacy", "Unreserved legacy candidate").await;
     let candidates = fixture
         .transport
         .storage
@@ -453,6 +452,10 @@ async fn direct_delivery(url: &str) {
         .iter()
         .find(|candidate| candidate.message_id == legacy_message)
         .unwrap();
+    let stale_legacy_offer = candidates
+        .iter()
+        .find(|candidate| candidate.message_id == direct_message)
+        .unwrap();
     assert!(
         fixture
             .transport
@@ -465,6 +468,37 @@ async fn direct_delivery(url: &str) {
             )
             .await
             .unwrap()
+    );
+    observe(
+        "unrelated",
+        3,
+        "moved-pane",
+        "cleared-conversation",
+        "recipient-window",
+    )
+    .await;
+    let adopted = next(&mut unrelated).await;
+    assert_eq!(adopted.pane_id, "run:legacy");
+    assert_eq!(adopted.window_id.as_deref(), Some("legacy-window"));
+    assert_eq!(adopted.message.message_id, direct_message);
+    assert!(
+        !fixture
+            .transport
+            .storage
+            .reserve_message_notice(
+                stale_legacy_offer,
+                "unrelated",
+                (&fixture.origin, &digest),
+                || Ok(())
+            )
+            .await
+            .unwrap()
+    );
+    assert!(
+        tokio::time::timeout(Duration::from_millis(50), unrelated.next())
+            .await
+            .is_err(),
+        "a reserved legacy Message was also offered directly"
     );
     for _ in 0..2 {
         fixture
@@ -494,19 +528,6 @@ async fn direct_delivery(url: &str) {
             .is_err()
     );
     fixture.transport.storage.sweep_messages().await.unwrap();
-
-    observe(
-        "unrelated",
-        3,
-        "moved-pane",
-        "cleared-conversation",
-        "recipient-window",
-    )
-    .await;
-    let adopted = next(&mut unrelated).await;
-    assert_eq!(adopted.pane_id, "run:legacy");
-    assert_eq!(adopted.window_id.as_deref(), Some("legacy-window"));
-    assert_eq!(adopted.message.message_id, legacy_message);
 
     // Exercise actual issuance and the Outcome RPC in one connection. Keeping
     // the Ledger's seat at the original window also verifies that the stale
@@ -630,6 +651,65 @@ async fn direct_delivery(url: &str) {
         .await;
     assert!(
         tokio::time::timeout(Duration::from_millis(50), unrelated.next())
+            .await
+            .is_err()
+    );
+
+    let message = send("run:c", "The hook arrives after Worker replacement").await;
+    let offered = next(&mut unrelated).await;
+    assert_eq!(offered.message.message_id, message);
+    drop(unrelated);
+    let mut restarted = connect("restarted");
+    let hook = async |session: &str| {
+        let reference = &offered.short_reference;
+        let digest = Sha256::digest(reference.as_bytes());
+        fixture
+            .rpc("WorkerService/RecordDeliveryReceipt", "directory-worker")
+            .body(
+                encode_proto(&RecordDeliveryReceiptRequest {
+                    command_id: format!("hook-turn-started:{reference}"),
+                    connection_generation: Some("restarted".into()),
+                    receipt: azami_protocol::azami::v1::DeliveryReceipt {
+                        delivery_id: reference.clone(),
+                        stage: azami_protocol::azami::v1::ReceiptStage::TurnStarted.into(),
+                        source: azami_protocol::azami::v1::ReceiptSource::AgentHook.into(),
+                        ..Default::default()
+                    }
+                    .into(),
+                    hook_evidence: azami_protocol::azami::v1::DeliveryHookEvidence {
+                        session_id: session.into(),
+                        token_digest: digest.to_vec(),
+                        ..Default::default()
+                    }
+                    .into(),
+                    require_input_admission: true,
+                    ..Default::default()
+                })
+                .unwrap(),
+            )
+            .send()
+            .await
+            .unwrap()
+    };
+    assert!(!hook("another-session").await.status().is_success());
+    for _ in 0..2 {
+        hook("run:c").await.error_for_status().unwrap();
+    }
+    assert!(
+        fixture
+            .transport
+            .storage
+            .waiting_direct_messages("node", Some("run:c"))
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    fixture
+        .transport
+        .push_direct_node("node", Some("run:c"))
+        .await;
+    assert!(
+        tokio::time::timeout(Duration::from_millis(50), restarted.next())
             .await
             .is_err()
     );

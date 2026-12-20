@@ -587,6 +587,22 @@ fn add_notice_json(result: &mut Value, state: &str, reason: Option<&str>) {
 }
 
 #[cfg(unix)]
+fn message_notice_label(
+    stage: Option<&str>,
+    state: &str,
+    reason: Option<&str>,
+    short: bool,
+) -> String {
+    match stage {
+        Some("waiting") => "cli-message-delivery-waiting".into(),
+        Some("handed_off") => "cli-message-delivery-handed-off".into(),
+        Some("started") => "cli-message-delivery-started".into(),
+        Some("unknown") => "cli-message-delivery-unknown".into(),
+        _ => notice_label(state, reason, short),
+    }
+}
+
+#[cfg(unix)]
 fn write_announcement(
     receipt: &CoordinatorAnnouncementReceipt,
     json: bool,
@@ -632,6 +648,9 @@ fn render_announcement(
                     &recipient.notice_state,
                     recipient.notice_reason.as_deref(),
                 );
+                if let Some(stage) = &recipient.delivery_stage {
+                    result["delivery_stage"] = json!(stage);
+                }
                 result
             })
             .collect();
@@ -658,7 +677,8 @@ fn render_announcement(
             let label = if recipient.notice_state == "not_registered" {
                 "cli-message-announcement-no-separate-notice".into()
             } else {
-                notice_label(
+                message_notice_label(
+                    recipient.delivery_stage.as_deref(),
                     &recipient.notice_state,
                     recipient.notice_reason.as_deref(),
                     true,
@@ -709,6 +729,9 @@ fn write_receipt(
             &receipt.notice_state,
             receipt.notice_reason.as_deref(),
         );
+        if let Some(stage) = &receipt.delivery_stage {
+            result["delivery_stage"] = json!(stage);
+        }
         if let Some(next) = next {
             result["notice_next"] = json!(next);
         }
@@ -727,7 +750,8 @@ fn write_receipt(
                 render(language, "cli-message-notice", &[]),
                 render(
                     language,
-                    &notice_label(
+                    &message_notice_label(
+                        receipt.delivery_stage.as_deref(),
                         &receipt.notice_state,
                         receipt.notice_reason.as_deref(),
                         false

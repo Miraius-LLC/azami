@@ -382,6 +382,10 @@ impl WorkerTransport {
                     )
                     .await
                     .map_err(ledger_error)?;
+                self.withdraw_moved_direct_offers(&RunId(result.run_id.clone()))
+                    .await;
+                self.push_direct_node(&binding.node_id, Some(&binding.pane_id))
+                    .await;
                 Ok(status(result))
             }
             Some(ManagedClaudePhase::NoStart | ManagedClaudePhase::Unseated) => {
@@ -389,7 +393,8 @@ impl WorkerTransport {
                     parent: key.parent.clone(),
                     session: request.exited_session_id,
                 };
-                self.storage
+                let result = self
+                    .storage
                     .finish_managed_restart_unseated(
                         &node,
                         (origin, &digest),
@@ -398,8 +403,10 @@ impl WorkerTransport {
                         parent_live,
                     )
                     .await
-                    .map(status)
-                    .map_err(ledger_error)
+                    .map_err(ledger_error)?;
+                self.withdraw_moved_direct_offers(&RunId(result.run_id.clone()))
+                    .await;
+                Ok(status(result))
             }
             _ => Err(ConnectError::invalid_argument("invalid_arguments")),
         }

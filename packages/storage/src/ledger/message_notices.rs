@@ -12,6 +12,10 @@ pub enum MessageNotice {
         codex_thread_missing: bool,
     },
     State(&'static str),
+    Direct {
+        compatibility: &'static str,
+        stage: &'static str,
+    },
 }
 
 pub(super) const CODEX_RETRY_VERSION: i64 = 2;
@@ -424,27 +428,26 @@ pub(super) async fn state(
     tx: &mut LedgerTransaction,
     command: &str,
 ) -> Result<MessageNotice, LedgerError> {
+    if let Some(direct) = messages::direct::state(tx, command)
+        .await
+        .map_err(|_| LedgerError::Read)?
+    {
+        return Ok(direct);
+    }
     let row = db!(
         tx,
-        |c| sqlx::query_as::<_, (String, String, String, i64, String, Option<String>)>(
-            "SELECT n.delivery_id, n.team_id, n.node_id, n.deadline_ms, n.state, d.state
+        |c| sqlx::query_as::<_, (String, String, String, i64, String)>(
+            "SELECT n.delivery_id, n.team_id, n.node_id, n.deadline_ms, n.state
              FROM azami_message_notices n
-             LEFT JOIN azami_direct_deliveries d ON d.delivery_id = n.delivery_id
              WHERE n.command_id = $1"
         )
         .bind(command)
         .fetch_optional(c),
         LedgerError::Read
     )?;
-    let Some((delivery, team, node, deadline, status, direct)) = row else {
-        return Ok(messages::direct::state(tx, command)
-            .await
-            .map_err(|_| LedgerError::Read)?
-            .unwrap_or(MessageNotice::State("not_registered")));
+    let Some((delivery, team, node, deadline, status)) = row else {
+        return Ok(MessageNotice::State("not_registered"));
     };
-    if direct.as_deref() == Some("handed_off") {
-        return Ok(MessageNotice::State("received"));
-    }
     match status.as_str() {
         "skipped_capacity" => return Ok(MessageNotice::State("skipped_capacity")),
         "suppressed" => return Ok(MessageNotice::State("suppressed")),
@@ -1040,7 +1043,9 @@ impl Storage {
                      LEFT JOIN azami_delivery_seats s ON s.team_id = n.team_id AND s.member_id = n.member_id
                      WHERE n.node_id = $1 AND n.state = 'pending'
                        AND ($2 OR n.guide_team_name IS NULL)
-                       AND (d.delivery_id IS NULL OR (d.state = 'waiting' AND (NOT $3 OR s.window_id IS NULL)))
+                       AND (d.delivery_id IS NULL OR (d.state = 'waiting'
+                           AND (d.offer_route = 'legacy'
+                               OR (d.offer_route IS NULL AND (NOT $3 OR s.window_id IS NULL)))))
                      UNION ALL
                      SELECT command_id, delivery_id, team_id, member_id, '', '', FALSE, 0, NULL, FALSE,
                             affected_member, moved, deadline_ms FROM azami_continuation_notices
@@ -1224,8 +1229,10 @@ impl Storage {
             let pending = db!(
                 &mut tx,
                 |c| sqlx::query_scalar::<_, bool>(
-                    "SELECT EXISTS (SELECT 1 FROM azami_message_notices
+                    "SELECT EXISTS (SELECT 1 FROM azami_message_notices n
                                 WHERE delivery_id = $1 AND deadline_ms > $2 AND state = 'pending'
+                                  AND NOT EXISTS (SELECT 1 FROM azami_direct_deliveries d
+                                      WHERE d.delivery_id = n.delivery_id AND d.offer_route = 'direct')
                         UNION ALL SELECT 1 FROM azami_continuation_notices
                                 WHERE delivery_id = $1 AND deadline_ms > $2 AND state = 'pending')"
                 )
@@ -1237,6 +1244,16 @@ impl Storage {
             if !pending {
                 return Ok(false);
             }
+            write!(
+                tx,
+                |conn| sqlx::query(
+                    "UPDATE azami_direct_deliveries SET offer_route = 'legacy'
+                     WHERE delivery_id = $1 AND offer_route IS NULL"
+                )
+                .bind(&offer.delivery.0)
+                .execute(conn),
+                LedgerError::Write
+            )?;
             require_active(
                 &mut tx,
                 GatedEventKind::DeliveryFencedOfferReserved.name(),

@@ -1293,7 +1293,6 @@ async fn receive_for_delivery<
     loop {
         tokio::select! {
             biased;
-            result = direct.advance(submit_direct) => result?,
             offer = receive_compatible_offer(subscription) => {
                 match offer? {
                     Some(offer) if offer.action.as_known() == Some(DeliveryAction::DirectHandOff) => {
@@ -1301,9 +1300,15 @@ async fn receive_for_delivery<
                             direct.push(offer, submit_direct);
                         }
                     }
+                    Some(offer) if offer.action.as_known() == Some(DeliveryAction::WithdrawDirect) => {
+                        if worker.supports_direct_delivery() {
+                            direct.withdraw(&offer);
+                        }
+                    }
                     other => return Ok(other),
                 }
             }
+            result = direct.advance(submit_direct) => result?,
         }
     }
 }

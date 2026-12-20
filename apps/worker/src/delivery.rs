@@ -53,7 +53,7 @@ pub(crate) enum OfferRejection {
 pub(crate) fn validate_received_offer(offer: &Delivery) -> Result<(), OfferRejection> {
     match offer.action.as_known() {
         Some(DeliveryAction::Reconcile) => return Ok(()),
-        Some(DeliveryAction::DirectHandOff) => {
+        Some(DeliveryAction::DirectHandOff | DeliveryAction::WithdrawDirect) => {
             if offer.delivery_id.is_empty() || offer.pane_id.is_empty() {
                 return Err(OfferRejection::Binding);
             }
@@ -960,6 +960,7 @@ pub mod native_input {
                             &endpoint,
                             &identity.id,
                             &offer.delivery_id,
+                            Some(&offer.delivery_id),
                             Submission {
                                 target,
                                 expected_session: &session,
@@ -2362,6 +2363,7 @@ pub mod native_input {
             endpoint,
             session,
             delivery_id,
+            None,
             request,
             (permit_expired, async { Ok(()) }),
         )
@@ -2376,6 +2378,7 @@ pub mod native_input {
         endpoint: &CodexQueue,
         session: &str,
         delivery_id: &str,
+        client_message_id: Option<&str>,
         request: Submission<'_>,
         (permit_expired, verify_window): (impl Fn() -> bool, impl Future<Output = Result<(), E>>),
     ) -> Result<codex::QueueReply, E> {
@@ -2395,8 +2398,11 @@ pub mod native_input {
         let Some(Some(mut connection)) = ready else {
             return Err(before_input().into());
         };
-        let Ok(message_id) = correlation_token() else {
-            return Err(before_input().into());
+        let message_id = match client_message_id {
+            Some(id) => std::borrow::Cow::Borrowed(id),
+            None => correlation_token()
+                .map(std::borrow::Cow::Owned)
+                .map_err(|_| before_input())?,
         };
         let queue = serde_json::json!({
             "id": 2,
@@ -3425,6 +3431,7 @@ printf '%s\n' '{"id":2,"result":{}}'
             let request: serde_json::Value = serde_json::from_str(&transcript).unwrap();
             assert_eq!(request["params"]["threadId"], SESSION);
             assert_eq!(request["params"]["input"][0]["text"], text);
+            assert_eq!(request["params"]["clientUserMessageId"], offer.delivery_id);
         }
 
         #[tokio::test]
@@ -3438,6 +3445,7 @@ printf '%s\n' '{"id":2,"result":{}}'
                 &endpoint,
                 SESSION,
                 "direct-codex",
+                Some("direct-codex"),
                 Submission {
                     target: &TargetId("pane".into()),
                     expected_session: &SessionId(SESSION.into()),

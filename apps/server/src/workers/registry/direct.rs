@@ -11,10 +11,13 @@ pub(super) struct DirectSubscription {
 
 #[derive(Default)]
 struct DirectOffer {
+    team: String,
+    member: String,
     pane: String,
     window_id: Option<String>,
     handed_off: Option<bool>,
     retry_ready: bool,
+    withdrawn: bool,
     superseded_windows: HashSet<String>,
 }
 
@@ -103,6 +106,19 @@ impl WorkerConnections {
         Some((connection.generation.clone(), Arc::clone(&direct.dispatch)))
     }
 
+    pub(in crate::workers) fn direct_dispatch_gates(&self) -> Vec<Arc<tokio::sync::Mutex<()>>> {
+        let nodes = self.nodes();
+        let mut gates: Vec<_> = nodes
+            .iter()
+            .filter_map(|(node, entry)| {
+                let direct = entry.connection.as_ref()?.direct.as_ref()?;
+                Some((node, Arc::clone(&direct.dispatch)))
+            })
+            .collect();
+        gates.sort_unstable_by(|(a, _), (b, _)| a.cmp(b));
+        gates.into_iter().map(|(_, gate)| gate).collect()
+    }
+
     pub(in crate::workers) fn retry_direct_window(&self, node: &str, generation: &str, pane: &str) {
         if let Ok(connection) = current(&mut self.nodes(), node, generation)
             && let Some(direct) = &mut connection.direct
@@ -119,14 +135,15 @@ impl WorkerConnections {
         let mut nodes = self.nodes();
         if let Ok(connection) = current(&mut nodes, node_id, generation)
             && let Some(direct) = &mut connection.direct
-            && direct.offered.get(&offer.delivery_id).is_none_or(|prior| {
-                (prior.retry_ready
-                    || prior.pane != offer.pane_id
-                    || prior.window_id != offer.window_id)
-                    && prior.handed_off != Some(true)
-            })
+            && direct.can_send(
+                &offer.delivery_id,
+                &offer.pane_id,
+                offer.window_id.as_deref(),
+            )
         {
             let delivery_id = offer.delivery_id.clone();
+            let team = offer.run_id.clone();
+            let member = offer.member_id.clone();
             let pane = offer.pane_id.clone();
             let window_id = offer.window_id.clone();
             if direct.sender.send(offer).is_ok() {
@@ -137,11 +154,61 @@ impl WorkerConnections {
                     current.superseded_windows.insert(previous);
                 }
                 current.pane = pane;
+                current.team = team;
+                current.member = member;
                 current.window_id = window_id;
                 current.handed_off = None;
                 current.retry_ready = false;
+                current.withdrawn = false;
             }
         }
+    }
+
+    pub(in crate::workers) fn withdraw_direct_where(
+        &self,
+        mut should_withdraw: impl FnMut(&str, &str, &str, &str, &str) -> bool,
+    ) {
+        for (node, entry) in self.nodes().iter_mut() {
+            let Some(direct) = entry
+                .connection
+                .as_mut()
+                .and_then(|connection| connection.direct.as_mut())
+            else {
+                continue;
+            };
+            for (delivery, offer) in &mut direct.offered {
+                if offer.withdrawn
+                    || offer.handed_off == Some(true)
+                    || !should_withdraw(delivery, node, &offer.team, &offer.member, &offer.pane)
+                {
+                    continue;
+                }
+                let _ = direct.sender.send(Delivery {
+                    delivery_id: delivery.clone(),
+                    pane_id: offer.pane.clone(),
+                    window_id: offer.window_id.clone(),
+                    action: azami_protocol::azami::v1::DeliveryAction::WithdrawDirect.into(),
+                    ..Default::default()
+                });
+                offer.withdrawn = true;
+            }
+        }
+    }
+
+    pub(in crate::workers) fn needs_direct_offer(
+        &self,
+        node: &str,
+        generation: &str,
+        delivery: &str,
+        pane: &str,
+        window: &str,
+    ) -> bool {
+        current(&mut self.nodes(), node, generation).is_ok_and(|connection| {
+            connection
+                .direct
+                .as_ref()
+                .is_some_and(|direct| direct.can_send(delivery, pane, Some(window)))
+        })
     }
 
     /// True for the live offer, false for a window previously offered on this connection.
@@ -161,7 +228,7 @@ impl WorkerConnections {
                 ConnectError::failed_precondition("direct_delivery_offer_unavailable")
             })?;
         if offer.window_id.as_deref() == Some(window) {
-            return Ok(true);
+            return Ok(!offer.withdrawn);
         }
         if offer.superseded_windows.contains(window) {
             return Ok(false);
@@ -206,6 +273,18 @@ impl WorkerConnections {
                     || waiting.contains(id.as_str())
             });
         }
+    }
+}
+
+impl DirectSubscription {
+    fn can_send(&self, delivery: &str, pane: &str, window: Option<&str>) -> bool {
+        self.offered.get(delivery).is_none_or(|prior| {
+            (prior.withdrawn
+                || prior.retry_ready
+                || prior.pane != pane
+                || prior.window_id.as_deref() != window)
+                && prior.handed_off != Some(true)
+        })
     }
 }
 

@@ -3,7 +3,10 @@
 use std::{
     collections::{HashMap, HashSet, VecDeque, hash_map::Entry},
     future::{Future, pending},
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -25,12 +28,14 @@ use crate::{
 use crate::delivery::DirectWindowError;
 
 const FIRST_RETRY: Duration = Duration::from_millis(250);
+const REPLY_LOST_RETRY: Duration = Duration::from_secs(3);
 const MAX_RETRY: Duration = Duration::from_secs(30);
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum AttemptOutcome {
     Complete,
     Retry,
+    RetryUnconfirmed,
     Uncertain,
 }
 
@@ -66,9 +71,9 @@ fn disposition(outcome: &Result<(), DirectFailure>) -> AttemptOutcome {
             | DirectFailure::AgentUnavailable
             | DirectFailure::NativeUnavailable
             | DirectFailure::NativeDeadline
-            | DirectFailure::NativeRefused
-            | DirectFailure::NativeUnconfirmed,
+            | DirectFailure::NativeRefused,
         ) => AttemptOutcome::Retry,
+        Err(DirectFailure::NativeUnconfirmed) => AttemptOutcome::RetryUnconfirmed,
         Err(DirectFailure::Uncertain) => AttemptOutcome::Uncertain,
         _ => AttemptOutcome::Complete,
     }
@@ -81,7 +86,10 @@ pub(super) async fn submit(
     retrying: bool,
     tracking: DirectTracking,
 ) -> Result<AttemptOutcome, ClientError> {
-    let started = tracking.started;
+    if tracking.cancelled.load(Ordering::Acquire) {
+        return Ok(AttemptOutcome::Complete);
+    }
+    let started = &tracking.started;
     let (route, outcome) = if let Some(route) = started.route() {
         (route, Ok(()))
     } else {
@@ -93,7 +101,7 @@ pub(super) async fn submit(
                     agents,
                     &offer,
                     Duration::from_millis(azami_config::DEFAULT_DELIVERY_DEADLINE_MS.get()),
-                    &started,
+                    &tracking,
                 )
                 .await
             }
@@ -106,6 +114,9 @@ pub(super) async fn submit(
     let (route, outcome) = started
         .route()
         .map_or((route, outcome), |route| (route, Ok(())));
+    if tracking.cancelled.load(Ordering::Acquire) {
+        return Ok(AttemptOutcome::Complete);
+    }
     let disposition = disposition(&outcome);
     if disposition == AttemptOutcome::Uncertain {
         tracking.window.remember_uncertain(&offer.delivery_id);
@@ -118,17 +129,28 @@ pub(super) async fn submit(
                 "event": "direct_delivery_attempt",
                 "delivery_id": offer.delivery_id,
                 "route": format!("{route:?}"),
-                "outcome": if outcome.is_ok() { "handed_off" } else if disposition == AttemptOutcome::Uncertain {
+                "outcome": if outcome.is_ok() { "handed_off" } else if matches!(disposition, AttemptOutcome::Uncertain | AttemptOutcome::RetryUnconfirmed) {
                     "unconfirmed"
                 } else { "not_handed_off" },
             })
         ),
     );
-    if disposition == AttemptOutcome::Retry && retrying {
-        return Ok(AttemptOutcome::Retry);
+    if retrying
+        && (disposition == AttemptOutcome::Retry
+            || (disposition == AttemptOutcome::RetryUnconfirmed && tracking.retransmission))
+    {
+        return Ok(disposition);
     }
     let (outcome, reason) = match outcome {
         Ok(()) => (DirectDeliveryOutcome::HandedOff, String::new()),
+        Err(reason)
+            if matches!(
+                disposition,
+                AttemptOutcome::RetryUnconfirmed | AttemptOutcome::Uncertain
+            ) =>
+        {
+            (DirectDeliveryOutcome::InputUnknown, reason.to_string())
+        }
         Err(reason) => (DirectDeliveryOutcome::NotHandedOff, reason.to_string()),
     };
     worker
@@ -150,7 +172,7 @@ async fn submit_body(
     agents: &AgentCatalog,
     offer: &Delivery,
     budget: Duration,
-    started: &Arc<DirectStart>,
+    tracking: &DirectTracking,
 ) -> (DirectDeliveryRoute, Result<(), DirectFailure>) {
     let Some(message) = offer.message.as_option() else {
         return (
@@ -159,10 +181,18 @@ async fn submit_body(
         );
     };
     let target = TargetId(offer.pane_id.clone());
-    let text = if offer.short_reference.is_empty() {
-        message.body.clone()
+    let body = if tracking.retransmission || offer.retransmission {
+        format!(
+            "[再送 / Resent delivery {}]\n\n{}",
+            offer.delivery_id, message.body
+        )
     } else {
-        azami_message::DeliveryFrame::append_reference(&message.body, &offer.short_reference)
+        message.body.clone()
+    };
+    let text = if offer.short_reference.is_empty() {
+        body
+    } else {
+        azami_message::DeliveryFrame::append_reference(&body, &offer.short_reference)
     };
     let native = async {
         #[cfg(unix)]
@@ -178,26 +208,30 @@ async fn submit_body(
                 &text,
                 Instant::now() + budget,
                 |session, route| {
+                    if tracking.cancelled.load(Ordering::Acquire) {
+                        return false;
+                    }
                     worker.watch_direct_start(
                         &offer.short_reference,
                         digest,
                         session,
                         route,
-                        started,
+                        &tracking.started,
                     );
-                    started.route().is_none()
+                    tracking.started.route().is_none()
+                        && !tracking.cancelled.load(Ordering::Acquire)
                 },
             )
             .await
         }
         #[cfg(not(unix))]
         {
-            let _ = (worker, agents, started);
+            let _ = (worker, agents);
             DirectInput::Unobserved
         }
     };
     submit_current(native, async {
-        if started.route().is_some() {
+        if tracking.started.route().is_some() || tracking.cancelled.load(Ordering::Acquire) {
             return SubmissionOutcome::Unavailable;
         }
         let Some(window_id) = offer
@@ -287,6 +321,8 @@ impl DirectWindow {
 pub(super) struct DirectTracking {
     started: Arc<DirectStart>,
     window: Arc<DirectWindow>,
+    cancelled: Arc<AtomicBool>,
+    retransmission: bool,
 }
 
 impl DirectWindows {
@@ -332,6 +368,8 @@ struct Attempt {
     window: Arc<DirectWindow>,
     retry_delay: Option<Duration>,
     started: Arc<DirectStart>,
+    cancelled: Arc<AtomicBool>,
+    retransmission: bool,
 }
 
 enum Event {
@@ -342,7 +380,7 @@ enum Event {
 #[derive(Default)]
 pub(super) struct DirectDeliveries {
     windows: Arc<DirectWindows>,
-    offers: HashMap<String, Arc<DirectWindow>>,
+    offers: HashMap<String, (Arc<DirectWindow>, Arc<AtomicBool>)>,
     waiting: HashMap<String, VecDeque<Attempt>>,
     events: JoinSet<Event>,
 }
@@ -379,21 +417,39 @@ impl DirectDeliveries {
         if self
             .offers
             .get(&offer.delivery_id)
-            .is_some_and(|current| Arc::ptr_eq(current, &window))
+            .is_some_and(|(current, _)| Arc::ptr_eq(current, &window))
         {
             return;
         }
-        self.offers
-            .insert(offer.delivery_id.clone(), window.clone());
+        let cancelled = Arc::default();
+        if let Some((_, previous)) = self.offers.insert(
+            offer.delivery_id.clone(),
+            (window.clone(), Arc::clone(&cancelled)),
+        ) {
+            previous.store(true, Ordering::Release);
+        }
         self.enqueue(
             Attempt {
                 offer,
                 window,
                 retry_delay: None,
                 started: Arc::default(),
+                cancelled,
+                retransmission: false,
             },
             submit,
         );
+    }
+
+    pub(super) fn withdraw(&mut self, offer: &Delivery) {
+        if self
+            .offers
+            .get(&offer.delivery_id)
+            .is_some_and(|(window, _)| window.id == offer.window_id)
+            && let Some((_, cancelled)) = self.offers.remove(&offer.delivery_id)
+        {
+            cancelled.store(true, Ordering::Release);
+        }
     }
 
     pub(super) async fn advance<
@@ -412,10 +468,16 @@ impl DirectDeliveries {
                 self.take_next(&target, submit);
                 if self.is_current(&attempt) {
                     match outcome {
-                        AttemptOutcome::Retry => {
+                        AttemptOutcome::Retry | AttemptOutcome::RetryUnconfirmed => {
+                            attempt.retransmission |= outcome == AttemptOutcome::RetryUnconfirmed;
                             let delay = attempt.retry_delay.map_or(FIRST_RETRY, |delay| {
                                 super::next_retry_delay(delay, MAX_RETRY)
                             });
+                            let delay = if outcome == AttemptOutcome::RetryUnconfirmed {
+                                delay.max(REPLY_LOST_RETRY)
+                            } else {
+                                delay
+                            };
                             attempt.retry_delay = Some(delay);
                             self.events.spawn(async move {
                                 tokio::select! {
@@ -452,7 +514,7 @@ impl DirectDeliveries {
     fn is_current(&self, attempt: &Attempt) -> bool {
         self.offers
             .get(&attempt.offer.delivery_id)
-            .is_some_and(|window| Arc::ptr_eq(window, &attempt.window))
+            .is_some_and(|(_, cancelled)| Arc::ptr_eq(cancelled, &attempt.cancelled))
     }
 
     fn enqueue<F: Future<Output = Result<AttemptOutcome, ClientError>> + Send + 'static>(
@@ -497,6 +559,8 @@ impl DirectDeliveries {
             DirectTracking {
                 started: attempt.started.clone(),
                 window: attempt.window.clone(),
+                cancelled: attempt.cancelled.clone(),
+                retransmission: attempt.retransmission,
             },
         );
         self.events
@@ -922,12 +986,17 @@ mod tests {
                     false,
                     Duration::ZERO
                 ),
-                ("first".to_owned(), "same-ref".to_owned(), true, FIRST_RETRY),
                 (
                     "first".to_owned(),
                     "same-ref".to_owned(),
                     true,
-                    FIRST_RETRY * 3
+                    REPLY_LOST_RETRY
+                ),
+                (
+                    "first".to_owned(),
+                    "same-ref".to_owned(),
+                    true,
+                    REPLY_LOST_RETRY * 3,
                 ),
             ]
         );
@@ -956,6 +1025,44 @@ mod tests {
         deliveries.advance(&submit).await.unwrap();
         assert!(deliveries.events.is_empty());
         assert!(deliveries.offers.is_empty());
+    }
+
+    #[tokio::test]
+    async fn withdrawing_an_offer_cancels_active_and_queued_input_for_that_window() {
+        let mut deliveries = DirectDeliveries::default();
+        let release = Arc::new(tokio::sync::Notify::new());
+        let (started, mut attempts) = mpsc::unbounded_channel();
+        let submit = |offer: Delivery, _, tracking: DirectTracking| {
+            let release = Arc::clone(&release);
+            let started = started.clone();
+            async move {
+                assert_eq!(offer.delivery_id, "active");
+                started.send(()).unwrap();
+                release.notified().await;
+                assert!(tracking.cancelled.load(Ordering::Acquire));
+                Ok(AttemptOutcome::Complete)
+            }
+        };
+        let active = Delivery {
+            delivery_id: "active".into(),
+            pane_id: "pane".into(),
+            window_id: Some("window".into()),
+            ..Default::default()
+        };
+        let queued = Delivery {
+            delivery_id: "queued".into(),
+            ..active.clone()
+        };
+        deliveries.push(active.clone(), &submit);
+        deliveries.push(queued.clone(), &submit);
+        attempts.recv().await.unwrap();
+        deliveries.withdraw(&queued);
+        deliveries.withdraw(&active);
+        release.notify_one();
+        deliveries.advance(&submit).await.unwrap();
+        assert!(deliveries.waiting.is_empty());
+        assert!(deliveries.offers.is_empty());
+        assert!(attempts.try_recv().is_err());
     }
 
     #[tokio::test(start_paused = true)]
