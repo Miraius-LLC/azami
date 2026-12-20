@@ -122,7 +122,7 @@ returns the same Team IDs, coordinator occupants, Event counts,
 and Event boundaries on every pass. The regression counts decoded
 full-history rows; it does not count checkpoint queries.
 
-### Deployment estimate
+### Initial deployment estimate
 
 With the two observed large-Team text averages and an estimate of 680
 encoded bytes per Event for the other 27 Teams, the working set weighs
@@ -143,6 +143,31 @@ A 36,680-Event day would use it in under one day. Which Teams are
 read, end, or continue growing extends or shortens that interval.
 A process-capacity date requires sustained RSS measurements. The
 cache admission estimate alone does not establish one.
+
+### Capacity from the deployment snapshot
+
+A read-only aggregate collected on December 21 at 02:31 JST covered
+29 Teams, 93,479 Events, and 67,188,683 UTF-8 bytes across the 13
+columns charged by `event_weight`. Applying the Linux 768-byte
+Event slot and twice the encoded text gives the following admission
+weights. This replaces the assumed deployment text average above.
+
+| Snapshot scope | Teams | Events | Encoded bytes | Admission weight, MiB | Budget remaining, MiB |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| All Teams | 29 | 93,479 | 67,188,683 | 196.62 | 59.38 |
+| Active Teams only | 9 | 87,401 | 62,737,614 | 183.68 | 72.32 |
+
+With all 29 Teams retained, the budget has 62,266,218 bytes left.
+At the observed average charge of 2,205.51 bytes per Event, that fits
+approximately 28,232 additional Events (121,711 total). With only
+active Teams retained, it fits approximately 34,414 additional
+Events at the active-Team average. Ended Teams are evicted first
+once the budget is exceeded. An individual Event with more encoded
+text consumes more budget. At 9,000 Events per day and the observed
+average charge, the all-Team headroom represents about 3.1 days
+of growth if all those Events stay in the working set. These are
+cache-admission projections. Deployed RSS and read latency are
+unmeasured by this snapshot.
 
 ### Originals
 
