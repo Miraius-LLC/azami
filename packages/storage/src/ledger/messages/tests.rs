@@ -5,6 +5,182 @@ use azami_formation::{RoleId, SeatingActor, SeatingChange};
 use super::*;
 use crate::{ActiveMemberSeat, MemberPlacement, MigrationMode, Pool, ledger::v1};
 
+mod writer_trial;
+
+#[tokio::test]
+async fn sqlite_writer_history_observes_commits_but_discards_rollback() {
+    let dir = tempfile::tempdir().unwrap();
+    Box::pin(writer_history_transactions(&format!(
+        "sqlite://{}?mode=rwc",
+        dir.path().join("history.sqlite").display()
+    )))
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable PostgreSQL database"]
+async fn postgres_writer_history_observes_commits_but_discards_rollback() {
+    let url = crate::test_postgres_url("AZAMI_TEST_POSTGRES_URL").unwrap();
+    Box::pin(writer_history_transactions(&url)).await;
+}
+
+async fn writer_history_transactions(url: &str) {
+    use azami_formation::{Task, TaskId};
+    let storage = Storage::connect(url).await.unwrap();
+    storage.migrate(MigrationMode::Explicit).await.unwrap();
+    let _reader = storage.register_ledger_reader().await.unwrap();
+    worker(&storage, "history-node", 41).await;
+    let [lead, member] =
+        seed_team(&storage, "run:writer-history", "owner", "history-node", 41).await;
+    let peer = Storage::connect(url).await.unwrap();
+    let team = lead.team();
+    let new_task = |id: &str| NewLedgerEvent {
+        event_id: id.into(),
+        occurred_at: 5,
+        source_at: None,
+        actor: LedgerActor {
+            expected_placement_event: None,
+            member: Some(lead.placement.seat.member.clone()),
+            role: Some(lead.placement.seat.role.clone()),
+            session_id: Some(lead.binding.session_id.clone()),
+        },
+        node_id: None,
+        command_id: Some(id.into()),
+        causation_id: None,
+        event: RunEvent {
+            run: team.clone(),
+            transition: RunTransition::IssueTask {
+                by: lead.placement.seat.member.clone(),
+                task: Task {
+                    id: TaskId(format!("task:{id}")),
+                    member: member.placement.seat.member.clone(),
+                    summary: "Record a Result".into(),
+                    touching: vec![],
+                    acceptance: vec!["Task appears on the Ledger".into()],
+                },
+            },
+        },
+    };
+    let mut writer = storage.begin_ledger_write().await.unwrap();
+    let prefix = writer.0.current_writer_history(&team).await.unwrap();
+    assert!(
+        prefix
+            .projection()
+            .unwrap()
+            .task(&TaskId("task:peer-task".into()))
+            .is_none()
+    );
+    drop(prefix);
+    writer.finish(Ok(())).await.unwrap();
+
+    peer.append_bound_member_command(&new_task("peer-task"), &lead.binding)
+        .await
+        .unwrap();
+    let mut writer = storage.begin_ledger_write().await.unwrap();
+    let (history, _, rows) =
+        crate::ledger::member_discovery_tests::counted_rows(writer.0.current_writer_history(&team))
+            .await;
+    assert_eq!(rows, 1);
+    assert!(
+        history
+            .unwrap()
+            .projection()
+            .unwrap()
+            .task(&TaskId("task:peer-task".into()))
+            .is_some()
+    );
+
+    let rolled_back = new_task("rolled-back-task");
+    append(writer.connection(), &rolled_back, None, None, None)
+        .await
+        .unwrap();
+    let speculative = writer.0.current_writer_history(&team).await.unwrap();
+    assert!(
+        speculative
+            .projection()
+            .unwrap()
+            .task(&TaskId("task:rolled-back-task".into()))
+            .is_some()
+    );
+    drop(speculative);
+    writer.0.complete(false).await.unwrap();
+
+    let mut writer = storage.begin_ledger_write().await.unwrap();
+    let recovered = writer.0.current_writer_history(&team).await.unwrap();
+    assert!(
+        recovered
+            .projection()
+            .unwrap()
+            .task(&TaskId("task:rolled-back-task".into()))
+            .is_none()
+    );
+    assert!(
+        recovered
+            .projection()
+            .unwrap()
+            .task(&TaskId("task:peer-task".into()))
+            .is_some()
+    );
+    writer.finish(Ok(())).await.unwrap();
+
+    let role = RoleId("peer-role".into());
+    let change = SeatingChange::Add {
+        role: role.clone(),
+        member: MemberId("peer-member".into()),
+        binding: SeatBinding {
+            node_id: lead.binding.node_id.clone(),
+            pane_id: "peer-pane".into(),
+            session_id: "peer-session".into(),
+        },
+    };
+    let entries = [
+        RunTransition::RolesAdded {
+            roles: vec![role],
+            intent_digest: [19; 32],
+            actor_binding: Some(lead.binding.clone()),
+        },
+        RunTransition::SeatingPlanApplied { entries: 1 },
+        RunTransition::ChangeSeat(change.clone()),
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(index, transition)| {
+        let mut event = new_task("peer-role-add");
+        event.event_id = format!("peer-role-add-{index}");
+        event.actor = LedgerActor::default();
+        event.event.transition = transition;
+        event
+    })
+    .collect::<Vec<_>>();
+    let actor = SeatingActor::Member {
+        member: lead.placement.seat.member.clone(),
+        role: lead.placement.seat.role.clone(),
+        session_id: lead.binding.session_id.clone(),
+    };
+    let revision = recovered.projection().unwrap().seating_revision(&[change]);
+    drop(recovered);
+    peer.append_role_add_command(&entries, &actor, &revision, |_| true, || Ok(()))
+        .await
+        .unwrap();
+    let expected = Run::replay(
+        &storage
+            .read_run_events(&team)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|row| row.entry.event)
+            .collect::<Vec<_>>(),
+    )
+    .unwrap();
+    let mut writer = storage.begin_ledger_write().await.unwrap();
+    let (history, _, rows) =
+        crate::ledger::member_discovery_tests::counted_rows(writer.0.current_writer_history(&team))
+            .await;
+    assert_eq!(rows, entries.len());
+    assert_eq!(history.unwrap().projection().unwrap(), &expected);
+    writer.finish(Ok(())).await.unwrap();
+}
+
 const ORIGIN: &str = "https://messages.example.test";
 
 struct Seat {

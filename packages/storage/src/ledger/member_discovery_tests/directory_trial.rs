@@ -47,6 +47,15 @@ pub(in crate::ledger) fn count_rows(rows: usize) {
     let _ = ROWS.try_with(|total| total.set(total.get() + rows));
 }
 
+pub(in crate::ledger) async fn counted_streamed_rows<T>(
+    operation: impl Future<Output = T>,
+) -> (T, usize) {
+    ROWS.scope(Cell::new(0), async {
+        (operation.await, ROWS.with(Cell::get))
+    })
+    .await
+}
+
 #[tokio::test]
 #[ignore = "row-count comparison uses a synthetic 71,091-Event Ledger"]
 async fn sqlite_directory_trial() {

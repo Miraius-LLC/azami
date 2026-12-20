@@ -86,6 +86,7 @@ impl Backend {
 pub struct Storage {
     pool: Pool,
     notice_history: ledger::NoticeHistory,
+    writer_histories: ledger::writer_history::WriterHistories,
     writer_diagnostics: writer_diagnostics::WriterDiagnostics,
     #[cfg(feature = "test-fixtures")]
     lose_prepared_commit_ack: std::sync::atomic::AtomicBool,
@@ -144,6 +145,7 @@ impl Storage {
         Self {
             pool,
             notice_history: ledger::NoticeHistory::default(),
+            writer_histories: ledger::writer_history::WriterHistories::default(),
             writer_diagnostics,
             #[cfg(feature = "test-fixtures")]
             lose_prepared_commit_ack: std::sync::atomic::AtomicBool::new(false),

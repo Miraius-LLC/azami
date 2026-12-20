@@ -442,7 +442,16 @@ pub(super) async fn state(
         "suppressed" => return Ok(MessageNotice::State("suppressed")),
         _ => {}
     }
-    let run = load_reoffer_run_from(tx.connection(), &RunId(team)).await?;
+    let team = RunId(team);
+    let history;
+    let replay;
+    let run = if tx.writer_history.is_some() {
+        history = tx.current_writer_history(&team).await?;
+        history.projection()?
+    } else {
+        replay = load_reoffer_run_from(tx.connection(), &team).await?;
+        &replay
+    };
     let delivery = DeliveryId(delivery);
     let codex_thread_missing = run.message_notice_codex_thread_missing(&delivery);
     if status == "expired" {
@@ -1063,7 +1072,8 @@ impl Storage {
             {
                 return Ok(false);
             }
-            let mut run = load_reoffer_run(&mut tx, &offer.team).await?;
+            let history = tx.0.current_writer_history(&offer.team).await?;
+            let mut run = history.projection()?.clone();
             let Some((destination, previous_generation)) =
                 run.message_notice_offer_target(&offer.delivery, generation)
             else {
