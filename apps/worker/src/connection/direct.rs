@@ -173,7 +173,22 @@ pub(super) async fn submit(
             })
         ),
     );
-    if retrying
+    let message = offer
+        .message
+        .as_option()
+        .is_some_and(|message| message.message_id.starts_with("message:"));
+    let mut disposition = disposition;
+    if disposition == AttemptOutcome::Retry
+        && message
+        && !offer.retransmission
+        && !tracking.retransmission
+    {
+        if !retrying {
+            // Keep the Server's offer unresolved while the local retry can submit.
+            return Ok(disposition);
+        }
+        disposition = AttemptOutcome::Complete;
+    } else if retrying
         && (disposition == AttemptOutcome::Retry
             || (disposition == AttemptOutcome::RetryUnconfirmed && tracking.retransmission))
     {
@@ -1081,6 +1096,71 @@ mod tests {
         ]);
         crate::delivery::tests::append_fixture_field(&mut expected, 0x32, b"current-window");
         assert_eq!(requests[0], expected);
+    }
+
+    #[tokio::test]
+    async fn a_message_reports_a_definite_refusal_only_after_the_local_retry_stops() {
+        let capabilities: Vec<_> = crate::delivery::tests::FIXTURE_DELIVERY_CAPABILITIES
+            .iter()
+            .copied()
+            .chain([
+                azami_client::WORKER_DIRECT_DELIVERY_CAPABILITY,
+                "worker.observations",
+            ])
+            .collect();
+        let (worker, server) = crate::delivery::tests::connect_fixture_worker_with_capabilities(
+            vec![(
+                "/azami.v1.DirectDeliveryService/ReportDirectDeliveryOutcome",
+                "200 OK",
+                "application/proto",
+                Vec::new(),
+            )],
+            &capabilities,
+        )
+        .await;
+        let mut offer = Delivery {
+            delivery_id: "delivery:message:fixture".into(),
+            window_id: Some("window".into()),
+            ..Default::default()
+        };
+        offer.message.get_or_insert_default().message_id = "message:fixture".into();
+        assert_eq!(
+            submit(
+                &worker,
+                None,
+                offer.clone(),
+                false,
+                DirectTracking::default()
+            )
+            .await
+            .unwrap(),
+            AttemptOutcome::Retry
+        );
+        assert!(
+            !server.is_finished(),
+            "no outcome is reported before the retry"
+        );
+        assert_eq!(
+            submit(&worker, None, offer, true, DirectTracking::default())
+                .await
+                .unwrap(),
+            AttemptOutcome::Complete
+        );
+        let mut prefix = Vec::new();
+        crate::delivery::tests::append_fixture_field(
+            &mut prefix,
+            0x0a,
+            b"delivery:message:fixture",
+        );
+        crate::delivery::tests::append_fixture_field(
+            &mut prefix,
+            0x12,
+            worker.generation().as_bytes(),
+        );
+        prefix.extend([0x18, DirectDeliveryOutcome::NotHandedOff as u8]);
+        let requests = server.await.unwrap();
+        assert_eq!(requests.len(), 1);
+        assert!(requests[0].starts_with(&prefix));
     }
 
     #[tokio::test]

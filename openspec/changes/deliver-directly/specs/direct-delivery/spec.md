@@ -98,6 +98,14 @@ told once with the reason.
 - **WHEN** the Worker disconnects before reporting an outcome
 - **THEN** the Server offers the same delivery ID after the Worker returns
 
+#### Scenario: A local retry follows a definitive pre-input refusal
+
+- **WHEN** a Worker retries a direct Message after a definitive pre-input refusal
+- **THEN** the offer remains unresolved until the retry finishes
+- **AND** if the connection is lost during the retry, the replacement only reconciles the original reference
+- **AND** if the retry is definitively refused and that outcome is recorded, the next offer can submit normally
+- **AND** a legacy Worker's refusal does not establish that its local retry is finished
+
 #### Scenario: A saved start Receipt is pending when an offer returns
 
 - **WHEN** a returning offer has the same reference as a locally saved start Receipt

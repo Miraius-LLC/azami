@@ -100,8 +100,12 @@ message appears in history. Empty or idle observations leave the outcome
 unknown. A matching start hook can also confirm input from the original
 conversation after a Worker replacement. Only an existing, definitive
 pre-input failure can follow the ordinary input retry path. A fresh
-reference for a different conversation in the same window supersedes that
-local retry. Replace the Server before the Workers. The Server holds
+reference for a different conversation in the same window can be offered
+after the prior attempt is definitively refused. The Worker keeps an offer
+unresolved during one local retry and reports a definitive refusal only
+after that retry stops. The Server treats a legacy Worker's refusal as
+unconfirmed because that Worker can still retry on its own.
+Replace the Server before the Workers. The Server holds
 reconciliation offers until the connected Worker advertises read-only direct
 reconciliation. Initial offers remain available during the staggered
 replacement. An older Server can mark a definitively unsent offer as a
