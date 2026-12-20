@@ -974,7 +974,7 @@ async fn contract(storage: Storage) {
             .is_none()
     );
 
-    sweep_full_batch(&storage, &lead, route.clone()).await;
+    Box::pin(sweep_full_batch(&storage, &lead, route.clone())).await;
 
     let unused = existing_prepare(&storage, &lead, route.clone(), "Seal first").await;
     storage
@@ -997,8 +997,16 @@ async fn contract(storage: Storage) {
     );
 
     notice_reservations(&storage, &lead, &other, &prepared).await;
-    placement_changes(&storage, &lead, &other, &bystander, &first, route.clone()).await;
-    quotas(&storage, &lead, &other, route.clone()).await;
+    Box::pin(placement_changes(
+        &storage,
+        &lead,
+        &other,
+        &bystander,
+        &first,
+        route.clone(),
+    ))
+    .await;
+    Box::pin(quotas(&storage, &lead, &other, route.clone())).await;
     let [closing, _] = seed_team(&storage, "run:closing", "owner", "node-a", 1).await;
     let closing_route = MessageRoute::TeamCoordinator(closing.team());
     let pending = existing_prepare(&storage, &lead, closing_route.clone(), "Before close").await;
@@ -1092,8 +1100,11 @@ async fn contract(storage: Storage) {
     );
     notice_scan_restores_each_team_once(&storage).await;
     Box::pin(prepare_entry_message_with_multiple_teams(&storage)).await;
-    announcement_contract(&storage).await;
-    member_announcement_excludes_all_seats_on_the_same_binding(&storage).await;
+    Box::pin(announcement_contract(&storage)).await;
+    Box::pin(member_announcement_excludes_all_seats_on_the_same_binding(
+        &storage,
+    ))
+    .await;
     // Keep the rebind transaction futures off the stack of this shared contract.
     Box::pin(coordinator_notice_rebind_preserves_schedule(&storage)).await;
     Box::pin(rebind_writer_order(&storage)).await;
