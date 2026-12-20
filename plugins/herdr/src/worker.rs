@@ -272,8 +272,7 @@ impl TerminalHost for HerdrWorkerHost {
         &'a self,
         target: &'a TargetId,
         uid: u32,
-    ) -> HostFuture<'a, Result<(Vec<TerminalProcess>, Option<TerminalPeer>), NativeRouteRejection>>
-    {
+    ) -> HostFuture<'a, Result<StampedForeground, NativeRouteRejection>> {
         Box::pin(crate::observation::stamped_foreground(
             &self.socket,
             target,

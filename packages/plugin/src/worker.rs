@@ -74,6 +74,10 @@ pub trait WorkerProvider: Send + Sync {
     fn activate(&self, settings: ProviderSettings) -> Result<Box<dyn WorkerHost>, HostUnavailable>;
 }
 
+/// The terminal's foreground list and the authenticated peer, if available.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub type StampedForeground = (Vec<TerminalProcess>, Option<TerminalPeer>);
+
 /// Raw terminal queries used by the native Unix Worker.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub trait TerminalHost: WorkerHost {
@@ -100,7 +104,7 @@ pub trait TerminalHost: WorkerHost {
         &'a self,
         target: &'a TargetId,
         uid: u32,
-    ) -> HostFuture<'a, Result<(Vec<TerminalProcess>, Option<TerminalPeer>), NativeRouteRejection>>;
+    ) -> HostFuture<'a, Result<StampedForeground, NativeRouteRejection>>;
 }
 
 /// Native evidence supplied by the Worker alongside a pane refresh.
