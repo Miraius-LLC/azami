@@ -546,7 +546,7 @@ pub enum ContinuityLost {
     Disconnected,
 }
 
-/// A request scoped to one target and one expected session.
+/// A request for one target, with an expected session for session-bound routes.
 pub struct Submission<'a> {
     pub target: &'a TargetId,
     pub expected_session: &'a SessionId,
@@ -560,7 +560,7 @@ pub struct Submission<'a> {
 pub enum SubmissionOutcome {
     /// The route cannot enforce the precondition. No input was sent.
     Unavailable,
-    /// The host confirmed handoff to the expected session.
+    /// The host confirmed handoff through the selected route.
     ConfirmedHandoff(HandoffEvidence),
     /// The host or provider established that no input or submit action ran.
     DefinitiveNonSubmission(NonSubmissionReason),
@@ -582,4 +582,8 @@ pub enum NonSubmissionReason {
     SessionMismatch,
     DeadlineExpired,
     RejectedBeforeInput,
+    /// The target window has no agent available for input.
+    AgentMissing,
+    /// The agent is waiting for a human response.
+    AgentBlocked,
 }

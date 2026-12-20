@@ -906,13 +906,13 @@ impl Pane {
     }
 }
 
-struct Wire {
+pub(crate) struct Wire {
     socket: BufReader<UnixStream>,
     frame: Vec<u8>,
 }
 
 impl Wire {
-    async fn connect(path: &Path) -> Result<Self, ContinuityLost> {
+    pub(crate) async fn connect(path: &Path) -> Result<Self, ContinuityLost> {
         let socket = UnixStream::connect(path)
             .await
             .map_err(|_| ContinuityLost::Disconnected)?;
@@ -922,7 +922,7 @@ impl Wire {
         })
     }
 
-    async fn request(
+    pub(crate) async fn request(
         &mut self,
         id: &str,
         method: &str,
@@ -938,7 +938,7 @@ impl Wire {
             .map_err(|_| ContinuityLost::Disconnected)
     }
 
-    async fn frame(&mut self) -> Result<Value, ContinuityLost> {
+    pub(crate) async fn frame(&mut self) -> Result<Value, ContinuityLost> {
         let remaining = MAX_FRAME_BYTES.saturating_sub(self.frame.len()) as u64;
         // read_until preserves partial bytes when it loses a select race.
         (&mut self.socket)
