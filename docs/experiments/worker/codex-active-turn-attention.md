@@ -88,6 +88,11 @@ The exploratory and first default startup journals have SHA-256
 `e1d9e84ae18becd738575136281479915be3a42b1104545b651142aa78ba4014`
 and `06f0ed653b95c250e7d9bfd1c783e5909d86f96d94336ce2218228efb95a1624`.
 
+The fixture TUI, App Server and localhost model were stopped after the run.
+No fixture process or listening control socket was present at the cleanup
+check. The isolated working files and original logs were retained as
+temporary evidence.
+
 ## Decision
 
 Keep queue as the default when delivery must avoid both duplication and
