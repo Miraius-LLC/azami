@@ -279,9 +279,10 @@ without waiting for A2 or changing what existing installations do.
 ## 5. Cut over public surfaces and qualify the release boundary
 
 - [ ] **5.1 Migrate public surfaces with a bundled compatibility window.**
-  Complete neutral selectors, diagnostics and settings. Use the
-  replacement JSON in the new command and keep the old command and
-  JSON in bundled composition through the migration builds. Move the
+  Complete neutral selectors, diagnostics and settings. Ship
+  `azami target list` with neutral JSON and retain `azami pane list`
+  with its existing JSON in bundled composition through the migration
+  builds. Move the
   Herdr walkthrough and role instructions to plugin-owned guidance.
   - **Files** `apps/cli/src/lib.rs`, `apps/cli/src/formation.rs`,
     `apps/cli/src/failure.rs`, `apps/azami/src/main.rs`,
@@ -317,8 +318,9 @@ without waiting for A2 or changing what existing installations do.
     5.1 changes compatibility wiring. 5.3 enables the permanent gate.
 
 - [ ] **5.3 Remove transition surfaces and enforce release acceptance.**
-  Retire the old command and JSON and any temporary adapter bridge
-  after the migration build. Make the single composition exception,
+  Retire `azami pane list`, its JSON and any temporary adapter bridge
+  after the migration builds and before accepting the final v0.0.3
+  release candidate. Make the single composition exception,
   plugin-free product build and bundled regression checks part of
   the existing workspace checks. Keep stock Codex retirement subject
   to automatic Delivery qualification.

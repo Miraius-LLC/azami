@@ -87,11 +87,12 @@ implements part of the latter two local responsibilities.
 
 ### User-visible transition
 
-These end-state names are proposals for implementation. Stage their
-public contracts and sunset legacy surfaces in an explicit release
-migration.
+**Decision (2026-12-20):** `azami target list` replaces
+`azami pane list`. Bundled migration builds offer both commands and
+their respective JSON formats. The final v0.0.3 release ships
+`azami target list` and its JSON.
 
-| Current surface | Proposed end state | Compatibility treatment |
+| Current surface | End state | Compatibility treatment |
 | --- | --- | --- |
 | `azami pane list` and its structured results | `azami target list` with status and target references, usable in a CLI-only session | Document the command and JSON field changes. During migration, translate the old command and its old JSON only in bundled composition. Remove both before the final v0.0.3 release. Plugin UI lists its panes. |
 | `team create --seat ROLE=MEMBER@LABEL`, `member add` and `member move` | Keep the command names and separators; `TARGET` selects an eligible endpoint from the current target list | The plugin can translate existing pane labels during migration. Ambiguous labels provide no authority. Keep the original seating intent and Command ID for reconciliation of already submitted commands. |
@@ -721,7 +722,6 @@ only. The fixture requires a unique self match in each invocation,
 reads `LEAD_TARGET` and `REVIEWER_TARGET` from those two items and
 passes the reviewer's value to lead. `TASK_ID` is returned by Task
 creation.
-`target list` is the proposed neutral successor described above.
 
 | Process | Command or action |
 | --- | --- |

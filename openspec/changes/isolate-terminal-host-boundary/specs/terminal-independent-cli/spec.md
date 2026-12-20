@@ -11,7 +11,7 @@ the caller and placement.
 #### Scenario: A verified launch identifies its own target
 
 - **GIVEN** multiple vacant targets, including targets with identical display labels
-- **WHEN** a verified unseated caller runs the target list command
+- **WHEN** a verified unseated caller runs `azami target list`
 - **THEN** only its current launch is marked as the caller's target, with `is_self: true` in JSON
 - **AND** the returned target ID is usable as a selector and grants no authority
 
@@ -43,6 +43,25 @@ the caller and placement.
 - **WHEN** the proposed placement lacks current CLI-owned proof or a command lacks the matching foreground caller and placement
 - **THEN** Azami refuses the placement or command without a new Ledger effect
 - **AND** the existing two-tool owned MCP cannot act as the coordinator
+
+### Requirement: Migrate the target inventory command for v0.0.3
+
+Azami SHALL expose verified execution targets through `azami target list`.
+Bundled migration builds SHALL also support `azami pane list` and its
+existing JSON format. The final v0.0.3 release SHALL remove the legacy
+command and JSON format. The new command SHALL preserve existing
+authority and target eligibility checks.
+
+#### Scenario: Use both inventory commands in a migration build
+
+- **WHEN** a caller invokes either inventory command in a bundled migration build
+- **THEN** each command returns the results visible to that caller in its own documented format
+
+#### Scenario: Use the target inventory in the final v0.0.3 release
+
+- **WHEN** a caller uses the final v0.0.3 build
+- **THEN** the target inventory is available through `azami target list` and its neutral JSON
+- **AND** the old command and its JSON are unavailable
 
 ### Requirement: Preserve foreground verification for owned seats
 
