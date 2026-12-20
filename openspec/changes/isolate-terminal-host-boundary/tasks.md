@@ -30,7 +30,7 @@ without waiting for A2 or changing what existing installations do.
 
 ## 1. Prepare on current develop
 
-- [ ] **1.1 Separate setup presentation from installation.** Split the
+- [x] **1.1 Separate setup presentation from installation.** Split the
   core checklist and optional integration stage inside the existing review
   flow. Feed both from the current component selection and apply code at
   this step. Keep current defaults, existing registration and
@@ -44,7 +44,7 @@ without waiting for A2 or changing what existing installations do.
   - **Shared edits** 4.3 owns the later lifecycle and default-selection
     wiring in the same setup files. Run 1.1 before 4.3.
 
-- [ ] **1.2 Prepare declared skill installation and plugin-owned assets.**
+- [x] **1.2 Prepare declared skill installation and plugin-owned assets.**
   Extend the existing ownership-aware installer to consume a declared
   bundle from the public contract. Keep the dedicated assets under
   `plugins/herdr/skills/`. Leave current activation and role guidance
