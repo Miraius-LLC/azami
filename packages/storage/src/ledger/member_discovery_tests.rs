@@ -1052,16 +1052,20 @@ async fn discovery_integrity_contract(storage: &Storage, binding: &SeatBinding) 
     assert_eq!(before, after);
     assert!(before.is_ok());
 
-    let event_id = "first-1";
-    let original = read_discovery_payload(storage, event_id).await;
-    replace_discovery_payload(storage, event_id, "{").await;
-    for scoped in [false, true] {
-        assert_eq!(
-            discovery_sample(storage, binding, scoped).await.0,
-            Err(LedgerError::InvalidEvent)
-        );
+    // Reject both a broken binding Event and a broken non-binding Event
+    // in a Team with an otherwise recognizable matching placement.
+    for event_id in ["first-1", "first-0"] {
+        let original = read_discovery_payload(storage, event_id).await;
+        replace_discovery_payload(storage, event_id, "{").await;
+        for scoped in [false, true] {
+            assert_eq!(
+                discovery_sample(storage, binding, scoped).await.0,
+                Err(LedgerError::InvalidEvent),
+                "{event_id}"
+            );
+        }
+        replace_discovery_payload(storage, event_id, &original).await;
     }
-    replace_discovery_payload(storage, event_id, &original).await;
 
     // The targeted route no longer incidentally validates unrelated Teams.
     // Explicit history reads still surface their corrupt events.
@@ -1221,4 +1225,333 @@ async fn discovery_rows_trial(storage: Storage, backend: &str) {
         sample("AB", pair, 0, first).await;
         sample("AB", pair, 1, !first).await;
     }
+}
+
+#[tokio::test]
+async fn sqlite_generated_seat_histories_match_full_replay() {
+    let storage = Storage::connect("sqlite://:memory:").await.unwrap();
+    generated_seat_histories(&storage).await;
+}
+
+#[tokio::test]
+#[ignore = "requires an empty disposable PostgreSQL database"]
+async fn postgres_generated_seat_histories_match_full_replay() {
+    let url = crate::test_postgres_url("AZAMI_TEST_POSTGRES_URL").unwrap();
+    let storage = Storage::connect(&url).await.unwrap();
+    generated_seat_histories(&storage).await;
+}
+
+#[derive(Clone, Copy, Debug)]
+enum GeneratedSeatChange {
+    Initial,
+    Reseat,
+    SamePaneReconnect,
+    Rebind,
+    Continuation,
+    Handover,
+    End,
+}
+
+async fn generated_seat_histories(storage: &Storage) {
+    use std::collections::HashSet;
+
+    storage
+        .migrate(crate::MigrationMode::Explicit)
+        .await
+        .unwrap();
+    let origin = "https://generated-discovery.example.test";
+    let mut bindings = HashSet::new();
+    let mut active_bindings = Vec::new();
+    let changes = [
+        GeneratedSeatChange::Initial,
+        GeneratedSeatChange::Reseat,
+        GeneratedSeatChange::SamePaneReconnect,
+        GeneratedSeatChange::Rebind,
+        GeneratedSeatChange::Continuation,
+        GeneratedSeatChange::Handover,
+        GeneratedSeatChange::End,
+    ];
+    for group in 0..4_u8 {
+        let node = format!("generated-node-{group}");
+        let digest = [70 + group; 32];
+        crate::test_fixtures::seed_enrolled_worker(storage, &node, origin, &digest)
+            .await
+            .unwrap();
+        let target = SeatBinding {
+            node_id: node,
+            pane_id: "shared-pane".into(),
+            session_id: "current-session".into(),
+        };
+        active_bindings.push((target.clone(), digest));
+        bindings.insert(target.clone());
+        for (index, change) in changes.into_iter().enumerate() {
+            let team = RunId(format!("generated-{group}-{index}"));
+            let source = match change {
+                GeneratedSeatChange::Initial | GeneratedSeatChange::End => target.clone(),
+                GeneratedSeatChange::SamePaneReconnect => SeatBinding {
+                    session_id: format!("older-session-{index}"),
+                    ..target.clone()
+                },
+                _ => SeatBinding {
+                    pane_id: format!("previous-pane-{index}"),
+                    session_id: format!("older-session-{index}"),
+                    ..target.clone()
+                },
+            };
+            bindings.insert(source.clone());
+            append_generated_seat_history(storage, &team, &source, &target, change).await;
+        }
+    }
+
+    // Exercise an absent node and a pane/session pairing that never belonged
+    // to the queried Worker, in addition to every source and destination.
+    bindings.insert(SeatBinding {
+        node_id: "generated-absent".into(),
+        ..active_bindings[0].0.clone()
+    });
+    for binding in &bindings {
+        for active_only in [false, true] {
+            let expected = generated_seat_view(storage, binding, active_only, false).await;
+            let actual = generated_seat_view(storage, binding, active_only, true).await;
+            assert_eq!(actual, expected, "{binding:?}, active_only={active_only}");
+        }
+    }
+
+    for (binding, digest) in active_bindings {
+        let all = generated_seat_view(storage, &binding, false, false).await;
+        assert_eq!(all.len(), changes.len());
+        assert_eq!(all.iter().filter(|entry| entry.ended).count(), 1);
+        let expected: Vec<_> = all.into_iter().filter(|entry| !entry.ended).collect();
+        assert_eq!(expected.len(), 6);
+        for access in [
+            MemberEntryAccess::ReadSnapshot,
+            MemberEntryAccess::WriterFence,
+        ] {
+            let placements = storage
+                .with_member_entry_authority(
+                    MemberEntryQuery {
+                        binding: &binding,
+                        team: None,
+                        team_name: None,
+                        authorize: None,
+                        allow_ended_coordinator: false,
+                        infer_task: false,
+                    },
+                    (origin, &digest),
+                    access,
+                    false,
+                    |_, _| true,
+                    |placements, _, _| Ok(placements),
+                )
+                .await
+                .unwrap();
+            assert_eq!(placements, expected, "{binding:?}");
+        }
+    }
+}
+
+async fn append_generated_seat_history(
+    storage: &Storage,
+    team: &RunId,
+    source: &SeatBinding,
+    target: &SeatBinding,
+    change: GeneratedSeatChange,
+) {
+    let lead = RoleId("lead".into());
+    let worker = RoleId("worker".into());
+    let spare = RoleId("spare".into());
+    let coordinator = MemberId("coordinator".into());
+    let member = MemberId("member".into());
+    let start = azami_formation::RunStart {
+        definition: azami_formation::FormationDefinition {
+            id: azami_formation::FormationId("generated-discovery".into()),
+            coordinator: lead.clone(),
+            roles: [&lead, &worker, &spare]
+                .into_iter()
+                .map(|id| azami_formation::Role { id: id.clone() })
+                .collect(),
+            task_defaults: azami_formation::TaskDefaults::default(),
+        },
+        definition_digest: "generated-fixture".into(),
+        azami_version: "fixture".into(),
+        policy_version: "1".into(),
+        enrolled_create: None,
+    };
+    let mut tx = storage.begin_ledger_write().await.unwrap();
+    append_placement_history(
+        &mut tx,
+        team,
+        &team.0,
+        [
+            RunTransition::StartWithSeating {
+                name: Some(azami_formation::TeamName::parse(&team.0).unwrap()),
+                start,
+                operator_id: "operator".into(),
+                communication_tag: None,
+                source_run: None,
+                seats: 2,
+            },
+            RunTransition::ChangeSeat(SeatingChange::Add {
+                role: lead,
+                member: coordinator.clone(),
+                binding: SeatBinding {
+                    pane_id: "coordinator-pane".into(),
+                    session_id: "coordinator-session".into(),
+                    ..source.clone()
+                },
+            }),
+            RunTransition::ChangeSeat(SeatingChange::Add {
+                role: worker.clone(),
+                member: member.clone(),
+                binding: source.clone(),
+            }),
+        ],
+    )
+    .await;
+    let command = format!("{}-change", team.0);
+    match change {
+        GeneratedSeatChange::Initial => {}
+        GeneratedSeatChange::End => {
+            append_placement_history(&mut tx, team, &command, [RunTransition::End]).await;
+        }
+        GeneratedSeatChange::Reseat => {
+            append_placement_history(
+                &mut tx,
+                team,
+                &command,
+                [
+                    RunTransition::SeatingPlanApplied { entries: 1 },
+                    RunTransition::ChangeSeat(SeatingChange::Reseat {
+                        source: worker,
+                        destination: spare,
+                        member,
+                        binding: target.clone(),
+                    }),
+                ],
+            )
+            .await;
+        }
+        GeneratedSeatChange::SamePaneReconnect
+        | GeneratedSeatChange::Rebind
+        | GeneratedSeatChange::Continuation => {
+            let previous_placement = format!("{}-2", team.0);
+            let actor = match change {
+                GeneratedSeatChange::Rebind => SeatingActor::Operator {
+                    operator_id: "operator".into(),
+                },
+                _ => SeatingActor::EnrolledWorker {
+                    node_id: target.node_id.clone(),
+                },
+            };
+            append(
+                tx.connection(),
+                &NewLedgerEvent {
+                    event_id: format!("{command}-0"),
+                    occurred_at: 2,
+                    source_at: None,
+                    actor: LedgerActor::default(),
+                    node_id: Some(target.node_id.clone()),
+                    command_id: Some(command),
+                    causation_id: Some(previous_placement.clone()),
+                    event: RunEvent {
+                        run: team.clone(),
+                        transition: RunTransition::MemberRebound {
+                            member,
+                            previous_placement,
+                            coordinator_placement: format!("{}-1", team.0),
+                            destination: target.clone(),
+                            binding_revision: "generated-revision".into(),
+                        },
+                    },
+                },
+                Some(&actor),
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+        }
+        GeneratedSeatChange::Handover => {
+            let task = TaskId(format!("task:{}", team.0));
+            let successor = MemberId("successor".into());
+            append_placement_history(
+                &mut tx,
+                team,
+                &format!("{}-task", team.0),
+                [RunTransition::IssueTask {
+                    by: coordinator,
+                    task: Task {
+                        id: task.clone(),
+                        member: member.clone(),
+                        summary: "Generated handover".into(),
+                        touching: vec![],
+                        acceptance: vec!["Preserve the assignee".into()],
+                    },
+                }],
+            )
+            .await;
+            append_placement_history(
+                &mut tx,
+                team,
+                &command,
+                [
+                    RunTransition::SeatingPlanApplied { entries: 2 },
+                    RunTransition::ChangeSeat(SeatingChange::Transfer {
+                        role: worker,
+                        outgoing: member,
+                        successor: successor.clone(),
+                        binding: target.clone(),
+                        tasks: vec![task.clone()],
+                    }),
+                    RunTransition::SeatingHandover {
+                        task,
+                        successor,
+                        by: None,
+                    },
+                ],
+            )
+            .await;
+        }
+    }
+    tx.finish(Ok(())).await.unwrap();
+}
+
+async fn generated_seat_view(
+    storage: &Storage,
+    binding: &SeatBinding,
+    active_only: bool,
+    scoped: bool,
+) -> Vec<crate::MemberPlacement> {
+    let mut tx = storage.begin_ledger_read().await.unwrap();
+    let mut placements = Vec::new();
+    let visit = |history: &mut Vec<LedgerEvent>| {
+        let events: Vec<_> = history.iter().map(|row| row.entry.event.clone()).collect();
+        let run = Run::replay(&events).map_err(|_| LedgerError::InvalidEvent)?;
+        for role in run.effective_roles() {
+            if let Some(member) = run.occupant(&role.id)
+                && run.seat_binding(member) == Some(binding)
+            {
+                placements.push(crate::MemberPlacement {
+                    seat: ActiveMemberSeat {
+                        run: run.id().clone(),
+                        team_name: run.name().cloned(),
+                        member: member.clone(),
+                        role: role.id.clone(),
+                    },
+                    event_id: member_entry::placement_event_id(history, member)
+                        .ok_or(LedgerError::InvalidEvent)?
+                        .to_owned(),
+                    ended: run.is_ended(),
+                    inferred_task: None,
+                });
+            }
+        }
+        Ok(())
+    };
+    let result = if scoped {
+        visit_member_histories(tx.connection(), binding, None, None, active_only, visit).await
+    } else {
+        visit_discovery_histories(tx.connection(), None, None, active_only, visit).await
+    };
+    tx.finish(result.map(|()| placements)).await.unwrap()
 }
