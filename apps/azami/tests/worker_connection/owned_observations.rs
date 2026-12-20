@@ -532,7 +532,9 @@ async fn independent_launch_keeps_its_revision_when_the_terminal_source_changes(
             ..Default::default()
         };
         let mut conflicting = seat(&both, &native_id, "review");
-        conflicting.target.session_id = "other-conflict".into();
+        let mut target = conflicting.target.into_option().unwrap();
+        target.session_id = "other-conflict".into();
+        conflicting.target = target.into();
         assert!(operator.start_run(start(conflicting)).await.is_err());
         operator
             .start_run(start(seat(&both, &native_id, "review")))
