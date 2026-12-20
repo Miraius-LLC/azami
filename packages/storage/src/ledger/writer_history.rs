@@ -37,6 +37,7 @@ impl WriterHistories {
         }
         let mut weight = history.weight + entries.iter().map(|entry| entry.weight).sum::<usize>();
         entries.push_front(history);
+        let mut evicted_active = false;
         while weight > MAX_WEIGHT {
             // Evict ended Teams first, then preserve costlier active histories.
             // Break ties by dropping the oldest.
@@ -48,10 +49,21 @@ impl WriterHistories {
             });
             let Some((index, entry)) = victim else { break };
             weight -= entry.weight;
+            evicted_active |= entry.run.as_deref().is_some_and(|run| !run.is_ended());
             discarded.extend(entries.remove(index));
         }
         drop(entries);
         drop(discarded);
+        if evicted_active {
+            static WARNED: std::sync::Once = std::sync::Once::new();
+            WARNED.call_once(|| {
+                tracing::warn!(
+                    event = "ledger_history_active_eviction",
+                    budget_bytes = MAX_WEIGHT,
+                    "Evicted an active Team history"
+                );
+            });
+        }
     }
 
     #[cfg(test)]
@@ -438,9 +450,9 @@ impl LedgerTransaction {
     }
 }
 
-// Budget the fixed decoded row and projection overhead and charge for both
-// decoded strings and their projection copies. This is an admission weight,
-// independent of database compression and allocator implementation.
+// Retain one decoded slot per Event. Allow for decoded strings, projection
+// copies, and allocation overhead using the measured encoded text proxy in
+// docs/experiments/server/history-weight.md.
 fn event_weight(row: &EventRow) -> usize {
     let text_bytes = [
         Some(&row.event_id),
@@ -461,7 +473,7 @@ fn event_weight(row: &EventRow) -> usize {
     .flatten()
     .map(String::len)
     .sum::<usize>();
-    (2 * std::mem::size_of::<LedgerEvent>()).saturating_add(text_bytes.saturating_mul(4))
+    std::mem::size_of::<LedgerEvent>().saturating_add(text_bytes.saturating_mul(2))
 }
 
 #[cfg(test)]
