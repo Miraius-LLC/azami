@@ -448,6 +448,7 @@ fn update_drops_the_previous_stock_revision_after_publication() {
     let (_temp, c) = fixture();
     install(&c).unwrap();
     let replacement = Bundle {
+        plugin: None,
         name: BUNDLES[0].name,
         markdown: "A new bundled revision",
         policy: BUNDLES[0].policy,
