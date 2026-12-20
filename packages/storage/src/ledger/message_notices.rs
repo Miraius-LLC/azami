@@ -767,17 +767,14 @@ struct SweepCandidate {
     node_available: bool,
 }
 
-/// Reconcile the rest of one pass. The caller's deadline may interrupt
-/// this loop; only completed pages advance the cursor.
+/// Reconcile the rest of one pass. If the caller's deadline interrupts a
+/// page, resume after that page and revisit it on the next pass.
 pub(super) async fn sweep(storage: &Storage) -> Result<(), LedgerError> {
     let cursor = &storage.notice_history.sweep_after;
-    let mut after = cursor.lock().expect("Notice sweep cursor").clone();
     loop {
-        let next = sweep_page(storage, &after).await?;
-        let complete = next.is_none();
-        after = next.unwrap_or_default();
-        *cursor.lock().expect("Notice sweep cursor") = after.clone();
-        if complete {
+        let after = cursor.lock().expect("Notice sweep cursor").clone();
+        if sweep_page(storage, &after).await? {
+            *cursor.lock().expect("Notice sweep cursor") = Default::default();
             return Ok(());
         }
     }
@@ -786,7 +783,7 @@ pub(super) async fn sweep(storage: &Storage) -> Result<(), LedgerError> {
 async fn sweep_page(
     storage: &Storage,
     (after_team, after_delivery): &(String, String),
-) -> Result<Option<(String, String)>, LedgerError> {
+) -> Result<bool, LedgerError> {
     let history = &storage.notice_history;
     let mut read = storage.begin_ledger_read().await?;
     let plan = async {
@@ -817,10 +814,12 @@ async fn sweep_page(
             .fetch_all(conn),
             LedgerError::Read
         )?;
-        let cursor = rows
-            .last()
-            .filter(|_| rows.len() == NOTICE_SWEEP_BATCH as usize)
-            .map(|row| (row.team_id.clone(), row.delivery_id.clone()));
+        let end_of_pass = rows.len() < NOTICE_SWEEP_BATCH as usize;
+        // Checkpoint before history replay or a writer wait can exhaust the budget.
+        if let Some(row) = rows.last() {
+            *history.sweep_after.lock().expect("Notice sweep cursor") =
+                (row.team_id.clone(), row.delivery_id.clone());
+        }
         let mut current = None::<(RunId, Option<Run>)>;
         let mut changes = Vec::new();
         for row in rows {
@@ -852,12 +851,12 @@ async fn sweep_page(
                 changes.push((row, facts));
             }
         }
-        Ok((cursor, changes))
+        Ok((end_of_pass, changes))
     }
     .await;
-    let (cursor, changes) = read.finish(plan).await?;
+    let (end_of_pass, changes) = read.finish(plan).await?;
     if changes.is_empty() {
-        return Ok(cursor);
+        return Ok(end_of_pass);
     }
 
     let mut writer = crate::ledger::ledger_write!(storage).await?;
@@ -898,7 +897,7 @@ async fn sweep_page(
     }
     .await;
     writer.finish(result).await?;
-    Ok(cursor)
+    Ok(end_of_pass)
 }
 
 /// An eligible, body-free notice for a worker generation.

@@ -4773,34 +4773,10 @@ async fn unreadable_notice_history_does_not_block_expiry_or_the_rest_of_its_page
 #[tokio::test]
 #[ignore = "requires a dedicated disposable PostgreSQL database"]
 async fn postgres_message_sweep_does_not_hold_the_writer_while_history_is_blocked() {
-    let url = crate::test_postgres_url("AZAMI_TEST_POSTGRES_URL").unwrap();
-    let control = Storage::connect(&url).await.unwrap();
-    let Pool::Postgres(pool) = &control.pool else {
-        unreachable!()
-    };
-    sqlx::query("CREATE SCHEMA azami_message_sweep_fixture")
-        .execute(pool)
-        .await
-        .unwrap();
-    let options = url
-        .parse::<sqlx::postgres::PgConnectOptions>()
-        .unwrap()
-        .options([("search_path", "azami_message_sweep_fixture")]);
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "Storage test uses an isolated disposable schema."
-    )]
-    let fixture = sqlx::PgPool::connect_with(options.clone()).await.unwrap();
-    let schema: String = sqlx::query_scalar("SELECT current_schema()")
-        .fetch_one(&fixture)
-        .await
-        .unwrap();
-    assert_eq!(schema, "azami_message_sweep_fixture");
-    message_sweep_history_blocked(&Storage::from_pool(Pool::Postgres(fixture)), &options).await;
-    sqlx::query("DROP SCHEMA azami_message_sweep_fixture CASCADE")
-        .execute(pool)
-        .await
-        .unwrap();
+    let url = crate::test_postgres_url("AZAMI_TEST_POSTGRES_MESSAGE_SWEEP_URL").unwrap();
+    let storage = Storage::connect(&url).await.unwrap();
+    let options = url.parse::<sqlx::postgres::PgConnectOptions>().unwrap();
+    message_sweep_history_blocked(&storage, &options).await;
 }
 
 async fn message_sweep_history_blocked(
@@ -4865,19 +4841,17 @@ async fn message_sweep_history_blocked(
 
     let mut connection = sqlx::PgConnection::connect_with(options).await.unwrap();
     let mut blocker = connection.begin().await.unwrap();
-    sqlx::query(
-        "LOCK TABLE azami_message_sweep_fixture.azami_ledger_events IN ACCESS EXCLUSIVE MODE",
-    )
-    .execute(&mut *blocker)
-    .await
-    .unwrap();
+    sqlx::query("LOCK TABLE azami_ledger_events IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *blocker)
+        .await
+        .unwrap();
     let mut sweep = std::pin::pin!(counted_rows(storage.sweep_messages()));
     let prove_progress = async {
         tokio::time::timeout(Duration::from_secs(5), async {
             loop {
                 let blocked = sqlx::query_scalar::<_, bool>(
                     "SELECT EXISTS (
-                        SELECT 1 FROM pg_locks WHERE relation = 'azami_message_sweep_fixture.azami_ledger_events'::regclass
+                        SELECT 1 FROM pg_locks WHERE relation = 'azami_ledger_events'::regclass
                         AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
                         AND NOT granted
                     )",
@@ -4946,7 +4920,10 @@ async fn verify_notice_sweep_resumes_after_timeout(
                   state, affected_member, moved)
              SELECT 'batch-command-' || n, 'batch-' || lpad(n::text, 2, '0'),
                     'run:message-sweep-writer-0', 'worker', 'message-sweep-writer-node',
-                    $1, 'pending', 'worker', FALSE FROM generate_series(1, 17) AS n",
+                    $1::bigint, 'pending', 'worker', FALSE FROM generate_series(1, 32) AS n
+             UNION ALL
+             SELECT 'batch-command-33', 'batch-33', 'run:message-sweep-writer-1',
+                    'worker', 'message-sweep-writer-node', $1, 'pending', 'worker', FALSE",
         )
         .bind(i64::MAX)
         .execute(conn)
@@ -4955,18 +4932,16 @@ async fn verify_notice_sweep_resumes_after_timeout(
     tx.finish(Ok(())).await.unwrap();
 
     // The second page cannot commit until its row lock is released.
+    let lock_page = "SELECT 1 FROM azami_continuation_notices
+                     WHERE delivery_id = 'batch-17' FOR UPDATE";
     let mut blocker = connection.begin().await.unwrap();
-    sqlx::query(
-        "SELECT 1 FROM azami_continuation_notices WHERE delivery_id = 'batch-17' FOR UPDATE",
-    )
-    .execute(&mut *blocker)
-    .await
-    .unwrap();
+    sqlx::query(lock_page).execute(&mut *blocker).await.unwrap();
     assert!(
         tokio::time::timeout(Duration::from_secs(2), storage.sweep_messages())
             .await
             .is_err()
     );
+    // Let PostgreSQL finish the blocked statement and roll back the dropped transaction.
     blocker.rollback().await.unwrap();
 
     let mut tx = storage.begin_ledger_write().await.unwrap();
@@ -4997,20 +4972,40 @@ async fn verify_notice_sweep_resumes_after_timeout(
     .unwrap();
     tx.finish(Ok(())).await.unwrap();
 
-    for expected in [vec!["batch-00".to_owned()], vec![]] {
-        storage.sweep_messages().await.unwrap();
-        let mut read = storage.begin_ledger_read().await.unwrap();
-        let pending = query!(&mut read, |conn| {
-            sqlx::query_scalar::<_, String>(
-                "SELECT delivery_id FROM azami_continuation_notices WHERE state = 'pending'
-                 ORDER BY delivery_id",
-            )
-            .fetch_all(conn)
-        })
+    // Block the same page again. The next sweep must reach the later Team.
+    let mut blocker = connection.begin().await.unwrap();
+    sqlx::query(lock_page).execute(&mut *blocker).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(2), storage.sweep_messages())
+        .await
+        .expect("the next sweep must skip the blocked page")
         .unwrap();
-        read.finish(Ok(())).await.unwrap();
-        assert_eq!(pending, expected);
-    }
+    let mut read = storage.begin_ledger_read().await.unwrap();
+    let pending = query!(&mut read, |conn| {
+        sqlx::query_scalar::<_, String>(
+            "SELECT delivery_id FROM azami_continuation_notices WHERE state = 'pending'
+             ORDER BY delivery_id",
+        )
+        .fetch_all(conn)
+    })
+    .unwrap();
+    read.finish(Ok(())).await.unwrap();
+    let expected = std::iter::once("batch-00".to_owned())
+        .chain((17..=32).map(|n| format!("batch-{n}")))
+        .collect::<Vec<_>>();
+    assert_eq!(pending, expected, "the later Team's notice was reconciled");
+
+    blocker.rollback().await.unwrap();
+    storage.sweep_messages().await.unwrap();
+    let mut read = storage.begin_ledger_read().await.unwrap();
+    let pending = query!(&mut read, |conn| {
+        sqlx::query_scalar::<_, i64>(
+            "SELECT COUNT(*) FROM azami_continuation_notices WHERE state = 'pending'",
+        )
+        .fetch_one(conn)
+    })
+    .unwrap();
+    read.finish(Ok(())).await.unwrap();
+    assert_eq!(pending, 0, "the next pass revisited the skipped page");
 }
 
 #[tokio::test]
