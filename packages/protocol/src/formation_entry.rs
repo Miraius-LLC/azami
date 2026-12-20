@@ -6,6 +6,9 @@ use buffa::Message as _;
 
 use crate::azami::v1::{ListActiveTeamsRequest, ReportKind, TeamMessageRequest};
 
+/// An owned placement lookup using the Prepare shape without issuing a proof.
+pub const OWNED_PLACEMENT_READ_VERSION: u32 = 2;
+
 /// Routes admitted by shared entry v1. These numbers are part of the proof scope.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
@@ -548,5 +551,3 @@ mod tests {
         assert_ne!(create(&[a.clone(), b.clone()], &[]), create(&[a], &[b]));
     }
 }
-/// An owned placement lookup using the Prepare shape without issuing a proof.
-pub const OWNED_PLACEMENT_READ_VERSION: u32 = 2;
