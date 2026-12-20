@@ -304,8 +304,8 @@ def handed_off(markers):
     return len(rows) == len(markers) and all(state == "handed_off" for _, state in rows)
 
 
-def start_plugin():
-    endpoint = root / "config/herdr/herdr.sock"
+def start_plugin(named=False):
+    endpoint = root / ("config/herdr/sessions/main/herdr.sock" if named else "config/herdr/herdr.sock")
     endpoint.parent.mkdir(parents=True, exist_ok=True)
     server = socketserver.ThreadingUnixStreamServer(str(endpoint), TerminalPlugin)
     server.daemon_threads = True
@@ -366,7 +366,7 @@ try:
         plugin = None
         (root / "plugin-stopped").touch()
         wait_for(lambda: matches("leader", "fixture-plugin-stopped", lead), seconds=13)
-        plugin = start_plugin()
+        plugin = start_plugin(named=True)
         wait_for(plugin.snapshot_taken.is_set, seconds=8)
         (root / "plugin-restarted").touch()
         wait_for(lambda: matches("leader", "fixture-plugin-restarted", lead), seconds=13)

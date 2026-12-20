@@ -1,5 +1,3 @@
-#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
-use azami_plugin::claude_process::claude_config_from_environment;
 #[cfg(target_os = "macos")]
 use azami_plugin::claude_process::macos_process_generation;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -12,7 +10,7 @@ use std::{
     ffi::OsStr,
     os::unix::fs::FileTypeExt as _,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, Mutex},
     time::Instant,
 };
 
@@ -47,6 +45,7 @@ impl HerdrWorkerProvider {
         let socket = socket
             .map(|path| Arc::new(path.to_owned()))
             .or_else(|| self.socket.clone());
+        let mut default_socket = None;
         let socket = match socket {
             Some(socket) => socket,
             None => {
@@ -54,16 +53,27 @@ impl HerdrWorkerProvider {
                 let session = env::var_os("HERDR_SESSION");
                 let xdg = env::var_os("XDG_CONFIG_HOME");
                 let home = env::var_os("HOME");
+                let xdg = xdg.as_deref().map(Path::new);
+                let home = home.as_deref().map(Path::new);
+                if explicit.as_deref().is_none_or(OsStr::is_empty) && session.is_none() {
+                    default_socket = Some(herdr_socket_path(
+                        None,
+                        Some(OsStr::new("default")),
+                        xdg,
+                        home,
+                    )?);
+                }
                 Arc::new(herdr_socket_path(
                     explicit.as_deref().map(Path::new),
                     session.as_deref(),
-                    xdg.as_deref().map(Path::new),
-                    home.as_deref().map(Path::new),
+                    xdg,
+                    home,
                 )?)
             }
         };
         Ok(HerdrWorkerHost {
-            socket,
+            socket: Mutex::new(socket),
+            default_socket,
             launches: Arc::default(),
         })
     }
@@ -132,24 +142,28 @@ pub fn herdr_socket_path(
     match session {
         Some("default") => Ok(unnamed),
         Some(name) => Ok(herdr.join("sessions").join(name).join("herdr.sock")),
-        None => {
-            use rustix::io::Errno;
+        None => Ok(select_default_socket(&unnamed)),
+    }
+}
 
-            let main = herdr.join("sessions/main/herdr.sock");
-            if main
-                .metadata()
-                .is_ok_and(|entry| entry.file_type().is_socket())
-                && matches!(
-                    connect_socket(&unnamed),
-                    Err(Errno::CONNREFUSED | Errno::NOENT | Errno::NOTDIR | Errno::NOTSOCK)
-                )
-                && connect_socket(&main).is_ok()
-            {
-                return Ok(main);
-            }
-            Ok(unnamed)
+fn select_default_socket(unnamed: &Path) -> PathBuf {
+    use rustix::io::Errno;
+
+    if let Some(directory) = unnamed.parent() {
+        let main = directory.join("sessions/main/herdr.sock");
+        if main
+            .metadata()
+            .is_ok_and(|entry| entry.file_type().is_socket())
+            && matches!(
+                connect_socket(unnamed),
+                Err(Errno::CONNREFUSED | Errno::NOENT | Errno::NOTDIR | Errno::NOTSOCK)
+            )
+            && connect_socket(&main).is_ok()
+        {
+            return main;
         }
     }
+    unnamed.to_owned()
 }
 
 // A nonblocking connect avoids hanging on a full listen queue. Only the
@@ -167,13 +181,27 @@ fn connect_socket(path: &Path) -> rustix::io::Result<()> {
     connect(&stream, &address)
 }
 
-/// A local Herdr host with a fixed socket path.
+/// A local Herdr host observing its selected session.
 pub struct HerdrWorkerHost {
-    socket: Arc<PathBuf>,
+    socket: Mutex<Arc<PathBuf>>,
+    default_socket: Option<PathBuf>,
     launches: Arc<crate::observation::ClaudeLaunches>,
 }
 
 impl HerdrWorkerHost {
+    fn socket_path(&self) -> Arc<PathBuf> {
+        self.socket.lock().expect("Herdr socket path").clone()
+    }
+
+    fn observation_socket(&self) -> Arc<PathBuf> {
+        let Some(default) = self.default_socket.as_deref() else {
+            return self.socket_path();
+        };
+        let selected = Arc::new(select_default_socket(default));
+        *self.socket.lock().expect("Herdr socket path") = selected.clone();
+        selected
+    }
+
     /// Resolve one selected target for a Member command.
     ///
     /// # Errors
@@ -197,7 +225,7 @@ impl HerdrWorkerHost {
 impl WorkerHost for HerdrWorkerHost {
     fn observe(&self) -> HostFuture<'_, Result<ObservationSubscription, HostUnavailable>> {
         Box::pin(crate::observation::observe_with_launches(
-            Arc::clone(&self.socket),
+            self.observation_socket(),
             Arc::clone(&self.launches),
         ))
     }
@@ -206,7 +234,7 @@ impl WorkerHost for HerdrWorkerHost {
         &'a self,
         target: &'a azami_plugin::TargetId,
     ) -> HostFuture<'a, Result<Option<String>, HostUnavailable>> {
-        Box::pin(crate::observation::window_id_at(&self.socket, target))
+        Box::pin(async move { crate::observation::window_id_at(&self.socket_path(), target).await })
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -217,7 +245,7 @@ impl WorkerHost for HerdrWorkerHost {
     ) -> HostFuture<'a, Result<Option<azami_plugin::SessionId>, HostUnavailable>> {
         Box::pin(async move {
             Ok(
-                crate::observation::session_at(&self.socket, target, expected)
+                crate::observation::session_at(&self.socket_path(), target, expected)
                     .await?
                     .and_then(|pane| pane.session.map(|session| session.id)),
             )
@@ -227,7 +255,7 @@ impl WorkerHost for HerdrWorkerHost {
     fn native_sessions(
         &self,
     ) -> HostFuture<'_, Result<Vec<NativeSessionIdentity>, HostUnavailable>> {
-        Box::pin(crate::observation::native_sessions(&self.socket))
+        Box::pin(async move { crate::observation::native_sessions(&self.socket_path()).await })
     }
 
     #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -237,7 +265,7 @@ impl WorkerHost for HerdrWorkerHost {
         pid: u32,
     ) -> HostFuture<'a, Result<bool, HostUnavailable>> {
         Box::pin(async move {
-            let processes = crate::observation::foreground_processes(&self.socket, target)
+            let processes = crate::observation::foreground_processes(&self.socket_path(), target)
                 .await
                 .map_err(|_| HostUnavailable)?;
             Ok(pid != 0 && processes.iter().any(|process| process.pid == pid))
@@ -249,7 +277,9 @@ impl WorkerHost for HerdrWorkerHost {
         &'a self,
         target: &'a azami_plugin::TargetId,
     ) -> HostFuture<'a, Result<Vec<NativeSessionIdentity>, HostUnavailable>> {
-        Box::pin(crate::observation::native_sessions_at(&self.socket, target))
+        Box::pin(async move {
+            crate::observation::native_sessions_at(&self.socket_path(), target).await
+        })
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -282,7 +312,9 @@ impl WorkerHost for HerdrWorkerHost {
                     if matches.next().is_some() {
                         return Ok(());
                     }
-                    if let Ok(observed) = resolve_claude(&self.socket, &identity.target).await {
+                    if let Ok(observed) =
+                        resolve_claude(&self.socket_path(), &identity.target).await
+                    {
                         if let Some(prompt) =
                             observed.into_verified_prompt(&caller.ancestry, session)
                         {
@@ -319,7 +351,8 @@ impl WorkerHost for HerdrWorkerHost {
                     if matches.next().is_some() {
                         return Ok(None);
                     }
-                    if let Ok(observed) = resolve_claude(&self.socket, &identity.target).await
+                    if let Ok(observed) =
+                        resolve_claude(&self.socket_path(), &identity.target).await
                         && !observed.continuity_only
                     {
                         let Some(mut prompt) =
@@ -356,7 +389,8 @@ impl WorkerHost for HerdrWorkerHost {
         prompt: &'a ForegroundClaudePrompt,
     ) -> HostFuture<'a, Result<bool, HostUnavailable>> {
         Box::pin(async move {
-            let Ok(observed) = resolve_claude(&self.socket, &prompt.identity.target).await else {
+            let Ok(observed) = resolve_claude(&self.socket_path(), &prompt.identity.target).await
+            else {
                 return Ok(false);
             };
             self.launches.refresh();
@@ -398,7 +432,7 @@ impl WorkerHost for HerdrWorkerHost {
                     });
                 }
             }
-            crate::observation::receipt_snapshot_match(&self.socket, session_id).await
+            crate::observation::receipt_snapshot_match(&self.socket_path(), session_id).await
         })
     }
 
@@ -424,7 +458,7 @@ impl WorkerHost for HerdrWorkerHost {
         &'a self,
         target: &'a azami_plugin::TargetId,
     ) -> HostFuture<'a, Result<NativeSocket, NativeRouteRejection>> {
-        Box::pin(async move { resolve_claude(&self.socket, target).await?.socket() })
+        Box::pin(async move { resolve_claude(&self.socket_path(), target).await?.socket() })
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -433,7 +467,7 @@ impl WorkerHost for HerdrWorkerHost {
         target: &'a azami_plugin::TargetId,
     ) -> HostFuture<'a, Result<(NativeSocket, NativeSessionIdentity), NativeRouteRejection>> {
         Box::pin(async move {
-            let observed = resolve_claude(&self.socket, target).await?;
+            let observed = resolve_claude(&self.socket_path(), target).await?;
             let identity = observed.identity.clone();
             Ok((observed.socket()?, identity))
         })
