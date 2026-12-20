@@ -115,7 +115,7 @@ impl WorkerConnections {
                 Some((node, Arc::clone(&direct.dispatch)))
             })
             .collect();
-        gates.sort_unstable_by(|(a, _), (b, _)| a.cmp(b));
+        gates.sort_unstable_by_key(|(node, _)| *node);
         gates.into_iter().map(|(_, gate)| gate).collect()
     }
 

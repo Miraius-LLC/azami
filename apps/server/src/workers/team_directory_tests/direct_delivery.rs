@@ -622,7 +622,7 @@ async fn direct_delivery(url: &str) {
             .into_iter()
             .map(|item| item.delivery_id)
             .collect::<Vec<_>>(),
-        [started.delivery_id.clone()]
+        std::slice::from_ref(&started.delivery_id)
     );
     for _ in 0..2 {
         report(
