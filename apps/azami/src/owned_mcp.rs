@@ -419,7 +419,7 @@ mod local {
     #[cfg(unix)]
     pub(crate) type Stream = tokio::net::UnixStream;
     #[cfg(windows)]
-    pub(crate) type Stream = azami_plugin_herdr::windows_owned::OwnedPipe;
+    pub(crate) type Stream = crate::owned_worker::windows::OwnedPipe;
 
     pub(crate) const TOOL: &str = "--azami-owned-mcp";
     pub(crate) const ENDPOINT: &str = "AZAMI_OWNED_MCP_ENDPOINT";
@@ -456,9 +456,9 @@ mod local {
         #[cfg(unix)]
         let mut stream = Stream::connect(path).await?;
         #[cfg(windows)]
-        let mut stream = azami_plugin_herdr::windows_owned::connect(
+        let mut stream = crate::owned_worker::windows::connect(
             path,
-            azami_plugin_herdr::windows_owned::image(&std::env::current_exe()?)?,
+            crate::owned_worker::windows::image(&std::env::current_exe()?)?,
         )?;
         let mut frame = zeroize::Zeroizing::new(serde_json::to_vec(&hello)?);
         let len = u16::try_from(frame.len()).map_err(|_| io::ErrorKind::InvalidData)?;
@@ -738,7 +738,7 @@ impl Launch {
         };
         #[cfg(windows)]
         let (endpoint, program) = {
-            let Ok(path) = azami_plugin_herdr::windows_owned::rendezvous() else {
+            let Ok(path) = crate::owned_worker::windows::rendezvous() else {
                 return Ok(None);
             };
             (path, "codex.exe")
@@ -841,7 +841,7 @@ fn native_image(path: &std::path::Path) -> Option<(std::path::PathBuf, (u64, u64
 #[cfg(windows)]
 fn native_image(path: &std::path::Path) -> Option<(std::path::PathBuf, (u64, u64))> {
     let executable = path.canonicalize().ok()?;
-    let image = azami_plugin_herdr::windows_owned::image(&executable).ok()?;
+    let image = crate::owned_worker::windows::image(&executable).ok()?;
     Some((executable, image))
 }
 

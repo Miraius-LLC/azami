@@ -3544,7 +3544,7 @@ mod tests {
     #[cfg(windows)]
     #[tokio::test]
     async fn worker_pipe_disconnect_cancels_approval_and_reaps_provider_job() {
-        use azami_plugin_herdr::windows_owned::{Process, connect, image, listen, rendezvous};
+        use crate::owned_worker::windows::{Process, connect, image, listen, rendezvous};
         use process_wrap::tokio::{CommandWrap, JobObject, KillOnDrop};
         use tokio::sync::oneshot;
 

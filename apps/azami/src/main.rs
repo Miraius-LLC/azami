@@ -2780,9 +2780,25 @@ async fn run_worker(
                 let executable = std::env::var_os("HERDR_BIN_PATH")
                     .map(PathBuf::from)
                     .or_else(|| azami_cli::skills::executable_on_path("herdr.exe"))?;
-                azami_plugin_herdr::windows_owned::WindowsOwnedHost::new(&socket, &executable)
-                    .ok()
-                    .map(std::sync::Arc::new)
+                use azami_plugin_herdr::windows_foreground::{
+                    FOREGROUND_CACHE_INTERVAL, WindowsTerminalHost,
+                };
+                let terminal = WindowsTerminalHost::new(&socket, &executable).ok()?;
+                owned_worker::windows::WindowsOwnedHost::new(
+                    move |pane| {
+                        let terminal = terminal.open()?;
+                        let instance = terminal.instance();
+                        let (foreground, running) = terminal.observe(pane);
+                        Ok(owned_worker::windows::WindowsTerminal {
+                            instance,
+                            foreground: Box::pin(foreground),
+                            running: Box::new(running),
+                        })
+                    },
+                    FOREGROUND_CACHE_INTERVAL,
+                )
+                .ok()
+                .map(std::sync::Arc::new)
             });
             if explicit.is_some() && host.is_none() {
                 return Err(worker_failure(ClientError::InvalidConfiguration));

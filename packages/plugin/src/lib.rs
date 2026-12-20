@@ -3,6 +3,8 @@
 pub mod picker;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod unix_process;
+#[cfg(windows)]
+pub mod windows_process;
 pub mod worker;
 pub use worker::{
     ContinuityLost, HandoffEvidence, HostFuture, HostUnavailable, NonSubmissionReason,
