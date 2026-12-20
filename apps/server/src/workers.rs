@@ -134,6 +134,10 @@ impl MemberSeatSnapshot {
     }
 }
 
+#[cfg(test)]
+type WindowNoticeWriteGate =
+    tokio::sync::mpsc::UnboundedSender<(String, tokio::sync::oneshot::Sender<()>)>;
+
 /// Handles the authenticated Worker protocol and its durable enrollment boundary.
 pub(crate) struct WorkerTransport {
     storage: Arc<Storage>,
@@ -143,6 +147,8 @@ pub(crate) struct WorkerTransport {
     formation_preparations: Mutex<formation_entry::FormationPreparations>,
     #[cfg(test)]
     before_message_observation_recheck: Mutex<Option<fn(&WorkerConnections)>>,
+    #[cfg(test)]
+    before_window_notice_write: Mutex<Option<WindowNoticeWriteGate>>,
     managed_launches: Mutex<managed_restart::ManagedLaunches>,
     lifetimes: ServerCredentialLifetimes,
     delivery_input_timing: DeliveryInputTiming,
@@ -170,6 +176,8 @@ impl WorkerTransport {
             formation_preparations: Mutex::default(),
             #[cfg(test)]
             before_message_observation_recheck: Mutex::default(),
+            #[cfg(test)]
+            before_window_notice_write: Mutex::default(),
             managed_launches: Mutex::default(),
             lifetimes,
             delivery_input_timing: DeliveryInputTiming::default(),
@@ -1260,33 +1268,61 @@ impl WorkerService for WorkerTransport {
         let _admission = self.admission.lock().await;
         let (origin, digest) = request_credential(&ctx)?;
         let node = self.authenticate_credential(origin, &digest).await?;
-        let _observations = self.connections.create_observations.write().await;
         let request = request.to_owned_message();
         let generation = request.connection_generation.clone();
+        let sequence = request.sequence;
         let snapshot = matches!(
             request.report,
             Some(azami_protocol::azami::v1::report_observations_request::Report::Snapshot(_))
         );
-        let before = self.connections.direct_windows(&node);
-        let response = self.connections.report_observations(&node, request)?;
-        let after = self.connections.direct_windows(&node);
-        let lost_windows = if snapshot
-            && self.window_task_notice_renderer.is_some()
-            && matches!(
-                response.outcome,
-                Some(azami_protocol::azami::v1::report_observations_response::Outcome::AcceptedSequence(_))
-            )
-        {
-            self.connections.reconcile_window_snapshot(&node, &generation)
+        let notice_transport = snapshot
+            .then(|| ctx.extensions().get::<Arc<WorkerTransport>>())
+            .flatten()
+            .filter(|transport| transport.window_task_notice_renderer.is_some());
+        let seated = if notice_transport.is_some() {
+            match self.storage.seated_window_ids(&node).await {
+                Ok(seated) => Some(seated),
+                Err(error) => {
+                    tracing::warn!(%error, "Could not read seated windows for a loss notice");
+                    None
+                }
+            }
         } else {
             None
         };
+        let _observations = self.connections.create_observations.write().await;
+        let before = self.connections.direct_windows(&node);
+        let response = self.connections.report_observations(&node, request)?;
+        let after = self.connections.direct_windows(&node);
+        let lost_windows = seated.and_then(|seated| match response.outcome {
+            Some(
+                azami_protocol::azami::v1::report_observations_response::Outcome::AcceptedSequence(
+                    _,
+                ),
+            ) => self
+                .connections
+                .reconcile_window_snapshot(&node, &generation, sequence, &seated),
+            _ => None,
+        });
         drop(_observations);
         drop(_admission);
-        if let Some((baseline, windows)) = lost_windows {
-            self.notice_lost_windows(&node, &generation, baseline, windows)
-                .await;
-        }
+        let _observation_response = notice_transport
+            .zip(lost_windows.filter(|windows| !windows.is_empty()))
+            .map(|(transport, windows)| {
+                let transport = Arc::clone(transport);
+                let node = node.clone();
+                let generation = generation.clone();
+                let (response, wait) = tokio::sync::oneshot::channel::<()>();
+                tokio::spawn(async move {
+                    // Normal observation handling goes first. Dropping the
+                    // RPC also releases this already accepted loss decision.
+                    let _ = wait.await;
+                    transport
+                        .notice_lost_windows(&node, &generation, sequence, windows)
+                        .await;
+                });
+                response
+            });
         if let Some(after) = &after {
             for pane in after.keys().chain(
                 before

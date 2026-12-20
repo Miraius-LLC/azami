@@ -69,7 +69,11 @@ async fn replacement_of_a_worker_with_thirty_open_tasks_does_not_alert() {
 
         writeln!(formation, "[[roles]]\nid = '{label}'").unwrap();
         let window = format!("window-{label}");
-        let session = format!("session-{label}");
+        let session = match label.as_str() {
+            "lead" => "lead-session".to_owned(),
+            "work-29" => String::new(),
+            _ => format!("session-{label}"),
+        };
         seats.push(SeatingChange::Add {
             role: RoleId(label.clone()),
             member: MemberId(label.clone()),
@@ -83,11 +87,12 @@ async fn replacement_of_a_worker_with_thirty_open_tasks_does_not_alert() {
         panes.push(ObservedPane {
             pane_id: label,
             window_id: Some(window),
-            session: ObservedSession {
-                session_id: session,
-                ..Default::default()
-            }
-            .into(),
+            session: (!session.is_empty())
+                .then_some(ObservedSession {
+                    session_id: session,
+                    ..Default::default()
+                })
+                .into(),
             ..Default::default()
         });
     }
@@ -199,6 +204,7 @@ async fn replacement_of_a_worker_with_thirty_open_tasks_does_not_alert() {
     drop(original);
     let mut replacement = connect("replacement");
     observe("replacement", 1, snapshot(vec![panes[0].clone()])).await;
+    let waiting = waiting_message(&fixture, &run, &MemberId("work-29".into())).await;
     assert!(pending().await.is_empty(), "replacement is a new baseline");
 
     observe("replacement", 2, snapshot(panes.clone())).await;
@@ -268,19 +274,54 @@ async fn replacement_of_a_worker_with_thirty_open_tasks_does_not_alert() {
     )
     .await;
     incomplete.remove(2);
-    observe("replacement", 14, snapshot(incomplete)).await;
+    observe("replacement", 14, snapshot(incomplete.clone())).await;
     assert!(
         pending().await.is_empty(),
         "an unidentified pane can be the same window"
     );
+    for index in 0..200 {
+        let transient = ObservedPane {
+            pane_id: "transient-pane".into(),
+            window_id: Some(format!("unseated-window-{index}")),
+            ..Default::default()
+        };
+        let mut layout = incomplete.clone();
+        layout.push(transient);
+        observe("replacement", 15 + index * 2, snapshot(layout)).await;
+        observe("replacement", 16 + index * 2, snapshot(incomplete.clone())).await;
+    }
     let closed = panes.remove(2);
-    observe(
-        "replacement",
-        15,
-        report_observations_request::Report::PaneUpdated(Box::new(panes[2].clone())),
+    let other = panes.last_mut().unwrap();
+    assert_eq!(other.pane_id, "work-29");
+    other.session = ObservedSession {
+        session_id: "other-session".into(),
+        ..Default::default()
+    }
+    .into();
+
+    let (pause, mut attempts) = tokio::sync::mpsc::unbounded_channel();
+    *fixture.transport.before_window_notice_write.lock().unwrap() = Some(pause);
+    let report = observe("replacement", 415, snapshot(panes.clone()));
+    tokio::pin!(report);
+    let ((window, release), ()) = tokio::time::timeout(Duration::from_secs(2), async {
+        tokio::join!(async { attempts.recv().await.unwrap() }, &mut report)
+    })
+    .await
+    .expect("observation must respond while the notice write is paused");
+    assert_eq!(window, "window-work-0", "unseated windows need no writer");
+    let resumed = tokio::time::timeout(
+        Duration::from_secs(2),
+        futures_util::StreamExt::next(&mut replacement),
     )
-    .await;
-    observe("replacement", 16, snapshot(panes.clone())).await;
+    .await
+    .expect("the other window must resume delivery before the notice write")
+    .unwrap()
+    .unwrap();
+    assert_eq!(resumed.delivery_id, format!("delivery:{waiting}"));
+    assert_eq!(resumed.expected_session_id, "other-session");
+    assert!(pending().await.is_empty());
+    release.send(()).unwrap();
+
     let offer = tokio::time::timeout(
         Duration::from_secs(5),
         futures_util::StreamExt::next(&mut replacement),
@@ -291,25 +332,32 @@ async fn replacement_of_a_worker_with_thirty_open_tasks_does_not_alert() {
     .unwrap();
     assert_eq!(offer.action.as_known(), Some(DeliveryAction::DirectHandOff));
     assert_eq!(offer.member_id, "lead");
-    observe("replacement", 16, snapshot(panes.clone())).await;
+    assert!(
+        tokio::time::timeout(Duration::from_millis(50), attempts.recv())
+            .await
+            .is_err(),
+        "only the seated window may reach the writer"
+    );
+    *fixture.transport.before_window_notice_write.lock().unwrap() = None;
+    observe("replacement", 415, snapshot(panes.clone())).await;
     let mut restored = panes.clone();
     restored.push(closed);
-    observe("replacement", 17, snapshot(restored)).await;
-    observe("replacement", 18, snapshot(panes.clone())).await;
-    panes.pop();
+    observe("replacement", 416, snapshot(restored)).await;
+    observe("replacement", 417, snapshot(panes.clone())).await;
+    panes.remove(4);
     let mut incomplete = panes.clone();
     incomplete[2].window_id = None;
-    observe("replacement", 19, snapshot(incomplete)).await;
+    observe("replacement", 418, snapshot(incomplete)).await;
     observe(
         "replacement",
-        20,
+        419,
         report_observations_request::Report::ContinuityLost(Box::new(ObservationContinuityLost {
             reason: ObservationContinuityReason::Gap.into(),
             ..Default::default()
         })),
     )
     .await;
-    observe("replacement", 21, snapshot(panes)).await;
+    observe("replacement", 420, snapshot(panes)).await;
     let messages = pending().await;
     assert_eq!(messages.len(), 1);
     assert!(messages[0].body.contains("work-0"));

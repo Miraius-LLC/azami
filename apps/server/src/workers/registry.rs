@@ -1176,27 +1176,31 @@ impl WorkerConnections {
         &self,
         node: &str,
         generation: &str,
-    ) -> Option<(u64, Vec<String>)> {
+        sequence: u64,
+        seated: &std::collections::HashSet<String>,
+    ) -> Option<Vec<String>> {
         let mut nodes = self.nodes();
         current(&mut nodes, node, generation).ok()?;
         let projection = &mut nodes.get_mut(node)?.projection;
         projection
             .is_current()
-            .then(|| projection.reconcile_window_snapshot())
+            .then(|| projection.reconcile_window_snapshot(sequence, seated))
     }
 
     pub(super) fn finish_window_loss(
         &self,
         node: &str,
         generation: &str,
-        baseline: u64,
+        sequence: u64,
         window: &str,
+        keep_candidate: bool,
     ) {
         let mut nodes = self.nodes();
         if current(&mut nodes, node, generation).is_ok()
             && let Some(node) = nodes.get_mut(node)
         {
-            node.projection.finish_window_loss(baseline, window);
+            node.projection
+                .finish_window_loss(sequence, window, keep_candidate);
         }
     }
 

@@ -16,39 +16,55 @@ impl WorkerTransport {
         &self,
         node: &str,
         generation: &str,
-        baseline: u64,
+        sequence: u64,
         windows: Vec<String>,
     ) {
         let Some(render) = self.window_task_notice_renderer else {
             return;
         };
         for window in &windows {
-            let mut unidentified = false;
-            let confirm = async {
+            let finish = |keep| {
+                self.connections
+                    .finish_window_loss(node, generation, sequence, window, keep);
+            };
+            let confirm = || async {
                 let guard = self.connections.create_observations.read().await;
-                let absent = self.connections.with_active_projection(
-                    node,
-                    |current_generation, projection| {
+                let absent = self
+                    .connections
+                    .with_active_projection(node, |current_generation, projection| {
                         if generation == current_generation {
-                            projection.window_still_absent(baseline, window)
+                            projection.window_still_absent(sequence, window)
                         } else {
                             Some(false)
                         }
-                    },
-                );
-                unidentified = absent == Some(None);
-                (absent == Some(Some(true))).then_some(guard)
+                    })
+                    .unwrap_or(Some(false));
+                if absent == Some(true) {
+                    return Some(guard);
+                }
+                // Release the claim before another snapshot can settle an
+                // unidentified pane and make this window eligible again.
+                finish(absent.is_none());
+                None
             };
+            if confirm().await.is_none() {
+                continue;
+            }
+            #[cfg(test)]
+            {
+                let pause = self.before_window_notice_write.lock().unwrap().clone();
+                if let Some(pause) = pause {
+                    let (release, wait) = tokio::sync::oneshot::channel();
+                    if pause.send((window.clone(), release)).is_ok() {
+                        let _ = wait.await;
+                    }
+                }
+            }
             let result = self
                 .storage
-                .record_window_task_notices(node, window, confirm, render)
+                .record_window_task_notices(node, window, confirm(), render)
                 .await;
-            // A newly unidentified pane can postpone confirmation. A completed
-            // decision (including a writer error) requires no retry.
-            if !unidentified || result.is_err() {
-                self.connections
-                    .finish_window_loss(node, generation, baseline, window);
-            }
+            finish(false);
             match result {
                 Ok(recipients) => {
                     for recipient in recipients {

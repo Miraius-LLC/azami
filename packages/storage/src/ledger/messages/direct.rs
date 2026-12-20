@@ -1,7 +1,7 @@
 //! Waiting Messages joined to their recipient's current pane.
 use super::*;
 use azami_formation::{DeliveryDeferralReason, DeliveryId, SeatingActor};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 #[derive(sqlx::FromRow)]
 struct WaitingRow {
@@ -118,6 +118,24 @@ pub(in crate::ledger) async fn state(
 }
 
 impl Storage {
+    /// Read the window IDs of current seats on one Node.
+    ///
+    /// # Errors
+    /// Returns a storage error if the seat projection cannot be read.
+    pub async fn seated_window_ids(&self, node: &str) -> Result<HashSet<String>, MessageError> {
+        let mut tx = self.begin_ledger_read().await?;
+        let windows: Vec<String> = query!(&mut tx, |conn| {
+            sqlx::query_scalar(
+                "SELECT DISTINCT window_id FROM azami_delivery_seats
+                 WHERE node_id = $1 AND window_id IS NOT NULL",
+            )
+            .bind(node)
+            .fetch_all(conn)
+        })?;
+        tx.finish(Ok(())).await?;
+        Ok(windows.into_iter().collect())
+    }
+
     /// Record notices for open work at a seated window confirmed absent by its Worker.
     ///
     /// # Errors
