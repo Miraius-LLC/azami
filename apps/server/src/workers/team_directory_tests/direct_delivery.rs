@@ -952,6 +952,20 @@ async fn direct_delivery(url: &str, failures: bool) {
             .await
             .is_err()
     );
+    // The injected notice failure starts a Node retry that can still be
+    // reading these tables after both notices have reached the stream.
+    let retry = fixture
+        .transport
+        .connections
+        .direct_retry("node", "unrelated")
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while retry.load(std::sync::atomic::Ordering::Acquire) != 0 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the injected direct notice failure must finish its retry");
     let still_waiting = fixture
         .transport
         .storage
