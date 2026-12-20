@@ -1341,5 +1341,24 @@ cli-message-notice-short-awaiting-first-turn = Seat assigned. Waiting for the co
 direct-report-progress = Task { $task } | { $member } | Progress
 direct-report-result = Task { $task } | { $member } | Result | { $close }
 
+formation-delivery-notice =
+    Azami · { $kind } · { $status } · { $time }
+    { $sender } → { $recipient } · { $preview }
+    { $reason } { $action }
+formation-delivery-kind-message = Message
+formation-delivery-kind-report = Report
+formation-delivery-preview-empty = No preview
+formation-delivery-reason-window = Azami could not verify the recipient's window.
+formation-delivery-reason-checking = Azami is still checking the recipient's window.
+formation-delivery-reason-legacy-timeout = The previous route timed out before confirming delivery.
+formation-delivery-reason-size = The previous route could not accept the Message size.
+formation-delivery-reason-unconfirmed = Delivery could not be confirmed.
+formation-delivery-reason-unavailable = The recipient's window could not accept the delivery.
+formation-delivery-action-wait = No action now. Azami keeps the original pending.
+formation-delivery-action-window = Ask the recipient to check their seat. Leave the original pending.
+formation-delivery-action-confirm = Ask the recipient whether it arrived. Do not resend yet.
+formation-delivery-action-shorter = Send a shorter Message only after confirming the original did not arrive and is no longer pending.
+formation-delivery-action-resolved = The original has since reached the window. No action needed.
+
 formation-notice-member-window-missing = Azami: The seated window for { $member } could not be found. Remaining Tasks ({ $count }): { $tasks }{ $more }. To continue: { $command }
 formation-notice-member-window-missing-more = , and { $remaining } more

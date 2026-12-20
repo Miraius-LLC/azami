@@ -48,6 +48,9 @@ pub fn coordinator(
 
 pub fn for_server(tag: &str, copy: FormationNoticeCopy<'_>) -> Option<String> {
     match copy {
+        FormationNoticeCopy::NonDelivery(notice) => {
+            super::team_messages::delivery_notice(tag, notice)
+        }
         FormationNoticeCopy::Coordinator {
             team,
             coordinator: lead,
