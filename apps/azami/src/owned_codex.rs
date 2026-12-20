@@ -282,46 +282,43 @@ impl Interaction {
             } else {
                 connection.reject_request(&message["id"]).await?;
             }
-        } else if let Some(method) = method {
-            if current {
-                match method {
-                    "item/started" if self.turn.as_deref() == params["turnId"].as_str() => {
-                        let item = &params["item"];
-                        if item["type"] == "fileChange"
-                            && let Some(id) = item["id"].as_str()
-                            && let Some(changes) = item["changes"].as_array()
-                            && !changes.is_empty()
-                            && self.file_changes.len() < 32
-                        {
-                            self.file_changes.insert(
-                                id.to_owned(),
-                                serde_json::to_string_pretty(changes)
-                                    .map_err(|_| Error::Connection)?,
-                            );
-                        }
-                    }
-                    "item/completed" if self.turn.as_deref() == params["turnId"].as_str() => {
-                        if let Some(id) = params["item"]["id"].as_str() {
-                            self.file_changes.remove(id);
-                        }
-                    }
-                    "item/agentMessage/delta"
-                        if self.turn.as_deref() == params["turnId"].as_str() =>
+        } else if let Some(method) = method
+            && current
+        {
+            match method {
+                "item/started" if self.turn.as_deref() == params["turnId"].as_str() => {
+                    let item = &params["item"];
+                    if item["type"] == "fileChange"
+                        && let Some(id) = item["id"].as_str()
+                        && let Some(changes) = item["changes"].as_array()
+                        && !changes.is_empty()
+                        && self.file_changes.len() < 32
                     {
-                        if let Some(delta) = params["delta"].as_str() {
-                            write!(display, "{}", terminal_text(delta)).map_err(Error::Console)?;
-                        }
+                        self.file_changes.insert(
+                            id.to_owned(),
+                            serde_json::to_string_pretty(changes).map_err(|_| Error::Connection)?,
+                        );
                     }
-                    "serverRequest/resolved"
-                        if self
-                            .approval
-                            .as_ref()
-                            .is_some_and(|a| a.id == params["requestId"]) =>
-                    {
-                        self.approval = None;
-                    }
-                    _ => {}
                 }
+                "item/completed" if self.turn.as_deref() == params["turnId"].as_str() => {
+                    if let Some(id) = params["item"]["id"].as_str() {
+                        self.file_changes.remove(id);
+                    }
+                }
+                "item/agentMessage/delta" if self.turn.as_deref() == params["turnId"].as_str() => {
+                    if let Some(delta) = params["delta"].as_str() {
+                        write!(display, "{}", terminal_text(delta)).map_err(Error::Console)?;
+                    }
+                }
+                "serverRequest/resolved"
+                    if self
+                        .approval
+                        .as_ref()
+                        .is_some_and(|a| a.id == params["requestId"]) =>
+                {
+                    self.approval = None;
+                }
+                _ => {}
             }
         }
         display.flush().map_err(Error::Console)
