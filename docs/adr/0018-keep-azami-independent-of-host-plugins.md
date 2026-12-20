@@ -17,8 +17,9 @@ This section describes the boundary that Azami commits to reach.
 
 Azami works as a command-line product without any host plugin. A *host* in
 this record is a terminal host, such as Herdr, where agents run. A host
-plugin adds a place to work from and is never a prerequisite. Azami and a plugin do not depend on each
-other. Both depend on the public contract in `packages/plugin`.
+plugin adds a place to work from and is never a prerequisite. Azami and a
+plugin do not depend on each other. Both depend on the public contract in
+`packages/plugin`.
 
 ### Decide ownership with one question
 
@@ -61,8 +62,8 @@ to Azami.
 7. **Setup offers, the user chooses.** Interactive setup lists a plugin as
    an optional item. For a new installation, a detected and usable host is
    preselected. Clearing it skips the plugin in this run. A plugin that the
-   user disabled is offered unselected. The planned `azami config plugin` commands
-   manage it later. See [ADR 0006](0006-plugins.md#loading-and-activation).
+   user disabled is offered unselected. The planned `azami config plugin`
+   commands manage it later. See [ADR 0006](0006-plugins.md#loading-and-activation).
 
 When a change needs an exception, amend this ADR first and explain why
 neither owner can provide the behavior through the contract.
