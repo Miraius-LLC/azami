@@ -326,6 +326,22 @@ const NON_POSTGRES_IGNORED: &[(&str, &str)] = &[
     ),
     (
         "azami-storage",
+        "ledger::member_discovery_tests::directory_trial::sqlite_directory_trial",
+    ),
+    (
+        "azami-storage",
+        "ledger::member_discovery_tests::sqlite_discovery_rows_trial",
+    ),
+    (
+        "azami-storage",
+        "ledger::messages::tests::sqlite_idle_message_notice_replays",
+    ),
+    (
+        "azami-storage",
+        "ledger::messages::tests::sqlite_prepared_write_replays_history_once",
+    ),
+    (
+        "azami-storage",
         "ledger::messages::tests::writer_trial::incremental_writer_trial_sqlite",
     ),
     (
