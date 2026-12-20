@@ -1,11 +1,12 @@
 use super::*;
 use rustix::{
     fs::{Mode, OFlags, fcntl_getfl, fcntl_setfl, open},
+    io::{Errno, FdFlags, fcntl_setfd},
     pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt},
 };
 use std::{
     fs::File,
-    io::Read as _,
+    io::{self, Read as _},
     process::{Child, Stdio},
 };
 
@@ -16,11 +17,12 @@ struct Terminal {
 impl Terminal {
     fn new() -> Self {
         let master = openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY).unwrap();
+        fcntl_setfd(&master, FdFlags::CLOEXEC).unwrap();
         grantpt(&master).unwrap();
         unlockpt(&master).unwrap();
         let slave = open(
             ptsname(&master, Vec::new()).unwrap(),
-            OFlags::RDWR | OFlags::NOCTTY,
+            OFlags::RDWR | OFlags::NOCTTY | OFlags::CLOEXEC,
             Mode::empty(),
         )
         .unwrap();
@@ -43,24 +45,39 @@ impl Capture {
             bytes: Vec::new(),
         }
     }
+
     fn text(&mut self) -> String {
+        if let Err(error) = self.drain() {
+            assert_eq!(error.kind(), io::ErrorKind::WouldBlock, "capture: {error}");
+        }
+        String::from_utf8_lossy(&self.bytes).replace("\r\n", "\n")
+    }
+
+    fn finish(mut self) -> String {
+        // The child exited and all fixture-side writers are closed.
+        let mut flags = fcntl_getfl(&self.file).unwrap();
+        flags.remove(OFlags::NONBLOCK);
+        fcntl_setfl(&self.file, flags).unwrap();
+        self.drain().unwrap();
+        std::str::from_utf8(&self.bytes)
+            .unwrap()
+            .replace("\r\n", "\n")
+    }
+
+    fn drain(&mut self) -> io::Result<()> {
         let mut chunk = [0; 4096];
         loop {
             match self.file.read(&mut chunk) {
-                Ok(0) => break,
+                Ok(0) => return Ok(()),
                 Ok(size) => self.bytes.extend_from_slice(&chunk[..size]),
-                Err(error)
-                    if error.kind() == std::io::ErrorKind::WouldBlock
-                        || error.raw_os_error() == Some(5) =>
-                {
-                    break;
+                // Linux reports the final slave closing as EIO on the PTY master.
+                Err(error) if error.raw_os_error() == Some(Errno::IO.raw_os_error()) => {
+                    return Ok(());
                 }
-                Err(error) => panic!("capture failed: {error}"),
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                Err(error) => return Err(error),
             }
         }
-        String::from_utf8(self.bytes.clone())
-            .unwrap()
-            .replace("\r\n", "\n")
     }
 }
 struct Process(Child);
@@ -149,7 +166,10 @@ async fn foreground_notices_use_both_output_terminals_and_preserve_diagnostics_a
                 Stdio::piped()
             });
             let mut process = Process(command.spawn().unwrap());
-            let mut stdout = Capture::new(if stdout_terminal {
+            drop(command);
+            drop(output_terminal.slave);
+            drop(error_terminal.slave);
+            let stdout = Capture::new(if stdout_terminal {
                 output_terminal.master
             } else {
                 File::from(OwnedFd::from(process.0.stdout.take().unwrap()))
@@ -188,8 +208,21 @@ async fn foreground_notices_use_both_output_terminals_and_preserve_diagnostics_a
             )
             .unwrap();
             let _replacement = competing.connect_worker(report()).await.unwrap();
+            let interruption = if language == "en" {
+                "Worker connection interrupted. Waiting for a stable connection."
+            } else {
+                "Worker の接続が途切れました。安定した接続を待っています。"
+            };
             if timeout(Duration::from_secs(3), async {
-                while !stderr.text().contains("\"event\":\"worker_reconnected\"") {
+                loop {
+                    let text = stderr.text();
+                    // Operational diagnostics and terminal notices have separate writers.
+                    // Stopping can replace a notice that is still waiting to be displayed.
+                    if text.contains("\"event\":\"worker_reconnected\"")
+                        && (!enabled || text.lines().any(|line| line == interruption))
+                    {
+                        break;
+                    }
                     tokio::time::sleep(Duration::from_millis(5)).await;
                 }
             })
@@ -197,7 +230,7 @@ async fn foreground_notices_use_both_output_terminals_and_preserve_diagnostics_a
             .is_err()
             {
                 panic!(
-                    "no reconnect, status={:?}, captured={}",
+                    "reconnect or foreground interruption notice missing, status={:?}, captured={}",
                     process.0.try_wait().unwrap(),
                     stderr.text()
                 );
@@ -210,8 +243,8 @@ async fn foreground_notices_use_both_output_terminals_and_preserve_diagnostics_a
             })
             .await;
             assert!(status.unwrap().success());
-            let out = stdout.text();
-            let err = stderr.text();
+            let out = stdout.finish();
+            let err = stderr.finish();
             assert_eq!(out, if json { "{\"result\":null}\n" } else { "" });
             let mut identities = 0;
             let mut diagnostic_events = Vec::new();
@@ -267,8 +300,9 @@ async fn foreground_notices_use_both_output_terminals_and_preserve_diagnostics_a
                 assert!(diagnostic_events.iter().any(|seen| seen == event));
             }
             if enabled {
-                assert_eq!(human.len(), 3);
+                assert_eq!(human.len(), 3, "{language} foreground messages: {human:?}");
                 assert!(human[0].contains("Ctrl+C"));
+                assert_eq!(human[1], interruption);
                 assert_eq!(
                     human[2],
                     if language == "en" {
@@ -330,8 +364,10 @@ async fn enrollment_and_terminal_json_failures_gain_no_running_notices() {
             })
             .await;
             assert!(!status.unwrap().success());
-            assert!(Capture::new(output_terminal.master).text().is_empty());
-            let err = Capture::new(error_terminal.master).text();
+            drop(output_terminal.slave);
+            drop(error_terminal.slave);
+            assert!(Capture::new(output_terminal.master).finish().is_empty());
+            let err = Capture::new(error_terminal.master).finish();
             assert!(!err.contains("Ctrl+C"));
             assert!(!err.contains("稼働") && !err.contains("running") && !err.contains("Stopping"));
             if args[0] == "--json" {
