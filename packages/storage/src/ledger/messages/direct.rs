@@ -147,26 +147,31 @@ impl Storage {
         node: &str,
         session: &str,
         credential: (&str, &[u8; 32]),
+        observe_session: impl FnOnce(&str) -> Option<String> + Send,
     ) -> Result<Option<String>, MessageError> {
         let mut read = self.begin_ledger_read().await?;
         let offered = query!(&mut read, |conn| {
-            sqlx::query_as::<_, (String, String, String)>(
-                "SELECT delivery_id, direct_node, direct_session FROM azami_delivery_references
+            sqlx::query_as::<_, (String, String, String, String)>(
+                "SELECT delivery_id, direct_node, direct_window, direct_session FROM azami_delivery_references
                  WHERE digest = $1 AND direct_reference IS NOT NULL",
             )
             .bind(reference.as_slice())
             .fetch_optional(conn)
         });
         read.finish(Ok(())).await?;
-        let Some((delivery, offer_node, offer_session)) = offered? else {
+        let Some((delivery, offer_node, offer_window, offer_session)) = offered? else {
             return Ok(None);
         };
-        let raw_session = serde_json::from_str::<[String; 3]>(&offer_session).ok();
+        let matches = |observed: &str| {
+            observed == session
+                || serde_json::from_str::<[String; 3]>(observed)
+                    .is_ok_and(|[_, _, value]| value == session)
+        };
         if offer_node != node
-            || !(offer_session == session
-                || raw_session
-                    .as_ref()
-                    .is_some_and(|[_, _, value]| value == session))
+            || !(matches(&offer_session)
+                || observe_session(&offer_window)
+                    .as_deref()
+                    .is_some_and(matches))
         {
             return Err(MessageError::Source);
         }
@@ -256,10 +261,11 @@ impl Storage {
             let existing = query!(&mut tx, |conn| {
                 sqlx::query_scalar::<_, String>(
                     "SELECT direct_reference FROM azami_delivery_references
-                     WHERE delivery_id = $1 AND direct_node = $2 AND direct_session = $3
+                     WHERE delivery_id = $1 AND direct_node = $2 AND direct_window = $3
+                       AND direct_session = $4
                        AND direct_reference IS NOT NULL",
                 )
-                .bind(delivery).bind(node).bind(session).fetch_optional(conn)
+                .bind(delivery).bind(node).bind(window).bind(session).fetch_optional(conn)
             })?;
             if let Some(reference) = existing {
                 return Ok(Some((reference, true)));
@@ -276,11 +282,11 @@ impl Storage {
                 let inserted = execute!(&mut tx, |conn| {
                     sqlx::query(
                         "INSERT INTO azami_delivery_references
-                         (digest, delivery_id, bind_command_id, direct_node, direct_session, direct_reference)
-                         VALUES ($1, $2, $2, $3, $4, $5)
+                         (digest, delivery_id, bind_command_id, direct_node, direct_window, direct_session, direct_reference)
+                         VALUES ($1, $2, $2, $3, $4, $5, $6)
                          ON CONFLICT (digest) DO NOTHING",
                     )
-                    .bind(digest.as_slice()).bind(delivery).bind(node).bind(session)
+                    .bind(digest.as_slice()).bind(delivery).bind(node).bind(window).bind(session)
                     .bind(&reference).execute(conn)
                 })?;
                 if inserted != 0 {

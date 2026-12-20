@@ -119,6 +119,19 @@ impl WorkerConnections {
         gates.into_iter().map(|(_, gate)| gate).collect()
     }
 
+    pub(in crate::workers) fn direct_window_session(
+        &self,
+        node: &str,
+        window: &str,
+    ) -> Option<String> {
+        let mut matching = self
+            .direct_windows(node)?
+            .into_values()
+            .filter(|pane| pane.window_id.as_deref() == Some(window));
+        let pane = matching.next()?;
+        matching.next().is_none().then_some(pane.session).flatten()
+    }
+
     pub(in crate::workers) fn retry_direct_window(&self, node: &str, generation: &str, pane: &str) {
         if let Ok(connection) = current(&mut self.nodes(), node, generation)
             && let Some(direct) = &mut connection.direct

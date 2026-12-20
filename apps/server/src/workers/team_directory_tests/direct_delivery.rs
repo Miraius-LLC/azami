@@ -59,7 +59,15 @@ async fn direct_delivery(url: &str) {
         let panes = [
             ("a", "a", "sender-window"),
             (receiver_pane, session, window),
-            ("run:c", "run:c", "independent-window"),
+            (
+                "run:c",
+                if sequence == 4 {
+                    "cleared-independent"
+                } else {
+                    "run:c"
+                },
+                "independent-window",
+            ),
             (
                 "run:legacy",
                 if sequence >= 3 {
@@ -713,6 +721,21 @@ async fn direct_delivery(url: &str) {
             .await
             .is_err()
     );
+    observe(
+        "restarted",
+        4,
+        "moved-pane",
+        "cleared-conversation",
+        "recipient-window",
+    )
+    .await;
+    // The same window can start input in a new conversation without reseating.
+    hook("cleared-independent")
+        .await
+        .error_for_status()
+        .unwrap();
+    // Another observed conversation on the same Node is still unrelated.
+    assert!(!hook("cleared-conversation").await.status().is_success());
 }
 
 async fn next(stream: &mut ServiceStream<Delivery>) -> Delivery {

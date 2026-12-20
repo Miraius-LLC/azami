@@ -1740,6 +1740,7 @@ impl WorkerService for WorkerTransport {
                     &node,
                     &hook.session_id,
                     (origin, &digest),
+                    |window| self.connections.direct_window_session(&node, window),
                 )
                 .await
             {
