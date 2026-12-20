@@ -235,3 +235,31 @@ hold p95 drops beyond the observed A/A spread and the same notices
 reach the same durable states with no starvation, duplicates or missed
 expiry across repeated sweeps. Include a test where one Team's history
 alone is too large for the sweep budget.
+
+## Follow-up production incident windows
+
+The coordinator supplied four additional reported windows on
+2026-12-20 JST. They are user observations. The database and Server
+records needed to time-correlate them were still pending. These
+reports do not change the synthetic sample counts or establish a
+shared cause. The code paths below refer to baseline `7969851f`.
+
+| Reported window | Observation | Evidence needed to attribute a delay |
+| --- | --- | --- |
+| 14:43–14:44 | A `session_queue` Delivery hit its deadline and confirmed non-submission. The recovery view later stayed at `checking_native_route` with no next retry. | Check the active Worker generation and recovery capability, candidate scan outcome and time, scheduled check or readiness result, and subsequent writer reservation. `checking_native_route` is a derived state with non-submission proof. `next_retry` comes from the Server's in-memory schedule, so a missing value cannot establish that a retry is pending or that a write is blocked. |
+| 15:04–15:06 and 15:10–15:12 | Two Deliveries displayed `handoff_outcome_unknown`; the recipient confirmed receipt in each case. | Compare durable admission, the time native input was accepted or the recipient turn started, and the Server's recording time for the same Delivery Receipt. Delivery happened in both cases. The reported state identifies an unconfirmed handoff, with no attribution to native response, Worker reporting, receipt admission, or database commit. |
+| 15:12:2x–15:12:38 | A `task read` returned `client_deadline_exceeded`. The exact start second and actor mode are unverified. | Separate CLI startup and seat observation, the Prepare and Execute authorization checks, and the report-page read. The ordinary seated `TaskRead` path at this revision acquires `WriterFence` during Prepare and during proof consumption before reading the report page. It can wait on the shared writer even though the command reads data. This observation also leaves the data read and other phases open. |
+
+The code references are
+`domain/formation/src/run/recovery.rs:376`,
+`apps/server/src/formation_reads.rs:643`,
+`apps/server/src/workers/registry/recovery.rs:223`,
+`apps/server/src/workers/formation_entry.rs:374`,
+`apps/server/src/workers/formation_entry.rs:1888` and
+`apps/server/src/workers/formation_entry.rs:2093`. The report about
+confirmed non-submission is distinct from the two reported handoffs.
+If saved traces become available, use the reported wall-clock windows
+and align the Worker source time, Server Receipt recording time, and
+PostgreSQL waiter/holder intervals before classifying a shared stall.
+No production reads or follow-up measurements were performed for
+this addendum.
