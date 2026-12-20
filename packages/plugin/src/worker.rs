@@ -74,6 +74,100 @@ pub trait WorkerProvider: Send + Sync {
     fn activate(&self, settings: ProviderSettings) -> Result<Box<dyn WorkerHost>, HostUnavailable>;
 }
 
+/// Raw terminal queries used by the native Unix Worker.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub trait TerminalHost: WorkerHost {
+    /// Start the existing pane subscription with an optional native qualifier.
+    fn observe_qualified(
+        &self,
+        qualifier: Option<Box<dyn PaneQualifier>>,
+    ) -> HostFuture<'_, Result<ObservationSubscription, HostUnavailable>>;
+
+    /// Read a selected pane from a stable terminal snapshot.
+    fn pane_at<'a>(
+        &'a self,
+        target: &'a TargetId,
+    ) -> HostFuture<'a, Result<Option<PaneObservation>, HostUnavailable>>;
+
+    /// Read raw pane and session facts without native qualification.
+    fn inventory<'a>(
+        &'a self,
+        target: Option<&'a TargetId>,
+    ) -> HostFuture<'a, Result<TerminalInventory, HostUnavailable>>;
+
+    /// Read foreground processes and the terminal peer authenticated for the given UID.
+    fn stamped_foreground<'a>(
+        &'a self,
+        target: &'a TargetId,
+        uid: u32,
+    ) -> HostFuture<'a, Result<(Vec<TerminalProcess>, Option<TerminalPeer>), NativeRouteRejection>>;
+}
+
+/// Native evidence supplied by the Worker alongside a pane refresh.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct PaneQualification {
+    /// The PID and birth stamp of the verified foreground process.
+    pub process: (u32, NonZeroU64),
+    /// Whether the pane can establish continuity only.
+    pub continuity_only: bool,
+}
+
+/// Native qualification of a stable terminal snapshot within its existing budget.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub trait PaneQualifier: Send + Sync {
+    /// Reconcile the current pane map with the previous reported view.
+    fn reconcile<'a>(
+        &'a mut self,
+        panes: &'a mut std::collections::BTreeMap<String, PaneObservation>,
+        previous: &'a std::collections::BTreeMap<String, PaneObservation>,
+        deadline: Instant,
+    ) -> HostFuture<'a, std::collections::BTreeMap<String, PaneQualification>>;
+
+    /// Wait for a local event that requires a fresh snapshot.
+    fn changed(&self) -> HostFuture<'_, ()>;
+}
+
+/// A raw terminal inventory.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub struct TerminalInventory {
+    /// Each pane, including the agent label even when a session ID was unavailable.
+    pub candidates: Vec<TerminalPane>,
+    /// The sessions for which the terminal reported a usable ID.
+    pub sessions: Vec<NativeSessionIdentity>,
+}
+
+/// One terminal pane and its reported runtime, if known.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub struct TerminalPane {
+    /// Target selected by this terminal.
+    pub target: TargetId,
+    /// The raw runtime label.
+    pub agent_label: Option<String>,
+}
+
+/// One authenticated Unix terminal generation.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct TerminalPeer {
+    /// The local socket peer UID.
+    pub uid: u32,
+    /// The local socket peer PID.
+    pub pid: u32,
+    /// The local socket peer process birth stamp.
+    pub start: NonZeroU64,
+}
+
+/// A process reported as foreground by a terminal.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[derive(Debug, Eq, PartialEq)]
+pub struct TerminalProcess {
+    /// The process ID.
+    pub pid: u32,
+    /// The terminal's process name.
+    pub name: String,
+}
+
 /// An active provider's observation and guarded submission services.
 pub trait WorkerHost: Send + Sync {
     /// Start a new subscription with its initial snapshot.

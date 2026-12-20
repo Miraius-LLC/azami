@@ -1783,11 +1783,10 @@ pub(crate) async fn run_child(
     client: &Client,
     timing: WorkerTiming,
     (provider, start_owned): (
-        Arc<azami_plugin_herdr::HerdrWorkerHost>,
+        Arc<dyn WorkerHost>,
         impl FnOnce(
             &Path,
             &std::fs::File,
-            Arc<azami_plugin_herdr::HerdrWorkerHost>,
             Client,
             watch::Receiver<Option<azami_client::ConnectedWorker>>,
         ) -> Option<tokio::task::JoinSet<()>>,
@@ -1830,15 +1829,7 @@ pub(crate) async fn run_child(
                 .is_ok_and(|current| current == image)
                 .then_some(installed)
         })
-        .and_then(|installed| {
-            start_owned(
-                &path,
-                &installed,
-                Arc::clone(&provider),
-                client.clone(),
-                generation,
-            )
-        });
+        .and_then(|installed| start_owned(&path, &installed, client.clone(), generation));
     let connection_client = client
         .clone()
         .with_owned_task_delivery(_owned.is_some() && version >= OWNED_RECEIPT_CHILD_VERSION);

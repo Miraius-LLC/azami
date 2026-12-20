@@ -1,6 +1,8 @@
 //! Node Worker application surface for azami.
 
 mod catalog;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub mod claude;
 mod connection;
 #[cfg(unix)]
 pub mod continuation;
@@ -118,4 +120,11 @@ mod tests {
 
         assert!(matches!(activate_provider(None, &settings), Ok(None)));
     }
+}
+
+#[cfg(unix)]
+/// Check that a configured Claude session names the current native binding.
+pub fn matches_claude_session(binding: &azami_plugin::SessionId, session: &str) -> bool {
+    !session.is_empty()
+        && binding.0 == serde_json::json!(["herdr:claude", "claude", session]).to_string()
 }
