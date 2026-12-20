@@ -369,6 +369,12 @@ impl Storage {
             if run.is_ended() || !authority.permits(&run, &rows, request.member) {
                 return Err(LedgerError::RunActorRequired);
             }
+            if request.destination.session_id.starts_with("owned:")
+                && run.member_role(request.member)
+                    == Some(&run.start_facts().definition.coordinator)
+            {
+                return Err(LedgerError::TargetSessionIneligible);
+            }
             let transition = RunTransition::MemberRebound {
                 member: request.member.clone(),
                 previous_placement: request.previous_placement.into(),
@@ -527,12 +533,16 @@ pub(super) async fn append_rebind(
         .seat_binding(request.member)
         .cloned()
         .ok_or(LedgerError::SeatBindingChanged)?;
-    let heads: Vec<_> = run
-        .rebind_delivery_heads(request.member)
-        .into_iter()
-        .filter(|id| has_exact_non_submission(rows, id, &old.node_id))
-        .collect();
-    let notices = if handoff_notices {
+    let manual_destination = request.destination.session_id.starts_with("owned:");
+    let heads: Vec<_> = if manual_destination {
+        Vec::new()
+    } else {
+        run.rebind_delivery_heads(request.member)
+            .into_iter()
+            .filter(|id| has_exact_non_submission(rows, id, &old.node_id))
+            .collect()
+    };
+    let notices = if handoff_notices && !manual_destination {
         message_notices::rebind_candidates(tx, run, request.member, &old).await?
     } else {
         Vec::new()

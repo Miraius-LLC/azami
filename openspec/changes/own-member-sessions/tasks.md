@@ -287,3 +287,30 @@ Typed ownership checks and late-Receipt tests can land earlier.
   for installed acceptance. Keep v0.0.3 gated on Windows Codex, macOS
   Codex and macOS Antigravity. Run workspace, OpenSpec and docs checks on
   the implementation candidate.
+
+### Stock Codex cutover evidence
+
+The Server tests exercise the Worker handshake before and after fencing
+an incompatible generation. They retain heartbeat-only access for a
+Worker that explicitly negotiates that scope. The SQLite and PostgreSQL
+cases reject stock Codex discovery, credentials, seating, and new
+Delivery authority. A coordinator can explicitly recover the saved
+placement to a verified owned launch. The old Ledger still accepts
+matching late hook evidence for an admitted Delivery once, and rejects
+it for a Delivery without admission.
+
+An isolated Herdr session on Linux and macOS still accepted ordinary
+terminal input in the stock pane after the picker excluded it from seating. The
+candidate CLI refused work from that pane on both platforms. The
+previous CLI was also refused on Linux. A scripted App Server reused its
+native conversation ID and received a distinct verified launch and
+picker revision. The fixtures made zero model calls.
+
+Windows passed the Server cutover and owned launcher and MCP
+regressions in a standard user's interactive logon. A native Windows
+Herdr cutover with the previous and candidate CLIs remains to be run.
+
+The workspace run passed 1,335 standard tests. On the PostgreSQL retry,
+74 of 76 passed. The two CLI coordinator suites reported unknown
+outcomes during writes whose COMMIT exceeded one second. The owned
+cutover regressions passed on both backends.

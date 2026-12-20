@@ -183,7 +183,14 @@ before acknowledging activation, rather than just stopping its service. After ac
 they can publish observations or request Delivery authority. Keep the
 supported generation-only mode when it positively negotiates its
 no-observation, no-Delivery scope. A capability missing from an older
-handshake is insufficient proof of that mode. Use matching artifacts
+handshake is insufficient proof of that mode. The updated Worker offers
+`worker.owned-codex` or, for a connection that cannot publish observations
+or exercise Delivery authority, `worker.generation-only`. The first
+qualified Worker handshake activates ownership once incompatible
+generations have disconnected or expired. After activation, the Server
+refuses unqualified handshakes for the lifetime of the Server process.
+Stock Codex bindings confer no authority even while the Server waits
+for activation, including after a restart. Use matching artifacts
 under [ADR 0013](../../../docs/adr/0013-fresh-ledger-release-cutover.md).
 Specify the capability and any wire delta through the repository's
 existing [RPC retirement policy](../../../docs/adr/0003-protocol-transport-and-auth.md#rpc-and-request-retirement).

@@ -2359,6 +2359,12 @@ fn active_delivery_bind<'a>(
         .map(|row| &row.entry)
 }
 
+/// Recognize the stored Herdr identity of an independently launched Codex session.
+pub fn is_stock_codex_session(session: &str) -> bool {
+    session.starts_with('[')
+        && serde_json::from_str::<[String; 3]>(session).is_ok_and(|[_, agent, _]| agent == "codex")
+}
+
 async fn validate_receipt_admission(
     transaction: &mut LedgerWriteTx,
     rows: &[LedgerEvent],
@@ -4065,18 +4071,31 @@ async fn project_command(
             Vec::new(),
         )
     };
-    if matches!(
-        first.event.transition,
-        RunTransition::RecordDeliveryReceipt { .. }
-    ) {
-        let require_input_admission = matches!(
-            &write,
-            CommandWrite::WorkerEvidence {
-                require_input_admission: true,
-                ..
-            }
-        );
+    if let RunTransition::RecordDeliveryReceipt { delivery, .. } = &first.event.transition {
+        let history = rows
+            .iter()
+            .map(|row| row.entry.event.clone())
+            .collect::<Vec<_>>();
+        let projection = replay_delivery_projection(&history)?;
+        let destination = projection.delivery_destination(delivery);
+        if destination.is_some_and(|binding| binding.session_id.starts_with("owned:")) {
+            return Err(LedgerError::DeliveryTransition(
+                TransitionError::InvalidReceiptEvidence,
+            ));
+        }
+        let require_input_admission = destination
+            .is_some_and(|binding| is_stock_codex_session(&binding.session_id))
+            || matches!(
+                &write,
+                CommandWrite::WorkerEvidence {
+                    require_input_admission: true,
+                    ..
+                }
+            );
         validate_receipt_admission(transaction, &rows, first, require_input_admission).await?;
+        if entries.len() == 1 {
+            return apply_delivery_event(projection, &first.event);
+        }
     }
     let admissions = match (&write, &first.event.transition) {
         (
@@ -4140,14 +4159,8 @@ async fn project_command(
     } else {
         (rows.into_iter().map(|row| row.entry.event).collect(), None)
     };
-    if entries.len() == 1
-        && matches!(
-            first.event.transition,
-            RunTransition::RecordDeliveryReceipt { .. } | RunTransition::DeferDelivery { .. }
-        )
-    {
-        let projection = replay_delivery_projection(&history)?;
-        return apply_delivery_event(projection, &first.event);
+    if entries.len() == 1 && matches!(first.event.transition, RunTransition::DeferDelivery { .. }) {
+        return apply_delivery_event(replay_delivery_projection(&history)?, &first.event);
     }
     match write {
         CommandWrite::BoundMember {

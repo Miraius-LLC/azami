@@ -353,6 +353,7 @@ cli-error-seat-binding-changed = ペインの紐付けが変わりました。�
 cli-error-seat-identity-pending = エージェントのセッションを待っています。窓には入力を送らないでください。人にその窓で初回のやり取りをしてもらってから、配席を更新してください。
 cli-error-selected-seat-identity-pending = { $seats }（Role @ 窓）のセッションを待っています。窓には入力を送らないでください。人に各窓で初回のやり取りをしてもらってから、同じコマンドを再実行してください。
 cli-error-target-session-ineligible = 有効なセッションがある対象を選び、配席案を確認してください。
+cli-error-codex-owned-launch-required = 専用ペインで azami agent run codex を起動し、配席画面でそのペインを選んでください。
 cli-error-role-occupant-changed = Role に配席された Member が変わりました。配席案を更新して確認してください。
 cli-error-seating-plan-conflict = 配席の変更が互いに競合しています。配席案を修正して確認してください。
 cli-error-member-has-open-tasks = 席を空ける前に、Member の未完了の Task に対処してください。

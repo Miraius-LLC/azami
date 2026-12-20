@@ -35,7 +35,7 @@ const OPERATOR_DIGEST: &str = "e89ea0f9ebb9513d9e60a9155fcd81ba6704ff8a473b65257
 const TEAM: &str = "run:entry-compat";
 const PANE: &str = "fixture-pane";
 const REVIEW_SESSION: &str = "6e688cde-8d18-440c-9a85-b77809b99a24";
-const SESSION: &str = r#"["fixture","codex","fixture-session"]"#;
+const SESSION: &str = r#"["fixture","fixture-agent","fixture-session"]"#;
 
 #[path = "support/fixture_operator.rs"]
 mod fixture_operator;
@@ -44,6 +44,7 @@ struct Fixture {
     operator_credential: fixture_operator::FixtureOperator,
     operator_bearer: String,
     archived_binary: bool,
+    transient_notice_route: bool,
     directory: TempDir,
     origin: String,
     socket: PathBuf,
@@ -141,6 +142,7 @@ impl Fixture {
             operator_credential: operator,
             operator_bearer,
             archived_binary,
+            transient_notice_route: false,
             directory,
             origin,
             socket,
@@ -1037,7 +1039,7 @@ fn start_fake_herdr_with_reviewer_and_process(
                         let agent = if session_source == "herdr:claude" {
                             "claude"
                         } else {
-                            "codex"
+                            "fixture-agent"
                         };
                         let leader = std::fs::read_to_string(&leader_session)
                             .unwrap_or_else(|_| "fixture-session".into());
@@ -1236,10 +1238,25 @@ async fn start_worker_after(
     operator: &Client,
     previous: Option<&azami_client::PickerPaneObservation>,
 ) -> (Child, Vec<SeatAdd>) {
-    let mut worker = fixture_command(fixture.directory.path(), binary)
+    let test_binary;
+    let executable = if fixture.transient_notice_route {
+        test_binary = std::env::current_exe().unwrap();
+        test_binary.as_path()
+    } else {
+        binary
+    };
+    let mut command = fixture_command(fixture.directory.path(), executable);
+    command
         .env_remove(azami_config::CLIENT_TOKEN_ENV)
-        .env(azami_config::WORKER_PROVIDER_SOCKET_ENV, &fixture.socket)
-        .args(["--json", "worker", "start"])
+        .env(azami_config::WORKER_PROVIDER_SOCKET_ENV, &fixture.socket);
+    if fixture.transient_notice_route {
+        command
+            .args(["--exact", "transient_notice_worker_entry", "--nocapture"])
+            .env("AZAMI_FIXTURE_TRANSIENT_NOTICE_ORIGIN", &fixture.origin);
+    } else {
+        command.args(["--json", "worker", "start"]);
+    }
+    let mut worker = command
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::inherit())
@@ -2582,12 +2599,12 @@ async fn in_flight_message_notice_deferral_reports_a_removed_destination() {
     use azami_formation::{DeliveryDeferralReason, RunTransition};
 
     let binary = Path::new(CURRENT);
-    let (mut fixture, mut worker, herdr) = seated_fixture(binary, None, None).await;
+    let (mut fixture, mut worker, herdr) = transient_notice_fixture(binary).await;
     let (reserved, resume, response) = fixture.trace.as_ref().unwrap().pause_deferral();
     let (message, _) = seed_message(&fixture, binary).await;
     timeout(Duration::from_secs(5), reserved)
         .await
-        .expect("the Worker reserved the notice and reported that its fixture has no Codex")
+        .expect("the Worker reserved the notice and reported temporary route loss")
         .unwrap();
     successful_member(&fixture, binary, PANE, LEGACY_MEMBER_DELETE, None).await;
     resume.send(()).unwrap();
@@ -2689,7 +2706,7 @@ async fn message_notice_session_change_is_visible_to_the_sender() {
     };
 
     let binary = Path::new(CURRENT);
-    let (mut fixture, mut worker, herdr) = credential_fixture().await;
+    let (mut fixture, mut worker, herdr) = transient_notice_fixture(binary).await;
     let operator = Client::new(
         &fixture.origin,
         4_000,
@@ -2701,7 +2718,7 @@ async fn message_notice_session_change_is_visible_to_the_sender() {
         .unwrap();
     let session_file = fixture.socket.with_file_name("fixture-review-session");
     let observe = async |session: &str| {
-        let expected = serde_json::json!(["fixture", "codex", session]).to_string();
+        let expected = serde_json::json!(["fixture", "fixture-agent", session]).to_string();
         timeout(Duration::from_secs(12), async {
             loop {
                 if operator
@@ -2798,7 +2815,7 @@ async fn message_notice_session_change_is_visible_to_the_sender() {
     let old = MemberId("reviewer".into());
     let binding = run.seat_binding(&old).unwrap();
     let replacement = SeatBinding {
-        session_id: r#"["fixture","codex","remote-session"]"#.into(),
+        session_id: r#"["fixture","fixture-agent","remote-session"]"#.into(),
         ..binding.clone()
     };
     let changes = [SeatingChange::Transfer {
@@ -3782,15 +3799,22 @@ async fn check_message_reads(database: Option<&str>) {
     }
     // The offer scanner can independently reserve or defer the existing notice
     // as the Worker reconnects. A read must not register another notice or Message.
+    let notice = format!("delivery:{message}");
     let command_history = |events: Vec<azami_storage::LedgerEvent>| {
         events
             .into_iter()
-            .filter(|event| {
-                !matches!(
-                    event.entry.event.transition,
-                    RunTransition::ReserveFencedDeliveryOffer { .. }
-                        | RunTransition::RetryMessageNotice { .. }
-                )
+            .filter(|event| match &event.entry.event.transition {
+                RunTransition::ReserveFencedDeliveryOffer { .. }
+                | RunTransition::RetryMessageNotice { .. } => false,
+                RunTransition::DeferDelivery {
+                    delivery, reason, ..
+                } if delivery.0 == notice
+                    && *reason
+                        == azami_formation::DeliveryDeferralReason::NativeAgentUnsupported =>
+                {
+                    false
+                }
+                _ => true,
             })
             .collect::<Vec<_>>()
     };
@@ -4140,7 +4164,10 @@ async fn a_known_session_change_refuses_message_reads_and_lookups_before_searchi
 
     for pane in &mut panes {
         let mut session = pane.session.as_option().unwrap().clone();
-        session.session_id = format!(r#"["fixture","codex","replacement-{}"]"#, pane.pane_id);
+        session.session_id = format!(
+            r#"["fixture","fixture-agent","replacement-{}"]"#,
+            pane.pane_id
+        );
         pane.session = session.into();
     }
     assert_eq!(
@@ -4320,6 +4347,75 @@ async fn seated_fixture(
         Fixture::start_with_reader_lifetime(binary, database, true, reader_lifetime_ms).await;
     let herdr = start_fake_herdr(&fixture.socket);
     seat_fixture(fixture, binary, herdr).await
+}
+
+async fn transient_notice_fixture(binary: &Path) -> (Fixture, Child, tokio::task::JoinHandle<()>) {
+    let mut fixture = Fixture::start_with_database(binary, None, true).await;
+    fixture.transient_notice_route = true;
+    let herdr = start_fake_herdr(&fixture.socket);
+    seat_fixture(fixture, binary, herdr).await
+}
+
+#[tokio::test]
+async fn transient_notice_worker_entry() {
+    let Ok(origin) = std::env::var("AZAMI_FIXTURE_TRANSIENT_NOTICE_ORIGIN") else {
+        return;
+    };
+    use azami_protocol::azami::v1::{
+        DeliveryAction, DeliveryRecoveryOutcome, ReportDeliveryRecoveryRequest,
+    };
+    let target =
+        azami_config::CredentialTarget::new(&origin, azami_config::CredentialScope::Worker)
+            .unwrap();
+    let bearer = azami_config::CredentialStore::from_environment()
+        .resolve(&target)
+        .unwrap()
+        .unwrap()
+        .secret;
+    let client = Client::new(&origin, 4_000, Credential::Worker(bearer))
+        .unwrap()
+        .with_delivery_offers();
+    let socket = PathBuf::from(std::env::var_os(azami_config::WORKER_PROVIDER_SOCKET_ENV).unwrap());
+    let host = azami_plugin_herdr::HerdrWorkerProvider::new(socket)
+        .host(None)
+        .unwrap();
+    let timing = azami_config::WorkerDeployment::default().resolve().unwrap();
+    let mut term =
+        tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).unwrap();
+    // Keep the real observations and offers. Only the native route outcome
+    // is scripted so these tests can force the transient notice retry.
+    azami_worker::run_connection_with_worker_and_receipts(
+        &client,
+        timing,
+        Some(Box::new(host)),
+        async {
+            term.recv().await;
+        },
+        async |worker, _, offer| match offer.action.as_known() {
+            Some(DeliveryAction::CheckRecovery) => worker
+                .report_delivery_recovery(ReportDeliveryRecoveryRequest {
+                    delivery_id: offer.delivery_id,
+                    check_id: offer.recovery_check_id,
+                    outcome: DeliveryRecoveryOutcome::Ready.into(),
+                    ..Default::default()
+                })
+                .await
+                .map(|_| ()),
+            Some(DeliveryAction::FencedHandOff) => {
+                use azami_worker::OfferDeferralReason;
+                let reason = if offer.notice_attempt > 0 {
+                    OfferDeferralReason::ObservationUnavailable
+                } else {
+                    OfferDeferralReason::NoEligibleRoute
+                };
+                reason.report(worker, offer).await
+            }
+            _ => Ok(()),
+        },
+        async || std::future::pending().await,
+    )
+    .await
+    .unwrap();
 }
 
 async fn seat_fixture(
@@ -6246,7 +6342,7 @@ async fn check_open_wait_body_race(change: &'static str) {
     let writer_team = team.clone();
     let successor_binding = azami_formation::SeatBinding {
         pane_id: SUCCESSOR_PANE.into(),
-        session_id: r#"["fixture","codex","successor-session"]"#.into(),
+        session_id: r#"["fixture","fixture-agent","successor-session"]"#.into(),
         ..binding.clone()
     };
     let write = tokio::spawn(async move {
@@ -6720,7 +6816,7 @@ async fn check_coordinator_recovery(database: Option<&str>) {
     let session_file = fixture.socket.with_file_name("fixture-leader-session");
     let observe = async |session: &str| {
         std::fs::write(&session_file, session).unwrap();
-        let expected = serde_json::json!(["fixture", "codex", session]).to_string();
+        let expected = serde_json::json!(["fixture", "fixture-agent", session]).to_string();
         timeout(Duration::from_secs(12), async {
             loop {
                 if operator
@@ -8767,8 +8863,8 @@ async fn report_read_waits_for_a_missing_session_without_retrying_a_different_se
     let local_herdr = start_fake_herdr(&fixture.socket);
     let published = async |session: Option<&str>| {
         std::fs::write(&worker_session, session.unwrap_or_default()).unwrap();
-        let expected =
-            session.map(|session| serde_json::json!(["fixture", "codex", session]).to_string());
+        let expected = session
+            .map(|session| serde_json::json!(["fixture", "fixture-agent", session]).to_string());
         timeout(Duration::from_secs(12), async {
             loop {
                 if operator

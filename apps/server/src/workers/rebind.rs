@@ -50,7 +50,9 @@ impl WorkerTransport {
                 server_epoch: epoch.clone(),
             };
             let binding = target.binding();
-            if (!owner || old.pane_id == binding.pane_id)
+            if (!binding.session_id.starts_with("owned:")
+                || role != &run.start_facts().definition.coordinator)
+                && (!owner || old.pane_id == binding.pane_id)
                 && run.rebind_target_is_vacant(&member, &binding)
                 && self
                     .connections
@@ -133,10 +135,20 @@ impl WorkerTransport {
                         .clone()
                         .read_owned()
                         .await;
+                    let owned_gate = if destination.session_id.starts_with("owned:") {
+                        Some(
+                            self.connections
+                                .authorization_gate(&destination.node_id)
+                                .lock_owned()
+                                .await,
+                        )
+                    } else {
+                        None
+                    };
                     let checked =
                         self.connections
                             .check_rebind(&old, &destination, &target.revision);
-                    Ok((guard, checked))
+                    Ok(((guard, owned_gate), checked))
                 },
             )
             .await
@@ -153,7 +165,7 @@ impl WorkerTransport {
             .connections
             .with_active_projection(&saved.node, |_, projection| {
                 projection
-                    .current_input_binding_revision(&saved.node, &saved.pane, &saved.session)
+                    .current_seating_binding_revision(&saved.binding())
                     .map(|revision| revision.opaque_token())
                     .filter(|revision| epoch != &saved.server_epoch || revision == &saved.revision)
             })

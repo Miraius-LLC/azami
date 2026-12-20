@@ -452,6 +452,9 @@ impl WorkerTransport {
     ) -> Result<Option<(String, String)>, ConnectError> {
         use crate::observations::PaneView;
 
+        if azami_storage::is_stock_codex_session(&binding.session_id) {
+            return Err(super::stock_codex_rejected());
+        }
         self.connections
             .with_active_projection(&binding.node_id, |generation, projection| match projection
                 .pane(&binding.pane_id)
@@ -460,6 +463,9 @@ impl WorkerTransport {
                     let Some(session) = &pane.observation.session else {
                         return Ok(None);
                     };
+                    if session.is_stock_codex() {
+                        return Err(super::stock_codex_rejected());
+                    }
                     if session.session_id != binding.session_id {
                         return Err(super::member_binding_rejected());
                     }

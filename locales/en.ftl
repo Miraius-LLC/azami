@@ -353,6 +353,7 @@ cli-error-seat-binding-changed = The pane binding changed. Refresh and confirm t
 cli-error-seat-identity-pending = Waiting for the agent session. Do not send input to this pane. Ask a human to complete the first turn there, then refresh seating.
 cli-error-selected-seat-identity-pending = Waiting for agent sessions for { $seats } (Role @ pane). Do not send input to these panes. Ask a human to complete the first turn in each pane, then rerun the same command.
 cli-error-target-session-ineligible = Select a target with a current session and confirm the plan.
+cli-error-codex-owned-launch-required = Start Codex with azami agent run codex in a dedicated pane and select that pane in the picker.
 cli-error-role-occupant-changed = The Member seated in the Role changed. Refresh and confirm the seating plan.
 cli-error-seating-plan-conflict = The seating changes conflict. Revise and confirm the plan.
 cli-error-member-has-open-tasks = Resolve the Member's open Tasks before vacating the seat.

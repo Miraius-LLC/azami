@@ -65,6 +65,19 @@ pub const WORKER_OBSERVATIONS_CAPABILITY: &str = "worker.observations";
 pub const WORKER_OWNED_OBSERVATIONS_CAPABILITY: &str = "worker.owned-launch-observations";
 /// This Worker can deliver Tasks through a verified owned Codex exchange.
 pub const WORKER_OWNED_DELIVERY_CAPABILITY: &str = "worker.owned-task-delivery";
+
+/// This Worker participates in the deployment that retires stock Codex authority.
+pub const WORKER_OWNED_CODEX_CAPABILITY: &str = "worker.owned-codex";
+/// This Worker only maintains a generation, without observations or Delivery.
+pub const WORKER_GENERATION_ONLY_CAPABILITY: &str = "worker.generation-only";
+
+/// The requested binding belongs to an independently launched Codex session.
+pub const CODEX_OWNED_LAUNCH_REQUIRED: &str = "codex_owned_launch_required";
+
+/// Worker Handshake is waiting for legacy generations to disconnect.
+pub const WORKER_OWNED_CODEX_ACTIVATION_BLOCKED: &str = "worker_owned_codex_activation_blocked";
+/// Worker Handshake requires a Worker that supports the active owned Codex cutover.
+pub const WORKER_OWNED_CODEX_UPGRADE_REQUIRED: &str = "worker_owned_codex_upgrade_required";
 /// Capability for claiming seats from verified foreground conversation use.
 pub const WORKER_CONTINUATION_CAPABILITY: &str = "worker.continuation-seat";
 pub const WORKER_OBSERVATION_CONTINUITY_CAPABILITY: &str = "worker.observation-continuity";

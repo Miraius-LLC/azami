@@ -220,7 +220,7 @@ async fn capacity_stream(
                 panes: vec![ObservedPane {
                     pane_id: "lead-pane".into(),
                     session: ObservedSession {
-                        session_id: r#"["fixture","codex","lead-session"]"#.into(),
+                        session_id: r#"["fixture","fixture-agent","lead-session"]"#.into(),
                         ..Default::default()
                     }
                     .into(),
@@ -377,7 +377,7 @@ pub(super) async fn exercise(
         assert_eq!(offer.member_id, "member-1");
         assert_eq!(
             offer.expected_session_id,
-            r#"["fixture","codex","lead-session"]"#
+            r#"["fixture","fixture-agent","lead-session"]"#
         );
         assert_eq!(
             offer.message.coordinator_guide_team_name.as_deref(),
