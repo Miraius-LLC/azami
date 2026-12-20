@@ -355,6 +355,23 @@ async fn committed_history_snapshot_contract(storage: &Storage, origin: &str, di
     let inspect = |run: &Run, rows: HistoryEvents<'_>| {
         (run.is_ended(), rows.iter().cloned().collect::<Vec<_>>())
     };
+    let prepare = |binding, access| {
+        storage.with_member_entry_authority(
+            MemberEntryQuery {
+                binding,
+                team: Some(&team),
+                team_name: None,
+                authorize: None,
+                allow_ended_coordinator: true,
+                infer_task: false,
+            },
+            (origin, digest),
+            access,
+            false,
+            |_, _| true,
+            |placements, _, authorized| Ok((placements, authorized)),
+        )
+    };
     let before = storage.read_run_events(&team).await.unwrap();
     let (cold, _, cold_rows) =
         counted_rows(storage.with_member_read_history(&team, scope, inspect)).await;
@@ -364,6 +381,14 @@ async fn committed_history_snapshot_contract(storage: &Storage, origin: &str, di
         counted_rows(storage.with_member_read_history(&team, scope, inspect)).await;
     assert_eq!(warm.unwrap(), (false, before.clone()));
     assert_eq!((statements, warm_rows), (1, 0));
+    let (cached, _, rows) =
+        counted_rows(prepare(&binding, MemberEntryAccess::SharedReadSnapshot)).await;
+    assert_eq!(rows, 0);
+    assert_eq!(
+        cached,
+        prepare(&binding, MemberEntryAccess::ReadSnapshot).await
+    );
+    assert_eq!(cached.unwrap().0, [placement.clone()]);
 
     let mut older = storage.begin_ledger_read().await.unwrap();
     let through = latest_run_sequence(older.connection(), &team)
@@ -413,6 +438,12 @@ async fn committed_history_snapshot_contract(storage: &Storage, origin: &str, di
         counted_rows(storage.with_member_read_history(&team, scope, inspect)).await;
     assert_eq!(rejected.unwrap_err(), LedgerError::SeatBindingChanged);
     assert_eq!(tail_rows, 1);
+    let stale = prepare(&binding, MemberEntryAccess::SharedReadSnapshot).await;
+    assert_eq!(
+        stale,
+        prepare(&binding, MemberEntryAccess::ReadSnapshot).await
+    );
+    assert!(stale.unwrap().0.is_empty());
     let after_move = storage.read_run_events(&team).await.unwrap();
     let updated = MemberPlacement {
         event_id: "snapshot-move-0".into(),
@@ -469,6 +500,12 @@ async fn committed_history_snapshot_contract(storage: &Storage, origin: &str, di
         rows, 0,
         "the older snapshot did not replace the committed cache"
     );
+    let ended = prepare(&moved, MemberEntryAccess::SharedReadSnapshot).await;
+    assert_eq!(
+        ended,
+        prepare(&moved, MemberEntryAccess::ReadSnapshot).await
+    );
+    assert!(ended.unwrap().0.is_empty());
     let full_history = storage.read_run_events(&team).await.unwrap();
     let (closed_run, _, rows) = counted_rows(storage.with_run_history(&team, inspect)).await;
     assert_eq!(closed_run.unwrap(), Some((true, full_history.clone())));
