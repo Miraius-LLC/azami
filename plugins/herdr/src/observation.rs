@@ -748,11 +748,17 @@ mod tests {
             };
             let target = TargetId("pane".into());
             let (observed, ()) = timeout(Duration::from_secs(1), async {
-                tokio::join!(foreground_processes(&path, &target), response)
+                tokio::join!(
+                    stamped_foreground(&path, &target, worker_effective_uid().unwrap()),
+                    response
+                )
             })
             .await
             .unwrap();
-            let observed = observed.unwrap();
+            let (observed, peer) = observed.unwrap();
+            let peer = peer.unwrap();
+            assert_eq!(peer.pid, std::process::id());
+            assert_eq!(process_stamp(peer.pid, peer.uid).unwrap().0, peer.start);
             assert_eq!(
                 observed
                     .iter()
@@ -768,27 +774,8 @@ mod tests {
     }
 
     async fn serve_panes(listener: &UnixListener, panes: Vec<Value>) {
-        let unidentified = panes
-            .iter()
-            .filter(|pane| pane["agent_session"].is_null())
-            .map(|pane| pane["pane_id"].clone())
-            .collect::<Vec<_>>();
         let (mut wire, request) = accept_snapshot(listener).await;
         reply_snapshot(&mut wire, &request, panes).await;
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
-        for id in unidentified {
-            let mut wire = accept(listener).await;
-            let request = wire.frame().await.unwrap();
-            assert_eq!(request["method"], "pane.process_info");
-            send(
-                &mut wire,
-                json!({"id": request["id"], "result": {
-                    "type": "pane_process_info",
-                    "process_info": {"pane_id": id, "foreground_processes": []}
-                }}),
-            )
-            .await;
-        }
     }
 
     async fn accept_snapshot(listener: &UnixListener) -> (Wire, Value) {
@@ -880,6 +867,76 @@ mod tests {
             assert!(matches!(subscription.updates.next().await.unwrap(),
                 ObservationChange::PaneUpdated(pane) if pane.target == target));
             assert_eq!(subscription.updates.owned_launch(&target), None);
+        })
+        .await
+        .unwrap();
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[tokio::test]
+    async fn native_refresh_publishes_changed_evidence_without_a_terminal_event() {
+        struct FixtureQualifier {
+            changed: Arc<tokio::sync::Notify>,
+            birth: std::num::NonZeroU64,
+        }
+
+        impl PaneQualifier for FixtureQualifier {
+            fn reconcile<'a>(
+                &'a mut self,
+                panes: &'a mut Panes,
+                _: &'a Panes,
+                _: std::time::Instant,
+            ) -> HostFuture<'a, BTreeMap<String, PaneQualification>> {
+                let evidence = PaneQualification {
+                    process: (1, self.birth),
+                    continuity_only: false,
+                };
+                self.birth = self.birth.checked_add(1).unwrap();
+                Box::pin(std::future::ready(
+                    panes.keys().map(|id| (id.clone(), evidence)).collect(),
+                ))
+            }
+
+            fn changed(&self) -> HostFuture<'_, ()> {
+                Box::pin(self.changed.notified())
+            }
+        }
+
+        timeout(Duration::from_secs(5), async {
+            let directory = tempfile::tempdir_in("/tmp").unwrap();
+            let path = Arc::new(directory.path().join("herdr.sock"));
+            let listener = UnixListener::bind(path.as_ref()).unwrap();
+            let changed = Arc::new(tokio::sync::Notify::new());
+            let qualifier = FixtureQualifier {
+                changed: changed.clone(),
+                birth: std::num::NonZeroU64::MIN,
+            };
+            let (observed, _stream) = tokio::join!(
+                observe_qualified(path, (Some(Box::new(qualifier)), None)),
+                subscribe(&listener, "fixture"),
+            );
+            let mut observed = observed.unwrap();
+            let pane = observed.initial.panes[0].clone();
+            assert_eq!(
+                observed.updates.foreground_claude_launch(&pane.target),
+                Some((1, std::num::NonZeroU64::MIN))
+            );
+            changed.notify_one();
+            let (update, ()) = tokio::join!(
+                observed.updates.next(),
+                serve_snapshot(
+                    &listener,
+                    json!({"pane_id": pane.target.0, "label": "fixture"})
+                ),
+            );
+            assert_eq!(
+                update.unwrap(),
+                ObservationChange::PaneUpdated(pane.clone())
+            );
+            assert_eq!(
+                observed.updates.foreground_claude_launch(&pane.target),
+                Some((1, std::num::NonZeroU64::new(2).unwrap()))
+            );
         })
         .await
         .unwrap();
