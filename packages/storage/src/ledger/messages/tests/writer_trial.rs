@@ -198,6 +198,7 @@ async fn trial(url: &str) {
             node_id: lead.binding.node_id.clone(),
             pane_id: "extra-pane".into(),
             session_id: "extra-session".into(),
+            window_id: None,
         },
     };
     let seating = [
