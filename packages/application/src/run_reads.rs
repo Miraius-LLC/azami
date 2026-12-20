@@ -328,29 +328,50 @@ impl RunLifecycle {
         entry: Option<MemberReadScope<'_>>,
     ) -> Result<Vec<(MemberId, RoleId, SeatBinding)>, ReadRunError> {
         let denied = || LoadRunError::from(crate::RunAuthorizationError::Denied);
-        let RunPrincipal::Member { member, role, .. } = principal else {
+        let RunPrincipal::Member {
+            member,
+            role,
+            binding,
+            ..
+        } = principal
+        else {
             return Err(denied().into());
         };
-        let (run, _) = self
-            .read_projection(principal, id, RunIntent::Status, entry)
-            .await?;
-        if run.is_ended() {
-            return Err(denied().into());
+        principal.check_run_scope(id).map_err(LoadRunError::from)?;
+        if let Some(scope) = entry {
+            if scope.placement.seat.member != *member
+                || scope.placement.seat.role != *role
+                || scope.binding != binding
+            {
+                return Err(denied().into());
+            }
+            return self
+                .storage
+                .read_member_entry_recipients(id, scope)
+                .await
+                .map_err(LoadRunError::from)
+                .map_err(ReadRunError::from);
         }
-        let coordinator = role == &run.start_facts().definition.coordinator;
-        let include_self = azami_formation::message::MessageRoute::OwnMember(member.clone())
-            .allows(true, true, coordinator, member);
-        let mut recipients: Vec<_> = run
-            .effective_roles()
-            .filter_map(|role| {
-                let id = run.occupant(&role.id)?;
-                let binding = run.seat_binding(id)?;
-                (include_self || id != member)
-                    .then(|| (id.clone(), role.id.clone(), binding.clone()))
-            })
-            .collect();
-        recipients.sort_unstable_by(|(left, _, _), (right, _, _)| left.0.cmp(&right.0));
-        Ok(recipients)
+        self.inspect_read_projection(principal, id, RunIntent::Status, None, |run, _| {
+            if run.is_ended() {
+                return Err(denied().into());
+            }
+            let coordinator = role == &run.start_facts().definition.coordinator;
+            let include_self = azami_formation::message::MessageRoute::OwnMember(member.clone())
+                .allows(true, true, coordinator, member);
+            let mut recipients: Vec<_> = run
+                .effective_roles()
+                .filter_map(|role| {
+                    let id = run.occupant(&role.id)?;
+                    let binding = run.seat_binding(id)?;
+                    (include_self || id != member)
+                        .then(|| (id.clone(), role.id.clone(), binding.clone()))
+                })
+                .collect();
+            recipients.sort_unstable_by(|(left, _, _), (right, _, _)| left.0.cmp(&right.0));
+            Ok(recipients)
+        })
+        .await
     }
 
     /// Read a named Team in the authenticated Operator namespace.
