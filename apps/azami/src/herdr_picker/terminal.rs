@@ -1036,6 +1036,28 @@ fn picker_controls(popup: &Popup) -> &'static str {
     }
 }
 
+struct WindowRow<'a> {
+    index: usize,
+    pane: &'a super::Pane,
+    heading: Option<&'a str>,
+}
+
+fn window_rows<'a>(windows: impl Iterator<Item = (usize, &'a super::Pane)>) -> Vec<WindowRow<'a>> {
+    let mut last_group = None;
+    windows
+        .map(|(index, pane)| {
+            let heading = pane.group.as_ref().and_then(|(id, name)| {
+                (last_group.replace(id.as_str()) != Some(id.as_str())).then_some(name.as_str())
+            });
+            WindowRow {
+                index,
+                pane,
+                heading,
+            }
+        })
+        .collect()
+}
+
 fn picker(
     canvas: &mut Canvas<'_, impl Write>,
     area: Panel,
@@ -1043,7 +1065,7 @@ fn picker(
     catalog: &Catalog,
     t: &impl Fn(&str) -> String,
 ) -> io::Result<()> {
-    let visible: Vec<_> = popup.visible().collect();
+    let visible = window_rows(popup.visible());
     let team = popup.seats.get(popup.team_index);
     let roster = popup
         .team
@@ -1084,46 +1106,53 @@ fn picker(
         ..area
     };
     let compact_draft = lower == 0 && p.h >= 5;
-    let window_rows = usize::from(p.h.saturating_sub(3));
+    let available_rows = usize::from(p.h.saturating_sub(3));
     let reserved_window = usize::from(!visible.is_empty());
-    notes.truncate(window_rows.saturating_sub(usize::from(compact_draft) + reserved_window));
+    notes.truncate(available_rows.saturating_sub(usize::from(compact_draft) + reserved_window));
     let note_rows = notes.len();
-    let limit = window_rows.saturating_sub(note_rows + usize::from(compact_draft));
+    let limit = available_rows.saturating_sub(note_rows + usize::from(compact_draft));
     let focus = visible
         .iter()
-        .position(|(index, _)| *index == popup.draft.focus)
+        .position(|window| window.index == popup.draft.focus)
         .unwrap_or_default();
     let mut start = focus;
     let mut required = visible
         .get(focus)
-        .map_or(0, |(_, pane)| 1 + usize::from(pane.group.is_some()));
+        .map_or(0, |window| 1 + usize::from(window.heading.is_some()));
     while start > 0 {
-        let extra = 1 + usize::from(visible[start - 1].1.group != visible[start].1.group);
-        if required + extra > limit {
+        let previous = &visible[start - 1];
+        let extra = 1 + usize::from(previous.heading.is_some());
+        // A viewport starting partway through a tab repeats its heading.
+        let repeated_heading =
+            usize::from(previous.heading.is_none() && previous.pane.group.is_some());
+        // The focused window can use the last row without its heading.
+        let optional_heading = usize::from(visible[focus].heading.is_some());
+        if required + extra + repeated_heading > limit + optional_heading {
             break;
         }
         required += extra;
         start -= 1;
     }
-    let mut group = None;
     let mut rows = Vec::with_capacity(limit);
-    for &(index, pane) in &visible[start..] {
-        if rows.len() >= limit {
+    for (offset, window) in visible[start..].iter().enumerate() {
+        if rows.len() == limit {
             break;
         }
-        if let Some((id, name)) = &pane.group
-            && group != Some(id)
+        let heading = if offset == 0 {
+            window.pane.group.as_ref().map(|(_, name)| name.as_str())
+        } else {
+            window.heading
+        };
+        if let Some(name) = heading
+            && limit - rows.len() > 1
         {
-            if limit - rows.len() > 1 {
-                rows.push(Err(if name.is_empty() {
-                    t("herdr-picker-untitled-tab")
-                } else {
-                    name.clone()
-                }));
-            }
-            group = Some(id);
+            rows.push(Err(if name.is_empty() {
+                t("herdr-picker-untitled-tab")
+            } else {
+                name.to_owned()
+            }));
         }
-        rows.push(Ok((index, pane)));
+        rows.push(Ok((window.index, window.pane)));
     }
     let shown = rows.iter().filter(|row| row.is_ok()).count();
     let count = if popup.loading() || (popup.enrolled.is_none() && visible.is_empty()) {
@@ -1377,7 +1406,7 @@ fn picker(
 
 fn picker_team_height(
     height: u16,
-    windows: &[(usize, &super::Pane)],
+    windows: &[WindowRow<'_>],
     note_rows: usize,
     seated: Option<usize>,
     loading: bool,
@@ -1386,11 +1415,9 @@ fn picker_team_height(
     let Some(seated) = seated.filter(|_| !loading) else {
         return default;
     };
-    let mut last_group = None;
     let groups = windows
         .iter()
-        .filter_map(|(_, pane)| pane.group.as_ref().map(|(id, _)| id))
-        .filter(|id| last_group.replace(*id) != Some(*id))
+        .filter(|window| window.heading.is_some())
         .count();
     let window_height = 3 + windows.len() + groups + note_rows;
     let spare = usize::from(height).saturating_sub(window_height);
@@ -1898,6 +1925,86 @@ mod tests {
     use crate::herdr_picker::{Pane, Place, Settings, product_catalog};
 
     #[test]
+    fn focused_window_keeps_preceding_windows_when_group_headings_fit() {
+        let mut popup = Popup::start(Ok(Settings::default()));
+        popup.panes = [
+            ("window-one", Some(("a", "Tab A"))),
+            ("window-two", None),
+            ("window-three", Some(("b", "Tab B"))),
+            ("window-four", None),
+        ]
+        .into_iter()
+        .map(|(name, group)| Pane {
+            node: String::new(),
+            id: name.into(),
+            label: name.into(),
+            state: PaneState::Ready,
+            binding: None,
+            activity: Activity::Idle,
+            agent: None,
+            group: group.map(|(id, name)| (id.into(), name.into())),
+            place: Place::Nearby,
+            source: false,
+        })
+        .collect();
+        popup.draft.focus = 3;
+        let catalog = product_catalog(Language::English).unwrap();
+        let frame = |popup: &Popup, height| {
+            let mut output = Vec::new();
+            let mut canvas = Canvas {
+                output: &mut output,
+                colors: 0,
+                light: false,
+                selected: false,
+            };
+            picker(
+                &mut canvas,
+                Panel {
+                    x: 0,
+                    y: 0,
+                    w: 76,
+                    h: height,
+                },
+                popup,
+                &catalog,
+                &|key| label(&catalog, key),
+            )
+            .unwrap();
+            String::from_utf8(output).unwrap()
+        };
+
+        let full = frame(&popup, 10);
+        for text in [
+            "Tab A",
+            "Tab B",
+            "window-one",
+            "window-two",
+            "window-three",
+            "window-four",
+        ] {
+            assert!(full.contains(text), "missing {text}");
+        }
+        popup.panes[2].group = Some(("a".into(), "Renamed Tab A".into()));
+        let same_tab = frame(&popup, 9);
+        for name in [
+            "Tab A",
+            "window-one",
+            "window-two",
+            "window-three",
+            "window-four",
+        ] {
+            assert!(same_tab.contains(name), "missing {name}");
+        }
+        assert!(!same_tab.contains("Renamed Tab A"));
+
+        popup.panes[2].group = Some(("b".into(), "Tab B".into()));
+        popup.draft.focus = 2;
+        let last_row = frame(&popup, 4);
+        assert!(last_row.contains("window-three"));
+        assert!(!last_row.contains("Tab B"));
+    }
+
+    #[test]
     fn team_panel_takes_spare_rows_once_the_read_finishes() {
         let panes: Vec<_> = (0..15)
             .map(|i| Pane {
@@ -1913,7 +2020,7 @@ mod tests {
                 source: false,
             })
             .collect();
-        let windows: Vec<_> = panes.iter().enumerate().collect();
+        let windows = window_rows(panes.iter().enumerate());
 
         assert_eq!(picker_team_height(44, &windows, 1, None, true), 6);
         assert_eq!(picker_team_height(44, &windows, 1, Some(19), true), 6);
