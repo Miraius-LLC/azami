@@ -293,6 +293,8 @@ impl WriterHistories {
         #[cfg(test)]
         member_discovery_tests::directory_trial::count_rows(rows.len());
         let run = Run::replay(&formation_events(&rows)).map_err(|_| LedgerError::InvalidEvent)?;
+        #[cfg(feature = "test-fixtures")]
+        crate::test_fixtures::record_cold_snapshot_replay(rows.len());
         let history = Arc::new(TeamHistory {
             run: Some(Arc::new(run)),
             chunks: vec![Arc::new(rows)],

@@ -160,9 +160,16 @@ impl Popup {
         self.wait_for_frame(expected, budget, |frame| frame.contains(expected))
     }
 
+    fn settled_frame(&mut self, expected: &str) -> String {
+        self.wait_for_frame(expected, Duration::from_secs(5), |frame| {
+            frame.contains(expected)
+                && (frame.contains("Worker connected") || frame.contains("Worker 接続済み"))
+        })
+    }
+
     fn ready_pane(&mut self, name: &str) {
         self.wait_for_frame(name, Duration::from_secs(5), |frame| {
-            !frame.contains("Reading windows")
+            frame.contains("Worker connected")
                 && frame
                     .lines()
                     .any(|row| row.contains(name) && row.contains("Ready"))
@@ -394,7 +401,7 @@ pub(super) async fn exercise(
             .unwrap()
             .teams
     };
-    let initial = tokio::task::block_in_place(|| popup.frame(ready));
+    let initial = tokio::task::block_in_place(|| popup.settled_frame(ready));
     assert!(
         initial.contains("formation.toml")
             && initial.contains("lead desk")
@@ -413,7 +420,7 @@ pub(super) async fn exercise(
     if !ja {
         // Escape returns to the draft without dispatch. A fresh review is required.
         popup.press(b"\x1b");
-        tokio::task::block_in_place(|| popup.frame(ready));
+        tokio::task::block_in_place(|| popup.settled_frame(ready));
         assert!(teams().await.is_empty());
         popup.press(b"\r");
         tokio::task::block_in_place(|| popup.frame(review));
@@ -950,7 +957,7 @@ pub(super) async fn exercise_short(fixture: &ServerFixture, socket: &Path, opera
         ),
     ] {
         let mut popup = Popup::open(fixture, socket, language);
-        let draft = tokio::task::block_in_place(|| popup.frame(ready));
+        let draft = tokio::task::block_in_place(|| popup.settled_frame(ready));
         assert!(draft.contains(if language == "ja" {
             "e 役割"
         } else {
@@ -964,7 +971,7 @@ pub(super) async fn exercise_short(fixture: &ServerFixture, socket: &Path, opera
             "verify — Unseated"
         }));
         popup.press(b"\x1b");
-        tokio::task::block_in_place(|| popup.frame(ready));
+        tokio::task::block_in_place(|| popup.settled_frame(ready));
         popup.press(b"\x1b[BE\r");
         let review = tokio::task::block_in_place(|| popup.frame(confirm));
         assert!(review.contains("lead  →  lead desk") && review.contains("verify  →  verify desk"));
@@ -1082,7 +1089,7 @@ pub(super) async fn exercise_read_guards(
     drop(listener);
 
     let mut changing = Popup::open(fixture, socket, "en");
-    let frame = tokio::task::block_in_place(|| changing.frame("Session changed"));
+    let frame = tokio::task::block_in_place(|| changing.settled_frame("Session changed"));
     assert!(frame.contains("verify desk"), "{frame}");
     changing.press(b"ndemo\re\x1b[BE\r");
     let review = tokio::task::block_in_place(|| changing.frame("Review initial seating"));
@@ -1098,7 +1105,7 @@ pub(super) async fn exercise_read_guards(
     );
     change_local_session(false);
     changing.press(b"\x1b");
-    tokio::task::block_in_place(|| changing.frame("Session changed"));
+    tokio::task::block_in_place(|| changing.settled_frame("Session changed"));
     changing.press(b"r");
     tokio::task::block_in_place(|| changing.ready_pane("verify desk"));
     changing.press(b"E\r");
@@ -1139,6 +1146,11 @@ pub(super) async fn exercise_read_guards(
     })
     .await
     .expect("Git is running before Escape");
+    let preview = tokio::task::block_in_place(|| slow.frame("lead desk"));
+    assert!(
+        !preview.contains("Worker connected") && preview.contains("Loading"),
+        "{preview}"
+    );
     slow.press(b"\t");
     tokio::task::block_in_place(|| slow.frame("[Teams]"));
     slow.press(b"\x1b");
@@ -1293,7 +1305,7 @@ pub(super) async fn exercise_disband(
         .unwrap();
 
     let mut popup = Popup::open(fixture, socket, "en");
-    tokio::task::block_in_place(|| popup.frame("verify desk"));
+    tokio::task::block_in_place(|| popup.settled_frame("verify desk"));
     popup.press(b"ndemo\re\x1b[BE\r");
     tokio::task::block_in_place(|| popup.frame("Review initial seating"));
     popup.press(b"c");
@@ -1355,7 +1367,9 @@ pub(super) async fn exercise_disband(
     let mut popup = (case != Disband::Cli)
         .then(|| Popup::open(fixture, socket, if missing { "ja" } else { "en" }));
     if let Some(popup) = &mut popup {
-        tokio::task::block_in_place(|| popup.frame(if missing { "d 解散" } else { "d disband" }));
+        tokio::task::block_in_place(|| {
+            popup.settled_frame(if missing { "d 解散" } else { "d disband" })
+        });
         popup.press(b"d");
         if case == Disband::Ready {
             let blocked = tokio::task::block_in_place(|| popup.frame("Verify the release"));
@@ -1683,7 +1697,7 @@ pub(super) async fn exercise_pending_language(
     let mut deliveries = worker.subscribe_deliveries().await.unwrap();
     worker.report_observations(2, observed(None)).await.unwrap();
     let mut popup = Popup::open(fixture, socket, "en");
-    tokio::task::block_in_place(|| popup.frame("verify desk"));
+    tokio::task::block_in_place(|| popup.settled_frame("verify desk"));
     popup.press(b"ndemo\re\x1b[BE\r");
     let reviewed = tokio::task::block_in_place(|| popup.frame("Review initial seating"));
     assert!(reviewed.contains("verify  →  verify desk"), "{reviewed}");

@@ -47,8 +47,8 @@ pub(super) async fn run(
                 break;
             }
             tokio::select! {
-                read = poll_read(&mut popup.pane_load) => {
-                    popup.finish_panes(read);
+                update = poll_panes(&mut popup.pane_load) => {
+                    popup.update_panes(update);
                     continue 'redraw;
                 }
                 read = poll_read(&mut popup.team_load) => {
@@ -83,6 +83,13 @@ pub(super) async fn run(
                 return Ok(());
             }
         }
+    }
+}
+
+async fn poll_panes(load: &mut Option<super::PaneLoad>) -> super::PaneUpdate {
+    match load {
+        Some(load) => load.next().await,
+        None => std::future::pending().await,
     }
 }
 
@@ -1273,7 +1280,13 @@ fn picker(
                 )
             } else {
                 (
-                    t(if matches!(pane.state, PaneState::Ready) {
+                    t(if popup.loading() && roster.is_none() {
+                        "herdr-picker-roles-loading"
+                    } else if roster.is_none()
+                        && (team.is_some() || popup.pane_message == Some(super::READ_TIMEOUT))
+                    {
+                        "herdr-picker-roles-unread"
+                    } else if matches!(pane.state, PaneState::Ready) {
                         "herdr-picker-ready"
                     } else {
                         "herdr-picker-unavailable"
@@ -1434,8 +1447,13 @@ fn picker_team(
                 Attribute::Reset,
             )?;
         }
-    } else if seat.is_some() {
-        canvas.line(p, p.y + 1, &t("herdr-picker-teams-unavailable"), Ink::Muted)?;
+    } else if popup.loading() || seat.is_some() || popup.pane_message == Some(super::READ_TIMEOUT) {
+        let key = if popup.loading() {
+            "herdr-picker-roles-loading"
+        } else {
+            "herdr-picker-roles-unread"
+        };
+        canvas.line(p, p.y + 1, &t(key), Ink::Muted)?;
     } else {
         let path = Path::new(&popup.draft.path);
         let displayed_path = popup
@@ -1710,11 +1728,11 @@ fn settings(
                 .as_deref()
                 .unwrap_or("azami config explain"),
         ));
-        if popup.client.is_ok() {
+        if popup.operator_client().is_ok() {
             rows.push((t("herdr-picker-authority"), t("herdr-picker-operator"), ""));
         }
     }
-    let diagnostic = popup.client.as_ref().err().copied();
+    let diagnostic = popup.operator_client().as_ref().err().copied();
     let diagnostic_lines: Vec<_> = diagnostic
         .into_iter()
         .flat_map(|key| wrap(&t(key), first.w - 4))

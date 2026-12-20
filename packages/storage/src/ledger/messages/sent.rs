@@ -187,7 +187,6 @@ impl Storage {
         credential: (&str, &[u8; 32]),
         team: Option<&RunId>,
     ) -> Result<Vec<crate::MemberPlacement>, MessageError> {
-        use crate::{ActiveMemberSeat, MemberPlacement};
         let mut tx = self.begin_ledger_read().await?;
         let result = async {
             crate::workers::require_worker_on_connection(
@@ -202,24 +201,7 @@ impl Storage {
                 if team.is_some_and(|team| team.0 != seat.team_id) {
                     continue;
                 }
-                let role = seat.role(&mut tx.0).await?;
-                let team_name = seat
-                    .team_name
-                    .as_deref()
-                    .map(azami_formation::TeamName::parse)
-                    .transpose()
-                    .map_err(|_| LedgerError::InvalidEvent)?;
-                placements.push(MemberPlacement {
-                    seat: ActiveMemberSeat {
-                        run: RunId(seat.team_id),
-                        member: MemberId(seat.member_id),
-                        role,
-                        team_name,
-                    },
-                    event_id: seat.placement_event_id,
-                    ended: false,
-                    inferred_task: None,
-                });
+                placements.push(seat.into_member_placement(&mut tx.0).await?);
             }
             Ok::<_, MessageError>(placements)
         }

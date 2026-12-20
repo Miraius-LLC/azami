@@ -1741,6 +1741,8 @@ impl Storage {
     }
 
     /// Read the complete active seat set in one read-only snapshot.
+    /// The seat projection and its placement Events identify candidates.
+    /// Later Member credential and status reads validate the selected Team's history.
     /// Authentication is rechecked in the same transaction. The synchronous
     /// callback rechecks the server observation before the snapshot is released.
     /// No events, indexes or credentials are written.
@@ -1763,7 +1765,12 @@ impl Storage {
                 worker_digest,
             )
             .await?;
-            let mut seats = read_discovery_seats(transaction.connection(), binding).await?;
+            let mut seats = Vec::new();
+            for seat in enrolled_seats::current_seats_at(&mut transaction.0, binding).await? {
+                if &seat.binding() == binding {
+                    seats.push(seat.into_member_placement(&mut transaction.0).await?.seat);
+                }
+            }
             confirm()?;
             seats.sort_by(|left, right| {
                 (&left.run.0, &left.member.0).cmp(&(&right.run.0, &right.member.0))
