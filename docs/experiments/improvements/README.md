@@ -19,6 +19,7 @@ for the source format.
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
 | 2026-12-20 | check | Compare line-table debug information in workspace test builds | Adopted | The cold workspace test target used 30.82% fewer allocated bytes and retained a source-located panic backtrace. | [Record](../check/development-line-tables-size.md) |
+| 2026-12-20 | storage | Skip ended Teams and share replay in the active directory | Adopted | Both backends reduced prepared directory Event reads from 136,399 to 95,793 with unchanged fixture output. | [Record](../storage/active-team-directory.md#results) |
 | 2026-12-20 | storage | Replay 4 instead of 70,000 Event rows during seat discovery | Adopted | Both backends returned 4 instead of 70,000 Events and preserved the same two seats in both generations. | [Record](../storage/discovery-candidate-histories.md) |
 | 2026-12-20 | storage | Reuse one Team replay within a Member write transaction | Adopted | Both backends replayed one 20,000-Event history for each of the five prepared write cases. | [Record](../storage/one-replay-per-member-write.md) |
 | 2026-12-19 | check | Share type-independent Formation RPC work | Adopted | The queued Linux confirmation exceeded the registered .text threshold with a 0.159% reduction in both pairs. The ELF shrank and the client tests passed. | [Record](../check/azami-release-monomorphization.md#follow-up-rpc) |
@@ -81,7 +82,6 @@ for the source format.
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
 | 2026-12-20 | check | Diagnose PostgreSQL commit timeouts in coordinator tests | On hold | The baseline also stalls across databases on ext4. Both revisions waited on WAL under ext4, and none of the ten matched cohorts reproduced the deadline failure. | [Record](../check/postgres-coordinator-commit-timeouts.md) |
-| 2026-12-20 | storage | Skip ended Teams and share replay in the active directory | On hold | The paired SQLite and PostgreSQL directory trial is planned. | [Record](../storage/active-team-directory.md) |
 | 2026-12-20 | storage | Identify long PostgreSQL Ledger writer holders | On hold | Live-notice reconciliation held the writer longest in all four synthetic cohorts. Production holder attribution remains open. | [Record](../storage/ledger-writer-holders.md) |
 | 2026-12-20 | storage | Attribute concurrent Message write deadlines | On hold | The quiet baseline completed 81 sends and isolated writer queue growth. The proposed reduction in Prepare work is untested. | [Record](../storage/message-write-burst.md#concurrent-message-write-deadlines) |
 | 2026-12-20 | storage | Resume the four-peer Message comparison | On hold | The resumed comparison recorded all 96 Messages. A heavier tail appeared across four peer Teams, but the fixture did not reproduce the reported unknown outcome. | [Record](../storage/message-write-burst.md#resumed-four-team-measurement) |
@@ -163,6 +163,7 @@ for the source format.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-20 | storage | Check for ended Teams for every candidate Event | Stopped | The SQLite warm-up stalled on the row-correlated ended-Team lookup. | [Record](../storage/active-team-directory.md#stopped-attempts) |
 | 2026-12-20 | storage | Compare four seated sends to one or four peer Teams | Stopped | The second FIFO slot did not open within 600 seconds of the first acquisition. Both tickets were released before any workload ran. | [Record](../storage/message-write-burst.md#follow-up-on-four-team-sends) |
 | 2026-12-17 | worker | Attempt a raw stdio proxy probe against the Codex control socket | Stopped | No response arrived before the harness deadline because the control socket expects WebSocket framing. | [Record](../worker/codex-store-route-probe.md#stopped-attempt) |
 | 2026-12-16 | cli | Start the initial CLI census database | Stopped | The unpacked PostgreSQL client could not link against the installed libpq. No timed command ran. | [Record](../cli/all-commands-census.md#stopped-fixtures) |
@@ -200,7 +201,7 @@ No recorded trials.
 ## Revisit conditions
 
 - **Diagnose PostgreSQL commit timeouts in coordinator tests** — Compare matched full PostgreSQL cohorts with transaction and device telemetry during the affected writes. ([Record](../check/postgres-coordinator-commit-timeouts.md))
-- **Skip ended Teams and share replay in the active directory** — Compare prepared Member directory reads on the same 29-Team Ledger under the shared queue. ([Record](../storage/active-team-directory.md))
+- **Check for ended Teams for every candidate Event** — Rerun the 29-Team prepared directory trial only with a plan that checks once per candidate Team. ([Record](../storage/active-team-directory.md#stopped-attempts))
 - **Identify long PostgreSQL Ledger writer holders** — Use a tagged writer-hold event to identify the live holder. If it is notice reconciliation, compare Team-bounded sweeps against the same eight-Team PostgreSQL 19 workload and verify notice progress and outcomes. ([Record](../storage/ledger-writer-holders.md))
 - **Attribute concurrent Message write deadlines** — Repeat the seated PostgreSQL burst with a larger Team history and require paired reductions in writer hold and 14-send p95 beyond A/A spread, with equivalent authorization and durable outcomes. ([Record](../storage/message-write-burst.md#concurrent-message-write-deadlines))
 - **Compare four seated sends to one or four peer Teams** — Acquire both FIFO slots within the registered limit and compare 12 four-send waves per route distribution on PostgreSQL 19, matching CLI outcomes and writer wait to durable Message Events. ([Record](../storage/message-write-burst.md#follow-up-on-four-team-sends))
