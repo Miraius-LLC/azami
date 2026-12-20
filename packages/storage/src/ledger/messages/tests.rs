@@ -1119,6 +1119,7 @@ async fn prepare_entry_message_with_multiple_teams(storage: &Storage) {
 
     let first = lead.team();
     let body = "A message for the selected Team";
+    let mut prepared = Vec::new();
     for (scope, chosen, candidates, histories) in [
         (None, None, 3, 3),
         (None, Some(&first), 3, 4),
@@ -1162,22 +1163,25 @@ async fn prepare_entry_message_with_multiple_teams(storage: &Storage) {
         assert_eq!(sample.histories, histories);
         assert_eq!(sample.rows, histories * 3);
         if let Some(team) = chosen {
-            let receipt = storage
-                .submit_message(
-                    MessageScope {
-                        team,
-                        ..lead.scope()
-                    },
-                    &result.unwrap(),
-                    body,
-                )
-                .await
-                .unwrap();
-            assert_eq!(&receipt.receipt.recipient.team, team);
-            assert_eq!(receipt.receipt.recipient.member, peer.placement.seat.member);
+            prepared.push((team, result.unwrap()));
         } else {
             assert_eq!(result, Err("ambiguous senders"));
         }
+    }
+    for (team, command) in prepared {
+        let receipt = storage
+            .submit_message(
+                MessageScope {
+                    team,
+                    ..lead.scope()
+                },
+                &command,
+                body,
+            )
+            .await
+            .unwrap();
+        assert_eq!(&receipt.receipt.recipient.team, team);
+        assert_eq!(receipt.receipt.recipient.member, peer.placement.seat.member);
     }
 }
 
