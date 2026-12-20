@@ -179,8 +179,9 @@ async fn repeat_install_preserves_saved_registration_and_process_state() {
     .unwrap();
     assert_eq!(result.plan, Some(plan.clone()));
     assert_eq!(result.pid, None);
+    assert_eq!(result.install_outcome, Some(InstallOutcome::LeftStopped));
     assert!(
-        result
+        !result
             .next_commands
             .iter()
             .any(|command| command == "azami worker restart")
