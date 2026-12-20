@@ -1166,7 +1166,7 @@ async fn worker_install_renders_the_outcome_in_each_language() {
         (
             Language::English,
             [
-                "The Worker is still running. To update it, let active input and accepted Receipts finish, then run azami worker restart during a quiet period.",
+                "The Worker is still running. Run azami worker restart to apply the update. The Worker drains active input and accepted Receipts before stopping.",
                 "Could not confirm the Worker switch. Check azami worker status.",
                 "The Worker is still stopped.",
             ],
@@ -1174,7 +1174,7 @@ async fn worker_install_renders_the_outcome_in_each_language() {
         (
             Language::Japanese,
             [
-                "Worker は稼働中です。更新するには、進行中の入力と受理済みの Receipt が終わるのを待ち、配送の少ない時間に azami worker restart を実行してください。",
+                "Worker は稼働中です。更新するには azami worker restart を実行してください。Worker は進行中の入力と受理済みの Receipt の処理を終えてから停止します。",
                 "Worker の切り替えを確認できませんでした。azami worker status を実行してください。",
                 "Worker は停止したままです。",
             ],

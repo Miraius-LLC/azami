@@ -76,8 +76,8 @@ delivery PID through its read-only status.
 ### Convert the parent/child Worker once
 
 For the one-time conversion, `azami worker install` leaves a running
-service active. Let active input and accepted Receipts finish during a
-quiet interval, then run `azami worker restart` and verify the same Node
+service active. Run `azami worker restart` to drain active input and
+accepted Receipts before stopping. Verify the same Node
 and a single service PID. The existing registration, hook path and
 spool are reused. New hooks can be interrupted in this planned stop/start.
 

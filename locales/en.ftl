@@ -1057,7 +1057,7 @@ cli-error-task-close-input-unresolved =
     If the outcome remains unknown after the input reservation and grace period expire, the Team coordinator can follow azami team abandon-input --help.
 cli-error-task-close-input-active = The Result is recorded. Repeat the same task close command after the input reservation and grace period expire.
 cli-delivery-deferral-history = Past deferral for Task { $assignment }, Delivery { $delivery }: { cli-delivery-reason }.
-cli-service-install-restart-required = The Worker is still running. To update it, let active input and accepted Receipts finish, then run azami worker restart during a quiet period.
+cli-service-install-restart-required = The Worker is still running. Run azami worker restart to apply the update. The Worker drains active input and accepted Receipts before stopping.
 cli-service-install-unconfirmed = Could not confirm the Worker switch. Check azami worker status.
 cli-service-install-left-stopped = The Worker is still stopped.
 

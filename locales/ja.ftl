@@ -1057,7 +1057,7 @@ cli-error-task-close-input-unresolved =
     入力の予約期限と猶予期間が終わっても結果が不明なら、Team のコーディネーターは azami team abandon-input --help の手順で記録できます。
 cli-error-task-close-input-active = 結果は届いています。入力の期限と猶予が過ぎたら、同じ task close をもう一度実行してください。
 cli-delivery-deferral-history = 過去の延期記録。Task { $assignment }、Delivery { $delivery }。{ cli-delivery-reason }。
-cli-service-install-restart-required = Worker は稼働中です。更新するには、進行中の入力と受理済みの Receipt が終わるのを待ち、配送の少ない時間に azami worker restart を実行してください。
+cli-service-install-restart-required = Worker は稼働中です。更新するには azami worker restart を実行してください。Worker は進行中の入力と受理済みの Receipt の処理を終えてから停止します。
 cli-service-install-unconfirmed = Worker の切り替えを確認できませんでした。azami worker status を実行してください。
 cli-service-install-left-stopped = Worker は停止したままです。
 
