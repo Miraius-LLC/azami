@@ -24,6 +24,7 @@ Cross-workspace checks, CI, and build and test costs.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-20 | Size | Compare line-table debug information in workspace test builds | Adopted | The cold workspace test target used 30.82% fewer allocated bytes and retained a source-located panic backtrace. | [Record](../check/development-line-tables-size.md) |
 | 2026-12-19 | Size | Share type-independent Formation RPC work | Adopted | The queued Linux confirmation exceeded the registered .text threshold with a 0.159% reduction in both pairs. The ELF shrank and the client tests passed. | [Record](../check/azami-release-monomorphization.md#follow-up-rpc) |
 | 2026-12-15 | Wall | Reuse the nextest CLI for rendered help | Adopted | The workspace check uses its existing nextest run for rendered help and drops the separate Cargo build. The warm standalone comparison did not show a speedup. | [Record](../check/rendered-help-nextest.md) |
 | 2026-12-15 | Wall | Compare APFS and RAM-backed scratch for skills recovery | Adopted | RAM-backed scratch shortened the recovery test by 13.147 seconds in paired median with all 17 checkpoints and 255 sync calls preserved. It is opt-in through AZAMI_TEST_SKILLS_SCRATCH; the default check does not use it. | [Record](../check/slow-test-fixture-trials.md#skills-scratch) |

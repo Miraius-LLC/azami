@@ -90,7 +90,7 @@ all = { level = "warn", priority = -1 }
 disallowed_methods = "deny"
 
 [profile.dev]
-debug = 1
+debug = "line-tables-only"
 
 # Worker activation hashes whole executables, including large test builds.
 # Keep the portable SHA-256 backend practical on CPUs without SHA extensions.
