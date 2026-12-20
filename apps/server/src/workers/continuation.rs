@@ -177,6 +177,8 @@ impl WorkerTransport {
             })
             .await
             .map_err(rebind_error)?;
+        self.push_direct_node(&destination.node_id, Some(&destination.pane_id))
+            .await;
         Ok(recorded_response(result))
     }
 }

@@ -1,6 +1,7 @@
 //! Worker generations, observation projections, and Delivery subscriptions.
 
 mod cancellation;
+mod direct;
 mod messages;
 mod recovery;
 use recovery::{DeferredRecovery, RecoveryCheck};
@@ -139,6 +140,7 @@ struct Connection {
     resources: WorkerResources,
     capabilities: Vec<String>,
     deliveries: Option<mpsc::Sender<Delivery>>,
+    direct: Option<direct::DirectSubscription>,
     retirement: Option<RetirementPause>,
 }
 
@@ -257,6 +259,7 @@ impl WorkerConnections {
             resources,
             capabilities,
             deliveries: None,
+            direct: None,
             retirement: None,
         });
     }
@@ -359,12 +362,14 @@ impl WorkerConnections {
             }
             let (deliveries, receiver) = mpsc::channel(1);
             connection.deliveries = Some(deliveries);
+            let direct = connection.subscribe_direct();
             Subscription {
                 owner: Arc::clone(self),
                 node_id: node_id.to_owned(),
                 generation: generation.to_owned(),
                 deadline: connection.deadline.subscribe(),
                 receiver,
+                direct,
             }
         };
         Ok(Box::pin(futures_util::stream::unfold(
@@ -1563,6 +1568,7 @@ struct Subscription {
     generation: String,
     deadline: watch::Receiver<Instant>,
     receiver: mpsc::Receiver<Delivery>,
+    direct: Option<mpsc::UnboundedReceiver<Delivery>>,
 }
 
 impl Subscription {
@@ -1573,6 +1579,7 @@ impl Subscription {
                 biased;
                 changed = self.deadline.changed() => changed.ok()?,
                 () = sleep_until(deadline) => return None,
+                offer = direct::receive(&mut self.direct) => return offer,
                 offer = self.receiver.recv() => return offer,
             }
         }

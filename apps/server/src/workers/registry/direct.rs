@@ -1,0 +1,189 @@
+//! Direct delivery uses the existing subscription without the legacy reservation queue.
+use super::*;
+use azami_protocol::WORKER_DIRECT_DELIVERY_CAPABILITY;
+
+pub(super) struct DirectSubscription {
+    sender: mpsc::UnboundedSender<Delivery>,
+    // Each entry identifies an offer the current connection actually received.
+    offered: HashMap<String, DirectOffer>,
+    dispatch: Arc<tokio::sync::Mutex<()>>,
+}
+
+struct DirectOffer {
+    pane: String,
+    handed_off: Option<bool>,
+}
+
+#[derive(Eq, PartialEq)]
+pub(in crate::workers) struct DirectWindow {
+    session: Option<String>,
+    foreground_launch: Option<String>,
+}
+
+impl Connection {
+    fn supports_direct(&self) -> bool {
+        self.capabilities
+            .iter()
+            .any(|cap| cap == WORKER_DIRECT_DELIVERY_CAPABILITY)
+    }
+
+    pub(super) fn subscribe_direct(&mut self) -> Option<mpsc::UnboundedReceiver<Delivery>> {
+        if !self.supports_direct() {
+            return None;
+        }
+        let (sender, receiver) = mpsc::unbounded_channel();
+        self.direct = Some(DirectSubscription {
+            sender,
+            offered: HashMap::new(),
+            dispatch: Arc::new(tokio::sync::Mutex::new(())),
+        });
+        Some(receiver)
+    }
+}
+
+impl WorkerConnections {
+    pub(in crate::workers) fn uses_legacy_message_notice(&self, node: &str) -> bool {
+        self.nodes()
+            .get(node)
+            .and_then(|node| node.connection.as_ref())
+            .is_some_and(|connection| {
+                connection.is_live(Instant::now()) && !connection.supports_direct()
+            })
+    }
+
+    pub(in crate::workers) fn direct_windows(
+        &self,
+        node_id: &str,
+    ) -> HashMap<String, DirectWindow> {
+        let nodes = self.nodes();
+        let Some(node) = nodes.get(node_id) else {
+            return HashMap::new();
+        };
+        if !node
+            .connection
+            .as_ref()
+            .is_some_and(Connection::supports_direct)
+            || !node.projection.is_current()
+        {
+            return HashMap::new();
+        }
+        node.projection
+            .panes()
+            .map(|pane| {
+                let observation = &pane.observation;
+                let session = observation
+                    .session
+                    .as_ref()
+                    .filter(|session| !session.continuity_only);
+                (
+                    observation.pane_id.clone(),
+                    DirectWindow {
+                        session: session.map(|session| session.session_id.clone()),
+                        foreground_launch: session
+                            .and_then(|session| session.foreground_launch.clone()),
+                    },
+                )
+            })
+            .collect()
+    }
+
+    pub(in crate::workers) fn direct_gate(
+        &self,
+        node: &str,
+    ) -> Option<(String, Arc<tokio::sync::Mutex<()>>)> {
+        let nodes = self.nodes();
+        let connection = nodes.get(node)?.connection.as_ref()?;
+        let direct = connection.direct.as_ref()?;
+        Some((connection.generation.clone(), Arc::clone(&direct.dispatch)))
+    }
+
+    pub(in crate::workers) fn retry_direct_window(&self, node: &str, generation: &str, pane: &str) {
+        if let Ok(connection) = current(&mut self.nodes(), node, generation)
+            && let Some(direct) = &mut connection.direct
+        {
+            direct
+                .offered
+                .retain(|_, offer| !(offer.handed_off == Some(false) && offer.pane == pane));
+        }
+    }
+
+    pub(in crate::workers) fn send_direct(&self, node_id: &str, generation: &str, offer: Delivery) {
+        let mut nodes = self.nodes();
+        if let Ok(connection) = current(&mut nodes, node_id, generation)
+            && let Some(direct) = &mut connection.direct
+            && direct
+                .offered
+                .get(&offer.delivery_id)
+                .is_none_or(|prior| prior.pane != offer.pane_id && prior.handed_off != Some(true))
+        {
+            let delivery_id = offer.delivery_id.clone();
+            let pane = offer.pane_id.clone();
+            if direct.sender.send(offer).is_ok() {
+                direct.offered.insert(
+                    delivery_id,
+                    DirectOffer {
+                        pane,
+                        handed_off: None,
+                    },
+                );
+            }
+        }
+    }
+
+    pub(in crate::workers) fn require_direct_offer(
+        &self,
+        node: &str,
+        generation: &str,
+        delivery: &str,
+    ) -> Result<(), ConnectError> {
+        current(&mut self.nodes(), node, generation)?
+            .direct
+            .as_ref()
+            .filter(|direct| direct.offered.contains_key(delivery))
+            .map(|_| ())
+            .ok_or_else(|| ConnectError::failed_precondition("direct_delivery_offer_unavailable"))
+    }
+
+    pub(in crate::workers) fn finish_direct_offer(
+        &self,
+        node: &str,
+        generation: &str,
+        delivery: &str,
+        failed: bool,
+    ) {
+        if let Ok(connection) = current(&mut self.nodes(), node, generation)
+            && let Some(direct) = &mut connection.direct
+            && let Some(offer) = direct.offered.get_mut(delivery)
+            && offer.handed_off != Some(true)
+        {
+            offer.handed_off = Some(!failed);
+        }
+    }
+
+    pub(in crate::workers) fn forget_completed_direct(
+        &self,
+        node: &str,
+        generation: &str,
+        pane: Option<&str>,
+        waiting: &HashSet<&str>,
+    ) {
+        if let Ok(connection) = current(&mut self.nodes(), node, generation)
+            && let Some(direct) = &mut connection.direct
+        {
+            direct.offered.retain(|id, offer| {
+                offer.handed_off != Some(true)
+                    || pane.is_some_and(|pane| pane != offer.pane)
+                    || waiting.contains(id.as_str())
+            });
+        }
+    }
+}
+
+pub(super) async fn receive(
+    receiver: &mut Option<mpsc::UnboundedReceiver<Delivery>>,
+) -> Option<Delivery> {
+    match receiver {
+        Some(receiver) => receiver.recv().await,
+        None => std::future::pending().await,
+    }
+}

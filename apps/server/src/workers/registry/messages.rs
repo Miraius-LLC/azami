@@ -13,17 +13,17 @@ impl DeliveryRecovery {
             return Ok(None);
         }
         self.next_message_scan = Instant::now() + RECOVERY_SCAN_INTERVAL;
-        let guides_supported = self
+        let capabilities = self
             .connections
-            .capabilities(&self.node, &self.generation)?
-            .iter()
-            .any(|capability| capability == WORKER_COORDINATOR_GUIDE_CAPABILITY);
+            .capabilities(&self.node, &self.generation)?;
+        let has = |needed: &str| capabilities.iter().any(|capability| capability == needed);
         let candidates = match self
             .storage
             .scan_message_notice_candidates(
                 &self.node,
                 &self.generation,
-                guides_supported,
+                has(WORKER_COORDINATOR_GUIDE_CAPABILITY),
+                has(azami_protocol::WORKER_DIRECT_DELIVERY_CAPABILITY),
                 &mut self.unreadable_teams,
             )
             .await

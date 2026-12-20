@@ -1100,6 +1100,12 @@ async fn apply_seating_plan(
         RunCommandError::Ledger(error) => seating_ledger_error(error, confirmed),
         other => command_error(other),
     })?;
+    if let Ok(transport) = crate::workers_for_member(context.extensions()) {
+        futures_util::future::join_all(plan.targets.iter().map(|(binding, _)| {
+            transport.push_direct_node(&binding.node_id, Some(&binding.pane_id))
+        }))
+        .await;
+    }
     let added_seats = if let Some(intent) = role_add {
         let seats = picker_seating(&outcome.projection).seats;
         let added = intent

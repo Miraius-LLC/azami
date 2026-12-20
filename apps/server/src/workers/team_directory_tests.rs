@@ -10,6 +10,8 @@ use azami_protocol::azami::v1::{
 };
 use connectrpc::codec::{decode_proto, encode_proto};
 
+mod direct_delivery;
+
 struct Fixture {
     transport: Arc<WorkerTransport>,
     origin: String,

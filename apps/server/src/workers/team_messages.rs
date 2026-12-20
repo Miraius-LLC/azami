@@ -105,23 +105,45 @@ impl WorkerTransport {
                 validate_submit(&request, proof.request.command_id.as_deref(), |intent| {
                     proof.check_payload(intent)
                 })?;
+                let legacy = |binding: &azami_formation::SeatBinding| {
+                    self.connections
+                        .uses_legacy_message_notice(&binding.node_id)
+                };
                 let receipt = if proof.request.announcement {
-                    self.storage
-                        .submit_announcement(
+                    match self
+                        .storage
+                        .submit_direct_announcement(
                             AnnouncementScope::Member(scope),
                             &request.command_id,
                             &request.body,
                             consume,
+                            &legacy,
                         )
                         .await
-                        .map(|receipt| self.wire_announcement(receipt))
+                    {
+                        Ok(receipt) => Ok(self.push_announcement(receipt).await),
+                        Err(error) => Err(error),
+                    }
                 } else {
-                    self.storage
-                        .submit_entry_message(scope, &request.command_id, &request.body, consume)
+                    match self
+                        .storage
+                        .submit_direct_message(
+                            scope,
+                            &request.command_id,
+                            &request.body,
+                            consume,
+                            &legacy,
+                        )
                         .await
-                        .map(|receipt| {
-                            WireResult::Recorded(Box::new(self.wire_write_receipt(receipt)))
-                        })
+                    {
+                        Ok(receipt) => {
+                            self.push_direct_to(&receipt.receipt.recipient).await;
+                            Ok(WireResult::Recorded(Box::new(
+                                self.wire_write_receipt(receipt),
+                            )))
+                        }
+                        Err(error) => Err(error),
+                    }
                 };
                 if matches!(&receipt, Err(MessageError::Source)) {
                     // Source verification can fail before the writer spends the proof.
@@ -170,17 +192,22 @@ impl WorkerTransport {
                         .then_some(())
                         .ok_or_else(invalid_input)
                 })?;
-                self.wire_announcement(
-                    self.storage
-                        .submit_announcement(
-                            AnnouncementScope::Operator(&proof.operator),
-                            &request.command_id,
-                            &request.body,
-                            consume,
-                        )
-                        .await
-                        .map_err(message_error)?,
-                )
+                let legacy = |binding: &azami_formation::SeatBinding| {
+                    self.connections
+                        .uses_legacy_message_notice(&binding.node_id)
+                };
+                let receipt = self
+                    .storage
+                    .submit_direct_announcement(
+                        AnnouncementScope::Operator(&proof.operator),
+                        &request.command_id,
+                        &request.body,
+                        consume,
+                        &legacy,
+                    )
+                    .await
+                    .map_err(message_error)?;
+                self.push_announcement(receipt).await
             }
             _ => return Err(invalid_input()),
         };
@@ -271,6 +298,17 @@ fn notice_fields(code: &'static str) -> (String, Option<String>) {
 }
 
 impl WorkerTransport {
+    async fn push_announcement(&self, receipt: AnnouncementReceipt) -> WireResult {
+        futures_util::future::join_all(
+            receipt
+                .recipients
+                .iter()
+                .map(|recipient| self.push_direct_to(&recipient.endpoint)),
+        )
+        .await;
+        self.wire_announcement(receipt)
+    }
+
     fn notice_code(&self, notice: &MessageNotice) -> &'static str {
         match notice {
             MessageNotice::State(code) => code,
