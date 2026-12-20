@@ -1239,12 +1239,20 @@ async fn verify_owned_delivery_receipt(
         assert_eq!(storage.read_run_events(&team).await.unwrap(), before);
         return;
     }
-    let pinned = read_placement(FormationEntryActor {
-        team_id: team.0.clone(),
-        member_id: "actor".into(),
-        ..Default::default()
+    let pinned = azami_storage::test_fixtures::with_fixture_writer_lock(storage, async {
+        tokio::time::timeout(
+            Duration::from_secs(2),
+            read_placement(FormationEntryActor {
+                team_id: team.0.clone(),
+                member_id: "actor".into(),
+                ..Default::default()
+            }),
+        )
+        .await
     })
-    .await;
+    .await
+    .unwrap()
+    .expect("placement lookup must finish while the Ledger writer is held");
     transport
         .begin_delivery_input(
             ctx.clone(),

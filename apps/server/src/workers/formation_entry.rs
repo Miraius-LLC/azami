@@ -893,7 +893,11 @@ impl WorkerTransport {
                     infer_task: false,
                 },
                 (origin, &digest),
-                placement_access(scope.route),
+                if placement_only {
+                    MemberEntryAccess::ReadSnapshot
+                } else {
+                    placement_access(scope.route)
+                },
                 false,
                 |_, _| true,
                 |placements, _, _| {
