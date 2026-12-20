@@ -4991,8 +4991,8 @@ mod worker_connection {
                     picker::exercise_short(&fixture, &socket, &operator).await;
                 }
                 picker::Scenario::ReadGuards => {
-                    picker::exercise_read_guards(&fixture, &socket, &operator, || {
-                        verify_changed.store(false, std::sync::atomic::Ordering::Relaxed);
+                    picker::exercise_read_guards(&fixture, &socket, &operator, |changed| {
+                        verify_changed.store(changed, std::sync::atomic::Ordering::Relaxed);
                     })
                     .await;
                 }

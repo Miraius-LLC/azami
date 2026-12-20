@@ -69,6 +69,30 @@ fn popup() -> Popup {
     popup
 }
 
+#[test]
+fn picker_can_select_a_native_claude_binding_without_a_herdr_session() {
+    let session = r#"["herdr:claude","claude","native-session"]"#;
+    let observed = observations(ReadPickerViewResponse {
+        panes: vec![pane("Review", ObservationFreshness::Current, Some(session))],
+        ..Default::default()
+    });
+    let windows = vec![PickerWindow {
+        id: "Review".into(),
+        name: "Native Claude".into(),
+        group: String::new(),
+        group_id: "tab".into(),
+        nearby: true,
+        activity: Activity::Idle,
+        session: Some(azami_plugin::SessionId(session.into())),
+        repo_unverified: false,
+    }];
+    let panes = place_windows(windows, observed, Some("fixture-node"), None);
+    let mut popup = popup();
+    popup.draft.cycle(&panes, true);
+    let intent = popup.draft.review().unwrap();
+    assert_eq!(intent.seats[0].binding.session, session);
+}
+
 #[tokio::test]
 async fn three_tabs_preserve_the_draft_without_submitting() {
     let mut popup = popup();
@@ -92,6 +116,30 @@ async fn three_tabs_preserve_the_draft_without_submitting() {
     assert!(popup.review.is_some());
     assert!(popup.key(KeyCode::Esc).await);
     assert!(!popup.key(KeyCode::Esc).await);
+}
+
+#[tokio::test]
+async fn leaving_picker_drops_the_pending_read_and_reopens_it_on_return() {
+    let mut popup = popup();
+    popup.pane_load = Some(Box::pin(std::future::pending()));
+    assert!(popup.key(KeyCode::Tab).await);
+    assert_eq!(popup.tab.key(), "herdr-picker-tab-teams");
+    assert!(popup.pane_load.is_none());
+    assert!(popup.key(KeyCode::BackTab).await);
+    assert!(popup.pane_load.is_some());
+}
+
+#[test]
+fn refresh_failure_takes_precedence_when_a_selected_row_is_missing() {
+    let mut popup = popup();
+    popup.draft.cycle(&popup.panes, true);
+    popup.finish_panes(PaneRead::failed("herdr-picker-herdr-unavailable"));
+    let shown = frame(&popup);
+    assert!(
+        shown.contains("Could not read the Herdr window list"),
+        "{shown}"
+    );
+    assert!(!shown.contains("A selected binding changed."), "{shown}");
 }
 
 fn frame(popup: &Popup) -> String {
@@ -430,7 +478,8 @@ async fn operator_setup_guidance_precedes_details_in_a_short_popup() {
     ] {
         let message = operator_setup_message(failure, settings_readable);
         popup.client = Err(message);
-        popup.read_teams(false).await;
+        popup.read_teams(false);
+        assert!(popup.team_load.is_none());
         assert_eq!(popup.message, Some(message));
         popup.message = None;
         popup.tab = Tab::Settings;

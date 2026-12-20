@@ -643,7 +643,7 @@ fn differences(previous: &Panes, current: &Panes) -> VecDeque<ObservationChange>
     removed.chain(updated).collect()
 }
 
-async fn subscribe_lifecycle(socket: &Path) -> Result<Wire, ContinuityLost> {
+pub(crate) async fn subscribe_lifecycle(socket: &Path) -> Result<Wire, ContinuityLost> {
     let mut wire = Wire::connect(socket).await?;
     wire.request(
         SUBSCRIPTION_ID,
@@ -667,8 +667,18 @@ async fn subscribe_lifecycle(socket: &Path) -> Result<Wire, ContinuityLost> {
 // whose request completed without an observed invalidation on the same
 // subscription. Discard that subscription on a gap.
 async fn read_stable_snapshot(socket: &Path, stream: &mut Wire) -> Result<Panes, ContinuityLost> {
+    read_during_continuity(stream, || snapshot(socket)).await
+}
+
+pub(crate) async fn read_during_continuity<T, F>(
+    stream: &mut Wire,
+    mut read: impl FnMut() -> F,
+) -> Result<T, ContinuityLost>
+where
+    F: std::future::Future<Output = Result<T, ContinuityLost>>,
+{
     for _ in 0..SNAPSHOT_ATTEMPTS {
-        let reading = snapshot(socket);
+        let reading = read();
         tokio::pin!(reading);
         let mut dirty = false;
         loop {
@@ -878,6 +888,11 @@ pub(crate) struct AgentSession {
 }
 
 impl AgentSession {
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub(crate) fn is_claude(&self) -> bool {
+        self.agent == "claude"
+    }
+
     pub(crate) fn binding_id(&self) -> Option<SessionId> {
         (self.kind == "id" && !self.value.is_empty())
             .then(|| session_binding(&self.source, &self.agent, &self.value))
@@ -914,7 +929,7 @@ impl Pane {
     }
 }
 
-struct Wire {
+pub(crate) struct Wire {
     socket: BufReader<UnixStream>,
     frame: Vec<u8>,
 }

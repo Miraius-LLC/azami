@@ -624,7 +624,7 @@ pub(super) async fn exercise_read_guards(
     fixture: &ServerFixture,
     socket: &Path,
     operator: &Client,
-    align_observations: impl FnOnce(),
+    change_local_session: impl Fn(bool),
 ) {
     let foreign = socket.with_extension("foreign");
     let _other_socket = tokio::net::UnixListener::bind(&foreign).unwrap();
@@ -661,11 +661,26 @@ pub(super) async fn exercise_read_guards(
             .teams
             .is_empty()
     );
-    align_observations();
+    change_local_session(false);
     changing.press(b"\x1b");
     tokio::task::block_in_place(|| changing.frame("Session changed (R refresh)"));
     changing.press(b"r");
     tokio::task::block_in_place(|| changing.frame("verify desk  ·  Ready"));
+    changing.press(b"\x1b[D\r");
+    let review = tokio::task::block_in_place(|| changing.frame("Review initial seating"));
+    assert!(review.contains("verify  →  verify desk"), "{review}");
+    // Change only the local session. The Server still accepts the old view.
+    change_local_session(true);
+    changing.press(b"c");
+    tokio::task::block_in_place(|| changing.frame("A selected window changed or is occupied."));
+    assert!(
+        operator
+            .list_active_teams(ListActiveTeamsRequest::default())
+            .await
+            .unwrap()
+            .teams
+            .is_empty()
+    );
     drop(changing);
 
     use std::os::unix::fs::PermissionsExt as _;
@@ -689,6 +704,8 @@ pub(super) async fn exercise_read_guards(
     })
     .await
     .expect("Git is running before Escape");
+    slow.press(b"\t");
+    tokio::task::block_in_place(|| slow.frame("[Teams]"));
     slow.press(b"\x1b");
     tokio::time::timeout(Duration::from_secs(1), async {
         loop {

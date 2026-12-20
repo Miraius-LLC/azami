@@ -16,8 +16,8 @@ use std::{
 
 use azami_cli::{Failure, Language, LocalConfig, product_catalog};
 use azami_client::{
-    ActiveTeam, Client, ListActiveTeamsRequest, ObservationFreshness, ReadPickerViewResponse,
-    ReadRunStatusRequest, ReadRunStatusResponse, SeatingIssueReason,
+    ActiveTeam, Client, ListActiveTeamsRequest, ListActiveTeamsResponse, ObservationFreshness,
+    ReadPickerViewResponse, ReadRunStatusRequest, ReadRunStatusResponse, SeatingIssueReason,
 };
 use azami_config::{Invocation, PublicValue, resolve};
 use azami_formation::FormationDefinition;
@@ -503,6 +503,11 @@ impl Teams {
     }
 }
 
+type TeamPage = (
+    bool,
+    Result<ListActiveTeamsResponse, azami_client::ClientError>,
+);
+
 struct Popup {
     language: Language,
     tab: Tab,
@@ -516,6 +521,8 @@ struct Popup {
     message: Option<&'static str>,
     pane_message: Option<&'static str>,
     pane_load: Option<Pin<Box<dyn Future<Output = PaneRead>>>>,
+    pane_refresh_interrupted: bool,
+    team_load: Option<Pin<Box<dyn Future<Output = TeamPage>>>>,
     origin: PickerOrigin,
     place: Place,
     seats: Vec<azami_client::DiscoveredMemberSeat>,
@@ -540,6 +547,8 @@ impl Popup {
             message: None,
             pane_message: None,
             pane_load: None,
+            pane_refresh_interrupted: false,
+            team_load: None,
             origin: PickerOrigin::default(),
             place: Place::Nearby,
             seats: Vec::new(),
@@ -567,6 +576,7 @@ impl Popup {
     }
 
     fn read_panes(&mut self) {
+        self.pane_refresh_interrupted = false;
         self.pane_message = Some("herdr-picker-loading");
         self.pane_load = Some(Box::pin(PaneRead::load(self.origin.clone())));
     }
@@ -593,7 +603,9 @@ impl Popup {
         );
         if self.draft.reconcile(&self.panes) {
             self.review = None;
-            self.message = Some("herdr-picker-changed");
+            if self.pane_message.is_none() {
+                self.message = Some("herdr-picker-changed");
+            }
         }
         let focus = previous.and_then(|(node, id)| {
             self.visible()
@@ -607,8 +619,8 @@ impl Popup {
         }
     }
 
-    async fn read_teams(&mut self, more: bool) {
-        let Ok(client) = &self.client else {
+    fn read_teams(&mut self, more: bool) {
+        let Ok(client) = self.client.clone() else {
             self.message = self.client.as_ref().err().copied();
             return;
         };
@@ -620,18 +632,25 @@ impl Popup {
         } else {
             String::new()
         };
+        self.team_load = Some(Box::pin(async move {
+            let result = client
+                .list_active_teams(ListActiveTeamsRequest {
+                    page_token,
+                    ..Default::default()
+                })
+                .await;
+            (more, result)
+        }));
+    }
+
+    fn finish_teams(&mut self, (more, result): TeamPage) {
+        self.team_load = None;
         let selected = self
             .teams
             .rows
             .get(self.teams.focus)
             .map(|row| row.team_id.clone());
-        match client
-            .list_active_teams(ListActiveTeamsRequest {
-                page_token,
-                ..Default::default()
-            })
-            .await
-        {
+        match result {
             Ok(page) => {
                 if !more {
                     self.teams.rows.clear();
@@ -656,7 +675,9 @@ impl Popup {
             }
             Err(error) => {
                 self.teams = Teams::new();
-                self.message = Some(read_error(&error));
+                if self.tab == Tab::Teams {
+                    self.message = Some(read_error(&error));
+                }
             }
         }
     }
@@ -711,6 +732,17 @@ impl Popup {
         let Some(intent) = self.review.take() else {
             return;
         };
+        if let Err(message) = recheck_local_seats(
+            self.origin.pane.as_deref(),
+            enrolled.node(),
+            intent.seats.iter().map(|seat| &seat.binding),
+            "herdr-picker-create-changed",
+        )
+        .await
+        {
+            self.message = Some(message);
+            return;
+        }
         match enrolled.confirm(intent, self.draft.source.clone()).await {
             Ok(outcome) => self.outcome = Some(outcome),
             Err(error) => self.message = Some(create::refusal(error)),
@@ -755,9 +787,15 @@ impl Popup {
             return true;
         }
         if matches!(key, KeyCode::Tab | KeyCode::BackTab) {
+            if self.pane_load.take().is_some() {
+                self.pane_refresh_interrupted = true;
+            }
             self.tab = self.tab.switch(key == KeyCode::BackTab);
-            if self.tab == Tab::Teams && !self.teams.loaded {
-                self.read_teams(false).await;
+            if self.tab == Tab::Picker && self.pane_refresh_interrupted {
+                self.read_panes();
+            }
+            if self.tab == Tab::Teams && !self.teams.loaded && self.team_load.is_none() {
+                self.read_teams(false);
             }
             return true;
         }
@@ -837,8 +875,8 @@ impl Popup {
                     self.teams.detail = None;
                 }
                 KeyCode::Enter => self.read_team().await,
-                KeyCode::Char('r' | 'R') => self.read_teams(false).await,
-                KeyCode::Char('m' | 'M') => self.read_teams(true).await,
+                KeyCode::Char('r' | 'R') => self.read_teams(false),
+                KeyCode::Char('m' | 'M') => self.read_teams(true),
                 _ => {}
             },
             Tab::Settings => {}
@@ -867,8 +905,6 @@ impl PaneRead {
     async fn load(origin: PickerOrigin) -> Self {
         use crate::MemberConfiguration;
         use azami_plugin::TargetId;
-        use azami_plugin_herdr::HerdrWorkerProvider;
-        use azami_worker::hook_receipts::{active_provider_socket, socket_path};
 
         let deadline = Instant::now() + std::time::Duration::from_secs(2);
         let Some(source) = origin.pane.clone() else {
@@ -880,17 +916,7 @@ impl PaneRead {
         let Ok(settings) = configuration.resolve() else {
             return Self::failed("herdr-picker-create-connect");
         };
-        let Ok(active_socket) = socket_path().and_then(|path| active_provider_socket(&path)) else {
-            return Self::failed("herdr-picker-create-connect");
-        };
-        // The running Worker's endpoint takes precedence over the popup's configuration.
-        let socket = active_socket.as_deref().or_else(|| {
-            settings
-                .worker_provider_socket
-                .as_ref()
-                .map(|socket| socket.value.as_path())
-        });
-        let Ok(host) = HerdrWorkerProvider::default().host(socket) else {
+        let Ok(host) = picker_host(&settings) else {
             return Self::failed("herdr-picker-create-connect");
         };
         let snapshot = match origin.snapshot(&host, deadline).await {
@@ -943,6 +969,54 @@ impl PaneRead {
         }
         read.windows = windows;
         read
+    }
+}
+
+fn picker_host(
+    settings: &azami_config::ResolvedSettings<'_>,
+) -> Result<azami_plugin_herdr::HerdrWorkerHost, &'static str> {
+    use azami_plugin_herdr::HerdrWorkerProvider;
+    use azami_worker::hook_receipts::{active_provider_socket, socket_path};
+
+    let failed = "herdr-picker-create-connect";
+    let active = socket_path()
+        .and_then(|path| active_provider_socket(&path))
+        .map_err(|_| failed)?;
+    let socket = active.as_deref().or_else(|| {
+        settings
+            .worker_provider_socket
+            .as_ref()
+            .map(|socket| socket.value.as_path())
+    });
+    HerdrWorkerProvider::default()
+        .host(socket)
+        .map_err(|_| failed)
+}
+
+async fn recheck_local_seats<'a>(
+    source: Option<&str>,
+    node: &str,
+    selected: impl Iterator<Item = &'a Binding>,
+    changed: &'static str,
+) -> Result<(), &'static str> {
+    let source = source.ok_or("herdr-picker-create-window")?;
+    let configuration = crate::MemberConfiguration::for_pane(azami_plugin::TargetId(source.into()))
+        .map_err(|_| "herdr-picker-create-connect")?;
+    let host = picker_host(
+        &configuration
+            .resolve()
+            .map_err(|_| "herdr-picker-create-connect")?,
+    )?;
+    let seats = selected
+        .filter(|binding| binding.node == node)
+        .map(|binding| (binding.pane.as_str(), binding.session.as_str()))
+        .collect::<Vec<_>>();
+    let deadline = Instant::now() + std::time::Duration::from_secs(2);
+    match azami_plugin_herdr::picker::selected_sessions_match(&host, &seats, deadline).await {
+        Ok(true) => Ok(()),
+        Ok(false) => Err(changed),
+        Err(PickerSnapshotError::DifferentHost) => Err("herdr-picker-herdr-mismatch"),
+        Err(PickerSnapshotError::Unavailable) => Err("herdr-picker-herdr-unavailable"),
     }
 }
 

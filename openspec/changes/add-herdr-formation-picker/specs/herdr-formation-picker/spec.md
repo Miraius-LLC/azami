@@ -53,6 +53,12 @@ color. The local inventory SHALL convey no seating authority.
 - **AND** a changed session disables the affected row and offers a refresh
 - **AND** refresh keeps cancellation responsive and bounds the total time spent verifying repositories
 - **AND** an unavailable Herdr list, an unverified repository, and an unavailable Worker are reported separately from an empty candidate list
+- **AND** switching away from Picker cancels its in-progress list read
+
+#### Scenario: Herdr has not published native Claude's session
+
+- **WHEN** Herdr omits the session but native Claude verification establishes the live session for that window
+- **THEN** Picker uses that verified session to match the Server binding for both the invoking window and local candidates
 
 #### Scenario: Open from a seated window
 
@@ -117,8 +123,9 @@ keep their exact binding revisions for submission.
 
 #### Scenario: Binding changes before commit
 
-- **WHEN** the shared create path rejects a changed placement
+- **WHEN** a selected local window or session differs at confirmation, or the shared create path rejects a changed placement
 - **THEN** Picker explains the refusal and offers a refresh
+- **AND** a local mismatch prevents submission before the Server call
 - **AND** refreshing retains unchanged choices and requires another review before writing
 
 ### Requirement: Show the result and next action
