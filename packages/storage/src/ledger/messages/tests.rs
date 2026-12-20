@@ -4250,3 +4250,304 @@ fn postgres_same_pane_reconnect_moves_one_placement_without_replaying_input() {
             .unwrap();
     });
 }
+
+#[derive(Default)]
+struct ReplaySample {
+    histories: usize,
+    rows: usize,
+    hold_micros: Option<u128>,
+}
+
+thread_local! {
+    static REPLAY_SAMPLE: std::cell::RefCell<Option<ReplaySample>> = const { std::cell::RefCell::new(None) };
+}
+
+pub(crate) fn record_replay(rows: usize) {
+    REPLAY_SAMPLE.with_borrow_mut(|sample| {
+        if let Some(sample) = sample {
+            sample.histories += 1;
+            sample.rows += rows;
+        }
+    });
+}
+
+pub(crate) fn record_writer_hold(micros: u128) {
+    REPLAY_SAMPLE.with_borrow_mut(|sample| {
+        if let Some(sample) = sample {
+            assert!(sample.hold_micros.replace(micros).is_none());
+        }
+    });
+}
+
+async fn replay_sample(label: &str, operation: impl Future<Output = ()>) {
+    REPLAY_SAMPLE.replace(Some(ReplaySample::default()));
+    operation.await;
+    let sample = REPLAY_SAMPLE.take().unwrap();
+    assert!(sample.histories > 0);
+    println!(
+        "replay_sample {label} histories={} rows={} hold_micros={}",
+        sample.histories,
+        sample.rows,
+        sample.hold_micros.unwrap()
+    );
+}
+
+#[test]
+#[ignore = "performance trial uses a disposable long-history Ledger"]
+fn sqlite_prepared_write_replay_trial() {
+    run_message_contract(|| async {
+        let url = std::env::var("AZAMI_REPLAY_TRIAL_SQLITE_URL").unwrap();
+        Box::pin(prepared_write_replay_trial(
+            Storage::connect(&url).await.unwrap(),
+        ))
+        .await;
+    });
+}
+
+#[test]
+#[ignore = "performance trial requires a dedicated disposable database"]
+fn postgres_prepared_write_replay_trial() {
+    run_message_contract(|| async {
+        let url = crate::test_postgres_url("AZAMI_TEST_POSTGRES_URL").unwrap();
+        Box::pin(prepared_write_replay_trial(
+            Storage::connect(&url).await.unwrap(),
+        ))
+        .await;
+    });
+}
+
+async fn prepared_write_replay_trial(storage: Storage) {
+    use crate::{MemberEntryQuery, MemberWriteAdmission, MemberWriteOutcome};
+    use azami_formation::{Report, ReportId, ReportKind, Task, TaskId};
+    use std::sync::Mutex;
+
+    storage.migrate(MigrationMode::Explicit).await.unwrap();
+    let _reader = storage.register_ledger_reader().await.unwrap();
+    let name = TeamName::parse("long-history").unwrap();
+    let team = RunId("run:replay".into());
+    let issue = |id: &str| RunTransition::IssueTask {
+        by: MemberId("lead".into()),
+        task: Task {
+            id: TaskId(id.into()),
+            member: MemberId("worker".into()),
+            summary: "Check the result".into(),
+            touching: vec![],
+            acceptance: vec!["Record the result".into()],
+        },
+    };
+    let result = |task: &str| RunTransition::RecordReport {
+        task: TaskId(task.into()),
+        report: Report {
+            id: ReportId(format!("result-{task}")),
+            kind: ReportKind::Result,
+            by: MemberId("worker".into()),
+        },
+    };
+    let entry = |id: &str, seat: &Seat, transition| NewLedgerEvent {
+        event_id: id.into(),
+        occurred_at: 5,
+        source_at: None,
+        actor: LedgerActor {
+            expected_placement_event: None,
+            member: Some(seat.placement.seat.member.clone()),
+            role: Some(seat.placement.seat.role.clone()),
+            session_id: Some(seat.binding.session_id.clone()),
+        },
+        node_id: None,
+        command_id: Some(id.into()),
+        causation_id: None,
+        event: RunEvent {
+            run: team.clone(),
+            transition,
+        },
+    };
+
+    if std::env::var_os("AZAMI_REPLAY_TRIAL_SEED").is_some() {
+        worker(&storage, "replay-node", 1).await;
+        let [lead, member] = seed_team_with_name(
+            &storage,
+            &team.0,
+            "owner",
+            "replay-node",
+            1,
+            Some(name.clone()),
+        )
+        .await;
+        for id in ["result-target", "close-target"] {
+            storage
+                .append_bound_member_command(&entry(id, &lead, issue(id)), &lead.binding)
+                .await
+                .unwrap();
+        }
+        storage
+            .append_bound_member_report(
+                &entry("seed-result", &member, result("close-target")),
+                &member.binding,
+                "Fixture Result",
+            )
+            .await
+            .unwrap();
+        let mut tx = storage.begin_ledger_write().await.unwrap();
+        const FILL: &str = "WITH RECURSIVE ordinal(n) AS (
+                VALUES (1) UNION ALL SELECT n + 1 FROM ordinal WHERE n < 19994
+            )
+            INSERT INTO azami_ledger_events (event_id, run_id, event_type, schema_version, occurred_at, transition)
+            SELECT 'fill-' || n, $1, 'message_recorded', 1, 5,
+                   '{\"message_recorded\":{\"by\":\"worker\"}}' FROM ordinal";
+        assert_eq!(
+            execute!(&mut tx, |conn| sqlx::query(FILL)
+                .bind(&team.0)
+                .execute(conn))
+            .unwrap(),
+            19_994
+        );
+        tx.finish(Ok(())).await.unwrap();
+    }
+
+    let seats = ["lead", "worker"].map(|role| Seat {
+        placement: MemberPlacement {
+            seat: ActiveMemberSeat {
+                run: team.clone(),
+                member: MemberId(role.into()),
+                role: RoleId(role.into()),
+                team_name: Some(name.clone()),
+            },
+            event_id: format!("{}-{role}", team.0),
+            ended: false,
+            inferred_task: None,
+        },
+        binding: SeatBinding {
+            node_id: "replay-node".into(),
+            pane_id: format!("{}-{role}", team.0),
+            session_id: format!("session-{}-{role}", team.0),
+        },
+        digest: [65; 32],
+    });
+    let [lead, member] = &seats;
+    let query = |seat: &Seat| MemberEntryQuery {
+        binding: if seat.binding == lead.binding {
+            &lead.binding
+        } else {
+            &member.binding
+        },
+        team: None,
+        team_name: None,
+        authorize: None,
+        allow_ended_coordinator: false,
+        infer_task: false,
+    };
+    let before = storage.read_run_events(&team).await.unwrap();
+    assert_eq!(before.len(), 20_000);
+
+    for (label, destination) in [
+        (
+            "message",
+            MessageRoute::OwnMember(member.placement.seat.member.clone()).into(),
+        ),
+        ("message-named", MessageDestination::TeamName(name.clone())),
+    ] {
+        replay_sample(label, async {
+            let reply: Result<(), &str> = storage
+                .prepare_entry_message(
+                    query(lead),
+                    lead.scope().credential,
+                    MessageEntryIntent::Fresh(destination),
+                    [0; 32],
+                    |seats| {
+                        assert_eq!(seats.as_slice(), std::slice::from_ref(&lead.placement));
+                        Ok((lead.placement.clone(), ()))
+                    },
+                    |_, (), _, announcement| {
+                        assert!(!announcement);
+                        Err("fixture rolls back after reservation")
+                    },
+                )
+                .await
+                .unwrap();
+            assert_eq!(reply, Err("fixture rolls back after reservation"));
+        })
+        .await;
+    }
+
+    for (label, seat, transition) in [
+        ("task", lead, issue("trial-task")),
+        ("result", member, result("result-target")),
+        (
+            "close",
+            lead,
+            RunTransition::CloseTask {
+                by: lead.placement.seat.member.clone(),
+                task: TaskId("close-target".into()),
+            },
+        ),
+    ] {
+        replay_sample(label, async {
+            let out = Mutex::new(None);
+            let observe_outcome = |outcome| *out.lock().unwrap() = Some(outcome);
+            let consume = |placements: &[MemberPlacement]| {
+                assert_eq!(placements, std::slice::from_ref(&seat.placement));
+                Ok(())
+            };
+            let admission = MemberWriteAdmission {
+                query: query(seat),
+                credential: seat.scope().credential,
+                consume: &consume,
+                confirm_live: &|| Err(LedgerError::MemberObservationUnavailable),
+                commit_gate: None,
+                record_outcome: &observe_outcome,
+            };
+            let proposed = entry(label, seat, transition);
+            let result = match label {
+                "task" => {
+                    storage
+                        .append_prepared_task_fenced_delivery(
+                            &proposed,
+                            |_, _| Ok(("trial-generation".into(), true)),
+                            admission,
+                        )
+                        .await
+                }
+                "result" => {
+                    storage
+                        .append_prepared_member_report(&proposed, "Trial result", admission)
+                        .await
+                }
+                _ => {
+                    storage
+                        .append_task_close_with_admission(
+                            &proposed,
+                            &seat.binding,
+                            |_, _, _, _| unreachable!("fixture has no outstanding input"),
+                            Some(admission),
+                        )
+                        .await
+                }
+            };
+            assert!(matches!(
+                result,
+                Err(LedgerError::MemberObservationUnavailable)
+            ));
+            assert_eq!(*out.lock().unwrap(), Some(MemberWriteOutcome::RolledBack));
+        })
+        .await;
+    }
+    assert_eq!(storage.read_run_events(&team).await.unwrap(), before);
+    let mut tx = storage.begin_ledger_write().await.unwrap();
+    assert_eq!(
+        query!(&mut tx, |conn| sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM azami_message_preparations"
+        )
+        .fetch_one(conn))
+        .unwrap(),
+        0
+    );
+    for command in ["task", "result", "close"] {
+        assert!(
+            recorded_range(tx.connection(), command)
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
+    tx.finish(Ok(())).await.unwrap();
+}
