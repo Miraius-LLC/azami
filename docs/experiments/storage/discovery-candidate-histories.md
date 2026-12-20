@@ -122,6 +122,52 @@ explicit history reads retain that validation. Neither the Team
 Directory's full replay nor the read of an individual candidate Team's
 large history is addressed by candidate selection.
 
+## Follow-up verification
+
+The unscoped calls under the writer fence use the same Node and pane
+candidate query as read-only discovery. This includes Message preparation,
+scope revalidation during admitted writes, continuation commit and
+same-pane reconnect. Calls with an explicit Team ID or active Team name
+still open the requested Team scope and validate its history. The separate
+batch occupancy check already selects its target panes.
+
+The generated fixture contains 28 histories on four Nodes that share a
+pane name. It includes an initial seat, a Role move, same-pane reconnect,
+cross-pane rebind, a Worker continuation using the later rebind envelope,
+transfer with an open Task, and Team end on each Node. It compares the old
+full replay with the candidate query for former bindings, destination
+bindings and an absent Node, with and without ended Teams. It checks
+placement Event IDs and ended state as well as the seats, then compares
+the placements returned from both the read snapshot and writer fence.
+
+The corruption contract covers a malformed placement and a malformed
+start Event within a Team known to match. Both failures still reject
+the lookup. A malformed ordinary Event in an unrelated Team no longer
+rejects another Team's seat lookup. When malformed seating facts leave
+the Node or pane unknown, the query includes the history for replay
+because it cannot rule out a match.
+
+### Existing index use
+
+The query was explained against a separate 70,000-row planner fixture
+with 70 Teams, 64 ended histories and two matching panes. These are
+plans for the shipped schema, with statistics collected after seeding.
+
+| Backend | Find candidate Teams | Fetch candidate histories | Check for an ended Team |
+| --- | --- | --- | --- |
+| SQLite 3.55.0 | `SCAN azami_ledger_events` | `SEARCH candidate USING INDEX azami_ledger_events_run_sequence (run_id=?)` | Correlated index search on the same index |
+| PostgreSQL 19.0 | Sequential scan of `azami_ledger_events` | Bitmap index scan or index scan on `azami_ledger_events_run_sequence` | Sequential scan in a hashed subplan when enabled |
+
+The PostgreSQL prepared query used the history index for both custom
+and generic plans. Neither backend had a matching index for the Node
+and pane expressions used to find candidates. The synthetic timing trial
+measures the gain from returning and replaying fewer Event rows while
+using the existing schema.
+
+The retained SQLite and PostgreSQL plan transcript SHA-256 values are
+`dc8a1ab19b07235f24ac01db74dc2a0c9a9feba3fb5dae0adcb45b4b1177ceaf`
+and `7218b15ac5f903da9d0cf92b32dc6c49e5da49035a9452d32d284c67b82e9449`.
+
 ## Revisit conditions
 
 Repeat the same comparisons if the seating Event codec changes, if the
