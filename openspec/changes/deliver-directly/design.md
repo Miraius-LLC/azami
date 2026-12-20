@@ -104,6 +104,12 @@ window evidence, the existing placement stays put and outstanding undelivered
 Tasks use the existing sender notice. Only Tasks proven to have had no input
 can be offered again. A fenced offer without an input admission or a rebind
 successor still waiting for its first offer provides that proof.
+The existing Message claim uses the current conversation. It can offer a
+waiting Message to the rebound Member when no attempt was made or a final
+refusal proves that the previous attempt never submitted input. An unresolved
+attempt cannot cross into the new conversation. The coordinator receives the
+existing continuation notice when the moving Member has an open Task or a
+waiting Message.
 
 - **Handed off**: the native route accepted the whole input, or the terminal
   host wrote and submitted it. A prompt hook can still record that a turn

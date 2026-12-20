@@ -186,6 +186,71 @@ async fn exercise_observed_rebind(url: &str) {
     let old = fixture
         .credential_for("kept-window", "leader", "kept-window", "kept-window")
         .await;
+    let run = RunId("kept-window".into());
+    let recipient = MemberId("leader".into());
+    let deliveries = ["never offered", "definitively refused", "outcome unknown"];
+    let mut messages = Vec::new();
+    for body in deliveries {
+        let message = write_window_message(
+            &fixture,
+            &run,
+            &recipient,
+            ("kept-window", "kept-window"),
+            body,
+        )
+        .await;
+        messages.push(format!("delivery:{}", message.message_id));
+    }
+    let claim = async |delivery: &str, session: &str, reference: &str| {
+        store
+            .claim_direct_offer(
+                delivery,
+                "node",
+                "kept-window",
+                session,
+                (&recipient, "kept-window"),
+                reference,
+            )
+            .await
+            .unwrap()
+    };
+    assert_eq!(
+        claim(&messages[0], "new-conversation", "10000001").await,
+        None
+    );
+    assert_eq!(
+        claim(&messages[1], "kept-window", "10000002").await,
+        Some(("10000002".into(), false))
+    );
+    assert_eq!(
+        claim(&messages[2], "kept-window", "10000003").await,
+        Some(("10000003".into(), false))
+    );
+    for (index, outcome) in [
+        (
+            1,
+            azami_storage::messages::DirectMessageOutcome::NotHandedOff(
+                "The old conversation ended before input.",
+            ),
+        ),
+        (
+            2,
+            azami_storage::messages::DirectMessageOutcome::InputUnknown(
+                "The old conversation did not confirm input.",
+            ),
+        ),
+    ] {
+        store
+            .record_direct_message_outcome(
+                &messages[index],
+                "node",
+                "kept-window",
+                (&fixture.origin, &digest("directory-worker")),
+                outcome,
+            )
+            .await
+            .unwrap();
+    }
     let task = fixture
         .rpc("FormationService/CreateAssignment", &old)
         .body(
@@ -220,6 +285,29 @@ async fn exercise_observed_rebind(url: &str) {
     ];
     snapshot(2, next_panes.clone()).await;
     snapshot(3, next_panes).await;
+    assert_eq!(
+        claim(&messages[0], "new-conversation", "10000004").await,
+        Some(("10000004".into(), false))
+    );
+    assert_eq!(
+        claim(&messages[1], "new-conversation", "10000005").await,
+        Some(("10000005".into(), false))
+    );
+    assert_eq!(
+        claim(&messages[2], "new-conversation", "10000006").await,
+        None
+    );
+    let notices = store
+        .message_notice_candidates("node", "generation")
+        .await
+        .unwrap();
+    assert_eq!(
+        notices
+            .iter()
+            .filter(|notice| notice.team == run && notice.continuation.is_some())
+            .count(),
+        1
+    );
     let history = store
         .read_run_events(&RunId("kept-window".into()))
         .await
@@ -1319,8 +1407,26 @@ async fn exercise(url: &str, arrival: Arrival) {
 }
 
 async fn waiting_message(fixture: &Fixture, run: &RunId, member: &MemberId) -> String {
-    let body = b"Wait with the original body";
-    let digest = digest("Wait with the original body");
+    let receipt = write_window_message(
+        fixture,
+        run,
+        member,
+        ("lead", "lead-session"),
+        "Wait with the original body",
+    )
+    .await;
+    assert_eq!(receipt.notice_state, "awaiting_first_turn");
+    receipt.message_id
+}
+
+async fn write_window_message(
+    fixture: &Fixture,
+    run: &RunId,
+    member: &MemberId,
+    (pane, session): (&str, &str),
+    body: &str,
+) -> azami_protocol::azami::v1::TeamMessageReceipt {
+    let digest = digest(body);
     let intent = Intent::MessageWrite(digest);
     let prepared = fixture
         .rpc("WorkerService/PrepareFormationEntry", "directory-worker")
@@ -1329,8 +1435,8 @@ async fn waiting_message(fixture: &Fixture, run: &RunId, member: &MemberId) -> S
                 version: 1,
                 route: i32::from(intent.route() as u8).into(),
                 team_id: run.0.clone(),
-                pane_id: "lead".into(),
-                session_id: "lead-session".into(),
+                pane_id: pane.into(),
+                session_id: session.into(),
                 payload_digest: intent.payload_digest().to_vec(),
                 message_write: PrepareTeamMessage {
                     destination: Some(Destination::OwnMemberId(member.0.clone())),
@@ -1357,7 +1463,7 @@ async fn waiting_message(fixture: &Fixture, run: &RunId, member: &MemberId) -> S
             encode_proto(&ExecuteFormationEntryRequest {
                 command: Some(Command::SubmitMessage(Box::new(SubmitTeamMessage {
                     command_id: prepared.message_command_id,
-                    body: body.to_vec(),
+                    body: body.as_bytes().to_vec(),
                     ..Default::default()
                 }))),
                 ..Default::default()
@@ -1377,6 +1483,5 @@ async fn waiting_message(fixture: &Fixture, run: &RunId, member: &MemberId) -> S
     let Some(team_message_response::Result::Recorded(receipt)) = message.result else {
         panic!("expected a recorded Message");
     };
-    assert_eq!(receipt.notice_state, "awaiting_first_turn");
-    receipt.message_id
+    *receipt
 }

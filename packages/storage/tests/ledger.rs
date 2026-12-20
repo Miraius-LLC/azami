@@ -279,7 +279,7 @@ async fn task_deferral_notice(fixture: Fixture) {
                 &fixture.lead_binding.node_id,
                 "coordinator-window",
                 &fixture.lead_binding.session_id,
-                &fixture.lead,
+                (&fixture.lead, &fixture.lead_binding.pane_id),
                 "3a303120",
             )
             .await
@@ -3874,7 +3874,7 @@ async fn report_follows_coordinator(f: Fixture, connection: &mut ReportContractC
             &f.lead_binding.node_id,
             window,
             &f.lead_binding.session_id,
-            &f.lead,
+            (&f.lead, &f.lead_binding.pane_id),
             "0123abcd",
         )
         .await
@@ -3948,7 +3948,7 @@ async fn report_follows_coordinator(f: Fixture, connection: &mut ReportContractC
                 &f.lead_binding.node_id,
                 window,
                 &f.lead_binding.session_id,
-                &f.lead,
+                (&f.lead, &f.lead_binding.pane_id),
                 &offered.0,
             )
             .await
@@ -4000,7 +4000,7 @@ async fn report_follows_coordinator(f: Fixture, connection: &mut ReportContractC
             &destination.node_id,
             old_window,
             &destination.session_id,
-            &successor,
+            (&successor, &destination.pane_id),
             &offered.0,
         )
         .await
@@ -4066,7 +4066,7 @@ async fn report_follows_coordinator(f: Fixture, connection: &mut ReportContractC
             &rebound.node_id,
             "successor-new-window",
             &rebound.session_id,
-            &successor,
+            (&successor, &rebound.pane_id),
             &old_offer.0,
         )
         .await

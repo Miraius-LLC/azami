@@ -400,6 +400,25 @@ pub(super) async fn window(
     })
 }
 
+pub(in crate::ledger) async fn has_waiting_message(
+    tx: &mut LedgerWriteTx,
+    team: &RunId,
+    member: &MemberId,
+    now: i64,
+) -> Result<bool, LedgerError> {
+    query!(tx, |conn| sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM azami_direct_deliveries d
+         JOIN azami_messages m ON m.sequence = d.message_sequence
+         WHERE d.team_id = $1 AND d.member_id = $2 AND d.kind = 'message'
+           AND d.state = 'waiting' AND m.expires_ms > $3 AND m.body_swept = 0)"
+    )
+    .bind(&team.0)
+    .bind(&member.0)
+    .bind(now)
+    .fetch_one(conn))
+    .map_err(|_| LedgerError::Read)
+}
+
 pub const CODEX_QUEUED: &str = "codex_queued";
 // input_unknown is 0 without evidence, 1 for uncertain input, and 2 when
 // a Message's Worker has finished trying and confirmed it never submitted.
@@ -748,7 +767,7 @@ impl Storage {
         node: &str,
         window: &str,
         session: &str,
-        member: &MemberId,
+        (member, pane): (&MemberId, &str),
         preferred_reference: &str,
     ) -> Result<Option<(String, bool)>, MessageError> {
         let mut tx = crate::ledger::ledger_write!(self).await?;
@@ -774,10 +793,12 @@ impl Storage {
                          AND NOT EXISTS (SELECT 1 FROM azami_ledger_events
                              WHERE event_id >= $5 AND event_id < $6 AND causation_id = d.delivery_id)
                          AND NOT EXISTS (SELECT 1 FROM azami_message_notices n
-                             WHERE n.delivery_id = d.delivery_id AND n.state = 'admitted')))
+                             JOIN azami_messages m USING (command_id)
+                             WHERE m.sequence = d.message_sequence AND n.state = 'admitted')))
                        AND EXISTS (SELECT 1 FROM azami_delivery_seats s
                            WHERE s.team_id = d.team_id AND s.member_id = d.member_id
-                             AND s.node_id = $2 AND s.window_id = $3 AND s.session_id <> '')
+                             AND s.node_id = $2 AND s.window_id = $3 AND s.session_id <> ''
+                             AND (d.kind <> 'message' OR s.pane_id <> $10 OR s.session_id = $9))
                        AND (d.kind <> 'message' OR d.offer_route IS DISTINCT FROM 'direct'
                          OR d.input_unknown = 2
                          OR EXISTS (SELECT 1 FROM azami_delivery_references r
@@ -795,7 +816,7 @@ impl Storage {
                 )
                 .bind(delivery).bind(node).bind(window).bind(now)
                 .bind(&legacy_prefix).bind(&next_prefix).bind(report_cutoff).bind(&member.0)
-                .bind(session).execute(conn)
+                .bind(session).bind(pane).execute(conn)
             })?;
             if chosen == 0 {
                 execute!(&mut tx, |conn| {

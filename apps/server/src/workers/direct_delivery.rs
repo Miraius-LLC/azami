@@ -646,7 +646,7 @@ impl DirectDispatcher {
                             node,
                             window,
                             session,
-                            &message.recipient.member,
+                            (&message.recipient.member, pane),
                             &reference,
                         )
                         .await

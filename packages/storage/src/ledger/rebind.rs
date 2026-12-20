@@ -246,6 +246,8 @@ impl Storage {
                 };
                 let entry = worker_rebind_event(&request, &run, &rows);
                 let placement = entry.event_id.clone();
+                let has_work = !run.open_tasks_for(&member).is_empty()
+                    || messages::direct::has_waiting_message(&mut tx, &team, &member, now).await?;
                 let continued = append_rebind(
                     &mut tx,
                     &request,
@@ -255,7 +257,7 @@ impl Storage {
                     },
                     &mut run,
                     &rows,
-                    false,
+                    true,
                 )
                 .await?;
                 let marked = reference_query!(execute &mut tx, |conn| sqlx::query(
@@ -264,6 +266,16 @@ impl Storage {
                 ).bind(window).bind(&team.0).bind(&member.0).bind(placement).execute(conn))?;
                 if marked != 1 {
                     return Err(LedgerError::SeatBindingChanged);
+                }
+                if has_work {
+                    message_notices::register_continuation(
+                        &mut tx,
+                        &format!("notice-{command}"),
+                        &run,
+                        (&member, true),
+                        now,
+                    )
+                    .await?;
                 }
                 outcome.moved.push(RebindOutcome {
                     projection: run,

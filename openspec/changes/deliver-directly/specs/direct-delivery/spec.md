@@ -102,6 +102,9 @@ told once with the reason.
 - **THEN** the Server SHALL record a rebind for the same Member when the Team is open and the destination is vacant
 - **AND** the Member SHALL be able to read and report from the new placement using a fresh credential
 - **AND** the previous placement credential SHALL remain invalid if the window returns to its earlier conversation
+- **AND** an unoffered Message or a Message with a final non-submission outcome SHALL be eligible at the new placement
+- **AND** an unresolved Message attempt SHALL stay with its original conversation for reconciliation
+- **AND** the coordinator SHALL receive one continuation notice when the moving Member has an open Task or a waiting Message
 
 #### Scenario: The observed conversation cannot take the previous seat
 
