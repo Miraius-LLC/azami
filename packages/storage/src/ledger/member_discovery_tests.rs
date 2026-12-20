@@ -1287,7 +1287,9 @@ async fn generated_seat_histories(storage: &Storage) {
         for (index, change) in changes.into_iter().enumerate() {
             let team = RunId(format!("generated-{group}-{index}"));
             let source = match change {
-                GeneratedSeatChange::Initial | GeneratedSeatChange::End => target.clone(),
+                GeneratedSeatChange::Initial
+                | GeneratedSeatChange::Reseat
+                | GeneratedSeatChange::End => target.clone(),
                 GeneratedSeatChange::SamePaneReconnect => SeatBinding {
                     session_id: format!("older-session-{index}"),
                     ..target.clone()
@@ -1300,6 +1302,13 @@ async fn generated_seat_histories(storage: &Storage) {
             };
             bindings.insert(source.clone());
             append_generated_seat_history(storage, &team, &source, &target, change).await;
+            let history = storage
+                .read_run_events(&team)
+                .await
+                .unwrap_or_else(|error| panic!("read {} {change:?}: {error:?}", team.0));
+            let events: Vec<_> = history.into_iter().map(|row| row.entry.event).collect();
+            Run::replay(&events)
+                .unwrap_or_else(|error| panic!("replay {} {change:?}: {error:?}", team.0));
         }
     }
 
