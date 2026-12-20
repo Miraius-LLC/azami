@@ -259,7 +259,10 @@ async fn legacy_worker_install_only_inspects_the_live_host() {
     plan.executable = "/bin/sh".into();
     plan.environment.insert("PATH".into(), MINIMAL_PATH.into());
     let manager = FakeManager::default();
-    prepare_files(&paths, &plan).unwrap();
+    {
+        let _lock = lock(&paths).unwrap();
+        prepare_files(&paths, &plan).unwrap();
+    }
     register(&paths, &plan, &manager);
     let pid = manager.job.borrow().as_ref().unwrap().pid.unwrap();
     let receipt = saved_receipt_socket(&plan).unwrap();
