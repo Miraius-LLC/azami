@@ -582,7 +582,7 @@ async fn attach(
                     let pane = pane.clone();
                     let epoch = epoch.clone();
                     #[cfg(unix)]
-                    let dispatch = async move |owner, stream, live, verifier| {
+                    let dispatch = async move |owner, stream, live, verifier: azami_plugin_herdr::OwnedLaunchVerifier| {
                         let session = azami_client::OwnedSessionProvider::Codex.session_id(&hex::encode(id));
                         let seat = Arc::new(crate::owned_mcp::OwnedSeat::checked(
                             worker,
@@ -612,7 +612,7 @@ async fn attach(
                         }
                     };
                     #[cfg(windows)]
-                    let dispatch = async move |stream, live, verifier| {
+                    let dispatch = async move |stream, live, verifier: azami_plugin_herdr::windows_owned::OwnedLaunchVerifier| {
                         let seat = crate::owned_mcp::OwnedSeat::checked(
                             worker,
                             pane.0,
