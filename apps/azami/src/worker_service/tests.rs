@@ -1166,7 +1166,7 @@ async fn worker_install_renders_the_outcome_in_each_language() {
         (
             Language::English,
             [
-                "The Worker is still running. Run azami worker restart to apply the update. The Worker drains active input and accepted Receipts before stopping.",
+                "The Worker is still running. To apply the update, use azami worker restart. The Worker drains active input and accepted Receipts before stopping.",
                 "Could not confirm the Worker switch. Check azami worker status.",
                 "The Worker is still stopped.",
             ],
