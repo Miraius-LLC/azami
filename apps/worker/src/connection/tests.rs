@@ -533,6 +533,7 @@ async fn eof_wins_before_ready_input_and_keeps_the_next_offer_pending() {
         attempt.as_mut(),
         &gate,
         &mut queued,
+        &mut None,
     )
     .await;
     assert!(matches!(
@@ -562,6 +563,7 @@ async fn ready_eof_closes_input_and_preserves_a_ready_terminal_refusal() {
         attempt.as_mut(),
         &gate,
         &mut queued,
+        &mut None,
     )
     .await;
     let DeliveryStep::Interrupted {
@@ -581,13 +583,18 @@ async fn ready_eof_closes_input_and_preserves_a_ready_terminal_refusal() {
 #[tokio::test]
 async fn shutdown_during_capacity_report_ends_the_connection_after_delivery_completion() {
     let stopping = std::cell::Cell::new(false);
-    let overflows = std::cell::Cell::new(0);
     let gate = handoff_gate();
     let mut queued = QueuedOffers {
         work: Some(Delivery::default()),
         notices: VecDeque::new(),
     };
-    let delivery = std::future::ready(Ok(()));
+    let delivery = poll_fn(|_| {
+        if gate.is_open() {
+            Poll::Pending
+        } else {
+            Poll::Ready(Ok(()))
+        }
+    });
     tokio::pin!(delivery);
     let stop = poll_fn(|_| {
         if stopping.get() {
@@ -596,13 +603,10 @@ async fn shutdown_during_capacity_report_ends_the_connection_after_delivery_comp
             Poll::Pending
         }
     });
+    let mut capacity_report = None;
     let outcome = supervise_delivery(
         async || Ok(Some(Delivery::default())),
         async |_| {
-            overflows.set(overflows.get() + 1);
-            if overflows.get() == 1 {
-                return Ok(());
-            }
             poll_fn(|cx| {
                 if stopping.replace(true) {
                     return Poll::Ready(Err(ClientError::OutcomeUnknown));
@@ -616,19 +620,22 @@ async fn shutdown_during_capacity_report_ends_the_connection_after_delivery_comp
         delivery.as_mut(),
         &gate,
         &mut queued,
+        &mut capacity_report,
     )
     .await;
 
-    let DeliveryStep::Interrupted {
-        reason: Ok(()),
-        completed: Some(Ok(())),
-        capacity_report: Some(report),
-    } = outcome
-    else {
-        panic!("shutdown should preserve the in-flight capacity report");
-    };
+    assert!(matches!(
+        outcome,
+        DeliveryStep::Interrupted {
+            reason: Ok(()),
+            completed: None,
+        }
+    ));
     assert!(!gate.is_open());
-    assert_eq!(report.await, Err(ClientError::OutcomeUnknown));
+    let (delivery, report) = tokio::join!(delivery, settle_capacity_report(&mut capacity_report));
+    assert_eq!(delivery, Ok(()));
+    assert_eq!(report, Err(ClientError::OutcomeUnknown));
+    assert!(capacity_report.is_none());
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -692,6 +699,7 @@ async fn a_lost_begin_response_allows_reconnect_without_retrying_admission() {
         attempt.as_mut(),
         &gate,
         &mut queued,
+        &mut None,
     )
     .await;
     let DeliveryStep::Interrupted {
@@ -784,6 +792,7 @@ async fn an_expired_capacity_report_reconnects_without_retrying_delivery() {
         attempt.as_mut(),
         &gate,
         &mut queued,
+        &mut None,
     )
     .await;
     let DeliveryStep::Interrupted {
@@ -825,6 +834,7 @@ async fn eof_after_the_last_overflow_closes_the_gate_before_input_can_start() {
         attempt.as_mut(),
         &gate,
         &mut queued,
+        &mut None,
     )
     .await;
     assert!(matches!(
@@ -864,6 +874,7 @@ async fn eof_during_capacity_reporting_closes_before_polling_the_handler_again()
         attempt.as_mut(),
         &gate,
         &mut queued,
+        &mut None,
     )
     .await;
     assert!(matches!(
@@ -912,11 +923,102 @@ async fn sustained_offers_cannot_starve_the_current_delivery() {
         attempt.as_mut(),
         &gate,
         &mut queued,
+        &mut None,
     )
     .await;
     assert!(matches!(outcome, DeliveryStep::Completed(Ok(()))));
     assert_eq!(deferrals.into_inner(), ["3", "4", "5"]);
     assert_eq!(queued.take().unwrap().delivery_id, "2");
+}
+
+#[tokio::test]
+async fn pending_capacity_report_does_not_hold_the_work_slot() {
+    let gate = handoff_gate();
+    let mut queued = QueuedOffers::default();
+    let mut offers = VecDeque::from(["next", "overflow"]);
+    let reporting = std::cell::Cell::new(false);
+    let active = async {
+        assert!(
+            reporting.get(),
+            "the overflow report must already be pending"
+        );
+        assert!(gate.is_open());
+        Ok(())
+    };
+    tokio::pin!(active);
+    let defer = |offer: Delivery| {
+        let reporting = &reporting;
+        async move {
+            assert_eq!(offer.delivery_id, "overflow");
+            assert!(!reporting.replace(true), "only one capacity report");
+            pending().await
+        }
+    };
+    let mut capacity_report = None;
+    let outcome = {
+        let step = supervise_delivery(
+            async || {
+                let id = offers.pop_front().expect("no read ahead during the report");
+                Ok(Some(Delivery {
+                    delivery_id: id.into(),
+                    action: azami_client::DeliveryAction::FencedHandOff.into(),
+                    ..Delivery::default()
+                }))
+            },
+            defer,
+            pending(),
+            active.as_mut(),
+            &gate,
+            &mut queued,
+            &mut capacity_report,
+        );
+        tokio::pin!(step);
+        poll_fn(|cx| Poll::Ready(step.as_mut().poll(cx))).await
+    };
+    assert!(matches!(
+        outcome,
+        Poll::Ready(DeliveryStep::Completed(Ok(())))
+    ));
+    assert!(capacity_report.is_some());
+
+    let next = queued.take().unwrap();
+    assert_eq!(next.delivery_id, "next");
+    assert!(queued.work.is_none());
+    let next_gate = DeliveryInputGate::for_offer(&next, "generation");
+    let disconnect = std::cell::Cell::new(false);
+    let next = async {
+        assert!(next_gate.is_open());
+        disconnect.set(true);
+        tokio::task::yield_now().await;
+        assert!(!next_gate.is_open(), "disconnect must prevent native input");
+        Ok(())
+    };
+    tokio::pin!(next);
+    let outcome = supervise_delivery(
+        async || panic!("no read ahead during the report"),
+        defer,
+        poll_fn(|_| {
+            if disconnect.get() {
+                Poll::Ready(Err(ClientError::Unavailable))
+            } else {
+                Poll::Pending
+            }
+        }),
+        next.as_mut(),
+        &next_gate,
+        &mut queued,
+        &mut capacity_report,
+    )
+    .await;
+    assert!(matches!(
+        outcome,
+        DeliveryStep::Interrupted {
+            reason: Err(ClientError::Unavailable),
+            completed: None,
+        }
+    ));
+    assert!(!next_gate.is_open());
+    next.await.unwrap();
 }
 
 #[tokio::test]
@@ -956,6 +1058,11 @@ async fn exercise_capacity_with_live_subscription(worker: &ConnectedWorker) {
         Ok(())
     };
     tokio::pin!(attempt);
+    let defer = |offer: Delivery| async move {
+        assert_eq!(offer.delivery_id, "third");
+        defer_capacity_offer(worker, offer).await
+    };
+    let mut capacity_report = None;
     let outcome = supervise_delivery(
         async || match incoming.pop_front() {
             Some(id) => Ok(Some(Delivery {
@@ -966,14 +1073,12 @@ async fn exercise_capacity_with_live_subscription(worker: &ConnectedWorker) {
             })),
             None => pending().await,
         },
-        async |offer| {
-            assert_eq!(offer.delivery_id, "third");
-            defer_capacity_offer(worker, offer).await
-        },
+        defer,
         pending(),
         attempt.as_mut(),
         &gate,
         &mut queued,
+        &mut capacity_report,
     )
     .await;
     assert!(matches!(outcome, DeliveryStep::Completed(Ok(()))));
@@ -988,15 +1093,17 @@ async fn exercise_capacity_with_live_subscription(worker: &ConnectedWorker) {
     tokio::pin!(next);
     let next_outcome = supervise_delivery(
         async || pending().await,
-        async |_| panic!("no further offer overflows"),
+        defer,
         pending(),
         next.as_mut(),
         &next_gate,
         &mut queued,
+        &mut capacity_report,
     )
     .await;
     assert!(matches!(next_outcome, DeliveryStep::Completed(Ok(()))));
     assert!(queued.take().is_none());
+    settle_capacity_report(&mut capacity_report).await.unwrap();
 }
 
 mod lifecycle;
@@ -1074,6 +1181,7 @@ async fn overflow_reports_only_notices_that_have_not_started_input() {
         handoff.as_mut(),
         &gate,
         &mut queued,
+        &mut None,
     )
     .await;
     assert_eq!(
