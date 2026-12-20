@@ -84,7 +84,7 @@ impl Terminal {
             .replace("\r\n", "\n")
     }
 
-    fn read_output(&mut self) -> Vec<u8> {
+    pub(super) fn read_output(&mut self) -> Vec<u8> {
         let mut bytes = Vec::new();
         let mut chunk = [0u8; 4096];
         loop {
@@ -143,9 +143,17 @@ impl Terminal {
     }
 }
 
-pub fn finish(mut child: Child) -> Output {
+pub fn finish(child: Child) -> Output {
+    finish_with(child, || {})
+}
+
+pub(super) fn finish_with(mut child: Child, mut drain: impl FnMut()) -> Output {
     let until = Instant::now() + Duration::from_secs(10);
-    while child.try_wait().unwrap().is_none() {
+    loop {
+        drain();
+        if child.try_wait().unwrap().is_some() {
+            break;
+        }
         if Instant::now() >= until {
             let _ = child.kill();
             let _ = child.wait();
@@ -153,5 +161,6 @@ pub fn finish(mut child: Child) -> Output {
         }
         thread::sleep(Duration::from_millis(10));
     }
+    drain();
     child.wait_with_output().unwrap()
 }

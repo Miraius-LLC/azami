@@ -468,7 +468,13 @@ fn picker_exits_when_only_its_input_terminal_disconnects() {
         .unwrap();
     output.wait_output(&mut child, "Current Team");
     drop(input);
-    assert!(pairing_terminal::finish(child).status.success());
+    // The first frame can still be in flight. Keep consuming the output PTY
+    // while waiting for the Picker to notice the input hangup and exit.
+    let mut bytes = Vec::new();
+    let result = pairing_terminal::finish_with(child, || bytes.extend(output.read_output()));
+    let screen = String::from_utf8_lossy(&bytes);
+    assert!(result.status.success(), "{screen}");
+    assert!(screen.contains("\x1b[?1049l"), "{screen}");
     assert!(!root.path().join("config").exists());
     assert!(!root.path().join("data").exists());
 }
