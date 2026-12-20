@@ -377,7 +377,13 @@ async fn migrate_with_diagnostics(
         validate_and_apply(&mut transaction, migrations, deadline).await?;
         set_migration_timeouts(&mut transaction, deadline, true).await
     })
-    .await;
+    .await
+    .and_then(|()| {
+        if deadline.is_some_and(|deadline| deadline <= Instant::now()) {
+            return Err(MigrationFailure::StartupTimeout);
+        }
+        Ok(())
+    });
     if let Err(failure) = result {
         let rollback = transaction.rollback();
         match writer {
@@ -1123,6 +1129,104 @@ mod tests {
 
     #[tokio::test]
     #[ignore = "requires the disposable PostgreSQL service supplied by CI"]
+    async fn postgres_fresh_startup_uses_the_deadline_and_rolls_back_partial_schema() {
+        use sqlx::migrate::{Migration, MigrationType};
+
+        let url = super::test_postgres_url("AZAMI_TEST_POSTGRES_URL")
+            .expect("The PostgreSQL storage tests need a validated disposable database URL.");
+        let options: PgConnectOptions = url.parse().unwrap();
+        let setup = super::connect(&url).await.unwrap();
+        sqlx::query("CREATE DATABASE azami_fresh_startup")
+            .execute(&setup)
+            .await
+            .unwrap();
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "The test owns a disposable database."
+        )]
+        let pool = PgPoolOptions::new()
+            .connect_with(options.database("azami_fresh_startup"))
+            .await
+            .unwrap();
+        let mut migrations: Vec<_> = MIGRATIONS.iter().cloned().collect();
+        migrations.push(Migration::new(
+            997,
+            "interrupt fresh initialization".into(),
+            MigrationType::Simple,
+            sqlx::SqlStr::from_static(
+                "CREATE TABLE azami_interrupted (id BIGINT);
+                 SELECT pg_sleep(30)",
+            ),
+            false,
+        ));
+        let interrupted = Migrator {
+            migrations: migrations.into(),
+            ..Migrator::DEFAULT
+        };
+        let mut inspector = pool.acquire().await.unwrap();
+        let startup = || Some(Instant::now() + Duration::from_secs(5));
+        let migration = migrate_with(&pool, &interrupted, startup());
+        tokio::pin!(migration);
+        let reached_sql = async {
+            loop {
+                let sleeping: bool = sqlx::query_scalar(
+                    "SELECT EXISTS (SELECT 1 FROM pg_stat_activity
+                     WHERE datname = current_database() AND wait_event = 'PgSleep')",
+                )
+                .fetch_one(&mut *inspector)
+                .await
+                .unwrap();
+                if sleeping {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        };
+        tokio::select! {
+            result = &mut migration => panic!("startup ended before the last migration's SQL: {result:?}"),
+            () = reached_sql => {}
+        }
+        assert_eq!(migration.await, Err(MigrationFailure::StartupTimeout));
+
+        let objects: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM pg_class WHERE relnamespace = 'public'::regnamespace",
+        )
+        .fetch_one(&mut *inspector)
+        .await
+        .unwrap();
+        assert_eq!(
+            objects, 0,
+            "schema, migration history, and metadata roll back"
+        );
+        drop(inspector);
+
+        migrate(&pool, startup()).await.unwrap();
+        let applied: Vec<(i64, Vec<u8>)> = sqlx::query_as(
+            "SELECT version, checksum FROM _sqlx_migrations WHERE success ORDER BY version",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        let expected: Vec<_> = MIGRATIONS
+            .iter()
+            .map(|migration| (migration.version, migration.checksum.to_vec()))
+            .collect();
+        assert_eq!(applied, expected);
+        let generation: i64 =
+            sqlx::query_scalar("SELECT minimum_generation FROM azami_ledger_compatibility")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(generation, 1);
+        pool.close().await;
+        sqlx::query("DROP DATABASE azami_fresh_startup")
+            .execute(&setup)
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    #[ignore = "requires the disposable PostgreSQL service supplied by CI"]
     async fn postgres_additive_startup_refuses_the_previous_image() {
         let url = super::test_postgres_url("AZAMI_TEST_POSTGRES_URL")
             .expect("The PostgreSQL storage tests need a validated disposable database URL.");
@@ -1155,8 +1259,7 @@ mod tests {
             &MIGRATIONS,
             migrate_with,
             "BEGIN",
-            "LOCK TABLE azami_old IN ACCESS EXCLUSIVE MODE",
-            true
+            "LOCK TABLE azami_old IN ACCESS EXCLUSIVE MODE"
         );
         pool.close().await;
         sqlx::query("DROP DATABASE azami_additive_startup")

@@ -563,8 +563,7 @@ async fn sqlite_additive_startup_refuses_the_previous_image() {
         &MIGRATIONS,
         migrate_with,
         "BEGIN IMMEDIATE",
-        "SELECT 1",
-        false
+        "SELECT 1"
     );
 }
 
