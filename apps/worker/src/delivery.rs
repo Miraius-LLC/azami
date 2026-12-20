@@ -44,8 +44,8 @@ pub(crate) enum DirectWindowError {
     Changed,
     #[error("A saved start Receipt is awaiting confirmation.")]
     SavedStartReceipt,
-    #[error("The saved start Receipt check did not finish before the input deadline.")]
-    ReceiptCheckTimedOut,
+    #[error("The saved start Receipt could not be checked before input.")]
+    ReceiptCheckUnavailable,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -8052,17 +8052,21 @@ pub mod hook_receipts {
         pub(crate) fn read_direct_replay(
             directory: &Path,
             reference: &str,
-        ) -> Option<RecordDeliveryReceiptRequest> {
-            let reference = azami_formation::ShortReference::parse(reference)?;
+        ) -> io::Result<Option<RecordDeliveryReceiptRequest>> {
+            let reference = azami_formation::ShortReference::parse(reference)
+                .ok_or(io::ErrorKind::InvalidInput)?;
             let key = directory.join(hashed_path(&format!("hook-turn-started:{reference}")));
             let uid = local_uid();
-            [LATE_RECEIPT_EXTENSION, RECEIPT_EXTENSION]
-                .into_iter()
-                .find_map(|extension| {
-                    Self::read_record(&key.with_extension(extension), uid)
-                        .ok()
-                        .filter(|request| request.require_input_admission)
-                })
+            let mut unreadable = None;
+            for extension in [LATE_RECEIPT_EXTENSION, RECEIPT_EXTENSION] {
+                match Self::read_record(&key.with_extension(extension), uid) {
+                    Ok(request) if request.require_input_admission => return Ok(Some(request)),
+                    Ok(_) => {}
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                    Err(error) => unreadable = Some(error),
+                }
+            }
+            unreadable.map_or(Ok(None), Err)
         }
 
         fn read_record(path: &Path, uid: u32) -> io::Result<RecordDeliveryReceiptRequest> {
@@ -9027,10 +9031,14 @@ pub mod hook_receipts {
 
             let directory = ReceiptStore::replay_directory(root.path(), origin, node).unwrap();
             assert_eq!(
-                ReceiptStore::read_direct_replay(&directory, reference),
+                ReceiptStore::read_direct_replay(&directory, reference).unwrap(),
                 Some(receipt.clone())
             );
-            assert!(ReceiptStore::read_direct_replay(&directory, "1234abce").is_none());
+            assert!(
+                ReceiptStore::read_direct_replay(&directory, "1234abce")
+                    .unwrap()
+                    .is_none()
+            );
             assert!(ReceiptStore::replay_directory(root.path(), origin, "other-node").is_none());
             assert_eq!(owner.load().unwrap(), std::slice::from_ref(&receipt));
 
@@ -9038,7 +9046,7 @@ pub mod hook_receipts {
                 .join(hashed_path(&receipt.command_id))
                 .with_extension(LATE_RECEIPT_EXTENSION);
             fs::write(&path, b"corrupt").unwrap();
-            assert!(ReceiptStore::read_direct_replay(&directory, reference).is_none());
+            assert!(ReceiptStore::read_direct_replay(&directory, reference).is_err());
             assert_eq!(fs::read(path).unwrap(), b"corrupt");
         }
 
