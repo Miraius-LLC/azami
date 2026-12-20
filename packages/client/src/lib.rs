@@ -3464,12 +3464,15 @@ impl OriginTransport {
         .with_root_certificates(roots)
         .with_no_client_auth();
         // All requests originate from the validated URI, and redirects never reach the connector.
+        let mut tcp = HttpConnector::new();
+        tcp.enforce_http(false);
+        tcp.set_nodelay(true);
         let connector = HttpsConnectorBuilder::new()
             .with_tls_config(tls)
             .https_or_http()
             .enable_http1()
             .enable_http2()
-            .build();
+            .wrap_connector(tcp);
         let mut builder = HyperClient::builder(TokioExecutor::new());
         builder.retry_canceled_requests(false);
         Ok(Self {
