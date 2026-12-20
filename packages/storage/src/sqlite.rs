@@ -872,6 +872,18 @@ async fn sqlite_applies_team_naming_migration_on_an_existing_ledger() {
         .unwrap();
     assert_eq!(digest, [37; 32]);
     assert_eq!(history().await.unwrap(), expected);
+    let through_names = Migrator {
+        migrations: MIGRATIONS
+            .iter()
+            .filter(|migration| migration.version <= 19)
+            .cloned()
+            .collect::<Vec<_>>()
+            .into(),
+        ..Migrator::DEFAULT
+    };
+    migrate_with(&pool, &through_names, startup_deadline())
+        .await
+        .unwrap();
     let names = MIGRATIONS
         .iter()
         .find(|migration| migration.version == 19)
@@ -912,4 +924,16 @@ async fn sqlite_applies_team_naming_migration_on_an_existing_ledger() {
     .await
     .unwrap();
     assert_eq!(name, None);
+    assert_eq!(
+        migrate(&pool, startup_deadline()).await,
+        Err(MigrationFailure::RequiresMigration)
+    );
+    assert_eq!(history().await.unwrap(), expected);
+    migrate(&pool, None).await.unwrap();
+    let direct = MIGRATIONS
+        .iter()
+        .find(|migration| migration.version == 20)
+        .unwrap();
+    expected.push((20, direct.checksum.to_vec()));
+    assert_eq!(history().await.unwrap(), expected);
 }
