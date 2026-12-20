@@ -2582,6 +2582,7 @@ async fn previous_cli_accepts_existing_role_commit_without_a_seat_receipt() {
                 node_id: "historical-node".into(),
                 pane_id: "historical-pane".into(),
                 session_id: "historical-session".into(),
+                window_id: None,
             },
         };
         let revision = lifecycle

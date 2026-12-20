@@ -1477,7 +1477,6 @@ impl azami_plugin::WorkerHost for ReplacementFixtureHost {
             azami_plugin::ObservationSubscription {
                 initial: azami_plugin::ObservationSnapshot {
                     panes: vec![azami_plugin::PaneObservation {
-                        window_id: None,
                         target: azami_plugin::TargetId("pane".into()),
                         window_id: None,
                         label: None,
