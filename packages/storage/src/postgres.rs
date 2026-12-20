@@ -1,3 +1,4 @@
+use crate::writer_diagnostics::{WriterDiagnostics, writer_entry};
 use crate::{ConnectionFailure, MigrationFailure, compatibility};
 use sha2::{Digest as _, Sha256};
 use sqlx::migrate::{Migrate, Migrator};
@@ -499,18 +500,38 @@ pub(super) async fn lock_ledger_writer(connection: &mut PgConnection) -> Result<
     Ok(())
 }
 
-pub(super) async fn migrate(
+pub(super) async fn migrate_diagnosed(
     pool: &PgPool,
     deadline: Option<Instant>,
+    diagnostics: &WriterDiagnostics,
 ) -> Result<(), MigrationFailure> {
-    let first = migrate_with(pool, &BASELINE_MIGRATIONS, deadline).await;
-    compatibility::reconcile_commit(first, migrate_with(pool, &BASELINE_MIGRATIONS, deadline)).await
+    let first = migrate_with_diagnostics(pool, &BASELINE_MIGRATIONS, deadline, diagnostics).await;
+    compatibility::reconcile_commit(
+        first,
+        migrate_with_diagnostics(pool, &BASELINE_MIGRATIONS, deadline, diagnostics),
+    )
+    .await
 }
 
+#[cfg(test)]
+async fn migrate(pool: &PgPool, deadline: Option<Instant>) -> Result<(), MigrationFailure> {
+    migrate_diagnosed(pool, deadline, &WriterDiagnostics::default()).await
+}
+
+#[cfg(test)]
 pub(crate) async fn migrate_with(
     pool: &PgPool,
     migrations: &Migrator,
     deadline: Option<Instant>,
+) -> Result<(), MigrationFailure> {
+    migrate_with_diagnostics(pool, migrations, deadline, &WriterDiagnostics::default()).await
+}
+
+async fn migrate_with_diagnostics(
+    pool: &PgPool,
+    migrations: &Migrator,
+    deadline: Option<Instant>,
+    diagnostics: &WriterDiagnostics,
 ) -> Result<(), MigrationFailure> {
     let failed = |error| compatibility::database_failure(deadline, &error, MigrationFailure::Apply);
     let mut connection =
@@ -541,10 +562,15 @@ pub(crate) async fn migrate_with(
     let mut transaction =
         compatibility::within_startup(deadline, async { connection.begin().await.map_err(failed) })
             .await?;
+    let mut writer = None;
     let result = compatibility::within_startup(deadline, async {
         set_migration_timeouts(&mut transaction, deadline, true).await?;
         // Match the runtime writer lock while changing the ledger schema.
-        lock_ledger_writer(&mut transaction).await.map_err(failed)?;
+        let ((), hold) = diagnostics
+            .acquire(writer_entry!(), lock_ledger_writer(&mut transaction))
+            .await
+            .map_err(failed)?;
+        writer = Some(hold);
         validate_and_apply(&mut transaction, migrations, deadline).await?;
         if deadline.is_some() {
             // The startup estimate limits the work before COMMIT. Await
@@ -567,13 +593,20 @@ pub(crate) async fn migrate_with(
         }
     });
     if let Err(failure) = result {
-        transaction.rollback().await.map_err(failed)?;
+        let rollback = transaction.rollback();
+        match writer {
+            Some(writer) => writer.complete(false, rollback).await,
+            None => rollback.await,
+        }
+        .map_err(failed)?;
         return Err(failure);
     }
-    transaction
-        .commit()
-        .await
-        .map_err(|error| compatibility::commit_failure(deadline, &error))?;
+    let commit = transaction.commit();
+    match writer {
+        Some(writer) => writer.complete(true, commit).await,
+        None => commit.await,
+    }
+    .map_err(|error| compatibility::commit_failure(deadline, &error))?;
     connection
         .unlock()
         .await

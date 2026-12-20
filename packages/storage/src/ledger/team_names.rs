@@ -136,7 +136,7 @@ impl Storage {
         if request.command_id.trim().is_empty() {
             return Err(LedgerError::InvalidCommand);
         }
-        let mut tx = self.begin_ledger_write().await?;
+        let mut tx = crate::ledger::ledger_write!(self).await?;
         let confirm_live = || {
             confirm_live()?;
             if let Some(admission) = &admission {

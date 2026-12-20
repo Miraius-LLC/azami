@@ -174,7 +174,7 @@ impl Storage {
         if targets.is_empty() {
             return Ok(Vec::new());
         }
-        let mut tx = self.begin_ledger_write().await?;
+        let mut tx = crate::ledger::ledger_write!(self).await?;
         let result = async {
             let now = database_time_ms(&mut tx).await?;
             let expires = now
@@ -352,7 +352,7 @@ impl Storage {
                 request.previous_placement.into(),
             ),
         };
-        let mut tx = self.begin_ledger_write().await?;
+        let mut tx = crate::ledger::ledger_write!(self).await?;
         let result = async {
             if let RebindAuthority::Coordinator {
                 admission: Some(admission),

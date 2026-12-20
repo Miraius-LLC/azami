@@ -180,7 +180,7 @@ before restarting the Server. Workers that have not advertised coordinator
 guide support still receive ordinary Deliveries. The Picker shows the
 manual skill command when the guide is unavailable.
 
-The [migration verification record](https://github.com/Miraius-LLC/azami/blob/77e45d7dbdaa5d049b5de35cdb2e7162a142b999/docs/operations/server.md#rehearse-coordinator-guide-migrations)
+The [migration verification record](https://github.com/Miraius-LLC/azami/blob/81a3aa72b8736e1f9409259e75e1fa386f02f11e/docs/operations/server.md#rehearse-coordinator-guide-migrations)
 covers one run on each backend. Both preserved existing Events, command
 results, and notices; SQLite also passed integrity and foreign-key checks.
 An older server that rejects the migrated Ledger needs a verified
@@ -308,6 +308,25 @@ Formation CLI. Start with `azami server start --config server.toml`, then run
 `azami server check-ready --config server.toml` on the server host.
 If the log requests an explicit migration, follow the backup and
 migration steps above.
+
+### Diagnose a slow Ledger writer
+
+The Server logs `ledger_writer_slow` for acquisition waits and holds of at least one second on SQLite and PostgreSQL. Compare `entry`, `phase` and `elapsed_ms` across records using `timestamp_unix_ms`, the time the interval ended.
+An acknowledged hold ends with `commit` or `rollback`. When `elapsed_lower_bound` is true, the Server could not observe that boundary. The diagnostic omits database values and can be dropped if the log queue is full.
+
+For each record, the observed interval runs from approximately
+`timestamp_unix_ms - elapsed_ms` through `timestamp_unix_ms`.
+A system clock adjustment during the interval can shift the start.
+A `hold` from 10,000 to 11,500 ms overlaps an `acquire` from 10,200
+to 11,550 ms, so the hold's `entry` is a candidate for that wait.
+Compare records from the same Ledger. Successive short holds,
+holds without an observed end, and missing records can leave the
+holder unknown. Confirmed timestamps reflect when the Server received
+the database response.
+The timers cover SQLite `BEGIN IMMEDIATE` and PostgreSQL's transaction
+advisory lock. Pool checkout, PostgreSQL's migration session lock,
+and implicit writes such as a Worker display-name update are outside
+these timers.
 
 ## Configuration files
 

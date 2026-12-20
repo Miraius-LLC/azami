@@ -140,7 +140,7 @@ impl Storage {
         exited: impl FnOnce(&SeatBinding) -> Result<ExitedLaunch, LedgerError> + Send,
         confirm_actor: impl FnOnce(&str) -> Result<(), LedgerError> + Send,
     ) -> Result<Option<RestartReservation>, LedgerError> {
-        let mut tx = self.begin_ledger_write().await?;
+        let mut tx = crate::ledger::ledger_write!(self).await?;
         let result = async {
             crate::workers::require_worker(&mut tx, &binding.node_id, credential.0, credential.1).await?;
             let (run, rows) = load_run(&mut tx, team).await?;
@@ -249,7 +249,7 @@ impl Storage {
         if !read.finish(pending).await? {
             return Ok(None);
         }
-        let mut tx = self.begin_ledger_write().await?;
+        let mut tx = crate::ledger::ledger_write!(self).await?;
         let result = async {
             crate::workers::require_worker(&mut tx, node, credential.0, credential.1).await?;
             let Some(mut candidate) = in_ledger!(tx.connection(), |db| {
@@ -307,7 +307,7 @@ impl Storage {
         (replacement, native_uuid): (&SeatBinding, &str),
         confirm: impl FnOnce(SeatBinding) -> F + Send,
     ) -> Result<RestartReservation, LedgerError> {
-        let mut tx = self.begin_ledger_write().await?;
+        let mut tx = crate::ledger::ledger_write!(self).await?;
         let result = async {
             crate::workers::require_worker(&mut tx, node, credential.0, credential.1).await?;
             let mut saved = by_command(&mut tx, command)
@@ -413,7 +413,7 @@ impl Storage {
         known_no_start: bool,
         confirm_parent: impl FnOnce() -> bool + Send,
     ) -> Result<RestartReservation, LedgerError> {
-        let mut tx = self.begin_ledger_write().await?;
+        let mut tx = crate::ledger::ledger_write!(self).await?;
         let result = async {
             crate::workers::require_worker(&mut tx, node, credential.0, credential.1).await?;
             let mut saved = by_command(&mut tx, command)

@@ -672,7 +672,7 @@ impl Storage {
         + Send,
         issue: impl FnOnce(crate::MemberPlacement, V, String, bool) -> Result<T, E> + Send,
     ) -> Result<Result<T, E>, MessageError> {
-        let mut tx = self.begin_ledger_write().await?;
+        let mut tx = crate::ledger::ledger_write!(self).await?;
         let result = async {
             let mut owners = std::collections::HashMap::new();
             let placements = if matches!(
@@ -765,7 +765,7 @@ impl Storage {
         address: impl Into<MessageDestination> + Send,
         body_sha256: [u8; 32],
     ) -> Result<MessagePreparation, MessageError> {
-        let mut tx = self.begin_ledger_write().await?;
+        let mut tx = crate::ledger::ledger_write!(self).await?;
         let result = async {
             let (team, history, actor) = source(&mut tx.0, scope).await?;
             let prepared = reserve_message(
@@ -811,7 +811,7 @@ impl Storage {
         consume: impl FnOnce() -> Result<(), LedgerError> + Send,
     ) -> Result<MessageWriteReceipt, MessageError> {
         let body = body.as_ref();
-        let mut tx = self.begin_ledger_write().await?;
+        let mut tx = crate::ledger::ledger_write!(self).await?;
         let result = async {
             let (team, history, actor) = source(&mut tx.0, scope).await?;
             consume()?;
@@ -1000,7 +1000,7 @@ impl Storage {
         scope: MessageScope<'_>,
         command: &str,
     ) -> Result<(), MessageError> {
-        let mut tx = self.begin_ledger_write().await?;
+        let mut tx = crate::ledger::ledger_write!(self).await?;
         let result = async {
             let (_, _, actor) = source(&mut tx.0, scope).await?;
             if let Some(row) = preparation(&mut tx.0, command).await?
@@ -1471,7 +1471,7 @@ impl Storage {
     /// # Errors
     /// Returns a storage error, leaving the batch available for a later sweep.
     pub async fn sweep_messages(&self) -> Result<(u64, u64), MessageError> {
-        let mut tx = self.begin_ledger_write().await?;
+        let mut tx = crate::ledger::ledger_write!(self).await?;
         let result = async {
             let now = database_time_ms(&mut tx).await?;
             message_notices::sweep(&mut tx, now).await?;

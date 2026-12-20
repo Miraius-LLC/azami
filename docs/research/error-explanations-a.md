@@ -79,8 +79,8 @@ each table gives possible distinctions for a future change.
   revoke render a registration result. Hooks install renders updated or
   already configured paths, with structured settings in JSON.
   [Input validation](../../apps/azami/src/main.rs#L1869),
-  [join input](https://github.com/Miraius-LLC/azami/blob/10e93e2c5ef74e324609571848731fc730717f87/apps/azami/src/worker_pairing.rs#L141),
-  [join result](https://github.com/Miraius-LLC/azami/blob/10e93e2c5ef74e324609571848731fc730717f87/apps/azami/src/worker_pairing.rs#L120),
+  [join input](https://github.com/Miraius-LLC/azami/blob/e8b5e7650aaae966eaf3e10f8eb773ba60b3326c/apps/azami/src/worker_pairing.rs#L141),
+  [join result](https://github.com/Miraius-LLC/azami/blob/e8b5e7650aaae966eaf3e10f8eb773ba60b3326c/apps/azami/src/worker_pairing.rs#L120),
   [revoke result](../../apps/azami/src/main.rs#L1527),
   [hooks install](../../apps/azami/src/main.rs#L764),
   [hook rendering](../../apps/cli/src/hook_settings.rs#L446).
