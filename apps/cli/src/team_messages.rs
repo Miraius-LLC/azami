@@ -443,6 +443,7 @@ mod tests {
             assert!(!help.contains("review-1"));
             assert!(help.contains("team_id"));
             assert!(help.contains("message write run:target"));
+            assert!(help.contains("message write member lead"));
             let read_help = command
                 .find_subcommand_mut("message")
                 .unwrap()
@@ -453,11 +454,13 @@ mod tests {
             assert!(read_help.contains("message write run:original-source"));
             if language == Language::Japanese {
                 assert!(help.contains("宛先の Team 名か ID"));
+                assert!(help.contains("正確な役名または Member ID"));
                 assert!(help.contains("新規送信では --command-id を外してください"));
                 assert!(read_help.contains("完全な Message ID"));
             } else {
                 assert!(help.contains("Look up an earlier write using its original Command ID"));
                 assert!(help.contains("Choose a recipient Team name or ID"));
+                assert!(help.contains("exact Role or Member ID"));
                 assert!(read_help.contains("Read one full Message ID or eight hex digits"));
             }
             let team_help = command
