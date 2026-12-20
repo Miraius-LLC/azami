@@ -69,12 +69,14 @@ impl Popup {
             .env_remove("AZAMI_SERVER_URL")
             .env_remove(azami_config::CLIENT_TOKEN_ENV)
             .env("HERDR_PANE_ID", "not-the-launching-window")
-            .env("HERDR_SOCKET_PATH", socket.with_extension("unused"))
+            .env("HERDR_SOCKET_PATH", socket)
+            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
             .env(azami_config::WORKER_PROVIDER_SOCKET_ENV, socket)
             .env(
                 "HERDR_PLUGIN_CONTEXT_JSON",
                 serde_json::json!({
                     "focused_pane_id": "lead-pane",
+                    "workspace_id": "work",
                     "focused_pane_cwd": fixture.directory.0,
                 })
                 .to_string(),
@@ -111,8 +113,11 @@ impl Popup {
                 tv_nsec: remaining.subsec_nanos().into(),
             };
             let mut fds = [PollFd::new(&self.terminal, PollFlags::IN)];
-            if poll(&mut fds, Some(&timeout)).unwrap() == 0 {
-                continue;
+            match poll(&mut fds, Some(&timeout)) {
+                Ok(0) | Err(rustix::io::Errno::INTR) => continue,
+                result => {
+                    result.unwrap();
+                }
             }
             let count = self.terminal.read(&mut buffer).unwrap_or_else(|error| {
                 panic!(
@@ -438,6 +443,17 @@ pub(super) async fn exercise(
     let seat = &contexts[0]["result"]["member_overview"]["members"][0];
     assert_eq!(seat["role_id"], "lead");
     assert_eq!(seat["seat"]["pane_id"], pane);
+    let mut seated = Popup::open(fixture, socket, language);
+    let expected = if ja { "チーム demo" } else { "Team demo" };
+    let frame = tokio::task::block_in_place(|| seated.frame(expected));
+    assert!(
+        frame.contains("demo  ·  lead") && frame.contains("lead desk"),
+        "{frame}"
+    );
+    assert!(
+        !frame.contains("node_id") && !frame.contains("lead-pane"),
+        "{frame}"
+    );
     let guide = from_coordinator(&["skills", "show", "coordinator"])
         .await
         .unwrap();
@@ -484,12 +500,14 @@ pub(super) async fn exercise_short(fixture: &ServerFixture, socket: &Path, opera
         ),
     ] {
         let mut popup = Popup::open(fixture, socket, language);
-        let draft = tokio::task::block_in_place(|| popup.frame(ready));
-        assert!(draft.contains(if language == "ja" {
-            "←→ 役割を割り当て"
-        } else {
-            "←→ assign role"
-        }));
+        let draft = tokio::task::block_in_place(|| {
+            popup.frame(if language == "ja" {
+                "←→ 役割を割り当て"
+            } else {
+                "←→ assign role"
+            })
+        });
+        assert!(draft.contains(ready));
         popup.press(b"ndemo\r\x1b[C\r");
         let vacant = tokio::task::block_in_place(|| popup.frame(confirm));
         assert!(vacant.contains(if language == "ja" {

@@ -13,6 +13,9 @@ use azami_plugin::TargetId;
 
 pub(super) struct Enrolled {
     client: Client,
+    node: Option<String>,
+    host: azami_plugin_herdr::HerdrWorkerHost,
+    budget: std::time::Duration,
     pane: String,
     session: String,
 }
@@ -31,13 +34,19 @@ impl Enrolled {
     pub(super) async fn connect(pane: String) -> Result<Self, Failure> {
         let configuration = MemberConfiguration::for_pane(TargetId(pane))?;
         let settings = configuration.resolve()?;
-        let (_, binding) = configured_member_binding(&configuration, &settings, &mut None).await?;
+        let (host, binding) =
+            configured_member_binding(&configuration, &settings, &mut None).await?;
         let client = enrolled_worker_client(
             &binding.origin,
             settings.non_replayable_unary_deadline_ms().get(),
         )?;
         Ok(Self {
             client,
+            node: None,
+            host,
+            budget: std::time::Duration::from_millis(
+                settings.non_replayable_unary_deadline_ms().get(),
+            ),
             pane: binding.pane.0,
             session: binding.session.0,
         })
@@ -49,8 +58,37 @@ impl Enrolled {
         read_enrolled_panes(&self.client, &source).await
     }
 
+    pub(super) async fn read_node(&mut self) {
+        self.node = self
+            .client
+            .inspect_worker_enrollment()
+            .await
+            .ok()
+            .map(|info| info.node_id);
+    }
+
+    pub(super) fn node(&self) -> Option<&str> {
+        self.node.as_deref()
+    }
+
+    pub(super) async fn seats(
+        &self,
+    ) -> Result<Vec<azami_client::DiscoveredMemberSeat>, azami_worker::MemberCredentialExchangeError>
+    {
+        azami_worker::discover_member_seats(
+            &self.host,
+            &self.client,
+            &TargetId(self.pane.clone()),
+            &azami_plugin::SessionId(self.session.clone()),
+            self.budget,
+        )
+        .await
+    }
+
     pub(super) fn is_source(&self, binding: &super::Binding) -> bool {
-        binding.pane == self.pane && binding.session == self.session
+        self.node() == Some(binding.node.as_str())
+            && binding.pane == self.pane
+            && binding.session == self.session
     }
 
     pub(super) async fn confirm(

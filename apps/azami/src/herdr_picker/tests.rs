@@ -111,7 +111,7 @@ fn frame(popup: &Popup) -> String {
 }
 
 #[test]
-fn list_and_review_distinguish_duplicate_pane_labels_across_nodes() {
+fn list_hides_identifiers_and_review_distinguishes_duplicate_pane_labels() {
     let mut popup = popup();
     let mut first = pane(
         "pane-01",
@@ -148,8 +148,10 @@ fn list_and_review_distinguish_duplicate_pane_labels_across_nodes() {
     popup.draft.cycle(&popup.panes, false);
     let list = frame(&popup);
     assert!(list.contains("Editor"));
-    assert!(list.contains("#1  node-east / pane-01"));
-    assert!(list.contains("#2  node-west / pane-01"));
+    assert_eq!(list.matches("Editor").count(), 2);
+    assert!(
+        !list.contains("node-east") && !list.contains("node-west") && !list.contains("pane-01")
+    );
     popup.begin_review();
     let review = frame(&popup);
     assert!(review.contains("Lead  →  Editor") && review.contains("Verify  →  Editor"));
@@ -460,8 +462,8 @@ async fn specific_pane_failures_replace_the_generic_empty_message() {
     for (key, expected) in [
         ("herdr-picker-create-connection", "azami worker status"),
         (
-            "herdr-picker-source-occupied",
-            "The launching window already has a seat.",
+            "herdr-picker-source-unavailable",
+            "This window is unavailable for Team creation.",
         ),
     ] {
         popup.pane_message = Some(key);
@@ -512,4 +514,54 @@ fn settings_prefers_one_line_mark_when_the_full_mark_would_hide_help() {
     assert!(!narrow.contains('⢹'), "{narrow}");
     assert!(narrow.contains("Open without a binding"), "{narrow}");
     assert!(narrow.contains("To add a shortcut"), "{narrow}");
+}
+
+#[tokio::test]
+async fn switching_place_hides_other_windows_and_never_joins_a_remote_pane_to_a_local_row() {
+    let mut popup = popup();
+    let mut remote = pane(
+        "Planning",
+        ObservationFreshness::Current,
+        Some("remote-session"),
+    );
+    remote.node_id = "remote-node".into();
+    let mut observed = observations(ReadPickerViewResponse {
+        panes: vec![remote],
+        ..Default::default()
+    });
+    observed[0].label = "Remote planning".into();
+    popup.panes = place_windows(
+        vec![
+            PickerWindow {
+                id: "Planning".into(),
+                name: "Local planning".into(),
+                group: "Planning tab".into(),
+                group_id: "tab-1".into(),
+                nearby: true,
+                activity: Activity::Idle,
+            },
+            PickerWindow {
+                id: "Foreign".into(),
+                name: "Other repo".into(),
+                group: "Build tab".into(),
+                group_id: "tab-2".into(),
+                nearby: false,
+                activity: Activity::Blocked,
+            },
+        ],
+        observed,
+        Some("fixture-node"),
+        Some("Planning"),
+    );
+    popup.focus_place();
+    let nearby = frame(&popup);
+    assert!(nearby.contains("Planning tab") && nearby.contains("idle  ·  Local planning"));
+    assert!(!nearby.contains("Remote planning") && !nearby.contains("Other repo"));
+    assert!(popup.panes[popup.draft.focus].binding.is_none());
+    popup.key(KeyCode::Char('L')).await;
+    assert!(frame(&popup).contains("blocked  ·  Other repo"));
+    assert!(!frame(&popup).contains("Local planning"));
+    popup.key(KeyCode::Char('L')).await;
+    assert!(frame(&popup).contains("Remote planning"));
+    assert!(popup.panes[popup.draft.focus].binding.is_some());
 }

@@ -165,6 +165,10 @@ pub struct HerdrWorkerHost {
 }
 
 impl HerdrWorkerHost {
+    pub(crate) fn socket(&self) -> &Path {
+        &self.socket
+    }
+
     /// Resolve one selected target for a Member command.
     ///
     /// # Errors

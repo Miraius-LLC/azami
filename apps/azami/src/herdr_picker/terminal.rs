@@ -5,6 +5,7 @@ use std::{
 
 use azami_cli::Language;
 use azami_i18n::Catalog;
+use azami_plugin_herdr::picker::Activity;
 use crossterm::{
     cursor::MoveTo,
     event::{self, Event, KeyEventKind, KeyModifiers},
@@ -175,13 +176,32 @@ pub(super) fn draw(
         }
     }
     queue!(output, ResetColor)?;
+    let draft_controls = (popup.tab == Tab::Picker
+        && popup.edit.is_none()
+        && popup.review.is_none()
+        && popup.outcome.is_none())
+    .then(|| {
+        t(if popup.seats.is_empty() {
+            "herdr-picker-draft-help"
+        } else {
+            "herdr-picker-seated-help"
+        })
+    });
+    let control_rows = draft_controls.as_deref().map_or(2, |help| {
+        wrap(help, available)
+            .len()
+            .min(usize::from(height.saturating_sub(6)))
+            .max(2)
+    });
+    let controls_start = height.saturating_sub(control_rows as u16 + 1);
     let body_height = if popup.tab == Tab::Settings {
         usize::from(height.saturating_sub(7 + extra))
     } else {
-        body_height(height, extra)
+        body_height(height, extra).saturating_sub(control_rows - 2)
     };
+    let mut colors = Vec::new();
     let (content, controls) = match popup.tab {
-        Tab::Picker => picker(popup, &t, body_height),
+        Tab::Picker => picker(popup, &t, body_height, &mut colors),
         Tab::Teams => teams(popup, &t, body_height),
         Tab::Settings => (
             settings_lines.unwrap_or_default(),
@@ -190,11 +210,12 @@ pub(super) fn draw(
     };
     for (index, line) in content.into_iter().take(body_height).enumerate() {
         let text = clip(&line, available);
-        queue!(
-            output,
-            MoveTo(margin, 4 + extra + index as u16),
-            Print(text)
-        )?;
+        queue!(output, MoveTo(margin, 4 + extra + index as u16))?;
+        if let Some((_, color)) = colors.iter().find(|(row, _)| *row == index) {
+            queue!(output, SetForegroundColor(*color), Print(text), ResetColor)?;
+        } else {
+            queue!(output, Print(text))?;
+        }
     }
     let pane_message = if popup.tab == Tab::Picker {
         match &popup.outcome {
@@ -210,17 +231,21 @@ pub(super) fn draw(
         for (row, text) in lines.iter().take(3).enumerate() {
             queue!(
                 output,
-                MoveTo(margin, height.saturating_sub(6) + row as u16),
+                MoveTo(margin, controls_start.saturating_sub(3) + row as u16),
                 SetForegroundColor(Color::Yellow),
                 Print(text),
                 ResetColor
             )?;
         }
     }
-    for (row, text) in wrap(&controls, available).iter().take(2).enumerate() {
+    for (row, text) in wrap(&controls, available)
+        .iter()
+        .take(control_rows)
+        .enumerate()
+    {
         queue!(
             output,
-            MoveTo(margin, height - 3 + row as u16),
+            MoveTo(margin, controls_start + row as u16),
             SetForegroundColor(Color::Grey),
             Print(text),
             ResetColor
@@ -246,7 +271,12 @@ fn pane_identity(index: Option<usize>, node: &str, pane: &str) -> String {
     format!("    {row}{} / {}", compact(node), compact(pane))
 }
 
-fn picker(popup: &Popup, t: &impl Fn(&str) -> String, height: usize) -> (Vec<String>, String) {
+fn picker(
+    popup: &Popup,
+    t: &impl Fn(&str) -> String,
+    height: usize,
+    colors: &mut Vec<(usize, Color)>,
+) -> (Vec<String>, String) {
     if let Some(outcome) = &popup.outcome {
         return match outcome {
             Outcome::Created { result, .. } => (
@@ -325,107 +355,176 @@ fn picker(popup: &Popup, t: &impl Fn(&str) -> String, height: usize) -> (Vec<Str
         .as_ref()
         .map_or(path, |directory| path.trim_prefix(directory))
         .to_string_lossy();
-    let mut lines = vec![
-        format!(
-            "{}  {}",
-            t("herdr-picker-file"),
-            if popup.draft.path.is_empty() {
-                "—"
-            } else {
-                &displayed_path
-            }
-        ),
-        format!(
-            "{}  {}",
-            t("herdr-picker-name"),
-            if popup.draft.name.is_empty() {
-                "—"
-            } else {
-                &popup.draft.name
-            }
-        ),
-    ];
-    if let Some(formation) = &popup.draft.formation {
-        let roles: Vec<_> = formation
-            .roles
-            .iter()
-            .map(|role| {
-                if role.id == formation.coordinator {
-                    format!("{} ({})", role.id.0, t("herdr-picker-coordinator"))
+    let mut lines = vec![t(popup.place.key())];
+    if popup.seats.is_empty() {
+        if height >= 3 {
+            lines.push(format!(
+                "{}  {}",
+                t("herdr-picker-file"),
+                if popup.draft.path.is_empty() {
+                    "—"
                 } else {
-                    role.id.0.clone()
+                    &displayed_path
                 }
-            })
-            .collect();
-        lines.push(format!(
-            "{}  {}",
-            t("herdr-picker-roles"),
-            roles.join(" · ")
-        ));
+            ));
+        }
+        if height >= 4 {
+            lines.push(format!(
+                "{}  {}",
+                t("herdr-picker-name"),
+                if popup.draft.name.is_empty() {
+                    "—"
+                } else {
+                    &popup.draft.name
+                }
+            ));
+        }
+        if height >= 10
+            && let Some(formation) = &popup.draft.formation
+        {
+            let roles = formation
+                .roles
+                .iter()
+                .map(|role| {
+                    if role.id == formation.coordinator {
+                        format!("{} ({})", role.id.0, t("herdr-picker-coordinator"))
+                    } else {
+                        role.id.0.clone()
+                    }
+                })
+                .collect::<Vec<_>>();
+            lines.push(format!(
+                "{}  {}",
+                t("herdr-picker-roles"),
+                roles.join(" · ")
+            ));
+        }
+    } else {
+        lines.extend(popup.seats.iter().map(|seat| {
+            format!(
+                "{} {}  ·  {}",
+                t("herdr-picker-seat-team"),
+                seat.team_name.as_deref().unwrap_or("—"),
+                seat.role,
+            )
+        }));
     }
-    if popup.enrolled.is_some() && popup.pane_message.is_none() {
-        lines.push(t("herdr-picker-source-hint"));
-    } else if let Some(workspace) = &popup.workspace {
-        lines.push(format!("{}  {}", t("herdr-picker-workspace"), workspace));
-    }
-    lines.push(String::new());
-    if popup.panes.is_empty() && popup.pane_message.is_none() {
-        lines.push(t("herdr-picker-no-panes"));
-    }
-    let limit = height.saturating_sub(lines.len()).saturating_sub(1) / 2;
-    let start = popup.draft.focus.saturating_sub(limit.saturating_sub(1));
-    for (index, pane) in popup.panes.iter().enumerate().skip(start).take(limit) {
-        let state = match pane.state {
-            PaneState::Ready => "herdr-picker-ready",
-            PaneState::Pending => "herdr-picker-identity-pending",
-            PaneState::Stale => "herdr-picker-stale",
-            PaneState::Unavailable => "herdr-picker-unavailable",
-        };
-        let role = pane
-            .binding
-            .as_ref()
-            .and_then(|binding| popup.draft.choice(binding))
-            .and_then(|role| popup.draft.formation.as_ref()?.roles.get(role));
-        let role = role.map_or_else(|| t("herdr-picker-unassigned"), |role| role.id.0.clone());
-        let name = if pane.label.is_empty() {
-            "—"
-        } else {
-            &pane.label
-        };
-        let source = popup.enrolled.as_ref().is_some_and(|enrolled| {
-            pane.binding
+
+    let visible: Vec<_> = popup.visible().collect();
+    if visible.is_empty() {
+        if popup.pane_message.is_none() {
+            lines.push(t("herdr-picker-no-panes"));
+        }
+    } else {
+        let limit = height.saturating_sub(lines.len());
+        let focus = visible
+            .iter()
+            .position(|(index, _)| *index == popup.draft.focus)
+            .unwrap_or_default();
+        let mut start = focus;
+        let mut needed = 1 + usize::from(visible[focus].1.group.is_some());
+        while start > 0 {
+            let extra = 1 + usize::from(
+                visible[start - 1].1.group.as_ref().map(|(id, _)| id)
+                    != visible[start].1.group.as_ref().map(|(id, _)| id),
+            );
+            if needed + extra > limit {
+                break;
+            }
+            needed += extra;
+            start -= 1;
+        }
+        let mut group = None;
+        for &(index, pane) in &visible[start..] {
+            if lines.len() >= height {
+                break;
+            }
+            if let Some((id, name)) = &pane.group
+                && group != Some(id)
+            {
+                if height - lines.len() > 1 {
+                    lines.push(if name.is_empty() {
+                        t("herdr-picker-untitled-tab")
+                    } else {
+                        plain(name)
+                    });
+                }
+                group = Some(id);
+            }
+            let (activity, color) = match pane.activity {
+                Activity::Idle => ("herdr-picker-activity-idle", Color::Green),
+                Activity::Working => ("herdr-picker-activity-working", Color::Blue),
+                Activity::Blocked => ("herdr-picker-activity-blocked", Color::Yellow),
+                Activity::Unknown => ("herdr-picker-activity-unknown", Color::Grey),
+            };
+            let state = match pane.state {
+                PaneState::Ready => "herdr-picker-ready",
+                PaneState::Pending => "herdr-picker-identity-pending",
+                PaneState::Stale => "herdr-picker-stale",
+                PaneState::Unavailable => "herdr-picker-unavailable",
+            };
+            let role = pane
+                .binding
                 .as_ref()
-                .is_some_and(|binding| enrolled.is_source(binding))
-        });
-        lines.push(format!(
-            "{} {}. {}  ·  {}  ·  {}",
-            if index == popup.draft.focus {
-                "›"
+                .and_then(|binding| popup.draft.choice(binding))
+                .and_then(|role| popup.draft.formation.as_ref()?.roles.get(role));
+            let seat = if let Some(role) = role {
+                role.id.0.clone()
+            } else if pane.source && !popup.seats.is_empty() {
+                popup
+                    .seats
+                    .iter()
+                    .map(|seat| seat.role.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
             } else {
-                " "
-            },
-            index + 1,
-            name,
-            t(if source {
-                "herdr-picker-source-pane"
+                t(state)
+            };
+            let name = if pane.label.is_empty() {
+                "—".to_owned()
             } else {
-                state
-            }),
-            role
-        ));
-        lines.push(pane_identity(Some(index), &pane.node, &pane.id));
+                plain(&pane.label)
+            };
+            colors.push((lines.len(), color));
+            lines.push(format!(
+                "{} {}  ·  {}{}  ·  {}",
+                if index == popup.draft.focus {
+                    "›"
+                } else {
+                    " "
+                },
+                t(activity),
+                name,
+                if pane.source {
+                    format!(" ({})", t("herdr-picker-source-pane"))
+                } else {
+                    String::new()
+                },
+                seat,
+            ));
+        }
     }
     if popup.pane_message.is_none()
+        && lines.len() < height
         && let Some(pane) = popup.panes.get(popup.draft.focus)
     {
         match pane.state {
             PaneState::Pending => lines.push(t("herdr-picker-pending-help")),
             PaneState::Stale => lines.push(t("herdr-picker-stale-help")),
-            PaneState::Unavailable => lines.push(t("herdr-picker-unavailable-help")),
-            PaneState::Ready => {}
+            PaneState::Unavailable if popup.seats.is_empty() => {
+                lines.push(t("herdr-picker-unavailable-help"))
+            }
+            _ => {}
         }
     }
-    (lines, t("herdr-picker-draft-help"))
+    (
+        lines,
+        t(if popup.seats.is_empty() {
+            "herdr-picker-draft-help"
+        } else {
+            "herdr-picker-seated-help"
+        }),
+    )
 }
 
 fn teams(popup: &Popup, t: &impl Fn(&str) -> String, height: usize) -> (Vec<String>, String) {

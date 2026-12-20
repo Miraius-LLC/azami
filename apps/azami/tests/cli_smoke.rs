@@ -4915,9 +4915,21 @@ mod worker_connection {
         } else {
             None
         };
+        if popup.is_some() {
+            assert!(
+                std::process::Command::new("git")
+                    .args(["init", "--quiet"])
+                    .current_dir(&fixture.directory.0)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        }
+        let cwd = fixture.directory.0.clone();
         let herdr = tokio::spawn(async move {
             loop {
                 let (stream, _) = listener.accept().await.unwrap();
+                let cwd = cwd.clone();
                 tokio::spawn(async move {
                     let mut stream = BufReader::new(stream);
                     let mut request = String::new();
@@ -4925,12 +4937,23 @@ mod worker_connection {
                     let frame: serde_json::Value = serde_json::from_str(&request).unwrap();
                     assert_ne!(frame["method"], "agent.prompt");
                     let reply = if request.contains("events.subscribe") {
-                        r#"{"id":"observations","result":{"type":"subscription_started"}}"#
+                        serde_json::json!({"id":"observations","result":{"type":"subscription_started"}})
                     } else {
                         assert!(request.contains("session.snapshot"), "{request}");
-                        r#"{"id":"snapshot","result":{"type":"session_snapshot","snapshot":{"panes":[{"pane_id":"lead-pane","agent_session":{"source":"fixture","agent":"codex","kind":"id","value":"lead-session"}}]}}}"#
+                        serde_json::json!({"id":"snapshot","result":{"type":"session_snapshot","snapshot":{
+                            "workspaces":[{"workspace_id":"work","number":1,"label":"Work"}],
+                            "tabs":[{"tab_id":"team","workspace_id":"work","number":1,"label":"Team"}],
+                            "panes":[
+                                {"pane_id":"lead-pane","workspace_id":"work","tab_id":"team","label":"lead desk","cwd":cwd,"agent_status":"idle","agent_session":{"source":"fixture","agent":"codex","kind":"id","value":"lead-session"}},
+                                {"pane_id":"verify-pane","workspace_id":"work","tab_id":"team","label":"verify desk","cwd":cwd,"agent_status":"working"}
+                            ]
+                        }}})
                     };
-                    stream.get_mut().write_all(reply.as_bytes()).await.unwrap();
+                    stream
+                        .get_mut()
+                        .write_all(reply.to_string().as_bytes())
+                        .await
+                        .unwrap();
                     stream.get_mut().write_all(b"\n").await.unwrap();
                     if frame["method"] == "events.subscribe" {
                         let _ = stream.read_line(&mut request).await;

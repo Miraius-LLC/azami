@@ -20,9 +20,10 @@ use azami_client::{
 use azami_config::{Invocation, PublicValue, resolve};
 use azami_formation::FormationDefinition;
 use azami_i18n::Catalog;
+use azami_plugin_herdr::picker::{Activity, PickerOrigin, PickerWindow};
 use create::{Enrolled, Outcome};
 use crossterm::event::KeyCode;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq, Serialize)]
 struct Binding {
@@ -68,6 +69,36 @@ struct Pane {
     label: String,
     state: PaneState,
     binding: Option<Binding>,
+    activity: Activity,
+    group: Option<(String, String)>,
+    place: Place,
+    source: bool,
+}
+
+#[derive(Clone, Copy, Default, Eq, PartialEq)]
+enum Place {
+    #[default]
+    Nearby,
+    Elsewhere,
+    Remote,
+}
+
+impl Place {
+    fn next(self) -> Self {
+        match self {
+            Self::Nearby => Self::Elsewhere,
+            Self::Elsewhere => Self::Remote,
+            Self::Remote => Self::Nearby,
+        }
+    }
+
+    fn key(self) -> &'static str {
+        match self {
+            Self::Nearby => "herdr-picker-place-nearby",
+            Self::Elsewhere => "herdr-picker-place-elsewhere",
+            Self::Remote => "herdr-picker-place-remote",
+        }
+    }
 }
 
 #[derive(Default)]
@@ -217,9 +248,75 @@ fn observations(view: ReadPickerViewResponse) -> Vec<Pane> {
                 label: pane.label.clone().unwrap_or_default(),
                 state,
                 binding,
+                activity: if entry.freshness == ObservationFreshness::Current {
+                    Activity::observed(
+                        pane.session
+                            .as_option()
+                            .and_then(|session| session.activity.as_deref()),
+                    )
+                } else {
+                    Activity::Unknown
+                },
+                group: None,
+                place: Place::Nearby,
+                source: false,
             })
         })
         .collect()
+}
+
+fn place_windows(
+    windows: Vec<PickerWindow>,
+    mut observed: Vec<Pane>,
+    local_node: Option<&str>,
+    source: Option<&str>,
+) -> Vec<Pane> {
+    let mut result = Vec::new();
+    for window in windows {
+        let index = observed
+            .iter()
+            .position(|pane| Some(pane.node.as_str()) == local_node && pane.id == window.id);
+        let is_source = Some(window.id.as_str()) == source;
+        let mut pane = if let Some(index) = index {
+            observed.swap_remove(index)
+        } else {
+            Pane {
+                node: local_node.unwrap_or_default().to_owned(),
+                id: window.id,
+                label: String::new(),
+                state: PaneState::Unavailable,
+                binding: None,
+                activity: Activity::Unknown,
+                group: None,
+                place: Place::Nearby,
+                source: false,
+            }
+        };
+        pane.source = is_source;
+        pane.activity = window.activity;
+        pane.group = Some((window.group_id, window.group));
+        pane.place = if window.nearby {
+            Place::Nearby
+        } else {
+            Place::Elsewhere
+        };
+        if !window.name.is_empty() {
+            pane.label = window.name;
+        }
+        result.push(pane);
+    }
+    if let Some(node) = local_node {
+        for mut pane in observed {
+            if pane.node != node {
+                pane.place = Place::Remote;
+                result.push(pane);
+            } else if Some(pane.id.as_str()) == source && !result.iter().any(|pane| pane.source) {
+                pane.source = true;
+                result.push(pane);
+            }
+        }
+    }
+    result
 }
 
 #[derive(Default)]
@@ -403,10 +500,11 @@ struct Popup {
     client: Result<Client, &'static str>,
     message: Option<&'static str>,
     pane_message: Option<&'static str>,
-    source_pane: Option<String>,
+    origin: PickerOrigin,
+    place: Place,
+    seats: Vec<azami_client::DiscoveredMemberSeat>,
     enrolled: Option<Enrolled>,
     outcome: Option<Outcome>,
-    workspace: Option<String>,
     open_shortcuts: Option<Vec<String>>,
     directory: Option<PathBuf>,
 }
@@ -425,60 +523,93 @@ impl Popup {
             client,
             message: None,
             pane_message: None,
-            source_pane: None,
+            origin: PickerOrigin::default(),
+            place: Place::Nearby,
+            seats: Vec::new(),
             enrolled: None,
             outcome: None,
-            workspace: None,
             open_shortcuts: Some(Vec::new()),
             directory: None,
         }
     }
 
+    fn visible(&self) -> impl Iterator<Item = (usize, &Pane)> {
+        self.panes
+            .iter()
+            .enumerate()
+            .filter(|(_, pane)| pane.place == self.place)
+    }
+
+    fn focus_place(&mut self) {
+        let focus = self
+            .visible()
+            .find(|(_, pane)| pane.source)
+            .or_else(|| self.visible().next())
+            .map_or(self.panes.len(), |(index, _)| index);
+        self.draft.focus = focus;
+    }
+
     async fn read_panes(&mut self) {
         self.pane_message = None;
-        let Some(pane) = self.source_pane.clone() else {
-            self.pane_message = Some("herdr-picker-create-window");
-            return;
-        };
-        let Ok(enrolled) = Enrolled::connect(pane).await else {
-            self.pane_message = Some("herdr-picker-create-connect");
-            self.enrolled = None;
-            self.clear_panes();
-            return;
-        };
-        let result = enrolled.panes().await;
-        self.enrolled = Some(enrolled);
-        match result {
-            Ok(view) => {
-                self.panes = observations(view);
-                if self.draft.reconcile(&self.panes) {
-                    self.review = None;
-                    self.message = Some("herdr-picker-changed");
-                }
-                if self.enrolled.as_ref().is_some_and(|enrolled| {
-                    !self
-                        .panes
+        self.seats.clear();
+        let (windows, enrolled) = tokio::join!(self.origin.windows(), self.connect_source());
+        let mut server_panes = Vec::new();
+        self.enrolled = enrolled;
+        if let Some(enrolled) = &self.enrolled {
+            match enrolled.panes().await {
+                Ok(view) => {
+                    server_panes = observations(view);
+                    if !server_panes
                         .iter()
                         .filter_map(|pane| pane.binding.as_ref())
                         .any(|binding| enrolled.is_source(binding))
-                }) {
-                    self.pane_message = Some("herdr-picker-source-occupied");
+                    {
+                        match enrolled.seats().await {
+                            Ok(seats) if !seats.is_empty() => self.seats = seats,
+                            _ => self.pane_message = Some("herdr-picker-source-unavailable"),
+                        }
+                    }
                 }
+                Err(error) => self.pane_message = Some(create::refusal(error)),
             }
-            Err(error) => {
-                self.clear_panes();
-                self.pane_message = Some(create::refusal(error));
-            }
+        } else {
+            self.pane_message = Some(if self.origin.pane.is_some() {
+                "herdr-picker-create-connect"
+            } else {
+                "herdr-picker-create-window"
+            });
+        }
+        let node = self.enrolled.as_ref().and_then(Enrolled::node);
+        let previous = self
+            .panes
+            .get(self.draft.focus)
+            .map(|pane| (pane.node.clone(), pane.id.clone()));
+        self.panes = place_windows(
+            windows.unwrap_or_default(),
+            server_panes,
+            node,
+            self.origin.pane.as_deref(),
+        );
+        if self.draft.reconcile(&self.panes) {
+            self.review = None;
+            self.message = Some("herdr-picker-changed");
+        }
+        let focus = previous.and_then(|(node, id)| {
+            self.visible()
+                .find(|(_, pane)| pane.id == id && pane.node == node)
+                .map(|(index, _)| index)
+        });
+        if let Some(index) = focus {
+            self.draft.focus = index;
+        } else {
+            self.focus_place();
         }
     }
 
-    fn clear_panes(&mut self) {
-        for pane in &mut self.panes {
-            pane.state = PaneState::Stale;
-            pane.binding = None;
-        }
-        self.draft.reconcile(&self.panes);
-        self.review = None;
+    async fn connect_source(&self) -> Option<Enrolled> {
+        let mut enrolled = Enrolled::connect(self.origin.pane.clone()?).await.ok()?;
+        enrolled.read_node().await;
+        Some(enrolled)
     }
 
     async fn read_teams(&mut self, more: bool) {
@@ -656,7 +787,7 @@ impl Popup {
                 }
             }
             Tab::Picker => match key {
-                KeyCode::Char('f' | 'F') => {
+                KeyCode::Char('f' | 'F') if self.seats.is_empty() => {
                     let value = if self.draft.path.is_empty() {
                         self.directory
                             .as_deref()
@@ -671,22 +802,34 @@ impl Popup {
                         value,
                     });
                 }
-                KeyCode::Char('n' | 'N') => {
+                KeyCode::Char('n' | 'N') if self.seats.is_empty() => {
                     self.edit = Some(Editing {
                         field: Edit::Name,
                         value: self.draft.name.clone(),
                     })
                 }
                 KeyCode::Char('r' | 'R') => self.read_panes().await,
-                KeyCode::Up => self.draft.focus = self.draft.focus.saturating_sub(1),
-                KeyCode::Down => {
-                    self.draft.focus =
-                        (self.draft.focus + 1).min(self.panes.len().saturating_sub(1))
+                KeyCode::Char('l' | 'L') => {
+                    self.place = self.place.next();
+                    self.focus_place();
                 }
-                KeyCode::Left | KeyCode::Right => {
+                KeyCode::Up | KeyCode::Down => {
+                    let focus = self.draft.focus;
+                    let next = if key == KeyCode::Up {
+                        self.visible()
+                            .take_while(|(index, _)| *index < focus)
+                            .last()
+                    } else {
+                        self.visible().find(|(index, _)| *index > focus)
+                    };
+                    if let Some((index, _)) = next {
+                        self.draft.focus = index;
+                    }
+                }
+                KeyCode::Left | KeyCode::Right if self.seats.is_empty() => {
                     self.draft.cycle(&self.panes, key == KeyCode::Right)
                 }
-                KeyCode::Enter => self.begin_review(),
+                KeyCode::Enter if self.seats.is_empty() => self.begin_review(),
                 _ => {}
             },
             Tab::Teams => match key {
@@ -721,34 +864,19 @@ fn read_error(error: &azami_client::ClientError) -> &'static str {
     }
 }
 
-#[derive(Default, Deserialize)]
-struct Context {
-    focused_pane_id: Option<String>,
-    workspace_label: Option<String>,
-    tab_label: Option<String>,
-    workspace_cwd: Option<PathBuf>,
-    focused_pane_cwd: Option<PathBuf>,
-}
-
 pub(super) async fn run(language: Language, json: bool) -> Result<(), Failure> {
     if json || !io::stdin().is_terminal() || !io::stdout().is_terminal() {
         return Err(Failure::InvalidArguments);
     }
     let catalog = product_catalog(language).map_err(|_| Failure::InvalidArguments)?;
-    let context = env::var("HERDR_PLUGIN_CONTEXT_JSON")
-        .ok()
-        .and_then(|json| serde_json::from_str::<Context>(&json).ok())
-        .unwrap_or_default();
     let settings = public_settings();
     let client = super::configured_operator_client()
         .map_err(|error| operator_setup_message(error, settings.is_ok()));
     let mut popup = Popup::start(settings, client);
     popup.open_shortcuts = open_shortcuts();
     popup.language = language;
-    popup.source_pane = context
-        .focused_pane_id
-        .filter(|pane| !pane.trim().is_empty());
-    popup.directory = context.focused_pane_cwd.or(context.workspace_cwd);
+    popup.origin = PickerOrigin::capture();
+    popup.directory = popup.origin.directory().map(Path::to_path_buf);
     if let Some(directory) = &popup.directory {
         popup.draft.path = directory
             .join("formation.toml")
@@ -758,10 +886,6 @@ pub(super) async fn run(language: Language, json: bool) -> Result<(), Failure> {
             popup.draft.path.clear();
         }
     }
-    popup.workspace = match (context.workspace_label, context.tab_label) {
-        (Some(workspace), Some(tab)) => Some(format!("{workspace} / {tab}")),
-        (workspace, tab) => workspace.or(tab),
-    };
     popup.read_panes().await;
     terminal::run(&mut popup, &catalog, language)
         .await

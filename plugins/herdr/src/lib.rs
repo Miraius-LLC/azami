@@ -4,6 +4,8 @@
 #[cfg(unix)]
 mod observation;
 #[cfg(unix)]
+pub mod picker;
+#[cfg(unix)]
 mod worker;
 
 #[cfg(unix)]

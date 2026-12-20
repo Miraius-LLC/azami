@@ -9,7 +9,7 @@ setup information from a single Herdr popup.
 
 ### Requirement: Open one Herdr-managed popup
 
-The plugin SHALL expose one Herdr action that opens a centered terminal popup.
+The plugin SHALL expose one Herdr action that opens a terminal overlay.
 Its internal tabs SHALL be Picker, Teams and Settings. The user SHALL control
 the launch binding. Herdr SHALL own host focus and the popup lifecycle.
 
@@ -24,6 +24,33 @@ the launch binding. Herdr SHALL own host focus and the popup lifecycle.
 
 - **WHEN** Herdr refuses to open the popup because another modal is active
 - **THEN** the launcher explains the refusal and asks the user to close the modal before trying again
+
+### Requirement: Show windows in the invoking location
+
+Picker SHALL default to the invoking Herdr workspace and Git repository.
+The plugin SHALL use the Git common directory so linked worktrees count as
+one repository. Picker SHALL group the local windows by Herdr tab name in
+tab order and display one row per window, without row numbers or IDs.
+Each row SHALL display idle, working, blocked, or unknown with both text and
+color. The local inventory SHALL convey no seating authority.
+
+#### Scenario: Other locations have windows
+
+- **WHEN** another repository or workspace has windows
+- **THEN** the default view excludes those windows
+- **AND** L cycles through this location, other local locations, and authorized candidates on other machines
+- **AND** only matching Server bindings can be used in seating confirmation
+
+#### Scenario: Location or activity is unknown
+
+- **WHEN** the invoking repository cannot be verified or the host omits an activity
+- **THEN** the default view does not include unverified peers and the affected rows show unknown activity where appropriate
+
+#### Scenario: Open from a seated window
+
+- **WHEN** the invoking session has a Server-verified seat
+- **THEN** Picker shows the session's own Team name and Role using the existing seat discovery read
+- **AND** opening or refreshing the view does not change seating
 
 ### Requirement: Inspect only authorized Teams
 

@@ -694,7 +694,7 @@ async fn read_stable_snapshot(socket: &Path, stream: &mut Wire) -> Result<Panes,
 
 async fn snapshot(socket: &Path) -> Result<Panes, ContinuityLost> {
     let mut panes = Panes::new();
-    for pane in read_snapshot(socket).await?.panes {
+    for pane in read_snapshot::<SessionSnapshot>(socket).await?.panes {
         let key = pane.pane_id.clone();
         if panes.insert(key, pane.into_observation()?).is_some() {
             return Err(ContinuityLost::Gap);
@@ -703,12 +703,14 @@ async fn snapshot(socket: &Path) -> Result<Panes, ContinuityLost> {
     Ok(panes)
 }
 
-async fn read_snapshot(socket: &Path) -> Result<SessionSnapshot, ContinuityLost> {
+pub(crate) async fn read_snapshot<T: serde::de::DeserializeOwned>(
+    socket: &Path,
+) -> Result<T, ContinuityLost> {
     let mut wire = Wire::connect(socket).await?;
     wire.request(SNAPSHOT_ID, "session.snapshot", json!({}))
         .await?;
     let response = wire.response(SNAPSHOT_ID, "session_snapshot").await?;
-    let snapshot: SnapshotResponse =
+    let snapshot: SnapshotResponse<T> =
         serde_json::from_value(response).map_err(|_| ContinuityLost::Gap)?;
     Ok(snapshot.snapshot)
 }
@@ -717,7 +719,9 @@ pub(crate) async fn receipt_snapshot_match(
     socket: &Path,
     id: &str,
 ) -> Result<ReceiptSessionMatch, HostUnavailable> {
-    let snapshot = read_snapshot(socket).await.map_err(|_| HostUnavailable)?;
+    let snapshot = read_snapshot::<SessionSnapshot>(socket)
+        .await
+        .map_err(|_| HostUnavailable)?;
     Ok(ReceiptSessionMatch::from_count(
         native_identities(snapshot)?
             .iter()
@@ -729,7 +733,9 @@ pub(crate) async fn receipt_snapshot_match(
 pub(crate) async fn native_sessions(
     socket: &Path,
 ) -> Result<Vec<NativeSessionIdentity>, HostUnavailable> {
-    let snapshot = read_snapshot(socket).await.map_err(|_| HostUnavailable)?;
+    let snapshot = read_snapshot::<SessionSnapshot>(socket)
+        .await
+        .map_err(|_| HostUnavailable)?;
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     let candidates = snapshot
         .panes
@@ -763,7 +769,9 @@ pub(crate) async fn native_sessions_at(
     socket: &Path,
     target: &TargetId,
 ) -> Result<Vec<NativeSessionIdentity>, HostUnavailable> {
-    let mut snapshot = read_snapshot(socket).await.map_err(|_| HostUnavailable)?;
+    let mut snapshot = read_snapshot::<SessionSnapshot>(socket)
+        .await
+        .map_err(|_| HostUnavailable)?;
     snapshot.panes.retain(|pane| pane.pane_id == target.0);
     let identities = native_identities(snapshot)?;
     if identities
@@ -844,8 +852,8 @@ pub(crate) async fn foreground_processes(
 }
 
 #[derive(Deserialize)]
-struct SnapshotResponse {
-    snapshot: SessionSnapshot,
+struct SnapshotResponse<T> {
+    snapshot: T,
 }
 
 #[derive(Deserialize)]

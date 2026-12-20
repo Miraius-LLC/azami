@@ -2,7 +2,7 @@
 
 ## Entry and initial draft
 
-Reuse the existing Herdr action, centered popup, tabs, and keyboard
+Reuse the existing Herdr action, overlay, tabs, and keyboard
 navigation. Read `focused_pane_id` from the Herdr launch context. Resolve
 its live agent session with the same local Worker provider used by CLI
 creation. Resolve the Server and Worker credential through the existing
@@ -79,3 +79,17 @@ Teams retains its existing authorized reads and Settings its existing
 read-only view. Popup recovery across process
 restarts, an editable Settings view, a Team purpose field, changes to
 existing Teams, and a coordinator on a different window are separate work.
+
+
+## Location and activity
+
+The Herdr plugin uses the invocation context and one local session snapshot
+to order windows by tab and read their activity. It compares canonical Git
+common directories for the invoking workspace. The interface cycles location
+with L and refreshes the snapshot with R. The overlay leaves focus restoration
+to Herdr.
+
+The CLI matches local display rows to the existing authenticated Worker
+picker response by Node and pane. It keeps the Server's binding revision for
+confirmation and uses existing seat discovery to identify the invoking
+window's own Teams and Roles. It does not infer a seat from a window label.

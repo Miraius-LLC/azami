@@ -15,7 +15,7 @@ rustix = { version = "1", features = ["fs", "net"] }
 serde.workspace = true
 serde_json = "1"
 thiserror = "2"
-tokio = { workspace = true, features = ["io-util"] }
+tokio = { workspace = true, features = ["io-util", "process"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 nix = { version = "0.32", features = ["socket", "user"] }
