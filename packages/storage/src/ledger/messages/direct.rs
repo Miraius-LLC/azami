@@ -1,6 +1,7 @@
 //! Waiting deliveries joined to their recipient's current pane.
 use super::*;
 use azami_formation::{DeliveryDeferralReason, DeliveryId, SeatingActor};
+use message_notices::{LEGACY_EXPIRED_UNCONFIRMED, direct_waiting_after_legacy_expiry};
 use std::collections::{HashMap, HashSet};
 
 #[derive(sqlx::FromRow)]
@@ -26,6 +27,7 @@ struct WaitingRow {
     sender_team_name: Option<String>,
     written_ms: Option<i64>,
     original_unknown: Option<bool>,
+    legacy_expiry_waiting: bool,
     original_delivered: Option<bool>,
 }
 
@@ -163,6 +165,11 @@ impl WaitingRow {
                 .strip_prefix(NON_DELIVERY_UNCONFIRMED)?
                 .strip_suffix(NON_DELIVERY_STATUS_HINT)
         })?;
+        let reason = if reason == LEGACY_EXPIRED_UNCONFIRMED && self.legacy_expiry_waiting {
+            LEGACY_EXPIRED_WAITING
+        } else {
+            reason
+        };
         let body = if report {
             self.report_body.as_deref()
         } else {
@@ -463,6 +470,7 @@ pub const CODEX_QUEUED: &str = "codex_queued";
 pub enum DirectMessageOutcome<'a> {
     HandedOff,
     CodexQueued,
+    CodexAwaitingPickup,
     NotHandedOff(&'a str),
     InputUnknown(&'a str),
 }
@@ -501,13 +509,15 @@ pub(in crate::ledger) async fn state(
             let stage = match (started, state.as_str(), unknown || unresolved, expired) {
                 (true, _, _, _) => "started",
                 (_, "handed_off", _, _) => "handed_off",
+                (_, "waiting", _, false) if codex_queued => "waiting",
                 (_, _, true, _) | (_, _, _, true) => "unknown",
                 _ => "waiting",
             };
             MessageNotice::Direct {
                 compatibility,
                 stage,
-                detail: (stage == "handed_off" && codex_queued).then_some(CODEX_QUEUED),
+                detail: (matches!(stage, "handed_off" | "waiting") && codex_queued)
+                    .then_some(CODEX_QUEUED),
                 awaiting_outcome: node
                     .filter(|_| {
                         unresolved && !unknown && !expired && !started && state == "waiting"
@@ -1213,8 +1223,9 @@ impl Storage {
             crate::ledger::report_content::retention_cutoff().ok_or(MessageError::Storage)?;
         // Look up only the original of a selected notice. Keep PostgreSQL
         // from turning the optional lookup into a scan of all delivery rows.
-        let original = if matches!(tx.0.connection(), LedgerConnection::Postgres(_)) {
-            "LATERAL (SELECT team_id, member_id, input_unknown, state, started_ms, offer_route
+        let postgres = matches!(tx.0.connection(), LedgerConnection::Postgres(_));
+        let original = if postgres {
+            "LATERAL (SELECT delivery_id, team_id, member_id, input_unknown, state, started_ms, offer_route
                 FROM azami_direct_deliveries WHERE delivery_id =
                     CASE WHEN d.kind = 'non_delivery' THEN substr(d.delivery_id, $6) END
                 OFFSET 0) original ON TRUE"
@@ -1222,6 +1233,7 @@ impl Storage {
             "azami_direct_deliveries original ON original.delivery_id =
                 CASE WHEN d.kind = 'non_delivery' THEN substr(d.delivery_id, $6) END"
         };
+        let direct_waiting = direct_waiting_after_legacy_expiry(postgres, "original");
         let sql = format!(
                 "SELECT d.delivery_id, d.team_id, d.member_id, s.pane_id, s.window_id, d.kind,
                         COALESCE(m.command_id, '') AS command_id,
@@ -1243,6 +1255,8 @@ impl Storage {
                         (original.input_unknown = 1 OR (original.input_unknown = 0
                             AND original.state = 'waiting' AND COALESCE(original.offer_route = 'direct', FALSE)))
                             AS original_unknown,
+                        COALESCE(original.offer_route = 'direct' OR ({direct_waiting}), FALSE)
+                            AS legacy_expiry_waiting,
                         (original.state = 'handed_off' OR original.started_ms IS NOT NULL)
                             AS original_delivered
                  FROM azami_delivery_seats s
@@ -1375,9 +1389,13 @@ impl Storage {
         credential: (&str, &[u8; 32]),
         outcome: DirectMessageOutcome<'_>,
     ) -> Result<(bool, Option<MessageEndpoint>), MessageError> {
+        // A fresh offer can establish queue evidence after an earlier unknown outcome.
+        let queued = matches!(outcome, DirectMessageOutcome::CodexAwaitingPickup);
         let (failure, detail, input_unknown) = match outcome {
             DirectMessageOutcome::HandedOff => (None, None, false),
-            DirectMessageOutcome::CodexQueued => (None, Some(CODEX_QUEUED), false),
+            DirectMessageOutcome::CodexQueued | DirectMessageOutcome::CodexAwaitingPickup => {
+                (None, Some(CODEX_QUEUED), false)
+            }
             DirectMessageOutcome::NotHandedOff(reason) => (Some(reason), None, false),
             DirectMessageOutcome::InputUnknown(reason) => (Some(reason), None, true),
         };
@@ -1394,21 +1412,26 @@ impl Storage {
             )
             .await?;
             let now = database_time_ms(&mut tx).await?;
-            let state = if failure.is_some() {
+            let state = if queued || failure.is_some() {
                 "waiting"
             } else {
                 "handed_off"
             };
             let row = query!(&mut tx, |conn| {
                 sqlx::query_scalar::<_, String>(
-                    "UPDATE azami_direct_deliveries AS d SET state = $2, outcome_ms = $3, reason = $4,
+                    "UPDATE azami_direct_deliveries AS d SET state = $2,
+                         outcome_ms = CASE WHEN $8 THEN outcome_ms ELSE $3 END, reason = $4,
                          input_unknown = CASE
+                             WHEN $8 THEN 0
                              WHEN $2 <> 'waiting' THEN 0
                              WHEN input_unknown = 1 OR $7 THEN 1
-                             WHEN d.kind = 'message' OR $8 THEN 2
+                             WHEN d.kind = 'message' OR $9 THEN 2
                              ELSE 0 END
                      WHERE delivery_id = $1 AND state = 'waiting'
                        AND (d.kind <> 'report' OR d.offer_route = 'direct')
+                       AND (NOT $8 OR (d.kind = 'message' AND d.input_unknown <> 2
+                           AND d.outcome_ms IS NULL
+                           AND (d.input_unknown = 1 OR d.reason IS DISTINCT FROM $4)))
                        AND EXISTS (SELECT 1 FROM azami_delivery_seats s
                            WHERE s.team_id = d.team_id AND s.member_id = d.member_id
                            AND s.node_id = $5 AND s.window_id = $6)
@@ -1421,6 +1444,7 @@ impl Storage {
                 .bind(node)
                 .bind(window)
                 .bind(input_unknown)
+                .bind(queued)
                 .bind(delivery.starts_with(TASK_FAILURE_PREFIX))
                 .fetch_optional(conn)
             })?;
@@ -1546,21 +1570,34 @@ pub(in crate::ledger) async fn register_legacy_failure(
     delivery: &DeliveryId,
     reason: &str,
 ) -> Result<Option<MessageEndpoint>, MessageError> {
-    let exists: bool = query!(tx, |conn| {
-        sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM azami_direct_deliveries d
+    // Expiry and suppression only need the Message envelope for the sender.
+    // The read side determines whether an expired legacy offer can still use direct delivery.
+    let endpoint = query!(tx, |conn| {
+        sqlx::query_as::<_, (String, String)>(
+            "INSERT INTO azami_direct_deliveries
+                (delivery_id, kind, team_id, member_id, message_sequence, notice_body)
+             SELECT $1, 'non_delivery', m.source_team, m.source_member, d.message_sequence,
+                    'Message ' || d.delivery_id || CASE WHEN d.input_unknown = 1
+                        THEN $5 || $3 || $6 ELSE $4 || $3 END
+             FROM azami_direct_deliveries d
              JOIN azami_message_notices n ON n.delivery_id = d.delivery_id
              JOIN azami_messages m ON m.sequence = d.message_sequence
-             WHERE d.delivery_id = $1 AND d.kind = 'message' AND d.state = 'waiting'
-               AND m.body_swept = 0)",
+             WHERE d.delivery_id = $2 AND d.kind = 'message' AND d.state = 'waiting'
+               AND m.body_swept = 0 AND m.source_member IS NOT NULL AND m.source_operator IS NULL
+             ON CONFLICT (delivery_id) DO NOTHING RETURNING team_id, member_id",
         )
+        .bind(format!("{NON_DELIVERY_PREFIX}{}", delivery.0))
         .bind(&delivery.0)
-        .fetch_one(conn)
+        .bind(reason)
+        .bind(NON_DELIVERY_REASON)
+        .bind(NON_DELIVERY_UNCONFIRMED)
+        .bind(NON_DELIVERY_STATUS_HINT)
+        .fetch_optional(conn)
     })?;
-    if !exists {
-        return Ok(None);
-    }
-    register_non_delivery(tx, &delivery.0, reason).await
+    Ok(endpoint.map(|(team, member)| MessageEndpoint {
+        team: RunId(team),
+        member: MemberId(member),
+    }))
 }
 
 async fn register_non_delivery(

@@ -56,7 +56,7 @@ const POSTGRES_LEGACY_RECEIPT: &str = "LATERAL (
     WHERE event_id = 'delivery-command:hook-turn-started:' || n.delivery_id OFFSET 0
 ) e";
 fn statement(undelivered: bool, postgres: bool) -> String {
-    let direct_waiting = message_notices::direct_waiting_after_legacy_expiry(postgres);
+    let direct_waiting = message_notices::direct_waiting_after_legacy_expiry(postgres, "d");
 
     let candidates = if undelivered {
         let waiting = if postgres { WAITING } else { SQLITE_WAITING };
@@ -99,7 +99,7 @@ fn statement(undelivered: bool, postgres: bool) -> String {
                    m.accepted_ms, m.expires_ms, d.state, d.started_ms, d.outcome_ms,
                    d.reason AS direct_reason,
                    COALESCE(d.input_unknown = 1 OR (d.input_unknown = 0 AND d.state = 'waiting'
-                       AND d.offer_route = 'direct'), FALSE) AS input_unknown,
+                       AND d.offer_route = 'direct' AND d.reason IS DISTINCT FROM 'codex_queued'), FALSE) AS input_unknown,
                    COALESCE(s.session_id = '', FALSE) AS awaiting_first_turn,
                    CASE n.state
                        WHEN 'pending' THEN 'legacy_pending'

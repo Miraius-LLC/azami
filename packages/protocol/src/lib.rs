@@ -86,6 +86,8 @@ pub const WORKER_DIRECT_RECONCILIATION_CAPABILITY: &str =
     "worker.direct-delivery-read-only-reconciliation";
 /// A direct Message refusal ends all input attempts under that offer.
 pub const WORKER_DIRECT_FINAL_REFUSAL_CAPABILITY: &str = "worker.direct-delivery-final-refusal";
+/// The Server can record a Codex Message awaiting pickup without settling its offer.
+pub const WORKER_CODEX_AWAITING_PICKUP_CAPABILITY: &str = "worker.codex-awaiting-pickup";
 /// Ability to submit a fixed seating notice before a conversation is known.
 pub const WORKER_SEATING_NOTICE_CAPABILITY: &str = "worker.seating-notice";
 /// Worker and server can consume an expiring, one-time native input admission.

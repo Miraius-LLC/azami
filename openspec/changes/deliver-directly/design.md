@@ -102,8 +102,8 @@ successors. The v1 event still requires confirmed non-submission after admission
 
 - **Handed off**: the native route accepted the whole input, or the terminal
   host wrote and submitted it. A prompt hook can still record that a turn
-  started. An idle or unverified Codex conversation needs pickup evidence
-  before queue acceptance can settle the delivery.
+  started. A queued or steered Codex Message needs pickup evidence
+  before the delivery is settled.
 - **Not handed off**: the row stays `waiting`. The Server tells the sender
   once, with the reason, through the same path. A failed notice does not
   create another notice.
@@ -116,11 +116,13 @@ For Codex, an offer whose previous submission was unconfirmed carries the
 thread and the existing short delivery reference. The Worker reads that
 thread's queue, history, and queue again without writing input. A matching client
 message ID or delivery reference in conversation history establishes handoff.
-A match in the queue leaves pickup unconfirmed. Codex
-can dequeue the input before the prompt hook finishes and before the user
-message appears in history. Empty or idle observations leave the outcome
-unknown. A matching start hook can also confirm input from the original
-conversation after a Worker replacement. Only an existing, definitive
+For Messages, a queue match or an active conversation keeps the offer unresolved
+without a sender notice. Codex can dequeue the input before the prompt hook
+finishes and before the user message appears in history. If the original
+conversation is idle and neither queue nor history contains the Message, or the
+window or endpoint can no longer be verified, the Worker reports the outcome as
+unknown through the existing notice path. A matching start hook can also
+confirm input from the original conversation after a Worker replacement. Only an existing, definitive
 pre-input failure can follow the ordinary input retry path. A fresh
 reference for a different conversation in the same window can be offered
 after the prior attempt is definitively refused. The Worker keeps an offer
@@ -187,10 +189,10 @@ A steer acknowledgement shows that the window accepted the Message.
 Codex 0.179.0 runs the installed Azami `UserPromptSubmit` hook for steered
 input as well as newly queued turns. The existing hook supplies the started
 receipt. A history `clientId` can corroborate that the input was recorded.
-A steer acknowledgement leaves the outcome unknown while the Worker
-checks for the hook or a matching history entry. If the turn ends before
-either records the input, the sender can use the unknown notice to decide
-whether to send a new Message.
+A steer acknowledgement keeps the offer unresolved while the Worker checks
+for the hook or a matching history entry. If the conversation becomes idle
+with no matching queue or pickup evidence, the sender receives the ordinary
+unknown notice and can check the current stage before sending a new Message.
 
 ## Terminal fallback
 

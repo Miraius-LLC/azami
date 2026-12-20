@@ -243,6 +243,9 @@ fn write_sent(
                 .and_then(DeliveryIssue::from_reason);
             if let Some(reason) = receipt.notice_reason.as_deref() {
                 let localized = match reason {
+                    "codex_queued" if stage == "waiting" => {
+                        render(language, "cli-message-delivery-codex-awaiting-pickup", &[])
+                    }
                     "codex_queued" => {
                         render(language, "cli-message-delivery-codex-queued-reason", &[])
                     }
@@ -271,7 +274,12 @@ fn write_sent(
                     write!(output, "  {line}")?;
                 }
             }
-            if receipt.notice_reason.is_some() && matches!(stage, "waiting" | "unknown") {
+            if receipt
+                .notice_reason
+                .as_deref()
+                .is_some_and(|reason| reason != "codex_queued")
+                && matches!(stage, "waiting" | "unknown")
+            {
                 let action = render(language, delivery_action(issue, stage == "unknown"), &[]);
                 write!(output, "  {}", sent_line(&action))?;
             }
@@ -839,7 +847,7 @@ fn add_notice_json(result: &mut Value, state: &str, reason: Option<&str>) {
 
 #[cfg(any(test, unix))]
 fn delivery_stage_key(stage: &str, reason: Option<&str>) -> Option<&'static str> {
-    if stage == "handed_off" && reason == Some("codex_queued") {
+    if matches!(stage, "waiting" | "handed_off") && reason == Some("codex_queued") {
         return Some("cli-message-delivery-codex-queued");
     }
     Some(match stage {

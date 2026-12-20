@@ -8076,7 +8076,7 @@ async fn current_worker_delivers_on_the_previous_server() {
 async fn joined_worker_and_server_deliver_to_native_claude_and_codex() {
     let current = Path::new(CURRENT);
     let body = "The joined Worker sent the whole body on the native route.";
-    for (provider, route, lose_reply, no_reader) in [
+    for (provider, route, lose_reply, drop_from_queue) in [
         ("claude", "session_socket", false, false),
         ("codex", "session_queue", false, false),
         ("codex", "session_queue", true, false),
@@ -8090,8 +8090,13 @@ async fn joined_worker_and_server_deliver_to_native_claude_and_codex() {
         if lose_reply {
             std::fs::write(root.join("home/lose-native-reply"), b"").unwrap();
         }
-        if no_reader {
-            std::fs::write(root.join("home/no-queue-reader"), b"").unwrap();
+        if provider == "codex" {
+            std::fs::write(root.join("home/track-reviewer-queue"), b"").unwrap();
+            std::fs::write(
+                root.join("fixture-leader-session"),
+                "b7f50e36-032b-4f94-ac73-5fafe2712690",
+            )
+            .unwrap();
         }
         std::fs::write(&log, b"").unwrap();
         fixture.restart(current).await;
@@ -8115,7 +8120,60 @@ async fn joined_worker_and_server_deliver_to_native_claude_and_codex() {
         let (mut fixture, mut worker, herdr) = seat_fixture(fixture, current, herdr).await;
         let sent = send_fixture_direct_message(&fixture, current, body).await;
         await_fixture_native_input(&capture, body).await;
-        if lose_reply {
+        let command = sent["result"]["command_id"].as_str().unwrap();
+        let message_id = format!("message:{command}");
+        let delivery_id = format!("delivery:{message_id}");
+        let notice_id = format!("non-delivery:{delivery_id}");
+        let list = ["message", "list", "--sent", "--team", TEAM];
+        if provider == "codex" && !lose_reply {
+            timeout(Duration::from_secs(10), async {
+                loop {
+                    let sent = successful_member(&fixture, current, PANE, &list, None).await;
+                    let row = &sent["messages"][0];
+                    if row["reason"] == "codex_queued" {
+                        assert_eq!(row["message_id"], message_id);
+                        assert_eq!(row["delivery_stage"], "waiting", "{sent}");
+                        break;
+                    }
+                    sleep(Duration::from_millis(20)).await;
+                }
+            })
+            .await
+            .expect("the sent list should show that Codex is waiting to pick up the Message");
+            let output = fixture_command(fixture.directory.path(), current)
+                .env_remove(azami_config::CLIENT_TOKEN_ENV)
+                .env("HERDR_PANE_ID", PANE)
+                .env(azami_config::WORKER_PROVIDER_SOCKET_ENV, &fixture.socket)
+                .args(["--lang", "en"])
+                .args(list)
+                .output()
+                .await
+                .unwrap();
+            assert!(output.status.success(), "{output:?}");
+            let stdout = String::from_utf8(output.stdout).unwrap();
+            assert!(stdout.contains("Accepted into the Codex queue"), "{stdout}");
+            assert!(
+                stdout.contains("Waiting for the conversation to start reading it"),
+                "{stdout}"
+            );
+            if !drop_from_queue {
+                await_fixture_native_input(
+                    &fixture
+                        .directory
+                        .path()
+                        .join("home/reconciled-native-queue"),
+                    &delivery_id,
+                )
+                .await;
+            }
+            assert!(
+                !std::fs::read_to_string(&capture)
+                    .unwrap()
+                    .contains(&notice_id)
+            );
+            std::fs::remove_file(fixture.directory.path().join("home/reviewer-queue")).unwrap();
+        }
+        if provider == "codex" && !drop_from_queue {
             let root = fixture.directory.path();
             let input = std::fs::read_to_string(&capture).unwrap();
             let queue: serde_json::Value =
@@ -8167,7 +8225,9 @@ async fn joined_worker_and_server_deliver_to_native_claude_and_codex() {
                 output.status.success() && output.stderr.is_empty(),
                 "{output:?}"
             );
-            std::fs::write(root.join("home/drop-native-reply"), b"").unwrap();
+            if lose_reply {
+                std::fs::write(root.join("home/drop-native-reply"), b"").unwrap();
+            }
         }
         timeout(Duration::from_secs(10), async {
             loop {
@@ -8177,13 +8237,14 @@ async fn joined_worker_and_server_deliver_to_native_claude_and_codex() {
                     .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
                     .any(|entry| {
                         let fields = &entry["fields"];
-                        if lose_reply {
+                        if provider == "codex" && !drop_from_queue {
                             fields["event"] == "direct_delivery_started"
+                                && fields["delivery_id"] == delivery_id
                         } else {
                             fields["event"] == "direct_delivery_outcome"
                                 && fields["route"] == route
-                                && fields["handed_off"] == !no_reader
-                                && fields["codex_queued"] == (provider == "codex" && !no_reader)
+                                && fields["handed_off"] == !drop_from_queue
+                                && fields["delivery_id"] == delivery_id
                         }
                     })
                 {
@@ -8199,7 +8260,6 @@ async fn joined_worker_and_server_deliver_to_native_claude_and_codex() {
                 std::fs::read_to_string(&log).unwrap()
             )
         });
-        let command = sent["result"]["command_id"].as_str().unwrap();
         let delivery = successful_member(
             &fixture,
             current,
@@ -8210,22 +8270,58 @@ async fn joined_worker_and_server_deliver_to_native_claude_and_codex() {
         .await;
         assert_eq!(
             delivery["result"]["notice_state"],
-            if no_reader { "pending" } else { "received" }
+            if drop_from_queue {
+                "pending"
+            } else {
+                "received"
+            }
         );
         assert_eq!(
             delivery["result"]["delivery_stage"],
-            if no_reader {
+            if drop_from_queue {
                 "unknown"
-            } else if lose_reply {
+            } else if provider == "codex" {
                 "started"
             } else {
                 "handed_off"
             }
         );
-        if provider == "codex" && !lose_reply && !no_reader {
-            assert_eq!(delivery["result"]["notice_reason"], "codex_queued");
-        } else {
-            assert!(delivery["result"]["notice_reason"].is_null());
+        assert!(delivery["result"]["notice_reason"].is_null());
+        if provider == "codex" {
+            let sent = successful_member(&fixture, current, PANE, &list, None).await;
+            let row = &sent["messages"][0];
+            assert_eq!(row["message_id"], message_id);
+            assert_eq!(
+                row["delivery_stage"],
+                if drop_from_queue {
+                    "unknown"
+                } else {
+                    "started"
+                }
+            );
+            assert_ne!(row["reason"], "codex_queued");
+            if drop_from_queue {
+                await_fixture_native_input(&capture, &notice_id).await;
+            }
+            let inputs: Vec<serde_json::Value> = std::fs::read_to_string(&capture)
+                .unwrap()
+                .lines()
+                .map(|line| serde_json::from_str(line).unwrap())
+                .collect();
+            assert_eq!(
+                inputs
+                    .iter()
+                    .filter(|input| input["params"]["clientUserMessageId"] == delivery_id)
+                    .count(),
+                1
+            );
+            assert_eq!(
+                inputs
+                    .iter()
+                    .filter(|input| input["params"]["clientUserMessageId"] == notice_id)
+                    .count(),
+                usize::from(drop_from_queue)
+            );
         }
         stop(&mut worker).await;
         if lose_reply {
@@ -8455,6 +8551,11 @@ case "$*" in
         IFS= read -r queue
         ;;
       *'"method":"thread/queue/list"'*)
+        if [ "$thread" = 6e688cde-8d18-440c-9a85-b77809b99a24 ] && [ -f "$HOME/reviewer-queue" ] && IFS= read -r queued < "$HOME/reviewer-queue"; then
+          printf '%s\n' "$queued" >> "$HOME/reconciled-native-queue"
+          printf '{"id":3,"result":{"data":[{"clientUserMessageId":"%s","input":[]}]}}\n' "$queued"
+          exit 0
+        fi
         printf '%s\n' '{"id":3,"result":{"data":[]}}'
         IFS= read -r history
         case "$history" in *'"method":"thread/read"'*'"includeTurns":true'*) ;; *) exit 1 ;; esac
@@ -8470,7 +8571,7 @@ case "$*" in
     case "$queue" in
       *'"method":"thread/read"'*'"includeTurns":false'*|*'"includeTurns":false'*'"method":"thread/read"'*)
         status=active
-        if [ -f "$HOME/no-queue-reader" ]; then status=notLoaded; fi
+        if [ "$thread" = 6e688cde-8d18-440c-9a85-b77809b99a24 ] && [ -f "$HOME/track-reviewer-queue" ]; then status=idle; fi
         printf '{"id":6,"result":{"thread":{"id":"%s","status":{"type":"%s"}}}}\n' "$thread" "$status"
         IFS= read -r queue || exit 0
         ;;
@@ -8478,6 +8579,11 @@ case "$*" in
     case "$queue" in *'"method":"thread/queue/add"'*"\"threadId\":\"$thread\""*) ;; *) exit 1 ;; esac
     lose_reply=no
     if [ -f "$HOME/lose-native-reply" ]; then lose_reply=yes; fi
+    if [ "$thread" = 6e688cde-8d18-440c-9a85-b77809b99a24 ] && [ -f "$HOME/track-reviewer-queue" ]; then
+      queued=${queue#*'"clientUserMessageId":"'}
+      quote='"'
+      printf '%s\n' "${queued%%$quote*}" > "$HOME/reviewer-queue"
+    fi
     printf '%s\n' "$queue" >> "$HOME/native-input"
     if [ "$lose_reply" = yes ]; then
       # The test may exit before signaling the lost reply.

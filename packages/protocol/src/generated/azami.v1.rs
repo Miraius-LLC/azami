@@ -8,6 +8,8 @@ pub enum DirectDeliveryOutcome {
     DIRECT_DELIVERY_OUTCOME_HANDED_OFF = 1i32,
     DIRECT_DELIVERY_OUTCOME_NOT_HANDED_OFF = 2i32,
     DIRECT_DELIVERY_OUTCOME_INPUT_UNKNOWN = 3i32,
+    /// A Message is queued in Codex and still needs pickup evidence.
+    DIRECT_DELIVERY_OUTCOME_CODEX_AWAITING_PICKUP = 7i32,
 }
 impl DirectDeliveryOutcome {
     ///Idiomatic alias for [`Self::DIRECT_DELIVERY_OUTCOME_UNSPECIFIED`]; `Debug` prints the variant name.
@@ -22,6 +24,9 @@ impl DirectDeliveryOutcome {
     ///Idiomatic alias for [`Self::DIRECT_DELIVERY_OUTCOME_INPUT_UNKNOWN`]; `Debug` prints the variant name.
     #[allow(non_upper_case_globals)]
     pub const InputUnknown: Self = Self::DIRECT_DELIVERY_OUTCOME_INPUT_UNKNOWN;
+    ///Idiomatic alias for [`Self::DIRECT_DELIVERY_OUTCOME_CODEX_AWAITING_PICKUP`]; `Debug` prints the variant name.
+    #[allow(non_upper_case_globals)]
+    pub const CodexAwaitingPickup: Self = Self::DIRECT_DELIVERY_OUTCOME_CODEX_AWAITING_PICKUP;
 }
 impl ::core::default::Default for DirectDeliveryOutcome {
     fn default() -> Self {
@@ -45,6 +50,11 @@ impl ::buffa::Enumeration for DirectDeliveryOutcome {
             3i32 => {
                 ::core::option::Option::Some(Self::DIRECT_DELIVERY_OUTCOME_INPUT_UNKNOWN)
             }
+            7i32 => {
+                ::core::option::Option::Some(
+                    Self::DIRECT_DELIVERY_OUTCOME_CODEX_AWAITING_PICKUP,
+                )
+            }
             _ => ::core::option::Option::None,
         }
     }
@@ -65,6 +75,9 @@ impl ::buffa::Enumeration for DirectDeliveryOutcome {
             Self::DIRECT_DELIVERY_OUTCOME_INPUT_UNKNOWN => {
                 "DIRECT_DELIVERY_OUTCOME_INPUT_UNKNOWN"
             }
+            Self::DIRECT_DELIVERY_OUTCOME_CODEX_AWAITING_PICKUP => {
+                "DIRECT_DELIVERY_OUTCOME_CODEX_AWAITING_PICKUP"
+            }
         }
     }
     fn from_proto_name(name: &str) -> ::core::option::Option<Self> {
@@ -83,6 +96,11 @@ impl ::buffa::Enumeration for DirectDeliveryOutcome {
             "DIRECT_DELIVERY_OUTCOME_INPUT_UNKNOWN" => {
                 ::core::option::Option::Some(Self::DIRECT_DELIVERY_OUTCOME_INPUT_UNKNOWN)
             }
+            "DIRECT_DELIVERY_OUTCOME_CODEX_AWAITING_PICKUP" => {
+                ::core::option::Option::Some(
+                    Self::DIRECT_DELIVERY_OUTCOME_CODEX_AWAITING_PICKUP,
+                )
+            }
             _ => ::core::option::Option::None,
         }
     }
@@ -92,6 +110,7 @@ impl ::buffa::Enumeration for DirectDeliveryOutcome {
             Self::DIRECT_DELIVERY_OUTCOME_HANDED_OFF,
             Self::DIRECT_DELIVERY_OUTCOME_NOT_HANDED_OFF,
             Self::DIRECT_DELIVERY_OUTCOME_INPUT_UNKNOWN,
+            Self::DIRECT_DELIVERY_OUTCOME_CODEX_AWAITING_PICKUP,
         ]
     }
 }

@@ -421,8 +421,9 @@ async fn direct_delivery(url: &str, failures: bool) {
                     connection_generation: generation.into(),
                     outcome: outcome.into(),
                     reason: reason.into(),
-                    route: if outcome == DirectDeliveryOutcome::HandedOff
-                        && generation != "old-worker"
+                    route: if outcome == DirectDeliveryOutcome::CodexAwaitingPickup
+                        || (outcome == DirectDeliveryOutcome::HandedOff
+                            && generation != "old-worker")
                     {
                         azami_protocol::azami::v1::DirectDeliveryRoute::CodexQueued
                     } else {
@@ -609,6 +610,20 @@ async fn direct_delivery(url: &str, failures: bool) {
     assert_eq!(disconnected.delivery_stage.as_deref(), Some("unknown"));
 
     let mut old = connect("old-worker");
+    fixture.transport.push_direct_node("node", None).await;
+    let before_snapshot = fixture
+        .transport
+        .storage
+        .waiting_direct_messages("node", Some("a"))
+        .await
+        .unwrap();
+    assert!(
+        !before_snapshot
+            .iter()
+            .any(|row| { row.delivery_id == format!("non-delivery:{}", original.delivery_id) }),
+        "an unobserved generation must not record a missing-window notice"
+    );
+
     observe(
         "old-worker",
         1,
@@ -688,13 +703,24 @@ async fn direct_delivery(url: &str, failures: bool) {
     let failure = replay
         .remove(&format!("non-delivery:{}", original.delivery_id))
         .unwrap();
+    let later_retry = replay.remove(&later_offer.delivery_id).unwrap();
+    assert_eq!(later_retry.message.message_id, later);
+    assert!(later_retry.retransmission);
+    report(
+        "replacement",
+        &later_retry.delivery_id,
+        "recipient-window",
+        DirectDeliveryOutcome::CodexAwaitingPickup,
+        "",
+    )
+    .await
+    .error_for_status()
+    .unwrap();
+    let awaiting_pickup = lookup(&later).await;
+    assert_eq!(awaiting_pickup.delivery_stage.as_deref(), Some("waiting"));
     assert_eq!(
-        replay
-            .remove(&later_offer.delivery_id)
-            .unwrap()
-            .message
-            .message_id,
-        later
+        awaiting_pickup.notice_reason.as_deref(),
+        Some("codex_queued")
     );
     assert!(
         replay
@@ -1491,6 +1517,19 @@ async fn direct_delivery(url: &str, failures: bool) {
     assert_eq!(
         lookup(&message).await.delivery_stage.as_deref(),
         Some("started")
+    );
+    let confirmed = fixture
+        .transport
+        .storage
+        .waiting_direct_messages("node", Some("a"))
+        .await
+        .unwrap();
+    let original_notice = format!("non-delivery:{}", previous.delivery_id);
+    assert!(
+        confirmed
+            .iter()
+            .any(|row| row.delivery_id == original_notice
+                && row.notice.as_ref().is_some_and(|notice| notice.delivered))
     );
     fixture.transport.withdraw_moved_direct_offers(&team).await;
     for id in [&previous.delivery_id, &unnotified.delivery_id] {
