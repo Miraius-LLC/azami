@@ -88,7 +88,10 @@ use hyper_util::{
     rt::TokioExecutor,
 };
 use secrecy::{ExposeSecret, SecretString};
-use tokio::time::{Instant, sleep, timeout_at};
+use tokio::{
+    sync::Notify,
+    time::{Instant, sleep, timeout_at},
+};
 
 pub mod code_enrollment;
 pub mod enrollment;
@@ -815,13 +818,28 @@ pub struct ConnectedWorker {
 
 /// Prompt evidence attached to one direct offer while the Worker is submitting it.
 #[derive(Default)]
-pub struct DirectStart(Mutex<Option<DirectDeliveryRoute>>);
+pub struct DirectStart {
+    route: Mutex<Option<DirectDeliveryRoute>>,
+    observed: Notify,
+}
 
 impl DirectStart {
     /// Return the route whose input has started a prompt, if observed.
     #[must_use]
     pub fn route(&self) -> Option<DirectDeliveryRoute> {
-        *self.0.lock().expect("direct start evidence")
+        *self.route.lock().expect("direct start evidence")
+    }
+
+    /// Wait for the hook to confirm input while a retry is pending.
+    pub async fn wait_for_start(&self) {
+        if self.route().is_none() {
+            self.observed.notified().await;
+        }
+    }
+
+    fn observe(&self, evidence: DirectDeliveryRoute) {
+        *self.route.lock().expect("direct start evidence") = Some(evidence);
+        self.observed.notify_one();
     }
 }
 
@@ -1057,7 +1075,7 @@ impl ConnectedWorker {
         if let Some((started, route)) = matching.next()
             && matching.next().is_none()
         {
-            *started.0.lock().expect("direct start evidence") = Some(route);
+            started.observe(route);
         }
     }
 

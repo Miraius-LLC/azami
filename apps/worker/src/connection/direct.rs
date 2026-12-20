@@ -418,7 +418,10 @@ impl DirectDeliveries {
                             });
                             attempt.retry_delay = Some(delay);
                             self.events.spawn(async move {
-                                sleep(delay).await;
+                                tokio::select! {
+                                    () = sleep(delay) => {}
+                                    () = attempt.started.wait_for_start() => {}
+                                }
                                 Event::RetryReady(attempt)
                             });
                         }
@@ -661,11 +664,33 @@ mod tests {
             &capabilities,
         )
         .await;
-        let started = Arc::new(DirectStart::default());
+        let started = std::sync::OnceLock::new();
         let reference = "1234abcd";
         let digest = [7; 32];
         let route = DirectDeliveryRoute::SessionQueue;
-        worker.watch_direct_start(reference, digest, "current", route, &started);
+        let send = |offer: Delivery, retrying: bool, tracking: DirectTracking| {
+            let worker = worker.clone();
+            let started = started.get_or_init(|| tracking.started.clone()).clone();
+            if !retrying {
+                worker.watch_direct_start(reference, digest, "current", route, &started);
+            }
+            async move {
+                if retrying {
+                    assert_eq!(started.route(), Some(route));
+                    return submit(&worker, None, offer, true, tracking).await;
+                }
+                Ok(AttemptOutcome::Retry)
+            }
+        };
+        let mut deliveries = DirectDeliveries::default();
+        deliveries.push(
+            Delivery {
+                delivery_id: "delivery".into(),
+                window_id: Some("offered-window".into()),
+                ..Default::default()
+            },
+            &send,
+        );
 
         let request = |session: &str| RecordDeliveryReceiptRequest {
             command_id: "hook".into(),
@@ -688,29 +713,20 @@ mod tests {
             .record_delivery_receipt(request("another"))
             .await
             .unwrap();
-        assert_eq!(started.route(), None);
+        assert_eq!(started.get().unwrap().route(), None);
         worker
             .record_delivery_receipt(request("current"))
             .await
             .unwrap();
-        assert_eq!(started.route(), Some(route));
-        let result = submit(
-            &worker,
-            None,
-            Delivery {
-                delivery_id: "delivery".into(),
-                window_id: Some("offered-window".into()),
-                ..Default::default()
-            },
-            true,
-            DirectTracking {
-                started,
-                ..Default::default()
-            },
-        )
-        .await
-        .unwrap();
-        assert_eq!(result, AttemptOutcome::Complete);
+        assert_eq!(started.get().unwrap().route(), Some(route));
+        tokio::time::pause();
+        deliveries.advance(&send).await.unwrap();
+        tokio::time::timeout(FIRST_RETRY / 2, deliveries.advance(&send))
+            .await
+            .unwrap()
+            .unwrap();
+        deliveries.advance(&send).await.unwrap();
+        assert!(deliveries.offers.is_empty());
         let requests = server.await.unwrap();
         assert_eq!(requests.len(), 3);
         let mut expected = vec![
