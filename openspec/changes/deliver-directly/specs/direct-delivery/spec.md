@@ -94,15 +94,14 @@ told once with the reason.
 - **WHEN** a direct submission to a Codex thread may have been accepted
 - **THEN** the Worker checks that thread's queue, history, and queue again for the delivery's client message ID or its reference in a user message
 - **AND** matching evidence establishes handoff without a second submission
-- **AND** one submission with the original client message ID is allowed only after two complete observations, separated by three seconds, find an empty live queue and an idle thread without matching input or a start hook
-- **AND** an inconclusive read or second unconfirmed reply leaves the outcome unknown so a fresh connection can check again
+- **AND** the Worker SHALL keep the outcome unknown without submitting input when no matching evidence is found
+- **AND** a changed observation of the original window or a fresh subscription can trigger another check
 
 #### Scenario: A submitted prompt hook is still running
 
 - **WHEN** the delivery has left the queue but has yet to appear in the thread history
 - **AND** Codex still reports the thread as active
 - **THEN** the Worker records the outcome as unknown without resubmitting
-- **AND** the next idle observation starts a new pair of checks, without using an earlier idle result
 
 #### Scenario: Handoff and turn start are separate evidence
 
@@ -122,6 +121,7 @@ stage separately.
 
 - **WHEN** a direct offer loses its Worker connection before a conclusive outcome
 - **THEN** the sender sees unknown until the outcome is confirmed
+- **AND** the sender receives at most one unknown notice and at most one later confirmation for the same delivery
 
 #### Scenario: List sent Messages
 
@@ -147,4 +147,5 @@ current turn to end.
 #### Scenario: The turn is interrupted
 
 - **WHEN** Codex accepted the Message but the turn stopped before reading it
-- **THEN** the Message is submitted again after the conversation becomes idle
+- **THEN** the result stays unknown until matching input evidence appears
+- **AND** an idle conversation SHALL NOT cause another submission

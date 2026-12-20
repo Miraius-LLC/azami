@@ -86,22 +86,22 @@ outcomes. Historical Reports do not produce new offers at upgrade.
 - **Not handed off**: the row stays `waiting`. The Server tells the sender
   once, with the reason, through the same path. A failed notice does not
   create another notice.
-- **Unknown**: the connection ended before an outcome arrived. The Server
-  offers the item again when the Worker returns.
+- **Unknown**: input may have reached the recipient. The Server can offer
+  a check of the original window on a new subscription or changed observation.
+  The sender receives one unknown notice and one confirmation if evidence
+  later becomes available.
 
 For Codex, an offer whose previous submission was unconfirmed carries the
 thread and the existing short delivery reference. The Worker reads that
-thread's queue, history, and queue again before retrying. A matching client
+thread's queue, history, and queue again without writing input. A matching client
 message ID or a delivery reference in user input establishes handoff. Codex
 can dequeue the input before the prompt hook finishes and before the user
-message appears in history. A retry requires an empty live queue and idle
-thread with no matching history, confirmed again after three seconds. A
-matching start hook still suppresses the retry. If the reads are inconclusive
-or that submission is unconfirmed, the outcome remains unknown. A fresh
-Worker connection can check the same evidence.
-While Codex reports work in progress, the Worker uses its existing retry
-timer to read the status again without submitting input. Seeing work in
-progress clears any previous idle observation.
+message appears in history. Empty or idle observations leave the outcome
+unknown. A matching start hook can also confirm input from the original
+conversation after a Worker replacement. Only an existing, definitive
+pre-input failure can follow the ordinary input retry path. Update Workers
+before relying on this behavior during a replacement. Older Workers can
+interpret a reconciliation offer as permission to resubmit after two idle reads.
 
 ## What remains checked
 
@@ -129,8 +129,8 @@ input as well as newly queued turns. The existing hook supplies the started
 receipt. A history `clientId` can corroborate that the input was recorded.
 A steer acknowledgement leaves the outcome unknown while the Worker
 checks for the hook or a matching history entry. If the turn ends before
-either records the input, the idle reconciliation rule can authorize one
-queue submission with the same Delivery ID.
+either records the input, the sender can use the unknown notice to decide
+whether to send a new Message.
 
 ## Terminal fallback
 

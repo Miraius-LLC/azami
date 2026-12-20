@@ -82,7 +82,7 @@ async fn direct_delivery(url: &str, failures: bool) {
             ),
             (
                 "run:legacy",
-                if sequence >= 3 {
+                if sequence >= 4 {
                     "run:legacy"
                 } else {
                     "different-session"
@@ -518,6 +518,7 @@ async fn direct_delivery(url: &str, failures: bool) {
     }
     let failure = next(&mut replacement).await;
     assert_eq!(failure.pane_id, "a");
+    assert!(failure.message.body.contains("could not be confirmed"));
     assert!(failure.message.body.contains(reason));
     assert!(failure.message.body.contains(&retry.delivery_id));
 
@@ -718,10 +719,50 @@ async fn direct_delivery(url: &str, failures: bool) {
         "recipient-window",
     )
     .await;
+    assert!(
+        tokio::time::timeout(Duration::from_millis(50), unrelated.next())
+            .await
+            .is_err(),
+        "replacing the conversation must not cause a new input"
+    );
+    observe(
+        "unrelated",
+        3,
+        "moved-pane",
+        "new-conversation",
+        "recipient-window",
+    )
+    .await;
     let returned = next(&mut unrelated).await;
     assert_eq!(returned.pane_id, "moved-pane");
     assert_eq!(returned.delivery_id, original.delivery_id);
+    assert!(returned.retransmission);
     assert_eq!(next(&mut unrelated).await.message.message_id, later);
+    for _ in 0..2 {
+        report(
+            "unrelated",
+            &returned.delivery_id,
+            "recipient-window",
+            DirectDeliveryOutcome::HandedOff,
+            "",
+        )
+        .await
+        .error_for_status()
+        .unwrap();
+    }
+    let confirmed = next(&mut unrelated).await;
+    assert_eq!(
+        confirmed.delivery_id,
+        format!("confirmed:{}", returned.delivery_id)
+    );
+    assert_eq!(confirmed.pane_id, "a");
+    assert!(confirmed.message.body.contains("now been confirmed"));
+    assert!(
+        tokio::time::timeout(Duration::from_millis(50), unrelated.next())
+            .await
+            .is_err(),
+        "the duplicate outcome must leave exactly one confirmation"
+    );
 
     let legacy_message = send(
         "run:legacy",
@@ -764,9 +805,9 @@ async fn direct_delivery(url: &str, failures: bool) {
     );
     observe(
         "unrelated",
-        3,
+        4,
         "moved-pane",
-        "cleared-conversation",
+        "new-conversation",
         "recipient-window",
     )
     .await;
@@ -1047,10 +1088,30 @@ async fn direct_delivery(url: &str, failures: bool) {
     {
         assert_ne!(other.run_id, "run:move");
     }
-    let message = send("run:move", "The delivery must follow the moved seat").await;
+    let message = send(
+        "run:move",
+        "An uncertain delivery must keep the original window",
+    )
+    .await;
     let previous = next(&mut restarted).await;
     assert_eq!(previous.message.message_id, message);
     assert_eq!(previous.window_id.as_deref(), Some("previous-window"));
+    report(
+        "restarted",
+        &previous.delivery_id,
+        "previous-window",
+        DirectDeliveryOutcome::InputUnknown,
+        "The input reply was lost.",
+    )
+    .await
+    .error_for_status()
+    .unwrap();
+    let unknown = next(&mut restarted).await;
+    assert_eq!(
+        unknown.delivery_id,
+        format!("unknown:{}", previous.delivery_id)
+    );
+    assert_eq!(unknown.pane_id, "a");
     let team = RunId("run:move".into());
     let member = MemberId("leader".into());
     let storage = &fixture.transport.storage;
@@ -1081,8 +1142,8 @@ async fn direct_delivery(url: &str, failures: bool) {
         .await
         .unwrap();
 
-    // Both forms of confirmation may arrive after the seat commits and before
-    // the old Worker receives any withdrawal. Neither may settle the new seat.
+    // The old RPC cannot credit a replacement seat. A late hook with the
+    // original reference can still confirm that this Message was received.
     report(
         "restarted",
         &previous.delivery_id,
@@ -1112,24 +1173,22 @@ async fn direct_delivery(url: &str, failures: bool) {
         Some(DeliveryAction::WithdrawDirect)
     );
     assert_eq!(withdrawal.delivery_id, previous.delivery_id);
-    let current = next(&mut restarted).await;
+    let confirmed = next(&mut restarted).await;
     assert_eq!(
-        current.action.as_known(),
-        Some(DeliveryAction::DirectHandOff)
+        confirmed.delivery_id,
+        format!("confirmed:{}", previous.delivery_id)
     );
-    assert_eq!(current.delivery_id, previous.delivery_id);
-    assert_eq!(current.window_id.as_deref(), Some("new-window"));
-    assert_eq!(current.message.body, previous.message.body);
-
-    // A duplicate late hook from the previous window cannot withdraw the new offer.
+    assert_eq!(confirmed.pane_id, "a");
     hook(&previous, "run:move")
         .await
         .error_for_status()
         .unwrap();
-    hook(&current, "new-conversation")
-        .await
-        .error_for_status()
-        .unwrap();
+    assert!(
+        tokio::time::timeout(Duration::from_millis(50), restarted.next())
+            .await
+            .is_err(),
+        "the confirmed delivery must not enter the replacement window"
+    );
     assert_eq!(
         lookup(&message).await.delivery_stage.as_deref(),
         Some("started")
