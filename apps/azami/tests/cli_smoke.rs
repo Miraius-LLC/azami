@@ -12068,34 +12068,44 @@ mod worker_connection {
             net::{UnixListener, UnixStream},
         };
 
-        async fn reply(socket: &mut UnixStream, method: &str, response: &str) {
-            let mut line = String::new();
-            BufReader::new(&mut *socket)
-                .read_line(&mut line)
-                .await
-                .unwrap();
-            assert!(line.contains(method), "{line}");
+        async fn accept_request(listener: &UnixListener, method: &str) -> UnixStream {
+            loop {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut line = String::new();
+                let read = BufReader::new(&mut socket)
+                    .read_line(&mut line)
+                    .await
+                    .unwrap();
+                if read == 0 {
+                    // Implicit discovery probes the default path before opening an RPC.
+                    continue;
+                }
+                assert!(line.contains(method), "{line}");
+                return socket;
+            }
+        }
+
+        async fn reply(listener: &UnixListener, method: &str, response: &str) -> UnixStream {
+            let mut socket = accept_request(listener, method).await;
             socket.write_all(response.as_bytes()).await.unwrap();
             socket.write_all(b"\n").await.unwrap();
+            socket
         }
 
         async fn subscribe(listener: &UnixListener) -> UnixStream {
-            let (mut subscription, _) = listener.accept().await.unwrap();
-            reply(
-                &mut subscription,
+            let subscription = reply(
+                listener,
                 "events.subscribe",
                 r#"{"id":"observations","result":{"type":"subscription_started"}}"#,
             )
             .await;
-            let (mut snapshot, _) = listener.accept().await.unwrap();
             reply(
-                &mut snapshot,
+                listener,
                 "session.snapshot",
                 r#"{"id":"snapshot","result":{"type":"session_snapshot","snapshot":{"panes":[{"pane_id":"pane"}]}}}"#,
             )
             .await;
-            let (mut foreground, _) = listener.accept().await.unwrap();
-            reply(&mut foreground, "pane.process_info", r#"{"id":"process","result":{"type":"pane_process_info","process_info":{"pane_id":"pane","foreground_processes":[]}}}"#).await;
+            reply(listener, "pane.process_info", r#"{"id":"process","result":{"type":"pane_process_info","process_info":{"pane_id":"pane","foreground_processes":[]}}}"#).await;
             subscription
         }
 
@@ -12229,16 +12239,9 @@ mod worker_connection {
             }
             let mut worker = WorkerProcess(command.spawn().unwrap());
             let recovery = async {
-                let (mut not_ready, _) = listener.accept().await.unwrap();
                 // A closed observation socket makes the first subscription fail.
                 // Serving the next attempt models Herdr becoming available later.
-                let mut request = String::new();
-                BufReader::new(&mut not_ready)
-                    .read_line(&mut request)
-                    .await
-                    .unwrap();
-                assert!(request.contains("events.subscribe"), "{request}");
-                drop(not_ready);
+                drop(accept_request(listener, "events.subscribe").await);
                 subscribe(listener).await
             };
             let subscription = tokio::select! {
