@@ -1059,7 +1059,8 @@ cli-error-task-close-input-unresolved =
     If the outcome remains unknown after the input reservation and grace period expire, the Team coordinator can follow azami team abandon-input --help.
 cli-error-task-close-input-active = The Result is recorded. Repeat the same task close command after the input reservation and grace period expire.
 cli-delivery-deferral-history = Past deferral for Task { $assignment }, Delivery { $delivery }: { cli-delivery-reason }.
-cli-service-install-restart-required = The Worker is still running. To apply the update, use azami worker restart. The Worker drains active input and accepted Receipts before stopping.
+cli-service-install-unchanged = The Worker is already running the selected executable.
+cli-service-install-switched = Switched the Worker to the selected executable.
 cli-service-install-unconfirmed = Could not confirm the Worker switch. Check azami worker status.
 cli-service-install-left-stopped = The Worker is still stopped.
 
@@ -1295,7 +1296,6 @@ cli-setup-register-complete = Both roles are already registered for this Server.
 cli-setup-register-resuming = Resume registration
 cli-setup-not-applicable = unavailable in this environment
 cli-setup-left-stopped = installed and still stopped
-cli-setup-install-restart-required = Worker still running; plan a restart to apply the update
 cli-setup-unconfirmed = Worker service status unconfirmed
 cli-setup-review-language-override = This run uses the selected language and saves it in config.toml. AZAMI_LANG still takes precedence on the next run.
 cli-setup-service-status = Worker service status

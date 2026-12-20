@@ -755,12 +755,11 @@ struct ActiveOffer {
     cancelled: Arc<tokio::sync::watch::Sender<bool>>,
 }
 
-type CompletedAttempt = (Attempt, Result<AttemptOutcome, ClientError>);
-
 enum Event {
     CodexChecked(Result<AttemptOutcome, ClientError>),
     Attempted(Attempt, Result<AttemptOutcome, ClientError>),
     RetryReady(Attempt),
+    AwaitingReceipt,
 }
 
 #[derive(Default)]
@@ -768,9 +767,7 @@ pub(super) struct DirectDeliveries {
     windows: Arc<DirectWindows>,
     offers: HashMap<String, ActiveOffer>,
     waiting: HashMap<String, VecDeque<Attempt>>,
-    events: JoinSet<CompletedAttempt>,
-    codex_checks: JoinSet<Result<AttemptOutcome, ClientError>>,
-    retry_timers: JoinSet<Option<Attempt>>,
+    events: JoinSet<Event>,
     heartbeat: Option<tokio::sync::watch::Receiver<bool>>,
     waiting_for_codex: HashMap<String, Attempt>,
 }
@@ -821,7 +818,8 @@ impl DirectDeliveries {
             // A read-only check can arrive after the fresh body offer. It has
             // no input slot or cancellation relationship with that offer.
             let check = submit(offer, false, DirectTracking::default());
-            self.codex_checks.spawn(check);
+            self.events
+                .spawn(async move { Event::CodexChecked(check.await) });
             return;
         }
         let window = self
@@ -864,7 +862,7 @@ impl DirectDeliveries {
             receipt,
         };
         if attempt.offer.retransmission {
-            self.retry_timers.spawn(async move {
+            self.events.spawn(async move {
                 sleep(REPLY_LOST_RETRY).await;
                 if !*attempt.cancelled.borrow()
                     && let Some(receipt) = &attempt.receipt
@@ -875,9 +873,9 @@ impl DirectDeliveries {
                 {
                     // Receipt forwarding owns recovery now. Keep the offer
                     // registered for withdrawal without holding a pane slot.
-                    return None;
+                    return Event::AwaitingReceipt;
                 }
-                Some(attempt)
+                Event::RetryReady(attempt)
             });
         } else {
             self.enqueue(attempt, submit);
@@ -909,17 +907,7 @@ impl DirectDeliveries {
                     Some(event) => event,
                     None => pending().await,
                 }
-            } => {
-                let (attempt, result) = event.map_err(|_| ClientError::Unavailable)?;
-                Event::Attempted(attempt, result)
-            }
-            Some(retry) = self.retry_timers.join_next() => {
-                let Some(attempt) = retry.map_err(|_| ClientError::Unavailable)? else { return Ok(()); };
-                Event::RetryReady(attempt)
-            }
-            Some(check) = self.codex_checks.join_next() => {
-                Event::CodexChecked(check.map_err(|_| ClientError::Unavailable)?)
-            }
+            } => event.map_err(|_| ClientError::Unavailable)?,
             Ok(()) = async {
                 match &mut self.heartbeat {
                     Some(heartbeat) => heartbeat.changed().await,
@@ -978,12 +966,12 @@ impl DirectDeliveries {
                                 delay
                             };
                             attempt.retry_delay = Some(delay);
-                            self.retry_timers.spawn(async move {
+                            self.events.spawn(async move {
                                 tokio::select! {
                                     () = sleep(delay) => {}
                                     () = attempt.started.wait_for_start() => {}
                                 }
-                                Some(attempt)
+                                Event::RetryReady(attempt)
                             });
                         }
                         AttemptOutcome::Complete => {
@@ -1023,28 +1011,14 @@ impl DirectDeliveries {
                     self.offers.remove(&attempt.offer.delivery_id);
                 }
             }
-            Event::RetryReady(_) => {}
+            Event::RetryReady(_) | Event::AwaitingReceipt => {}
         }
         Ok(())
     }
 
-    /// Let active input and outcome reports finish without starting queued retries.
-    pub(super) async fn drain_active(&mut self) -> Result<(), ClientError> {
-        self.retry_timers.abort_all();
-        self.codex_checks.abort_all();
-        let mut drained = Ok(());
-        while let Some(completed) = self.events.join_next().await {
-            let outcome = completed
-                .map_err(|_| ClientError::Unavailable)
-                .and_then(|(_, outcome)| outcome);
-            drained = drained.and(outcome.map(|_| ()));
-        }
-        drained
-    }
-
     #[cfg(test)]
     fn has_work(&self) -> bool {
-        !self.events.is_empty() || !self.retry_timers.is_empty() || !self.codex_checks.is_empty()
+        !self.events.is_empty()
     }
 
     fn is_current(&self, attempt: &Attempt) -> bool {
@@ -1104,7 +1078,8 @@ impl DirectDeliveries {
                 receipt: attempt.receipt.clone(),
             },
         );
-        self.events.spawn(async move { (attempt, delivery.await) });
+        self.events
+            .spawn(async move { Event::Attempted(attempt, delivery.await) });
     }
 }
 
@@ -1772,45 +1747,6 @@ mod tests {
         assert_eq!(received.recv().await.as_deref(), Some("second"));
     }
 
-    #[tokio::test(start_paused = true)]
-    async fn draining_waits_for_active_input_without_dispatching_pending_attempts() {
-        let mut deliveries = DirectDeliveries::default();
-        let finish = Arc::new(Notify::new());
-        let (started, mut observed) = mpsc::unbounded_channel();
-        let submit = |offer: Delivery, _, _| {
-            let finish = finish.clone();
-            let started = started.clone();
-            async move {
-                started.send(offer.delivery_id).unwrap();
-                finish.notified().await;
-                Ok(AttemptOutcome::Retry)
-            }
-        };
-        for (id, pane, retransmission) in [
-            ("active", "same-pane", false),
-            ("queued", "same-pane", false),
-            ("retry", "other-pane", true),
-        ] {
-            deliveries.push(
-                Delivery {
-                    delivery_id: id.into(),
-                    pane_id: pane.into(),
-                    retransmission,
-                    ..Default::default()
-                },
-                &submit,
-            );
-        }
-        assert_eq!(observed.recv().await.as_deref(), Some("active"));
-        let (result, ()) = tokio::join!(deliveries.drain_active(), async {
-            tokio::time::advance(REPLY_LOST_RETRY).await;
-            assert!(observed.try_recv().is_err());
-            finish.notify_one();
-        },);
-        assert_eq!(result, Ok(()));
-        assert!(observed.try_recv().is_err());
-    }
-
     #[cfg(unix)]
     #[tokio::test(start_paused = true)]
     async fn a_lost_native_reply_retries_after_later_input_to_the_same_target() {
@@ -1932,7 +1868,7 @@ mod tests {
         assert_eq!(received.try_recv().unwrap(), (false, true));
 
         offer.retransmission = true;
-        assert!(!first.has_work());
+        assert!(first.events.is_empty());
         assert!(received.try_recv().is_err());
         let mut replacement = DirectDeliveries::with_windows(first.windows());
         drop(first);
@@ -1940,7 +1876,7 @@ mod tests {
         replacement.advance(&submit).await.unwrap();
         assert_eq!(received.try_recv().unwrap(), (true, false));
         replacement.advance(&submit).await.unwrap();
-        assert!(!replacement.has_work());
+        assert!(replacement.events.is_empty());
     }
 
     #[cfg(unix)]
@@ -1965,7 +1901,7 @@ mod tests {
         deliveries.push(uncertain.clone(), &submit);
         deliveries.advance(&submit).await.unwrap();
         deliveries.advance(&submit).await.unwrap();
-        assert!(!deliveries.has_work());
+        assert!(deliveries.events.is_empty());
 
         deliveries.push(
             Delivery {
@@ -1984,7 +1920,7 @@ mod tests {
         assert_eq!(received.try_recv().unwrap(), "uncertain");
         assert_eq!(received.try_recv().unwrap(), "later");
         assert_eq!(received.try_recv().unwrap(), "uncertain");
-        assert!(!deliveries.has_work());
+        assert!(deliveries.events.is_empty());
         assert!(received.try_recv().is_err());
     }
 
@@ -2201,7 +2137,7 @@ mod tests {
             .windows()
             .observe(&ObservationPayload::PaneRemoved("closed".into()));
         deliveries.advance(&submit).await.unwrap();
-        assert!(!deliveries.has_work());
+        assert!(deliveries.events.is_empty());
         assert!(deliveries.offers.is_empty());
     }
 
@@ -2378,7 +2314,7 @@ mod tests {
         assert_eq!(received.try_recv().unwrap(), "original");
         deliveries.push(original.clone(), &submit);
         assert!(
-            !deliveries.has_work(),
+            deliveries.events.is_empty(),
             "the original uncertain offer stays suppressed"
         );
 
@@ -2400,7 +2336,7 @@ mod tests {
             &submit,
         );
         assert!(
-            deliveries.has_work(),
+            !deliveries.events.is_empty(),
             "a fresh offer to A must be attempted"
         );
         deliveries.advance(&submit).await.unwrap();
@@ -2648,7 +2584,7 @@ mod tests {
 
         offer.window_id = Some("new".into());
         deliveries.push(offer, &submit);
-        while deliveries.has_work() {
+        while !deliveries.events.is_empty() {
             deliveries.advance(&submit).await.unwrap();
         }
         assert_eq!(attempts.try_recv().unwrap(), "new");
@@ -2682,6 +2618,6 @@ mod tests {
         let mut reconnected = DirectDeliveries::with_windows(windows);
         reconnected.push(offer, &submit);
         assert_eq!(calls.load(Ordering::Relaxed), 1);
-        assert!(!reconnected.has_work());
+        assert!(reconnected.events.is_empty());
     }
 }

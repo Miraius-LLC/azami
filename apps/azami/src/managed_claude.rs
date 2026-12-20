@@ -3,9 +3,6 @@
 use std::{
     fs::{File, OpenOptions},
     io::{self, Read as _, Write as _},
-    os::unix::fs::FileTypeExt as _,
-    os::unix::fs::MetadataExt as _,
-    os::unix::fs::PermissionsExt as _,
     os::{fd::AsFd as _, unix::process::CommandExt as _},
     path::{Path, PathBuf},
     sync::Arc,
@@ -396,52 +393,12 @@ async fn write_frame(stream: &mut UnixStream, message: &impl buffa::Message) -> 
     stream.write_all(&bytes).await
 }
 
-struct RelayListener {
-    listener: UnixListener,
-    path: PathBuf,
-}
-
-impl RelayListener {
-    // The Worker receipt lock already excludes a competing listener.
-    fn bind(path: PathBuf) -> io::Result<Self> {
-        match path.symlink_metadata() {
-            Ok(meta)
-                if meta.file_type().is_socket()
-                    && meta.uid() == nix::unistd::Uid::effective().as_raw() =>
-            {
-                std::fs::remove_file(&path)?;
-            }
-            Ok(_) => return Err(io::ErrorKind::PermissionDenied.into()),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error),
-        }
-        let listener = UnixListener::bind(&path)?;
-        let result = Self { listener, path };
-        std::fs::set_permissions(&result.path, std::fs::Permissions::from_mode(0o600))?;
-        Ok(result)
-    }
-
-    async fn accept(&self) -> io::Result<UnixStream> {
-        let (stream, _) = self.listener.accept().await?;
-        if stream.peer_cred()?.uid() != nix::unistd::Uid::effective().as_raw() {
-            return Err(io::ErrorKind::PermissionDenied.into());
-        }
-        Ok(stream)
-    }
-}
-
-impl Drop for RelayListener {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.path);
-    }
-}
-
 pub(crate) fn worker_relay(
     receipt: &Path,
     client: &Client,
     host: Arc<dyn azami_plugin::WorkerHost>,
 ) -> Option<JoinSet<()>> {
-    let listener = RelayListener::bind(relay_socket(receipt)).ok()?;
+    let listener = crate::managed_worker::Socket::bind(relay_socket(receipt)).ok()?;
     let client = client.clone();
     let mut relay = JoinSet::new();
     relay.spawn(async move {

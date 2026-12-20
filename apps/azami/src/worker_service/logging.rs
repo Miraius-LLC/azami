@@ -265,11 +265,11 @@ pub(crate) fn start_from_environment() -> Result<Option<LogGuard>, Error> {
     let (manifest, job) = owned(&paths, &Launchctl)?;
     // launchd can publish its new PID after exec has reached this function.
     // Validate the loaded definition; reject a different published process.
-    let manifest = manifest.ok_or(Error::DefinitionConflict)?;
-    if job.is_none_or(|job| job.pid.is_some_and(|pid| pid != std::process::id())) {
+    if manifest.is_none()
+        || job.is_none_or(|job| job.pid.is_some_and(|pid| pid != std::process::id()))
+    {
         return Err(Error::DefinitionConflict);
     }
-    super::apply_saved_launch_path(&manifest)?;
     guard.completed.push(redirect(&paths, "stdout")?);
     guard.completed.push(redirect(&paths, "stderr")?);
     MANAGED.set(paths).map_err(|_| Error::OperationFailed)?;

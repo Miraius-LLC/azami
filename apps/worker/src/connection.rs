@@ -1,7 +1,5 @@
 //! Outbound transport lifecycle for a Node Worker.
 
-#[cfg(unix)]
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::{
     collections::{VecDeque, hash_map::RandomState},
     future::{Future, pending, poll_fn},
@@ -23,6 +21,7 @@ use crate::{
     },
     diagnostics::{Priority, emit},
     host::ObservationReports,
+    managed_connection::{self, AdmissionProgress, ManagedConnection},
 };
 use azami_agent_runtime::AgentCatalog;
 use azami_client::{
@@ -96,10 +95,7 @@ pub async fn run_connection_with_host(
         async |_, _, offer| deliver(offer).await,
         (
             false,
-            async |stop: &Notify| {
-                stop.notified().await;
-                Ok(None)
-            },
+            async || pending().await,
             log_shutdown_diagnostic,
             HookReceiptQueue::default(),
         ),
@@ -147,13 +143,7 @@ pub async fn run_connection_with_input_gate_and_receipts(
         async |_, gate, offer| deliver(gate, offer).await,
         (
             true,
-            async |stop: &Notify| {
-                tokio::select! {
-                    biased;
-                    () = stop.notified() => Ok(None),
-                    result = receive_receipt() => result.map(|request| Some(request.into())),
-                }
-            },
+            async || receive_receipt().await.map(ReceiptIntake::from),
             log_shutdown_diagnostic,
             HookReceiptQueue::default(),
         ),
@@ -199,13 +189,7 @@ pub async fn run_connection_with_worker_and_receipts_observed(
         deliver,
         (
             true,
-            async |stop: &Notify| {
-                tokio::select! {
-                    biased;
-                    () = stop.notified() => Ok(None),
-                    result = receive_receipt() => result.map(|request| Some(request.into())),
-                }
-            },
+            async || receive_receipt().await.map(ReceiptIntake::from),
             log_shutdown_diagnostic,
             HookReceiptQueue::default(),
         ),
@@ -245,7 +229,7 @@ pub async fn run_connection_with_persistent_receipts_observed(
     host: Option<Box<dyn WorkerHost>>,
     (shutdown, observe): (impl Future<Output = ()>, impl Fn(WorkerLifecycle)),
     deliver: impl AsyncFnMut(&ConnectedWorker, &DeliveryInputGate, Delivery) -> Result<(), ClientError>,
-    mut receive_receipt: impl AsyncFnMut() -> Result<ReceiptIntake, ClientError>,
+    receive_receipt: impl AsyncFnMut() -> Result<ReceiptIntake, ClientError>,
 ) -> Result<(), ClientError> {
     run_connection_with_persistent_receipts_and_connect(
         client,
@@ -254,13 +238,7 @@ pub async fn run_connection_with_persistent_receipts_observed(
         host,
         (shutdown, observe, |_| {}),
         deliver,
-        async |stop: &Notify| {
-            tokio::select! {
-                biased;
-                () = stop.notified() => Ok(None),
-                result = receive_receipt() => result.map(Some),
-            }
-        },
+        receive_receipt,
     )
     .await
 }
@@ -278,9 +256,10 @@ pub async fn run_connection_with_persistent_receipts_and_connect(
         impl FnMut(&ConnectedWorker),
     ),
     deliver: impl AsyncFnMut(&ConnectedWorker, &DeliveryInputGate, Delivery) -> Result<(), ClientError>,
-    receive_receipt: impl AsyncFnMut(&Notify) -> Result<Option<ReceiptIntake>, ClientError>,
+    receive_receipt: impl AsyncFnMut() -> Result<ReceiptIntake, ClientError>,
 ) -> Result<(), ClientError> {
-    let receipts = HookReceiptQueue::from_store(store);
+    let receipts =
+        HookReceiptQueue::from_store(store).inspect_err(|_| observe(WorkerLifecycle::Failed))?;
     run_connection_inner(
         client,
         timing,
@@ -312,13 +291,34 @@ pub async fn run_foreground_worker(
         stop,
         (|_| {}, &observe),
         async |_, _, _| Err(ClientError::ProtocolIncompatible),
-        (false, &HookReceiptQueue::default(), true),
+        (false, &HookReceiptQueue::default(), None, true),
     )
     .await;
     if result.is_err() {
         observe(WorkerLifecycle::Failed);
     }
     result
+}
+
+/// Run the managed delivery child. Its host owns durable receipt intake.
+pub async fn run_managed_connection(
+    client: &Client,
+    timing: WorkerTiming,
+    host: Box<dyn WorkerHost>,
+    (shutdown, observe): (impl Future<Output = ()>, impl Fn(WorkerLifecycle)),
+    deliver: impl AsyncFnMut(&ConnectedWorker, &DeliveryInputGate, Delivery) -> Result<(), ClientError>,
+    control: ManagedConnection,
+) -> Result<(), ClientError> {
+    run_connections(
+        client,
+        timing,
+        Some(host),
+        shutdown,
+        (|_| {}, observe),
+        deliver,
+        (true, &HookReceiptQueue::default(), Some(control), false),
+    )
+    .await
 }
 
 async fn run_connection_inner(
@@ -330,34 +330,32 @@ async fn run_connection_inner(
     deliver: impl AsyncFnMut(&ConnectedWorker, &DeliveryInputGate, Delivery) -> Result<(), ClientError>,
     (input_gate_enabled, receive_receipt, report_shutdown, receipts): (
         bool,
-        impl AsyncFnMut(&Notify) -> Result<Option<ReceiptIntake>, ClientError>,
+        impl AsyncFnMut() -> Result<ReceiptIntake, ClientError>,
         impl FnOnce(UnconfirmedHookReceipt),
         HookReceiptQueue,
     ),
 ) -> Result<(), ClientError> {
+    let stop_intake = Notify::new();
     let mut stopping = false;
     let shutdown = async {
         shutdown.await;
         stopping = true;
         observe(WorkerLifecycle::Stopping);
+        stop_intake.notify_one();
     };
-    // Keep accepting and saving hook Receipts until the active Delivery drains.
-    let stop_accepting = Notify::new();
-    let intake = receipts.collect_until(
-        receive_receipt,
-        &stop_accepting,
-        timing.reconnect_initial_delay,
-    );
-    tokio::pin!(intake);
+    let intake = async {
+        tokio::select! {
+            biased;
+            () = stop_intake.notified() => pending().await,
+            result = receipts.collect(receive_receipt, timing.reconnect_initial_delay) => result,
+        }
+    };
     let result = tokio::select! {
         biased;
         result = run_connections(
-            client, timing, host, shutdown, (on_connected, &observe), deliver, (input_gate_enabled, &receipts, false),
-        ) => {
-            stop_accepting.notify_one();
-            result.and(intake.await)
-        },
-        result = &mut intake => result,
+            client, timing, host, shutdown, (on_connected, &observe), deliver, (input_gate_enabled, &receipts, None, false),
+        ) => result,
+        result = intake => result,
     };
     if stopping && let Some(diagnostic) = receipts.shutdown_diagnostic() {
         report_shutdown(diagnostic);
@@ -422,7 +420,12 @@ async fn run_connections(
         &DeliveryInputGate,
         Delivery,
     ) -> Result<(), ClientError>,
-    (input_gate_enabled, receipts, generation_only): (bool, &HookReceiptQueue, bool),
+    (input_gate_enabled, receipts, mut control, generation_only): (
+        bool,
+        &HookReceiptQueue,
+        Option<ManagedConnection>,
+        bool,
+    ),
 ) -> Result<(), ClientError> {
     #[cfg(not(windows))]
     let _ = generation_only;
@@ -495,10 +498,8 @@ async fn run_connections(
                     observe(WorkerLifecycle::Subscribed);
                 }
                 #[cfg(unix)]
-                if let Err(error) = receipts.select_node(worker.node_id()) {
-                    log_intake_failure("load", "store_unavailable", None, Some(error.kind()));
-                }
-                let observation_reports = if worker.supports_observations() {
+                receipts.select_node(worker.node_id())?;
+                let mut observation_reports = if worker.supports_observations() {
                     if let Some(host) = host.take() {
                         let catalog = AgentCatalog::bundled()
                             .map_err(|_| ClientError::InvalidConfiguration)?;
@@ -515,6 +516,43 @@ async fn run_connections(
                 } else {
                     None
                 };
+                if let Some(control) = &control {
+                    let initialize = async {
+                        control.report(AdmissionProgress::PreparingObservations);
+                        let Some(reports) = observation_reports.as_deref_mut() else {
+                            control.report(AdmissionProgress::ServerIncompatible);
+                            return Err(ClientError::ProtocolIncompatible);
+                        };
+                        let result = tokio::time::timeout(
+                            Duration::from_secs(5),
+                            reports.initialize(&worker),
+                        )
+                        .await
+                        .unwrap_or(Err(ClientError::DeadlineExceeded));
+                        if result.is_err() {
+                            control.report(AdmissionProgress::ObservationSetupFailed);
+                        }
+                        result?;
+                        observe(WorkerLifecycle::SnapshotAccepted);
+                        control.allow_input(&worker).await
+                    };
+                    let ready = tokio::select! {
+                        biased;
+                        () = &mut shutdown => return Ok(()),
+                        result = initialize => result,
+                    };
+                    if let Err(error) = ready {
+                        if !should_reconnect(error) {
+                            return Err(error);
+                        }
+                        drop(subscription);
+                        tokio::select! {
+                            biased;
+                            () = &mut shutdown => return Ok(()),
+                            () = sleep(delay) => continue,
+                        }
+                    }
+                }
                 if let Some(outage) = outage.take() {
                     log_connection_event(ConnectionEvent::Recovered {
                         disconnected_ms: outage.started_at.elapsed().as_millis(),
@@ -528,12 +566,20 @@ async fn run_connections(
                 connected_once = true;
                 on_connected(&worker);
                 #[cfg(unix)]
-                let replay_directory = receipts
-                    .store
-                    .lock()
-                    .expect("hook Receipt store")
-                    .as_ref()
-                    .map(|store| store.directory_for_node(worker.node_id()));
+                let replay_directory = if let Some(control) = &control {
+                    ReceiptStore::replay_directory(
+                        &control.receipt_data_directory,
+                        &client.origin().to_string(),
+                        worker.node_id(),
+                    )
+                } else {
+                    receipts
+                        .store
+                        .lock()
+                        .expect("hook Receipt store")
+                        .as_ref()
+                        .and_then(|store| store.node_directory().ok())
+                };
                 #[cfg(not(unix))]
                 let replay_directory = None;
                 let mut renewed = false;
@@ -543,7 +589,7 @@ async fn run_connections(
                     timing,
                     shutdown.as_mut(),
                     &mut renewed,
-                    (&mut deliver, receipts),
+                    (&mut deliver, receipts, control.as_mut()),
                     (
                         observation_reports,
                         &observe,
@@ -558,6 +604,9 @@ async fn run_connections(
                 match result {
                     ConnectionEnd::Stopped(result) => return result,
                     ConnectionEnd::Disconnected(failure) => {
+                        if let Some(control) = &control {
+                            control.report(AdmissionProgress::ServerUnavailable);
+                        }
                         lifecycle_loss = true;
                         outage = Some(Outage {
                             started_at: Instant::now(),
@@ -570,7 +619,16 @@ async fn run_connections(
                     }
                 }
             }
-            Err(failure) => failure,
+            Err(failure) => {
+                if let Some(control) = &control {
+                    control.report(if matches!(failure, ClientError::ProtocolIncompatible) {
+                        AdmissionProgress::ServerIncompatible
+                    } else {
+                        AdmissionProgress::ServerUnavailable
+                    });
+                }
+                failure
+            }
         };
         if !should_reconnect(failure) {
             return Err(failure);
@@ -610,9 +668,10 @@ async fn serve_connection(
     timing: WorkerTiming,
     mut shutdown: Pin<&mut impl Future<Output = ()>>,
     renewed: &mut bool,
-    (deliver, receipt_slot): (
+    (deliver, receipt_slot, mut control): (
         &mut impl AsyncFnMut(&ConnectedWorker, &DeliveryInputGate, Delivery) -> Result<(), ClientError>,
         &HookReceiptQueue,
+        Option<&mut ManagedConnection>,
     ),
     (reports, observe, direct_windows, replay_directory): (
         Option<&mut ObservationReports>,
@@ -634,6 +693,7 @@ async fn serve_connection(
             renewed_tx.send_replace(true);
         }
     };
+    let managed = control.is_some();
     let direct_input = reports.as_deref().map(ObservationReports::direct_input);
     let submit_direct = |offer: Delivery, retrying, tracking| {
         let input = direct_input.clone();
@@ -661,7 +721,11 @@ async fn serve_connection(
                         worker,
                         timing,
                         |report| direct_windows.observe(report),
-                        || observe(WorkerLifecycle::SnapshotAccepted),
+                        || {
+                            if !managed {
+                                observe(WorkerLifecycle::SnapshotAccepted);
+                            }
+                        },
                     )
                     .await
             }
@@ -671,14 +735,6 @@ async fn serve_connection(
     let stop_receipts = Notify::new();
     let forward_hook_receipts = subscription.is_some() && worker.supports_delivery_receipts();
     let receipts = async {
-        #[cfg(unix)]
-        while !receipt_slot.scoped.load(Ordering::Acquire) {
-            tokio::select! {
-                () = stop_receipts.notified() => return Ok(()),
-                () = sleep(timing.reconnect_initial_delay) => {}
-            }
-            let _ = receipt_slot.select_node(worker.node_id());
-        }
         if forward_hook_receipts {
             forward_receipts(&stop_receipts, receipt_slot, async |request| {
                 worker.record_delivery_receipt(request).await?;
@@ -704,6 +760,24 @@ async fn serve_connection(
             error = &mut renew => break Err(error),
             error = &mut report => break Err(error),
             result = &mut receipts => break result,
+            request = ManagedConnection::next(control.as_deref_mut(), queued.work.is_some() || has_capacity_report) => {
+                let committed = Arc::clone(&request.committed);
+                let retired = tokio::select! {
+                    biased;
+                    () = &mut shutdown => break Ok(()),
+                    error = &mut renew => Err(error),
+                    error = &mut report => Err(error),
+                    result = managed_connection::retire(worker, request) => result,
+                };
+                match retired {
+                    Ok(true) => return ConnectionEnd::Stopped(Ok(())),
+                    Ok(false) => continue,
+                    Err(error) if committed.load(std::sync::atomic::Ordering::Acquire) => {
+                        return ConnectionEnd::Stopped(Err(error));
+                    }
+                    Err(error) => break Err(error),
+                }
+            }
             result = settle_capacity_report(&mut capacity_report), if has_capacity_report => {
                 if let Err(error) = result {
                     break Err(error);
@@ -783,15 +857,14 @@ async fn serve_connection(
                 if reason.is_ok() {
                     stop_receipts.notify_one();
                     let finish_delivery = async {
-                        let (delivery, capacity, direct) = tokio::join!(
+                        let (delivery, capacity) = tokio::join!(
                             async {
                                 match completed {
                                     Some(result) => result,
                                     None => delivery.await,
                                 }
                             },
-                            settle_capacity_report(&mut capacity_report),
-                            direct_deliveries.drain_active(),
+                            settle_capacity_report(&mut capacity_report)
                         );
                         delivery
                             .or_else(|error| {
@@ -802,7 +875,6 @@ async fn serve_connection(
                                 }
                             })
                             .and(capacity)
-                            .and(direct)
                     };
                     return finish_delivery_interruption(
                         Ok(()),
@@ -826,13 +898,7 @@ async fn serve_connection(
             Ok(()),
             None,
             drain_connection(
-                async {
-                    let (capacity, direct) = tokio::join!(
-                        settle_capacity_report(&mut capacity_report),
-                        direct_deliveries.drain_active(),
-                    );
-                    capacity.and(direct)
-                },
+                settle_capacity_report(&mut capacity_report),
                 receipts,
                 renew,
             ),
@@ -865,7 +931,6 @@ pub(crate) struct PendingHookReceipt {
     pub(crate) request: RecordDeliveryReceiptRequest,
     pub(crate) retry_at: Instant,
     retry_delay: Duration,
-    settled: Option<bool>,
 }
 
 impl PendingHookReceipt {
@@ -874,7 +939,6 @@ impl PendingHookReceipt {
             request,
             retry_at: Instant::now(),
             retry_delay: READER_GATE_INITIAL_DELAY,
-            settled: None,
         }
     }
 
@@ -888,7 +952,7 @@ impl PendingHookReceipt {
 pub struct ReceiptIntake {
     request: RecordDeliveryReceiptRequest,
     #[cfg(unix)]
-    peer: Option<(tokio::net::UnixStream, Instant)>,
+    peer: Option<tokio::net::UnixStream>,
 }
 
 impl From<RecordDeliveryReceiptRequest> for ReceiptIntake {
@@ -905,22 +969,9 @@ impl From<RecordDeliveryReceiptRequest> for ReceiptIntake {
 impl ReceiptIntake {
     /// Associate a validated Receipt with its original local socket.
     pub fn from_peer(request: RecordDeliveryReceiptRequest, peer: tokio::net::UnixStream) -> Self {
-        Self::from_peer_until(
-            request,
-            peer,
-            Instant::now() + crate::hook_receipts::HOOK_RECEIPT_BUDGET,
-        )
-    }
-
-    /// Retain the original deadline of the accepted hook.
-    pub fn from_peer_until(
-        request: RecordDeliveryReceiptRequest,
-        peer: tokio::net::UnixStream,
-        deadline: Instant,
-    ) -> Self {
         Self {
             request,
-            peer: Some((peer, deadline)),
+            peer: Some(peer),
         }
     }
 }
@@ -930,44 +981,35 @@ struct HookReceiptQueue {
     pending: Mutex<VecDeque<PendingHookReceipt>>,
     #[cfg(unix)]
     store: Mutex<Option<ReceiptStore>>,
-    #[cfg(unix)]
-    scoped: AtomicBool,
     ready: Notify,
+    settled: Notify,
 }
 
 impl HookReceiptQueue {
     #[cfg(unix)]
-    fn from_store(store: ReceiptStore) -> Self {
+    fn from_store(store: ReceiptStore) -> Result<Self, ClientError> {
         let receipts = Self::default();
-        if let Err(error) = receipts.load(&store) {
-            log_intake_failure("load", "store_unavailable", None, Some(error.kind()));
-        }
+        receipts.load(&store)?;
         *receipts.store.lock().expect("hook Receipt store") = Some(store);
-        receipts
+        Ok(receipts)
     }
 
     #[cfg(unix)]
-    fn load(&self, store: &ReceiptStore) -> std::io::Result<()> {
-        let requests = store.load()?;
+    fn load(&self, store: &ReceiptStore) -> Result<(), ClientError> {
+        let requests = store.load().map_err(receipt_store_error)?;
         let mut pending = self.pending.lock().expect("hook Receipt queue");
         *pending = requests.into_iter().map(PendingHookReceipt::new).collect();
-        self.scoped.store(true, Ordering::Release);
         self.ready.notify_one();
+        self.settled.notify_one();
         Ok(())
     }
 
     #[cfg(unix)]
-    fn select_node(&self, node: &str) -> std::io::Result<()> {
-        if let Some(store) = self.store.lock().expect("hook Receipt store").as_mut() {
-            let changed = store.select_node(node).inspect_err(|_| {
-                self.scoped.store(false, Ordering::Release);
-            })?;
-            if changed || !self.scoped.load(Ordering::Acquire) {
-                self.scoped.store(false, Ordering::Release);
-                self.load(store)?;
-            }
-        } else {
-            self.scoped.store(true, Ordering::Release);
+    fn select_node(&self, node: &str) -> Result<(), ClientError> {
+        if let Some(store) = self.store.lock().expect("hook Receipt store").as_mut()
+            && store.select_node(node).map_err(receipt_store_error)?
+        {
+            self.load(store)?;
         }
         Ok(())
     }
@@ -993,63 +1035,37 @@ impl HookReceiptQueue {
         self.ready.notify_one();
     }
 
-    #[cfg(test)]
     async fn collect(
         &self,
         mut receive: impl AsyncFnMut() -> Result<ReceiptIntake, ClientError>,
         retry_delay: Duration,
     ) -> Result<(), ClientError> {
-        self.collect_until(
-            async |_: &Notify| receive().await.map(Some),
-            &Notify::new(),
-            retry_delay,
-        )
-        .await
-    }
-
-    async fn collect_until(
-        &self,
-        mut receive: impl AsyncFnMut(&Notify) -> Result<Option<ReceiptIntake>, ClientError>,
-        stop: &Notify,
-        retry_delay: Duration,
-    ) -> Result<(), ClientError> {
+        let queue_is_full =
+            || self.pending.lock().expect("hook Receipt queue").len() >= MAX_PENDING_RECEIPTS;
         loop {
-            let request = match receive(stop).await {
+            if queue_is_full() {
+                emit(
+                    Priority::Routine,
+                    format_args!(
+                        r#"{{"event":"hook_receipt_intake_waiting","reason":"queue_full"}}"#
+                    ),
+                );
+                while queue_is_full() {
+                    self.settled.notified().await;
+                }
+            }
+            let request = match receive().await {
                 Err(error) if error.retry_safe() => {
-                    tokio::select! {
-                        () = stop.notified() => return Ok(()),
-                        () = sleep(retry_delay) => {}
-                    }
+                    sleep(retry_delay).await;
                     continue;
                 }
                 result => result?,
             };
-            let Some(ReceiptIntake {
+            let ReceiptIntake {
                 request,
                 #[cfg(unix)]
                 peer,
-            }) = request
-            else {
-                return Ok(());
-            };
-            let (duplicate, full) = {
-                let pending = self.pending.lock().expect("hook Receipt queue");
-                (
-                    pending.iter().any(|item| item.request == request),
-                    pending
-                        .iter()
-                        .filter(|item| {
-                            item.request.require_input_admission == request.require_input_admission
-                        })
-                        .count()
-                        >= MAX_PENDING_RECEIPTS,
-                )
-            };
-            if full && !duplicate {
-                #[cfg(unix)]
-                log_intake_failure("persist", "queue_full", receipt_delivery_id(&request), None);
-                continue;
-            }
+            } = request;
             #[cfg(unix)]
             {
                 let saved = self
@@ -1057,12 +1073,7 @@ impl HookReceiptQueue {
                     .lock()
                     .expect("hook Receipt store")
                     .as_ref()
-                    .map_or(Ok(()), |store| {
-                        if !self.scoped.load(Ordering::Acquire) {
-                            return Err(std::io::ErrorKind::NotConnected.into());
-                        }
-                        store.save(&request)
-                    });
+                    .map_or(Ok(()), |store| store.save(&request));
                 if let Err(error) = saved {
                     log_intake_failure(
                         "persist",
@@ -1073,16 +1084,34 @@ impl HookReceiptQueue {
                     continue;
                 }
             }
+            let duplicate = self
+                .pending
+                .lock()
+                .expect("hook Receipt queue")
+                .iter()
+                .any(|item| item.request == request);
             if !duplicate {
                 self.push(request);
             }
             #[cfg(unix)]
-            if let Some((mut peer, deadline)) = peer {
+            if let Some(mut peer) = peer {
                 // A lost ACK leaves the original saved evidence pending.
-                let _ = tokio::time::timeout_at(deadline, acknowledge_intake(&mut peer)).await;
+                acknowledge_intake(&mut peer).await;
             }
         }
     }
+}
+
+#[cfg(unix)]
+fn receipt_store_error(error: std::io::Error) -> ClientError {
+    emit(
+        Priority::Cause,
+        format_args!(
+            "Worker could not access its hook receipt queue: {}",
+            error.kind()
+        ),
+    );
+    ClientError::InvalidConfiguration
 }
 
 pub(crate) enum ReceiptSubmission {
@@ -1142,11 +1171,11 @@ async fn forward_receipts(
                     .iter()
                     .enumerate()
                     .find(|(_, item)| item.retry_at <= now)
-                    .map(|(index, item)| (index, item.request.clone(), item.settled)),
+                    .map(|(index, item)| (index, item.request.clone())),
                 pending.iter().map(|item| item.retry_at).min(),
             )
         };
-        let Some((index, request, settled)) = next else {
+        let Some((index, request)) = next else {
             tokio::select! {
                 biased;
                 () = stop.notified() => return Ok(()),
@@ -1162,52 +1191,31 @@ async fn forward_receipts(
         };
         #[cfg(unix)]
         let submitted = request.clone();
-        let rejected = if let Some(rejected) = settled {
-            rejected
-        } else {
-            let late = request.require_input_admission;
-            let outcome = submit(request).await;
-            if late && outcome == Err(ClientError::ProtocolIncompatible) {
+        let late = request.require_input_admission;
+        let outcome = submit(request).await;
+        if late && outcome == Err(ClientError::ProtocolIncompatible) {
+            receipts.pending.lock().expect("hook Receipt queue")[index].defer(Instant::now());
+            continue;
+        }
+        let rejected = match classify_receipt_submission(outcome)? {
+            ReceiptSubmission::Retry => {
                 receipts.pending.lock().expect("hook Receipt queue")[index].defer(Instant::now());
                 continue;
             }
-            match classify_receipt_submission(outcome)? {
-                ReceiptSubmission::Retry => {
-                    receipts.pending.lock().expect("hook Receipt queue")[index]
-                        .defer(Instant::now());
-                    continue;
-                }
-                ReceiptSubmission::Rejected(error) => {
-                    emit(
-                        Priority::Routine,
-                        format_args!("Hook receipt rejected: {error}"),
-                    );
-                    true
-                }
-                ReceiptSubmission::Accepted => false,
+            ReceiptSubmission::Rejected(error) => {
+                emit(
+                    Priority::Routine,
+                    format_args!("Hook receipt rejected: {error}"),
+                );
+                true
             }
+            ReceiptSubmission::Accepted => false,
         };
         #[cfg(unix)]
-        let result = receipts
-            .store
-            .lock()
-            .expect("hook Receipt store")
-            .as_ref()
-            .map_or(Ok(()), |store| store.settle(&submitted, rejected));
-        #[cfg(unix)]
-        if let Err(error) = result {
-            if settled.is_none() {
-                log_intake_failure(
-                    "settle",
-                    "store_unavailable",
-                    receipt_delivery_id(&submitted),
-                    Some(error.kind()),
-                );
-            }
-            let mut pending = receipts.pending.lock().expect("hook Receipt queue");
-            pending[index].settled = Some(rejected);
-            pending[index].defer(Instant::now());
-            continue;
+        if let Some(store) = receipts.store.lock().expect("hook Receipt store").as_ref() {
+            store
+                .settle(&submitted, rejected)
+                .map_err(receipt_store_error)?;
         }
         #[cfg(not(unix))]
         let _ = rejected;
@@ -1216,6 +1224,7 @@ async fn forward_receipts(
             .lock()
             .expect("hook Receipt queue")
             .remove(index);
+        receipts.settled.notify_one();
     }
 }
 

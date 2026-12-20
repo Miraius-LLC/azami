@@ -288,8 +288,6 @@ check the existing Teams, seats, and outstanding Tasks using their actual
 IDs, including historical prefixes. Refresh installed skills and correct
 stale agent instructions without resending Deliveries. Resolve any failed
 checks before resuming agents. Use a rollback build that can reopen the resulting Ledger.
-After rollback, confirm that the installed hook references the restored
-CLI and its Worker socket, then send a fresh test Delivery and verify its Receipt on the Server.
 
 For a staggered replacement that adds read-only direct-delivery
 reconciliation, start the new Server before reconnecting Workers that

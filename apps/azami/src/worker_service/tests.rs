@@ -252,64 +252,6 @@ async fn loaded_stopped_install_is_noop_and_start_failure_preserves_files() {
 }
 
 #[tokio::test]
-async fn legacy_worker_install_only_inspects_the_live_host() {
-    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
-
-    let (_temp, paths, mut plan) = fixture();
-    plan.executable = "/bin/sh".into();
-    plan.environment.insert("PATH".into(), MINIMAL_PATH.into());
-    let manager = FakeManager::default();
-    {
-        let _lock = lock(&paths).unwrap();
-        prepare_files(&paths, &plan).unwrap();
-    }
-    register(&paths, &plan, &manager);
-    let pid = manager.job.borrow().as_ref().unwrap().pid.unwrap();
-    let receipt = saved_receipt_socket(&plan).unwrap();
-    fs::create_dir_all(receipt.parent().unwrap()).unwrap();
-    let control = tokio::net::UnixListener::bind(receipt.with_file_name("install.sock")).unwrap();
-    let inspect = async {
-        let (mut stream, _) = control.accept().await.unwrap();
-        let size = stream.read_u32().await.unwrap() as usize;
-        let mut request = vec![0; size];
-        stream.read_exact(&mut request).await.unwrap();
-        let request: serde_json::Value = serde_json::from_slice(&request).unwrap();
-        assert_eq!(request["inspect"], true);
-        assert_eq!(request["host_pid"], pid);
-        let response = br#"{"delivery_pid":4321,"delivery_ready":true,"recovery_pending":false,"receipt_intake_fault":false}"#;
-        stream
-            .write_u32(response.len().try_into().unwrap())
-            .await
-            .unwrap();
-        stream.write_all(response).await.unwrap();
-    };
-    let action = WorkerCommand::Install {
-        executable: None,
-        working_directory: None,
-    };
-    let (status, ()) = tokio::time::timeout(Duration::from_secs(5), async {
-        tokio::join!(
-            apply_action(
-                &paths,
-                &manager,
-                None,
-                &action,
-                None,
-                Some(OsStr::new(MINIMAL_PATH))
-            ),
-            inspect
-        )
-    })
-    .await
-    .unwrap();
-    let status = status.unwrap();
-    assert_eq!(status.pid, Some(pid));
-    assert_eq!(status.managed.unwrap().delivery_pid, Some(4321));
-    assert_eq!(status.install_outcome, None);
-    assert!(manager.actions.borrow().is_empty());
-}
-
-#[tokio::test]
 async fn repeat_worker_install_keeps_running_pid_and_leaves_stopped_jobs_alone() {
     let (_temp, paths, mut plan) = fixture();
     plan.executable = "/bin/sh".into();
@@ -348,13 +290,11 @@ async fn repeat_worker_install_keeps_running_pid_and_leaves_stopped_jobs_alone()
         assert_eq!(status.pid, pid);
         assert_eq!(
             status.install_outcome,
-            pid.is_none().then_some(InstallOutcome::LeftStopped)
-        );
-        assert!(
-            !status
-                .next_commands
-                .iter()
-                .any(|command| command == "azami worker restart")
+            Some(if pid.is_some() {
+                InstallOutcome::Unconfirmed
+            } else {
+                InstallOutcome::LeftStopped
+            })
         );
         assert_eq!(status.plan.as_ref(), Some(&plan));
         assert_eq!(status.provider_availability, "unknown");
@@ -1127,32 +1067,6 @@ async fn missing_pid_never_allows_restart_or_uninstall_without_stopped_evidence(
 }
 
 #[tokio::test]
-async fn worker_install_uses_known_build_differences_for_restart_guidance() {
-    let (_temp, paths, _) = fixture();
-    let manager = FakeManager::default();
-    let mut status = describe_registration(&paths, &manager, false)
-        .await
-        .unwrap();
-    status.running_build = Some(Build {
-        version: "0.0.3-dev".into(),
-        commit: "abc123".into(),
-        source_state: "clean".into(),
-    });
-    for (selected, differs) in [
-        ("azami 0.0.3-dev (commit abc123; source clean)", false),
-        ("azami 0.0.3-dev (commit def456; source clean)", true),
-        ("azami 0.0.3-dev (commit unknown; source unknown)", false),
-        ("azami 0.0.4", true),
-        ("azami 0.0.3-dev", false),
-    ] {
-        status.selected_build = Some(selected.into());
-        assert_eq!(status.selected_build_differs(), differs, "{selected}");
-    }
-    status.running_build = None;
-    assert!(!status.selected_build_differs());
-}
-
-#[tokio::test]
 async fn worker_install_renders_the_outcome_in_each_language() {
     let (_temp, paths, plan) = fixture();
     let manager = FakeManager::default();
@@ -1166,7 +1080,8 @@ async fn worker_install_renders_the_outcome_in_each_language() {
         (
             Language::English,
             [
-                "The Worker is still running. To apply the update, use azami worker restart. The Worker drains active input and accepted Receipts before stopping.",
+                "The Worker is already running the selected executable.",
+                "Switched the Worker to the selected executable.",
                 "Could not confirm the Worker switch. Check azami worker status.",
                 "The Worker is still stopped.",
             ],
@@ -1174,14 +1089,16 @@ async fn worker_install_renders_the_outcome_in_each_language() {
         (
             Language::Japanese,
             [
-                "Worker は稼働中です。更新するには azami worker restart を実行してください。Worker は進行中の入力と受理済みの Receipt の処理を終えてから停止します。",
+                "Worker は選択済みの実行ファイルで動作しています。",
+                "Worker を選択した実行ファイルに切り替えました。",
                 "Worker の切り替えを確認できませんでした。azami worker status を実行してください。",
                 "Worker は停止したままです。",
             ],
         ),
     ] {
         for (outcome, expected) in [
-            InstallOutcome::RestartRequired,
+            InstallOutcome::Unchanged,
+            InstallOutcome::Switched,
             InstallOutcome::Unconfirmed,
             InstallOutcome::LeftStopped,
         ]
