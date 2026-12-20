@@ -95,6 +95,24 @@ with matching Delivery Events for the Node. For each selected Team,
 `scan_delivery_history` still reads the entire history through the
 watermark before filtering for new deliveries.
 
+## Whole-pass follow-up
+
+The scheduled sweep applies successive 16-notice pages within its
+existing two-second deadline and stops at the end of a pass. It records
+the last completed page and retries any interrupted page. An invalid or
+unsupported Team history is skipped, preserving other decisions on the
+page. The SQLite capacity fixture seeded three Teams with eight notices
+each and verified that a new notice could be registered for the last
+Team after its Member moved. The sweep used one expiry transaction and
+two reconciliation transactions.
+
+The PostgreSQL test shares the disposable test database via an isolated
+schema and locks only the schema-qualified fixture table. The same cold
+and warm Event counts held in the follow-up. It also blocks the second
+write page, verifies that exactly 16 changes survive the two-second
+timeout, and checks that the next sweep continues past the committed
+page before the pass wraps.
+
 ## Revisit conditions
 
 Recheck cold replay row counts with the same three-Team fixture when

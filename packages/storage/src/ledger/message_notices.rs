@@ -767,15 +767,27 @@ struct SweepCandidate {
     node_available: bool,
 }
 
-/// Reconcile one page of live notices. The writer checks the Team sequence
-/// again before applying decisions from the read snapshot.
+/// Reconcile the rest of one pass. The caller's deadline may interrupt
+/// this loop; only completed pages advance the cursor.
 pub(super) async fn sweep(storage: &Storage) -> Result<(), LedgerError> {
+    let cursor = &storage.notice_history.sweep_after;
+    let mut after = cursor.lock().expect("Notice sweep cursor").clone();
+    loop {
+        let next = sweep_page(storage, &after).await?;
+        let complete = next.is_none();
+        after = next.unwrap_or_default();
+        *cursor.lock().expect("Notice sweep cursor") = after.clone();
+        if complete {
+            return Ok(());
+        }
+    }
+}
+
+async fn sweep_page(
+    storage: &Storage,
+    (after_team, after_delivery): &(String, String),
+) -> Result<Option<(String, String)>, LedgerError> {
     let history = &storage.notice_history;
-    let (after_team, after_delivery) = history
-        .sweep_after
-        .lock()
-        .expect("Notice sweep cursor")
-        .clone();
     let mut read = storage.begin_ledger_read().await?;
     let plan = async {
         let now = notice_time(&mut read.0).await?;
@@ -799,22 +811,17 @@ pub(super) async fn sweep(storage: &Storage) -> Result<(), LedgerError> {
                 FROM page ORDER BY team_id, delivery_id"
             )
             .bind(now)
-            .bind(&after_team)
-            .bind(&after_delivery)
+            .bind(after_team)
+            .bind(after_delivery)
             .bind(NOTICE_SWEEP_BATCH)
             .fetch_all(conn),
             LedgerError::Read
         )?;
-        // Advance before replay so a slow or unreadable Team cannot permanently
-        // pin the sweep to one page. A later pass wraps and revisits it.
         let cursor = rows
             .last()
             .filter(|_| rows.len() == NOTICE_SWEEP_BATCH as usize)
-            .map(|row| (row.team_id.clone(), row.delivery_id.clone()))
-            .unwrap_or_default();
-        *history.sweep_after.lock().expect("Notice sweep cursor") = cursor;
-
-        let mut current = None::<Run>;
+            .map(|row| (row.team_id.clone(), row.delivery_id.clone()));
+        let mut current = None::<(RunId, Option<Run>)>;
         let mut changes = Vec::new();
         for row in rows {
             let delivery = DeliveryId(row.delivery_id.clone());
@@ -822,11 +829,21 @@ pub(super) async fn sweep(storage: &Storage) -> Result<(), LedgerError> {
             let facts = match history.get(&delivery, &team, row.sequence) {
                 Some(facts) => facts,
                 None => {
-                    if current.as_ref().is_none_or(|run| run.id() != &team) {
-                        current = Some(load_reoffer_run_from(read.connection(), &team).await?);
+                    if current.as_ref().is_none_or(|(loaded, _)| loaded != &team) {
+                        let projection = match load_reoffer_run_from(read.connection(), &team).await {
+                            Ok(run) => Some(run),
+                            Err(error @ (LedgerError::InvalidEvent | LedgerError::UnsupportedSchemaVersion(_))) => {
+                                tracing::warn!(team_id = %team.0, reason = error.code(), "Skipping unreadable Team during Message cleanup");
+                                None
+                            }
+                            Err(error) => return Err(error),
+                        };
+                        current = Some((team.clone(), projection));
                     }
-                    let facts =
-                        NoticeFacts::read(current.as_ref().expect("loaded notice Team"), &delivery);
+                    let Some((_, Some(run))) = &current else {
+                        continue;
+                    };
+                    let facts = NoticeFacts::read(run, &delivery);
                     history.remember(&delivery, &team, row.sequence, facts.clone());
                     facts
                 }
@@ -835,12 +852,12 @@ pub(super) async fn sweep(storage: &Storage) -> Result<(), LedgerError> {
                 changes.push((row, facts));
             }
         }
-        Ok(changes)
+        Ok((cursor, changes))
     }
     .await;
-    let changes = read.finish(plan).await?;
+    let (cursor, changes) = read.finish(plan).await?;
     if changes.is_empty() {
-        return Ok(());
+        return Ok(cursor);
     }
 
     let mut writer = crate::ledger::ledger_write!(storage).await?;
@@ -880,7 +897,8 @@ pub(super) async fn sweep(storage: &Storage) -> Result<(), LedgerError> {
         Ok(())
     }
     .await;
-    writer.finish(result).await
+    writer.finish(result).await?;
+    Ok(cursor)
 }
 
 /// An eligible, body-free notice for a worker generation.
