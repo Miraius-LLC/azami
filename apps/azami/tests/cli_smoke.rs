@@ -6170,6 +6170,7 @@ mod worker_connection {
     #[derive(Default)]
     struct SqlPhaseCounts {
         statements: usize,
+        nonempty_history_ranges: usize,
         commits: usize,
         rollbacks: usize,
     }
@@ -6213,7 +6214,7 @@ mod worker_connection {
                 ("task wait", 12, 5),
             ];
             if keep_active {
-                // The three active Teams add six statements and two transactions.
+                // The three active Teams add six fixed statements and two transactions.
                 budgets[4] = ("member show", 13, 5);
                 budgets.push(("task wait with continuation", 14, 6));
                 budgets.extend([
@@ -6248,9 +6249,17 @@ mod worker_connection {
                     "member show" | "team show" | "team show --operator"
                 ));
                 assert_eq!(count.worker_name_lookups, name_lookups, "{command}");
+                // Execute can see a committed Event that was not visible in Prepare.
+                // Allow only one nonempty history range for the three-Team view.
+                let history_refreshes = if keep_active && command == "member show" {
+                    assert!(count.body.nonempty_history_ranges <= 1, "{command}");
+                    count.body.nonempty_history_ranges
+                } else {
+                    0
+                };
                 actual.push((
                     count.command.as_str(),
-                    actual_statements - name_lookups,
+                    actual_statements - name_lookups - history_refreshes,
                     actual_commits,
                 ));
             }
@@ -6325,6 +6334,9 @@ mod worker_connection {
                 } else {
                     &mut command.body
                 };
+                if fields.history_range && fields.rows > 0 {
+                    counts.nonempty_history_ranges += 1;
+                }
                 match kind {
                     Statement::Commit => counts.commits += 1,
                     Statement::Rollback => counts.rollbacks += 1,
