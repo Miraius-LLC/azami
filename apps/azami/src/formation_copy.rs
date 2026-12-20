@@ -143,7 +143,7 @@ impl DeliveryIssue {
         })
     }
 
-    fn reason(self) -> &'static str {
+    pub(super) fn reason(self) -> &'static str {
         match self {
             Self::Window => "formation-delivery-reason-window",
             Self::Checking => "formation-delivery-reason-checking",
