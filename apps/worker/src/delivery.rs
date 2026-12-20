@@ -777,6 +777,7 @@ pub mod native_input {
         BeforeAdmission,
         Bind,
         Begin,
+        BeforeAdapter,
         Reobservation,
         Connect,
         Initialize,
@@ -784,10 +785,16 @@ pub mod native_input {
     }
 
     struct DeadlineTiming {
+        started: Instant,
         started_at_unix_ms: Option<u128>,
-        bind_ms: Option<u128>,
-        begin_ms: Option<u128>,
+        bind: Option<AdmissionTiming>,
+        begin: Option<AdmissionTiming>,
         permit_remaining_ms_at_ack: Option<u128>,
+    }
+
+    struct AdmissionTiming {
+        start_offset_ms: u128,
+        elapsed_ms: u128,
     }
 
     fn unix_ms() -> Option<u128> {
@@ -798,26 +805,65 @@ pub mod native_input {
     }
 
     impl DeadlineTiming {
-        fn new() -> Self {
+        fn new(started: Instant) -> Self {
             Self {
+                started,
                 started_at_unix_ms: unix_ms(),
-                bind_ms: None,
-                begin_ms: None,
+                bind: None,
+                begin: None,
                 permit_remaining_ms_at_ack: None,
             }
         }
 
+        fn admission_timing(&self, started: Instant) -> AdmissionTiming {
+            AdmissionTiming {
+                start_offset_ms: started.duration_since(self.started).as_millis(),
+                elapsed_ms: started.elapsed().as_millis(),
+            }
+        }
+
+        fn fields(
+            &self,
+            delivery_id: &str,
+            stage: DeadlineStage,
+        ) -> serde_json::Map<String, serde_json::Value> {
+            [
+                ("event", serde_json::json!("native_delivery_deadline")),
+                ("delivery_id", serde_json::json!(delivery_id)),
+                ("stage", serde_json::json!(stage)),
+                (
+                    "started_at_unix_ms",
+                    serde_json::json!(self.started_at_unix_ms),
+                ),
+                ("timestamp_unix_ms", serde_json::json!(unix_ms())),
+                (
+                    "bind_start_offset_ms",
+                    serde_json::json!(self.bind.as_ref().map(|rpc| rpc.start_offset_ms)),
+                ),
+                (
+                    "bind_ms",
+                    serde_json::json!(self.bind.as_ref().map(|rpc| rpc.elapsed_ms)),
+                ),
+                (
+                    "begin_start_offset_ms",
+                    serde_json::json!(self.begin.as_ref().map(|rpc| rpc.start_offset_ms)),
+                ),
+                (
+                    "begin_ms",
+                    serde_json::json!(self.begin.as_ref().map(|rpc| rpc.elapsed_ms)),
+                ),
+                (
+                    "permit_remaining_ms_at_ack",
+                    serde_json::json!(self.permit_remaining_ms_at_ack),
+                ),
+            ]
+            .into_iter()
+            .map(|(key, value)| (key.to_owned(), value))
+            .collect()
+        }
+
         fn log(&self, delivery_id: &str, stage: DeadlineStage) {
-            let diagnostic = serde_json::json!({
-                "event": "native_delivery_deadline",
-                "delivery_id": delivery_id,
-                "stage": stage,
-                "started_at_unix_ms": self.started_at_unix_ms,
-                "timestamp_unix_ms": unix_ms(),
-                "bind_ms": self.bind_ms,
-                "begin_ms": self.begin_ms,
-                "permit_remaining_ms_at_ack": self.permit_remaining_ms_at_ack,
-            });
+            let diagnostic = serde_json::Value::Object(self.fields(delivery_id, stage));
             crate::diagnostics::emit(
                 crate::diagnostics::Priority::Cause,
                 format_args!("{diagnostic}"),
@@ -1162,10 +1208,11 @@ pub mod native_input {
             }
             return defer_unroutable_offer(worker, offer).await;
         }
-        let deadline = Instant::now()
+        let started = Instant::now();
+        let deadline = started
             .checked_add(budget)
             .ok_or(ClientError::InvalidConfiguration)?;
-        let mut timing = DeadlineTiming::new();
+        let mut timing = DeadlineTiming::new(started);
         let observation = until(deadline, host.native_sessions_at(&target)).await;
         let sessions = match observation {
             Some(Ok(sessions)) => sessions,
@@ -1272,7 +1319,10 @@ pub mod native_input {
         })
         .await;
         let (Some(route), Some(endpoint)) = (route, endpoint) else {
-            if rejection == NativeRouteRejection::DeadlineExpired && !recovery_check {
+            if rejection == NativeRouteRejection::DeadlineExpired
+                && Instant::now() >= deadline
+                && !recovery_check
+            {
                 timing.log(&offer.delivery_id, DeadlineStage::Selection);
             } else {
                 crate::diagnostics::emit(
@@ -1384,13 +1434,13 @@ pub mod native_input {
             };
             let bind_started = Instant::now();
             let reply = until(deadline, worker.bind_delivery_session_with_reference(bind)).await;
-            timing.bind_ms = Some(bind_started.elapsed().as_millis());
+            timing.bind = Some(timing.admission_timing(bind_started));
             let binding_reply = check_admission(
                 &catalog.messages,
                 &offer,
                 AdmissionStep::BindSession,
                 reply,
-                Some(&timing),
+                &timing,
             )?;
             let event = binding_reply.event_id;
             let compact_reference = if binding_reply.short_reference_registered {
@@ -1418,7 +1468,7 @@ pub mod native_input {
             let begin_started = Instant::now();
             let result = loop {
                 if !gate.is_open() {
-                    break None;
+                    return Err(ClientError::OutcomeUnknown);
                 }
                 let result = until(deadline, begin()).await;
                 if !matches!(result, Some(Err(error))
@@ -1430,18 +1480,20 @@ pub mod native_input {
                 }
                 // Both refusals roll back admission. Keep the notice's bind
                 // and stop waiting if the Worker starts draining.
-                if !wait_for_admission_retry(gate, deadline, retry_delay).await {
-                    break None;
+                match wait_for_admission_retry(gate, deadline, retry_delay).await {
+                    AdmissionRetry::Ready => {}
+                    AdmissionRetry::Deadline => break None,
+                    AdmissionRetry::Stopped => return Err(ClientError::OutcomeUnknown),
                 }
                 retry_delay = (retry_delay * 2).min(Duration::from_millis(500));
             };
-            timing.begin_ms = Some(begin_started.elapsed().as_millis());
+            timing.begin = Some(timing.admission_timing(begin_started));
             let (permit, private_body) = check_admission(
                 &catalog.messages,
                 &offer,
                 AdmissionStep::BeginInput,
                 result,
-                gate.is_open().then_some(&timing),
+                &timing,
             )?;
             timing.permit_remaining_ms_at_ack = permit
                 .deadline_for(&offer.delivery_id, &binding.0, worker.generation())
@@ -1479,7 +1531,7 @@ pub mod native_input {
                         DeferralReason::DeadlineExpired => {
                             let stage = selected.deadline_stage.get().copied().unwrap_or(
                                 if admission_event_id.is_some() {
-                                    DeadlineStage::Begin
+                                    DeadlineStage::BeforeAdapter
                                 } else {
                                     DeadlineStage::BeforeAdmission
                                 },
@@ -1715,30 +1767,31 @@ pub mod native_input {
         offer: &Delivery,
         step: AdmissionStep,
         reply: Option<Result<T, ClientError>>,
-        timing: Option<&DeadlineTiming>,
+        timing: &DeadlineTiming,
     ) -> Result<T, ClientError> {
         AdmissionFailure::resolve(step, reply).map_err(|failure| {
-            if let Some(timing) = timing
-                && matches!(
-                    failure,
-                    AdmissionFailure::Deadline
-                        | AdmissionFailure::Rpc(ClientError::DeadlineExceeded)
-                )
+            let mut diagnostic = input_diagnostic(
+                catalog,
+                &offer.run_id,
+                step.code(),
+                failure.reason(),
+                failure.outcome(),
+            );
+            if matches!(
+                failure,
+                AdmissionFailure::Deadline | AdmissionFailure::Rpc(ClientError::DeadlineExceeded)
+            ) && let Some(fields) = diagnostic.as_object_mut()
             {
                 let stage = match step {
                     AdmissionStep::BindSession => DeadlineStage::Bind,
                     AdmissionStep::BeginInput => DeadlineStage::Begin,
                 };
-                timing.log(&offer.delivery_id, stage);
-            } else {
-                log_input_diagnostic(
-                    catalog,
-                    &offer.run_id,
-                    step.code(),
-                    failure.reason(),
-                    failure.outcome(),
-                );
+                fields.extend(timing.fields(&offer.delivery_id, stage));
             }
+            crate::diagnostics::emit(
+                crate::diagnostics::Priority::Cause,
+                format_args!("{diagnostic}"),
+            );
             failure.client_error()
         })
     }
@@ -1974,15 +2027,25 @@ pub mod native_input {
         timeout_at(deadline.into(), operation).await.ok()
     }
 
+    #[derive(Debug, PartialEq, Eq)]
+    enum AdmissionRetry {
+        Ready,
+        Deadline,
+        Stopped,
+    }
+
     async fn wait_for_admission_retry(
         gate: &DeliveryInputGate,
         deadline: Instant,
         delay: Duration,
-    ) -> bool {
+    ) -> AdmissionRetry {
         tokio::select! {
             biased;
-            () = gate.closed.notified() => false,
-            elapsed = until(deadline, tokio::time::sleep(delay)) => elapsed.is_some(),
+            () = gate.closed.notified() => AdmissionRetry::Stopped,
+            elapsed = until(deadline, tokio::time::sleep(delay)) => match elapsed {
+                Some(()) => AdmissionRetry::Ready,
+                None => AdmissionRetry::Deadline,
+            },
         }
     }
 
@@ -2802,7 +2865,7 @@ pub mod native_input {
                 () = std::future::ready(()) => {}
             }
             gate.close();
-            assert!(!wait.await);
+            assert_eq!(wait.await, AdmissionRetry::Stopped);
             assert_eq!(tokio::time::Instant::now(), started);
         }
 
@@ -3417,7 +3480,7 @@ printf '%s\n' '{"id":2,"result":{}}'
 
             let catalog = runtime_catalog(Language::English).unwrap();
             for (case, permit_ms, begin_delay_ms, initialize_delay) in [
-                ("begin", 500, 650, "0"),
+                ("before_adapter", 500, 650, "0"),
                 ("reobservation", 900, 0, "0"),
                 ("initialize", 900, 0, "1.5"),
                 ("combined", 2400, 1600, "1.6"),
@@ -3527,8 +3590,8 @@ printf '%s\n' '{"id":2,"result":{}}'"#,
                 assert!(diagnostic["begin_ms"].as_u64().unwrap() >= begin_delay_ms);
                 let remaining = diagnostic["permit_remaining_ms_at_ack"].as_u64().unwrap();
                 assert!(remaining <= permit_ms.saturating_sub(begin_delay_ms));
-                assert_eq!(remaining == 0, case == "begin");
-                assert_eq!(diagnostic.as_object().unwrap().len(), 8);
+                assert_eq!(remaining == 0, case == "before_adapter");
+                assert_eq!(diagnostic.as_object().unwrap().len(), 10);
                 assert!(!line.contains("assignment body"));
                 assert!(!line.contains("fixture-worker"));
             }
@@ -3544,6 +3607,241 @@ printf '%s\n' '{"id":2,"result":{}}'"#,
                 request.extend([0x28, 1]);
             }
             request
+        }
+
+        #[cfg(target_os = "macos")]
+        #[tokio::test]
+        async fn deadline_breakdown_distinguishes_reobservation_and_delivery_deadlines() {
+            struct MissingForeground(Host, AtomicUsize);
+            impl WorkerHost for MissingForeground {
+                fn observe(
+                    &self,
+                ) -> HostFuture<'_, Result<ObservationSubscription, HostUnavailable>>
+                {
+                    self.0.observe()
+                }
+
+                fn native_sessions(
+                    &self,
+                ) -> HostFuture<'_, Result<Vec<NativeSessionIdentity>, HostUnavailable>>
+                {
+                    self.0.native_sessions()
+                }
+
+                fn native_socket_diagnostic<'a>(
+                    &'a self,
+                    _: &'a TargetId,
+                ) -> HostFuture<'a, Result<NativeSocket, NativeRouteRejection>> {
+                    if self.1.fetch_add(1, Ordering::Relaxed) == 0 {
+                        Box::pin(std::future::ready(Err(
+                            NativeRouteRejection::ForegroundEmpty,
+                        )))
+                    } else {
+                        Box::pin(std::future::pending())
+                    }
+                }
+
+                fn submit<'a>(
+                    &'a self,
+                    request: Submission<'a>,
+                ) -> HostFuture<'a, SubmissionOutcome> {
+                    self.0.submit(request)
+                }
+            }
+
+            let catalog = runtime_catalog(Language::English).unwrap();
+            for (budget, event) in [
+                (Duration::from_secs(30), "native_delivery_deferred"),
+                (Duration::from_secs(2), "native_delivery_deadline"),
+            ] {
+                let host = MissingForeground(
+                    Host {
+                        agent: "claude",
+                        socket: None,
+                        changes: AtomicUsize::new(0),
+                        replace_after_selection: false,
+                        failed_lookups: 0,
+                        lookup_delay: Duration::ZERO,
+                    },
+                    AtomicUsize::new(0),
+                );
+                let (worker, server) = connect_fixture_worker(vec![deferral_ack()]).await;
+                let offer = offer();
+                let gate = DeliveryInputGate::for_offer(&offer, worker.generation());
+                let (send, mut logs) = tokio::sync::mpsc::unbounded_channel();
+                crate::diagnostics::with_sink(
+                    move |_, line| send.send(line).unwrap(),
+                    handle_offer_with(
+                        &host,
+                        &catalog,
+                        &worker,
+                        &gate,
+                        offer,
+                        budget,
+                        async |_, _| panic!("Claude cannot select the queue"),
+                    ),
+                )
+                .await
+                .unwrap();
+                let requests = tokio::time::timeout(Duration::from_secs(3), server)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(
+                    requests,
+                    [delivery_deferral_request(
+                        b"\x20\x03\x32\x04\x08\x02\x10\x01"
+                    )]
+                );
+                let line = logs.try_recv().unwrap();
+                assert!(logs.try_recv().is_err());
+                let diagnostic: serde_json::Value = serde_json::from_str(&line).unwrap();
+                assert_eq!(diagnostic["event"], event);
+                assert_eq!(diagnostic["stage"], "selection");
+                if event == "native_delivery_deferred" {
+                    let detail = &diagnostic["foreground_reobservation"];
+                    assert_eq!(detail["observations"], 2);
+                    assert_eq!(detail["last_count_mismatch"], "zero");
+                    assert_eq!(detail["last_observation_timed_out"], true);
+                }
+            }
+        }
+
+        async fn admission_deadline_fixture(
+            step: AdmissionStep,
+            drain: bool,
+        ) -> Vec<serde_json::Value> {
+            let mut offer = offer();
+            if drain {
+                offer.notice_attempt = 1;
+            }
+            let gate = std::sync::Arc::new(DeliveryInputGate::for_offer(&offer, "generation"));
+            let stop = std::sync::Arc::clone(&gate);
+            let mut responses = Vec::new();
+            let mut last = match step {
+                AdmissionStep::BindSession => bind_ack(),
+                AdmissionStep::BeginInput => {
+                    responses.push(bind_ack());
+                    admit()
+                }
+            };
+            if drain {
+                last.1 = "400 Bad Request";
+                last.2 = "application/json";
+                last.3 =
+                    br#"{"code":"failed_precondition","message":"delivery_worker_maintenance"}"#
+                        .to_vec();
+            } else {
+                // This peer reads the request, but never sends a response.
+                last.1 = "";
+                last.3.clear();
+            }
+            let final_path = last.0;
+            responses.push(last);
+            let expected_requests = responses.len();
+            let (worker, server) = connect_delayed_fixture_worker(
+                responses,
+                FIXTURE_DELIVERY_CAPABILITIES,
+                move |path| {
+                    if drain && path == final_path {
+                        stop.close();
+                    }
+                    Duration::ZERO
+                },
+            )
+            .await;
+            let directory = tempfile::tempdir().unwrap();
+            let program = queue_fixture(directory.path());
+            let host = Host {
+                agent: "codex",
+                socket: None,
+                changes: AtomicUsize::new(0),
+                replace_after_selection: false,
+                failed_lookups: 0,
+                lookup_delay: Duration::ZERO,
+            };
+            let catalog = runtime_catalog(Language::English).unwrap();
+            let (send, mut logs) = tokio::sync::mpsc::unbounded_channel();
+            crate::diagnostics::with_sink(
+                move |_, line| send.send(line).unwrap(),
+                handle_offer_with(
+                    &host,
+                    &catalog,
+                    &worker,
+                    &gate,
+                    offer,
+                    if drain {
+                        Duration::from_secs(20)
+                    } else {
+                        Duration::from_secs(1)
+                    },
+                    async |_, _| Ok(unpinned_queue(program.clone())),
+                ),
+            )
+            .await
+            .unwrap();
+            assert!(!directory.path().join("transcript").exists());
+            assert_eq!(
+                tokio::time::timeout(Duration::from_secs(4), server)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .len(),
+                expected_requests,
+            );
+            let mut diagnostics = Vec::new();
+            while let Ok(line) = logs.try_recv() {
+                diagnostics.push(serde_json::from_str(&line).unwrap());
+            }
+            diagnostics
+        }
+
+        #[tokio::test]
+        async fn deadline_breakdown_keeps_admission_unknown_guidance_in_one_record() {
+            for (step, stage) in [
+                (AdmissionStep::BeginInput, "begin"),
+                (AdmissionStep::BindSession, "bind"),
+            ] {
+                let diagnostics = admission_deadline_fixture(step, false).await;
+                let [diagnostic] = diagnostics.as_slice() else {
+                    panic!("expected one deadline record, got {diagnostics:?}");
+                };
+                assert_eq!(diagnostic["event"], "native_delivery_deadline");
+                assert_eq!(diagnostic["stage"], stage);
+                assert_eq!(diagnostic["outcome"], "admission_unconfirmed");
+                assert_eq!(diagnostic["retry_safe"], false);
+                assert_eq!(
+                    diagnostic["next_commands"][0],
+                    "azami team show --team='run:fixture'"
+                );
+                assert!(
+                    diagnostic["message"]
+                        .as_str()
+                        .unwrap()
+                        .starts_with("Do not resend.")
+                );
+                assert!(diagnostic["permit_remaining_ms_at_ack"].is_null());
+                let bind_offset = diagnostic["bind_start_offset_ms"].as_u64().unwrap();
+                if stage == "begin" {
+                    let bind_ms = diagnostic["bind_ms"].as_u64().unwrap();
+                    let begin_offset = diagnostic["begin_start_offset_ms"].as_u64().unwrap();
+                    assert!(begin_offset >= bind_offset + bind_ms);
+                } else {
+                    assert!(diagnostic["begin_start_offset_ms"].is_null());
+                }
+            }
+        }
+
+        #[tokio::test]
+        async fn deadline_breakdown_does_not_log_a_drain_as_a_deadline() {
+            let diagnostics = admission_deadline_fixture(AdmissionStep::BeginInput, true).await;
+            assert!(
+                diagnostics
+                    .iter()
+                    .all(|event| event["event"] != "native_delivery_deadline"
+                        && event["reason"] != "delivery_deadline_expired"),
+                "{diagnostics:?}",
+            );
         }
 
         #[tokio::test]
@@ -5632,6 +5930,10 @@ pub(super) mod tests {
                     }
                     let mut request_body = vec![0; content_length];
                     request.read_exact(&mut request_body).unwrap();
+                    if status.is_empty() {
+                        let _ = request.read(&mut [0]);
+                        return request_body;
+                    }
                     let mut stream = request.into_inner();
                     if !delay.is_zero() {
                         std::thread::sleep(delay);

@@ -16,6 +16,12 @@ revisit_when = "Correlate the original Delivery with bounded stage diagnostics b
 
 ## Preregistration
 
+A coordination progress record timestamped 2026-12-20 07:23:56 UTC
+reported that the stage plan had been registered before sampling. For
+that record and the retained registration, contact the project
+maintainers with the registration SHA-256
+`95ba37076cb52841f3be701a7870bd031195fc6051f053a8aab213b088d80432`.
+
 Use one isolated loopback Azami Server, a new SQLite Ledger, the production
 Worker handoff, and a scripted Codex App Server per sample at `221ca43f`.
 The script emits only stage labels and never runs a model. Add no changes to
@@ -71,9 +77,14 @@ independently after fixing a proven fixture error.
 - Command: `cargo test --locked -p azami --test worker_receipts first_delivery_trial::first_delivery_timeout_matrix -- --exact --nocapture`.
   Fixture SHA-256 `c4cc3832e5497655b1a358fa319dc3e128ea5905d79f9f62e00eba00489dd6d1`.
   Test binary SHA-256 `05c359c8cef2bc7e3c5dfb649baec167a89243ce9a04b1db8ae76155947d1e82`.
-  For a copy of the temporary integration source, contact the project
-  maintainers with the fixture checksum. The test build and database were
-  disposable. The normalized original is tracked beside this record.
+  Request the temporary integration source from the project maintainers
+  using the fixture checksum above. In a disposable checkout of the
+  baseline, verify that checksum, append the source to
+  `apps/azami/tests/worker_receipts.rs`, and run the command above with
+  `TMPDIR` on tmpfs. The parent test starts each case with a separate
+  fixture directory, SQLite Ledger, and scripted provider executable.
+  Extract the `sample` JSON lines in run order and compare the proof
+  and frame count with the tracked original.
 
 ## Results
 
