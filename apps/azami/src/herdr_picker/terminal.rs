@@ -468,8 +468,10 @@ fn footer(
     let team = popup.team.as_ref();
     let focused = popup.panes.get(popup.draft.focus);
     const ORDER: [&str; 9] = ["←→", "↑↓", "space", "e", "↵", "d", "l", "r", "q"];
-    let mut shortcuts: Vec<_> = Some(tabs)
-        .filter(|_| popup.edit.is_none())
+    let mut shortcuts: Vec<_> = popup
+        .edit
+        .is_none()
+        .then_some(tabs)
         .into_iter()
         .chain(help.split("  "))
         .filter_map(|item| item.split_once(' '))
