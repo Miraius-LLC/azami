@@ -222,7 +222,7 @@ pub(super) fn select(
                 }
                 (KeyCode::Enter, _) if key.kind == KeyEventKind::Press => {
                     match review(screen.output(), steps, &selected, preferences, language)? {
-                        ReviewAction::Apply => return Ok(Some(selected)),
+                        ReviewAction::Confirm => return Ok(Some(selected)),
                         ReviewAction::Cancel => return Ok(None),
                         ReviewAction::Edit => {}
                     }
@@ -271,7 +271,7 @@ fn cancelled(code: KeyCode, modifiers: KeyModifiers) -> bool {
 }
 
 enum ReviewAction {
-    Apply,
+    Confirm,
     Cancel,
     Edit,
 }
@@ -285,13 +285,18 @@ fn review(
 ) -> io::Result<ReviewAction> {
     let text = |key| setup_message(language, key);
     let mut rows = vec![text("review-install")];
-    rows.extend(
-        steps
-            .iter()
-            .zip(selected)
-            .filter(|&(_, checked)| *checked)
-            .map(|(step, _)| format!("  {}", step.review_label(language))),
-    );
+    let mut plugins = Vec::new();
+    let mut has_plugins = false;
+    for (step, &checked) in steps.iter().zip(selected) {
+        if step.component.is_plugin() {
+            has_plugins |= step.available();
+            if checked {
+                plugins.push(format!("  {}", step.review_label(language)));
+            }
+        } else if checked {
+            rows.push(format!("  {}", step.review_label(language)));
+        }
+    }
     if rows.len() == 1 {
         rows.push(format!("  {}", text("review-none")));
     }
@@ -312,10 +317,38 @@ fn review(
     {
         rows.push(text("review-language-override"));
     }
-    let controls_text = text("review-controls");
+    let (title, controls) = if has_plugins {
+        ("Azami".into(), text("review-continue"))
+    } else {
+        (text("review-title"), text("review-controls"))
+    };
+    let first = review_page(output, &rows, &title, &controls, language)?;
+    if !has_plugins || !matches!(first, ReviewAction::Confirm) {
+        return Ok(first);
+    }
+    if plugins.is_empty() {
+        plugins.push(format!("  {}", text("review-none")));
+    }
+    review_page(
+        output,
+        &plugins,
+        &text("plugins"),
+        &text("review-controls"),
+        language,
+    )
+}
+
+fn review_page(
+    output: &mut impl Write,
+    rows: &[String],
+    title: &str,
+    controls_text: &str,
+    language: Language,
+) -> io::Result<ReviewAction> {
     let minimum_width = rows
         .iter()
-        .chain(std::iter::once(&controls_text))
+        .map(String::as_str)
+        .chain(std::iter::once(controls_text))
         .flat_map(|line| line.chars())
         .filter_map(UnicodeWidthChar::width)
         .max()
@@ -324,7 +357,7 @@ fn review(
     loop {
         let size = rustix::termios::tcgetwinsize(io::stderr())?;
         let height = size.ws_row;
-        let controls = fit_lines(&controls_text, size.ws_col);
+        let controls = fit_lines(controls_text, size.ws_col);
         let available = height.saturating_sub(controls.len() as u16);
         // Reserve a section heading and at least one item before allowing Apply.
         let ready = usize::from(size.ws_col) >= minimum_width && available >= 2;
@@ -342,7 +375,7 @@ fn review(
                 output,
                 MoveTo(0, 0),
                 SetAttribute(Attribute::Bold),
-                Print(clip(&text("review-title"), size.ws_col)),
+                Print(clip(title, size.ws_col)),
                 SetAttribute(Attribute::Reset)
             )?;
         }
@@ -352,7 +385,7 @@ fn review(
             }
             draw_footer(output, height, &controls)?;
         } else {
-            for (row, line) in fit_lines(&text("review-resize"), size.ws_col)
+            for (row, line) in fit_lines(&setup_message(language, "review-resize"), size.ws_col)
                 .iter()
                 .take(usize::from(height))
                 .enumerate()
@@ -373,7 +406,7 @@ fn review(
                 KeyCode::Enter if key.kind == KeyEventKind::Press && ready => {
                     let current = rustix::termios::tcgetwinsize(io::stderr())?;
                     if (current.ws_row, current.ws_col) == (size.ws_row, size.ws_col) {
-                        return Ok(ReviewAction::Apply);
+                        return Ok(ReviewAction::Confirm);
                     }
                 }
                 KeyCode::Backspace => return Ok(ReviewAction::Edit),

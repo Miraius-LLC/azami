@@ -334,6 +334,10 @@ fn interactive_setup_shows_one_localized_checklist_and_applies_toggles() {
     assert!(plan.contains("この内容で入れる"), "{plan}");
     assert!(plan.contains("スキル (claude)"), "{plan}");
     assert!(!plan.contains("フック (claude)"), "{plan}");
+    assert!(
+        !plan.contains("プラグイン") && !plan.contains("Enter 次へ"),
+        "{plan}"
+    );
     assert!(!root.path().join("home/.claude").exists());
     terminal.send(b"\r");
     // The screen exit and registration prompt can arrive in the same PTY read.
@@ -692,6 +696,8 @@ esac
     let mut command = setup_command();
     let (mut terminal, mut child) = spawn_setup(command.args(["--lang", "en", "setup"]));
     terminal.wait_output(&mut child, "Esc Cancel");
+    terminal.send(b"\r");
+    terminal.wait_output(&mut child, "Enter Continue");
     review(&mut terminal, &mut child, "en");
     terminal.send(b"\r");
     skip_registration(&mut terminal, &mut child, "en");
@@ -720,6 +726,8 @@ esac
     fs::remove_file(root.path().join("home/source")).unwrap();
     let (mut terminal, mut child) = spawn_setup(setup_command().args(["--lang", "en", "setup"]));
     terminal.wait_output(&mut child, "Esc Cancel");
+    terminal.send(b"\r");
+    terminal.wait_output(&mut child, "Enter Continue");
     review(&mut terminal, &mut child, "en");
     terminal.send(b"\r");
     skip_registration(&mut terminal, &mut child, "en");
@@ -976,9 +984,26 @@ esac
     let (mut terminal, mut child) = spawn_setup(command.args(["--lang", "en", "setup"]));
     let checklist = terminal.wait_output(&mut child, "Esc Cancel");
     assert!(checklist.contains("[x] Herdr"), "{checklist}");
-    review(&mut terminal, &mut child, "en");
+    terminal.send(b"\r");
+    let core = terminal.wait_output(&mut child, "Enter Continue");
+    assert!(
+        core.contains("Azami") && core.contains("Skills (claude)"),
+        "{core}"
+    );
+    assert!(
+        !core.contains("Herdr") && !core.contains("Install and save"),
+        "{core}"
+    );
     let registry = root.path().join("home/queried-registry");
     assert!(!registry.exists());
+    let plugins = review(&mut terminal, &mut child, "en");
+    assert!(
+        plugins.contains("Plugins") && plugins.contains("Herdr"),
+        "{plugins}"
+    );
+    assert!(!plugins.contains("Skills (claude)"), "{plugins}");
+    assert!(!registry.exists());
+    assert!(!root.path().join("home/.claude").exists());
     terminal.send(&[3]);
     assert!(pairing_terminal::finish(child).status.success());
     assert!(!registry.exists());
