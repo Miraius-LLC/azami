@@ -667,8 +667,7 @@ async fn a_message_with_unknown_window_input_does_not_block_team_close() {
                 node,
                 window,
                 (ORIGIN, &recipient.digest),
-                Some("The outcome was lost"),
-                true,
+                direct::DirectMessageOutcome::InputUnknown("The outcome was lost"),
             )
             .await
             .unwrap()
