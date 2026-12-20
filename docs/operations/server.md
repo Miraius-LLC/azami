@@ -328,6 +328,18 @@ advisory lock. Pool checkout, PostgreSQL's migration session lock,
 and implicit writes such as a Worker display-name update are outside
 these timers.
 
+When native Delivery runs out of time before input, find
+`native_delivery_deadline` in the Worker log by `delivery_id`. Its
+`stage` is the last step reached. Compare the Worker interval from
+`started_at_unix_ms` to `timestamp_unix_ms` with Server
+`ledger_writer_slow` intervals on synchronized clocks. Compare the writer
+`entry` with `bind_ms` and `begin_ms`, which include the RPC round trip.
+Begin can also include an existing notice's admission retries. A
+`permit_remaining_ms_at_ack` of zero means less than one millisecond
+remained. A null timing means the step or acknowledgement was absent.
+Overlapping intervals identify candidates for the wait. The Worker
+diagnostic contains no input text, credentials, or pane contents.
+
 ## Configuration files
 
 Server startup and migration read `/etc/azami/config.toml`, then

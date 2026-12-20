@@ -706,7 +706,7 @@ fn classify(
 /// Native handoff through the locally observed session.
 #[cfg(unix)]
 pub mod native_input {
-    use std::{borrow::Cow, path::PathBuf, process::Stdio, time::Duration};
+    use std::{borrow::Cow, path::PathBuf, process::Stdio, sync::OnceLock, time::Duration};
 
     use azami_agent_runtime::AgentCatalog;
     use azami_client::{BindDeliverySessionRequest, DeliveryPurpose};
@@ -766,6 +766,63 @@ pub mod native_input {
         host: &'a dyn WorkerHost,
         identity: NativeSessionIdentity,
         endpoint: Endpoint,
+        // Only the adapter invoked by the one-use gate records a stage here.
+        deadline_stage: OnceLock<DeadlineStage>,
+    }
+
+    #[derive(Clone, Copy, serde::Serialize)]
+    #[serde(rename_all = "snake_case")]
+    enum DeadlineStage {
+        Selection,
+        BeforeAdmission,
+        Bind,
+        Begin,
+        Reobservation,
+        Connect,
+        Initialize,
+        BeforeWrite,
+    }
+
+    struct DeadlineTiming {
+        started_at_unix_ms: Option<u128>,
+        bind_ms: Option<u128>,
+        begin_ms: Option<u128>,
+        permit_remaining_ms_at_ack: Option<u128>,
+    }
+
+    fn unix_ms() -> Option<u128> {
+        SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .ok()
+            .map(|elapsed| elapsed.as_millis())
+    }
+
+    impl DeadlineTiming {
+        fn new() -> Self {
+            Self {
+                started_at_unix_ms: unix_ms(),
+                bind_ms: None,
+                begin_ms: None,
+                permit_remaining_ms_at_ack: None,
+            }
+        }
+
+        fn log(&self, delivery_id: &str, stage: DeadlineStage) {
+            let diagnostic = serde_json::json!({
+                "event": "native_delivery_deadline",
+                "delivery_id": delivery_id,
+                "stage": stage,
+                "started_at_unix_ms": self.started_at_unix_ms,
+                "timestamp_unix_ms": unix_ms(),
+                "bind_ms": self.bind_ms,
+                "begin_ms": self.begin_ms,
+                "permit_remaining_ms_at_ack": self.permit_remaining_ms_at_ack,
+            });
+            crate::diagnostics::emit(
+                crate::diagnostics::Priority::Cause,
+                format_args!("{diagnostic}"),
+            );
+        }
     }
 
     fn bound_session(
@@ -1108,14 +1165,20 @@ pub mod native_input {
         let deadline = Instant::now()
             .checked_add(budget)
             .ok_or(ClientError::InvalidConfiguration)?;
-        let sessions = match until(deadline, host.native_sessions_at(&target)).await {
+        let mut timing = DeadlineTiming::new();
+        let observation = until(deadline, host.native_sessions_at(&target)).await;
+        let sessions = match observation {
             Some(Ok(sessions)) => sessions,
             Some(Err(_)) | None => {
-                log_native_deferral(
-                    &offer,
-                    "selection",
-                    NativeRouteRejection::ObservationUnavailable,
-                );
+                if observation.is_none() && !recovery_check {
+                    timing.log(&offer.delivery_id, DeadlineStage::Selection);
+                } else {
+                    log_native_deferral(
+                        &offer,
+                        "selection",
+                        NativeRouteRejection::ObservationUnavailable,
+                    );
+                }
                 if recovery_check {
                     return report_recovery(worker, offer, RecoveryOutcome::ObservationUnavailable)
                         .await;
@@ -1209,18 +1272,22 @@ pub mod native_input {
         })
         .await;
         let (Some(route), Some(endpoint)) = (route, endpoint) else {
-            crate::diagnostics::emit(
-                crate::diagnostics::Priority::Routine,
-                format_args!(
-                    "{}",
-                    native_deferral_diagnostic(
-                        &offer,
-                        "selection",
-                        rejection,
-                        reobservation.as_ref()
-                    )
-                ),
-            );
+            if rejection == NativeRouteRejection::DeadlineExpired && !recovery_check {
+                timing.log(&offer.delivery_id, DeadlineStage::Selection);
+            } else {
+                crate::diagnostics::emit(
+                    crate::diagnostics::Priority::Routine,
+                    format_args!(
+                        "{}",
+                        native_deferral_diagnostic(
+                            &offer,
+                            "selection",
+                            rejection,
+                            reobservation.as_ref()
+                        )
+                    ),
+                );
+            }
             let outcome = recovery_outcome(rejection);
             if recovery_check {
                 return report_recovery(worker, offer, outcome).await;
@@ -1286,6 +1353,7 @@ pub mod native_input {
             host,
             identity,
             endpoint,
+            deadline_stage: OnceLock::new(),
         };
         let request = Submission {
             target: &target,
@@ -1314,11 +1382,15 @@ pub mod native_input {
                 }),
                 ..Default::default()
             };
+            let bind_started = Instant::now();
+            let reply = until(deadline, worker.bind_delivery_session_with_reference(bind)).await;
+            timing.bind_ms = Some(bind_started.elapsed().as_millis());
             let binding_reply = check_admission(
                 &catalog.messages,
-                &offer.run_id,
+                &offer,
                 AdmissionStep::BindSession,
-                until(deadline, worker.bind_delivery_session_with_reference(bind)).await,
+                reply,
+                Some(&timing),
             )?;
             let event = binding_reply.event_id;
             let compact_reference = if binding_reply.short_reference_registered {
@@ -1343,6 +1415,7 @@ pub mod native_input {
                     .await
             };
             let mut retry_delay = Duration::from_millis(100);
+            let begin_started = Instant::now();
             let result = loop {
                 if !gate.is_open() {
                     break None;
@@ -1362,12 +1435,21 @@ pub mod native_input {
                 }
                 retry_delay = (retry_delay * 2).min(Duration::from_millis(500));
             };
+            timing.begin_ms = Some(begin_started.elapsed().as_millis());
             let (permit, private_body) = check_admission(
                 &catalog.messages,
-                &offer.run_id,
+                &offer,
                 AdmissionStep::BeginInput,
                 result,
+                gate.is_open().then_some(&timing),
             )?;
+            timing.permit_remaining_ms_at_ack = permit
+                .deadline_for(&offer.delivery_id, &binding.0, worker.generation())
+                .map(|deadline| {
+                    deadline
+                        .saturating_duration_since(Instant::now())
+                        .as_millis()
+                });
             let private_body = private_body
                 .as_deref()
                 .filter(|body| accepts_private_body && body.len() <= 2048);
@@ -1387,20 +1469,37 @@ pub mod native_input {
         match route_delivery_with_text(gate, &selected, route, request, admission).await {
             Ok(None) | Err(ClientError::OutcomeUnknown) => Ok(()),
             Ok(Some(disposition)) => {
-                if let DeliveryDisposition::Deferred { reason, .. } = &disposition {
-                    let reason = match reason {
-                        DeferralReason::DeadlineExpired => "deadline_expired",
-                        DeferralReason::SessionMismatch => "session_mismatch",
-                        DeferralReason::RejectedBeforeInput => "rejected_before_input",
-                        DeferralReason::Unavailable => "unavailable",
+                if let DeliveryDisposition::Deferred {
+                    reason,
+                    admission_event_id,
+                    ..
+                } = &disposition
+                {
+                    let detail = match reason {
+                        DeferralReason::DeadlineExpired => {
+                            let stage = selected.deadline_stage.get().copied().unwrap_or(
+                                if admission_event_id.is_some() {
+                                    DeadlineStage::Begin
+                                } else {
+                                    DeadlineStage::BeforeAdmission
+                                },
+                            );
+                            timing.log(&offer.delivery_id, stage);
+                            None
+                        }
+                        DeferralReason::SessionMismatch => Some("session_mismatch"),
+                        DeferralReason::RejectedBeforeInput => Some("rejected_before_input"),
+                        DeferralReason::Unavailable => Some("unavailable"),
                     };
-                    log_input_diagnostic(
-                        &catalog.messages,
-                        &offer.run_id,
-                        "before_input",
-                        reason,
-                        InputOutcome::RefusedBeforeInput,
-                    );
+                    if let Some(detail) = detail {
+                        log_input_diagnostic(
+                            &catalog.messages,
+                            &offer.run_id,
+                            "before_input",
+                            detail,
+                            InputOutcome::RefusedBeforeInput,
+                        );
+                    }
                 }
                 disposition.persist_deferral(worker).await?;
                 Ok(())
@@ -1613,18 +1712,33 @@ pub mod native_input {
 
     fn check_admission<T>(
         catalog: &Catalog,
-        run: &str,
+        offer: &Delivery,
         step: AdmissionStep,
         reply: Option<Result<T, ClientError>>,
+        timing: Option<&DeadlineTiming>,
     ) -> Result<T, ClientError> {
         AdmissionFailure::resolve(step, reply).map_err(|failure| {
-            log_input_diagnostic(
-                catalog,
-                run,
-                step.code(),
-                failure.reason(),
-                failure.outcome(),
-            );
+            if let Some(timing) = timing
+                && matches!(
+                    failure,
+                    AdmissionFailure::Deadline
+                        | AdmissionFailure::Rpc(ClientError::DeadlineExceeded)
+                )
+            {
+                let stage = match step {
+                    AdmissionStep::BindSession => DeadlineStage::Bind,
+                    AdmissionStep::BeginInput => DeadlineStage::Begin,
+                };
+                timing.log(&offer.delivery_id, stage);
+            } else {
+                log_input_diagnostic(
+                    catalog,
+                    &offer.run_id,
+                    step.code(),
+                    failure.reason(),
+                    failure.outcome(),
+                );
+            }
             failure.client_error()
         })
     }
@@ -1985,11 +2099,7 @@ pub mod native_input {
                         return SubmissionOutcome::Unavailable;
                     }
                     None => {
-                        log_native_deferral(
-                            self.offer,
-                            "before_input",
-                            NativeRouteRejection::DeadlineExpired,
-                        );
+                        let _ = self.deadline_stage.set(DeadlineStage::Reobservation);
                         return SubmissionOutcome::DefinitiveNonSubmission(
                             NonSubmissionReason::DeadlineExpired,
                         );
@@ -2008,7 +2118,8 @@ pub mod native_input {
                         NonSubmissionReason::SessionMismatch,
                     );
                 }
-                match (&self.endpoint, route) {
+                let mut stage = DeadlineStage::Connect;
+                let outcome = match (&self.endpoint, route) {
                     (Endpoint::Codex(executable), NativeRoute::SessionQueue) => {
                         submit_codex(
                             executable,
@@ -2016,6 +2127,7 @@ pub mod native_input {
                             &self.offer.delivery_id,
                             request,
                             expired,
+                            &mut stage,
                         )
                         .await
                     }
@@ -2028,15 +2140,27 @@ pub mod native_input {
                             &self.identity,
                             request,
                             expired,
+                            &mut stage,
                         )
                         .await
                     }
                     #[cfg(target_os = "macos")]
                     (Endpoint::Claude(socket), NativeRoute::SessionSocket) => {
-                        submit_macos_claude(self.offer, self.host, socket, request, expired).await
+                        submit_macos_claude(
+                            self.offer, self.host, socket, request, expired, &mut stage,
+                        )
+                        .await
                     }
                     _ => SubmissionOutcome::Unavailable,
+                };
+                if outcome
+                    == SubmissionOutcome::DefinitiveNonSubmission(
+                        NonSubmissionReason::DeadlineExpired,
+                    )
+                {
+                    let _ = self.deadline_stage.set(stage);
                 }
+                outcome
             })
         }
     }
@@ -2208,6 +2332,7 @@ pub mod native_input {
         delivery_id: &str,
         request: Submission<'_>,
         permit_expired: impl Fn() -> bool,
+        stage: &mut DeadlineStage,
     ) -> SubmissionOutcome {
         let before_input = || {
             SubmissionOutcome::DefinitiveNonSubmission(
@@ -2220,6 +2345,7 @@ pub mod native_input {
         };
         let ready = until(request.deadline, async {
             let mut connection = CodexConnection::open(endpoint).await?;
+            *stage = DeadlineStage::Initialize;
             connection.initialize().await?;
             Some(connection)
         })
@@ -2227,6 +2353,7 @@ pub mod native_input {
         let Some(Some(mut connection)) = ready else {
             return before_input();
         };
+        *stage = DeadlineStage::BeforeWrite;
         let Ok(message_id) = correlation_token() else {
             return before_input();
         };
@@ -2260,6 +2387,7 @@ pub mod native_input {
         identity: &NativeSessionIdentity,
         request: Submission<'_>,
         permit_expired: impl Fn() -> bool,
+        stage: &mut DeadlineStage,
     ) -> SubmissionOutcome {
         use tokio::{io::AsyncWriteExt as _, net::UnixStream};
         let mut stream = match until(request.deadline, UnixStream::connect(&socket.path)).await {
@@ -2278,6 +2406,7 @@ pub mod native_input {
         if !peer_matches {
             return SubmissionOutcome::Unavailable;
         }
+        *stage = DeadlineStage::Reobservation;
         let current = until(
             request.deadline,
             host.native_socket_with_identity(request.target),
@@ -2295,6 +2424,7 @@ pub mod native_input {
             }
             None => return defer_claude_input(offer, NativeRouteRejection::DeadlineExpired),
         }
+        *stage = DeadlineStage::BeforeWrite;
         let payload = claude_payload(&identity.id, request.text);
         if Instant::now() >= request.deadline || permit_expired() {
             return SubmissionOutcome::DefinitiveNonSubmission(
@@ -2331,6 +2461,7 @@ pub mod native_input {
         expected: &NativeSocket,
         request: Submission<'_>,
         permit_expired: impl Fn() -> bool,
+        stage: &mut DeadlineStage,
     ) -> SubmissionOutcome {
         use tokio::net::UnixStream;
 
@@ -2349,6 +2480,7 @@ pub mod native_input {
             }
             None => return defer_claude_input(offer, NativeRouteRejection::DeadlineExpired),
         }
+        *stage = DeadlineStage::Reobservation;
         let observed = match until(
             request.deadline,
             host.native_socket_diagnostic(request.target),
@@ -2360,6 +2492,7 @@ pub mod native_input {
             None => return defer_claude_input(offer, NativeRouteRejection::DeadlineExpired),
         };
 
+        *stage = DeadlineStage::BeforeWrite;
         write_verified_macos_claude(
             offer,
             stream,
@@ -2374,7 +2507,9 @@ pub mod native_input {
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     fn defer_claude_input(offer: &Delivery, reason: NativeRouteRejection) -> SubmissionOutcome {
-        log_native_deferral(offer, "before_input", reason);
+        if reason != NativeRouteRejection::DeadlineExpired {
+            log_native_deferral(offer, "before_input", reason);
+        }
         match reason {
             NativeRouteRejection::DeadlineExpired => {
                 SubmissionOutcome::DefinitiveNonSubmission(NonSubmissionReason::DeadlineExpired)
@@ -2511,6 +2646,7 @@ pub mod native_input {
             };
             let host = Switched(expected.clone());
             let offer = Delivery::default();
+            let mut stage = DeadlineStage::Connect;
             let (outcome, received) = tokio::join!(
                 submit_macos_claude(
                     &offer,
@@ -2523,6 +2659,7 @@ pub mod native_input {
                         deadline: Instant::now() + Duration::from_secs(1),
                     },
                     || false,
+                    &mut stage,
                 ),
                 async {
                     let (mut connection, _) = listener.accept().await.unwrap();
@@ -2645,8 +2782,8 @@ pub mod native_input {
 
         use super::*;
         use crate::delivery::tests::{
-            FIXTURE_DELIVERY_CAPABILITIES, append_fixture_field, connect_fixture_worker,
-            connect_fixture_worker_with_capabilities,
+            FIXTURE_DELIVERY_CAPABILITIES, append_fixture_field, connect_delayed_fixture_worker,
+            connect_fixture_worker, connect_fixture_worker_with_capabilities,
         };
 
         #[tokio::test(start_paused = true)]
@@ -2889,6 +3026,7 @@ pub mod native_input {
             };
             let deadline = (tokio::time::Instant::now() + Duration::from_secs(1)).into_std();
             let offer = Delivery::default();
+            let mut stage = DeadlineStage::Connect;
             let (outcome, received) = tokio::join!(
                 submit_macos_claude(
                     &offer,
@@ -2901,6 +3039,7 @@ pub mod native_input {
                         deadline,
                     },
                     || false,
+                    &mut stage,
                 ),
                 async {
                     let (mut peer, _) =
@@ -3230,12 +3369,169 @@ printf '%s\n' '{"id":2,"result":{}}'
         }
 
         fn admit() -> Response {
+            admit_with_validity(5_000)
+        }
+
+        fn admit_with_validity(validity_ms: u64) -> Response {
+            let mut body = vec![0x10];
+            buffa::encoding::encode_varint(validity_ms, &mut body);
+            append_fixture_field(&mut body, 0x0a, b"admission");
             (
                 "/azami.v1.WorkerService/BeginDeliveryInput",
                 "200 OK",
                 "application/proto",
-                b"\x10\x88\x27\x0a\x09admission".to_vec(),
+                body,
             )
+        }
+
+        #[tokio::test]
+        async fn native_delivery_deadline_logs_last_stage_and_admission_timing() {
+            struct AfterSelection<'a>(&'a Host);
+
+            impl WorkerHost for AfterSelection<'_> {
+                fn observe(
+                    &self,
+                ) -> HostFuture<'_, Result<ObservationSubscription, HostUnavailable>>
+                {
+                    self.0.observe()
+                }
+
+                fn native_sessions(
+                    &self,
+                ) -> HostFuture<'_, Result<Vec<NativeSessionIdentity>, HostUnavailable>>
+                {
+                    if self.0.changes.load(Ordering::Relaxed) == 0 {
+                        self.0.native_sessions()
+                    } else {
+                        Box::pin(std::future::pending())
+                    }
+                }
+
+                fn submit<'a>(
+                    &'a self,
+                    request: Submission<'a>,
+                ) -> HostFuture<'a, SubmissionOutcome> {
+                    self.0.submit(request)
+                }
+            }
+
+            let catalog = runtime_catalog(Language::English).unwrap();
+            for (case, permit_ms, begin_delay_ms, initialize_delay) in [
+                ("begin", 500, 650, "0"),
+                ("reobservation", 900, 0, "0"),
+                ("initialize", 900, 0, "1.5"),
+                ("combined", 2400, 1600, "1.6"),
+                ("success", 5000, 0, "0"),
+                ("queue_reply", 900, 0, "0"),
+            ] {
+                let timed_out = !matches!(case, "success" | "queue_reply");
+                let mut responses = vec![bind_ack(), admit_with_validity(permit_ms)];
+                if timed_out {
+                    responses.push(deferral_ack());
+                }
+                // Delay the Begin ACK as a slow Ledger write would. The
+                // Worker can measure the RPC, independent of why it waited.
+                let (worker, server) = connect_delayed_fixture_worker(
+                    responses,
+                    FIXTURE_DELIVERY_CAPABILITIES,
+                    move |path| match path.rsplit('/').next() {
+                        Some("BindDeliverySession") => Duration::from_millis(50),
+                        Some("BeginDeliveryInput") => Duration::from_millis(begin_delay_ms),
+                        _ => Duration::ZERO,
+                    },
+                )
+                .await;
+                let directory = tempfile::tempdir().unwrap();
+                let program = queue_fixture(directory.path());
+                let mut script = std::fs::read_to_string(&program).unwrap();
+                if initialize_delay != "0" {
+                    script = script.replace(
+                        r#"printf '%s\n' '{"id":1,"result":{}}'"#,
+                        &format!(
+                            r#"/bin/sleep {initialize_delay}
+printf '%s\n' '{{"id":1,"result":{{}}}}'"#
+                        ),
+                    );
+                }
+                if case == "queue_reply" {
+                    script = script.replace(
+                        r#"printf '%s\n' '{"id":2,"result":{}}'"#,
+                        r#"/bin/sleep 1.5
+printf '%s\n' '{"id":2,"result":{}}'"#,
+                    );
+                }
+                std::fs::write(&program, script).unwrap();
+                let host = Host {
+                    agent: "codex",
+                    socket: None,
+                    changes: AtomicUsize::new(0),
+                    replace_after_selection: false,
+                    failed_lookups: 0,
+                    lookup_delay: Duration::ZERO,
+                };
+                let after_selection = AfterSelection(&host);
+                let host: &dyn WorkerHost = if case == "reobservation" {
+                    &after_selection
+                } else {
+                    &host
+                };
+                let offer = offer();
+                let gate = DeliveryInputGate::for_offer(&offer, worker.generation());
+                let (send, mut diagnostics) = tokio::sync::mpsc::unbounded_channel();
+                crate::diagnostics::with_sink(
+                    move |_, line| send.send(line).unwrap(),
+                    handle_offer_with(
+                        host,
+                        &catalog,
+                        &worker,
+                        &gate,
+                        offer,
+                        Duration::from_secs(10),
+                        async |_, _| Ok(unpinned_queue(program.clone())),
+                    ),
+                )
+                .await
+                .unwrap();
+                let requests = tokio::time::timeout(Duration::from_secs(3), server)
+                    .await
+                    .expect("the Worker must complete the expected RPCs")
+                    .unwrap();
+                assert_eq!(requests.len(), if timed_out { 3 } else { 2 });
+                assert_eq!(directory.path().join("transcript").exists(), !timed_out);
+                if !timed_out {
+                    if case == "queue_reply" {
+                        let line = diagnostics.try_recv().unwrap();
+                        assert_eq!(
+                            serde_json::from_str::<serde_json::Value>(&line).unwrap()["event"],
+                            "codex_queue_failed"
+                        );
+                    }
+                    assert!(diagnostics.try_recv().is_err());
+                    continue;
+                }
+                let line = diagnostics.try_recv().unwrap();
+                assert!(diagnostics.try_recv().is_err());
+                let diagnostic: serde_json::Value = serde_json::from_str(&line).unwrap();
+                println!("{case}: {line}");
+                assert_eq!(diagnostic["event"], "native_delivery_deadline");
+                assert_eq!(diagnostic["delivery_id"], "delivery");
+                let stage = if case == "combined" {
+                    "initialize"
+                } else {
+                    case
+                };
+                assert_eq!(diagnostic["stage"], stage);
+                assert!(diagnostic["started_at_unix_ms"].is_u64());
+                assert!(diagnostic["timestamp_unix_ms"].is_u64());
+                assert!(diagnostic["bind_ms"].as_u64().unwrap() >= 50);
+                assert!(diagnostic["begin_ms"].as_u64().unwrap() >= begin_delay_ms);
+                let remaining = diagnostic["permit_remaining_ms_at_ack"].as_u64().unwrap();
+                assert!(remaining <= permit_ms.saturating_sub(begin_delay_ms));
+                assert_eq!(remaining == 0, case == "begin");
+                assert_eq!(diagnostic.as_object().unwrap().len(), 8);
+                assert!(!line.contains("assignment body"));
+                assert!(!line.contains("fixture-worker"));
+            }
         }
 
         fn begin_input_request(accepts_private_body: bool) -> Vec<u8> {
@@ -4238,7 +4534,8 @@ printf '%s\n' '{"id":1,"result":{}}'"#,
                     SESSION,
                     "delivery",
                     request,
-                    || finished.is_file()
+                    || finished.is_file(),
+                    &mut DeadlineStage::Connect,
                 )
                 .await,
                 SubmissionOutcome::DefinitiveNonSubmission(NonSubmissionReason::DeadlineExpired)
@@ -4565,6 +4862,7 @@ azami message read 1a2b3c4d
                         host: &observer,
                         identity: identity.clone(),
                         endpoint: Endpoint::Claude(socket),
+                        deadline_stage: OnceLock::new(),
                     };
                     let (worker, server) =
                         connect_fixture_worker(vec![admit(), deferral_ack()]).await;
@@ -4673,6 +4971,7 @@ azami message read 1a2b3c4d
                         deadline: Instant::now() + budget,
                     },
                     || false,
+                    &mut DeadlineStage::Connect,
                 )
                 .await;
                 assert_eq!(outcome, expected);
@@ -4726,6 +5025,7 @@ azami message read 1a2b3c4d
                 host: &host,
                 identity,
                 endpoint: Endpoint::Claude(socket),
+                deadline_stage: OnceLock::new(),
             };
             let attempt_deadline = Instant::now() + Duration::from_secs(3);
             let disposition = route_delivery(
@@ -5270,6 +5570,14 @@ pub(super) mod tests {
         responses: Vec<(&'static str, &'static str, &'static str, Vec<u8>)>,
         capabilities: &[&str],
     ) -> (ConnectedWorker, tokio::task::JoinHandle<Vec<Vec<u8>>>) {
+        connect_delayed_fixture_worker(responses, capabilities, |_| Duration::ZERO).await
+    }
+
+    pub(super) async fn connect_delayed_fixture_worker(
+        responses: Vec<(&'static str, &'static str, &'static str, Vec<u8>)>,
+        capabilities: &[&str],
+        reply_delay: impl Fn(&str) -> Duration + Send + 'static,
+    ) -> (ConnectedWorker, tokio::task::JoinHandle<Vec<Vec<u8>>>) {
         use std::io::{BufRead, BufReader, Read, Write};
 
         // A loopback Connect fixture returns real protobuf ACKs without
@@ -5298,6 +5606,7 @@ pub(super) mod tests {
                 std::iter::once(handshake).chain(responses).enumerate()
             {
                 let (stream, _) = listener.accept().await.unwrap();
+                let delay = reply_delay(path);
                 let request_body = tokio::task::spawn_blocking(move || {
                     let stream = stream.into_std().unwrap();
                     stream.set_nonblocking(false).unwrap();
@@ -5324,6 +5633,9 @@ pub(super) mod tests {
                     let mut request_body = vec![0; content_length];
                     request.read_exact(&mut request_body).unwrap();
                     let mut stream = request.into_inner();
+                    if !delay.is_zero() {
+                        std::thread::sleep(delay);
+                    }
                     write!(
                         stream,
                         "HTTP/1.1 {status}\r\ncontent-type: {content_type}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
