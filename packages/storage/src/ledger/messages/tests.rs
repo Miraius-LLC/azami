@@ -4989,7 +4989,7 @@ async fn continuation_contract(storage: Storage) {
                 "node",
                 original_window,
                 &a.session_id,
-                &lead.placement.seat.member,
+                (&lead.placement.seat.member, &a.pane_id),
                 "aabbccdd"
             )
             .await
