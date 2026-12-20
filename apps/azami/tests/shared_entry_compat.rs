@@ -6101,6 +6101,65 @@ async fn task_wait_preserves_deadline_exceeded_returned_by_a_preparation_rpc() {
 }
 
 #[tokio::test]
+async fn task_wait_keeps_the_prepare_refusal_when_a_later_rpc_expires() {
+    let binary = Path::new(CURRENT);
+    let (mut fixture, mut worker, herdr) = credential_fixture().await;
+    successful_member(&fixture, binary, PANE, CREATE, None).await;
+    let trace = fixture.trace.as_ref().unwrap();
+    trace.take();
+    let rpc_deadline = Refusal {
+        status: 504,
+        message: "fixture remote deadline exceeded",
+    };
+    let args = [
+        "task",
+        "wait",
+        "task:matrix-task",
+        "--team",
+        TEAM,
+        "--timeout",
+        "2",
+    ];
+
+    trace.refuse(PREPARE_ENTRY, READER_UNAVAILABLE, false);
+    trace.refuse(PREPARE_ENTRY, rpc_deadline, false);
+    let (status, report) = fixture.invoke_from(binary, PANE, &args, None, false).await;
+    assert_eq!(status.code(), Some(7), "{report}");
+    assert_eq!(report["code"], "client_ledger_reader_deadline_exceeded");
+    assert_eq!(report["retry_safe"], true);
+    assert_eq!(trace.take(), [PREPARE_ENTRY, PREPARE_ENTRY]);
+
+    trace.refuse(PREPARE_ENTRY, OBSERVATION_UNAVAILABLE, false);
+    trace.refuse(PREPARE_ENTRY, rpc_deadline, false);
+    trace.refuse(
+        PREPARE_ENTRY,
+        Refusal {
+            status: 503,
+            message: "fixture transient unavailable",
+        },
+        true,
+    );
+    let (status, report) = fixture.invoke_from(binary, PANE, &args, None, false).await;
+    assert_eq!(status.code(), Some(8), "{report}");
+    assert_eq!(report["code"], "client_unavailable");
+    assert_eq!(report["retry_safe"], true);
+    assert_eq!(
+        report["diagnostic"]["reason"],
+        "member_observation_unavailable"
+    );
+    assert_eq!(report["diagnostic"]["observation_stage"], "server_prepare");
+    let calls = trace.take();
+    assert!(
+        calls.len() > 2 && calls.iter().all(|path| *path == PREPARE_ENTRY),
+        "{calls:?}"
+    );
+
+    stop(&mut worker).await;
+    stop(&mut fixture.server).await;
+    herdr.abort();
+}
+
+#[tokio::test]
 async fn open_task_wait_timeout_before_first_snapshot_keeps_scope_unknown() {
     let binary = Path::new(CURRENT);
     let (mut fixture, mut worker, herdr) = credential_fixture().await;

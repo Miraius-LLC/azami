@@ -324,7 +324,8 @@ impl Client {
         deadline: Instant,
         mut call: impl AsyncFnMut(CallOptions) -> Result<T, ConnectError>,
     ) -> Result<Result<T, ConnectError>, ClientError> {
-        retry_unavailable(deadline, async |deadline| {
+        let mut rpc_deadline = None;
+        let result = retry_unavailable(deadline, async |deadline| {
             let options = outer_deadline_call_options(bearer, deadline)?;
             let reply = timeout_at(deadline, call(options))
                 .await
@@ -334,10 +335,12 @@ impl Client {
                     error.clone(),
                     Some(MemberObservationStage::ServerPrepare),
                 ) {
+                    ClientError::DeadlineExceeded => {
+                        rpc_deadline = Some(error);
+                        Err(ClientError::DeadlineExceeded)
+                    }
                     // Preparation cannot dispatch the caller's command.
-                    // Let the retry loop restore a prior refusal on either deadline.
-                    failure @ (ClientError::DeadlineExceeded
-                    | ClientError::Unavailable
+                    failure @ (ClientError::Unavailable
                     | ClientError::LedgerReaderUnavailable
                     | ClientError::MemberBinding(
                         MemberBindingFailure::ObservationUnavailable(_),
@@ -347,7 +350,12 @@ impl Client {
                 reply => Ok(reply),
             }
         })
-        .await
+        .await;
+        match (result, rpc_deadline) {
+            // A more specific refusal from the retry loop still takes precedence.
+            (Err(ClientError::DeadlineExceeded), Some(error)) => Ok(Err(error)),
+            (result, _) => result,
+        }
     }
 
     pub(super) fn classify_formation_read_error(
@@ -779,7 +787,7 @@ fn outer_deadline_call_options(
         .with_header(connectrpc::codec::header::TIMEOUT_MS, millis.to_string()))
 }
 
-// The retry layer returns the deadline error directly. Other RPC refusals
+// The retry layer returns the local deadline error directly. RPC refusals
 // remain inside its successful result until they are classified separately.
 fn wait_preparation_deadline_error(error: ClientError, deadline: Instant) -> ClientError {
     match error {
@@ -1039,7 +1047,12 @@ mod tests {
                     })
                 })
                 .await;
-            if let Some(expected) = expected {
+            if first.is_none() {
+                assert_eq!(
+                    result.unwrap().unwrap_err().code,
+                    ErrorCode::DeadlineExceeded
+                );
+            } else if let Some(expected) = expected {
                 assert_eq!(result.unwrap_err(), expected);
             } else {
                 let refusal = result.unwrap().unwrap_err();
