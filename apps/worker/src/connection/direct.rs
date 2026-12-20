@@ -156,6 +156,17 @@ pub(super) async fn submit(
             ),
         }
     };
+    report_submission(worker, offer, retrying, tracking, (route, outcome)).await
+}
+
+async fn report_submission(
+    worker: &ConnectedWorker,
+    offer: Delivery,
+    retrying: bool,
+    tracking: DirectTracking,
+    (route, outcome): (DirectDeliveryRoute, Result<(), DirectFailure>),
+) -> Result<AttemptOutcome, ClientError> {
+    let started = &tracking.started;
     let (route, outcome) = started
         .route()
         .map_or((route, outcome), |route| (route, Ok(())));
@@ -163,6 +174,10 @@ pub(super) async fn submit(
         return Ok(AttemptOutcome::Complete);
     }
     let disposition = disposition(&outcome);
+    let message = offer
+        .message
+        .as_option()
+        .is_some_and(|message| message.message_id.starts_with("message:"));
     if disposition == AttemptOutcome::RetryReceiptCheck {
         // This attempt wrote nothing. An earlier attempt can still have a
         // saved Receipt, so keep the same offer and retry the check locally.
@@ -171,7 +186,7 @@ pub(super) async fn submit(
     let awaiting_endpoint = match disposition {
         #[cfg(unix)]
         AttemptOutcome::AwaitCodexEndpoint => {
-            if retrying {
+            if retrying && !message {
                 return Ok(disposition);
             }
             true
@@ -195,10 +210,15 @@ pub(super) async fn submit(
             })
         ),
     );
-    let message = offer
-        .message
-        .as_option()
-        .is_some_and(|message| message.message_id.starts_with("message:"));
+    #[cfg(unix)]
+    if message
+        && (matches!(outcome, Err(DirectFailure::CodexAwaitingPickup))
+            || (!retrying && matches!(outcome, Err(DirectFailure::CodexUnconfirmed))))
+    {
+        // Leave the original offer unresolved. A matching queue entry or active
+        // conversation can still produce a Receipt without another input.
+        return Ok(AttemptOutcome::CodexRetryUnconfirmed);
+    }
     let mut disposition = disposition;
     if disposition == AttemptOutcome::Retry
         && message
@@ -1272,6 +1292,73 @@ mod tests {
         let requests = server.await.unwrap();
         assert_eq!(requests.len(), 1);
         assert!(requests[0].starts_with(&prefix));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_busy_codex_message_does_not_report_unknown_before_pickup() {
+        let capabilities: Vec<_> = crate::delivery::tests::FIXTURE_DELIVERY_CAPABILITIES
+            .iter()
+            .copied()
+            .chain([
+                azami_client::WORKER_DIRECT_DELIVERY_CAPABILITY,
+                "worker.observations",
+            ])
+            .collect();
+        let (worker, server) = crate::delivery::tests::connect_fixture_worker_with_capabilities(
+            vec![(
+                "/azami.v1.DirectDeliveryService/ReportDirectDeliveryOutcome",
+                "200 OK",
+                "application/proto",
+                Vec::new(),
+            )],
+            &capabilities,
+        )
+        .await;
+        let mut offer = Delivery {
+            delivery_id: "delivery:message:fixture".into(),
+            window_id: Some("window".into()),
+            ..Default::default()
+        };
+        offer.message.get_or_insert_default().message_id = "message:fixture".into();
+        let route = DirectDeliveryRoute::SessionQueue;
+
+        assert_eq!(
+            report_submission(
+                &worker,
+                offer.clone(),
+                false,
+                DirectTracking::default(),
+                (route, Err(DirectFailure::CodexAwaitingPickup))
+            )
+            .await
+            .unwrap(),
+            AttemptOutcome::CodexRetryUnconfirmed
+        );
+        assert!(
+            !server.is_finished(),
+            "a queued Message must not publish Unknown"
+        );
+
+        assert_eq!(
+            report_submission(
+                &worker,
+                offer,
+                true,
+                DirectTracking::default(),
+                (route, Err(DirectFailure::CodexRecheckOnReconnect))
+            )
+            .await
+            .unwrap(),
+            AttemptOutcome::RecheckOnReconnect
+        );
+        let requests = server.await.unwrap();
+        assert_eq!(requests.len(), 1);
+        assert!(
+            requests[0]
+                .windows(2)
+                .any(|field| field == [0x18, DirectDeliveryOutcome::InputUnknown as u8])
+        );
     }
 
     #[tokio::test]

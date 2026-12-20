@@ -1098,6 +1098,9 @@ pub mod native_input {
                                 return Ok(DirectInput::CodexAwaitingPickup);
                             }
                             Ok(codex::QueueReply::FoundInHistory) => direct_handoff(),
+                            Ok(codex::QueueReply::NoPickup) => {
+                                return Ok(DirectInput::CodexRecheckOnReconnect);
+                            }
                             Ok(codex::QueueReply::Refused) => {
                                 SubmissionOutcome::DefinitiveNonSubmission(
                                     NonSubmissionReason::RejectedBeforeInput,
@@ -2645,9 +2648,17 @@ pub mod native_input {
             .await
             .flatten();
             return Ok(match found {
+                Some(codex::SubmissionEvidence::Busy) if steer_message => {
+                    verify_window().await?;
+                    codex::QueueReply::AwaitingPickup
+                }
                 Some(codex::SubmissionEvidence::Queued) => {
                     verify_window().await?;
                     codex::QueueReply::AwaitingPickup
+                }
+                Some(codex::SubmissionEvidence::Idle) if steer_message => {
+                    verify_window().await?;
+                    codex::QueueReply::NoPickup
                 }
                 Some(codex::SubmissionEvidence::InHistory) => {
                     verify_window().await?;
@@ -2715,7 +2726,7 @@ pub mod native_input {
                 if !codex::steer_was_refused(reply.as_ref(), &turn) {
                     // An acknowledged steer can still be dropped on interruption,
                     // before a hook or history records the input.
-                    return Ok(codex::QueueReply::Uncertain);
+                    return Ok(codex::QueueReply::AwaitingPickup);
                 }
             }
         }
@@ -2752,7 +2763,7 @@ pub mod native_input {
         })
         .await;
         let reply = codex::record_queue_reply(reply.flatten(), delivery_id);
-        if reply == codex::QueueReply::Accepted && !active {
+        if reply == codex::QueueReply::Accepted && (steer_message || !active) {
             return Ok(codex::QueueReply::AwaitingPickup);
         }
         Ok(reply)
@@ -3975,14 +3986,17 @@ done
                 )
                 .await
                 .unwrap();
-                match (queue, thread_status, result) {
+                match (purpose, queue, thread_status, result) {
                     (
+                        DeliveryPurpose::Work,
                         true,
                         "active",
-                        DirectInput::Native(_, SubmissionOutcome::ConfirmedHandoff(_)),
+                        DirectInput::Native(
+                            azami_client::DirectDeliveryRoute::CodexQueued,
+                            SubmissionOutcome::ConfirmedHandoff(_),
+                        ),
                     )
-                    | (true, "idle", DirectInput::CodexAwaitingPickup)
-                    | (false, _, DirectInput::Native(_, SubmissionOutcome::Uncertain)) => {}
+                    | (DeliveryPurpose::TeamMessage, _, _, DirectInput::CodexAwaitingPickup) => {}
                     _ => panic!("unexpected handoff outcome for {purpose:?}, {status}, {reply:?}"),
                 }
                 let transcript = std::fs::read_to_string(fixtures.join("transcript")).unwrap();
@@ -4334,10 +4348,10 @@ done
                 for (reconciliation, expected) in [
                     (None, Err(NonSubmissionReason::RejectedBeforeInput)),
                     (None, Ok(QueueReply::AwaitingPickup)),
-                    (None, Ok(QueueReply::Uncertain)),
-                    (Some(reference), Ok(QueueReply::Uncertain)),
-                    (Some(reference), Ok(QueueReply::Uncertain)),
-                    (Some(reference), Ok(QueueReply::Uncertain)),
+                    (None, Ok(QueueReply::AwaitingPickup)),
+                    (Some(reference), Ok(QueueReply::AwaitingPickup)),
+                    (Some(reference), Ok(QueueReply::NoPickup)),
+                    (Some(reference), Ok(QueueReply::NoPickup)),
                     (Some(reference), Ok(QueueReply::AwaitingPickup)),
                 ] {
                     let outcome = submit_codex::<NonSubmissionReason, _>(

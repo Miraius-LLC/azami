@@ -1492,6 +1492,19 @@ async fn direct_delivery(url: &str, failures: bool) {
         lookup(&message).await.delivery_stage.as_deref(),
         Some("started")
     );
+    let confirmed = fixture
+        .transport
+        .storage
+        .waiting_direct_messages("node", Some("a"))
+        .await
+        .unwrap();
+    let original_notice = format!("non-delivery:{}", previous.delivery_id);
+    assert!(
+        confirmed
+            .iter()
+            .any(|row| row.delivery_id == original_notice
+                && row.notice.as_ref().is_some_and(|notice| notice.delivered))
+    );
     fixture.transport.withdraw_moved_direct_offers(&team).await;
     for id in [&previous.delivery_id, &unnotified.delivery_id] {
         let withdrawal = next(&mut restarted).await;
