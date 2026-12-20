@@ -15,8 +15,7 @@ use azami_client::{
     claim_continuation_seat_request::Action, suspend_aware_now,
 };
 use azami_plugin::{
-    SessionId, TargetId, WorkerHost,
-    worker::{ClaudeTranscriptId, ForegroundClaudePrompt, NativeSessionIdentity},
+    HostFuture, HostUnavailable, SessionId, TargetId, worker::NativeSessionIdentity,
 };
 use serde::{Deserialize, Serialize};
 use tokio::{
@@ -25,7 +24,39 @@ use tokio::{
     time::{Instant, sleep, timeout_at},
 };
 
-use crate::hook_receipts::{HookClear, HookUseReport, acknowledge_use};
+use crate::{
+    claude::{ClaudeHookCaller, ClaudeHost, ClaudeTranscriptId, ForegroundClaudePrompt},
+    hook_receipts::{HookClear, HookUseReport, acknowledge_use},
+};
+
+pub(crate) trait PromptEvidence: Send + Sync {
+    fn capture_claude_hook_caller<'a>(
+        &'a self,
+        session: &'a str,
+        peer_pid: u32,
+    ) -> HostFuture<'a, Result<Option<ClaudeHookCaller>, HostUnavailable>>;
+
+    fn record_claude_clear_end(&self, _session: &str, _caller: &ClaudeHookCaller) {}
+
+    fn record_claude_clear<'a>(
+        &'a self,
+        _session: &'a str,
+        _caller: &'a ClaudeHookCaller,
+    ) -> HostFuture<'a, Result<(), HostUnavailable>> {
+        Box::pin(std::future::ready(Ok(())))
+    }
+
+    fn verify_foreground_claude_prompt<'a>(
+        &'a self,
+        session: &'a str,
+        caller: &'a ClaudeHookCaller,
+    ) -> HostFuture<'a, Result<Option<ForegroundClaudePrompt>, HostUnavailable>>;
+
+    fn confirm_foreground_claude_prompt<'a>(
+        &'a self,
+        prompt: &'a ForegroundClaudePrompt,
+    ) -> HostFuture<'a, Result<bool, HostUnavailable>>;
+}
 
 const MAX_PENDING: usize = 8;
 const OBSERVATION_WINDOW: Duration = Duration::from_secs(2);
@@ -53,8 +84,19 @@ impl ContinuationIngress {
     pub fn receive<F: Future<Output = ()> + Send + 'static>(
         &self,
         report: HookUseReport,
+        peer: UnixStream,
+        provider: Arc<ClaudeHost>,
+        generation: String,
+        submit: impl FnOnce(VerifiedContinuationUse) -> F + Send + 'static,
+    ) {
+        self.receive_with_evidence(report, peer, provider, generation, submit);
+    }
+
+    fn receive_with_evidence<F: Future<Output = ()> + Send + 'static>(
+        &self,
+        report: HookUseReport,
         mut peer: UnixStream,
-        provider: Arc<dyn WorkerHost>,
+        provider: Arc<dyn PromptEvidence>,
         generation: String,
         submit: impl FnOnce(VerifiedContinuationUse) -> F + Send + 'static,
     ) {
@@ -171,7 +213,7 @@ pub struct VerifiedContinuationUse {
 impl VerifiedContinuationUse {
     /// Compare the observed revision and local launch on this generation.
     /// A possibly committed action is reconciled through the read-only operation.
-    pub async fn submit(self, worker: &ConnectedWorker, provider: &dyn WorkerHost) {
+    pub async fn submit(self, worker: &ConnectedWorker, provider: &ClaudeHost) {
         if !worker.supports_continuations() || worker.generation() != self.generation {
             return;
         }
@@ -275,10 +317,6 @@ fn transcript_token(identity: ClaudeTranscriptId) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use azami_plugin::{
-        HostFuture, HostUnavailable, ObservationSubscription, Submission, SubmissionOutcome,
-        worker::ClaudeHookCaller,
-    };
     use tokio::{
         io::AsyncReadExt as _,
         sync::{Notify, mpsc},
@@ -288,13 +326,12 @@ mod tests {
         delayed: Notify,
     }
 
-    impl WorkerHost for Host {
-        fn observe(&self) -> HostFuture<'_, Result<ObservationSubscription, HostUnavailable>> {
-            Box::pin(async { Err(HostUnavailable) })
-        }
-
-        fn submit<'a>(&'a self, _: Submission<'a>) -> HostFuture<'a, SubmissionOutcome> {
-            unreachable!("a prompt-use observation never submits terminal input")
+    impl PromptEvidence for Host {
+        fn confirm_foreground_claude_prompt<'a>(
+            &'a self,
+            _: &'a ForegroundClaudePrompt,
+        ) -> HostFuture<'a, Result<bool, HostUnavailable>> {
+            unreachable!("the ingress fixture never commits a continuation")
         }
 
         fn capture_claude_hook_caller<'a>(
@@ -359,7 +396,7 @@ mod tests {
                 HookUseReport::from_prompt(session, prompt.into(), "fixture prompt").unwrap();
             let (peer, mut hook) = UnixStream::pair().unwrap();
             let sender = sender.clone();
-            queue.receive(
+            queue.receive_with_evidence(
                 report,
                 peer,
                 host.clone(),
@@ -387,7 +424,7 @@ mod tests {
         )
         .unwrap();
         let (peer, mut hook) = UnixStream::pair().unwrap();
-        queue.receive(
+        queue.receive_with_evidence(
             report,
             peer,
             host.clone(),

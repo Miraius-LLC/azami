@@ -5994,6 +5994,14 @@ mod worker_connection {
 
     #[cfg(unix)]
     impl azami_plugin::ObservationUpdates for MessageFixtureUpdates {
+        fn qualified_foreground_process(
+            &self,
+            target: &azami_plugin::TargetId,
+        ) -> Option<(u32, std::num::NonZeroU64)> {
+            (matches!(target.0.as_str(), "work-a-pane" | "work-b-pane"))
+                .then_some((std::process::id(), std::num::NonZeroU64::MIN))
+        }
+
         fn next(
             &mut self,
         ) -> azami_plugin::HostFuture<

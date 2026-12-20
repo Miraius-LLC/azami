@@ -74,6 +74,117 @@ pub trait WorkerProvider: Send + Sync {
     fn activate(&self, settings: ProviderSettings) -> Result<Box<dyn WorkerHost>, HostUnavailable>;
 }
 
+/// The terminal's foreground list and the authenticated peer, if available.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub type StampedForeground = (Vec<TerminalProcess>, Option<TerminalPeer>);
+
+/// Raw terminal queries used by the native Unix Worker.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub trait TerminalHost: Send + Sync {
+    /// Whether the current subscription includes verified local ownership updates.
+    fn supports_owned_observations(&self) -> bool;
+
+    /// Check whether the terminal reports the process in a pane's foreground.
+    fn is_foreground_process<'a>(
+        &'a self,
+        target: &'a TargetId,
+        pid: u32,
+    ) -> HostFuture<'a, Result<bool, HostUnavailable>>;
+
+    /// Perform a guarded terminal submission.
+    fn submit<'a>(&'a self, submission: Submission<'a>) -> HostFuture<'a, SubmissionOutcome>;
+
+    /// Start the existing pane subscription with an optional native qualifier.
+    fn observe_qualified(
+        &self,
+        qualifier: Option<Box<dyn PaneQualifier>>,
+    ) -> HostFuture<'_, Result<ObservationSubscription, HostUnavailable>>;
+
+    /// Read a selected pane from a stable terminal snapshot.
+    fn pane_at<'a>(
+        &'a self,
+        target: &'a TargetId,
+    ) -> HostFuture<'a, Result<Option<PaneObservation>, HostUnavailable>>;
+
+    /// Read raw pane and session facts without native qualification.
+    fn inventory<'a>(
+        &'a self,
+        target: Option<&'a TargetId>,
+    ) -> HostFuture<'a, Result<TerminalInventory, HostUnavailable>>;
+
+    /// Read foreground processes and the terminal peer authenticated for the given UID.
+    fn stamped_foreground<'a>(
+        &'a self,
+        target: &'a TargetId,
+        uid: u32,
+    ) -> HostFuture<'a, Result<StampedForeground, NativeRouteRejection>>;
+}
+
+/// Native evidence supplied by the Worker alongside a pane refresh.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct PaneQualification {
+    /// The PID and birth stamp of the verified foreground process.
+    pub process: (u32, NonZeroU64),
+    /// Whether the pane can establish continuity only.
+    pub continuity_only: bool,
+}
+
+/// Native qualification of a stable terminal snapshot within its existing budget.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub trait PaneQualifier: Send + Sync {
+    /// Reconcile the current pane map with the previous reported view.
+    fn reconcile<'a>(
+        &'a mut self,
+        panes: &'a mut std::collections::BTreeMap<String, PaneObservation>,
+        previous: &'a std::collections::BTreeMap<String, PaneObservation>,
+        deadline: Instant,
+    ) -> HostFuture<'a, std::collections::BTreeMap<String, PaneQualification>>;
+
+    /// Wait for a local event that requires a fresh snapshot.
+    fn changed(&self) -> HostFuture<'_, ()>;
+}
+
+/// A raw terminal inventory.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub struct TerminalInventory {
+    /// Each pane, including the agent label even when a session ID was unavailable.
+    pub candidates: Vec<TerminalPane>,
+    /// The sessions for which the terminal reported a usable ID.
+    pub sessions: Vec<NativeSessionIdentity>,
+}
+
+/// One terminal pane and its reported runtime, if known.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub struct TerminalPane {
+    /// Target selected by this terminal.
+    pub target: TargetId,
+    /// The raw runtime label.
+    pub agent_label: Option<String>,
+}
+
+/// One authenticated Unix terminal generation.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct TerminalPeer {
+    /// The local socket peer UID.
+    pub uid: u32,
+    /// The local socket peer PID.
+    pub pid: u32,
+    /// The local socket peer process birth stamp.
+    pub start: NonZeroU64,
+}
+
+/// A process reported as foreground by a terminal.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[derive(Debug, Eq, PartialEq)]
+pub struct TerminalProcess {
+    /// The process ID.
+    pub pid: u32,
+    /// The terminal's process name.
+    pub name: String,
+}
+
 /// An active provider's observation and guarded submission services.
 pub trait WorkerHost: Send + Sync {
     /// Start a new subscription with its initial snapshot.
@@ -118,62 +229,6 @@ pub trait WorkerHost: Send + Sync {
         _target: &'a TargetId,
     ) -> HostFuture<'a, Result<Vec<NativeSessionIdentity>, HostUnavailable>> {
         self.native_sessions()
-    }
-
-    /// Resolve a local CLI caller for same-pane recovery.
-    fn claude_reconnect(
-        &self,
-        _peer_pid: u32,
-        _lookup: bool,
-    ) -> HostFuture<'_, Result<ClaudeReconnect, ReconnectRejection>> {
-        Box::pin(std::future::ready(Err(ReconnectRejection::Unsupported)))
-    }
-
-    /// Recheck a verified replacement binding before sending its claim.
-    fn confirm_claude_reconnect<'a>(
-        &'a self,
-        _destination: &'a ReconnectDestination,
-    ) -> HostFuture<'a, bool> {
-        Box::pin(std::future::ready(false))
-    }
-
-    /// Capture the session marker and process ancestry while the hook is connected.
-    fn capture_claude_hook_caller<'a>(
-        &'a self,
-        _session: &'a str,
-        _peer_pid: u32,
-    ) -> HostFuture<'a, Result<Option<ClaudeHookCaller>, HostUnavailable>> {
-        Box::pin(std::future::ready(Ok(None)))
-    }
-
-    /// Record which observed session the caller is leaving through Claude's clear hook.
-    fn record_claude_clear_end(&self, _session: &str, _caller: &ClaudeHookCaller) {}
-
-    /// Record a positive SessionStart transition without treating it as prompt use.
-    fn record_claude_clear<'a>(
-        &'a self,
-        _session: &'a str,
-        _caller: &'a ClaudeHookCaller,
-    ) -> HostFuture<'a, Result<(), HostUnavailable>> {
-        Box::pin(std::future::ready(Ok(())))
-    }
-
-    /// Verify the captured hook with the foreground runtime and its lineage.
-    /// The caller bounds this observation window.
-    fn verify_foreground_claude_prompt<'a>(
-        &'a self,
-        _session: &'a str,
-        _caller: &'a ClaudeHookCaller,
-    ) -> HostFuture<'a, Result<Option<ForegroundClaudePrompt>, HostUnavailable>> {
-        Box::pin(std::future::ready(Ok(None)))
-    }
-
-    /// Recheck the exact foreground launch before sending a seat claim.
-    fn confirm_foreground_claude_prompt<'a>(
-        &'a self,
-        _prompt: &'a ForegroundClaudePrompt,
-    ) -> HostFuture<'a, Result<bool, HostUnavailable>> {
-        Box::pin(std::future::ready(Ok(false)))
     }
 
     /// Verify that a known native agent process is still foreground in the target.
@@ -285,56 +340,6 @@ impl<T: WorkerHost + ?Sized> WorkerHost for std::sync::Arc<T> {
         (**self).native_sessions_at(target)
     }
 
-    fn claude_reconnect(
-        &self,
-        peer_pid: u32,
-        lookup: bool,
-    ) -> HostFuture<'_, Result<ClaudeReconnect, ReconnectRejection>> {
-        (**self).claude_reconnect(peer_pid, lookup)
-    }
-
-    fn confirm_claude_reconnect<'a>(
-        &'a self,
-        destination: &'a ReconnectDestination,
-    ) -> HostFuture<'a, bool> {
-        (**self).confirm_claude_reconnect(destination)
-    }
-
-    fn capture_claude_hook_caller<'a>(
-        &'a self,
-        session: &'a str,
-        peer_pid: u32,
-    ) -> HostFuture<'a, Result<Option<ClaudeHookCaller>, HostUnavailable>> {
-        (**self).capture_claude_hook_caller(session, peer_pid)
-    }
-
-    fn record_claude_clear_end(&self, session: &str, caller: &ClaudeHookCaller) {
-        (**self).record_claude_clear_end(session, caller);
-    }
-
-    fn record_claude_clear<'a>(
-        &'a self,
-        session: &'a str,
-        caller: &'a ClaudeHookCaller,
-    ) -> HostFuture<'a, Result<(), HostUnavailable>> {
-        (**self).record_claude_clear(session, caller)
-    }
-
-    fn verify_foreground_claude_prompt<'a>(
-        &'a self,
-        session: &'a str,
-        caller: &'a ClaudeHookCaller,
-    ) -> HostFuture<'a, Result<Option<ForegroundClaudePrompt>, HostUnavailable>> {
-        (**self).verify_foreground_claude_prompt(session, caller)
-    }
-
-    fn confirm_foreground_claude_prompt<'a>(
-        &'a self,
-        prompt: &'a ForegroundClaudePrompt,
-    ) -> HostFuture<'a, Result<bool, HostUnavailable>> {
-        (**self).confirm_foreground_claude_prompt(prompt)
-    }
-
     fn is_foreground_process<'a>(
         &'a self,
         target: &'a TargetId,
@@ -426,58 +431,6 @@ pub struct NativeSessionIdentity {
     pub agent_label: String,
     /// The runtime-issued session ID, as reported by the native hook.
     pub id: String,
-}
-
-/// A verified foreground conversation and the local generations that identify it.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ReconnectDestination {
-    pub identity: NativeSessionIdentity,
-    pub claude: (u32, NonZeroU64),
-    pub herdr: (u32, u32, NonZeroU64),
-}
-
-/// The local records for one older binding on the destination pane.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum ReconnectSource {
-    Ended,
-    Alive,
-    Unknown,
-    DifferentHerdr,
-}
-
-/// Caller evidence from the provider. Old evidence is only needed for a write.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ClaudeReconnect {
-    pub destination: ReconnectDestination,
-    pub sources: Vec<(SessionId, ReconnectSource)>,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum ReconnectRejection {
-    Unsupported,
-    CallerUnverified,
-    HistoryIncomplete,
-}
-
-/// Trusted local process identities captured while a prompt hook was connected.
-pub struct ClaudeHookCaller {
-    pub ancestry: Vec<(u32, NonZeroU64)>,
-}
-
-/// Device, inode, creation seconds and nanoseconds for an open transcript.
-pub type ClaudeTranscriptId = [u64; 4];
-
-/// Live foreground identity and process start marker for a verified use hook.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ForegroundClaudePrompt {
-    pub identity: NativeSessionIdentity,
-    pub anchor_target: TargetId,
-    pub anchor_binding: SessionId,
-    pub anchor_process: (u32, NonZeroU64),
-    pub anchor_transcript: Option<ClaudeTranscriptId>,
-    pub transcript: Option<ClaudeTranscriptId>,
-    pub process_id: u32,
-    pub process_generation: NonZeroU64,
 }
 
 /// A fixed-code diagnostic for a rejected native route.
@@ -594,8 +547,8 @@ pub trait ObservationUpdates: Send {
         false
     }
 
-    /// The process identity for the reported verified Claude foreground.
-    fn foreground_claude_launch(&self, _target: &TargetId) -> Option<(u32, NonZeroU64)> {
+    /// The verified foreground process for the last reported pane.
+    fn qualified_foreground_process(&self, _target: &TargetId) -> Option<(u32, NonZeroU64)> {
         None
     }
 

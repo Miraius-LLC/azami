@@ -4379,6 +4379,8 @@ async fn transient_notice_worker_entry() {
     let host = azami_plugin_herdr::HerdrWorkerProvider::new(socket)
         .host(None)
         .unwrap();
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    let host = azami_worker::claude::ClaudeHost::new(std::sync::Arc::new(host));
     let timing = azami_config::WorkerDeployment::default().resolve().unwrap();
     let mut term =
         tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).unwrap();

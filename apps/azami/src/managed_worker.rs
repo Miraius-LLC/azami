@@ -1443,7 +1443,7 @@ pub(crate) async fn run_host(
     listener: Listener,
     store: ReceiptStore,
     origin: &str,
-    provider: Option<Arc<dyn WorkerHost>>,
+    provider: Option<Arc<azami_worker::claude::ClaudeHost>>,
     shutdown: impl Future<Output = ()>,
 ) -> Result<(), Error> {
     let origin = parse_host_origin(origin)?;
@@ -1480,7 +1480,7 @@ pub(crate) async fn run_host(
                 match receipts
                     .receive_with_use(
                         &listener,
-                        provider.as_deref(),
+                        provider.as_deref().map(|host| host as &dyn WorkerHost),
                         Duration::from_millis(600),
                         |report, peer, child| match (report, provider.clone()) {
                             (LocalHookReport::Use(report), Some(provider)) => {
@@ -1783,11 +1783,10 @@ pub(crate) async fn run_child(
     client: &Client,
     timing: WorkerTiming,
     (provider, start_owned): (
-        Arc<azami_plugin_herdr::HerdrWorkerHost>,
+        Arc<azami_worker::claude::ClaudeHost>,
         impl FnOnce(
             &Path,
             &std::fs::File,
-            Arc<azami_plugin_herdr::HerdrWorkerHost>,
             Client,
             watch::Receiver<Option<azami_client::ConnectedWorker>>,
         ) -> Option<tokio::task::JoinSet<()>>,
@@ -1830,15 +1829,7 @@ pub(crate) async fn run_child(
                 .is_ok_and(|current| current == image)
                 .then_some(installed)
         })
-        .and_then(|installed| {
-            start_owned(
-                &path,
-                &installed,
-                Arc::clone(&provider),
-                client.clone(),
-                generation,
-            )
-        });
+        .and_then(|installed| start_owned(&path, &installed, client.clone(), generation));
     let connection_client = client
         .clone()
         .with_owned_task_delivery(_owned.is_some() && version >= OWNED_RECEIPT_CHILD_VERSION);
@@ -1914,7 +1905,7 @@ async fn child_bridge(
     mut progress: Option<watch::Receiver<AdmissionProgress>>,
     (version, replacing): (u32, bool),
     (provider, active): (
-        Arc<dyn WorkerHost>,
+        Arc<azami_worker::claude::ClaudeHost>,
         &watch::Sender<Option<azami_client::ConnectedWorker>>,
     ),
 ) -> Result<(), Error> {

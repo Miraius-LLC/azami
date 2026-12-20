@@ -1,20 +1,25 @@
 //! Explicit CLI recovery over the existing same-user Worker socket.
 
-use std::{io, num::NonZeroU64, path::Path, time::Duration};
+use std::{io, path::Path, time::Duration};
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use crate::claude::{
+    ClaudeHost, ClaudeReconnect, ReconnectDestination, ReconnectRejection, ReconnectSource,
+};
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 use azami_client::{
     ClientError, ConnectedWorker, ContinuationBinding, ReconnectMemberSeatRequest,
     reconnect_member_seat_request::{ExitEvidence, Source},
     reconnect_member_seat_response::Outcome,
 };
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 use azami_plugin::{
-    SessionId, TargetId, WorkerHost,
-    worker::{
-        ClaudeReconnect, NativeSessionIdentity, ReconnectDestination, ReconnectRejection,
-        ReconnectSource,
-    },
+    SessionId, TargetId,
+    worker::{NativeSessionIdentity, TerminalPeer},
 };
 use serde::{Deserialize, Serialize};
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use std::num::NonZeroU64;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::UnixStream,
@@ -51,13 +56,19 @@ impl Request {
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(tag = "status", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Reply {
-    Moved { team: String, member: String },
-    Ambiguous { teams: Vec<String> },
+    Moved {
+        team: String,
+        member: String,
+    },
+    Ambiguous {
+        teams: Vec<String>,
+    },
     NoPlacement,
     MissingHistory,
     SourceAlive,
     SourceUnknown,
-    DifferentHerdr,
+    #[serde(rename = "different_herdr")]
+    DifferentTerminal,
     DestinationPending,
     CannotConfirm,
     CallerUnverified,
@@ -109,6 +120,7 @@ pub async fn reply(mut peer: UnixStream, reply: Reply) {
     }
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct VerifiedReconnect {
@@ -120,15 +132,17 @@ pub struct VerifiedReconnect {
     binding: String,
     native_session: String,
     claude: (u32, NonZeroU64),
-    herdr: (u32, u32, NonZeroU64),
+    #[serde(rename = "herdr")]
+    terminal: (u32, u32, NonZeroU64),
     sources: Vec<(String, i32)>,
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 impl VerifiedReconnect {
     pub async fn capture(
         request: Request,
         peer: &UnixStream,
-        provider: &dyn WorkerHost,
+        provider: &ClaudeHost,
         generation: String,
     ) -> Result<Self, Reply> {
         let pid = crate::hook_receipts::local_caller_pid(peer).ok_or(Reply::CallerUnverified)?;
@@ -155,7 +169,11 @@ impl VerifiedReconnect {
             binding: destination.identity.binding.0,
             native_session: destination.identity.id,
             claude: destination.claude,
-            herdr: destination.herdr,
+            terminal: (
+                destination.terminal.uid,
+                destination.terminal.pid,
+                destination.terminal.start,
+            ),
             sources: sources
                 .into_iter()
                 .map(|(binding, state)| {
@@ -163,7 +181,7 @@ impl VerifiedReconnect {
                         ReconnectSource::Ended => ExitEvidence::Ended,
                         ReconnectSource::Alive => ExitEvidence::Alive,
                         ReconnectSource::Unknown => ExitEvidence::Unknown,
-                        ReconnectSource::DifferentHerdr => ExitEvidence::DifferentHerdr,
+                        ReconnectSource::DifferentTerminal => ExitEvidence::DifferentHerdr,
                     };
                     (binding.0, state as i32)
                 })
@@ -171,7 +189,7 @@ impl VerifiedReconnect {
         })
     }
 
-    pub async fn submit(self, worker: &ConnectedWorker, provider: &dyn WorkerHost) -> Reply {
+    pub async fn submit(self, worker: &ConnectedWorker, provider: &ClaudeHost) -> Reply {
         if worker.generation() != self.generation {
             return Reply::WorkerUnavailable;
         }
@@ -183,7 +201,11 @@ impl VerifiedReconnect {
                 id: self.native_session,
             },
             claude: self.claude,
-            herdr: self.herdr,
+            terminal: TerminalPeer {
+                uid: self.terminal.0,
+                pid: self.terminal.1,
+                start: self.terminal.2,
+            },
         };
         let Some(foreground_launch) = crate::host::foreground_launch(destination.claude) else {
             return Reply::CallerUnverified;
@@ -239,7 +261,7 @@ impl VerifiedReconnect {
             Some(Outcome::MissingHistory) => Reply::MissingHistory,
             Some(Outcome::SourceAlive) => Reply::SourceAlive,
             Some(Outcome::SourceUnknown) => Reply::SourceUnknown,
-            Some(Outcome::DifferentHerdr) => Reply::DifferentHerdr,
+            Some(Outcome::DifferentHerdr) => Reply::DifferentTerminal,
             Some(Outcome::DestinationPending) => Reply::DestinationPending,
             _ => Reply::CannotConfirm,
         }
@@ -250,6 +272,27 @@ impl VerifiedReconnect {
 mod tests {
     use super::*;
     use crate::hook_receipts::{Listener, LocalHookReport};
+
+    #[test]
+    fn different_terminal_reply_preserves_its_ipc_status() {
+        let original = r#"{"status":"different_herdr"}"#;
+        let reply = serde_json::from_str::<Reply>(original).unwrap();
+        assert!(matches!(reply, Reply::DifferentTerminal));
+        assert_eq!(serde_json::to_string(&reply).unwrap(), original);
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn reconnect_evidence_preserves_the_legacy_terminal_tuple() {
+        let original = serde_json::json!({
+            "command": "resume", "generation": "worker", "team": null, "lookup": false,
+            "pane": "pane", "binding": "binding", "native_session": "session",
+            "claude": [1, 2], "herdr": [3, 4, 5], "sources": [],
+        });
+        let proof = serde_json::from_value::<VerifiedReconnect>(original.clone()).unwrap();
+        assert_eq!(proof.terminal, (3, 4, NonZeroU64::new(5).unwrap()));
+        assert_eq!(serde_json::to_value(&proof).unwrap(), original);
+    }
 
     #[tokio::test]
     async fn lost_local_reply_keeps_the_original_command_for_lookup() {

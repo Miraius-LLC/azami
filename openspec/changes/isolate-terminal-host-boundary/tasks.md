@@ -116,12 +116,12 @@ without waiting for A2 or changing what existing installations do.
   - **Shared edits** 2.2 changes the common owned files first. 3.2 may
     later qualify a terminal-independent Windows source separately.
 
-- [ ] **2.4 Move Claude observation and continuity into the native Worker.**
+- [x] **2.4 Move Claude observation and continuity into the native Worker.**
   Keep terminal queries and guarded actions on the host side and native
   identity, clear/resume and Receipt handling in the Worker.
-  - **Files** `plugins/herdr/src/observation.rs`,
-    `apps/worker/src/host.rs`, `apps/worker/src/observations.rs`,
-    `packages/plugin/src/worker.rs`, `apps/azami/src/managed_claude.rs`.
+  - **Files** `apps/worker/src/claude/`, `plugins/herdr/src/observation.rs`,
+    `plugins/herdr/src/worker.rs`, `packages/plugin/src/worker.rs`,
+    `apps/azami/src/main.rs`, `apps/azami/src/managed_worker.rs`.
   - **Needs** 2.3 and the existing Claude attachment contract.
   - **Verify** Preserve native attachment and clear/resume, repeated
     conversation IDs, compact, delayed hook and Receipt behavior.

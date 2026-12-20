@@ -71,6 +71,10 @@ impl WorkerHost for OwnedHost {
 }
 
 impl ObservationUpdates for LaunchUpdates {
+    fn qualified_foreground_process(&self, target: &TargetId) -> Option<(u32, NonZeroU64)> {
+        (target.0 == "lead-pane").then_some((std::process::id(), NonZeroU64::MIN))
+    }
+
     fn owned_launch(&self, target: &TargetId) -> Option<OwnedLaunch> {
         (target == &self.pane.target)
             .then(|| self.launches.borrow().clone())

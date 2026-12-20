@@ -1158,7 +1158,7 @@ command_id: {}
         Reply::SourceAlive => (Reason::SourceAlive, retry()),
         Reply::SourceUnknown => (Reason::SourceUnknown, manual()),
         Reply::MissingHistory => (Reason::MissingHistory, manual()),
-        Reply::DifferentHerdr => (Reason::DifferentHerdr, manual()),
+        Reply::DifferentTerminal => (Reason::DifferentHerdr, manual()),
         Reply::Ambiguous { teams } if teams.len() > 1 => (
             Reason::Ambiguous,
             teams
@@ -2397,7 +2397,7 @@ async fn configured_member_connection(
         configured_member_binding(configuration, settings, verified_binding).await?;
     formation_member_client(
         settings,
-        &host,
+        host.as_ref(),
         &actor.run,
         &actor.as_member,
         &binding.pane,
@@ -2411,7 +2411,7 @@ async fn configured_member_binding(
     configuration: &MemberConfiguration,
     settings: &ResolvedSettings<'_>,
     verified_binding: &mut Option<MemberConnectionBinding>,
-) -> Result<(azami_plugin_herdr::HerdrWorkerHost, MemberConnectionBinding), Failure> {
+) -> Result<(Box<dyn WorkerHost>, MemberConnectionBinding), Failure> {
     let (host, binding) = observe_member_connection(configuration, settings).await?;
     verify_selected_binding(verified_binding.as_ref(), &binding)?;
     // Pin the first locally verified binding before making any Server calls.
@@ -2472,13 +2472,17 @@ fn selected_binding_cannot_follow_the_same_seat_into_another_session() {
 async fn observe_member_connection(
     configuration: &MemberConfiguration,
     settings: &ResolvedSettings<'_>,
-) -> Result<(azami_plugin_herdr::HerdrWorkerHost, MemberConnectionBinding), Failure> {
+) -> Result<(Box<dyn WorkerHost>, MemberConnectionBinding), Failure> {
     let no_observation = || {
         Failure::MemberConnection(ClientError::MemberBinding(
             MemberBindingFailure::ObservationMissing,
         ))
     };
-    let host = member_host(settings)?;
+    let terminal = member_host(settings)?;
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    let host = azami_worker::claude::ClaudeHost::new(std::sync::Arc::new(terminal));
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    let host = terminal;
     let deadline = member_phase_deadline(settings)?;
     let pane = &configuration.pane;
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -2508,9 +2512,9 @@ async fn observe_member_connection(
         })?
         .ok_or_else(no_observation)?;
     if let Some(caller) = &configuration.claude_session
-        && !caller.to_str().is_some_and(|caller| {
-            azami_plugin_herdr::HerdrWorkerHost::matches_claude_session(&session, caller)
-        })
+        && !caller
+            .to_str()
+            .is_some_and(|caller| azami_worker::matches_claude_session(&session, caller))
     {
         return Err(Failure::MemberConnection(ClientError::MemberBinding(
             MemberBindingFailure::CallerSessionMismatch,
@@ -2526,7 +2530,7 @@ async fn observe_member_connection(
         pane: pane.clone(),
         session: session.clone(),
     };
-    Ok((host, binding))
+    Ok((Box::new(host), binding))
 }
 
 #[cfg(unix)]
@@ -2580,7 +2584,7 @@ async fn configured_member_seats_with_binding(
             settings.non_replayable_unary_deadline_ms().get(),
         )?;
         azami_worker::discover_member_seats(
-            &host,
+            host.as_ref(),
             &worker,
             &binding.pane,
             &binding.session,
@@ -2904,10 +2908,12 @@ async fn run_worker(
                         diagnostic: error.to_string(),
                     })?;
                 let native_host = std::sync::Arc::new(host);
-                (
-                    Some(std::sync::Arc::clone(&native_host) as std::sync::Arc<dyn WorkerHost>),
-                    native_host,
-                )
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
+                let host =
+                    std::sync::Arc::new(azami_worker::claude::ClaudeHost::new(native_host.clone()));
+                #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+                let host: std::sync::Arc<dyn WorkerHost> = native_host.clone();
+                (Some(host), native_host)
             };
             #[cfg(not(unix))]
             let host = if settings.worker_provider_socket.is_some() {
@@ -2983,12 +2989,12 @@ async fn run_worker(
                             &with_display_name(client),
                             timing,
                             (
-                                native_host,
-                                |receipt, executable, host, worker, generation| {
+                                host.clone().expect("configured Unix provider"),
+                                |receipt, executable, worker, generation| {
                                     start_unix_owned_dispatch(
                                         receipt,
                                         executable,
-                                        host,
+                                        native_host,
                                         worker,
                                         generation,
                                         owned_routes.clone(),
@@ -3100,7 +3106,7 @@ async fn run_worker(
                         owned_routes.clone(),
                     )
                 });
-            #[cfg(unix)]
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
             let continuation = azami_worker::continuation::ContinuationIngress::default();
             let receive_receipt = async || {
                 #[cfg(unix)]
@@ -3115,9 +3121,13 @@ async fn run_worker(
                         .map_err(hook_accept_error)?;
                     match report {
                         LocalHookReport::Receipt(request) => {
-                            if let Ok(request) =
-                                validate_intake(host.as_deref(), *request, hook_deadline, &peer)
-                                    .await
+                            if let Ok(request) = validate_intake(
+                                host.as_deref().map(|host| host as &dyn WorkerHost),
+                                *request,
+                                hook_deadline,
+                                &peer,
+                            )
+                            .await
                             {
                                 return Ok(ReceiptIntake::from_peer(request, peer));
                             }
@@ -3127,6 +3137,7 @@ async fn run_worker(
                                 return Ok(ReceiptIntake::from_peer(*request, peer));
                             }
                         }
+                        #[cfg(any(target_os = "linux", target_os = "macos"))]
                         LocalHookReport::Reconnect(request) => {
                             use azami_worker::reconnect::{Reply, VerifiedReconnect, reply};
                             let worker = generation.borrow().clone();
@@ -3154,6 +3165,19 @@ async fn run_worker(
                                 reply(peer, result).await;
                             });
                         }
+                        #[cfg(all(unix, not(any(target_os = "linux", target_os = "macos"))))]
+                        LocalHookReport::Reconnect(_) => {
+                            use azami_worker::reconnect::{Reply, reply};
+                            let result = if generation.borrow().is_some() {
+                                Reply::Unsupported
+                            } else {
+                                Reply::WorkerUnavailable
+                            };
+                            reply(peer, result).await;
+                        }
+                        #[cfg(all(unix, not(any(target_os = "linux", target_os = "macos"))))]
+                        LocalHookReport::Use(_) => {}
+                        #[cfg(any(target_os = "linux", target_os = "macos"))]
                         LocalHookReport::Use(report) => {
                             let worker = generation.borrow().clone();
                             if let Some(worker) =
