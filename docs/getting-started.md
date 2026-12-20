@@ -169,11 +169,13 @@ Use the `formation.toml` in that pane's working directory, name the Team
 `first-review`, assign `lead` and `reviewer` to their matching Roles, and
 review and confirm.
 
-Azami sends one short seating notice to a fresh Codex window through Herdr.
-Tasks and Messages wait for the window's first conversation and then use native
-delivery. Herdr cannot read an unsent draft, so the notice may be submitted
-together with text already in the input field. If the window cannot receive the
-notice, starting a conversation there lets Azami attach it to the seat.
+Azami sends a short seating notice only when Herdr shows a fresh Codex prompt
+with its empty-input placeholder. If the notice is skipped, send your first
+message in that window to attach it to the seat. The
+[Worker log](operations/server.md#read-worker-logs) records why the notice
+waited. Tasks and Messages then use native delivery.
+Typing after the screen check or a paste that is still in progress can be
+submitted with the notice.
 
 To create the same Team from the CLI, ask the agent in the `lead` pane to
 run the following command there. The saved Worker enrollment supplies

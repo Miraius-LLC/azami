@@ -1010,6 +1010,144 @@ impl Pane {
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
+#[derive(Debug, Eq, PartialEq, thiserror::Error)]
+pub(crate) enum SeatingNoticeWait {
+    #[error("window_or_conversation_changed")]
+    WindowOrConversationChanged,
+    #[error("screen_unavailable")]
+    ScreenUnavailable,
+    #[error("draft_visible")]
+    DraftVisible,
+    #[error("unrecognized_codex_screen")]
+    UnrecognizedScreen,
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) async fn check_seating_screen(
+    socket: &Path,
+    target: &TargetId,
+) -> Result<(), SeatingNoticeWait> {
+    let unavailable = |_| SeatingNoticeWait::ScreenUnavailable;
+    let mut wire = Wire::connect(socket).await.map_err(unavailable)?;
+    wire.request(
+        "seating-screen",
+        "pane.read",
+        json!({"pane_id": target.0, "source": "visible", "format": "ansi"}),
+    )
+    .await
+    .map_err(unavailable)?;
+    let reply = wire
+        .response("seating-screen", "pane_read")
+        .await
+        .map_err(unavailable)?;
+    let read = &reply["read"];
+    if read["pane_id"].as_str() != Some(target.0.as_str())
+        || read["source"].as_str() != Some("visible")
+        || read["format"].as_str() != Some("ansi")
+        || read["truncated"].as_bool() != Some(false)
+    {
+        return Err(SeatingNoticeWait::ScreenUnavailable);
+    }
+    check_fresh_codex_screen(
+        read["text"]
+            .as_str()
+            .ok_or(SeatingNoticeWait::ScreenUnavailable)?,
+    )
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn check_fresh_codex_screen(screen: &str) -> Result<(), SeatingNoticeWait> {
+    use SeatingNoticeWait::{DraftVisible, UnrecognizedScreen};
+
+    let rows: Vec<_> = screen
+        .lines()
+        .map(|row| sgr_text(row).map(|text| (row, text)))
+        .collect::<Option<_>>()
+        .ok_or(UnrecognizedScreen)?;
+    let mut rows = rows.iter().filter(|(_, text)| !text.trim().is_empty());
+    let (_, header) = rows.next().ok_or(UnrecognizedScreen)?;
+    if !header.trim().starts_with(">_ OpenAI Codex (v") || !header.ends_with(')') {
+        return Err(UnrecognizedScreen);
+    }
+    let (_, directory) = rows.next().ok_or(UnrecognizedScreen)?;
+    if !directory.trim_start().starts_with(['/', '~']) {
+        return Err(UnrecognizedScreen);
+    }
+
+    // The startup space contains either artwork or the welcome menu.
+    // Require their observed shapes so transcript output is refused.
+    let border = |text: &str| text.chars().count() >= 3 && text.chars().all(|ch| ch == '─');
+    let mut welcome_menu = false;
+    let open = loop {
+        let (_, text) = rows.next().ok_or(UnrecognizedScreen)?;
+        if border(text) {
+            break text;
+        }
+        let text = text.trim();
+        if text == "To get started, describe a task or try one of these commands:" {
+            welcome_menu = true;
+        } else if welcome_menu {
+            let (command, description) = text.split_once(" - ").ok_or(UnrecognizedScreen)?;
+            if !command.strip_prefix('/').is_some_and(|name| {
+                !name.is_empty()
+                    && name
+                        .bytes()
+                        .all(|byte| byte.is_ascii_lowercase() || byte == b'-')
+            }) || description.is_empty()
+            {
+                return Err(UnrecognizedScreen);
+            }
+        } else if !text
+            .chars()
+            .all(|ch| ch == ' ' || ('⠀'..='⣿').contains(&ch))
+        {
+            return Err(UnrecognizedScreen);
+        }
+    };
+    let (ansi, input) = rows.next().ok_or(UnrecognizedScreen)?;
+    let prompt = input.strip_prefix('›').ok_or(UnrecognizedScreen)?;
+    let (_, close) = rows.next().ok_or(UnrecognizedScreen)?;
+    if close != open {
+        return Err(DraftVisible);
+    }
+
+    // Herdr's ANSI renderer resets each style run. The placeholder alone is
+    // dim; typing the same words yields an ordinary text run.
+    if ansi
+        .strip_suffix("\x1b[0m")
+        .and_then(|row| row.rsplit_once("\x1b[2m"))
+        .is_some_and(|(prefix, placeholder)| {
+            placeholder == "Ask Codex to do anything"
+                && sgr_text(prefix).is_some_and(|text| text == "› ")
+        })
+    {
+        return Ok(());
+    }
+    if prompt.trim().is_empty() {
+        Err(UnrecognizedScreen)
+    } else {
+        Err(DraftVisible)
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn sgr_text(row: &str) -> Option<String> {
+    let mut runs = row.split("\x1b[");
+    let mut text = runs.next()?.to_owned();
+    for run in runs {
+        let (style, visible) = run.split_once('m')?;
+        if !style
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || byte == b';')
+        {
+            return None;
+        }
+        text.push_str(visible);
+    }
+    (!text.chars().any(char::is_control)).then_some(text)
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(crate) async fn seating_prompt_before(
     socket: &Path,
     deadline: Instant,
@@ -1201,12 +1339,40 @@ mod tests {
         use azami_plugin::{SubmissionOutcome, WorkerProvider, worker::ProviderSettings};
         use std::num::NonZeroU64;
 
-        for (foreground, terminal, has_session, reply, should_submit) in [
-            ("codex", "original", false, true, true),
-            ("codex", "original", false, false, true),
-            ("zsh", "original", false, true, false),
-            ("codex", "replacement", false, true, false),
-            ("codex", "original", true, true, false),
+        let fresh = ">_ OpenAI Codex (v0.179.0)\n     ~/project\n\n  ⣀⣤⣤⣤⣀\n";
+        let prompt = "\x1b[0m\x1b[1m›\x1b[0m ";
+        let empty =
+            format!("{fresh}────\n{prompt}\x1b[0m\x1b[2mAsk Codex to do anything\x1b[0m\n────");
+        let draft = |text| format!("{fresh}────\n{prompt}{text}\n────");
+        let menu = empty.replace(
+            "  ⣀⣤⣤⣤⣀",
+            "  To get started, describe a task or try one of these commands:\n\n  /init - create instructions",
+        );
+        let one = draft("A draft");
+        let multi = draft("first line\n  second line");
+        let japanese = draft("日本語の書きかけ");
+        let looks_empty = draft("Ask Codex to do anything");
+        let established = empty.replacen("  ⣀⣤⣤⣤⣀", "• Earlier reply", 1);
+        for (foreground, terminal, has_session, screen, reply, should_submit) in [
+            ("codex", "original", false, Some(empty.as_str()), true, true),
+            ("codex", "original", false, Some(menu.as_str()), true, true),
+            (
+                "codex",
+                "original",
+                false,
+                Some(empty.as_str()),
+                false,
+                true,
+            ),
+            ("zsh", "original", false, None, true, false),
+            ("codex", "replacement", false, None, true, false),
+            ("codex", "original", true, None, true, false),
+            ("codex", "original", false, None, true, false),
+            ("codex", "original", false, Some(&one), true, false),
+            ("codex", "original", false, Some(&multi), true, false),
+            ("codex", "original", false, Some(&japanese), true, false),
+            ("codex", "original", false, Some(&looks_empty), true, false),
+            ("codex", "original", false, Some(&established), true, false),
         ] {
             let directory = tempfile::tempdir_in("/tmp").unwrap();
             let socket = directory.path().join("notice.sock");
@@ -1247,6 +1413,27 @@ mod tests {
                             }]
                         }}
                     })).await;
+                }
+                if foreground == "codex" && terminal == "original" && !has_session {
+                    let mut wire = accept(&listener).await;
+                    let request = wire.frame().await.unwrap();
+                    assert_eq!(request["method"], "pane.read");
+                    assert_eq!(
+                        request["params"],
+                        json!({"pane_id": "pane", "source": "visible", "format": "ansi"})
+                    );
+                    if let Some(screen) = screen {
+                        send(
+                            &mut wire,
+                            json!({
+                                "id": request["id"], "result": {"type": "pane_read", "read": {
+                                    "pane_id": "pane", "source": "visible", "format": "ansi",
+                                    "truncated": false, "text": screen
+                                }}
+                            }),
+                        )
+                        .await;
+                    }
                 }
                 if should_submit {
                     let mut wire = accept(&listener).await;
