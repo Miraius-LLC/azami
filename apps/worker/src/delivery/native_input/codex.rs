@@ -15,6 +15,66 @@ use tokio_tungstenite::{
 use super::until;
 use crate::diagnostics::{Priority, emit};
 
+pub(super) async fn verify_window_socket_path(
+    window: &azami_plugin::worker::CodexWindowSocket,
+) -> std::io::Result<()> {
+    use std::{
+        io::ErrorKind,
+        os::unix::fs::{FileTypeExt as _, MetadataExt as _},
+    };
+    let uid = nix::unistd::geteuid().as_raw();
+    let parent = window.path.parent().ok_or(ErrorKind::InvalidInput)?;
+    let directory = tokio::fs::symlink_metadata(parent).await?;
+    let socket = tokio::fs::symlink_metadata(&window.path).await?;
+    if !window.path.is_absolute()
+        || !directory.is_dir()
+        || directory.uid() != uid
+        || directory.mode() & 0o777 != 0o700
+        || !socket.file_type().is_socket()
+        || socket.uid() != uid
+    {
+        return Err(ErrorKind::PermissionDenied.into());
+    }
+    Ok(())
+}
+
+pub(super) fn verify_window_peer(
+    stream: &UnixStream,
+    window: &azami_plugin::worker::CodexWindowSocket,
+) -> std::io::Result<()> {
+    use std::io::ErrorKind;
+    #[cfg(target_os = "macos")]
+    let pid = nix::sys::socket::getsockopt(stream, nix::sys::socket::sockopt::LocalPeerPid)?;
+    #[cfg(target_os = "linux")]
+    let pid = stream
+        .peer_cred()?
+        .pid()
+        .ok_or(ErrorKind::PermissionDenied)?;
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    {
+        use azami_plugin::claude_process::process_stamp;
+        let uid = nix::unistd::geteuid().as_raw();
+        let peer = u32::try_from(pid).map_err(|_| ErrorKind::PermissionDenied)?;
+        let (launcher, launcher_start) = window.launcher;
+        if peer != window.client.0
+            && process_stamp(window.client.0, uid) == Some((window.client.1, launcher))
+            && process_stamp(launcher, uid).is_some_and(|(start, _)| start == launcher_start)
+            && process_stamp(peer, uid).is_some_and(|(_, parent)| parent == launcher)
+        {
+            return Ok(());
+        }
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    let _ = (stream, window);
+    Err(ErrorKind::PermissionDenied.into())
+}
+
+pub(super) fn loaded_thread_matches(reply: &Value, session: &str) -> bool {
+    let thread = &reply["result"]["thread"];
+    thread["id"].as_str() == Some(session)
+        && matches!(thread["status"]["type"].as_str(), Some("idle" | "active"))
+}
+
 pub(super) async fn check_thread(
     socket: &Path,
     session: &str,

@@ -16,7 +16,7 @@ use std::{
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 use azami_plugin::worker::{
-    ClaudeHookCaller, ForegroundClaudePrompt, NativeRouteRejection, NativeSocket,
+    ClaudeHookCaller, CodexWindowSocket, ForegroundClaudePrompt, NativeRouteRejection, NativeSocket,
 };
 use azami_plugin::worker::{NativeSessionIdentity, ReceiptSessionMatch};
 use azami_plugin::{
@@ -291,6 +291,43 @@ impl WorkerHost for HerdrWorkerHost {
     ) -> HostFuture<'a, Result<Vec<NativeSessionIdentity>, HostUnavailable>> {
         Box::pin(async move {
             crate::observation::native_sessions_at(&self.socket_path(), target).await
+        })
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn codex_window_socket<'a>(
+        &'a self,
+        target: &'a azami_plugin::TargetId,
+    ) -> HostFuture<'a, Result<Option<CodexWindowSocket>, NativeRouteRejection>> {
+        Box::pin(async move {
+            use NativeRouteRejection as Rejection;
+            let processes =
+                crate::observation::foreground_processes(&self.socket_path(), target).await?;
+            let uid = worker_effective_uid().ok_or(Rejection::WorkerIdentityUnavailable)?;
+            let mut candidate = None;
+            for process in processes.iter().filter(|process| process.name == "codex") {
+                let (generation, launcher) =
+                    process_stamp(process.pid, uid).ok_or(Rejection::ProcessUnavailable)?;
+                let arguments =
+                    process_arguments(process.pid).ok_or(Rejection::ProcessUnavailable)?;
+                let Some(path) = dedicated_codex_socket(&arguments) else {
+                    continue;
+                };
+                let (launcher_generation, _) =
+                    process_stamp(launcher, uid).ok_or(Rejection::ProcessUnavailable)?;
+                if process_stamp(process.pid, uid) != Some((generation, launcher)) {
+                    return Err(Rejection::ProcessGenerationMismatch);
+                }
+                if candidate.is_some() {
+                    return Err(Rejection::ForegroundMultiple);
+                }
+                candidate = Some(CodexWindowSocket {
+                    path,
+                    client: (process.pid, generation),
+                    launcher: (launcher, launcher_generation),
+                });
+            }
+            Ok(candidate)
         })
     }
 
@@ -857,6 +894,66 @@ pub(crate) fn observed_claude_transcript(
     let config = claude_process_config(pid)?;
     let (transcript, _) = ClaudeTranscript::open(claude_transcript(&config, session)?)?;
     (process_stamp(pid, uid)?.0 == generation).then_some(transcript)
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn dedicated_codex_socket(arguments: &[std::ffi::OsString]) -> Option<PathBuf> {
+    let args = arguments.get(1..)?;
+    let args = args.split(|arg| arg == "--").next()?;
+    let path = args
+        .windows(2)
+        .find_map(|pair| (pair[0] == "--remote").then(|| pair[1].to_str()).flatten())
+        .or_else(|| {
+            args.iter()
+                .find_map(|arg| arg.to_str()?.strip_prefix("--remote="))
+        })?;
+    let path = Path::new(path.strip_prefix("unix://")?);
+    (path.is_absolute()
+        && path.file_name()? == "app.sock"
+        && path
+            .parent()?
+            .file_name()?
+            .to_str()?
+            .starts_with("azami-codex-"))
+    .then(|| path.to_owned())
+}
+
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+#[test]
+fn codex_dedicated_socket_requires_the_launcher_path() {
+    let parse = |args: &[&str]| {
+        dedicated_codex_socket(
+            &args
+                .iter()
+                .map(std::ffi::OsString::from)
+                .collect::<Vec<_>>(),
+        )
+    };
+    assert_eq!(
+        parse(&[
+            "codex",
+            "--remote",
+            "unix:///tmp/azami-codex-one/app.sock",
+            "resume",
+            "thread"
+        ]),
+        Some(PathBuf::from("/tmp/azami-codex-one/app.sock"))
+    );
+    assert_eq!(
+        parse(&["codex", "--remote=unix:///tmp/azami-codex-two/app.sock"]),
+        Some(PathBuf::from("/tmp/azami-codex-two/app.sock"))
+    );
+    for args in [
+        vec!["codex", "--no-daemon"],
+        vec!["codex", "--remote", "unix:///tmp/shared.sock"],
+        vec![
+            "codex",
+            "--",
+            "--remote=unix:///tmp/azami-codex-one/app.sock",
+        ],
+    ] {
+        assert!(parse(&args).is_none());
+    }
 }
 
 #[cfg(target_os = "linux")]

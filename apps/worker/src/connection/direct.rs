@@ -76,7 +76,9 @@ pub(super) enum DirectFailure {
 fn disposition(outcome: &Result<(), DirectFailure>) -> AttemptOutcome {
     match outcome {
         #[cfg(unix)]
-        Err(DirectFailure::Window(DirectWindowError::Unavailable)) => AttemptOutcome::Retry,
+        Err(DirectFailure::Window(
+            DirectWindowError::Unavailable | DirectWindowError::CodexUnavailable,
+        )) => AttemptOutcome::Retry,
         Err(
             DirectFailure::WindowUnavailable
             | DirectFailure::AgentUnavailable
@@ -532,6 +534,33 @@ enum Event {
     RetryReady(Attempt),
 }
 
+#[cfg(unix)]
+async fn ready_codex_windows<'a>(
+    host: Option<&dyn WorkerHost>,
+    attempts: impl Iterator<Item = &'a Attempt>,
+) -> HashSet<String> {
+    let Some(host) = host else {
+        return HashSet::new();
+    };
+    let targets = attempts
+        .map(|attempt| &attempt.offer.pane_id)
+        .collect::<HashSet<_>>();
+    futures_util::future::join_all(targets.into_iter().map(|pane| async move {
+        let target = TargetId(pane.clone());
+        let ready = tokio::time::timeout(
+            Duration::from_millis(150),
+            crate::delivery::native_input::dedicated_codex_endpoint_ready(host, &target),
+        )
+        .await
+        .unwrap_or(false);
+        ready.then(|| pane.clone())
+    }))
+    .await
+    .into_iter()
+    .flatten()
+    .collect()
+}
+
 #[derive(Default)]
 pub(super) struct DirectDeliveries {
     windows: Arc<DirectWindows>,
@@ -540,6 +569,8 @@ pub(super) struct DirectDeliveries {
     events: JoinSet<Event>,
     heartbeat: Option<tokio::sync::watch::Receiver<bool>>,
     waiting_for_codex: HashMap<String, Attempt>,
+    #[cfg(unix)]
+    codex_host: Option<Arc<dyn WorkerHost>>,
 }
 
 impl DirectDeliveries {
@@ -552,6 +583,11 @@ impl DirectDeliveries {
             heartbeat: Some(heartbeat),
             ..Default::default()
         }
+    }
+
+    #[cfg(unix)]
+    pub(super) fn set_codex_host(&mut self, host: Arc<dyn WorkerHost>) {
+        self.codex_host = Some(host);
     }
 
     #[cfg(test)]
@@ -697,10 +733,19 @@ impl DirectDeliveries {
                     self.offers.remove(id);
                     false
                 });
-                if ready {
-                    for attempt in std::mem::take(waiting).into_values() {
-                        self.enqueue(attempt, submit);
-                    }
+                let ready_windows = if ready {
+                    HashSet::new()
+                } else {
+                    #[cfg(unix)]
+                    { ready_codex_windows(self.codex_host.as_deref(), waiting.values()).await }
+                    #[cfg(not(unix))]
+                    { HashSet::new() }
+                };
+                let attempts = waiting.extract_if(|_, attempt| {
+                    ready || ready_windows.contains(&attempt.offer.pane_id)
+                }).map(|(_, attempt)| attempt).collect::<Vec<_>>();
+                for attempt in attempts {
+                    self.enqueue(attempt, submit);
                 }
                 return Ok(());
             }
@@ -1606,6 +1651,79 @@ mod tests {
         assert_eq!(offer, expected);
         assert!(deliveries.waiting_for_codex.is_empty());
         assert!(attempts.try_recv().is_err());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(start_paused = true)]
+    async fn a_heartbeat_only_resumes_the_available_dedicated_window() {
+        use azami_plugin::{
+            HostFuture, HostUnavailable, ObservationSubscription,
+            worker::{CodexWindowSocket, NativeRouteRejection},
+        };
+        use std::{num::NonZeroU64, os::unix::fs::PermissionsExt as _, path::PathBuf};
+
+        struct Dedicated(PathBuf);
+        impl WorkerHost for Dedicated {
+            fn submit<'a>(&'a self, _: Submission<'a>) -> HostFuture<'a, SubmissionOutcome> {
+                panic!("the fixture must not submit through the terminal");
+            }
+
+            fn observe(&self) -> HostFuture<'_, Result<ObservationSubscription, HostUnavailable>> {
+                panic!("readiness does not subscribe to the host");
+            }
+
+            fn codex_window_socket<'a>(
+                &'a self,
+                target: &'a TargetId,
+            ) -> HostFuture<'a, Result<Option<CodexWindowSocket>, NativeRouteRejection>>
+            {
+                let socket = (target.0 == "dedicated").then(|| CodexWindowSocket {
+                    path: self.0.clone(),
+                    client: (1, NonZeroU64::MIN),
+                    launcher: (1, NonZeroU64::MIN),
+                });
+                Box::pin(std::future::ready(Ok(socket)))
+            }
+        }
+
+        let directory = tempfile::tempdir_in("/tmp").unwrap();
+        std::fs::set_permissions(directory.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        let path = directory.path().join("app.sock");
+        let _listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+        let (heartbeat, ticks) = tokio::sync::watch::channel(false);
+        let mut deliveries = DirectDeliveries::with_heartbeat(Arc::default(), ticks);
+        deliveries.set_codex_host(Arc::new(Dedicated(path)));
+        let (sent, mut attempts) = mpsc::unbounded_channel();
+        let submit = |offer: Delivery, _, tracking: DirectTracking| {
+            if tracking.codex_unconfirmed {
+                assert!(offer.message.as_option().unwrap().body.is_empty());
+                sent.send(offer.pane_id).unwrap();
+                std::future::ready(Ok(AttemptOutcome::Complete))
+            } else {
+                std::future::ready(Ok(AttemptOutcome::AwaitCodexEndpoint))
+            }
+        };
+        for pane in ["dedicated", "ordinary"] {
+            let mut offer = Delivery {
+                delivery_id: pane.into(),
+                pane_id: pane.into(),
+                ..Default::default()
+            };
+            offer.message.get_or_insert_default().body = "Original Message".into();
+            deliveries.push(offer, &submit);
+        }
+        for _ in 0..2 {
+            deliveries.advance(&submit).await.unwrap();
+        }
+        heartbeat.send_replace(true);
+        deliveries
+            .advance_with_endpoint(&submit, async || false)
+            .await
+            .unwrap();
+        deliveries.advance(&submit).await.unwrap();
+        assert_eq!(attempts.try_recv().unwrap(), "dedicated");
+        assert!(attempts.try_recv().is_err());
+        assert!(deliveries.waiting_for_codex.contains_key("ordinary"));
     }
 
     #[cfg(unix)]

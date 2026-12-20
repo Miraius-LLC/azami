@@ -123,6 +123,14 @@ pub trait WorkerHost: Send + Sync {
         self.native_sessions()
     }
 
+    /// Find the dedicated Codex listener named by the verified foreground client.
+    fn codex_window_socket<'a>(
+        &'a self,
+        _target: &'a TargetId,
+    ) -> HostFuture<'a, Result<Option<CodexWindowSocket>, NativeRouteRejection>> {
+        Box::pin(std::future::ready(Ok(None)))
+    }
+
     /// Capture the session marker and process ancestry while the hook is connected.
     fn capture_claude_hook_caller<'a>(
         &'a self,
@@ -309,6 +317,13 @@ impl<T: WorkerHost + ?Sized> WorkerHost for std::sync::Arc<T> {
         (**self).native_sessions_at(target)
     }
 
+    fn codex_window_socket<'a>(
+        &'a self,
+        target: &'a TargetId,
+    ) -> HostFuture<'a, Result<Option<CodexWindowSocket>, NativeRouteRejection>> {
+        (**self).codex_window_socket(target)
+    }
+
     fn capture_claude_hook_caller<'a>(
         &'a self,
         session: &'a str,
@@ -439,6 +454,16 @@ pub struct NativeSessionIdentity {
     pub agent_label: String,
     /// The runtime-issued session ID, as reported by the native hook.
     pub id: String,
+}
+
+/// A dedicated endpoint hint from the live foreground Codex client.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CodexWindowSocket {
+    pub path: PathBuf,
+    /// Foreground client's PID and birth stamp.
+    pub client: (u32, NonZeroU64),
+    /// Window launcher's PID and birth stamp.
+    pub launcher: (u32, NonZeroU64),
 }
 
 /// Trusted local process identities captured while a prompt hook was connected.

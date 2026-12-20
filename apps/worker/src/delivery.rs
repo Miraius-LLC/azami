@@ -40,6 +40,8 @@ pub(crate) enum DirectWindowError {
     Unavailable,
     #[error("The recipient's window changed before input.")]
     Changed,
+    #[error("Could not verify the dedicated Codex listener and conversation before input.")]
+    CodexUnavailable,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -1005,7 +1007,20 @@ pub mod native_input {
                         SubmissionOutcome::Unavailable,
                     ));
                 }
-                let outcome = match find_queue(&identity.id, deadline).await {
+                let endpoint = match until(deadline, host.codex_window_socket(target)).await {
+                    Some(Ok(Some(window))) => {
+                        verify_window().await?;
+                        Ok(CodexQueue {
+                            executable: PathBuf::new(),
+                            socket: Some(window.path.clone()),
+                            window: Some(window),
+                        })
+                    }
+                    Some(Ok(None)) => find_queue(&identity.id, deadline).await,
+                    Some(Err(reason)) => Err(reason),
+                    None => Err(NativeRouteRejection::DeadlineExpired),
+                };
+                let outcome = match endpoint {
                     Err(NativeRouteRejection::SocketMissing) if reconcile => {
                         return Ok(DirectInput::CodexEndpointUnavailable);
                     }
@@ -1027,7 +1042,24 @@ pub mod native_input {
                             },
                             (
                                 || !watch(&identity.id, Route::SessionQueue),
-                                async || verify_window().await.map_err(DirectQueueError::Window),
+                                async || {
+                                    verify_window().await.map_err(DirectQueueError::Window)?;
+                                    if let Some(window) = &endpoint.window {
+                                        let current = until(deadline, host.native_sessions_at(target))
+                                            .await
+                                            .and_then(Result::ok)
+                                            .ok_or(DirectQueueError::Window(DirectWindowError::Unavailable))?;
+                                        if bound_session(current, target, &identity.binding)
+                                            .and_then(|live| compare_native_identity(&identity, &live))
+                                            .is_err()
+                                            || !matches!(until(deadline, host.codex_window_socket(target)).await,
+                                                Some(Ok(Some(live))) if live == *window)
+                                        {
+                                            return Err(DirectQueueError::Window(DirectWindowError::Unavailable));
+                                        }
+                                    }
+                                    Ok(())
+                                },
                                 reconcile.then_some(offer.short_reference.as_str()),
                             ),
                         )
@@ -1054,11 +1086,20 @@ pub mod native_input {
                             Ok(codex::QueueReply::EndpointUnavailable) => {
                                 return Ok(DirectInput::CodexEndpointUnavailable);
                             }
+                            Err(DirectQueueError::BeforeInput(NonSubmissionReason::RejectedBeforeInput))
+                                if endpoint.window.is_some() =>
+                            {
+                                return Err(DirectWindowError::CodexUnavailable);
+                            }
                             Err(DirectQueueError::BeforeInput(reason)) => {
                                 SubmissionOutcome::DefinitiveNonSubmission(reason)
                             }
                             Err(DirectQueueError::Window(reason)) => return Err(reason),
                         }
+                    }
+                    Err(reason) => {
+                        log_native_deferral(offer, "selection", reason);
+                        SubmissionOutcome::Unavailable
                     }
                     _ => SubmissionOutcome::Unavailable,
                 };
@@ -2104,6 +2145,7 @@ pub mod native_input {
     struct CodexQueue {
         executable: PathBuf,
         socket: Option<PathBuf>,
+        window: Option<azami_plugin::worker::CodexWindowSocket>,
     }
 
     async fn codex_executable(
@@ -2134,7 +2176,21 @@ pub mod native_input {
                 NativeRouteRejection::NoEligibleRoute
             }
         })?;
-        Ok(CodexQueue { executable, socket })
+        Ok(CodexQueue {
+            executable,
+            socket,
+            window: None,
+        })
+    }
+
+    pub(crate) async fn dedicated_codex_endpoint_ready(
+        host: &dyn WorkerHost,
+        target: &TargetId,
+    ) -> bool {
+        let Ok(Some(window)) = host.codex_window_socket(target).await else {
+            return false;
+        };
+        codex::verify_window_socket_path(&window).await.is_ok()
     }
 
     /// Probe only the existing protected daemon. Never launch an app-server.
@@ -2366,13 +2422,13 @@ pub mod native_input {
 
         async fn open(endpoint: &CodexQueue) -> Option<Self> {
             if let Some(path) = &endpoint.socket {
-                match Self::connect_socket(path).await {
+                match Self::connect_socket_with_window(path, endpoint.window.as_ref()).await {
                     Ok(socket) => return Some(socket),
                     Err(error)
                         if matches!(
                             error.kind(),
                             std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused
-                        ) => {}
+                        ) && endpoint.window.is_none() => {}
                     Err(_) => return None,
                 }
             }
@@ -2395,9 +2451,22 @@ pub mod native_input {
         }
 
         async fn connect_socket(path: &std::path::Path) -> std::io::Result<Self> {
+            Self::connect_socket_with_window(path, None).await
+        }
+
+        async fn connect_socket_with_window(
+            path: &std::path::Path,
+            window: Option<&azami_plugin::worker::CodexWindowSocket>,
+        ) -> std::io::Result<Self> {
+            if let Some(window) = window {
+                codex::verify_window_socket_path(window).await?;
+            }
             let stream = tokio::net::UnixStream::connect(path).await?;
             if stream.peer_cred()?.uid() != nix::unistd::geteuid().as_raw() {
                 return Err(std::io::ErrorKind::PermissionDenied.into());
+            }
+            if let Some(window) = window {
+                codex::verify_window_peer(&stream, window)?;
             }
             let config = tokio_tungstenite::tungstenite::protocol::WebSocketConfig::default()
                 .max_message_size(Some(Self::MAX_REPLY_BYTES))
@@ -2496,12 +2565,35 @@ pub mod native_input {
             Ok(codex::active_turn_id(&reply))
         }
 
-        async fn open_initialized(endpoint: &CodexQueue, reconcile: bool) -> Option<Self> {
+        async fn open_initialized(
+            endpoint: &CodexQueue,
+            session: &str,
+            reconcile: bool,
+        ) -> Option<Self> {
             let mut connection = match (&endpoint.socket, reconcile) {
-                (Some(path), true) => Self::connect_socket(path).await.ok()?,
+                (Some(path), true) => {
+                    Self::connect_socket_with_window(path, endpoint.window.as_ref())
+                        .await
+                        .ok()?
+                }
                 _ => Self::open(endpoint).await?,
             };
             connection.initialize().await?;
+            if endpoint.window.is_some() {
+                connection
+                    .send(
+                        &serde_json::json!({
+                            "id": 6,
+                            "method": "thread/read",
+                            "params": {"threadId": session, "includeTurns": false}
+                        })
+                        .to_string(),
+                    )
+                    .await?;
+                if !codex::loaded_thread_matches(&connection.reply(6).await?, session) {
+                    return None;
+                }
+            }
             Some(connection)
         }
 
@@ -2560,7 +2652,7 @@ pub mod native_input {
         };
         let ready = until(
             request.deadline,
-            CodexConnection::open_initialized(endpoint, reconciliation.is_some()),
+            CodexConnection::open_initialized(endpoint, session, reconciliation.is_some()),
         )
         .await;
         let Some(Some(mut connection)) = ready else {
@@ -2612,7 +2704,7 @@ pub mod native_input {
                         drop(connection);
                         let Some(Some(fresh)) = until(
                             request.deadline,
-                            CodexConnection::open_initialized(endpoint, false),
+                            CodexConnection::open_initialized(endpoint, session, false),
                         )
                         .await
                         else {
@@ -3602,6 +3694,7 @@ pub mod native_input {
             CodexQueue {
                 executable,
                 socket: None,
+                window: None,
             }
         }
 
@@ -3666,6 +3759,7 @@ printf '%s\n' '{"id":2,"result":{}}'
                             Ok(CodexQueue {
                                 executable: executable.clone(),
                                 socket: None,
+                                window: None,
                             })
                         },
                         |_: &str, _| true
@@ -3882,6 +3976,7 @@ done
             let endpoint = CodexQueue {
                 executable: queue_fixture(directory.path()),
                 socket: None,
+                window: None,
             };
             let result = submit_codex(
                 &endpoint,
@@ -3964,6 +4059,7 @@ done
                 let endpoint = CodexQueue {
                     executable: PathBuf::new(),
                     socket: Some(path.clone()),
+                    window: None,
                 };
                 let target = TargetId("pane".into());
                 let session = SessionId(SESSION.into());
@@ -4033,6 +4129,295 @@ done
             }
         }
 
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        struct DedicatedCodexHost {
+            socket: azami_plugin::worker::CodexWindowSocket,
+            change_session: bool,
+            observations: AtomicUsize,
+        }
+
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        impl WorkerHost for DedicatedCodexHost {
+            fn submit<'a>(&'a self, _: Submission<'a>) -> HostFuture<'a, SubmissionOutcome> {
+                panic!("the fixture must not submit through the terminal");
+            }
+
+            fn observe(&self) -> HostFuture<'_, Result<ObservationSubscription, HostUnavailable>> {
+                panic!("dedicated Codex uses the live target lookup")
+            }
+
+            fn native_sessions_at<'a>(
+                &'a self,
+                target: &'a TargetId,
+            ) -> HostFuture<'a, Result<Vec<NativeSessionIdentity>, HostUnavailable>> {
+                let observed = self.observations.fetch_add(1, Ordering::Relaxed);
+                let id = if self.change_session && observed > 0 {
+                    "replacement"
+                } else {
+                    SESSION
+                };
+                Box::pin(std::future::ready(Ok(vec![NativeSessionIdentity {
+                    target: target.clone(),
+                    binding: SessionId(BINDING.into()),
+                    agent_label: "codex".into(),
+                    id: id.into(),
+                }])))
+            }
+
+            fn window_id_at<'a>(
+                &'a self,
+                _target: &'a TargetId,
+            ) -> HostFuture<'a, Result<Option<String>, HostUnavailable>> {
+                Box::pin(std::future::ready(Ok(Some(WINDOW.into()))))
+            }
+
+            fn codex_window_socket<'a>(
+                &'a self,
+                _target: &'a TargetId,
+            ) -> HostFuture<
+                'a,
+                Result<Option<azami_plugin::worker::CodexWindowSocket>, NativeRouteRejection>,
+            > {
+                Box::pin(std::future::ready(Ok(Some(self.socket.clone()))))
+            }
+        }
+
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        #[tokio::test]
+        async fn dedicated_codex_checks_the_peer_and_loaded_thread_before_input() {
+            use azami_plugin::{claude_process::process_stamp, worker::CodexWindowSocket};
+            use serde_json::Value;
+            use std::os::unix::fs::PermissionsExt as _;
+
+            let launcher = std::process::id();
+            let uid = nix::unistd::geteuid().as_raw();
+            let client = Command::new("/bin/sleep")
+                .arg("30")
+                .kill_on_drop(true)
+                .spawn()
+                .unwrap();
+            let client_pid = client.id().unwrap();
+            let (client_start, _) = process_stamp(client_pid, uid).unwrap();
+
+            for (case, requests) in [
+                (
+                    "active",
+                    vec![
+                        "initialize",
+                        "initialized",
+                        "thread/read",
+                        "thread/turns/list",
+                        "turn/steer",
+                    ],
+                ),
+                (
+                    "changed",
+                    vec![
+                        "initialize",
+                        "initialized",
+                        "thread/read",
+                        "thread/turns/list",
+                    ],
+                ),
+                (
+                    "other-thread",
+                    vec!["initialize", "initialized", "thread/read"],
+                ),
+                ("unloaded", vec!["initialize", "initialized", "thread/read"]),
+                ("other-launcher", vec![]),
+                ("missing", vec![]),
+            ] {
+                let directory = tempfile::tempdir_in("/tmp").unwrap();
+                std::fs::set_permissions(directory.path(), std::fs::Permissions::from_mode(0o700))
+                    .unwrap();
+                let path = directory.path().join("app.sock");
+                let mut listener = (case != "missing").then(|| {
+                    let executable = std::env::current_exe().unwrap();
+                    let mut command = if case == "other-launcher" {
+                        let mut command = Command::new("/bin/sh");
+                        command
+                            .args(["-c", r#""$@" & wait $!"#, "fixture"])
+                            .arg(executable);
+                        command
+                    } else {
+                        Command::new(executable)
+                    };
+                    command
+                        .args([
+                            "--exact",
+                            "delivery::native_input::tests::dedicated_codex_listener_fixture",
+                        ])
+                        .env("AZAMI_CODEX_FIXTURE_DIRECTORY", directory.path())
+                        .env("AZAMI_CODEX_FIXTURE_CASE", case)
+                        .kill_on_drop(true)
+                        .spawn()
+                        .unwrap()
+                });
+                let budget = Instant::now() + Duration::from_secs(5);
+                if listener.is_some() {
+                    while !path.exists() && Instant::now() < budget {
+                        tokio::time::sleep(Duration::from_millis(5)).await;
+                    }
+                    assert!(path.exists(), "listener did not start for {case}");
+                }
+                let (launcher_start, _) = process_stamp(launcher, uid).unwrap();
+                let fallback = queue_fixture(directory.path());
+                std::fs::write(
+                    &fallback,
+                    "#!/bin/sh\n: > \"$(dirname \"$0\")/stdio-started\"\n",
+                )
+                .unwrap();
+                let endpoint = CodexQueue {
+                    executable: fallback,
+                    socket: Some(path.clone()),
+                    window: Some(CodexWindowSocket {
+                        path,
+                        client: (client_pid, client_start),
+                        launcher: (launcher, launcher_start),
+                    }),
+                };
+                let session = SessionId(SESSION.into());
+                if matches!(case, "active" | "changed") {
+                    let offer = Delivery {
+                        action: DeliveryAction::DirectHandOff.into(),
+                        purpose: DeliveryPurpose::TeamMessage.into(),
+                        delivery_id: "delivery:dedicated".into(),
+                        window_id: Some(WINDOW.into()),
+                        ..offer()
+                    };
+                    let host = DedicatedCodexHost {
+                        socket: endpoint.window.clone().unwrap(),
+                        change_session: case == "changed",
+                        observations: AtomicUsize::new(0),
+                    };
+                    let result = try_direct_input_with(
+                        &host,
+                        &AgentCatalog::bundled().unwrap(),
+                        &offer,
+                        &TargetId(offer.pane_id.clone()),
+                        "Dedicated input",
+                        (budget, CodexReconciliation::None, false),
+                        (
+                            async |_: &str, _: Instant| panic!("must not select the shared route"),
+                            |_: &str, _| true,
+                        ),
+                    )
+                    .await;
+                    match (case, result) {
+                        ("active", Ok(DirectInput::Native(_, SubmissionOutcome::Uncertain)))
+                        | ("changed", Err(DirectWindowError::Unavailable)) => {}
+                        _ => panic!("unexpected dedicated outcome for {case}"),
+                    }
+                } else {
+                    let result = submit_codex::<NonSubmissionReason, _>(
+                        &endpoint,
+                        SESSION,
+                        "delivery:dedicated",
+                        Some("delivery:dedicated"),
+                        true,
+                        Submission {
+                            target: &TargetId("pane".into()),
+                            expected_session: &session,
+                            text: "Dedicated input",
+                            deadline: budget,
+                        },
+                        (|| false, async || Ok(()), None),
+                    )
+                    .await;
+                    assert!(matches!(
+                        result,
+                        Err(NonSubmissionReason::RejectedBeforeInput)
+                    ));
+                }
+                if let Some(listener) = &mut listener {
+                    assert!(
+                        until(budget, listener.wait())
+                            .await
+                            .unwrap()
+                            .unwrap()
+                            .success(),
+                        "{case}"
+                    );
+                }
+                assert!(!directory.path().join("stdio-started").exists(), "{case}");
+                let observed = std::fs::read_to_string(directory.path().join("socket-requests"))
+                    .unwrap_or_default();
+                assert_eq!(
+                    observed
+                        .lines()
+                        .map(
+                            |line| serde_json::from_str::<Value>(line).unwrap()["method"]
+                                .as_str()
+                                .unwrap()
+                                .to_owned()
+                        )
+                        .collect::<Vec<_>>(),
+                    requests,
+                    "{case}"
+                );
+            }
+        }
+
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        #[tokio::test]
+        async fn dedicated_codex_listener_fixture() {
+            use futures_util::{SinkExt as _, StreamExt as _};
+            use serde_json::{Value, json};
+            use std::io::Write as _;
+            use tokio_tungstenite::tungstenite::Message;
+
+            let Some(directory) =
+                std::env::var_os("AZAMI_CODEX_FIXTURE_DIRECTORY").map(PathBuf::from)
+            else {
+                return;
+            };
+            let case = std::env::var("AZAMI_CODEX_FIXTURE_CASE").unwrap();
+            let listener = tokio::net::UnixListener::bind(directory.join("app.sock")).unwrap();
+            let (mut stream, _) = tokio::time::timeout(Duration::from_secs(4), listener.accept())
+                .await
+                .unwrap()
+                .unwrap();
+            if case == "other-launcher" {
+                use tokio::io::AsyncReadExt as _;
+                assert_eq!(stream.read(&mut [0]).await.unwrap(), 0);
+                return;
+            }
+            let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
+            let mut log = std::fs::File::create(directory.join("socket-requests")).unwrap();
+            while let Some(Ok(Message::Text(text))) = socket.next().await {
+                writeln!(log, "{text}").unwrap();
+                let request: Value = serde_json::from_str(&text).unwrap();
+                let result = match request["method"].as_str().unwrap() {
+                    "initialize" => json!({}),
+                    "initialized" => continue,
+                    "thread/read" => json!({"thread": {
+                        "id": if case == "other-thread" { "other" } else { SESSION },
+                        "status": {"type": if case == "unloaded" { "notLoaded" } else { "active" }}
+                    }}),
+                    "thread/turns/list" => {
+                        json!({"data": [{"id": "turn", "status": "inProgress"}]})
+                    }
+                    "turn/steer" => {
+                        assert_eq!(
+                            request["params"]["clientUserMessageId"],
+                            "delivery:dedicated"
+                        );
+                        assert_eq!(request["params"]["input"][0]["text"], "Dedicated input");
+                        json!({"turnId": "turn"})
+                    }
+                    method => panic!("unexpected request {method}"),
+                };
+                socket
+                    .send(Message::Text(
+                        json!({"id": request["id"], "result": result})
+                            .to_string()
+                            .into(),
+                    ))
+                    .await
+                    .unwrap();
+            }
+        }
+
         #[tokio::test]
         async fn direct_codex_reconciles_an_accepted_steer_after_an_interruption_without_resubmitting()
          {
@@ -4066,6 +4451,7 @@ done
             let endpoint = CodexQueue {
                 executable: PathBuf::new(),
                 socket: Some(path),
+                window: None,
             };
             let server = async {
                 for status in [
@@ -5243,6 +5629,7 @@ done
                         Ok(CodexQueue {
                             executable: program.clone(),
                             socket: None,
+                            window: None,
                         })
                     },
                 )
@@ -5344,6 +5731,7 @@ done
             let endpoint = CodexQueue {
                 executable: queue_fixture(directory.path()),
                 socket: Some(path),
+                window: None,
             };
             let mut connection = CodexConnection::open(&endpoint).await.unwrap();
             assert!(matches!(connection, CodexConnection::Stdio(_)));
