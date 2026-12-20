@@ -380,7 +380,7 @@ use azami_storage::{LedgerError, MemberEntryAccess, MemberEntryAuthorization, Me
 fn placement_access(route: Route) -> MemberEntryAccess {
     match route {
         Route::TeamList => MemberEntryAccess::ActiveDirectory,
-        Route::TeamShow | Route::MemberList | Route::TaskRead => {
+        Route::TeamShow | Route::MemberShow | Route::MemberList | Route::TaskRead => {
             MemberEntryAccess::SharedReadSnapshot
         }
         Route::TaskList | Route::TaskClose => MemberEntryAccess::SharedWriterFence,
@@ -2516,7 +2516,6 @@ impl WorkerTransport {
             &prepared_principal(pending, placement),
             request,
             Some(read_scope(pending, placement, &live)),
-            pending.request.route == Route::TaskWait,
         )
         .await?;
         live().map_err(prepared_observation_error)?;

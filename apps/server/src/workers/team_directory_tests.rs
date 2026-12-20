@@ -338,6 +338,8 @@ async fn status_and_member_list_require_a_fresh_proof_during_worker_replacement(
     for (intent, team) in [
         (Intent::TeamShow, ""),
         (Intent::TeamShow, "a"),
+        (Intent::MemberShow, ""),
+        (Intent::MemberShow, "a"),
         (Intent::MemberList, ""),
         (Intent::MemberList, "a"),
     ] {

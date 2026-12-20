@@ -3320,7 +3320,7 @@ async fn managed_restart_contract(f: Fixture, database: &str) {
     };
     assert!(
         f.storage
-            .read_member_entry_history(&f.run, previous_scope)
+            .with_member_read_history(&f.run, previous_scope, |_, _| ())
             .await
             .is_ok()
     );
@@ -3544,7 +3544,7 @@ async fn managed_restart_contract(f: Fixture, database: &str) {
     assert_eq!(completed.phase, "seated");
     assert!(matches!(
         f.storage
-            .read_member_entry_history(&f.run, previous_scope)
+            .with_member_read_history(&f.run, previous_scope, |_, _| ())
             .await,
         Err(LedgerError::FormationPreparationRejected)
     ));

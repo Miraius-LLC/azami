@@ -698,6 +698,7 @@ pub struct MemberReadScope<'a> {
     pub proof_access: Option<MemberEntryAccess>,
 }
 
+#[cfg(test)]
 async fn checked_member_read_history(
     transaction: &mut LedgerTransaction,
     run: &RunId,
@@ -902,6 +903,7 @@ impl Storage {
     ///
     /// # Errors
     /// Returns a read failure or a rejected registration, seat or observation.
+    #[cfg(test)]
     pub async fn read_member_entry_history(
         &self,
         run: &RunId,
@@ -942,7 +944,6 @@ impl Storage {
         run: &RunId,
         sequences: &[i64],
         scope: MemberReadScope<'_>,
-        reuse_history: bool,
         authorize: impl FnOnce(&Run) -> Result<(), LedgerError> + Send,
     ) -> Result<std::collections::BTreeMap<i64, String>, LedgerError> {
         if sequences.is_empty() {
@@ -950,16 +951,10 @@ impl Storage {
         }
         let mut transaction = self.begin_ledger_read().await?;
         let result = async {
-            if reuse_history {
-                inspect_member_read_history(&mut transaction.0, run, scope, |current, _| {
-                    authorize(current)
-                })
-                .await??;
-            } else {
-                let (current, _) =
-                    checked_member_read_history(&mut transaction.0, run, scope).await?;
-                authorize(&current)?;
-            }
+            inspect_member_read_history(&mut transaction.0, run, scope, |current, _| {
+                authorize(current)
+            })
+            .await??;
             let cutoff = report_content::retention_cutoff().ok_or(LedgerError::Read)?;
             let bodies =
                 report_content::read_bodies(transaction.connection(), run, sequences, cutoff)

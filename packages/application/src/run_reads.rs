@@ -698,32 +698,6 @@ impl RunLifecycle {
             .await
     }
 
-    /// Read a report using a held wait's existing body authorization.
-    ///
-    /// # Errors
-    /// Returns a read or authorization failure without exposing a body.
-    pub async fn read_waited_task_reports(
-        &self,
-        principal: &RunPrincipal,
-        id: &RunId,
-        task: &TaskId,
-        page: Option<(i64, usize)>,
-        scope: MemberReadScope<'_>,
-    ) -> Result<TaskReportPage, ReadRunError> {
-        if page.is_some_and(|(after, _)| after < 0) {
-            return Err(ReadRunError::InvalidCursor);
-        }
-        let (_, events) = self
-            .read_projection(principal, id, RunIntent::ReadReports { task }, Some(scope))
-            .await?;
-        let selection = page.map_or(TaskReportSelection::Latest, |(after, page_size)| {
-            TaskReportSelection::History { after, page_size }
-        });
-        let page = Self::select_task_reports(HistoryEvents::from_slice(&events), task, selection)?;
-        self.read_selected_report_bodies(principal, id, task, page, Some(scope), false)
-            .await
-    }
-
     async fn read_selected_task_reports(
         &self,
         principal: &RunPrincipal,
@@ -744,7 +718,7 @@ impl RunLifecycle {
                 |_, events| Self::select_task_reports(events, task, selection),
             )
             .await?;
-        self.read_selected_report_bodies(principal, id, task, page, entry, true)
+        self.read_selected_report_bodies(principal, id, task, page, entry)
             .await
     }
 
@@ -802,24 +776,17 @@ impl RunLifecycle {
         task: &TaskId,
         mut page: TaskReportPage,
         entry: Option<MemberReadScope<'_>>,
-        reuse_history: bool,
     ) -> Result<TaskReportPage, ReadRunError> {
         let sequences: Vec<_> = page.entries.iter().map(|entry| entry.sequence).collect();
         let mut bodies = match entry {
             Some(scope) => {
                 self.storage
-                    .read_member_entry_report_bodies(
-                        id,
-                        &sequences,
-                        scope,
-                        reuse_history,
-                        |current| {
-                            principal
-                                .authorize(current, RunIntent::ReadReports { task })
-                                .map(|_| ())
-                                .map_err(|_| LedgerError::SeatBindingChanged)
-                        },
-                    )
+                    .read_member_entry_report_bodies(id, &sequences, scope, |current| {
+                        principal
+                            .authorize(current, RunIntent::ReadReports { task })
+                            .map(|_| ())
+                            .map_err(|_| LedgerError::SeatBindingChanged)
+                    })
                     .await
             }
             None => self.storage.read_report_bodies(id, &sequences).await,
@@ -942,7 +909,7 @@ impl RunLifecycle {
             };
             let bodies = self
                 .storage
-                .read_member_entry_report_bodies(id, &[entry.sequence], scope, false, |current| {
+                .read_member_entry_report_bodies(id, &[entry.sequence], scope, |current| {
                     principal
                         .authorize(current, RunIntent::CloseTask)
                         .and_then(|_| {
@@ -1064,45 +1031,6 @@ impl RunLifecycle {
                 .map_err(LoadRunError::from)?
                 .ok_or(ReadRunError::NotFound)?,
         }
-    }
-
-    async fn read_projection(
-        &self,
-        principal: &RunPrincipal,
-        id: &RunId,
-        intent: RunIntent<'_>,
-        entry: Option<MemberReadScope<'_>>,
-    ) -> Result<(Run, Vec<LedgerEvent>), ReadRunError> {
-        principal.check_run_scope(id).map_err(LoadRunError::from)?;
-        let (projection, events) = match entry {
-            Some(scope) => {
-                let (run, events) = self
-                    .storage
-                    .read_member_entry_history(id, scope)
-                    .await
-                    .map_err(LoadRunError::from)?;
-                (Some(run), events)
-            }
-            None => (
-                None,
-                self.storage
-                    .read_run_events(id)
-                    .await
-                    .map_err(LoadRunError::from)?,
-            ),
-        };
-        if events.is_empty() {
-            return Err(ReadRunError::NotFound);
-        }
-        let run = match projection {
-            Some(run) => run,
-            None => {
-                let history: Vec<_> = events.iter().map(|row| row.entry.event.clone()).collect();
-                Run::replay(&history).map_err(LoadRunError::from)?
-            }
-        };
-        Self::authorize_read_projection(principal, intent, &run)?;
-        Ok((run, events))
     }
 
     fn authorize_read_projection(
