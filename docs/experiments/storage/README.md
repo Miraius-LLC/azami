@@ -24,6 +24,8 @@ Experiments for the storage adapter in `packages/storage`.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-21 | Latency | Share committed Ledger Events across reads and writes | Adopted | Sharing committed chunks eliminated 37,700 writer-held Event copies while preserving the wait snapshot and the one-row history query. | [Record](../storage/committed-history-reads.md#shared-reader-writer-follow-up) |
+| 2026-12-20 | CPU | Reuse committed Team history in wait and directory reads | Adopted | Held waits and Team directory Execute decoded fewer Events and used less CPU while preserving the existing wait SQL budget. | [Record](../storage/committed-history-reads.md) |
 | 2026-12-20 | Diagnosis | Use current seats for Message routing | Adopted | On the retained SQLite Ledger fixture, Message preparation reads two exact Events for a Member address and four for a Team name instead of replaying 20,000 Events. Task Result writes and valid Delivery reservations still replay the relevant Team. | [Record](../storage/current-seat-writer-reads.md) |
 | 2026-12-20 | Latency | Separate Message expiry from notice history replay | Adopted | Expiry committed before blocked history replay, and a competing writer entered in both candidate runs. | [Record](../storage/message-sweep-writer.md#results) |
 | 2026-12-16 | Diagnosis | Qualify coordinator announcement resource budgets | Adopted | Batched collision checks kept maximum-audience sends and lookups within the preregistered targets in the measured PostgreSQL fixture. | [Record](../storage/coordinator-announcement-budget.md) |
@@ -53,6 +55,7 @@ Experiments for the storage adapter in `packages/storage`.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-21 | Diagnosis | Count chunk visits in a tail-only Team history read | On hold | At 41,798 Events the warm cursor checked 69 cached chunks, partitioned once, and decoded no Events from SQL. | [Record](../storage/committed-history-reads.md#tail-traversal-follow-up) |
 | 2026-12-16 | CPU | Attribute idle PostgreSQL reads and CPU by Server loop | On hold | Completed Delivery registrations drove steady full-Team replays. Page-local restoration was adopted in the separate follow-up. Terminal-history filtering remains open. | [Record](../storage/idle-history-reads.md#results) |
 | 2026-12-16 | Latency | Measure Ledger writer contention with eight seated callers | On hold | The separate read snapshot trial adopted removing writer locks from status and discovery. Task append replay and the Message sweep remain open. | [Record](../storage/ledger-lock-contention.md) |
 | 2026-12-16 | Latency | Attribute seated command latency across CLI, RPC and PostgreSQL | On hold | Idle history replay was identified and addressed first. Deployment TCP timings weaken the case for large network RTT as the cause of the observed latency. | [Record](../storage/live-read-latency.md#results) |
@@ -78,6 +81,7 @@ Experiments for the storage adapter in `packages/storage`.
 
 ## Revisit conditions
 
+- **Count chunk visits in a tail-only Team history read** — If production CPU points to chunk traversal, compare tail cursor work under the same append trace and a representative long-lived cache. ([Record](../storage/committed-history-reads.md#tail-traversal-follow-up))
 - **Attribute idle PostgreSQL reads and CPU by Server loop** — Measure residual restoration after the adopted page reuse before considering terminal-registration filtering. ([Record](../storage/idle-history-reads.md#results))
 - **Seed the initial idle Delivery history fixture** — Use a validated seating batch with shared command identity before collecting the idle samples. ([Record](../storage/idle-history-reads.md#stopped-fixture))
 - **Measure Ledger writer contention with eight seated callers** — Measure residual Task append and Message sweep contention before testing either remaining proposal against the 10,000-Event eight-seat baseline. ([Record](../storage/ledger-lock-contention.md))

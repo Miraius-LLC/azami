@@ -1,0 +1,24 @@
+contiguous
+tail_chunks extra=0 phase=suffix total=37702 cached_chunks=1 suffix_events=1 examined_slices=2 examined_nonempty=2 partition_searches=2 returned=1 history_sql=1 decoded=1
+tail_chunks extra=0 phase=warm total=37702 cached_chunks=1 suffix_events=0 examined_slices=2 examined_nonempty=1 partition_searches=2 returned=1 history_sql=1 decoded=0
+tail_chunks extra=32 phase=suffix total=37734 cached_chunks=1 suffix_events=1 examined_slices=2 examined_nonempty=2 partition_searches=2 returned=1 history_sql=1 decoded=1
+tail_chunks extra=32 phase=warm total=37734 cached_chunks=1 suffix_events=0 examined_slices=2 examined_nonempty=1 partition_searches=2 returned=1 history_sql=1 decoded=0
+tail_chunks extra=1024 phase=suffix total=38726 cached_chunks=1 suffix_events=1 examined_slices=2 examined_nonempty=2 partition_searches=2 returned=1 history_sql=1 decoded=1
+tail_chunks extra=1024 phase=warm total=38726 cached_chunks=1 suffix_events=0 examined_slices=2 examined_nonempty=1 partition_searches=2 returned=1 history_sql=1 decoded=0
+tail_chunks extra=4096 phase=suffix total=41798 cached_chunks=1 suffix_events=1 examined_slices=2 examined_nonempty=2 partition_searches=2 returned=1 history_sql=1 decoded=1
+tail_chunks extra=4096 phase=warm total=41798 cached_chunks=1 suffix_events=0 examined_slices=2 examined_nonempty=1 partition_searches=2 returned=1 history_sql=1 decoded=0
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 111 filtered out; finished in 28.54s
+EXIT 0
+31b5d4d3f84bef9e5b1db1a620d5a496b8bf39120a8df71ae5f63a7dd25b5911  contiguous.raw
+chunked
+tail_chunks extra=0 phase=suffix total=37702 cached_chunks=2 suffix_events=1 examined_slices=3 examined_nonempty=3 partition_searches=1 returned=1 history_sql=1 decoded=1
+tail_chunks extra=0 phase=warm total=37702 cached_chunks=3 suffix_events=0 examined_slices=4 examined_nonempty=3 partition_searches=1 returned=1 history_sql=1 decoded=0
+tail_chunks extra=32 phase=suffix total=37734 cached_chunks=3 suffix_events=1 examined_slices=4 examined_nonempty=4 partition_searches=1 returned=1 history_sql=1 decoded=1
+tail_chunks extra=32 phase=warm total=37734 cached_chunks=4 suffix_events=0 examined_slices=5 examined_nonempty=4 partition_searches=1 returned=1 history_sql=1 decoded=0
+tail_chunks extra=1024 phase=suffix total=38726 cached_chunks=34 suffix_events=1 examined_slices=35 examined_nonempty=35 partition_searches=1 returned=1 history_sql=1 decoded=1
+tail_chunks extra=1024 phase=warm total=38726 cached_chunks=35 suffix_events=0 examined_slices=36 examined_nonempty=35 partition_searches=1 returned=1 history_sql=1 decoded=0
+tail_chunks extra=4096 phase=suffix total=41798 cached_chunks=68 suffix_events=1 examined_slices=69 examined_nonempty=69 partition_searches=1 returned=1 history_sql=1 decoded=1
+tail_chunks extra=4096 phase=warm total=41798 cached_chunks=69 suffix_events=0 examined_slices=70 examined_nonempty=69 partition_searches=1 returned=1 history_sql=1 decoded=0
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 114 filtered out; finished in 21.39s
+EXIT 0
+33a945aaa604aeb4b94f25a8868b89bf4bc34aa7908628a240a64425b06f0ee9  chunked.raw

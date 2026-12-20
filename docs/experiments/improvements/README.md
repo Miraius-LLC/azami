@@ -18,9 +18,11 @@ for the source format.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-21 | storage | Share committed Ledger Events across reads and writes | Adopted | Sharing committed chunks eliminated 37,700 writer-held Event copies while preserving the wait snapshot and the one-row history query. | [Record](../storage/committed-history-reads.md#shared-reader-writer-follow-up) |
+| 2026-12-20 | server | Measure the everyday direct delivery migration with 80,000 Events | Adopted | PostgreSQL 19 preserved the 0015 history and backfilled all 1,000 current seats in each 80,000-Event sample. | [Record](../server/everyday-direct-migration.md) |
+| 2026-12-20 | storage | Reuse committed Team history in wait and directory reads | Adopted | Held waits and Team directory Execute decoded fewer Events and used less CPU while preserving the existing wait SQL budget. | [Record](../storage/committed-history-reads.md) |
 | 2026-12-20 | storage | Use current seats for Message routing | Adopted | On the retained SQLite Ledger fixture, Message preparation reads two exact Events for a Member address and four for a Team name instead of replaying 20,000 Events. Task Result writes and valid Delivery reservations still replay the relevant Team. | [Record](../storage/current-seat-writer-reads.md) |
 | 2026-12-20 | storage | Separate Message expiry from notice history replay | Adopted | Expiry committed before blocked history replay, and a competing writer entered in both candidate runs. | [Record](../storage/message-sweep-writer.md#results) |
-| 2026-12-20 | server | Measure the everyday direct delivery migration with 80,000 Events | Adopted | PostgreSQL 19 preserved the 0015 history and backfilled all 1,000 current seats in each 80,000-Event sample. | [Record](../server/everyday-direct-migration.md) |
 | 2026-12-19 | check | Share type-independent Formation RPC work | Adopted | The queued Linux confirmation exceeded the registered .text threshold with a 0.159% reduction in both pairs. The ELF shrank and the client tests passed. | [Record](../check/azami-release-monomorphization.md#follow-up-rpc) |
 | 2026-12-18 | worker | Measure managed Worker reconnection stages | Adopted | Remove one retirement check RPC from ordinary managed reconnection while preserving the replacement check and fresh observation. | [Record](../worker/managed-reconnect-stages.md#results) |
 | 2026-12-17 | worker | Verify Codex thread lookup on the queue endpoint | Adopted | Only the live queue endpoint found the fresh thread. Its warm reads completed within the probe budget without starting another Codex process. | [Record](../worker/codex-store-route-probe.md#preregistration) |
@@ -78,6 +80,7 @@ for the source format.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-21 | storage | Count chunk visits in a tail-only Team history read | On hold | At 41,798 Events the warm cursor checked 69 cached chunks, partitioned once, and decoded no Events from SQL. | [Record](../storage/committed-history-reads.md#tail-traversal-follow-up) |
 | 2026-12-19 | check | Survey monomorphization in the Azami release binary | On hold | The release baseline finds repeated JSON writer symbols and plausible RPC duplication, but does not isolate substantial code that a type-independent split would remove. | [Record](../check/azami-release-monomorphization.md#baseline) |
 | 2026-12-18 | server | Observe Member reads during a Server replacement | On hold | One Server-only replacement completed every read. The trial did not exercise writes, Worker-only replacement, or fallback. | [Record](../server/operational-replacement-acceptance.md#results) |
 | 2026-12-18 | server | Qualify independent Server and managed Worker replacements | On hold | Cycle 1 had a Worker-window read failure. Cycle 2 had no read failures, with required operational effects and fallback still unobserved. | [Record](../server/operational-replacement-acceptance.md#preregistration) |
@@ -189,6 +192,7 @@ No recorded trials.
 
 ## Revisit conditions
 
+- **Count chunk visits in a tail-only Team history read** — If production CPU points to chunk traversal, compare tail cursor work under the same append trace and a representative long-lived cache. ([Record](../storage/committed-history-reads.md#tail-traversal-follow-up))
 - **Survey monomorphization in the Azami release binary** — Profile generic copies and IR in azami-client on the same Linux release entry point, then compare one established candidate with matched A/A and A/B samples. ([Record](../check/azami-release-monomorphization.md#baseline))
 - **Compare SSD and APFS RAM-backed SQLite test Ledgers** — Repeat the same test pass if sync becomes a materially larger share or a shared RAM volume can amortize its setup cost within the measured check. ([Record](../check/sqlite-test-ramdisk.md#results))
 - **Count SQLite sync work on SSD under production load** — Reopen if the same SSD pass shows expensive syncs or an aggregate sync share of at least 10%. ([Record](../check/sqlite-test-ramdisk.md#ssd-sync-count-follow-up))
