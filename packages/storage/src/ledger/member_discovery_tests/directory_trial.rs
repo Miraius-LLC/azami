@@ -193,6 +193,7 @@ async fn baseline_execute(
 
 async fn trial(storage: Storage, backend: &str) {
     let binding = SeatBinding {
+        window_id: None,
         node_id: "fixture-node".into(),
         pane_id: "fixture-pane".into(),
         session_id: "fixture-session".into(),

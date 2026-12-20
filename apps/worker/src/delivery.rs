@@ -53,6 +53,25 @@ pub(crate) enum OfferRejection {
 pub(crate) fn validate_received_offer(offer: &Delivery) -> Result<(), OfferRejection> {
     match offer.action.as_known() {
         Some(DeliveryAction::Reconcile) => return Ok(()),
+        Some(DeliveryAction::SeatingNotice) => {
+            if offer.delivery_id.is_empty()
+                || offer.pane_id.is_empty()
+                || !offer.expected_session_id.is_empty()
+                || offer
+                    .window_id
+                    .as_deref()
+                    .is_none_or(|id| id.is_empty() || id.len() > 256)
+            {
+                return Err(OfferRejection::Binding);
+            }
+            if offer.seating_notice.as_option().is_none()
+                || offer.message.as_option().is_some()
+                || !offer.assignment_id.is_empty()
+            {
+                return Err(OfferRejection::Payload);
+            }
+            return Ok(());
+        }
         Some(DeliveryAction::DirectHandOff | DeliveryAction::WithdrawDirect) => {
             if offer.delivery_id.is_empty() || offer.pane_id.is_empty() {
                 return Err(OfferRejection::Binding);
@@ -61,6 +80,9 @@ pub(crate) fn validate_received_offer(offer: &Delivery) -> Result<(), OfferRejec
         }
         Some(DeliveryAction::HandOff | DeliveryAction::CheckRecovery) => {}
         _ => return Err(OfferRejection::Action),
+    }
+    if offer.seating_notice.as_option().is_some() {
+        return Err(OfferRejection::Payload);
     }
     if offer.delivery_id.is_empty()
         || offer.pane_id.is_empty()

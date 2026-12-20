@@ -662,6 +662,8 @@ enum DeliveryAction {
   DELIVERY_ACTION_DIRECT_HAND_OFF = 5;
   // Stop any pending input from the identified direct offer.
   DELIVERY_ACTION_WITHDRAW_DIRECT = 6;
+  // Submit only the fixed seating notice to a verified window without a conversation.
+  DELIVERY_ACTION_SEATING_NOTICE = 7;
 }
 
 // A server-managed handoff of an Assignment Message to an existing pane.
@@ -708,6 +710,15 @@ message Delivery {
   optional string window_id = 15;
   // The same Delivery may already have reached the recipient.
   bool retransmission = 16;
+
+  // Display labels for the fixed first-turn notice. No Task or Message body.
+  SeatingNotice seating_notice = 17;
+}
+
+message SeatingNotice {
+  string team_name = 1;
+  string role_name = 2;
+  string coordinator_name = 3;
 }
 
 // Historical offers default to work. Unknown purposes never authorize input.
@@ -859,6 +870,7 @@ enum DeliveryDeferralReason {
   DELIVERY_DEFERRAL_REASON_WORKER_AT_CAPACITY = 5;
   DELIVERY_DEFERRAL_REASON_PAYLOAD_TOO_LARGE = 6;
   DELIVERY_DEFERRAL_REASON_WORKER_CANCELLATION_UNSUPPORTED = 7;
+  DELIVERY_DEFERRAL_REASON_AWAITING_FIRST_TURN = 8;
 }
 
 // Additional context for an existing reason. Unknown details do not change
@@ -1150,6 +1162,7 @@ message SeatTarget {
 
   // Opaque precondition from the server's Worker observation.
   string binding_revision = 4;
+  optional string window_id = 5;
 }
 
 message SeatAdd {
@@ -1518,6 +1531,7 @@ message PickerSeat {
   string node_id = 3;
   string pane_id = 4;
   string session_id = 5;
+  optional string window_id = 6;
 }
 
 // Node identity is derived exclusively from the Worker credential.

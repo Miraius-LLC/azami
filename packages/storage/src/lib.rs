@@ -31,7 +31,7 @@ pub use ledger::write_secrets::contains_ledger_secret;
 pub use ledger::{
     ActiveMemberSeat, CancellationOffer, CommittedDeliveryInput, DeliveryRecoveryCandidate,
     DeliveryReoffer, LedgerActor, LedgerCommandResult, LedgerError, LedgerEvent,
-    MessageNoticeOffer, NewLedgerEvent, SeatingCommand, seating_entries,
+    MessageNoticeOffer, NewLedgerEvent, SeatingCommand, seating_entries, seating_event_id,
 };
 pub use ledger::{continuation, managed_restart};
 #[doc(hidden)]

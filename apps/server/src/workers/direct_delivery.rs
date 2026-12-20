@@ -9,7 +9,117 @@ use azami_protocol::azami::v1::{
 use azami_storage::messages::DirectMessage;
 use sha2::{Digest as _, Sha256};
 
+use super::registry::DirectWindow;
+
 impl WorkerTransport {
+    pub(super) async fn retry_pending_window_sessions(
+        &self,
+        node: &str,
+        generation: &str,
+        credential: (&str, &[u8; 32]),
+    ) {
+        let Some(windows) = self.connections.direct_windows(node) else {
+            return;
+        };
+        if !windows
+            .values()
+            .any(|window| window.window_id.is_some() && window.session.is_some())
+        {
+            return;
+        }
+        // A stable observation may never change after a failed attachment.
+        // Recheck only placements still waiting in the Ledger.
+        let pending = match self.storage.pending_window_sessions(node).await {
+            Ok(pending) => pending,
+            Err(error) => {
+                tracing::debug!(
+                    code = error.code(),
+                    "Could not read pending window sessions"
+                );
+                return;
+            }
+        };
+        for (pane, window_id) in pending {
+            if let Some(window) = windows.get(&pane)
+                && window.window_id.as_deref() == Some(&window_id)
+                && window.session.is_some()
+            {
+                self.complete_observed_window(node, generation, &pane, window, credential)
+                    .await;
+                self.push_direct_node(node, Some(&pane)).await;
+            }
+        }
+    }
+
+    pub(super) async fn complete_observed_window(
+        &self,
+        node: &str,
+        generation: &str,
+        pane: &str,
+        window: &DirectWindow,
+        credential: (&str, &[u8; 32]),
+    ) {
+        let (Some(window_id), Some(session)) = (&window.window_id, &window.session) else {
+            return;
+        };
+        let binding = azami_formation::SeatBinding {
+            node_id: node.to_owned(),
+            pane_id: pane.to_owned(),
+            session_id: String::new(),
+            window_id: Some(window_id.clone()),
+        };
+        let confirm = async {
+            let guard = self.connections.create_observations.read().await;
+            self.connections
+                .window_session_is_current(&binding, generation, session)
+                .then_some(guard)
+        };
+        let reserve = |destination: &azami_formation::SeatBinding| {
+            let offer = self
+                .connections
+                .reserve_task_offer(destination, None)
+                .ok()?;
+            Some((
+                offer.generation.clone(),
+                offer.fenced,
+                (destination.clone(), offer),
+            ))
+        };
+        let offers = match self
+            .storage
+            .attach_window_session(&binding, session, credential, confirm, reserve)
+            .await
+        {
+            Ok(offers) => offers,
+            Err(error) => {
+                tracing::debug!(
+                    code = error.code(),
+                    "Could not attach the session to a pending seat"
+                );
+                return;
+            }
+        };
+        for (run, delivery, task, (destination, reservation)) in offers {
+            let command = delivery.0.strip_prefix("delivery:").unwrap_or(&delivery.0);
+            let mut offer = crate::run_commands::task_offer(
+                &run,
+                command,
+                &task.id.0,
+                &task.member.0,
+                &destination,
+                task.summary,
+            );
+            offer.short_reference = self
+                .lifecycle
+                .task_delivery_reference(&run, &task.id, &task.member, &destination)
+                .await
+                .map_or_else(String::new, |reference| reference.to_string());
+            self.connections
+                .dispatch_task_offer(&self.lifecycle, reservation, offer)
+                .await;
+        }
+    }
+
     pub(crate) async fn withdraw_moved_direct_offers(&self, team: &RunId) {
         // Do not miss an offer that selected the old seat while its write
         // was committing. Dispatch and withdrawal use the same gates.
@@ -19,16 +129,27 @@ impl WorkerTransport {
         }
         let _dispatch = Self::lock_direct_dispatch(gates).await;
         match self.storage.direct_seats_for_team(team).await {
-            Ok(seats) => self
-                .connections
-                .withdraw_direct_where(|_, node, run, member, pane| {
-                    run == team.0
-                        && !seats
-                            .get(member)
-                            .is_some_and(|(current_node, current_pane)| {
-                                current_node == node && current_pane == pane
-                            })
-                }),
+            Ok(seats) => {
+                self.connections
+                    .withdraw_direct_where(|_, node, run, member, pane| {
+                        run == team.0
+                            && !seats
+                                .get(member)
+                                .is_some_and(|(current_node, current_pane, _)| {
+                                    current_node == node && current_pane == pane
+                                })
+                    });
+                self.connections
+                    .withdraw_seating_notices(team, |node, notice| {
+                        seats.get(&notice.member_id).is_some_and(
+                            |(current_node, pane, placement)| {
+                                current_node == node
+                                    && pane == &notice.pane_id
+                                    && placement == &notice.delivery_id
+                            },
+                        )
+                    });
+            }
             Err(error) => {
                 tracing::warn!(%error, "Could not withdraw direct offers for changed seats")
             }

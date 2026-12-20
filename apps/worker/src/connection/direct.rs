@@ -3,17 +3,14 @@
 use std::{
     collections::{HashMap, HashSet, VecDeque, hash_map::Entry},
     future::{Future, pending},
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
 use azami_agent_runtime::AgentCatalog;
 use azami_client::{
-    ClientError, ConnectedWorker, Delivery, DirectDeliveryOutcome, DirectDeliveryRoute,
-    DirectStart, ReportDirectDeliveryOutcomeRequest,
+    ClientError, ConnectedWorker, Delivery, DeliveryAction, DirectDeliveryOutcome,
+    DirectDeliveryRoute, DirectStart, ReportDirectDeliveryOutcomeRequest, SeatingNotice,
 };
 use azami_plugin::{SessionId, Submission, SubmissionOutcome, TargetId, WorkerHost};
 use tokio::{task::JoinSet, time::sleep};
@@ -86,7 +83,18 @@ pub(super) async fn submit(
     retrying: bool,
     tracking: DirectTracking,
 ) -> Result<AttemptOutcome, ClientError> {
-    if tracking.cancelled.load(Ordering::Acquire) {
+    if *tracking.cancelled.borrow() {
+        return Ok(AttemptOutcome::Complete);
+    }
+    if offer.action.as_known() == Some(DeliveryAction::SeatingNotice) {
+        if let Some((host, _)) = input {
+            let mut cancelled = tracking.cancelled.subscribe();
+            tokio::select! {
+                biased;
+                _ = cancelled.wait_for(|value| *value) => {}
+                () = submit_seating_notice(host, &offer) => {}
+            }
+        }
         return Ok(AttemptOutcome::Complete);
     }
     let started = &tracking.started;
@@ -114,7 +122,7 @@ pub(super) async fn submit(
     let (route, outcome) = started
         .route()
         .map_or((route, outcome), |route| (route, Ok(())));
-    if tracking.cancelled.load(Ordering::Acquire) {
+    if *tracking.cancelled.borrow() {
         return Ok(AttemptOutcome::Complete);
     }
     let disposition = disposition(&outcome);
@@ -166,6 +174,67 @@ pub(super) async fn submit(
     Ok(disposition)
 }
 
+fn seating_notice_text(notice: &SeatingNotice) -> String {
+    fn label(value: &str) -> Option<&str> {
+        const SHELL_SYNTAX: &str = "'\"$`;&|<>()*?!#\\[]{}~";
+
+        (!value.trim().is_empty()
+            && value.chars().all(|ch| {
+                !ch.is_control() && (!ch.is_whitespace() || ch == ' ') && !SHELL_SYNTAX.contains(ch)
+            }))
+        .then_some(value)
+    }
+
+    let mut body = String::from("azami: You joined a team.");
+    if let Some(team) = label(&notice.team_name) {
+        body = format!("azami: You joined team {team}.");
+    }
+    if let Some(role) = label(&notice.role_name) {
+        body.push_str(&format!(" Your role is {role}."));
+    }
+    if let Some(coordinator) = label(&notice.coordinator_name) {
+        body.push_str(&format!(" The coordinator is {coordinator}."));
+    }
+    body.push_str(" Wait for work. No reply needed.");
+    body
+}
+
+async fn submit_seating_notice(host: &dyn WorkerHost, offer: &Delivery) {
+    let (Some(notice), Some(window)) =
+        (offer.seating_notice.as_option(), offer.window_id.as_deref())
+    else {
+        return;
+    };
+    let target = TargetId(offer.pane_id.clone());
+    let text = seating_notice_text(notice);
+    let outcome = host
+        .submit_seating_notice(
+            &target,
+            window,
+            &text,
+            Instant::now()
+                + Duration::from_millis(azami_config::DEFAULT_DELIVERY_DEADLINE_MS.get()),
+        )
+        .await;
+    let outcome = match outcome {
+        SubmissionOutcome::ConfirmedHandoff(_) => "handed_off",
+        SubmissionOutcome::Uncertain => "unconfirmed",
+        _ => "not_handed_off",
+    };
+    emit(
+        Priority::Routine,
+        format_args!(
+            "{}",
+            serde_json::json!({
+                "event": "seating_notice_attempt",
+                "delivery_id": offer.delivery_id,
+                "route": "terminal",
+                "outcome": outcome,
+            })
+        ),
+    );
+}
+
 async fn submit_body(
     worker: &ConnectedWorker,
     host: &dyn WorkerHost,
@@ -208,7 +277,7 @@ async fn submit_body(
                 &text,
                 Instant::now() + budget,
                 |session, route| {
-                    if tracking.cancelled.load(Ordering::Acquire) {
+                    if *tracking.cancelled.borrow() {
                         return false;
                     }
                     worker.watch_direct_start(
@@ -218,8 +287,7 @@ async fn submit_body(
                         route,
                         &tracking.started,
                     );
-                    tracking.started.route().is_none()
-                        && !tracking.cancelled.load(Ordering::Acquire)
+                    tracking.started.route().is_none() && !*tracking.cancelled.borrow()
                 },
             )
             .await
@@ -231,7 +299,7 @@ async fn submit_body(
         }
     };
     submit_current(native, async {
-        if tracking.started.route().is_some() || tracking.cancelled.load(Ordering::Acquire) {
+        if tracking.started.route().is_some() || *tracking.cancelled.borrow() {
             return SubmissionOutcome::Unavailable;
         }
         let Some(window_id) = offer
@@ -321,7 +389,7 @@ impl DirectWindow {
 pub(super) struct DirectTracking {
     started: Arc<DirectStart>,
     window: Arc<DirectWindow>,
-    cancelled: Arc<AtomicBool>,
+    cancelled: Arc<tokio::sync::watch::Sender<bool>>,
     retransmission: bool,
 }
 
@@ -368,7 +436,7 @@ struct Attempt {
     window: Arc<DirectWindow>,
     retry_delay: Option<Duration>,
     started: Arc<DirectStart>,
-    cancelled: Arc<AtomicBool>,
+    cancelled: Arc<tokio::sync::watch::Sender<bool>>,
     retransmission: bool,
 }
 
@@ -380,7 +448,7 @@ enum Event {
 #[derive(Default)]
 pub(super) struct DirectDeliveries {
     windows: Arc<DirectWindows>,
-    offers: HashMap<String, (Arc<DirectWindow>, Arc<AtomicBool>)>,
+    offers: HashMap<String, (Arc<DirectWindow>, Arc<tokio::sync::watch::Sender<bool>>)>,
     waiting: HashMap<String, VecDeque<Attempt>>,
     events: JoinSet<Event>,
 }
@@ -421,12 +489,13 @@ impl DirectDeliveries {
         {
             return;
         }
-        let cancelled = Arc::default();
+        let (cancelled, _) = tokio::sync::watch::channel(false);
+        let cancelled = Arc::new(cancelled);
         if let Some((_, previous)) = self.offers.insert(
             offer.delivery_id.clone(),
             (window.clone(), Arc::clone(&cancelled)),
         ) {
-            previous.store(true, Ordering::Release);
+            previous.send_replace(true);
         }
         let attempt = Attempt {
             offer,
@@ -453,7 +522,7 @@ impl DirectDeliveries {
             .is_some_and(|(window, _)| window.id == offer.window_id)
             && let Some((_, cancelled)) = self.offers.remove(&offer.delivery_id)
         {
-            cancelled.store(true, Ordering::Release);
+            cancelled.send_replace(true);
         }
     }
 
@@ -580,6 +649,125 @@ mod tests {
     use tokio::sync::{Notify, mpsc};
 
     use super::*;
+
+    #[test]
+    fn seating_notice_contains_only_safe_labels_and_one_line() {
+        assert_eq!(
+            seating_notice_text(&SeatingNotice {
+                team_name: "fixture-team".into(),
+                role_name: "確認 review_linux".into(),
+                coordinator_name: "Lead.v2".into(),
+                ..Default::default()
+            }),
+            "azami: You joined team fixture-team. Your role is 確認 review_linux. The coordinator is Lead.v2. Wait for work. No reply needed.",
+        );
+        assert_eq!(
+            seating_notice_text(&SeatingNotice {
+                team_name: "unsafe;name".into(),
+                role_name: "unsafe\nrole".into(),
+                coordinator_name: "unsafe#name".into(),
+                ..Default::default()
+            }),
+            "azami: You joined a team. Wait for work. No reply needed.",
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_replaced_seating_notice_is_not_written() {
+        use azami_plugin::{HostFuture, HostUnavailable, ObservationSubscription};
+
+        #[derive(Default)]
+        struct Terminal {
+            checking: Notify,
+            writes: Mutex<Vec<String>>,
+        }
+
+        impl WorkerHost for Terminal {
+            fn observe(&self) -> HostFuture<'_, Result<ObservationSubscription, HostUnavailable>> {
+                panic!("a seating notice does not subscribe to observations")
+            }
+
+            fn submit<'a>(&'a self, _: Submission<'a>) -> HostFuture<'a, SubmissionOutcome> {
+                panic!("a seating notice uses its dedicated submission")
+            }
+
+            fn submit_seating_notice<'a>(
+                &'a self,
+                target: &'a TargetId,
+                window: &'a str,
+                text: &'a str,
+                _: Instant,
+            ) -> HostFuture<'a, SubmissionOutcome> {
+                Box::pin(async move {
+                    assert_eq!(target.0, "same-pane");
+                    assert_eq!(window, "same-window");
+                    if text.contains("review-a") {
+                        self.checking.notify_one();
+                        // Remain in the asynchronous checks before the actual write.
+                        pending::<()>().await;
+                    }
+                    self.writes.lock().unwrap().push(text.into());
+                    SubmissionOutcome::Unavailable
+                })
+            }
+        }
+
+        let (worker, server) = crate::delivery::tests::connect_fixture_worker_with_capabilities(
+            Vec::new(),
+            crate::delivery::tests::FIXTURE_DELIVERY_CAPABILITIES,
+        )
+        .await;
+        let terminal = Arc::new(Terminal::default());
+        let agents = Arc::new(AgentCatalog::bundled().unwrap());
+        let submit_notice = |offer, retrying, tracking| {
+            let worker = worker.clone();
+            let terminal = Arc::clone(&terminal);
+            let agents = Arc::clone(&agents);
+            async move {
+                submit(
+                    &worker,
+                    Some((&*terminal, &agents)),
+                    offer,
+                    retrying,
+                    tracking,
+                )
+                .await
+            }
+        };
+        let offer = |placement: &str, role: &str| Delivery {
+            action: DeliveryAction::SeatingNotice.into(),
+            delivery_id: placement.into(),
+            pane_id: "same-pane".into(),
+            window_id: Some("same-window".into()),
+            seating_notice: SeatingNotice {
+                role_name: role.into(),
+                ..Default::default()
+            }
+            .into(),
+            ..Default::default()
+        };
+        let mut deliveries = DirectDeliveries::default();
+        let mut original = offer("seating:command-a:1", "review-a");
+        deliveries.push(original.clone(), &submit_notice);
+        tokio::time::timeout(Duration::from_secs(1), terminal.checking.notified())
+            .await
+            .expect("the old placement must start its checks");
+        original.action = DeliveryAction::WithdrawDirect.into();
+        deliveries.withdraw(&original);
+        deliveries.push(offer("seating:command-b:1", "review-b"), &submit_notice);
+        for _ in 0..2 {
+            tokio::time::timeout(Duration::from_secs(1), deliveries.advance(&submit_notice))
+                .await
+                .expect("withdrawal must release the window for the new placement")
+                .unwrap();
+        }
+        assert_eq!(
+            terminal.writes.lock().unwrap().as_slice(),
+            ["azami: You joined a team. Your role is review-b. Wait for work. No reply needed."]
+        );
+        assert!(server.await.unwrap().is_empty());
+    }
 
     #[cfg(unix)]
     #[tokio::test]
@@ -1046,7 +1234,7 @@ mod tests {
                 assert_eq!(offer.delivery_id, "active");
                 started.send(()).unwrap();
                 release.notified().await;
-                assert!(tracking.cancelled.load(Ordering::Acquire));
+                assert!(*tracking.cancelled.borrow());
                 Ok(AttemptOutcome::Complete)
             }
         };

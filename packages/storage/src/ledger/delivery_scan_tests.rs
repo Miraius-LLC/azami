@@ -11,6 +11,7 @@ async fn candidate_pages_restore_each_team_once_in_registration_order() {
         .await
         .unwrap();
     let binding = SeatBinding {
+        window_id: None,
         node_id: "node".into(),
         pane_id: "pane".into(),
         session_id: "session".into(),

@@ -49,6 +49,7 @@ fn fixture(run: Run, roles: [Option<usize>; 2]) -> Fixture {
                         node_id: "internal-node".into(),
                         pane_id: format!("internal-pane-{index}"),
                         session_id: None,
+                        window_id: None,
                         binding_revision: None,
                     },
                     label: label.into(),

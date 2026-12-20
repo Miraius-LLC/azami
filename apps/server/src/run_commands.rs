@@ -23,9 +23,9 @@ use azami_protocol::azami::v1::{
     FORMATION_SERVICE_START_RUN_SPEC, FORMATION_SERVICE_SUBMIT_REPORT_SPEC,
     ListMemberPanesResponse, MemberPane, Message, ObservationFreshness, PickerSeat, PickerSeating,
     ReadPickerViewRequest, ReadPickerViewResponse, RenameTeamRequest, RenameTeamResponse,
-    ReportKind as WireReportKind, SeatTarget, SeatingChange as WireSeatingChange, StartRunRequest,
-    StartRunResponse, SubmitReportRequest, SubmitReportResponse, TaskCreateDeliveryStatus,
-    WorkerCreateSource, seating_change::Action,
+    ReportKind as WireReportKind, SeatTarget, SeatingChange as WireSeatingChange, SeatingNotice,
+    StartRunRequest, StartRunResponse, SubmitReportRequest, SubmitReportResponse,
+    TaskCreateDeliveryStatus, WorkerCreateSource, seating_change::Action,
 };
 use azami_protocol::start_run_id;
 use azami_storage::LedgerError;
@@ -267,6 +267,7 @@ async fn start_run(
         ),
     };
     let at = now()?;
+    let mut new_seating = false;
     let outcome = if let Some((source, origin, digest, identity)) = worker_create {
         let actor = SeatingActor::EnrolledWorker {
             node_id: identity.node_id.clone(),
@@ -284,11 +285,12 @@ async fn start_run(
                     operator_id: "operator".into(),
                     communication_tag: None,
                     source_run: None,
-                    seats: plan.changes,
+                    seats: plan.changes.clone(),
                 },
                 name,
                 (origin, &digest),
                 async {
+                    new_seating = true;
                     let guard = workers.create_observations.read().await;
                     workers
                         .check_seating_bindings(&plan.targets)
@@ -320,11 +322,12 @@ async fn start_run(
                     operator_id: authority.operator_id,
                     communication_tag: None,
                     source_run: source_id,
-                    seats: plan.changes,
+                    seats: plan.changes.clone(),
                 },
                 name,
                 principal.placement_event(),
                 |_| {
+                    new_seating = true;
                     confirmed
                         .get_or_insert_with(|| workers.check_seating_bindings(&plan.targets))
                         .is_ok()
@@ -333,7 +336,64 @@ async fn start_run(
             .await
             .map_err(|error| seating_ledger_error(error, confirmed))?
     };
+    if new_seating {
+        send_seating_notices(workers, &outcome, &request.command_id, &plan.changes, 1);
+    }
     Ok(Response::new(start_response(&outcome.projection)?))
+}
+
+fn send_seating_notices(
+    workers: &WorkerConnections,
+    outcome: &azami_storage::LedgerCommandResult,
+    command: &str,
+    changes: &[SeatingChange],
+    mut event_index: usize,
+) {
+    let run = &outcome.projection;
+    let coordinator = &run.start_facts().definition.coordinator;
+    for change in changes {
+        let placement_index = event_index;
+        event_index += 1;
+        // The seating batch puts a transfer's handover events after its placement.
+        if let SeatingChange::Transfer { tasks, .. } = change {
+            event_index += tasks.len();
+        }
+        let Some((_, member, _)) = change.placement() else {
+            continue;
+        };
+        let Some(sequence) = outcome.sequences.get(placement_index) else {
+            continue;
+        };
+        let (Some(binding), Some(role)) = (run.seat_binding(member), run.member_role(member))
+        else {
+            continue;
+        };
+        if !binding.awaiting_session() {
+            continue;
+        }
+        workers.send_seating_notice(
+            &binding.node_id,
+            *sequence,
+            Delivery {
+                action: DeliveryAction::SeatingNotice.into(),
+                delivery_id: azami_storage::seating_event_id(command, placement_index),
+                run_id: run.id().0.clone(),
+                member_id: member.0.clone(),
+                pane_id: binding.pane_id.clone(),
+                window_id: binding.window_id.clone(),
+                seating_notice: SeatingNotice {
+                    team_name: run
+                        .name()
+                        .map_or_else(String::new, |name| name.as_str().to_owned()),
+                    role_name: role.0.clone(),
+                    coordinator_name: coordinator.0.clone(),
+                    ..Default::default()
+                }
+                .into(),
+                ..Default::default()
+            },
+        );
+    }
 }
 
 fn worker_create_denied() -> ConnectError {
@@ -641,6 +701,7 @@ fn picker_seating(run: &Run) -> PickerSeating {
                 node_id: binding.map_or_else(String::new, |binding| binding.node_id.clone()),
                 pane_id: binding.map_or_else(String::new, |binding| binding.pane_id.clone()),
                 session_id: binding.map_or_else(String::new, |binding| binding.session_id.clone()),
+                window_id: binding.and_then(|binding| binding.window_id.clone()),
                 ..Default::default()
             })
         })
@@ -1081,8 +1142,10 @@ async fn apply_seating_plan(
         occurred_at: now()?,
     };
     let mut confirmed = None;
+    let mut new_seating = false;
     let confirm_actor = || confirm_role_add_actor(&principal, &context);
     let check = |_: &SeatBinding| {
+        new_seating = true;
         confirmed
             .get_or_insert_with(|| workers.check_seating_bindings(&plan.targets))
             .is_ok()
@@ -1100,6 +1163,15 @@ async fn apply_seating_plan(
         RunCommandError::Ledger(error) => seating_ledger_error(error, confirmed),
         other => command_error(other),
     })?;
+    if new_seating {
+        send_seating_notices(
+            workers,
+            &outcome,
+            &request.command_id,
+            &plan.changes,
+            1 + usize::from(role_add.is_some()),
+        );
+    }
     if let Ok(transport) = crate::workers_for_member(context.extensions()) {
         transport.withdraw_moved_direct_offers(&run).await;
         futures_util::future::join_all(plan.targets.iter().map(|(binding, _)| {
@@ -1261,6 +1333,7 @@ fn seating_changes(
         let target =
             target.ok_or_else(|| ConnectError::invalid_argument("Missing seating target"))?;
         let binding = SeatBinding {
+            window_id: target.window_id,
             node_id: target.node_id,
             pane_id: target.pane_id,
             session_id: target.session_id,
@@ -1929,6 +2002,7 @@ pub(crate) mod tests {
                             role: RoleId(role.into()),
                             member: MemberId(format!("{role}-member")),
                             binding: SeatBinding {
+                                window_id: None,
                                 node_id: "node-fixture".into(),
                                 pane_id: format!("{role}-pane"),
                                 session_id: format!("{role}-session"),
@@ -2047,6 +2121,7 @@ pub(crate) mod tests {
             .body(connectrpc::codec::encode_proto(&request).unwrap())
         };
         let target = SeatBinding {
+            window_id: None,
             node_id: "missing-node".into(),
             pane_id: "missing-pane".into(),
             session_id: "missing-session".into(),
@@ -2154,6 +2229,7 @@ pub(crate) mod tests {
                 node_id: "recorded-node".into(),
                 pane_id: "recorded-pane".into(),
                 session_id: "recorded-session".into(),
+                window_id: None,
             },
         };
         let mut replay_add = request_to_add;

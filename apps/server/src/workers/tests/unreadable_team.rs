@@ -63,6 +63,7 @@ async fn isolate_unreadable_team(database_url: &str) {
     let role = RoleId("lead".into());
     let member = MemberId("lead".into());
     let binding = SeatBinding {
+        window_id: None,
         node_id: node.into(),
         pane_id: "pane".into(),
         session_id: "session".into(),
@@ -72,6 +73,7 @@ async fn isolate_unreadable_team(database_url: &str) {
         (&healthy, "healthy", "pane"),
     ] {
         let binding = SeatBinding {
+            window_id: None,
             pane_id: pane.into(),
             ..binding.clone()
         };

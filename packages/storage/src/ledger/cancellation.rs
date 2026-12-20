@@ -39,6 +39,7 @@ pub(super) fn decode(text: &str) -> serde_json::Result<RunTransition> {
         destination: notice
             .destination
             .map(|(node_id, pane_id, session_id)| SeatBinding {
+                window_id: None,
                 node_id,
                 pane_id,
                 session_id,

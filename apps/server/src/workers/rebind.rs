@@ -41,6 +41,7 @@ impl Target {
 
     fn binding(&self) -> SeatBinding {
         SeatBinding {
+            window_id: None,
             node_id: self.node.clone(),
             pane_id: self.target.clone(),
             session_id: self.session.clone(),
@@ -384,6 +385,7 @@ mod tests {
                         role: RoleId("lead".into()),
                         member: MemberId("leader".into()),
                         binding: SeatBinding {
+                            window_id: None,
                             node_id: "node".into(),
                             pane_id: "pane".into(),
                             session_id: "old".into(),

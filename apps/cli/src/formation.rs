@@ -612,6 +612,7 @@ impl<'a> From<&'a DeliveryPendingNotice> for DeliveryNoticeOutput<'a> {
 
 fn delivery_deferral_reason_code(reason: Option<DeliveryDeferralReason>) -> &'static str {
     match reason {
+        Some(DeliveryDeferralReason::AwaitingFirstTurn) => "awaiting_first_turn",
         Some(DeliveryDeferralReason::WorkerUnavailable) => "worker_unavailable",
         Some(DeliveryDeferralReason::BindingChanged) => "binding_changed",
         Some(DeliveryDeferralReason::NoEligibleNativeRoute) => "no_eligible_native_route",
@@ -2808,9 +2809,7 @@ impl SeatSelection {
             },
             TargetSelectionError::Stale => Failure::SeatingObservationStale { subcommand },
         })?;
-        let session_id = target
-            .session_id
-            .ok_or(Failure::InvalidSeatingSelection { subcommand })?;
+        let session_id = target.session_id.unwrap_or_default();
         let binding_revision = target
             .binding_revision
             .ok_or(Failure::InvalidSeatingSelection { subcommand })?;
@@ -2821,6 +2820,7 @@ impl SeatSelection {
                 node_id: target.node_id,
                 pane_id: target.pane_id,
                 session_id,
+                window_id: target.window_id,
                 binding_revision,
                 ..Default::default()
             }
@@ -2928,6 +2928,7 @@ impl ReseatSelection {
                 node_id: seat.node_id.clone(),
                 pane_id: seat.pane_id.clone(),
                 session_id: seat.session_id.clone(),
+                window_id: None,
                 binding_revision,
                 ..Default::default()
             }
@@ -4146,6 +4147,13 @@ mod tests {
                 "deferred",
                 "the agent conversation assigned to the seat changed",
                 "席に割り当てたエージェントの会話が変わりました",
+            ),
+            (
+                TaskCreateDeliveryStatus::Deferred,
+                DeliveryDeferralReason::AwaitingFirstTurn,
+                "deferred",
+                "its conversation has not started",
+                "席あり・会話の開始待ち",
             ),
             (
                 TaskCreateDeliveryStatus::WorkerConnectionEnded,

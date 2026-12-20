@@ -234,6 +234,7 @@ mod tests {
             run.seat_bindings.insert(
                 MemberId(role.into()),
                 SeatBinding {
+                    window_id: None,
                     node_id: "node".into(),
                     pane_id: role.into(),
                     session_id: role.into(),
@@ -336,6 +337,7 @@ mod tests {
                 outgoing: MemberId("worker".into()),
                 successor: MemberId("next".into()),
                 binding: SeatBinding {
+                    window_id: None,
                     node_id: binding.node_id.clone(),
                     pane_id: "next".into(),
                     session_id: "next".into(),

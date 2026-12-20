@@ -629,6 +629,7 @@ fn worker_peer(
     ];
     if member_credentials_supported {
         capabilities.push(azami_protocol::WORKER_DIRECT_DELIVERY_CAPABILITY.to_owned());
+        capabilities.push(azami_protocol::WORKER_SEATING_NOTICE_CAPABILITY.to_owned());
         capabilities.push(MEMBER_CREDENTIAL_CAPABILITY.to_owned());
         capabilities.push(MEMBER_IDENTITY_CAPABILITY.to_owned());
         capabilities.push(azami_protocol::FORMATION_ENTRY_CAPABILITY.to_owned());
@@ -947,6 +948,18 @@ impl WorkerService for WorkerTransport {
             self.subscribe_node_deliveries(&node, generation, (origin, digest), recovery_wait)?;
         drop(_admission);
         if has(azami_protocol::WORKER_DIRECT_DELIVERY_CAPABILITY) {
+            if let Some(windows) = self.connections.direct_windows(&node) {
+                for (pane, window) in &windows {
+                    self.complete_observed_window(
+                        &node,
+                        generation,
+                        pane,
+                        window,
+                        (origin, &digest),
+                    )
+                    .await;
+                }
+            }
             self.push_direct_node(&node, None).await;
         } else if let Err(error) = self
             .storage
@@ -964,10 +977,14 @@ impl WorkerService for WorkerTransport {
         ctx: RequestContext,
         request: ServiceRequest<'_, WorkerHeartbeatRequest>,
     ) -> ServiceResult<impl Encodable<WorkerHeartbeatResponse> + Send + use<'a>> {
-        let _admission = self.admission.lock().await;
-        let node = self.authenticate(&ctx).await?;
-        self.connections
-            .renew(&node, &request.to_owned_message().connection_generation)?;
+        let admission = self.admission.lock().await;
+        let (origin, digest) = request_credential(&ctx)?;
+        let node = self.authenticate_credential(origin, &digest).await?;
+        let generation = request.to_owned_message().connection_generation;
+        self.connections.renew(&node, &generation)?;
+        drop(admission);
+        self.retry_pending_window_sessions(&node, &generation, (origin, &digest))
+            .await;
         Response::ok(WorkerHeartbeatResponse::default())
     }
 
@@ -1062,6 +1079,7 @@ impl WorkerService for WorkerTransport {
         let node = self.authenticate(&ctx).await?;
         let request = request.to_owned_message();
         let binding = azami_formation::SeatBinding {
+            window_id: None,
             node_id: node.clone(),
             pane_id: request.pane_id,
             session_id: request.session_id,
@@ -1231,7 +1249,8 @@ impl WorkerService for WorkerTransport {
         request: ServiceRequest<'_, ReportObservationsRequest>,
     ) -> ServiceResult<impl Encodable<ReportObservationsResponse> + Send + use<'a>> {
         let _admission = self.admission.lock().await;
-        let node = self.authenticate(&ctx).await?;
+        let (origin, digest) = request_credential(&ctx)?;
+        let node = self.authenticate_credential(origin, &digest).await?;
         let _observations = self.connections.create_observations.write().await;
         let request = request.to_owned_message();
         let generation = request.connection_generation.clone();
@@ -1249,6 +1268,16 @@ impl WorkerService for WorkerTransport {
             ) {
                 if before.as_ref().and_then(|panes| panes.get(pane)) == after.get(pane) {
                     continue;
+                }
+                if let Some(window) = after.get(pane) {
+                    self.complete_observed_window(
+                        &node,
+                        &generation,
+                        pane,
+                        window,
+                        (origin, &digest),
+                    )
+                    .await;
                 }
                 self.connections
                     .retry_direct_window(&node, &generation, pane);
