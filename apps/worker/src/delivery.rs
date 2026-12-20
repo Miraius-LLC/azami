@@ -32,6 +32,12 @@ pub(crate) enum OfferRejection {
 pub(crate) fn validate_received_offer(offer: &Delivery) -> Result<(), OfferRejection> {
     match offer.action.as_known() {
         Some(DeliveryAction::Reconcile) => return Ok(()),
+        Some(DeliveryAction::DirectHandOff) => {
+            if offer.delivery_id.is_empty() || offer.pane_id.is_empty() {
+                return Err(OfferRejection::Binding);
+            }
+            return Ok(());
+        }
         Some(DeliveryAction::HandOff | DeliveryAction::CheckRecovery) => {}
         _ => return Err(OfferRejection::Action),
     }
@@ -858,6 +864,103 @@ pub mod native_input {
         budget: Duration,
     ) -> Result<(), ClientError> {
         handle_offer_with(host, catalog, worker, gate, offer, budget, codex_executable).await
+    }
+
+    /// Submit the body to the native route of the agent currently at the target.
+    pub(crate) async fn try_direct_input(
+        host: &dyn WorkerHost,
+        agents: &AgentCatalog,
+        offer: &Delivery,
+        target: &TargetId,
+        text: &str,
+        deadline: Instant,
+    ) -> bool {
+        try_direct_input_with(host, agents, offer, target, text, deadline, codex_queue).await
+    }
+
+    async fn try_direct_input_with(
+        host: &dyn WorkerHost,
+        agents: &AgentCatalog,
+        offer: &Delivery,
+        target: &TargetId,
+        text: &str,
+        deadline: Instant,
+        find_queue: impl AsyncFn(&str, Instant) -> Result<CodexQueue, NativeRouteRejection>,
+    ) -> bool {
+        let Some(Ok(sessions)) = until(deadline, host.native_sessions_at(target)).await else {
+            return false;
+        };
+        let mut sessions = sessions
+            .into_iter()
+            .filter(|session| session.target == *target);
+        let Some(identity) = sessions.next().filter(|_| sessions.next().is_none()) else {
+            return false;
+        };
+        let Some(agent) = agents.resolve_herdr_alias(&identity.agent_label) else {
+            return false;
+        };
+        for &route in &agent.native_routes {
+            let submitted = match route {
+                NativeRoute::SessionQueue if codex_payload_fits(text) => {
+                    let Ok(endpoint) = find_queue(&identity.id, deadline).await else {
+                        continue;
+                    };
+                    let session = SessionId(identity.id.clone());
+                    matches!(
+                        queue_codex(
+                            &endpoint,
+                            &identity.id,
+                            &offer.delivery_id,
+                            Submission {
+                                target,
+                                expected_session: &session,
+                                text,
+                                deadline
+                            },
+                            || false,
+                        )
+                        .await,
+                        SubmissionOutcome::ConfirmedHandoff(_)
+                    )
+                }
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
+                NativeRoute::SessionSocket => {
+                    submit_direct_claude(host, target, text, deadline).await
+                }
+                _ => false,
+            };
+            if submitted {
+                return true;
+            }
+        }
+        false
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    async fn submit_direct_claude(
+        host: &dyn WorkerHost,
+        target: &TargetId,
+        text: &str,
+        deadline: Instant,
+    ) -> bool {
+        use tokio::{io::AsyncWriteExt as _, net::UnixStream};
+
+        let Some(Ok((socket, identity))) =
+            until(deadline, host.native_socket_with_identity(target)).await
+        else {
+            return false;
+        };
+        let Some(Ok(mut stream)) = until(deadline, UnixStream::connect(&socket.path)).await else {
+            return false;
+        };
+        if verified_claude_peer(&stream, socket.process_id).is_err() {
+            return false;
+        }
+        let payload = claude_payload(&identity.id, text);
+        matches!(
+            until(deadline, stream.write_all(payload.as_bytes())).await,
+            Some(Ok(()))
+        )
     }
 
     fn can_reobserve_foreground(reason: NativeRouteRejection) -> bool {
@@ -1803,6 +1906,17 @@ pub mod native_input {
         session: &str,
         deadline: Instant,
     ) -> Result<CodexQueue, NativeRouteRejection> {
+        let endpoint = codex_queue(session, deadline).await?;
+        if let Some(socket) = &endpoint.socket {
+            codex::check_thread(socket, session, deadline).await?;
+        }
+        Ok(endpoint)
+    }
+
+    async fn codex_queue(
+        session: &str,
+        deadline: Instant,
+    ) -> Result<CodexQueue, NativeRouteRejection> {
         // The queue also accepts names. Use only native thread UUIDs so an
         // alias cannot redirect input to another session.
         if !uuid_shape(session) {
@@ -1812,9 +1926,6 @@ pub mod native_input {
         let socket = codex_daemon_socket()
             .await
             .map_err(|_| NativeRouteRejection::NoEligibleRoute)?;
-        if let Some(socket) = &socket {
-            codex::check_thread(socket, session, deadline).await?;
-        }
         Ok(CodexQueue { executable, socket })
     }
 
@@ -2131,6 +2242,19 @@ pub mod native_input {
         request: Submission<'_>,
         permit_expired: impl Fn() -> bool,
     ) -> SubmissionOutcome {
+        match queue_codex(endpoint, session, delivery_id, request, permit_expired).await {
+            SubmissionOutcome::ConfirmedHandoff(_) => SubmissionOutcome::Uncertain,
+            outcome => outcome,
+        }
+    }
+
+    async fn queue_codex(
+        endpoint: &CodexQueue,
+        session: &str,
+        delivery_id: &str,
+        request: Submission<'_>,
+        permit_expired: impl Fn() -> bool,
+    ) -> SubmissionOutcome {
         let before_input = || {
             SubmissionOutcome::DefinitiveNonSubmission(
                 if Instant::now() >= request.deadline || permit_expired() {
@@ -2169,9 +2293,39 @@ pub mod native_input {
             connection.reply(2).await
         })
         .await;
-        codex::record_queue_reply(reply.flatten(), delivery_id);
-        // A queue reply confirms enqueue, not consumption by the target turn.
-        SubmissionOutcome::Uncertain
+        if codex::record_queue_reply(reply.flatten(), delivery_id) {
+            // A queue reply confirms enqueue, not consumption by the target turn.
+            SubmissionOutcome::ConfirmedHandoff(HandoffEvidence {
+                receipt_id: None,
+                observed_at: None,
+            })
+        } else {
+            SubmissionOutcome::Uncertain
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn verified_claude_peer(
+        stream: &tokio::net::UnixStream,
+        process_id: u32,
+    ) -> Result<(), NativeRouteRejection> {
+        use tokio::net::UnixStream;
+
+        let (_, local) =
+            UnixStream::pair().map_err(|_| NativeRouteRejection::PeerIdentityUnavailable)?;
+        let own = local
+            .peer_cred()
+            .map_err(|_| NativeRouteRejection::PeerIdentityUnavailable)?;
+        let peer = stream
+            .peer_cred()
+            .map_err(|_| NativeRouteRejection::PeerIdentityUnavailable)?;
+        if own.uid() != peer.uid() {
+            return Err(NativeRouteRejection::PeerUidMismatch);
+        }
+        if peer.pid().and_then(|pid| u32::try_from(pid).ok()) != Some(process_id) {
+            return Err(NativeRouteRejection::PeerPidMismatch);
+        }
+        Ok(())
     }
 
     #[cfg(target_os = "linux")]
@@ -2189,15 +2343,7 @@ pub mod native_input {
             Some(Err(_)) => return SubmissionOutcome::Unavailable,
             None => return defer_claude_input(offer, NativeRouteRejection::DeadlineExpired),
         };
-        let peer_matches = UnixStream::pair()
-            .ok()
-            .and_then(|(local, _)| local.peer_cred().ok())
-            .zip(stream.peer_cred().ok())
-            .is_some_and(|(local, peer)| {
-                local.uid() == peer.uid()
-                    && peer.pid().and_then(|pid| u32::try_from(pid).ok()) == Some(socket.process_id)
-            });
-        if !peer_matches {
+        if verified_claude_peer(&stream, socket.process_id).is_err() {
             return SubmissionOutcome::Unavailable;
         }
         let current = until(
@@ -2329,6 +2475,41 @@ pub mod native_input {
     }
 
     #[cfg(target_os = "macos")]
+    fn verified_claude_peer(
+        stream: &tokio::net::UnixStream,
+        process_id: u32,
+    ) -> Result<(), NativeRouteRejection> {
+        macos_claude_peer(stream, nix::unistd::geteuid().as_raw(), process_id)
+    }
+
+    #[cfg(target_os = "macos")]
+    fn macos_claude_peer(
+        stream: &tokio::net::UnixStream,
+        uid: u32,
+        process_id: u32,
+    ) -> Result<(), NativeRouteRejection> {
+        use nix::{
+            sys::socket::{getsockopt, sockopt::LocalPeerPid},
+            unistd::getpeereid,
+        };
+
+        let peer_uid = getpeereid(stream).ok().map(|(uid, _)| uid.as_raw());
+        let peer_pid = getsockopt(stream, LocalPeerPid)
+            .ok()
+            .and_then(|pid| u32::try_from(pid).ok());
+        let (Some(peer_uid), Some(peer_pid)) = (peer_uid, peer_pid) else {
+            return Err(NativeRouteRejection::PeerIdentityUnavailable);
+        };
+        if peer_uid != uid {
+            return Err(NativeRouteRejection::PeerUidMismatch);
+        }
+        if peer_pid != process_id {
+            return Err(NativeRouteRejection::PeerPidMismatch);
+        }
+        Ok(())
+    }
+
+    #[cfg(target_os = "macos")]
     async fn write_verified_macos_claude(
         offer: &Delivery,
         mut stream: tokio::net::UnixStream,
@@ -2338,8 +2519,6 @@ pub mod native_input {
         payload: &[u8],
         (deadline, permit_expired): (Instant, impl FnOnce() -> bool),
     ) -> SubmissionOutcome {
-        use nix::sys::socket::{getsockopt, sockopt::LocalPeerPid};
-        use nix::unistd::getpeereid;
         use tokio::io::AsyncWriteExt as _;
 
         let Some(observed) = observed else {
@@ -2348,18 +2527,8 @@ pub mod native_input {
         if let Err(reason) = compare_macos_socket(expected, observed) {
             return defer_claude_input(offer, reason);
         }
-        let peer_uid = getpeereid(&stream).ok().map(|(uid, _)| uid.as_raw());
-        let peer_pid = getsockopt(&stream, LocalPeerPid)
-            .ok()
-            .and_then(|pid| u32::try_from(pid).ok());
-        let (Some(peer_uid), Some(peer_pid)) = (peer_uid, peer_pid) else {
-            return defer_claude_input(offer, NativeRouteRejection::PeerIdentityUnavailable);
-        };
-        if peer_uid != uid {
-            return defer_claude_input(offer, NativeRouteRejection::PeerUidMismatch);
-        }
-        if peer_pid != expected.process_id {
-            return defer_claude_input(offer, NativeRouteRejection::PeerPidMismatch);
+        if let Err(reason) = macos_claude_peer(&stream, uid, expected.process_id) {
+            return defer_claude_input(offer, reason);
         }
         if Instant::now() >= deadline || permit_expired() {
             return defer_claude_input(offer, NativeRouteRejection::DeadlineExpired);
@@ -3078,6 +3247,50 @@ printf '%s\n' '{"id":2,"result":{}}'
             .unwrap();
             std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
             program
+        }
+
+        #[tokio::test]
+        async fn direct_codex_uses_the_current_thread_and_submits_the_whole_body() {
+            let directory = tempfile::tempdir().unwrap();
+            let executable = queue_fixture(directory.path());
+            let host = Host {
+                agent: "codex",
+                socket: None,
+                changes: AtomicUsize::new(0),
+                replace_after_selection: true,
+                failed_lookups: 0,
+                lookup_delay: Duration::ZERO,
+            };
+            let offer = Delivery {
+                action: DeliveryAction::DirectHandOff.into(),
+                expected_session_id: "previous-thread".into(),
+                ..offer()
+            };
+            let text = "Complete message.\nSecond line.";
+            let agents = AgentCatalog::bundled().unwrap();
+            assert!(
+                try_direct_input_with(
+                    &host,
+                    &agents,
+                    &offer,
+                    &TargetId(offer.pane_id.clone()),
+                    text,
+                    Instant::now() + Duration::from_secs(5),
+                    async |session, _| {
+                        assert_eq!(session, SESSION);
+                        Ok(CodexQueue {
+                            executable: executable.clone(),
+                            socket: None,
+                        })
+                    },
+                )
+                .await
+            );
+            assert_eq!(host.changes.load(Ordering::Relaxed), 1);
+            let transcript = std::fs::read_to_string(directory.path().join("transcript")).unwrap();
+            let request: serde_json::Value = serde_json::from_str(&transcript).unwrap();
+            assert_eq!(request["params"]["threadId"], SESSION);
+            assert_eq!(request["params"]["input"][0]["text"], text);
         }
 
         type Response = (&'static str, &'static str, &'static str, Vec<u8>);
@@ -5076,22 +5289,31 @@ pub(super) mod tests {
         message.extend(value);
     }
 
+    pub(crate) const FIXTURE_DELIVERY_CAPABILITIES: &[&str] = &[
+        "worker.connection-generation",
+        "worker.delivery-receipts",
+        "worker.delivery-offers",
+        "worker.delivery-input",
+        "worker.delivery_recovery",
+        "worker.coordinator-guide",
+    ];
+
     pub(crate) async fn connect_fixture_worker(
         responses: Vec<(&'static str, &'static str, &'static str, Vec<u8>)>,
+    ) -> (ConnectedWorker, tokio::task::JoinHandle<Vec<Vec<u8>>>) {
+        connect_fixture_worker_with_capabilities(responses, FIXTURE_DELIVERY_CAPABILITIES).await
+    }
+
+    pub(crate) async fn connect_fixture_worker_with_capabilities(
+        responses: Vec<(&'static str, &'static str, &'static str, Vec<u8>)>,
+        capabilities: &[&str],
     ) -> (ConnectedWorker, tokio::task::JoinHandle<Vec<Vec<u8>>>) {
         use std::io::{BufRead, BufReader, Read, Write};
 
         // A loopback Connect fixture returns real protobuf ACKs without
         // exposing a constructor for permits in the client API.
         let mut peer = vec![0x08, 1, 0x10, 1];
-        for capability in [
-            "worker.connection-generation",
-            "worker.delivery-receipts",
-            "worker.delivery-offers",
-            "worker.delivery-input",
-            "worker.delivery_recovery",
-            "worker.coordinator-guide",
-        ] {
+        for capability in capabilities {
             append_fixture_field(&mut peer, 0x1a, capability.as_bytes());
         }
         let mut handshake = vec![0x10, 1];
@@ -5166,8 +5388,14 @@ pub(super) mod tests {
         .unwrap()
         .with_delivery_offers()
         .with_coordinator_guides();
+        let direct = capabilities.contains(&"worker.direct-delivery");
+        let client = if direct {
+            client.with_direct_delivery()
+        } else {
+            client
+        };
         let worker = client
-            .connect_input_worker(Default::default(), false)
+            .connect_input_worker(Default::default(), direct)
             .await
             .unwrap();
         (worker, server)

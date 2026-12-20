@@ -102,9 +102,11 @@ async fn response(connection: &mut WebSocketStream<UnixStream>, id: i64) -> Opti
     None
 }
 
-pub(super) fn record_queue_reply(reply: Option<Value>, delivery: &str) {
+pub(super) fn record_queue_reply(reply: Option<Value>, delivery: &str) -> bool {
     let reason = match reply {
-        Some(reply) if reply.get("result").is_some() && reply.get("error").is_none() => return,
+        Some(reply) if reply.get("result").is_some() && reply.get("error").is_none() => {
+            return true;
+        }
         Some(reply) => reply["error"]["message"]
             .as_str()
             .map_or("unclassified", |message| {
@@ -129,4 +131,5 @@ pub(super) fn record_queue_reply(reply: Option<Value>, delivery: &str) {
         "reason": reason,
     });
     emit(Priority::Cause, format_args!("{event}"));
+    false
 }
