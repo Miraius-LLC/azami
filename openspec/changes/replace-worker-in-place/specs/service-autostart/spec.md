@@ -124,3 +124,22 @@ Windows SHALL retain its foreground Worker behavior.
 - **WHEN** the deployment replaces both components
 - **THEN** the Server is replaced first
 - **AND** the previous Worker reconnects to it and verifies its handoff state before the Worker is replaced
+
+
+### Requirement: Retry Receipt connection during an owned Worker restart
+
+A Receipt hook SHALL retry pre-write connection failures when the
+installed Worker's socket is temporarily missing or refused. It SHALL
+use the original hook deadline and keep the successful connection path
+immediate. Accepted Receipts remain subject to durable acknowledgement.
+
+#### Scenario: The previous listener has removed its socket
+
+- **WHEN** a Receipt hook finds the private endpoint's existing lock file but the socket is absent during a managed restart
+- **THEN** the hook retries the connection within its original deadline
+- **AND** on a successful connection, it submits the Receipt once and waits for durable acknowledgement
+
+#### Scenario: The hook has already written its Receipt
+
+- **WHEN** the hook loses the acknowledgement after writing to a connected Worker
+- **THEN** it uses the existing unconfirmed-Receipt diagnostic

@@ -111,6 +111,10 @@ Status distinguishes the selected executable's `--version` and the
 startup record of the running service. A registered older host can
 still report a separate delivery PID through its read-only status.
 
+The Receipt hook retries a connection to the registered endpoint during
+restart within its existing 900 ms budget. It acknowledges Receipt
+intake after local storage and makes one submission per connected hook.
+
 ## Logs and removal
 
 Status prints an exact, shell-quoted log command. The private directory is
@@ -301,10 +305,6 @@ JSON exposes `codex_executable`, `codex_delivery`, `minimal_service_path` and
 delivery cannot work, although registration may proceed. A ready executable
 is not proof of a live session or successful delivery. Confirm actual delivery
 from the registered Worker before relying on the service.
-
-The Receipt hook retries a connection to the registered endpoint during
-restart within its existing 900 ms budget. It acknowledges Receipt
-intake after local storage and makes one submission per connected hook.
 
 ### Reboot verification
 

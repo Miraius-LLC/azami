@@ -112,7 +112,7 @@ non-cooperative crash gap after a verified preflight.
    stays the same. Existing stopped registrations remain stopped on
    install. Stage 2 adds candidate preflight and in-place replacement.
    Deploy both stages together to ordinary managed environments.
-2. Convert an existing two-process service once, during a quiet interval.
+2. Convert an existing two-process service through its existing managed restart.
    If install finds a running legacy host with a known build difference,
    display the planned restart instructions without contacting its mutating installer, stopping it
    or starting a replacement. Let input already started settle and let
