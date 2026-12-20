@@ -244,6 +244,22 @@ impl WorkerHost for HerdrWorkerHost {
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 impl TerminalHost for HerdrWorkerHost {
+    fn supports_owned_observations(&self) -> bool {
+        WorkerHost::supports_owned_observations(self)
+    }
+
+    fn is_foreground_process<'a>(
+        &'a self,
+        target: &'a TargetId,
+        pid: u32,
+    ) -> HostFuture<'a, Result<bool, HostUnavailable>> {
+        WorkerHost::is_foreground_process(self, target, pid)
+    }
+
+    fn submit<'a>(&'a self, submission: Submission<'a>) -> HostFuture<'a, SubmissionOutcome> {
+        WorkerHost::submit(self, submission)
+    }
+
     fn observe_qualified(
         &self,
         qualifier: Option<Box<dyn PaneQualifier>>,

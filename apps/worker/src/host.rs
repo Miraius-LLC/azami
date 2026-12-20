@@ -261,7 +261,7 @@ impl ObservationReports {
                         pane,
                         &self.catalog,
                         observations.continuity_only(&pane.target),
-                        observations.foreground_claude_launch(&pane.target),
+                        observations.qualified_foreground_process(&pane.target),
                         observations.owned_launch(&pane.target),
                         &self.connection_generation,
                     )
@@ -278,7 +278,7 @@ impl ObservationReports {
                         &pane,
                         &self.catalog,
                         observations.continuity_only(&pane.target),
-                        observations.foreground_claude_launch(&pane.target),
+                        observations.qualified_foreground_process(&pane.target),
                         observations.owned_launch(&pane.target),
                         &self.connection_generation,
                     )))
@@ -619,10 +619,10 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["a", "z"]
         );
-        let session = panes[0].session.as_option().unwrap();
-        assert_eq!(session.session_id, "session-a");
-        assert_eq!(session.agent_runtime_id.as_deref(), Some("claude-code"));
-        assert_eq!(session.activity.as_deref(), Some("idle"));
+        assert!(
+            panes[0].session.as_option().is_none(),
+            "the raw Claude session must not become a seating candidate"
+        );
         assert_eq!(panes[0].label.as_deref(), Some("window"));
         assert_eq!(panes[1].session.as_option().unwrap().agent_runtime_id, None);
 

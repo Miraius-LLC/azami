@@ -19,7 +19,10 @@ impl WorkerObservations {
         let panes = initial
             .panes
             .into_iter()
-            .map(|pane| (pane.target.clone(), pane))
+            .map(|mut pane| {
+                require_native_qualification(&mut pane, updates.as_ref());
+                (pane.target.clone(), pane)
+            })
             .collect();
         Ok(Self {
             panes,
@@ -44,11 +47,15 @@ impl WorkerObservations {
             .is_ok_and(|updates| updates.continuity_only(target))
     }
 
-    pub(crate) fn foreground_claude_launch(
+    pub(crate) fn qualified_foreground_process(
         &self,
         target: &TargetId,
     ) -> Option<(u32, std::num::NonZeroU64)> {
-        self.updates.as_ref().ok()?.foreground_claude_launch(target)
+        let updates = self.updates.as_ref().ok()?;
+        if updates.continuity_only(target) {
+            return None;
+        }
+        updates.qualified_foreground_process(target)
     }
 
     pub(crate) fn owned_launch(&self, target: &TargetId) -> Option<OwnedLaunch> {
@@ -63,9 +70,10 @@ impl WorkerObservations {
             Ok(updates) => updates,
             Err(reason) => return self.invalidate(reason),
         };
-        let result = updates.next().await;
-        match result.as_ref() {
+        let mut result = updates.next().await;
+        match result.as_mut() {
             Ok(ObservationChange::PaneUpdated(pane)) => {
+                require_native_qualification(pane, updates.as_ref());
                 self.panes.insert(pane.target.clone(), pane.clone());
             }
             Ok(ObservationChange::PaneRemoved(target)) => {
@@ -82,6 +90,18 @@ impl WorkerObservations {
         self.updates = Err(reason);
         self.panes.clear();
         Err(reason)
+    }
+}
+
+fn require_native_qualification(pane: &mut PaneObservation, updates: &dyn ObservationUpdates) {
+    if pane.session.as_ref().is_some_and(|session| {
+        matches!(
+            session.agent_label.as_deref(),
+            Some("claude" | "claude-code")
+        ) || crate::claude_binding::parse(&session.id).is_some()
+    }) && updates.qualified_foreground_process(&pane.target).is_none()
+    {
+        pane.session = None;
     }
 }
 

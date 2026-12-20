@@ -1158,7 +1158,7 @@ command_id: {}
         Reply::SourceAlive => (Reason::SourceAlive, retry()),
         Reply::SourceUnknown => (Reason::SourceUnknown, manual()),
         Reply::MissingHistory => (Reason::MissingHistory, manual()),
-        Reply::DifferentHerdr => (Reason::DifferentHerdr, manual()),
+        Reply::DifferentTerminal => (Reason::DifferentHerdr, manual()),
         Reply::Ambiguous { teams } if teams.len() > 1 => (
             Reason::Ambiguous,
             teams
@@ -2909,7 +2909,7 @@ async fn run_worker(
                     })?;
                 let native_host = std::sync::Arc::new(host);
                 #[cfg(any(target_os = "linux", target_os = "macos"))]
-                let host: std::sync::Arc<dyn WorkerHost> =
+                let host =
                     std::sync::Arc::new(azami_worker::claude::ClaudeHost::new(native_host.clone()));
                 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
                 let host: std::sync::Arc<dyn WorkerHost> = native_host.clone();
@@ -3106,7 +3106,7 @@ async fn run_worker(
                         owned_routes.clone(),
                     )
                 });
-            #[cfg(unix)]
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
             let continuation = azami_worker::continuation::ContinuationIngress::default();
             let receive_receipt = async || {
                 #[cfg(unix)]
@@ -3121,9 +3121,13 @@ async fn run_worker(
                         .map_err(hook_accept_error)?;
                     match report {
                         LocalHookReport::Receipt(request) => {
-                            if let Ok(request) =
-                                validate_intake(host.as_deref(), *request, hook_deadline, &peer)
-                                    .await
+                            if let Ok(request) = validate_intake(
+                                host.as_deref().map(|host| host as &dyn WorkerHost),
+                                *request,
+                                hook_deadline,
+                                &peer,
+                            )
+                            .await
                             {
                                 return Ok(ReceiptIntake::from_peer(request, peer));
                             }
@@ -3133,6 +3137,7 @@ async fn run_worker(
                                 return Ok(ReceiptIntake::from_peer(*request, peer));
                             }
                         }
+                        #[cfg(any(target_os = "linux", target_os = "macos"))]
                         LocalHookReport::Reconnect(request) => {
                             use azami_worker::reconnect::{Reply, VerifiedReconnect, reply};
                             let worker = generation.borrow().clone();
@@ -3160,6 +3165,19 @@ async fn run_worker(
                                 reply(peer, result).await;
                             });
                         }
+                        #[cfg(all(unix, not(any(target_os = "linux", target_os = "macos"))))]
+                        LocalHookReport::Reconnect(_) => {
+                            use azami_worker::reconnect::{Reply, reply};
+                            let result = if generation.borrow().is_some() {
+                                Reply::Unsupported
+                            } else {
+                                Reply::WorkerUnavailable
+                            };
+                            reply(peer, result).await;
+                        }
+                        #[cfg(all(unix, not(any(target_os = "linux", target_os = "macos"))))]
+                        LocalHookReport::Use(_) => {}
+                        #[cfg(any(target_os = "linux", target_os = "macos"))]
                         LocalHookReport::Use(report) => {
                             let worker = generation.borrow().clone();
                             if let Some(worker) =

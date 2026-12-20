@@ -221,9 +221,13 @@ impl ObservationUpdates for Updates {
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    fn foreground_claude_launch(&self, target: &TargetId) -> Option<(u32, std::num::NonZeroU64)> {
-        let evidence = self.reported.get(&target.0)?;
-        (!evidence.continuity_only).then_some(evidence.process)
+    fn qualified_foreground_process(
+        &self,
+        target: &TargetId,
+    ) -> Option<(u32, std::num::NonZeroU64)> {
+        self.reported
+            .get(&target.0)
+            .map(|evidence| evidence.process)
     }
 
     fn next(&mut self) -> HostFuture<'_, Result<ObservationChange, ContinuityLost>> {
@@ -918,7 +922,7 @@ mod tests {
             let mut observed = observed.unwrap();
             let pane = observed.initial.panes[0].clone();
             assert_eq!(
-                observed.updates.foreground_claude_launch(&pane.target),
+                observed.updates.qualified_foreground_process(&pane.target),
                 Some((1, std::num::NonZeroU64::MIN))
             );
             changed.notify_one();
@@ -934,7 +938,7 @@ mod tests {
                 ObservationChange::PaneUpdated(pane.clone())
             );
             assert_eq!(
-                observed.updates.foreground_claude_launch(&pane.target),
+                observed.updates.qualified_foreground_process(&pane.target),
                 Some((1, std::num::NonZeroU64::new(2).unwrap()))
             );
         })
@@ -1227,28 +1231,5 @@ mod tests {
         })
         .await
         .expect("snapshot fixture must finish before the measurement deadline");
-    }
-    #[tokio::test]
-    async fn receipt_checks_only_snapshot_identity_when_another_pane_cannot_answer() {
-        let fixture = tempfile::tempdir_in("/tmp").unwrap();
-        let socket = fixture.path().join("herdr.sock");
-        let listener = UnixListener::bind(&socket).unwrap();
-        let (matched, ()) = tokio::join!(native_sessions(&socket), async {
-            let (mut wire, request) = accept_snapshot(&listener).await;
-            reply_snapshot(&mut wire, &request, vec![
-                    json!({"pane_id": "blocked-peer",
-                        "agent_session": {"agent": "claude", "source": "herdr:claude", "kind": "id", "value": "blocked"}}),
-                    json!({"pane_id": "recipient",
-                        "agent_session": {"agent": "claude", "source": "herdr:claude", "kind": "id", "value": "received-session"}}),
-                ]).await;
-            // The fake host never accepts a process lookup or a peer Connection.
-            drop(listener);
-        });
-        assert!(
-            matched
-                .unwrap()
-                .iter()
-                .any(|session| session.id == "received-session")
-        );
     }
 }

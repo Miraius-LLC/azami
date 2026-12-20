@@ -1443,7 +1443,7 @@ pub(crate) async fn run_host(
     listener: Listener,
     store: ReceiptStore,
     origin: &str,
-    provider: Option<Arc<dyn WorkerHost>>,
+    provider: Option<Arc<azami_worker::claude::ClaudeHost>>,
     shutdown: impl Future<Output = ()>,
 ) -> Result<(), Error> {
     let origin = parse_host_origin(origin)?;
@@ -1480,7 +1480,7 @@ pub(crate) async fn run_host(
                 match receipts
                     .receive_with_use(
                         &listener,
-                        provider.as_deref(),
+                        provider.as_deref().map(|host| host as &dyn WorkerHost),
                         Duration::from_millis(600),
                         |report, peer, child| match (report, provider.clone()) {
                             (LocalHookReport::Use(report), Some(provider)) => {
@@ -1783,7 +1783,7 @@ pub(crate) async fn run_child(
     client: &Client,
     timing: WorkerTiming,
     (provider, start_owned): (
-        Arc<dyn WorkerHost>,
+        Arc<azami_worker::claude::ClaudeHost>,
         impl FnOnce(
             &Path,
             &std::fs::File,
