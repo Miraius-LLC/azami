@@ -6188,7 +6188,8 @@ mod worker_connection {
             let counts = self.0.lock().unwrap();
             let mut budgets = vec![
                 ("task create", 18, 2),
-                ("task write", 12, 2),
+                // Recording the Report also inserts its direct delivery in the same transaction.
+                ("task write", 13, 2),
                 // A named Team resolves its visible sequence before reading the new Result.
                 ("task read", 11, 4),
                 ("task list", 7, 2),
