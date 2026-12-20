@@ -9,13 +9,17 @@ use std::{
 
 use azami_agent_runtime::AgentCatalog;
 use azami_client::{
-    ClientError, ConnectedWorker, Delivery, DirectDeliveryOutcome,
-    ReportDirectDeliveryOutcomeRequest,
+    ClientError, ConnectedWorker, Delivery, DirectDeliveryOutcome, DirectDeliveryRoute,
+    DirectStart, ReportDirectDeliveryOutcomeRequest,
 };
 use azami_plugin::{SessionId, Submission, SubmissionOutcome, TargetId, WorkerHost};
 use tokio::{task::JoinSet, time::sleep};
 
-use crate::host::ObservationPayload;
+use crate::{
+    delivery::DirectInput,
+    diagnostics::{Priority, emit},
+    host::ObservationPayload,
+};
 
 const FIRST_RETRY: Duration = Duration::from_millis(250);
 const MAX_RETRY: Duration = Duration::from_secs(30);
@@ -33,6 +37,16 @@ pub(super) enum DirectFailure {
     MissingBody,
     #[error("Could not submit the delivery to the recipient's window.")]
     WindowUnavailable,
+    #[error("The Worker could not identify the agent in the recipient's window.")]
+    AgentUnavailable,
+    #[error("The agent could not accept input through its native route.")]
+    NativeUnavailable,
+    #[error("Input timed out on the agent's native route.")]
+    NativeDeadline,
+    #[error("The agent refused input on its native route.")]
+    NativeRefused,
+    #[error("The agent's native route did not confirm input.")]
+    NativeUnconfirmed,
     #[error("Could not confirm delivery. The body may already be in the recipient's window.")]
     Uncertain,
 }
@@ -42,24 +56,58 @@ pub(super) async fn submit(
     input: Option<(&dyn WorkerHost, &AgentCatalog)>,
     offer: Delivery,
     retrying: bool,
+    started: Arc<DirectStart>,
 ) -> Result<AttemptOutcome, ClientError> {
-    let outcome = match input {
-        Some((host, agents)) => {
-            submit_body(
-                host,
-                agents,
-                &offer,
-                Duration::from_millis(azami_config::DEFAULT_DELIVERY_DEADLINE_MS.get()),
-            )
-            .await
+    let (route, outcome) = if let Some(route) = started.route() {
+        (route, Ok(()))
+    } else {
+        match input {
+            Some((host, agents)) => {
+                submit_body(
+                    worker,
+                    host,
+                    agents,
+                    &offer,
+                    Duration::from_millis(azami_config::DEFAULT_DELIVERY_DEADLINE_MS.get()),
+                    &started,
+                )
+                .await
+            }
+            None => (
+                DirectDeliveryRoute::Unspecified,
+                Err(DirectFailure::AgentUnavailable),
+            ),
         }
-        None => Err(DirectFailure::WindowUnavailable),
     };
+    let (route, outcome) = started
+        .route()
+        .map_or((route, outcome), |route| (route, Ok(())));
     let disposition = match outcome {
-        Err(DirectFailure::WindowUnavailable) => AttemptOutcome::Retry,
+        Err(
+            DirectFailure::WindowUnavailable
+            | DirectFailure::AgentUnavailable
+            | DirectFailure::NativeUnavailable
+            | DirectFailure::NativeDeadline
+            | DirectFailure::NativeRefused
+            | DirectFailure::NativeUnconfirmed,
+        ) => AttemptOutcome::Retry,
         Err(DirectFailure::Uncertain) => AttemptOutcome::Uncertain,
         _ => AttemptOutcome::Complete,
     };
+    emit(
+        Priority::Routine,
+        format_args!(
+            "{}",
+            serde_json::json!({
+                "event": "direct_delivery_attempt",
+                "delivery_id": offer.delivery_id,
+                "route": format!("{route:?}"),
+                "outcome": if outcome.is_ok() { "handed_off" } else if disposition == AttemptOutcome::Uncertain {
+                    "unconfirmed"
+                } else { "not_handed_off" },
+            })
+        ),
+    );
     if disposition == AttemptOutcome::Retry && retrying {
         return Ok(AttemptOutcome::Retry);
     }
@@ -71,6 +119,7 @@ pub(super) async fn submit(
         .report_direct_delivery_outcome(ReportDirectDeliveryOutcomeRequest {
             delivery_id: offer.delivery_id,
             outcome: outcome.into(),
+            route: route.into(),
             reason,
             ..Default::default()
         })
@@ -79,15 +128,19 @@ pub(super) async fn submit(
 }
 
 async fn submit_body(
+    worker: &ConnectedWorker,
     host: &dyn WorkerHost,
     agents: &AgentCatalog,
     offer: &Delivery,
     budget: Duration,
-) -> Result<(), DirectFailure> {
-    let message = offer
-        .message
-        .as_option()
-        .ok_or(DirectFailure::MissingBody)?;
+    started: &Arc<DirectStart>,
+) -> (DirectDeliveryRoute, Result<(), DirectFailure>) {
+    let Some(message) = offer.message.as_option() else {
+        return (
+            DirectDeliveryRoute::Unspecified,
+            Err(DirectFailure::MissingBody),
+        );
+    };
     let target = TargetId(offer.pane_id.clone());
     let text = if offer.short_reference.is_empty() {
         message.body.clone()
@@ -96,23 +149,41 @@ async fn submit_body(
     };
     let native = async {
         #[cfg(unix)]
-        return crate::delivery::native_input::try_direct_input(
-            host,
-            agents,
-            offer,
-            &target,
-            &text,
-            Instant::now() + budget,
-        )
-        .await;
+        {
+            use sha2::{Digest, Sha256};
+
+            let digest = Sha256::digest(offer.short_reference.as_bytes()).into();
+            crate::delivery::native_input::try_direct_input(
+                host,
+                agents,
+                &offer.delivery_id,
+                &target,
+                &text,
+                Instant::now() + budget,
+                |session, route| {
+                    worker.watch_direct_start(
+                        &offer.short_reference,
+                        digest,
+                        session,
+                        route,
+                        started,
+                    );
+                    started.route().is_none()
+                },
+            )
+            .await
+        }
         #[cfg(not(unix))]
         {
-            let _ = agents;
-            SubmissionOutcome::Unavailable
+            let _ = (worker, agents, started);
+            DirectInput::Unobserved
         }
     };
     submit_current(native, async {
-        // A direct handoff addresses the current agent at this target.
+        if started.route().is_some() {
+            return SubmissionOutcome::Unavailable;
+        }
+        // The terminal route addresses the current agent at this target.
         host.submit(Submission {
             target: &target,
             expected_session: &SessionId(String::new()),
@@ -125,20 +196,42 @@ async fn submit_body(
 }
 
 async fn submit_current(
-    native: impl Future<Output = SubmissionOutcome>,
-    fallback: impl Future<Output = SubmissionOutcome>,
-) -> Result<(), DirectFailure> {
-    let native = native.await;
-    if matches!(native, SubmissionOutcome::ConfirmedHandoff(_)) {
-        return Ok(());
-    }
-    match (native, fallback.await) {
-        (_, SubmissionOutcome::ConfirmedHandoff(_)) => Ok(()),
-        (
-            SubmissionOutcome::Unavailable | SubmissionOutcome::DefinitiveNonSubmission(_),
-            SubmissionOutcome::Unavailable | SubmissionOutcome::DefinitiveNonSubmission(_),
-        ) => Err(DirectFailure::WindowUnavailable),
-        _ => Err(DirectFailure::Uncertain),
+    native: impl Future<Output = DirectInput>,
+    terminal: impl Future<Output = SubmissionOutcome>,
+) -> (DirectDeliveryRoute, Result<(), DirectFailure>) {
+    #[cfg(not(unix))]
+    let _ = terminal;
+    match native.await {
+        DirectInput::Unobserved => (
+            DirectDeliveryRoute::Unspecified,
+            Err(DirectFailure::AgentUnavailable),
+        ),
+        #[cfg(unix)]
+        DirectInput::Native(route, outcome) => {
+            let outcome = match outcome {
+                SubmissionOutcome::ConfirmedHandoff(_) => Ok(()),
+                SubmissionOutcome::Uncertain => Err(DirectFailure::NativeUnconfirmed),
+                SubmissionOutcome::DefinitiveNonSubmission(
+                    azami_plugin::NonSubmissionReason::DeadlineExpired,
+                ) => Err(DirectFailure::NativeDeadline),
+                SubmissionOutcome::DefinitiveNonSubmission(
+                    azami_plugin::NonSubmissionReason::RejectedBeforeInput,
+                ) => Err(DirectFailure::NativeRefused),
+                _ => Err(DirectFailure::NativeUnavailable),
+            };
+            (route, outcome)
+        }
+        #[cfg(unix)]
+        DirectInput::Terminal => {
+            let outcome = match terminal.await {
+                SubmissionOutcome::ConfirmedHandoff(_) => Ok(()),
+                SubmissionOutcome::Unavailable | SubmissionOutcome::DefinitiveNonSubmission(_) => {
+                    Err(DirectFailure::WindowUnavailable)
+                }
+                _ => Err(DirectFailure::Uncertain),
+            };
+            (DirectDeliveryRoute::Terminal, outcome)
+        }
     }
 }
 
@@ -191,6 +284,7 @@ struct Attempt {
     offer: Delivery,
     window: Arc<DirectWindow>,
     retry_delay: Option<Duration>,
+    started: Arc<DirectStart>,
 }
 
 enum Event {
@@ -214,7 +308,7 @@ impl DirectDeliveries {
     pub(super) fn push<F: Future<Output = Result<AttemptOutcome, ClientError>> + Send + 'static>(
         &mut self,
         offer: Delivery,
-        submit: &impl Fn(Delivery, bool) -> F,
+        submit: &impl Fn(Delivery, bool, Arc<DirectStart>) -> F,
     ) {
         let window = self.windows.window(&offer.pane_id);
         if window
@@ -239,6 +333,7 @@ impl DirectDeliveries {
                 offer,
                 window,
                 retry_delay: None,
+                started: Arc::default(),
             },
             submit,
         );
@@ -248,7 +343,7 @@ impl DirectDeliveries {
         F: Future<Output = Result<AttemptOutcome, ClientError>> + Send + 'static,
     >(
         &mut self,
-        submit: &impl Fn(Delivery, bool) -> F,
+        submit: &impl Fn(Delivery, bool, Arc<DirectStart>) -> F,
     ) -> Result<(), ClientError> {
         let Some(event) = self.events.join_next().await else {
             return pending().await;
@@ -306,7 +401,7 @@ impl DirectDeliveries {
     fn enqueue<F: Future<Output = Result<AttemptOutcome, ClientError>> + Send + 'static>(
         &mut self,
         attempt: Attempt,
-        submit: &impl Fn(Delivery, bool) -> F,
+        submit: &impl Fn(Delivery, bool, Arc<DirectStart>) -> F,
     ) {
         match self.waiting.entry(attempt.offer.pane_id.clone()) {
             Entry::Occupied(mut entry) => entry.get_mut().push_back(attempt),
@@ -320,7 +415,7 @@ impl DirectDeliveries {
     fn take_next<F: Future<Output = Result<AttemptOutcome, ClientError>> + Send + 'static>(
         &mut self,
         target: &str,
-        submit: &impl Fn(Delivery, bool) -> F,
+        submit: &impl Fn(Delivery, bool, Arc<DirectStart>) -> F,
     ) {
         while let Some(attempt) = self.waiting.get_mut(target).and_then(VecDeque::pop_front) {
             if self.is_current(&attempt) {
@@ -337,9 +432,13 @@ impl DirectDeliveries {
     fn start<F: Future<Output = Result<AttemptOutcome, ClientError>> + Send + 'static>(
         &mut self,
         attempt: Attempt,
-        submit: &impl Fn(Delivery, bool) -> F,
+        submit: &impl Fn(Delivery, bool, Arc<DirectStart>) -> F,
     ) {
-        let delivery = submit(attempt.offer.clone(), attempt.retry_delay.is_some());
+        let delivery = submit(
+            attempt.offer.clone(),
+            attempt.retry_delay.is_some(),
+            attempt.started.clone(),
+        );
         self.events
             .spawn(async move { Event::Attempted(attempt, delivery.await) });
     }
@@ -353,6 +452,7 @@ mod tests {
 
     use super::*;
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn direct_delivery_passes_the_full_text_and_reports_once() {
         use azami_plugin::{HandoffEvidence, HostFuture, HostUnavailable, ObservationSubscription};
@@ -362,6 +462,22 @@ mod tests {
         impl WorkerHost for Terminal {
             fn observe(&self) -> HostFuture<'_, Result<ObservationSubscription, HostUnavailable>> {
                 panic!("fallback must not look up a session")
+            }
+
+            fn native_sessions(
+                &self,
+            ) -> HostFuture<
+                '_,
+                Result<Vec<azami_plugin::worker::NativeSessionIdentity>, HostUnavailable>,
+            > {
+                Box::pin(async {
+                    Ok(vec![azami_plugin::worker::NativeSessionIdentity {
+                        target: TargetId("target".into()),
+                        agent_label: "terminal-agent".into(),
+                        binding: SessionId("current".into()),
+                        id: "current".into(),
+                    }])
+                })
             }
 
             fn submit<'a>(
@@ -412,6 +528,7 @@ mod tests {
             Some((&Terminal, &AgentCatalog::bundled().unwrap())),
             offer,
             false,
+            Arc::default(),
         )
         .await
         .unwrap();
@@ -424,47 +541,160 @@ mod tests {
             0x12,
             worker.generation().as_bytes(),
         );
-        expected.extend([0x18, DirectDeliveryOutcome::HandedOff as u8]);
+        expected.extend([
+            0x18,
+            DirectDeliveryOutcome::HandedOff as u8,
+            0x28,
+            DirectDeliveryRoute::Terminal as u8,
+        ]);
         assert_eq!(requests[0], expected);
     }
 
     #[tokio::test]
-    async fn native_acceptance_skips_the_terminal_fallback() {
-        let accepted = SubmissionOutcome::ConfirmedHandoff(azami_plugin::HandoffEvidence {
-            receipt_id: None,
-            observed_at: None,
-        });
-        submit_current(std::future::ready(accepted), async {
-            panic!("native acceptance must not submit the body twice")
-        })
+    async fn matching_prompt_evidence_finishes_a_retry_without_input() {
+        use azami_client::{
+            DeliveryHookEvidence, DeliveryReceipt, ReceiptSource, ReceiptStage,
+            RecordDeliveryReceiptRequest,
+        };
+
+        let capabilities: Vec<_> = crate::delivery::tests::FIXTURE_DELIVERY_CAPABILITIES
+            .iter()
+            .copied()
+            .chain(["worker.direct-delivery", "worker.observations"])
+            .collect();
+        let hook_rpc = (
+            "/azami.v1.WorkerService/RecordDeliveryReceipt",
+            "200 OK",
+            "application/proto",
+            b"\x0a\x07receipt".to_vec(),
+        );
+        let (worker, server) = crate::delivery::tests::connect_fixture_worker_with_capabilities(
+            vec![
+                hook_rpc.clone(),
+                hook_rpc,
+                (
+                    "/azami.v1.DirectDeliveryService/ReportDirectDeliveryOutcome",
+                    "200 OK",
+                    "application/proto",
+                    Vec::new(),
+                ),
+            ],
+            &capabilities,
+        )
+        .await;
+        let started = Arc::new(DirectStart::default());
+        let reference = "1234abcd";
+        let digest = [7; 32];
+        let route = DirectDeliveryRoute::SessionQueue;
+        worker.watch_direct_start(reference, digest, "current", route, &started);
+
+        let request = |session: &str| RecordDeliveryReceiptRequest {
+            command_id: "hook".into(),
+            receipt: DeliveryReceipt {
+                delivery_id: reference.into(),
+                source: ReceiptSource::AgentHook.into(),
+                stage: ReceiptStage::TurnStarted.into(),
+                ..Default::default()
+            }
+            .into(),
+            hook_evidence: DeliveryHookEvidence {
+                session_id: session.into(),
+                token_digest: digest.to_vec(),
+                ..Default::default()
+            }
+            .into(),
+            ..Default::default()
+        };
+        worker
+            .record_delivery_receipt(request("another"))
+            .await
+            .unwrap();
+        assert_eq!(started.route(), None);
+        worker
+            .record_delivery_receipt(request("current"))
+            .await
+            .unwrap();
+        assert_eq!(started.route(), Some(route));
+        let result = submit(
+            &worker,
+            None,
+            Delivery {
+                delivery_id: "delivery".into(),
+                ..Default::default()
+            },
+            true,
+            started,
+        )
         .await
         .unwrap();
+        assert_eq!(result, AttemptOutcome::Complete);
+        let requests = server.await.unwrap();
+        assert_eq!(requests.len(), 3);
+        assert!(requests[2].ends_with(&[
+            0x18,
+            DirectDeliveryOutcome::HandedOff as u8,
+            0x28,
+            route as u8
+        ]));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn native_failures_never_use_the_terminal() {
+        use azami_plugin::NonSubmissionReason;
+
+        for route in [
+            DirectDeliveryRoute::SessionSocket,
+            DirectDeliveryRoute::SessionQueue,
+        ] {
+            for outcome in [
+                SubmissionOutcome::Unavailable,
+                SubmissionOutcome::DefinitiveNonSubmission(NonSubmissionReason::DeadlineExpired),
+                SubmissionOutcome::DefinitiveNonSubmission(
+                    NonSubmissionReason::RejectedBeforeInput,
+                ),
+                SubmissionOutcome::Uncertain,
+            ] {
+                let (selected, result) = submit_current(
+                    std::future::ready(DirectInput::Native(route, outcome)),
+                    async { panic!("native-only delivery cannot call the terminal") },
+                )
+                .await;
+                assert_eq!(selected, route);
+                assert!(matches!(
+                    result,
+                    Err(DirectFailure::NativeUnavailable
+                        | DirectFailure::NativeDeadline
+                        | DirectFailure::NativeRefused
+                        | DirectFailure::NativeUnconfirmed)
+                ));
+            }
+        }
     }
 
     #[tokio::test]
-    async fn a_blocked_agent_can_retry_after_one_fallback() {
+    async fn an_unobserved_agent_never_uses_the_terminal() {
+        let (_, result) = submit_current(std::future::ready(DirectInput::Unobserved), async {
+            panic!("a missing observation is not evidence of a terminal-only agent");
+        })
+        .await;
+        assert!(matches!(result, Err(DirectFailure::AgentUnavailable)));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_blocked_terminal_only_agent_can_retry() {
         let attempts = std::cell::Cell::new(0);
-        let result = submit_current(std::future::ready(SubmissionOutcome::Unavailable), async {
+        let (route, result) = submit_current(std::future::ready(DirectInput::Terminal), async {
             attempts.set(attempts.get() + 1);
             SubmissionOutcome::DefinitiveNonSubmission(
                 azami_plugin::NonSubmissionReason::AgentBlocked,
             )
         })
         .await;
+        assert_eq!(route, DirectDeliveryRoute::Terminal);
         assert!(matches!(result, Err(DirectFailure::WindowUnavailable)));
         assert_eq!(attempts.get(), 1);
-    }
-
-    #[tokio::test]
-    async fn a_possible_submission_is_not_a_retryable_failure() {
-        for (native, terminal) in [
-            (SubmissionOutcome::Uncertain, SubmissionOutcome::Unavailable),
-            (SubmissionOutcome::Unavailable, SubmissionOutcome::Uncertain),
-        ] {
-            let result =
-                submit_current(std::future::ready(native), std::future::ready(terminal)).await;
-            assert!(matches!(result, Err(DirectFailure::Uncertain)));
-        }
     }
 
     #[tokio::test]
@@ -472,7 +702,7 @@ mod tests {
         let mut deliveries = DirectDeliveries::default();
         let first_released = Arc::new(Notify::new());
         let (started, mut received) = mpsc::unbounded_channel();
-        let submit = |offer: Delivery, _retrying| {
+        let submit = |offer: Delivery, _retrying, _| {
             let first_released = first_released.clone();
             let started = started.clone();
             async move {
@@ -514,6 +744,7 @@ mod tests {
         assert_eq!(received.recv().await.as_deref(), Some("second"));
     }
 
+    #[cfg(unix)]
     #[tokio::test(start_paused = true)]
     async fn a_failed_delivery_retries_after_later_input_to_the_same_target() {
         use std::sync::atomic::{AtomicUsize, Ordering};
@@ -523,7 +754,7 @@ mod tests {
         let attempts = Arc::new(AtomicUsize::new(0));
         let (sent, mut received) = mpsc::unbounded_channel();
         let start = Instant::now();
-        let submit = |offer: Delivery, retrying| {
+        let submit = |offer: Delivery, retrying, _| {
             let attempts = attempts.clone();
             let sent = sent.clone();
             async move {
@@ -536,10 +767,26 @@ mod tests {
                     start.elapsed(),
                 ))
                 .unwrap();
-                Ok(if failed {
-                    AttemptOutcome::Retry
+                let native = if failed {
+                    SubmissionOutcome::Uncertain
                 } else {
-                    AttemptOutcome::Complete
+                    SubmissionOutcome::ConfirmedHandoff(azami_plugin::HandoffEvidence {
+                        receipt_id: None,
+                        observed_at: None,
+                    })
+                };
+                let (_, outcome) = submit_current(
+                    std::future::ready(DirectInput::Native(
+                        DirectDeliveryRoute::SessionQueue,
+                        native,
+                    )),
+                    async { panic!("a retry must stay on the native route") },
+                )
+                .await;
+                Ok(match outcome {
+                    Err(DirectFailure::NativeUnconfirmed) => AttemptOutcome::Retry,
+                    Ok(()) => AttemptOutcome::Complete,
+                    other => panic!("unexpected native outcome: {other:?}"),
                 })
             }
         };
@@ -588,7 +835,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn removing_a_target_cancels_its_pending_retry() {
         let mut deliveries = DirectDeliveries::default();
-        let submit = |_: Delivery, retrying: bool| async move {
+        let submit = |_: Delivery, retrying: bool, _| async move {
             assert!(!retrying, "the removed target must not retry");
             Ok(AttemptOutcome::Retry)
         };
@@ -615,7 +862,7 @@ mod tests {
 
         let mut deliveries = DirectDeliveries::default();
         let calls = Arc::new(AtomicUsize::new(0));
-        let submit = |_: Delivery, retrying: bool| {
+        let submit = |_: Delivery, retrying: bool, _| {
             let calls = calls.clone();
             async move {
                 assert!(!retrying);

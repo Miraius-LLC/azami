@@ -17,6 +17,14 @@ use azami_plugin::{
     HandoffEvidence, HostFuture, NonSubmissionReason, Submission, SubmissionOutcome,
 };
 
+pub(crate) enum DirectInput {
+    Unobserved,
+    #[cfg(unix)]
+    Terminal,
+    #[cfg(unix)]
+    Native(azami_client::DirectDeliveryRoute, SubmissionOutcome),
+}
+
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum OfferRejection {
     #[error("unsupported Delivery action")]
@@ -866,87 +874,110 @@ pub mod native_input {
         handle_offer_with(host, catalog, worker, gate, offer, budget, codex_executable).await
     }
 
-    /// Submit the body to the native route of the agent currently at the target.
+    /// Submit the body to the route of the agent currently at the target.
     pub(crate) async fn try_direct_input(
         host: &dyn WorkerHost,
         agents: &AgentCatalog,
-        offer: &Delivery,
+        delivery_id: &str,
         target: &TargetId,
         text: &str,
         deadline: Instant,
-    ) -> SubmissionOutcome {
-        try_direct_input_with(host, agents, offer, target, text, deadline, codex_queue).await
+        watch: impl Fn(&str, azami_client::DirectDeliveryRoute) -> bool,
+    ) -> DirectInput {
+        try_direct_input_with(
+            host,
+            agents,
+            delivery_id,
+            target,
+            text,
+            deadline,
+            (codex_queue, watch),
+        )
+        .await
     }
 
     async fn try_direct_input_with(
         host: &dyn WorkerHost,
         agents: &AgentCatalog,
-        offer: &Delivery,
+        delivery_id: &str,
         target: &TargetId,
         text: &str,
         deadline: Instant,
-        find_queue: impl AsyncFn(&str, Instant) -> Result<CodexQueue, NativeRouteRejection>,
-    ) -> SubmissionOutcome {
+        (find_queue, watch): (
+            impl AsyncFn(&str, Instant) -> Result<CodexQueue, NativeRouteRejection>,
+            impl Fn(&str, azami_client::DirectDeliveryRoute) -> bool,
+        ),
+    ) -> DirectInput {
+        use azami_client::DirectDeliveryRoute as Route;
+
         let Some(Ok(sessions)) = until(deadline, host.native_sessions_at(target)).await else {
-            return SubmissionOutcome::Unavailable;
+            return DirectInput::Unobserved;
         };
         let mut sessions = sessions
             .into_iter()
             .filter(|session| session.target == *target);
         let Some(identity) = sessions.next().filter(|_| sessions.next().is_none()) else {
-            return SubmissionOutcome::Unavailable;
+            return DirectInput::Unobserved;
         };
-        let Some(agent) = agents.resolve_herdr_alias(&identity.agent_label) else {
-            return SubmissionOutcome::Unavailable;
+        if identity.agent_label.is_empty() {
+            return DirectInput::Unobserved;
+        }
+        let Some(route) = agents
+            .resolve(&identity.agent_label)
+            .and_then(|agent| agent.native_routes.first())
+        else {
+            return DirectInput::Terminal;
         };
-        for &route in &agent.native_routes {
-            let submitted = match route {
-                NativeRoute::SessionQueue if codex_payload_fits(text) => {
-                    let Ok(endpoint) = find_queue(&identity.id, deadline).await else {
-                        continue;
-                    };
-                    let session = SessionId(identity.id.clone());
-                    match queue_codex(
-                        &endpoint,
-                        &identity.id,
-                        &offer.delivery_id,
-                        Submission {
-                            target,
-                            expected_session: &session,
-                            text,
-                            deadline,
-                        },
-                        || false,
-                    )
-                    .await
+        match route {
+            NativeRoute::SessionQueue => {
+                let outcome = match find_queue(&identity.id, deadline).await {
+                    Ok(endpoint)
+                        if codex_payload_fits(text) && watch(&identity.id, Route::SessionQueue) =>
                     {
-                        Ok(codex::QueueReply::Accepted) => {
-                            SubmissionOutcome::ConfirmedHandoff(HandoffEvidence {
-                                receipt_id: None,
-                                observed_at: None,
-                            })
+                        let session = SessionId(identity.id.clone());
+                        match queue_codex(
+                            &endpoint,
+                            &identity.id,
+                            delivery_id,
+                            Submission {
+                                target,
+                                expected_session: &session,
+                                text,
+                                deadline,
+                            },
+                            || !watch(&identity.id, Route::SessionQueue),
+                        )
+                        .await
+                        {
+                            Ok(codex::QueueReply::Accepted) => direct_handoff(),
+                            Ok(codex::QueueReply::Refused) => {
+                                SubmissionOutcome::DefinitiveNonSubmission(
+                                    NonSubmissionReason::RejectedBeforeInput,
+                                )
+                            }
+                            Ok(codex::QueueReply::Uncertain) => SubmissionOutcome::Uncertain,
+                            Err(reason) => SubmissionOutcome::DefinitiveNonSubmission(reason),
                         }
-                        Ok(codex::QueueReply::Refused) => {
-                            SubmissionOutcome::DefinitiveNonSubmission(
-                                NonSubmissionReason::RejectedBeforeInput,
-                            )
-                        }
-                        Ok(codex::QueueReply::Uncertain) => SubmissionOutcome::Uncertain,
-                        Err(reason) => SubmissionOutcome::DefinitiveNonSubmission(reason),
                     }
-                }
+                    _ => SubmissionOutcome::Unavailable,
+                };
+                DirectInput::Native(Route::SessionQueue, outcome)
+            }
+            NativeRoute::SessionSocket => {
                 #[cfg(any(target_os = "linux", target_os = "macos"))]
-                NativeRoute::SessionSocket => {
-                    submit_direct_claude(host, target, text, deadline).await
-                }
-                _ => SubmissionOutcome::Unavailable,
-            };
-            match submitted {
-                SubmissionOutcome::Unavailable => {}
-                outcome => return outcome,
+                let outcome = submit_direct_claude(host, target, text, deadline, watch).await;
+                #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+                let outcome = SubmissionOutcome::Unavailable;
+                DirectInput::Native(Route::SessionSocket, outcome)
             }
         }
-        SubmissionOutcome::Unavailable
+    }
+
+    fn direct_handoff() -> SubmissionOutcome {
+        SubmissionOutcome::ConfirmedHandoff(HandoffEvidence {
+            receipt_id: None,
+            observed_at: None,
+        })
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -955,6 +986,7 @@ pub mod native_input {
         target: &TargetId,
         text: &str,
         deadline: Instant,
+        watch: impl Fn(&str, azami_client::DirectDeliveryRoute) -> bool,
     ) -> SubmissionOutcome {
         use tokio::{io::AsyncWriteExt as _, net::UnixStream};
 
@@ -966,15 +998,17 @@ pub mod native_input {
         let Some(Ok(mut stream)) = until(deadline, UnixStream::connect(&socket.path)).await else {
             return SubmissionOutcome::Unavailable;
         };
-        if verified_claude_peer(&stream, socket.process_id).is_err() {
+        if verified_claude_peer(&stream, socket.process_id).is_err()
+            || !watch(
+                &identity.id,
+                azami_client::DirectDeliveryRoute::SessionSocket,
+            )
+        {
             return SubmissionOutcome::Unavailable;
         }
         let payload = claude_payload(&identity.id, text);
         match until(deadline, stream.write_all(payload.as_bytes())).await {
-            Some(Ok(())) => SubmissionOutcome::ConfirmedHandoff(HandoffEvidence {
-                receipt_id: None,
-                observed_at: None,
-            }),
+            Some(Ok(())) => direct_handoff(),
             _ => SubmissionOutcome::Uncertain,
         }
     }
@@ -3278,20 +3312,23 @@ printf '%s\n' '{"id":2,"result":{}}'
                 try_direct_input_with(
                     &host,
                     &agents,
-                    &offer,
+                    &offer.delivery_id,
                     &TargetId(offer.pane_id.clone()),
                     text,
                     Instant::now() + Duration::from_secs(5),
-                    async |session, _| {
-                        assert_eq!(session, SESSION);
-                        Ok(CodexQueue {
-                            executable: executable.clone(),
-                            socket: None,
-                        })
-                    },
+                    (
+                        async |session: &str, _: Instant| {
+                            assert_eq!(session, SESSION);
+                            Ok(CodexQueue {
+                                executable: executable.clone(),
+                                socket: None,
+                            })
+                        },
+                        |_: &str, _| true
+                    ),
                 )
                 .await,
-                SubmissionOutcome::ConfirmedHandoff(_)
+                DirectInput::Native(_, SubmissionOutcome::ConfirmedHandoff(_))
             ));
             assert_eq!(host.changes.load(Ordering::Relaxed), 1);
             let transcript = std::fs::read_to_string(directory.path().join("transcript")).unwrap();

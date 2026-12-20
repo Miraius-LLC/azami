@@ -663,7 +663,7 @@ async fn serve_connection(
     };
     let managed = control.is_some();
     let direct_input = reports.as_deref().map(ObservationReports::direct_input);
-    let submit_direct = |offer: Delivery, retrying| {
+    let submit_direct = |offer: Delivery, retrying, started| {
         let input = direct_input.clone();
         let worker = worker.clone();
         async move {
@@ -674,6 +674,7 @@ async fn serve_connection(
                     .map(|(host, agents)| (host.as_ref(), agents.as_ref())),
                 offer,
                 retrying,
+                started,
             )
             .await
         }
@@ -1283,7 +1284,7 @@ async fn receive_for_delivery<
     worker: &ConnectedWorker,
     subscription: &mut DeliverySubscription,
     direct: &mut DirectDeliveries,
-    submit_direct: &impl Fn(Delivery, bool) -> F,
+    submit_direct: &impl Fn(Delivery, bool, Arc<azami_client::DirectStart>) -> F,
 ) -> Result<Option<Delivery>, ClientError> {
     loop {
         tokio::select! {

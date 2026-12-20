@@ -10,7 +10,7 @@ use std::{
     io,
     pin::Pin,
     sync::{
-        Arc,
+        Arc, Mutex, Weak,
         atomic::{AtomicBool, Ordering},
     },
     task::{Context, Poll},
@@ -53,7 +53,9 @@ use azami_protocol::azami::v1::{
 pub use azami_protocol::azami::v1::{
     ClaimContinuationSeatRequest, ContinuationBinding, claim_continuation_seat_request,
 };
-pub use azami_protocol::azami::v1::{DirectDeliveryOutcome, ReportDirectDeliveryOutcomeRequest};
+pub use azami_protocol::azami::v1::{
+    DirectDeliveryOutcome, DirectDeliveryRoute, ReportDirectDeliveryOutcomeRequest,
+};
 pub use azami_protocol::azami::v1::{
     MemberStatusObservation, MemberStatusSeat, OpenTaskStatus, RunMemberOverview, RunMemberStatus,
     StatusCancellation, StatusReport,
@@ -799,6 +801,7 @@ pub struct ConnectedWorker {
     delivery_input_supported: bool,
     delivery_offers_supported: bool,
     direct_delivery_supported: bool,
+    direct_receipts: Arc<Mutex<Vec<DirectReceiptWatch>>>,
     delivery_payload_size_supported: bool,
     delivery_recovery_supported: bool,
     retirement_supported: bool,
@@ -806,6 +809,26 @@ pub struct ConnectedWorker {
     delivery_transport: OriginTransport,
     bearer: HeaderValue,
     unary_budget: Duration,
+}
+
+/// Prompt evidence attached to one direct offer while the Worker is submitting it.
+#[derive(Default)]
+pub struct DirectStart(Mutex<Option<DirectDeliveryRoute>>);
+
+impl DirectStart {
+    /// Return the route whose input has started a prompt, if observed.
+    #[must_use]
+    pub fn route(&self) -> Option<DirectDeliveryRoute> {
+        *self.0.lock().expect("direct start evidence")
+    }
+}
+
+struct DirectReceiptWatch {
+    reference: String,
+    digest: [u8; 32],
+    session: String,
+    route: DirectDeliveryRoute,
+    started: Weak<DirectStart>,
 }
 
 /// A negotiated channel for preparing and exchanging a verified Member binding.
@@ -973,6 +996,67 @@ impl ConnectedWorker {
     /// Whether both peers support Messages sent directly to the current pane.
     pub const fn supports_direct_delivery(&self) -> bool {
         self.direct_delivery_supported
+    }
+
+    /// Correlate prompt evidence with the current native submission.
+    pub fn watch_direct_start(
+        &self,
+        reference: &str,
+        digest: [u8; 32],
+        session: &str,
+        route: DirectDeliveryRoute,
+        started: &Arc<DirectStart>,
+    ) {
+        if reference.is_empty() {
+            return;
+        }
+        let started = Arc::downgrade(started);
+        let mut watches = self.direct_receipts.lock().expect("direct receipt watches");
+        watches.retain(|watch| watch.started.strong_count() != 0);
+        if watches.iter().any(|watch| {
+            watch.reference == reference
+                && watch.session == session
+                && watch.started.ptr_eq(&started)
+        }) {
+            return;
+        }
+        watches.push(DirectReceiptWatch {
+            reference: reference.into(),
+            digest,
+            session: session.into(),
+            route,
+            started,
+        });
+    }
+
+    fn observe_direct_start(&self, request: &RecordDeliveryReceiptRequest) {
+        let (Some(receipt), Some(evidence)) = (
+            request.receipt.as_option(),
+            request.hook_evidence.as_option(),
+        ) else {
+            return;
+        };
+        if receipt.stage.as_known() != Some(ReceiptStage::TurnStarted)
+            || receipt.source.as_known() != Some(ReceiptSource::AgentHook)
+        {
+            return;
+        }
+        let watches = self.direct_receipts.lock().expect("direct receipt watches");
+        let mut matching = watches.iter().filter_map(|watch| {
+            if watch.reference == receipt.delivery_id
+                && watch.session == evidence.session_id
+                && evidence.token_digest.as_slice() == watch.digest
+            {
+                Some((watch.started.upgrade()?, watch.route))
+            } else {
+                None
+            }
+        });
+        if let Some((started, route)) = matching.next()
+            && matching.next().is_none()
+        {
+            *started.0.lock().expect("direct start evidence") = Some(route);
+        }
     }
 
     /// Report the outcome of a direct offer from this connection.
@@ -1300,6 +1384,9 @@ impl ConnectedWorker {
         &self,
         mut request: RecordDeliveryReceiptRequest,
     ) -> Result<String, ClientError> {
+        if self.supports_direct_delivery() {
+            self.observe_direct_start(&request);
+        }
         if !self.supports_delivery_receipts() {
             return Err(ClientError::ProtocolIncompatible);
         }
@@ -2082,6 +2169,7 @@ impl Client {
                     .capabilities
                     .iter()
                     .any(|capability| capability == direct),
+            direct_receipts: Arc::default(),
             retirement_supported: optional_capabilities.contains(&WORKER_RETIREMENT_CAPABILITY)
                 && response
                     .peer
