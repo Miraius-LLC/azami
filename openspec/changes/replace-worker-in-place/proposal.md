@@ -21,8 +21,8 @@ Linux and acknowledged all queued hooks during a controlled 300 ms pause.
 - Convert an existing two-process registration once during a planned
   stop/start, after its input and accepted Receipts settle. A running
   legacy service remains active when install explains the conversion.
-- Implement single-process startup first, then in-place replacement.
-  Deploy both stages together. Keep the Windows foreground route.
+- Release single-process startup with the existing managed restart.
+  Keep the Windows foreground route.
 
 ## Capabilities
 

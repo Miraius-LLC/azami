@@ -2946,24 +2946,33 @@ async fn run_worker(
                 tokio::sync::watch::channel::<Option<azami_client::ConnectedWorker>>(None);
             #[cfg(unix)]
             let continuation = azami_worker::continuation::ContinuationIngress::default();
-            let receive_receipt = async || {
-                #[cfg(unix)]
+            #[cfg(unix)]
+            let receive_receipt = async |stop: &tokio::sync::Notify| {
                 loop {
                     use azami_worker::hook_receipts::{
-                        LocalHookReport, ReceiptIntake, validate_intake,
+                        HOOK_RECEIPT_BUDGET, LocalHookReport, ReceiptIntake, validate_intake,
                     };
 
-                    let (report, mut peer) = hook_listener
-                        .receive_hook(hook_deadline)
+                    let Some((report, mut peer, deadline)) = hook_listener
+                        .receive_hook_until(hook_deadline.min(HOOK_RECEIPT_BUDGET), stop)
                         .await
-                        .map_err(hook_accept_error)?;
+                        .map_err(hook_accept_error)?
+                    else {
+                        return Ok(None);
+                    };
                     match report {
                         LocalHookReport::Receipt(request) => {
-                            if let Ok(request) =
-                                validate_intake(host.as_deref(), *request, hook_deadline, &peer)
-                                    .await
+                            let remaining =
+                                deadline.saturating_duration_since(tokio::time::Instant::now());
+                            if let Ok(Ok(request)) = tokio::time::timeout_at(
+                                deadline,
+                                validate_intake(host.as_deref(), *request, remaining, &peer),
+                            )
+                            .await
                             {
-                                return Ok(ReceiptIntake::from_peer(request, peer));
+                                return Ok(Some(ReceiptIntake::from_peer_until(
+                                    request, peer, deadline,
+                                )));
                             }
                         }
                         LocalHookReport::Use(report) => {
@@ -3019,9 +3028,9 @@ async fn run_worker(
                         }
                     }
                 }
-                #[cfg(not(unix))]
-                std::future::pending().await
             };
+            #[cfg(not(unix))]
+            let receive_receipt = async || std::future::pending().await;
             #[cfg(unix)]
             let run_connection =
                 azami_worker::hook_receipts::run_connection_with_persistent_receipts_and_connect;

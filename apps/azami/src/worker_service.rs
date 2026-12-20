@@ -754,6 +754,9 @@ async fn restart(paths: &Paths, manager: &impl Manager) -> Result<(), Error> {
         return Err(Error::ForegroundWorker);
     }
     prepare_logs(paths)?;
+    let restart_marker = azami_worker::hook_receipts::mark_managed_restart(&socket)
+        .ok()
+        .flatten();
     stop_process(paths, manager, STOP_BUDGET).await?;
     if receipt_running(&socket)? {
         return Err(Error::ForegroundWorker);
@@ -762,9 +765,22 @@ async fn restart(paths: &Paths, manager: &impl Manager) -> Result<(), Error> {
         manager
             .action(&["kickstart".into(), paths.target()])
             .map_err(|_| Error::StartFailed)?;
-        wait_started(paths, manager).await
+        wait_started(paths, manager).await?;
     } else {
-        start(paths, manager).await
+        start(paths, manager).await?;
+    }
+    finish_receipt_restart(&socket, restart_marker).await;
+    Ok(())
+}
+
+async fn finish_receipt_restart(socket: &Path, marker: Option<fs::File>) {
+    if let Some(_marker) = marker {
+        let _ = tokio::time::timeout(azami_worker::hook_receipts::HOOK_RECEIPT_BUDGET, async {
+            while !(socket.exists() && receipt_running(socket).unwrap_or(false)) {
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+        })
+        .await;
     }
 }
 

@@ -129,22 +129,28 @@ async fn shutdown_reports_a_retained_receipt_without_waiting_for_connection() {
             async |_, _, _| panic!("shutdown must not send input"),
             (
                 true,
-                async || {
+                async |stop: &Notify| {
                     let Some(request_stop) = request_stop.take() else {
-                        return pending().await;
+                        stop.notified().await;
+                        return Ok(None);
                     };
                     request_stop.send(()).unwrap();
                     match delivery_id {
-                        Some(delivery_id) => Ok(RecordDeliveryReceiptRequest {
-                            receipt: azami_client::DeliveryReceipt {
-                                delivery_id: delivery_id.into(),
+                        Some(delivery_id) => Ok(Some(
+                            RecordDeliveryReceiptRequest {
+                                receipt: azami_client::DeliveryReceipt {
+                                    delivery_id: delivery_id.into(),
+                                    ..Default::default()
+                                }
+                                .into(),
                                 ..Default::default()
                             }
                             .into(),
-                            ..Default::default()
+                        )),
+                        None => {
+                            stop.notified().await;
+                            Ok(None)
                         }
-                        .into()),
-                        None => pending().await,
                     }
                 },
                 |diagnostic| diagnostics.push(diagnostic),
@@ -362,7 +368,7 @@ async fn shutdown_leaves_saved_hook_receipts_for_the_replacement_worker() {
         ..Default::default()
     };
     store.save(&request).unwrap();
-    let receipts = HookReceiptQueue::from_store(store).unwrap();
+    let receipts = HookReceiptQueue::from_store(store);
     let stop = Notify::new();
     stop.notify_one();
     forward_receipts(&stop, &receipts, async |_| {

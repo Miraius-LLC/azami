@@ -61,6 +61,7 @@ reconciled without replaying provider input as part of the update.
 
 - **WHEN** the Worker starts shutting down while an admitted Delivery is still finishing
 - **THEN** the Worker continues accepting and saving valid hook Receipts until the Delivery drains
+- **AND** after the Delivery drains, it finishes any already accepted Receipt within its original deadline before closing intake
 - **AND** ordinary and late Receipts have separate 64-entry pending limits, applied after validation without blocking intake for the other kind
 
 ### Requirement: Report the outcome of a managed Worker replacement
@@ -128,16 +129,21 @@ Windows SHALL retain its foreground Worker behavior.
 
 ### Requirement: Retry Receipt connection during an owned Worker restart
 
-A Receipt hook SHALL retry pre-write connection failures when the
-installed Worker's socket is temporarily missing or refused. It SHALL
+A Receipt hook SHALL retry pre-write connection failures when an active
+managed restart marks the socket as temporarily unavailable. It SHALL
 use the original hook deadline and keep the successful connection path
 immediate. Accepted Receipts remain subject to durable acknowledgement.
 
 #### Scenario: The previous listener has removed its socket
 
-- **WHEN** a Receipt hook finds the private endpoint's existing lock file but the socket is absent during a managed restart
+- **WHEN** a Receipt hook finds the private endpoint's restart marker locked by the managed restart and the socket is absent
 - **THEN** the hook retries the connection within its original deadline
 - **AND** on a successful connection, it submits the Receipt once and waits for durable acknowledgement
+
+#### Scenario: A stopped Worker has no active restart
+
+- **WHEN** the socket is absent or refuses the connection and the managed restart marker is unlocked or missing
+- **THEN** the Receipt hook returns without retrying
 
 #### Scenario: The hook has already written its Receipt
 

@@ -286,6 +286,9 @@ pub(super) async fn restart(paths: &Paths, manager: &impl Manager) -> Result<(),
     if job.as_ref().is_none_or(|job| job.pid.is_none()) && receipt_running(&socket)? {
         return Err(Error::ForegroundWorker);
     }
+    let restart_marker = azami_worker::hook_receipts::mark_managed_restart(&socket)
+        .ok()
+        .flatten();
     if job.is_some() {
         stop(paths, manager).await?;
     }
@@ -299,7 +302,9 @@ pub(super) async fn restart(paths: &Paths, manager: &impl Manager) -> Result<(),
     manager
         .action(&["start".into(), paths.label.clone()])
         .map_err(|_| Error::StartFailed)?;
-    wait_started(paths, manager).await
+    wait_started(paths, manager).await?;
+    super::finish_receipt_restart(&socket, restart_marker).await;
+    Ok(())
 }
 pub(super) async fn uninstall(
     paths: &Paths,

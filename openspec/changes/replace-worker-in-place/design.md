@@ -17,7 +17,8 @@ lost all six Receipts in the standalone replacement gap.
 One Worker process owns the managed service and Receipt intake on
 macOS and Linux. Preserve immediate delivery, automatic reconnection
 after network or window interruption, and durable Receipt acceptance
-through a cooperative live update. Deliver single-process startup in stage 1 and in-place replacement in stage 2. Deploy both stages together. Use the existing service registration,
+through a cooperative live update. Release single-process startup in stage 1.
+Keep in-place replacement in the stage 2 branch. Use the existing service registration,
 Worker enrollment, spool and direct delivery rules. Windows keeps its
 foreground Worker. No additional crash-time receiver, supervisor,
 daemon, public command, Ledger field, or RPC is proposed.
@@ -110,8 +111,8 @@ non-cooperative crash gap after a verified preflight.
    intake and durable spool paths. Apply a saved managed PATH override
    at service startup before provider work so the effective environment
    stays the same. Existing stopped registrations remain stopped on
-   install. Stage 2 adds candidate preflight and in-place replacement.
-   Deploy both stages together to ordinary managed environments.
+   install. Deploy stage 1 with the managed restart. Stage 2 adds candidate
+   preflight and in-place replacement in a separate branch.
 2. Convert an existing two-process service through its existing managed restart.
    If install finds a running legacy host with a known build difference,
    display the planned restart instructions without contacting its mutating installer, stopping it

@@ -7594,21 +7594,53 @@ pub mod hook_receipts {
     }
 
     fn retry_hook_connection(path: &Path, kind: io::ErrorKind, retry_restart: bool) -> bool {
-        if kind == io::ErrorKind::ConnectionRefused
-            && fs::symlink_metadata(path).is_ok_and(|metadata| metadata.file_type().is_socket())
-        {
-            return true;
+        if !retry_restart {
+            return kind == io::ErrorKind::ConnectionRefused
+                && fs::symlink_metadata(path)
+                    .is_ok_and(|metadata| metadata.file_type().is_socket());
         }
-        retry_restart
-            && matches!(
-                kind,
-                io::ErrorKind::ConnectionRefused | io::ErrorKind::NotFound
-            )
-            && path.parent().is_some_and(|directory| {
-                let uid = local_uid();
-                check_private_path(directory, uid, true).is_ok()
-                    && check_private_path(&directory.join("receipt.lock"), uid, false).is_ok()
+        matches!(
+            kind,
+            io::ErrorKind::ConnectionRefused | io::ErrorKind::NotFound
+        ) && restart_marker(path).is_ok_and(|marker| {
+            File::open(marker).is_ok_and(|file| {
+                matches!(file.try_lock_shared(), Err(fs::TryLockError::WouldBlock))
             })
+        })
+    }
+
+    fn restart_marker(socket: &Path) -> io::Result<PathBuf> {
+        let directory = socket.parent().ok_or(io::ErrorKind::InvalidInput)?;
+        let uid = local_uid();
+        check_private_path(directory, uid, true)?;
+        check_private_path(&directory.join("receipt.lock"), uid, false)?;
+        let marker = directory.join("receipt.restart");
+        match check_private_path(&marker, uid, false) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+        Ok(marker)
+    }
+
+    /// Mark the installed endpoint as restarting for the lifetime of the returned lock.
+    ///
+    /// # Errors
+    /// Returns an error if the existing endpoint is unsafe or the marker cannot be locked.
+    pub fn mark_managed_restart(socket: &Path) -> io::Result<Option<File>> {
+        let marker = match restart_marker(socket) {
+            Ok(marker) => marker,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        let file = OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .mode(0o600)
+            .open(marker)?;
+        file.try_lock()?;
+        Ok(Some(file))
     }
 
     fn is_same_user(stream: &UnixStream, uid: u32) -> bool {
@@ -7950,9 +7982,13 @@ pub mod hook_receipts {
 
         pub(crate) fn node_directory(&self) -> io::Result<PathBuf> {
             let node = self.node.as_deref().ok_or(io::ErrorKind::NotConnected)?;
-            let path = self.root.join(hashed_path(node));
+            let path = self.directory_for_node(node);
             check_private_path(&path, self.uid, true)?;
             Ok(path)
+        }
+
+        pub(crate) fn directory_for_node(&self, node: &str) -> PathBuf {
+            self.root.join(hashed_path(node))
         }
 
         pub(crate) fn load(&self) -> io::Result<Vec<RecordDeliveryReceiptRequest>> {
@@ -8290,16 +8326,36 @@ pub mod hook_receipts {
             &self,
             read_budget: Duration,
         ) -> io::Result<(LocalHookReport, UnixStream)> {
+            self.receive_hook_until(read_budget, &tokio::sync::Notify::new())
+                .await
+                .map(|report| {
+                    let (report, peer, _) = report.expect("intake is never stopped");
+                    (report, peer)
+                })
+        }
+
+        /// Stop before accepting a new peer and give each accepted peer one shared deadline.
+        pub async fn receive_hook_until(
+            &self,
+            budget: Duration,
+            stop: &tokio::sync::Notify,
+        ) -> io::Result<Option<(LocalHookReport, UnixStream, Instant)>> {
             loop {
-                let (mut stream, _) = self.socket.accept().await.inspect_err(|error| {
+                let accepted = tokio::select! {
+                    biased;
+                    () = stop.notified() => return Ok(None),
+                    result = self.socket.accept() => result,
+                };
+                let (mut stream, _) = accepted.inspect_err(|error| {
                     log_intake_failure("read_report", "accept_failed", None, Some(error.kind()));
                 })?;
                 if !is_same_user(&stream, self.uid) {
                     log_intake_failure("read_report", "peer_rejected", None, None);
                     continue;
                 }
-                match timeout(read_budget, read_hook_report(&mut stream)).await {
-                    Ok(Ok(request)) => return Ok((request, stream)),
+                let deadline = Instant::now() + budget;
+                match timeout_at(deadline, read_hook_report(&mut stream)).await {
+                    Ok(Ok(request)) => return Ok(Some((request, stream, deadline))),
                     Ok(Err(error)) => error.log(),
                     Err(_) => log_intake_failure("read_report", "read_timed_out", None, None),
                 }
@@ -8851,6 +8907,7 @@ pub mod hook_receipts {
             let directory = tempfile::tempdir_in("/tmp").unwrap();
             let path = directory.path().join("hooks/receipt.sock");
             let old = Listener::bind(&path).unwrap();
+            let restart = mark_managed_restart(&path).unwrap().unwrap();
             let inherited = old.lock.try_clone().unwrap();
             drop(old);
             assert!(!path.exists());
@@ -8885,7 +8942,29 @@ pub mod hook_receipts {
             };
             let (result, ()) = tokio::join!(hook, worker);
             result.unwrap();
+            drop(restart);
             drop(inherited);
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn hook_receipt_does_not_retry_an_installed_but_stopped_worker() {
+            let directory = tempfile::tempdir_in("/tmp").unwrap();
+            let path = directory.path().join("hooks/receipt.sock");
+            let listener = Listener::bind(&path).unwrap();
+            drop(mark_managed_restart(&path).unwrap().unwrap());
+            drop(listener);
+            assert!(path.with_file_name("receipt.restart").is_file());
+            assert!(path.with_file_name("receipt.lock").is_file());
+            for kind in [io::ErrorKind::NotFound, io::ErrorKind::ConnectionRefused] {
+                assert!(!retry_hook_connection(&path, kind, true));
+            }
+            assert_eq!(
+                connect_with_refused_retry(&path, true, async || panic!("unexpected retry"))
+                    .await
+                    .unwrap_err()
+                    .kind(),
+                io::ErrorKind::NotFound,
+            );
         }
 
         #[tokio::test]

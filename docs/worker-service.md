@@ -113,11 +113,10 @@ still report a separate delivery PID through its read-only status.
 
 ### Receipt during a Worker outage
 
-The Receipt hook retries a missing socket within its existing 900 ms
-budget when the private endpoint directory and its owned
-`receipt.lock` file are present. An absent socket without that marker
-returns immediately. The lock file remains after a Worker stops, so a
-previously used endpoint can spend the same budget while stopped.
+During `azami worker restart`, the Receipt hook retries a missing or
+refused socket within its existing 900 ms budget while the restart
+command holds the private endpoint's restart marker. A missing or refused
+socket returns immediately when the marker is unlocked or absent.
 The hook submits at most once per connection. The Worker acknowledges
 intake after saving the Receipt locally.
 
