@@ -774,6 +774,23 @@ async fn interact<I: AsyncWrite + Unpin, O: AsyncBufRead + Unpin>(
     language: azami_i18n::Language,
     deliveries: Option<DeliveryOffers>,
 ) -> Result<(), Error> {
+    let input = open_console_input(display, language)?;
+    interact_with_console(
+        connection,
+        thread,
+        display,
+        input,
+        disconnected,
+        deliveries,
+        azami_client::suspend_aware_now,
+    )
+    .await
+}
+
+fn open_console_input(
+    display: &mut impl Write,
+    language: azami_i18n::Language,
+) -> Result<ConsoleInput, Error> {
     use std::io::BufRead as _;
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     use std::io::IsTerminal as _;
@@ -808,16 +825,7 @@ async fn interact<I: AsyncWrite + Unpin, O: AsyncBufRead + Unpin>(
             .map_err(Error::Console)?;
         ConsoleInput::Lines(input)
     };
-    interact_with_console(
-        connection,
-        thread,
-        display,
-        input,
-        disconnected,
-        deliveries,
-        azami_client::suspend_aware_now,
-    )
-    .await
+    Ok(input)
 }
 
 #[cfg(all(test, windows))]
@@ -879,27 +887,43 @@ async fn interact_with_worker<I: AsyncWrite + Unpin, O: AsyncBufRead + Unpin>(
     language: azami_i18n::Language,
 ) -> Result<(), Error> {
     let (offers, deliveries) = mpsc::channel(1);
-    let (lost, disconnected) = oneshot::channel();
-    let bridge = async {
-        let _ = relay_worker_delivery(stream, offers).await;
-        let _ = lost.send(());
-    };
-    let interaction = interact(
+    let input = open_console_input(display, language)?;
+    interact_with_delivery_bridge(
         connection,
         thread,
         display,
+        input,
         async {
-            let _ = disconnected.await;
+            let _ = relay_worker_delivery(stream, offers).await;
         },
-        language,
+        deliveries,
+        azami_client::suspend_aware_now,
+    )
+    .await
+}
+
+#[cfg(unix)]
+async fn interact_with_delivery_bridge<I: AsyncWrite + Unpin, O: AsyncBufRead + Unpin>(
+    connection: &mut Connection<I, O>,
+    thread: &str,
+    display: &mut impl Write,
+    input: ConsoleInput,
+    bridge: impl Future<Output = ()>,
+    deliveries: mpsc::Receiver<DeliveryOffer>,
+    suspend_now: impl Fn() -> Option<Duration>,
+) -> Result<(), Error> {
+    // The foreground select polls the bridge before each input attempt,
+    // including an immediate write in the same poll that accepted Submit.
+    interact_with_console(
+        connection,
+        thread,
+        display,
+        input,
+        bridge,
         Some(DeliveryOffers::Owner(deliveries)),
-    );
-    tokio::pin!(interaction, bridge);
-    tokio::select! {
-        biased;
-        () = &mut bridge => interaction.await,
-        result = &mut interaction => result,
-    }
+        suspend_now,
+    )
+    .await
 }
 
 #[cfg(unix)]
@@ -1518,6 +1542,64 @@ mod tests {
     }
 
     #[cfg(unix)]
+    #[tokio::test(start_paused = true)]
+    async fn known_lifetime_loss_during_admission_prevents_the_provider_write() {
+        let (client, mut provider) = duplex(4096);
+        let (output, input) = split(client);
+        let mut connection = Connection {
+            input,
+            output: BufReader::new(output),
+            frame: Vec::new(),
+            next_id: 0,
+        };
+        let (_terminal, input) = mpsc::channel(1);
+        let (offers, deliveries) = mpsc::channel(1);
+        let (admitted, outcome) = offer("one-permit", Duration::from_secs(2));
+        let mut display = Vec::new();
+        let revoked = std::cell::Cell::new(false);
+        let bridge = async {
+            offers.send(DeliveryOffer::Submit(admitted)).await.unwrap();
+            std::future::poll_fn(|_| {
+                if revoked.get() {
+                    std::task::Poll::Ready(())
+                } else {
+                    std::task::Poll::Pending
+                }
+            })
+            .await;
+        };
+        let result = timeout(
+            Duration::from_secs(6),
+            interact_with_delivery_bridge(
+                &mut connection,
+                THREAD,
+                &mut display,
+                ConsoleInput::Lines(input),
+                bridge,
+                deliveries,
+                || {
+                    // The bridge learns about the revocation while the owner
+                    // accepts the permit, before its first provider write.
+                    revoked.set(true);
+                    Some(Duration::ZERO)
+                },
+            ),
+        )
+        .await
+        .unwrap();
+        assert!(matches!(result, Err(Error::OwnedWorker)));
+        drop(connection);
+        let mut bytes = Vec::new();
+        provider.read_to_end(&mut bytes).await.unwrap();
+        assert!(
+            bytes.is_empty(),
+            "revocation allowed {} provider bytes",
+            bytes.len()
+        );
+        assert_eq!(outcome.await.unwrap(), DeliveryOutcome::NotSubmitted);
+    }
+
+    #[cfg(unix)]
     #[tokio::test]
     async fn worker_lifetime_stream_starts_one_turn_and_waits_for_its_receipt_ack() {
         use crate::owned_worker::{
@@ -1537,20 +1619,15 @@ mod tests {
         };
         let (terminal, input) = mpsc::channel(1);
         let (offers, deliveries) = mpsc::channel(1);
-        let (lost, disconnected) = oneshot::channel();
         let mut display = Vec::new();
         let clock = Instant::now();
-        let (owner, (), ()) = timeout(Duration::from_secs(5), async {
+        let (owner, ()) = timeout(Duration::from_secs(5), async {
             tokio::join!(
-                interact_with_console(
+                interact_with_delivery_bridge(
                     &mut connection, THREAD, &mut display, ConsoleInput::Lines(input),
-                    async { let _ = disconnected.await; },
-                    Some(DeliveryOffers::Owner(deliveries)), || Some(clock.elapsed()),
+                    async { let _ = relay_worker_delivery(owner_socket, offers).await; },
+                    deliveries, || Some(clock.elapsed()),
                 ),
-                async {
-                    let _ = relay_worker_delivery(owner_socket, offers).await;
-                    let _ = lost.send(());
-                },
                 async {
                     let ready = || OwnedDeliveryRequest::Ready { task_id: "task:fixture".into() };
                     write_delivery_frame(&mut worker, &ready()).await.unwrap();
