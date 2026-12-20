@@ -20,8 +20,9 @@ the migration preserves automatic work intake.
   Codex, manual work and qualified routes on mixed Nodes. Stage B covers
   Messages on the same Task, cancellation notices and restart recovery.
 - Land stock rejection after both stages pass and the approved
-  coordinator migration qualifies. Decide the installed console mode
-  separately from the first Delivery fixture.
+  coordinator migration qualifies. Use explicit typing mode with OS
+  line editing in the installed client. Keep the first Delivery fixture
+  in a dedicated automatic pane.
 
 ## Capabilities
 

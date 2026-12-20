@@ -183,7 +183,14 @@ before acknowledging activation, rather than just stopping its service. After ac
 they can publish observations or request Delivery authority. Keep the
 supported generation-only mode when it positively negotiates its
 no-observation, no-Delivery scope. A capability missing from an older
-handshake is insufficient proof of that mode. Use matching artifacts
+handshake is insufficient proof of that mode. The updated Worker offers
+`worker.owned-codex` or, for a connection that cannot publish observations
+or exercise Delivery authority, `worker.generation-only`. The first
+qualified Worker handshake activates ownership once incompatible
+generations have disconnected or expired. After activation, the Server
+refuses unqualified handshakes for the lifetime of the Server process.
+Stock Codex bindings confer no authority even while the Server waits
+for activation, including after a restart. Use matching artifacts
 under [ADR 0013](../../../docs/adr/0013-fresh-ledger-release-cutover.md).
 Specify the capability and any wire delta through the repository's
 existing [RPC retirement policy](../../../docs/adr/0003-protocol-transport-and-auth.md#rpc-and-request-retirement).
@@ -333,6 +340,15 @@ and the selected coordinator migration before landing the stock rejection.
 Apply the rejection only to the approved role scope. Until then eligible
 stock routes remain available. The manual-only Windows Worker is deferred
 before offer reservation.
+
+For an explicit recovery to a verified owned Codex placement, register a
+Task Delivery successor only when the destination supports automatic
+Task Delivery and the Ledger can write the owned Bind version. The
+existing writer requires exact proof that the predecessor was not
+submitted. Other Tasks remain available through the recovered seat.
+Message and cancellation notices stay on their existing routes until
+they qualify separately.
+
 On a mixed Node, preserve capabilities for eligible routes. Defer new
 manual and retired stock Codex handoffs before input admission and release shared
 offer capacity. Reject a new Receipt for a manual target or for an

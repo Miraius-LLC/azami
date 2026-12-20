@@ -15,6 +15,13 @@ pub struct SessionObservation {
     pub foreground_launch: Option<String>,
 }
 
+impl SessionObservation {
+    pub(crate) fn is_stock_codex(&self) -> bool {
+        self.agent_runtime_id.as_deref() == Some("codex")
+            || azami_storage::is_stock_codex_session(&self.session_id)
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PaneObservation {
     pub pane_id: String,
@@ -24,29 +31,22 @@ pub struct PaneObservation {
     pub owned_launch: Option<OwnedLaunch>,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum OwnedProvider {
-    Codex,
-    Antigravity,
-}
+pub(crate) use azami_protocol::owned_session::OwnedSessionProvider as OwnedProvider;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct OwnedLaunch {
     pub(crate) id: String,
     pub(crate) provider: OwnedProvider,
+    pub(crate) task_delivery_supported: bool,
 }
 
 impl OwnedLaunch {
     pub(crate) fn session(&self) -> String {
-        let provider = self.runtime();
-        format!("owned:{provider}:{}", self.id)
+        self.provider.session_id(&self.id)
     }
 
     pub(crate) fn runtime(&self) -> &'static str {
-        match self.provider {
-            OwnedProvider::Codex => "codex",
-            OwnedProvider::Antigravity => "antigravity",
-        }
+        self.provider.runtime()
     }
 }
 
@@ -57,10 +57,10 @@ impl PaneObservation {
             .filter(|launch| launch.provider == OwnedProvider::Codex)
     }
 
-    pub(crate) fn can_seat_or_deliver(&self) -> bool {
-        self.session
-            .as_ref()
-            .is_some_and(|session| !session.continuity_only)
+    pub(crate) fn can_seat_or_deliver(&self, stock_codex_retired: bool) -> bool {
+        self.session.as_ref().is_some_and(|session| {
+            !session.continuity_only && (!stock_codex_retired || !session.is_stock_codex())
+        })
     }
 
     fn session_id(&self) -> Option<&str> {
@@ -168,6 +168,7 @@ pub struct ObservationProjection {
     node_id: String,
     generation: String,
     active: bool,
+    stock_codex_retired: bool,
     current: bool,
     last: Option<LastReport>,
     panes: HashMap<String, ProjectedPane>,
@@ -181,11 +182,16 @@ impl ObservationProjection {
             node_id: node_id.to_owned(),
             generation: generation.to_owned(),
             active: true,
+            stock_codex_retired: false,
             current: false,
             last: None,
             panes: HashMap::new(),
             foreground_history: VecDeque::new(),
         }
+    }
+
+    pub(crate) fn retire_stock_codex(&mut self) {
+        self.stock_codex_retired = true;
     }
 
     /// Install a newly issued generation for this Node after authentication.
@@ -226,7 +232,8 @@ impl ObservationProjection {
     pub(crate) fn input_observation_pending(&self, pane_id: &str) -> bool {
         !self.current
             || matches!(self.pane(pane_id), PaneView::Current(pane)
-            if !pane.observation.can_seat_or_deliver())
+            if pane.observation.owned_launch.is_none()
+                && pane.observation.session.as_ref().is_none_or(|session| session.continuity_only))
     }
 
     /// Resolve a fresh binding for the expected Node, pane and session.
@@ -240,11 +247,34 @@ impl ObservationProjection {
             return None;
         }
         match self.pane(pane_id) {
-            PaneView::Current(pane) if pane.observation.session_id() == Some(session_id) => {
+            PaneView::Current(pane)
+                if pane.observation.session.as_ref().is_some_and(|session| {
+                    session.session_id == session_id
+                        && (!self.stock_codex_retired || !session.is_stock_codex())
+                }) =>
+            {
                 Some(&pane.revision)
             }
             _ => None,
         }
+    }
+
+    pub(crate) fn current_seating_binding_revision(
+        &self,
+        binding: &SeatBinding,
+    ) -> Option<&BindingRevision> {
+        if self.node_id != binding.node_id {
+            return None;
+        }
+        if let PaneView::Current(pane) = self.pane(&binding.pane_id)
+            && pane
+                .observation
+                .owned_codex()
+                .is_some_and(|launch| launch.session() == binding.session_id)
+        {
+            return Some(&pane.revision);
+        }
+        self.current_input_binding_revision(&binding.node_id, &binding.pane_id, &binding.session_id)
     }
 
     pub(crate) fn current_input_binding_revision(
@@ -257,7 +287,7 @@ impl ObservationProjection {
             return None;
         };
         pane.observation
-            .can_seat_or_deliver()
+            .can_seat_or_deliver(self.stock_codex_retired)
             .then(|| self.current_binding_revision(node_id, pane_id, session_id))
             .flatten()
     }
@@ -376,7 +406,7 @@ impl ObservationProjection {
         for pane in changed {
             if let Some(launch) = pane.foreground_launch()
                 && let Some(session) = pane.session_id()
-                && pane.can_seat_or_deliver()
+                && pane.can_seat_or_deliver(self.stock_codex_retired)
             {
                 let entry = (
                     SeatBinding {

@@ -7,6 +7,7 @@ use azami_protocol::azami::v1::{
 };
 use futures_util::StreamExt as _;
 
+mod owned_cutover;
 mod owned_seating;
 mod unreadable_team;
 
@@ -540,7 +541,14 @@ async fn picker_observations_confirm_an_atomic_start_and_seating() {
         pane_id: role.into(),
         session: ObservedSession {
             session_id: session.into(),
-            agent_runtime_id: Some("codex".into()),
+            agent_runtime_id: Some(
+                if session == "codex-session" {
+                    "codex"
+                } else {
+                    "claude-code"
+                }
+                .into(),
+            ),
             ..Default::default()
         }
         .into(),
@@ -957,20 +965,27 @@ async fn picker_observations_confirm_an_atomic_start_and_seating() {
         5,
         Report::PaneUpdated(Box::new(pane("unbound", "codex-session"))),
     );
-    let response = read(None, "fixture-operator")
-        .await
-        .error_for_status()
-        .unwrap();
-    let ready: ReadPickerViewResponse =
-        connectrpc::codec::decode_proto(&response.bytes().await.unwrap()).unwrap();
-    let ready = ready
-        .panes
-        .iter()
-        .find(|entry| entry.pane.pane_id == "unbound")
-        .unwrap();
-    assert_eq!(ready.pane.session.session_id, "codex-session");
-    assert!(ready.binding_revision.is_some());
-    assert!(ready.seating_issue.as_option().is_none());
+    for retired in [false, true] {
+        if retired {
+            connections.test_stock_cutover(true);
+        }
+        let response = read(None, "fixture-operator")
+            .await
+            .error_for_status()
+            .unwrap();
+        let ready: ReadPickerViewResponse =
+            connectrpc::codec::decode_proto(&response.bytes().await.unwrap()).unwrap();
+        let stock = ready
+            .panes
+            .iter()
+            .find(|entry| entry.pane.pane_id == "unbound")
+            .unwrap();
+        assert_eq!(stock.binding_revision.is_none(), retired);
+        assert_eq!(stock.pane.session.as_option().is_none(), retired);
+        if !retired {
+            assert_eq!(stock.pane.session.session_id, "codex-session");
+        }
+    }
     server.abort();
     assert!(server.await.unwrap_err().is_cancelled());
 }
@@ -984,6 +999,8 @@ fn worker_peer_omits_member_exchange_for_an_unsupported_ledger() {
             WORKER_CONNECTION_CAPABILITY,
             WORKER_OBSERVATIONS_CAPABILITY,
             azami_protocol::WORKER_OWNED_OBSERVATIONS_CAPABILITY,
+            azami_protocol::WORKER_OWNED_CODEX_CAPABILITY,
+            azami_protocol::WORKER_GENERATION_ONLY_CAPABILITY,
             azami_protocol::WORKER_OBSERVATION_CONTINUITY_CAPABILITY,
             PICKER_VIEW_CAPABILITY,
             // Team creation uses Worker enrollment independently of Member credential exchange.
@@ -2717,11 +2734,14 @@ id = 'lead'
                     command_id: &format!("{command}-bind"),
                     occurred_at: 3,
                 },
-                DeliveryHookEvidence {
-                    session_id: "session".into(),
-                    token_digest: [7; 32],
-                },
-                (Some("native-session".into()), false),
+                DeliveryBindEvidence::native(
+                    DeliveryHookEvidence {
+                        session_id: "session".into(),
+                        token_digest: [7; 32],
+                    },
+                    Some("native-session".into()),
+                ),
+                false,
                 Some(old),
                 || Ok(()),
             )
@@ -2848,8 +2868,8 @@ id = 'lead'
             .bind_delivery_session_with_credential(
                 (node, Some((origin, &credential))),
                 &command,
-                evidence.clone(),
-                (Some("native-session".into()), false),
+                DeliveryBindEvidence::native(evidence.clone(), Some("native-session".into())),
+                false,
                 Some(old),
                 || Ok(()),
             )
@@ -2865,8 +2885,8 @@ id = 'lead'
         .bind_delivery_session_with_credential(
             (node, Some((origin, &credential))),
             &command,
-            evidence,
-            (Some("native-session".into()), false),
+            DeliveryBindEvidence::native(evidence, Some("native-session".into())),
+            false,
             Some("new-generation"),
             || Ok(()),
         )
@@ -3205,11 +3225,14 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase, url: &str) {
                 delivery: &delivery,
                 occurred_at: 3,
             },
-            DeliveryHookEvidence {
-                session_id: "session".into(),
-                token_digest,
-            },
-            (Some("native-session".into()), compact),
+            DeliveryBindEvidence::native(
+                DeliveryHookEvidence {
+                    session_id: "session".into(),
+                    token_digest,
+                },
+                Some("native-session".into()),
+            ),
+            compact,
             Some("before"),
             || Ok(()),
         )
@@ -4757,11 +4780,14 @@ id = 'lead'
                     command_id: &format!("bind-{i}"),
                     occurred_at: 4,
                 },
-                DeliveryHookEvidence {
-                    session_id: "session".into(),
-                    token_digest: [8; 32],
-                },
-                (Some("native".into()), false),
+                DeliveryBindEvidence::native(
+                    DeliveryHookEvidence {
+                        session_id: "session".into(),
+                        token_digest: [8; 32],
+                    },
+                    Some("native".into()),
+                ),
+                false,
                 Some(generation),
                 || Ok(()),
             )

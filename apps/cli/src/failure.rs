@@ -1959,6 +1959,9 @@ fn input_lease_retry_note(deadline: i64, now: SystemTime, language: Language) ->
 }
 
 fn run_guidance(error: ClientError, action: RecoveryAction, help: &'static str) -> &'static str {
+    if error.code() == "codex_owned_launch_required" {
+        return "azami agent run codex --help";
+    }
     match action {
         RecoveryAction::InspectConfiguration
         | RecoveryAction::RestoreEnrollment

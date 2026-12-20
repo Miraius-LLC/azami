@@ -158,6 +158,8 @@ impl WorkerConnections {
             offer.delivery_id = delivery.0;
             offer.short_reference = short_reference;
             offer.action = DeliveryAction::FencedHandOff.into();
+            offer.owned_binding_revision =
+                owned_offer_revision(&check.candidate.destination, &check.revision);
             offer
         });
         if let Some(current) = self.recovery_checks.lock().unwrap().get_mut(node)
@@ -257,9 +259,20 @@ impl DeliveryRecovery {
             else {
                 continue;
             };
+            if ExternalSession::classify(&candidate.destination.session_id).is_owned_codex()
+                && !self
+                    .connections
+                    .refresh_owned_delivery_events(&self.storage)
+                    .await
+                    .map_err(recovery_error)?
+            {
+                due.0 = now + RECOVERY_RETRY_MAX;
+                continue;
+            }
             self.deferred.checks += 1;
             let id = format!("{}:{}", self.generation, self.deferred.checks);
             let mut offer = recovery_offer(&candidate);
+            offer.owned_binding_revision = owned_offer_revision(&candidate.destination, &revision);
             offer.short_reference = self
                 .lifecycle
                 .task_delivery_reference(
