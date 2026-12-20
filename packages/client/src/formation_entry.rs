@@ -161,7 +161,7 @@ impl Client {
                 return Err(ClientError::ProtocolIncompatible);
             }
             Err(error)
-                if request.route.to_i32() == i32::from(Route::TaskWaitOpen as u8)
+                if matches!(route, Some(Route::TaskWaitOpen | Route::MessageSent))
                     && error.code == ErrorCode::InvalidArgument
                     && error.message.as_deref() == Some("Invalid Formation command scope") =>
             {
@@ -682,6 +682,34 @@ mod tests {
     use super::*;
     use axum::{Router, body::Bytes, http::StatusCode, routing::post};
     use azami_protocol::azami::v1::SubmitReportRequest;
+
+    #[tokio::test]
+    async fn old_server_scope_refusal_is_incompatible_for_sent_list() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let router = Router::new().route(
+            "/azami.v1.WorkerService/PrepareFormationEntry",
+            post(|| async {
+                (
+                    StatusCode::BAD_REQUEST,
+                    [("content-type", "application/json")],
+                    r#"{"code":"invalid_argument","message":"Invalid Formation command scope"}"#,
+                )
+            }),
+        );
+        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let client =
+            Client::new(&origin, 2_000, Credential::Worker("fixture-worker".into())).unwrap();
+        let error = client
+            .prepare_formation_entry(PrepareFormationEntryRequest {
+                route: i32::from(Route::MessageSent as u8).into(),
+                ..Default::default()
+            })
+            .await
+            .err();
+        assert_eq!(error, Some(ClientError::ProtocolIncompatible));
+        server.abort();
+    }
 
     #[tokio::test]
     async fn message_submit_keeps_the_write_dispatch_boundary() {

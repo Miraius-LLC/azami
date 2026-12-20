@@ -182,6 +182,7 @@ impl MessageFailure {
             Error::NotFound => ("message_not_found", false, 5),
             Error::FullIdRequired => ("message_full_id_required", false, 5),
             Error::BodyMissing => ("message_body_missing", false, 1),
+            Error::SentListUnsupported => ("client_protocol_incompatible", false, 13),
             Error::Rate { .. } => ("message_rate_limited", false, 5),
             Error::Capacity => ("message_capacity_exhausted", false, 5),
             Error::Pending { .. } => ("message_outcome_pending", true, 9),
@@ -225,6 +226,7 @@ impl MessageFailure {
             Error::FullIdRequired if self.lookup => "cli-message-lookup-full-id-required",
             Error::FullIdRequired => "cli-message-full-id-required",
             Error::BodyMissing => "cli-message-body-missing",
+            Error::SentListUnsupported => "cli-message-sent-unsupported",
             Error::Page => "cli-message-page-invalid",
             Error::Rate {
                 retry_after_ms: Some(_),
@@ -306,6 +308,29 @@ mod tests {
                 .terminal_report(Language::Japanese)
                 .message
                 .contains("保存期限前")
+        );
+    }
+
+    #[test]
+    fn unsupported_sent_list_has_its_own_diagnostic() {
+        let failure = message_failure(
+            MessageCallError::SentListUnsupported,
+            "azami message list --help",
+        );
+        let report = failure.report();
+        let json = serde_json::to_value(&report).unwrap();
+        assert_eq!(json["code"], "client_protocol_incompatible");
+        assert_eq!(json["exit_code"], 13);
+        assert!(
+            report
+                .message
+                .contains("does not support listing sent Messages yet")
+        );
+        assert!(
+            failure
+                .terminal_report(Language::Japanese)
+                .message
+                .contains("まだ送信済みの一覧に対応していません")
         );
     }
 

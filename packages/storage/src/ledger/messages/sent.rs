@@ -8,7 +8,7 @@ pub struct SentMessage {
     pub preview: Option<String>,
     pub accepted_ms: i64,
     pub delivery_ms: i64,
-    pub stage: &'static str,
+    pub stage: String,
     pub reason: Option<String>,
 }
 
@@ -23,131 +23,142 @@ struct SentRow {
     recipient_team: String,
     recipient_member: String,
     accepted_ms: i64,
-    expires_ms: i64,
     preview: Option<Vec<u8>>,
-    state: Option<String>,
-    outcome_ms: Option<i64>,
-    started_ms: Option<i64>,
-    input_unknown: bool,
+    delivery_ms: i64,
+    stage: String,
     reason: Option<String>,
-    awaiting_first_turn: bool,
-    route: Option<String>,
-    legacy: Option<String>,
     total: i64,
 }
 
 const LIMIT: usize = 20;
 
-const RECENT: &str = "WITH selected AS MATERIALIZED (
-    SELECT sequence, CAST(0 AS BIGINT) AS total
+const RECENT: &str = "SELECT sequence AS message_sequence
     FROM azami_messages
     WHERE source_team = $1 AND source_member = $2 AND source_operator IS NULL
-    ORDER BY accepted_ms DESC LIMIT 20
+    ORDER BY accepted_ms DESC LIMIT 20";
+
+const WAITING: &str = "SELECT message_sequence FROM azami_direct_deliveries
+    WHERE state = 'waiting' AND kind = 'message'";
+const SQLITE_WAITING: &str = "SELECT message_sequence FROM azami_direct_deliveries
+    INDEXED BY azami_direct_deliveries_waiting WHERE state = 'waiting' AND kind = 'message'";
+const POSTGRES_LOOKUP: &str = "LATERAL (SELECT sequence, command_id, source_team,
+    source_member, source_operator, recipient_team, recipient_member, accepted_ms, expires_ms
+    FROM azami_messages WHERE sequence = candidate.message_sequence OFFSET 0) m";
+
+// The old notice's admission is a permit, not a Receipt. Compact hook
+// references are random, so look only at their indexed Event ID range and
+// match the validated Receipt's Delivery and Team. No Team is replayed.
+const LEGACY_NOTICE_LOOKUP: &str = "LATERAL (SELECT sequence, command_id, source_team,
+    source_member, source_operator FROM azami_messages WHERE command_id = n.command_id OFFSET 0) m";
+const LEGACY_FACTS: &str = "
+    LEFT JOIN azami_message_notices n ON n.command_id = m.command_id
+        AND (d.offer_route IS NULL OR d.offer_route = 'legacy')";
+const LEGACY_STATUS: &str = "
+    CASE n.state
+        WHEN 'pending' THEN 'legacy_pending'
+        WHEN 'expired' THEN 'expired'
+        WHEN 'skipped_capacity' THEN 'skipped_capacity'
+        WHEN 'suppressed' THEN 'suppressed'
+        WHEN 'admitted' THEN 'unconfirmed'
+    END AS legacy_reason,
+    n.delivery_id AS legacy_delivery_id";
+const LEGACY_RECEIPTS: &str = "legacy_receipts AS MATERIALIZED (
+    SELECT e.causation_id, e.run_id, MIN(e.occurred_at) AS legacy_handoff_ms
+    FROM azami_ledger_events e
+    WHERE EXISTS (SELECT 1 FROM facts WHERE legacy_delivery_id IS NOT NULL)
+      AND e.event_id >= 'delivery-command:hook-turn-started:'
+      AND e.event_id < 'delivery-command:hook-turn-started;'
+      AND e.event_type IN ('delivery_receipt_recorded', 'delivery_receipt_after_end')
+      AND (e.causation_id, e.run_id) IN (
+          SELECT legacy_delivery_id, recipient_team FROM facts WHERE legacy_delivery_id IS NOT NULL
+      )
+    GROUP BY e.causation_id, e.run_id
 )";
 
-macro_rules! unfinished {
-    ($indexed:literal, $lookup:literal) => {
-        concat!(
-            "WITH waiting AS MATERIALIZED (
-                SELECT message_sequence FROM azami_direct_deliveries ",
-            $indexed,
-            "
-                WHERE state = 'waiting' AND kind = 'message' AND started_ms IS NULL
-            ), selected AS MATERIALIZED (
-                SELECT m.sequence, COUNT(*) OVER () AS total
-                FROM waiting w CROSS JOIN ",
-            $lookup,
-            "
-                WHERE m.sequence = w.message_sequence AND m.source_team = $1
-                    AND m.source_member = $2 AND m.source_operator IS NULL
-                ORDER BY m.accepted_ms DESC, m.sequence DESC LIMIT 20
-            )"
-        )
-    };
-}
-
-const SQLITE_UNFINISHED: &str = unfinished!(
-    "INDEXED BY azami_direct_deliveries_waiting",
-    "azami_messages m"
-);
-// Keep the waiting rows as the outer relation. The lateral point lookup
-// prevents the planner from starting with the unbounded sender history.
-const POSTGRES_UNFINISHED: &str = unfinished!(
-    "",
-    "LATERAL (SELECT sequence, source_team, source_member, source_operator, accepted_ms
-        FROM azami_messages WHERE sequence = w.message_sequence OFFSET 0) m"
-);
-
-const DETAILS: &str = "
-    SELECT m.command_id, m.recipient_team, m.recipient_member, m.accepted_ms, m.expires_ms,
-           substr(b.body, 1, 240) AS preview, d.state, d.outcome_ms, d.started_ms,
-           COALESCE(d.input_unknown, 0) <> 0 AS input_unknown, d.reason,
-           COALESCE(s.session_id = '', FALSE) AS awaiting_first_turn,
-           d.offer_route AS route, n.state AS legacy, selected.total
-    FROM selected JOIN azami_messages m ON m.sequence = selected.sequence
-    LEFT JOIN azami_message_bodies b ON b.sequence = m.sequence AND m.expires_ms > $3
-    LEFT JOIN azami_direct_deliveries d ON d.delivery_id = 'delivery:message:' || m.command_id
-    LEFT JOIN azami_message_notices n ON n.command_id = m.command_id
-    LEFT JOIN azami_delivery_seats s ON s.team_id = m.recipient_team AND s.member_id = m.recipient_member
-    ORDER BY m.accepted_ms DESC, m.sequence DESC";
-
 fn statement(undelivered: bool, postgres: bool) -> String {
-    let selection = match (undelivered, postgres) {
-        (false, _) => RECENT,
-        (true, false) => SQLITE_UNFINISHED,
-        (true, true) => POSTGRES_UNFINISHED,
+    let candidates = if undelivered {
+        let waiting = if postgres { WAITING } else { SQLITE_WAITING };
+        let notice_lookup = if postgres {
+            LEGACY_NOTICE_LOOKUP
+        } else {
+            "azami_messages m"
+        };
+        format!(
+            "{waiting} UNION ALL SELECT m.sequence
+             FROM azami_message_notices n CROSS JOIN {notice_lookup}
+             WHERE m.command_id = n.command_id
+               AND m.source_team = $1 AND m.source_member = $2 AND m.source_operator IS NULL
+               AND NOT EXISTS (SELECT 1 FROM azami_direct_deliveries d
+                   WHERE d.delivery_id = 'delivery:message:' || m.command_id)"
+        )
+    } else {
+        RECENT.to_owned()
     };
-    format!("{selection}{DETAILS}")
+    let lookup = if undelivered && postgres {
+        POSTGRES_LOOKUP
+    } else {
+        "azami_messages m"
+    };
+    let selection = if undelivered {
+        "SELECT classified.*, COUNT(*) OVER () AS total FROM classified
+         WHERE stage IN ('waiting', 'unknown')
+         ORDER BY accepted_ms DESC, sequence DESC LIMIT 20"
+    } else {
+        "SELECT classified.*, CAST(0 AS BIGINT) AS total FROM classified"
+    };
+    format!(
+        "WITH candidate AS MATERIALIZED ({candidates}), facts AS MATERIALIZED (
+            SELECT m.sequence, m.command_id, m.recipient_team, m.recipient_member,
+                   m.accepted_ms, m.expires_ms, d.state, d.started_ms, d.outcome_ms,
+                   d.reason AS direct_reason, COALESCE(d.input_unknown, 0) <> 0 AS input_unknown,
+                   COALESCE(s.session_id = '', FALSE) AS awaiting_first_turn,
+                   {LEGACY_STATUS}
+            FROM candidate CROSS JOIN {lookup}
+            LEFT JOIN azami_direct_deliveries d
+                ON d.delivery_id = 'delivery:message:' || m.command_id
+            {LEGACY_FACTS}
+            LEFT JOIN azami_delivery_seats s
+                ON s.team_id = m.recipient_team AND s.member_id = m.recipient_member
+            WHERE m.sequence = candidate.message_sequence
+              AND m.source_team = $1 AND m.source_member = $2 AND m.source_operator IS NULL
+         ), {LEGACY_RECEIPTS}, classified AS (
+            SELECT facts.*, legacy_handoff_ms,
+                   CASE
+                       WHEN started_ms IS NOT NULL THEN 'started'
+                       WHEN state = 'handed_off' OR legacy_handoff_ms IS NOT NULL THEN 'handed_off'
+                       WHEN state IS NULL AND legacy_delivery_id IS NULL THEN 'untracked'
+                       WHEN expires_ms <= $3 OR input_unknown THEN 'unknown'
+                       WHEN legacy_reason = 'legacy_pending' THEN 'waiting'
+                       WHEN legacy_reason IS NOT NULL THEN 'unknown'
+                       ELSE 'waiting'
+                   END AS stage
+            FROM facts LEFT JOIN legacy_receipts
+                ON causation_id = legacy_delivery_id AND run_id = recipient_team
+         ), selected AS MATERIALIZED ({selection})
+         SELECT command_id, recipient_team, recipient_member, accepted_ms,
+                substr(b.body, 1, 240) AS preview, total,
+                CASE WHEN stage = 'untracked' THEN 'unknown' ELSE stage END AS stage,
+                CASE
+                    WHEN stage = 'started' THEN started_ms
+                    WHEN stage = 'handed_off' THEN COALESCE(outcome_ms, legacy_handoff_ms, accepted_ms)
+                    WHEN stage = 'unknown' AND expires_ms <= $3 THEN expires_ms
+                    ELSE COALESCE(outcome_ms, accepted_ms)
+                END AS delivery_ms,
+                CASE
+                    WHEN stage IN ('started', 'handed_off') THEN NULL
+                    WHEN stage = 'untracked' THEN 'unconfirmed'
+                    WHEN expires_ms <= $3 THEN 'expired'
+                    ELSE COALESCE(direct_reason, legacy_reason,
+                        CASE WHEN awaiting_first_turn THEN 'awaiting_first_turn' END)
+                END AS reason
+         FROM selected
+         LEFT JOIN azami_message_bodies b ON b.sequence = selected.sequence AND expires_ms > $3
+         ORDER BY accepted_ms DESC, selected.sequence DESC"
+    )
 }
 
 impl SentRow {
-    fn into_message(self, now: i64) -> SentMessage {
-        let (stage, delivery_ms, reason) = if let Some(started) = self.started_ms {
-            ("started", started, None)
-        } else if self.state.as_deref() == Some("handed_off") {
-            (
-                "handed_off",
-                self.outcome_ms.unwrap_or(self.accepted_ms),
-                None,
-            )
-        } else if self.expires_ms <= now {
-            ("unknown", self.expires_ms, Some("expired".into()))
-        } else if self.input_unknown {
-            (
-                "unknown",
-                self.outcome_ms.unwrap_or(self.accepted_ms),
-                self.reason,
-            )
-        } else if let Some(legacy) = self
-            .legacy
-            .as_deref()
-            .filter(|_| self.route.as_deref() != Some("direct"))
-        {
-            match legacy {
-                "pending" => ("waiting", self.accepted_ms, Some("legacy_pending".into())),
-                _ => (
-                    "unknown",
-                    self.accepted_ms,
-                    Some("legacy_status_unavailable".into()),
-                ),
-            }
-        } else if self.state.is_none() {
-            (
-                "unknown",
-                self.accepted_ms,
-                Some("legacy_status_unavailable".into()),
-            )
-        } else {
-            let reason = self.reason.or_else(|| {
-                self.awaiting_first_turn
-                    .then(|| "awaiting_first_turn".into())
-            });
-            (
-                "waiting",
-                self.outcome_ms.unwrap_or(self.accepted_ms),
-                reason,
-            )
-        };
+    fn into_message(self) -> SentMessage {
         SentMessage {
             message_id: message_id(&self.command_id),
             recipient: MessageEndpoint {
@@ -160,9 +171,9 @@ impl SentRow {
                 String::from_utf8_lossy(&bytes[..end]).into_owned()
             }),
             accepted_ms: self.accepted_ms,
-            delivery_ms,
-            stage,
-            reason,
+            delivery_ms: self.delivery_ms,
+            stage: self.stage,
+            reason: self.reason,
         }
     }
 }
@@ -238,18 +249,18 @@ impl Storage {
                 matches!(tx.connection(), LedgerConnection::Postgres(_)),
             );
             let rows = read_rows(&mut tx, &sql, &actor.endpoint, now).await?;
-            Ok::<_, MessageError>((rows, actor, now))
+            Ok::<_, MessageError>((rows, actor))
         }
         .await;
         tx.complete(result.is_ok()).await?;
-        let (rows, actor, now) = result?;
+        let (rows, actor) = result?;
         (scope.confirm_live)(&actor)?;
         let total = rows.first().map_or(0, |row| row.total);
         Ok(SentMessagePage {
             remaining: u64::try_from(total)
                 .unwrap_or_default()
                 .saturating_sub(LIMIT as u64),
-            messages: rows.into_iter().map(|row| row.into_message(now)).collect(),
+            messages: rows.into_iter().map(SentRow::into_message).collect(),
         })
     }
 }
@@ -277,6 +288,140 @@ mod tests {
         Arc,
         atomic::{AtomicUsize, Ordering},
     };
+
+    const CLASSIFICATION_FIXTURE: &str = "
+        CREATE TEMP TABLE azami_messages (
+            sequence INTEGER PRIMARY KEY, command_id TEXT UNIQUE, source_team TEXT,
+            source_member TEXT, source_operator TEXT, recipient_team TEXT,
+            recipient_member TEXT, accepted_ms BIGINT, expires_ms BIGINT
+        );
+        CREATE TEMP TABLE azami_message_bodies (sequence INTEGER PRIMARY KEY, body BYTEA);
+        CREATE TEMP TABLE azami_direct_deliveries (
+            delivery_id TEXT PRIMARY KEY, team_id TEXT, member_id TEXT, message_sequence INTEGER,
+            kind TEXT, state TEXT, outcome_ms BIGINT, started_ms BIGINT,
+            input_unknown INTEGER, reason TEXT, offer_route TEXT
+        );
+        CREATE INDEX azami_direct_deliveries_waiting
+            ON azami_direct_deliveries (team_id, member_id, message_sequence) WHERE state = 'waiting';
+        CREATE TEMP TABLE azami_message_notices (command_id TEXT PRIMARY KEY, state TEXT, delivery_id TEXT);
+        CREATE TEMP TABLE azami_ledger_events (
+            event_id TEXT PRIMARY KEY, causation_id TEXT, run_id TEXT,
+            event_type TEXT, occurred_at BIGINT
+        );
+        CREATE TEMP TABLE azami_delivery_seats (
+            team_id TEXT, member_id TEXT, session_id TEXT, PRIMARY KEY (team_id, member_id)
+        );
+        INSERT INTO azami_messages VALUES
+            (31, 'delivered', 'team', 'me', NULL, 'destination', 'member', 31, 1000),
+            (30, 'old-pending', 'team', 'me', NULL, 'destination', 'member', 30, 1000),
+            (29, 'direct-pending', 'team', 'me', NULL, 'destination', 'member', 29, 1000),
+            (28, 'only-admitted', 'team', 'me', NULL, 'destination', 'member', 28, 1000),
+            (27, 'no-delivery', 'team', 'me', NULL, 'destination', 'member', 27, 1000);
+        INSERT INTO azami_message_notices VALUES
+            ('delivered', 'admitted', 'delivery:message:delivered'),
+            ('old-pending', 'pending', 'delivery:message:old-pending'),
+            ('only-admitted', 'admitted', 'delivery:message:only-admitted');
+        INSERT INTO azami_ledger_events VALUES
+            ('delivery-command:hook-turn-started:ab12cd34',
+              'delivery:message:delivered', 'destination', 'delivery_receipt_recorded', 52),
+            ('delivery-command:hook-turn-started:delivery:message:only-admitted',
+              'delivery:message:only-admitted', 'other-team', 'delivery_receipt_recorded', 53);
+        INSERT INTO azami_direct_deliveries VALUES
+            ('delivery:message:delivered', 'destination', 'member', 31,
+                'message', 'waiting', NULL, NULL, 0, NULL, 'legacy'),
+            ('delivery:message:direct-pending', 'destination', 'member', 29,
+                'message', 'waiting', 50, NULL, 0, 'Window busy', 'direct');
+        WITH RECURSIVE keys(n) AS (VALUES (1) UNION ALL SELECT n+1 FROM keys WHERE n<19)
+        INSERT INTO azami_messages
+            SELECT n, 'older-'||n, 'team', 'me', NULL, 'destination', 'member', n, 1000 FROM keys;
+        INSERT INTO azami_direct_deliveries
+            SELECT 'delivery:message:'||command_id, 'destination', 'member', sequence,
+                   'message', 'waiting', NULL, NULL, 0, NULL, 'direct'
+            FROM azami_messages WHERE sequence<27;";
+
+    #[tokio::test]
+    async fn sqlite_classifies_legacy_and_direct_sent_messages() {
+        let mut connection = SqliteConnection::connect("sqlite::memory:").await.unwrap();
+        check_classification(LedgerConnection::Sqlite(&mut connection)).await;
+    }
+
+    #[tokio::test]
+    #[ignore = "requires the disposable PostgreSQL service supplied by CI"]
+    async fn postgres_classifies_legacy_and_direct_sent_messages() {
+        let url = crate::test_postgres_url("AZAMI_TEST_POSTGRES_URL").unwrap();
+        let mut connection = sqlx::PgConnection::connect(&url).await.unwrap();
+        check_classification(LedgerConnection::Postgres(&mut connection)).await;
+    }
+
+    async fn check_classification(mut connection: LedgerConnection<'_>) {
+        match &mut connection {
+            LedgerConnection::Sqlite(db) => sqlx::raw_sql(CLASSIFICATION_FIXTURE)
+                .execute(&mut **db)
+                .await
+                .map(|_| ()),
+            LedgerConnection::Postgres(db) => sqlx::raw_sql(CLASSIFICATION_FIXTURE)
+                .execute(&mut **db)
+                .await
+                .map(|_| ()),
+        }
+        .unwrap();
+        for undelivered in [false, true] {
+            let sql = statement(
+                undelivered,
+                matches!(connection, LedgerConnection::Postgres(_)),
+            );
+            macro_rules! read {
+                ($db:expr) => {
+                    sqlx::query_as::<_, SentRow>(sqlx::AssertSqlSafe(sql.as_str()))
+                        .bind("team")
+                        .bind("me")
+                        .bind(100_i64)
+                        .fetch_all($db)
+                        .await
+                };
+            }
+            let rows = match &mut connection {
+                LedgerConnection::Sqlite(db) => read!(&mut **db),
+                LedgerConnection::Postgres(db) => read!(&mut **db),
+            }
+            .unwrap();
+            assert_eq!(rows.len(), LIMIT);
+            let mut visible = rows.iter();
+            if undelivered {
+                assert!(
+                    !rows.iter().any(|row| {
+                        matches!(row.command_id.as_str(), "delivered" | "no-delivery")
+                    })
+                );
+                assert_eq!(rows[0].total - LIMIT as i64, 2);
+            } else {
+                let delivered = visible.next().unwrap();
+                assert_eq!(delivered.command_id, "delivered");
+                assert_eq!(delivered.stage, "handed_off");
+                assert_eq!(delivered.delivery_ms, 52);
+                assert_eq!(delivered.reason, None);
+                assert_eq!(delivered.total, 0);
+            }
+            let legacy = visible.next().unwrap();
+            assert_eq!(legacy.command_id, "old-pending");
+            assert_eq!(legacy.stage, "waiting");
+            assert_eq!(legacy.reason.as_deref(), Some("legacy_pending"));
+            let direct = visible.next().unwrap();
+            assert_eq!(direct.command_id, "direct-pending");
+            assert_eq!(direct.stage, "waiting");
+            assert_eq!(direct.reason.as_deref(), Some("Window busy"));
+            let admitted = visible.next().unwrap();
+            assert_eq!(admitted.command_id, "only-admitted");
+            assert_eq!(admitted.stage, "unknown");
+            assert_eq!(admitted.reason.as_deref(), Some("unconfirmed"));
+            if !undelivered {
+                let untracked = visible.next().unwrap();
+                assert_eq!(untracked.command_id, "no-delivery");
+                assert_eq!(untracked.stage, "unknown");
+                assert_eq!(untracked.reason.as_deref(), Some("unconfirmed"));
+            }
+        }
+    }
 
     fn index_from(migration: &str, name: &str) -> String {
         let marker = format!("CREATE INDEX {name}");
@@ -307,7 +452,11 @@ mod tests {
                 kind TEXT, state TEXT, outcome_ms INTEGER, started_ms INTEGER,
                 input_unknown INTEGER, reason TEXT, offer_route TEXT
              );
-             CREATE TABLE azami_message_notices (command_id TEXT PRIMARY KEY, state TEXT);
+             CREATE TABLE azami_message_notices (command_id TEXT PRIMARY KEY, state TEXT, delivery_id TEXT);
+             CREATE TABLE azami_ledger_events (
+                event_id TEXT PRIMARY KEY, causation_id TEXT, run_id TEXT,
+                event_type TEXT, occurred_at INTEGER
+             );
              CREATE TABLE azami_delivery_seats (
                 team_id TEXT, member_id TEXT, session_id TEXT, PRIMARY KEY (team_id, member_id)
              );",
@@ -442,7 +591,7 @@ mod tests {
                 );
                 if undelivered {
                     assert_eq!(rows[0].total, 25);
-                    let first = rows.into_iter().next().unwrap().into_message(10_027);
+                    let first = rows.into_iter().next().unwrap().into_message();
                     assert_eq!(first.message_id, "message:c25");
                     assert_eq!(first.stage, "unknown");
                     assert_eq!(first.delivery_ms, 31);
@@ -451,7 +600,7 @@ mod tests {
                 } else {
                     assert_eq!(rows[0].command_id, format!("c{history}"));
                     assert_eq!(
-                        rows.into_iter().next().unwrap().into_message(10_027).stage,
+                        rows.into_iter().next().unwrap().into_message().stage,
                         "started"
                     );
                 }

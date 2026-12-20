@@ -253,7 +253,7 @@ impl WorkerTransport {
                                 recipient_team_id: item.recipient.team.0,
                                 recipient_member_id: item.recipient.member.0,
                                 accepted_unix_ms: item.accepted_ms,
-                                delivery_stage: Some(item.stage.into()),
+                                delivery_stage: Some(item.stage),
                                 notice_reason: item.reason,
                                 ..Default::default()
                             }

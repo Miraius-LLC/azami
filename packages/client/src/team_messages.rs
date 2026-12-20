@@ -52,6 +52,8 @@ pub enum MessageCallError {
     FullIdRequired,
     #[error("the live Message body is missing from the ledger")]
     BodyMissing,
+    #[error("this Server does not support listing sent Messages yet")]
+    SentListUnsupported,
     #[error("the Message page cursor is invalid")]
     Page,
     #[error("the Message rate limit was reached")]

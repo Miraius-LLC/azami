@@ -122,17 +122,31 @@ async fn list_sent(
         undelivered: args.undelivered,
         ..Default::default()
     }));
-    let (_, result) = shared_read(action, args.team.as_deref()).await?;
-    let WireResult::Sent(page) = result.map_err(|error| message_failure(error, HELP))? else {
-        return Err(message_failure(
-            ClientError::ProtocolIncompatible.into(),
-            HELP,
-        ));
+    let (_, result) = shared_read(action, args.team.as_deref())
+        .await
+        .map_err(|failure| match failure {
+            Failure::MemberConnection(ClientError::ProtocolIncompatible) => sent_list_unsupported(),
+            other => other,
+        })?;
+    let WireResult::Sent(page) = result.map_err(|error| match error {
+        MessageCallError::Connection(ClientError::ProtocolIncompatible) => sent_list_unsupported(),
+        other => message_failure(other, HELP),
+    })?
+    else {
+        return Err(sent_list_unsupported());
     };
     crate::private_state::writable_stdout().map_err(Failure::OutputFailed)?;
     let mut output = io::stdout().lock();
     write_sent(&mut output, &page, json, language).map_err(Failure::OutputFailed)?;
     output.flush().map_err(Failure::OutputFailed)
+}
+
+#[cfg(unix)]
+fn sent_list_unsupported() -> Failure {
+    message_failure(
+        MessageCallError::SentListUnsupported,
+        "azami message list --help",
+    )
 }
 
 #[cfg(any(test, unix))]
@@ -179,8 +193,9 @@ fn write_sent(
                         &[],
                     ),
                     "legacy_pending" => render(language, "cli-message-notice-short-pending", &[]),
-                    "legacy_status_unavailable" => {
-                        render(language, "cli-message-notice-short-unavailable", &[])
+                    "unconfirmed" => render(language, "cli-message-sent-unconfirmed", &[]),
+                    "skipped_capacity" | "suppressed" => {
+                        render(language, &notice_label(reason, None, true), &[])
                     }
                     _ => reason.to_owned(),
                 };
@@ -979,7 +994,7 @@ mod tests {
 
     #[test]
     fn sent_output_renders_one_line_per_recipient_and_reports_the_remaining_count() {
-        let page = SentTeamMessagePage {
+        let mut page = SentTeamMessagePage {
             messages: vec![azami_client::team_messages::SentTeamMessage {
                 receipt: TeamMessageReceipt {
                     message_id: "message:sent".into(),
@@ -1033,6 +1048,15 @@ mod tests {
         assert_eq!(result["messages"][0]["delivery_unix_ms"], 2_000);
         assert_eq!(result["messages"][0]["delivery_stage"], "unknown");
         assert_eq!(result["messages"][0]["reason"], "Seat changed");
+        page.messages[0]
+            .receipt
+            .as_option_mut()
+            .unwrap()
+            .notice_reason = Some("unconfirmed".into());
+        let mut output = Vec::new();
+        write_sent(&mut output, &page, false, Language::Japanese).unwrap();
+        let output = String::from_utf8(output).unwrap();
+        assert!(output.contains("一覧では未確認"));
     }
 
     #[cfg(unix)]
