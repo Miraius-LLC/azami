@@ -348,6 +348,13 @@ layout. Settings SHALL remain read-only.
 - **AND** the roles that still need a Team read are shown as loading
 - **AND** the early window list does not authorize a seating change
 
+#### Scenario: Give spare window rows to the current Team
+
+- **WHEN** the current Team and the local windows have finished loading
+- **THEN** the Picker gives unused window rows to the Team panel
+- **AND** when the lists overflow, the focused window remains visible and the Team panel shows how many seated Members it omits
+- **AND** an in-progress read retains the panel split until the read finishes
+
 #### Scenario: Refresh reaches its deadline with partial information
 
 - **WHEN** some observations or Team details have arrived and another read reaches the deadline

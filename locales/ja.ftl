@@ -1403,6 +1403,7 @@ herdr-picker-state = 状態
 herdr-picker-window-count = { $n }窓
 herdr-picker-window-position = { $n }窓中{ $shown }窓
 herdr-picker-seat-count = { $n }席
+herdr-picker-seats-more = ほか { $n } 席
 herdr-picker-planned-count = 追加予定{ $n }席
 herdr-picker-count = { $n }件
 herdr-picker-current-team = 現在のチーム
