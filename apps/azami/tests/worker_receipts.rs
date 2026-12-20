@@ -1824,7 +1824,22 @@ async fn native_hook_receipt_matches_the_canonical_id_and_preserves_the_ledger_b
 #[cfg(unix)]
 #[tokio::test]
 async fn receipt_host_keeps_one_receipt_and_one_input_after_lost_reply_and_child_replacement() {
-    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    verify_receipt_host_replacement(true).await;
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[tokio::test]
+async fn receipt_host_confirms_an_admitted_codex_receipt_without_a_herdr_socket() {
+    verify_receipt_host_replacement(false).await;
+}
+
+#[cfg(unix)]
+async fn verify_receipt_host_replacement(herdr_present: bool) {
+    use std::{
+        process::Stdio,
+        sync::atomic::{AtomicBool, AtomicUsize, Ordering},
+    };
+    use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _};
 
     use azami_client::{
         BindDeliverySessionRequest, DeliveryHookEvidence, DeliveryReceipt, ObservationSnapshot,
@@ -2068,14 +2083,13 @@ async fn receipt_host_keeps_one_receipt_and_one_input_after_lost_reply_and_child
         (
             "ambiguous",
             Some(&provider as &dyn WorkerHost),
-            Some(HookReceiptValidationError::SessionMismatch),
+            HookReceiptValidationError::SessionMismatch,
         ),
         (
             NATIVE_SESSION,
             None,
-            Some(HookReceiptValidationError::ObservationUnavailable),
+            HookReceiptValidationError::ObservationUnavailable,
         ),
-        (NATIVE_SESSION, Some(&provider as &dyn WorkerHost), None),
     ] {
         let (received, acknowledged) = tokio::time::timeout(Duration::from_secs(2), async {
             tokio::join!(
@@ -2090,19 +2104,87 @@ async fn receipt_host_keeps_one_receipt_and_one_input_after_lost_reply_and_child
         })
         .await
         .unwrap();
-        match expected {
-            Some(expected) => {
-                assert!(
-                    matches!(received, Err(ReceiptHostError::Validation(actual)) if std::mem::discriminant(&actual) == std::mem::discriminant(&expected))
-                );
-                assert!(acknowledged.is_err());
-            }
-            None => {
-                received.unwrap();
-                acknowledged.unwrap();
-            }
-        }
+        assert!(
+            matches!(received, Err(ReceiptHostError::Validation(actual)) if std::mem::discriminant(&actual) == std::mem::discriminant(&expected))
+        );
+        assert!(acknowledged.is_err());
     }
+
+    let herdr_socket = root.path().join("herdr.sock");
+    let herdr_listener =
+        herdr_present.then(|| tokio::net::UnixListener::bind(&herdr_socket).unwrap());
+    let terminal = std::sync::Arc::new(
+        azami_plugin_herdr::HerdrWorkerProvider::default()
+            .host(Some(&herdr_socket))
+            .unwrap(),
+    );
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    let observer = azami_worker::claude::ClaudeHost::new(Some(terminal));
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    let observer = terminal;
+    let codex_home = root.path().join("codex");
+    std::fs::create_dir(&codex_home).unwrap();
+    let hook = serde_json::json!({
+        "hook_event_name": "UserPromptSubmit",
+        "session_id": NATIVE_SESSION,
+        "turn_id": "fixture-turn",
+        "prompt": frame,
+    });
+    let hook = async {
+        let mut process = tokio::process::Command::new(env!("CARGO_BIN_EXE_azami"))
+            .args(["hook-receipt", "--worker-socket"])
+            .arg(&socket)
+            .arg("--codex-home")
+            .arg(&codex_home)
+            .env_clear()
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        process
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(hook.to_string().as_bytes())
+            .await
+            .unwrap();
+        process.wait_with_output().await.unwrap()
+    };
+    let snapshot = async {
+        if let Some(listener) = herdr_listener {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut wire = tokio::io::BufReader::new(stream);
+            let mut line = String::new();
+            wire.read_line(&mut line).await.unwrap();
+            let request: serde_json::Value = serde_json::from_str(&line).unwrap();
+            assert_eq!(request["method"], "session.snapshot");
+            let response = serde_json::json!({
+                "id": request["id"],
+                "result": {"type": "session_snapshot", "snapshot": {"panes": []}},
+            });
+            wire.get_mut()
+                .write_all(format!("{response}\n").as_bytes())
+                .await
+                .unwrap();
+        }
+    };
+    let (received, output, ()) = tokio::time::timeout(Duration::from_secs(2), async {
+        tokio::join!(
+            host.receive(&listener, Some(&observer), budget),
+            hook,
+            snapshot
+        )
+    })
+    .await
+    .unwrap();
+    received.unwrap();
+    assert!(
+        output.status.success() && output.stderr.is_empty(),
+        "{output:?}"
+    );
+
     host.attach(current_child.clone()).unwrap();
     let claim = host.claim(&current_child).unwrap().unwrap();
     assert!(claim.request().require_input_admission);

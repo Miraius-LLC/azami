@@ -9,7 +9,6 @@ use std::{sync::Arc, time::Instant};
 use azami_plugin::{
     HostFuture, HostUnavailable, ObservationSubscription, SessionId, Submission, SubmissionOutcome,
     TargetId, WorkerHost,
-    claude_process::{ReceiptHookCaller, receipt_hook_caller},
     worker::{
         ClaudeHookCaller, ForegroundClaudePrompt, NativeRouteRejection, NativeSessionIdentity,
         NativeSocket, ReceiptSessionMatch,
@@ -266,25 +265,11 @@ impl WorkerHost for ClaudeHost {
     fn receipt_session_match<'a>(
         &'a self,
         session_id: &'a str,
-        peer_pid: Option<u32>,
+        agent: Option<&'a str>,
     ) -> HostFuture<'a, Result<ReceiptSessionMatch, HostUnavailable>> {
         Box::pin(async move {
-            if let Some(peer) = peer_pid {
-                let id = session_id.to_owned();
-                if let ReceiptHookCaller::Claude(matches) =
-                    tokio::task::spawn_blocking(move || receipt_hook_caller(peer, &id))
-                        .await
-                        .map_err(|_| HostUnavailable)?
-                {
-                    return Ok(if matches {
-                        ReceiptSessionMatch::Match
-                    } else {
-                        ReceiptSessionMatch::Mismatch
-                    });
-                }
-            }
             match &self.terminal {
-                Some(terminal) => terminal.receipt_session_match(session_id, peer_pid).await,
+                Some(terminal) => terminal.receipt_session_match(session_id, agent).await,
                 None => Ok(ReceiptSessionMatch::Missing),
             }
         })

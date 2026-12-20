@@ -806,7 +806,12 @@ pub(crate) async fn fresh_window_at(
 pub(crate) async fn read_snapshot<T: serde::de::DeserializeOwned>(
     socket: &Path,
 ) -> Result<T, ContinuityLost> {
-    let mut wire = Wire::connect(socket).await?;
+    read_snapshot_from(Wire::connect(socket).await?).await
+}
+
+async fn read_snapshot_from<T: serde::de::DeserializeOwned>(
+    mut wire: Wire,
+) -> Result<T, ContinuityLost> {
     wire.request(SNAPSHOT_ID, "session.snapshot", json!({}))
         .await?;
     let response = wire.response(SNAPSHOT_ID, "session_snapshot").await?;
@@ -820,7 +825,19 @@ pub(crate) async fn receipt_snapshot_match(
     id: &str,
     agent: Option<&str>,
 ) -> Result<ReceiptSessionMatch, HostUnavailable> {
-    let snapshot = read_snapshot::<SessionSnapshot>(socket)
+    let wire = match UnixStream::connect(socket).await {
+        Ok(stream) => Wire::from_stream(stream),
+        Err(error)
+            if matches!(
+                error.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused
+            ) =>
+        {
+            return Ok(ReceiptSessionMatch::ObserverAbsent);
+        }
+        Err(_) => return Err(HostUnavailable),
+    };
+    let snapshot = read_snapshot_from::<SessionSnapshot>(wire)
         .await
         .map_err(|_| HostUnavailable)?;
     Ok(ReceiptSessionMatch::from_count(
@@ -1258,10 +1275,14 @@ impl Wire {
         let socket = UnixStream::connect(path)
             .await
             .map_err(|_| ContinuityLost::Disconnected)?;
-        Ok(Self {
-            socket: BufReader::new(socket),
+        Ok(Self::from_stream(socket))
+    }
+
+    fn from_stream(stream: UnixStream) -> Self {
+        Self {
+            socket: BufReader::new(stream),
             frame: Vec::new(),
-        })
+        }
     }
 
     async fn request(

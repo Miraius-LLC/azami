@@ -349,6 +349,7 @@ pub fn receipt_hook_caller(peer: u32, id: &str) -> ReceiptHookCaller {
         return ReceiptHookCaller::Unknown;
     };
     let mut pid = peer;
+    let mut codex_can_match = true;
     for _ in 0..8 {
         if pid <= 1 {
             break;
@@ -363,12 +364,10 @@ pub fn receipt_hook_caller(peer: u32, id: &str) -> ReceiptHookCaller {
         } else {
             process_arguments(pid).and_then(|args| args.into_iter().next())
         };
-        if args
-            .as_deref()
-            .and_then(|arg| Path::new(arg).file_name())
-            .is_some_and(|name| name == "codex")
-        {
-            return ReceiptHookCaller::Codex;
+        match args.as_deref().and_then(|arg| Path::new(arg).file_name()) {
+            Some(name) if name == "claude" => codex_can_match = false,
+            Some(name) if name == "codex" && codex_can_match => return ReceiptHookCaller::Codex,
+            _ => {}
         }
         let Some(parent) = parent_process(pid) else {
             break;

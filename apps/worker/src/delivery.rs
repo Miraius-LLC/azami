@@ -887,7 +887,42 @@ pub mod native_input {
         let retry_reserve = MAX_RECEIPT_RETRY_RESERVE.min(budget / 2);
         let retry_delay = MAX_RECEIPT_RETRY_DELAY.min(retry_reserve / 2);
         let first_deadline = deadline - retry_reserve;
-        let observed = || host.receipt_session_match(&evidence.session_id, peer_pid);
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        let agent = if let Some(peer) = peer_pid {
+            use azami_plugin::claude_process::{ReceiptHookCaller, receipt_hook_caller};
+
+            let id = evidence.session_id.clone();
+            let caller = until(
+                first_deadline,
+                tokio::task::spawn_blocking(move || receipt_hook_caller(peer, &id)),
+            )
+            .await
+            .and_then(Result::ok)
+            .ok_or(ObservationUnavailable)?;
+            match caller {
+                ReceiptHookCaller::Claude(true) => return Ok(request),
+                ReceiptHookCaller::Claude(false) => return Err(SessionMismatch),
+                ReceiptHookCaller::Codex => Some("codex"),
+                ReceiptHookCaller::Unknown => None,
+            }
+        } else {
+            None
+        };
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        let agent = {
+            let _ = peer_pid;
+            None
+        };
+        use azami_plugin::worker::ReceiptSessionMatch;
+        let observed = || async {
+            let observed = host
+                .receipt_session_match(&evidence.session_id, agent)
+                .await?;
+            if observed == ReceiptSessionMatch::ObserverAbsent && agent.is_none() {
+                return Err(azami_plugin::HostUnavailable);
+            }
+            Ok(observed)
+        };
         let matches = match until(first_deadline, observed()).await {
             Some(Ok(matches)) => matches,
             _ => {
@@ -898,10 +933,11 @@ pub mod native_input {
                     .ok_or(ObservationUnavailable)?
             }
         };
-        use azami_plugin::worker::ReceiptSessionMatch;
         match matches {
             ReceiptSessionMatch::Match => Ok(request),
-            ReceiptSessionMatch::Missing => Err(SessionMissing),
+            ReceiptSessionMatch::Missing | ReceiptSessionMatch::ObserverAbsent => {
+                Err(SessionMissing)
+            }
             ReceiptSessionMatch::Mismatch => Err(SessionMismatch),
         }
     }
