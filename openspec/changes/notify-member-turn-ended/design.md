@@ -23,6 +23,7 @@ existing direct Message path and the Team language. Include the Member,
 the number of remaining Tasks, the first five and how many others remain,
 and the existing rebind command. The notice describes
 the missing window. The work and its process may continue elsewhere.
+A queued notice keeps its original recipient if the coordinator changes before delivery.
 
 A rebind, vacate, or Team end already committed at the notice decision
 makes the old placement ineligible. A planned close followed by a rebind
