@@ -961,7 +961,7 @@ async fn pending_capacity_report_does_not_hold_the_work_slot() {
                 let id = offers.pop_front().expect("no read ahead during the report");
                 Ok(Some(Delivery {
                     delivery_id: id.into(),
-                    action: azami_client::DeliveryAction::FencedHandOff.into(),
+                    action: azami_client::DeliveryAction::HandOff.into(),
                     ..Delivery::default()
                 }))
             },
