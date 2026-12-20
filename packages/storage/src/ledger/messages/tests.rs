@@ -5381,7 +5381,8 @@ async fn idle_message_notice_replays(url: &str) {
     use crate::ledger::member_discovery_tests::counted_rows;
     const EVENTS: usize = 6_300;
     const NODE: &str = "notice-trial-node";
-    let expected = std::env::var("AZAMI_NOTICE_EXPECTED_REPLAYS").unwrap();
+    let expected =
+        std::env::var("AZAMI_NOTICE_EXPECTED_REPLAYS").unwrap_or_else(|_| "candidate".into());
     assert!(matches!(expected.as_str(), "baseline" | "candidate"));
     let storage = Storage::connect(url).await.unwrap();
     storage.migrate(MigrationMode::Explicit).await.unwrap();
