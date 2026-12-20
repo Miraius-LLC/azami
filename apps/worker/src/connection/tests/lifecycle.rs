@@ -220,7 +220,10 @@ async fn owned_cutover_waits_for_old_workers_and_exits_on_upgrade_required() {
     .await
     .unwrap();
     assert_eq!(outcome, Err(ClientError::ProtocolIncompatible));
-    assert_eq!(*events.lock().unwrap(), [WorkerLifecycle::InitialWaiting]);
+    assert_eq!(
+        *events.lock().unwrap(),
+        [WorkerLifecycle::InitialWaiting, WorkerLifecycle::Failed]
+    );
     let line = diagnostics.try_recv().unwrap();
     assert!(
         line.contains("worker_owned_codex_activation_blocked"),

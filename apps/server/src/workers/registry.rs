@@ -2643,6 +2643,7 @@ mod tests {
                 .check_rebind(&stock, &replacement, &fresh)
                 .is_ok()
         );
+        send("current", 4, Report::PaneRemovedId("shell".into())).unwrap();
         connect("next", true);
         assert!(connections.picker_observations().is_empty());
         assert!(
