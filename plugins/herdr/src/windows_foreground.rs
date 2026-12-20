@@ -8,8 +8,8 @@ use std::{
 
 use azami_plugin::{
     TargetId,
-    windows_process::{connect_peer, image, local_pipe},
-    worker::{WindowsForeground, WindowsTerminal},
+    windows_process::{LocalPipe, Process, connect_peer, image, local_pipe},
+    worker::WindowsForeground,
 };
 use serde::Deserialize;
 use tokio::io::{
@@ -53,16 +53,37 @@ impl WindowsTerminalHost {
     ///
     /// # Errors
     /// Returns an error if the pipe or its local server identity is unavailable.
-    pub fn open(&self, pane: TargetId) -> io::Result<WindowsTerminal> {
+    pub fn open(&self) -> io::Result<AuthenticatedTerminal> {
         let (pipe, peer) = connect_peer(&self.pipe, self.image)?;
         if pipe.peer_process_id()? != peer.pid || !peer.running() {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
-        Ok(WindowsTerminal {
-            instance: (peer.pid, peer.birth),
-            foreground: Box::pin(foreground(pipe, pane)),
-            running: Box::new(move || peer.running()),
-        })
+        Ok(AuthenticatedTerminal { pipe, peer })
+    }
+}
+
+/// One connection to the authenticated Herdr process.
+pub struct AuthenticatedTerminal {
+    pipe: LocalPipe,
+    peer: Process,
+}
+
+impl AuthenticatedTerminal {
+    /// Return the peer PID and birth time before any pane query.
+    pub fn instance(&self) -> (u32, u64) {
+        (self.peer.pid, self.peer.birth)
+    }
+
+    /// Split the pane query and the liveness check of the same pinned peer.
+    pub fn observe(
+        self,
+        pane: TargetId,
+    ) -> (
+        impl Future<Output = io::Result<WindowsForeground>> + Send,
+        impl Fn() -> bool + Send + Sync,
+    ) {
+        let Self { pipe, peer } = self;
+        (foreground(pipe, pane), move || peer.running())
     }
 }
 

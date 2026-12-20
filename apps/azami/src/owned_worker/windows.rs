@@ -56,7 +56,7 @@ use azami_plugin::{
     worker::{
         ContinuityLost, HostFuture, ObservationChange, ObservationSnapshot,
         ObservationSubscription, ObservationUpdates, OwnedLaunch, PaneObservation, Submission,
-        SubmissionOutcome, WindowsForeground, WindowsTerminal, WorkerHost,
+        SubmissionOutcome, WindowsForeground, WorkerHost,
     },
 };
 use tokio::{
@@ -64,6 +64,16 @@ use tokio::{
     sync::watch,
     time::{Instant, sleep, sleep_until, timeout, timeout_at},
 };
+
+/// One authenticated Windows terminal connection and its pane query.
+pub(crate) struct WindowsTerminal {
+    /// The peer PID and birth time, available before querying the pane.
+    pub instance: (u32, u64),
+    /// The pane query on that authenticated connection.
+    pub foreground: HostFuture<'static, std::io::Result<WindowsForeground>>,
+    /// Verify that the pinned terminal process is still live.
+    pub running: Box<dyn Fn() -> bool + Send + Sync>,
+}
 
 type TerminalEndpoint = Arc<dyn Fn(TargetId) -> io::Result<WindowsTerminal> + Send + Sync>;
 type Panes = BTreeMap<String, OwnedLaunch>;
@@ -552,11 +562,16 @@ mod tests {
                 )
                 .unwrap();
                 move |pane| {
-                    let mut authenticated = terminal.open(pane)?;
-                    authenticated.foreground = Box::pin(async {
-                        panic!("terminal replacement must be rejected before the query")
-                    });
-                    Ok(authenticated)
+                    let authenticated = terminal.open()?;
+                    let instance = authenticated.instance();
+                    let (_, running) = authenticated.observe(pane);
+                    Ok(WindowsTerminal {
+                        instance,
+                        foreground: Box::pin(async {
+                            panic!("terminal replacement must be rejected before the query")
+                        }),
+                        running: Box::new(running),
+                    })
                 }
             }),
             terminal_generation: OnceLock::from((pid, process().birth - 1)),

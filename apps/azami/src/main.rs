@@ -2785,7 +2785,16 @@ async fn run_worker(
                 };
                 let terminal = WindowsTerminalHost::new(&socket, &executable).ok()?;
                 owned_worker::windows::WindowsOwnedHost::new(
-                    move |pane| terminal.open(pane),
+                    move |pane| {
+                        let terminal = terminal.open()?;
+                        let instance = terminal.instance();
+                        let (foreground, running) = terminal.observe(pane);
+                        Ok(owned_worker::windows::WindowsTerminal {
+                            instance,
+                            foreground: Box::pin(foreground),
+                            running: Box::new(running),
+                        })
+                    },
                     FOREGROUND_CACHE_INTERVAL,
                 )
                 .ok()
