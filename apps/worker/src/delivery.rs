@@ -2777,7 +2777,7 @@ pub mod native_input {
 
             for (name, uid, expected, observed) in cases {
                 let stream = UnixStream::connect(&path).await.unwrap();
-                let (mut peer, _) = listener.accept().await.unwrap();
+                let (peer, _) = listener.accept().await.unwrap();
                 let large_payload;
                 let payload = if name == "partial" {
                     use nix::sys::socket::{setsockopt, sockopt::SndBuf};
@@ -2801,11 +2801,16 @@ pub mod native_input {
                     ),
                 )
                 .await;
+                // The writer has returned and dropped its stream. Inspect the
+                // bytes already queued by the kernel without waiting for reactor
+                // readiness on the paused clock or for an inherited writer descriptor to close.
                 let mut received = Vec::new();
-                tokio::time::timeout(Duration::from_secs(1), peer.read_to_end(&mut received))
-                    .await
-                    .unwrap()
-                    .unwrap();
+                let mut peer = peer.into_std().unwrap();
+                match std::io::Read::read_to_end(&mut peer, &mut received) {
+                    Ok(_) => {}
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {}
+                    Err(error) => panic!("read socket bytes for {name}: {error}"),
+                }
                 if name == "matched" {
                     assert_eq!(outcome, SubmissionOutcome::Uncertain);
                     assert_eq!(received, b"fixture input");
@@ -6991,7 +6996,14 @@ pub mod hook_receipts {
         uid: u32,
         node: Option<String>,
         origin: String,
-        _lock: File,
+        lock: File,
+    }
+
+    impl Drop for ReceiptStore {
+        fn drop(&mut self) {
+            // A forked child may retain the descriptor until exec.
+            let _ = self.lock.unlock();
+        }
     }
 
     #[derive(Deserialize, Serialize)]
@@ -7226,7 +7238,14 @@ pub mod hook_receipts {
             };
             check_private_path(&lock_path, uid, false)?;
             lock.try_lock()?;
-            let node = match read_private_file(&root.join("node-id"), uid, 4096) {
+            let mut store = Self {
+                root,
+                uid,
+                node: None,
+                origin,
+                lock,
+            };
+            store.node = match read_private_file(&store.root.join("node-id"), uid, 4096) {
                 Ok(bytes) => {
                     let node = String::from_utf8(bytes).map_err(|_| io::ErrorKind::InvalidData)?;
                     if node.is_empty() {
@@ -7237,13 +7256,7 @@ pub mod hook_receipts {
                 Err(error) if error.kind() == io::ErrorKind::NotFound => None,
                 Err(error) => return Err(error),
             };
-            Ok(Self {
-                root,
-                uid,
-                node,
-                origin,
-                _lock: lock,
-            })
+            Ok(store)
         }
 
         pub(crate) fn scope(&self) -> (&str, Option<&str>) {
@@ -8292,9 +8305,11 @@ pub mod hook_receipts {
                 .unwrap();
             corrupt.write_all(b"torn receipt").unwrap();
             drop(corrupt);
+            let inherited = store.lock.try_clone().unwrap();
             drop(store);
 
             let mut store = ReceiptStore::open(root.path(), origin).unwrap();
+            drop(inherited);
             assert_eq!(
                 store.load().unwrap().as_slice(),
                 std::slice::from_ref(&request)

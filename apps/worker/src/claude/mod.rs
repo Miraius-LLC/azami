@@ -2002,6 +2002,25 @@ mod tests {
                 listener
             })
             .collect::<Vec<_>>();
+        let outage_path = close_socket.then(|| {
+            use nix::sys::socket::{AddressFamily, SockFlag, SockType, UnixAddr, bind, socket};
+            use std::os::fd::AsRawFd as _;
+
+            // A forked child may still hold the listening descriptor. Bind a
+            // socket that never listens before writing the registration, so
+            // replacing the path guarantees refusal even with inherited FDs.
+            let path = root.join("outage.sock");
+            let socket = socket(
+                AddressFamily::Unix,
+                SockType::Stream,
+                SockFlag::empty(),
+                None,
+            )
+            .unwrap();
+            bind(socket.as_raw_fd(), &UnixAddr::new(&path).unwrap()).unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+            path
+        });
         let agent_info = proc_pidinfo_self::<ProcBSDInfo>().unwrap().unwrap();
         let target = TargetId("pane".into());
         let terminal = FixtureTerminal {
@@ -2038,7 +2057,8 @@ mod tests {
                     selected = Some(seen);
                 }
                 let selected = selected.expect("fixture has a registration");
-                if close_socket {
+                if let Some(outage_path) = outage_path {
+                    fs::rename(outage_path, &path).unwrap();
                     sockets.clear();
                     let config = directory.path().to_path_buf();
                     let observed =
