@@ -1510,22 +1510,23 @@ impl Storage {
     /// Returns a registration, placement, or ledger failure.
     pub async fn read_member_directory_snapshot(
         &self,
-        query: crate::MemberEntryQuery<'_>,
+        binding: &SeatBinding,
         credential: (&str, &[u8; 32]),
         confirm: impl FnOnce(Vec<crate::MemberPlacement>) -> Result<(), LedgerError> + Send,
     ) -> Result<Vec<Run>, LedgerError> {
         let mut transaction = self.begin_ledger_read().await?;
         let result = async {
-            let placements = member_entry::read_member_placements_inspecting(
+            let mut teams = Vec::new();
+            let placements = member_entry::read_directory_placements(
                 &mut transaction.0,
-                query,
+                binding,
                 credential,
-                true,
-                |_, _, _, _| {},
+                &mut teams,
             )
             .await?;
             confirm(placements)?;
-            Self::read_directory_teams(&mut transaction.0).await
+            teams.sort_by(|left, right| left.id().0.cmp(&right.id().0));
+            Ok(teams)
         }
         .await;
         transaction.finish(result).await
