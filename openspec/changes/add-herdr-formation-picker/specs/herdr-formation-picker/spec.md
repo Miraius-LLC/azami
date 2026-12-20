@@ -338,7 +338,7 @@ layout. Settings SHALL remain read-only.
 - **WHEN** the terminal has 80 columns or color is disabled
 - **THEN** pane labels may be shortened to retain aligned activity and Role columns
 - **AND** the active tab, cursor, planned seats and activity remain distinguishable by text or symbols
-- **AND** available window navigation, selection, review, closure, place, refresh, tab and exit keys appear in that order
+- **AND** the footer starts with tab navigation, shows available window navigation, selection, Role, review, closure, place and refresh keys in order, and ends with the exit or back key
 - **AND** the Close confirmation key is absent when the existing closure checks do not allow it
 
 #### Scenario: Display window evidence
@@ -346,3 +346,21 @@ layout. Settings SHALL remain read-only.
 - **WHEN** the existing observation identifies an agent, activity or machine label
 - **THEN** the Picker may display that evidence with text and color
 - **AND** missing observations remain unknown without an additional query
+
+#### Scenario: Navigate with the footer shortcuts
+
+- **WHEN** focus is outside a text field
+- **THEN** Left and Right switch tabs in the same directions as Shift+Tab and Tab
+- **AND** Q acts as Escape, including returning from an unsubmitted confirmation
+- **AND** E advances the Role and Shift+E selects the previous Role in both creation and addition
+
+#### Scenario: Enter text without switching screens
+
+- **WHEN** the user edits a Team name, definition path or new Role
+- **THEN** typing q enters that character and Left and Right do not switch tabs
+
+#### Scenario: Read the footer at 100 columns
+
+- **WHEN** the user opens a Picker screen at 100 columns in English or Japanese
+- **THEN** all applicable primary shortcuts fit on the bottom row
+- **AND** each key is bold, followed by one space and its description, with three spaces between hints

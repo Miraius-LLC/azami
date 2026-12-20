@@ -125,6 +125,8 @@ enum Ink {
     Yellow,
     Orange,
     Blue,
+    FooterKey,
+    FooterLabel,
 }
 
 struct Canvas<'a, W> {
@@ -186,6 +188,8 @@ impl<W: Write> Canvas<'_, W> {
             Ink::Yellow => (Color::Yellow, (255, 210, 140), (121, 80, 0)),
             Ink::Orange => (Color::DarkYellow, (255, 193, 160), (155, 66, 29)),
             Ink::Blue => (Color::Blue, (187, 209, 255), (54, 75, 170)),
+            Ink::FooterKey => (Color::AnsiValue(75), (67, 171, 229), (67, 171, 229)),
+            Ink::FooterLabel => (Color::AnsiValue(145), (166, 173, 200), (166, 173, 200)),
         };
         match self.colors {
             0 => None,
@@ -443,6 +447,7 @@ fn footer(
     canvas: &mut Canvas<'_, impl Write>,
     popup: &Popup,
     help: &str,
+    tabs: &str,
     width: u16,
     y: u16,
 ) -> io::Result<()> {
@@ -455,96 +460,95 @@ fn footer(
         && popup.addition_result.is_none();
     let team = popup.team.as_ref();
     let focused = popup.panes.get(popup.draft.focus);
-    let mut shortcuts: Vec<_> = help
-        .split("  ")
+    const ORDER: [&str; 9] = ["←→", "↑↓", "space", "e", "↵", "d", "l", "r", "q"];
+    let mut shortcuts: Vec<_> = Some(tabs)
+        .filter(|_| popup.edit.is_none())
+        .into_iter()
+        .chain(help.split("  "))
         .filter_map(|item| item.split_once(' '))
         .filter(|(key, _)| match *key {
-            "M" if popup.tab == Tab::Teams => !popup.teams.next.is_empty(),
-            "Enter" | "↑↓" if popup.tab == Tab::Teams => !popup.teams.rows.is_empty(),
-            "T" => popup.seats.len() > 1 && !popup.loading(),
-            "D" if draft => {
+            "m" if popup.tab == Tab::Teams => !popup.teams.next.is_empty(),
+            "↵" | "↑↓" if popup.tab == Tab::Teams => !popup.teams.rows.is_empty(),
+            "t" => popup.seats.len() > 1 && !popup.loading(),
+            "d" if draft => {
                 !popup.loading() && team.is_some_and(super::seats::Team::is_coordinator)
             }
-            "Space" if draft => {
+            "space" if draft => {
                 !popup.loading()
                     && team.is_some_and(super::seats::Team::can_add)
                     && focused.is_some_and(|pane| pane.binding.is_some())
             }
-            "N" if draft && !popup.seats.is_empty() => {
+            "n" if draft && !popup.seats.is_empty() => {
                 !popup.loading()
                     && team
                         .zip(focused)
                         .is_some_and(|(team, pane)| team.can_name_role(pane))
             }
-            "Enter" if draft && !popup.seats.is_empty() => {
+            "↵" if draft => {
                 !popup.loading()
-                    && team.is_some_and(|team| team.selected_bindings().next().is_some())
+                    && (popup.seats.is_empty()
+                        || team.is_some_and(|team| team.selected_bindings().next().is_some()))
             }
-            "←→" if draft && !popup.seats.is_empty() => team
-                .zip(focused.and_then(|pane| pane.binding.as_ref()))
-                .is_some_and(|(team, binding)| {
-                    team.selected(binding)
-                        .is_some_and(|role| team.status.vacant_role_ids.iter().any(|id| id == role))
-                }),
+            "e" if draft => {
+                !popup.loading()
+                    && focused
+                        .and_then(|pane| pane.binding.as_ref())
+                        .is_some_and(|binding| {
+                            if popup.seats.is_empty() {
+                                popup.draft.formation.is_some()
+                            } else {
+                                team.is_some_and(|team| {
+                                    team.selected(binding).is_some_and(|role| {
+                                        team.status.vacant_role_ids.iter().any(|id| id == role)
+                                    })
+                                })
+                            }
+                        })
+            }
             "↑↓" if draft => popup.visible().nth(1).is_some(),
             _ => true,
         })
         .collect();
-    if draft {
-        const PRIMARY: [&str; 8] = ["↑↓", "Space", "Enter", "D", "L", "R", "Tab", "Esc"];
-        const DROP_FIRST: [&str; 7] = ["T", "N", "F", "←→", "↑↓", "L", "Space"];
-        shortcuts.sort_by_key(|(key, _)| {
-            PRIMARY
-                .iter()
-                .position(|primary| primary == key)
-                .map_or(13, |position| position * 2)
-        });
-        let total = |shortcuts: &[(&str, &str)]| {
-            shortcuts
-                .iter()
-                .map(|(key, label)| usize::from(cells(key) + cells(label) + 3))
-                .sum::<usize>()
-        };
-        for key in DROP_FIRST {
-            if total(&shortcuts) <= usize::from(width - 2) {
-                break;
-            }
-            shortcuts.retain(|(active, _)| *active != key);
-        }
+    let width_of = |key: &str, label: &str| cells(key) + 1 + cells(label);
+    let total = |items: &[(&str, &str)]| {
+        items
+            .iter()
+            .map(|(key, label)| width_of(key, label) + 3)
+            .sum::<u16>()
+            .saturating_sub(3)
+    };
+    if draft && total(&shortcuts) > width.saturating_sub(4) {
+        shortcuts.retain(|(key, _)| ORDER.contains(key));
     }
-    canvas.text(
-        2,
-        y - 1,
-        &"─".repeat(usize::from(width - 4)),
-        Ink::Border,
-        Attribute::Reset,
-    )?;
-    let mut x = 2;
-    let escape = shortcuts.iter().find(|(key, _)| *key == "Esc");
-    for (key, label) in shortcuts
+    shortcuts.sort_by_key(|(key, _)| {
+        ORDER
+            .iter()
+            .position(|item| item == key)
+            .map_or(15, |i| i * 2)
+    });
+
+    let close_width = shortcuts
         .iter()
-        .filter(|(key, _)| *key != "Esc")
-        .chain(escape)
-    {
-        let rest = if *key == "Esc" {
-            0
-        } else {
-            escape.map_or(0, |(_, label)| cells(label) + 6)
-        };
-        let needed = cells(key) + 1 + cells(label);
-        if x + needed + rest >= width {
+        .find(|(key, _)| *key == "q")
+        .map_or(0, |(key, label)| 3 + width_of(key, label));
+    let mut x = 2;
+    for (key, label) in shortcuts {
+        let needed = width_of(key, label);
+        let reserve = if key == "q" { 0 } else { close_width };
+        if x + needed + reserve > width.saturating_sub(2) {
             continue;
         }
-        canvas.text(x, y, key, Ink::Accent, Attribute::Bold)?;
+        canvas.text(x, y, key, Ink::FooterKey, Attribute::Bold)?;
         canvas.text(
             x + cells(key),
             y,
             &format!(" {label}"),
-            Ink::Text,
+            Ink::FooterLabel,
             Attribute::Reset,
         )?;
-        x += needed + 2;
+        x += needed + 3;
     }
+
     Ok(())
 }
 
@@ -560,6 +564,15 @@ pub(super) fn draw(
     let t = |key: &str| label(catalog, key);
     let mut output = io::BufWriter::new(output);
     queue!(output, Clear(ClearType::All))?;
+    let mut canvas = Canvas {
+        output: &mut output,
+        colors: style.color_count(),
+        light: std::env::var("COLORFGBG")
+            .ok()
+            .and_then(|value| value.rsplit(';').next()?.parse::<u8>().ok())
+            .is_some_and(|background| matches!(background, 7 | 9..=15 | 250..=255)),
+        selected: false,
+    };
     if width < if popup.tab == Tab::Settings { 30 } else { 40 }
         || height < 8
         || !review_fits(popup, width, height)
@@ -570,27 +583,22 @@ pub(super) fn draw(
         }
         for (row, text) in wrap(&t("herdr-picker-review-resize"), width.saturating_sub(4))
             .into_iter()
-            .chain(wrap(
-                &t("herdr-picker-review-help"),
-                width.saturating_sub(4),
-            ))
-            .take(usize::from(height))
+            .take(usize::from(height.saturating_sub(1)))
             .enumerate()
         {
-            queue!(output, MoveTo(2, row as u16), Print(text))?;
+            queue!(canvas.output, MoveTo(2, row as u16), Print(text))?;
         }
+        footer(
+            &mut canvas,
+            popup,
+            &t("herdr-picker-review-help"),
+            &t("herdr-picker-tab-controls"),
+            width,
+            height.saturating_sub(1),
+        )?;
         return output.flush();
     }
 
-    let mut canvas = Canvas {
-        output: &mut output,
-        colors: style.color_count(),
-        light: std::env::var("COLORFGBG")
-            .ok()
-            .and_then(|value| value.rsplit(';').next()?.parse::<u8>().ok())
-            .is_some_and(|background| matches!(background, 7 | 9..=15 | 250..=255)),
-        selected: false,
-    };
     header(&mut canvas, popup, width, height, style, &t)?;
     let margin = if width < 40 { 1 } else { 2 };
     let p = Panel {
@@ -650,7 +658,14 @@ pub(super) fn draw(
             t("herdr-picker-tabs-help")
         }
     };
-    footer(&mut canvas, popup, &help, width, height - 1)?;
+    footer(
+        &mut canvas,
+        popup,
+        &help,
+        &t("herdr-picker-tab-controls"),
+        width,
+        height - 1,
+    )?;
     output.flush()
 }
 

@@ -1021,12 +1021,17 @@ impl Popup {
             }
             return true;
         }
-        if matches!(key, KeyCode::Tab | KeyCode::BackTab) {
+        if matches!(
+            key,
+            KeyCode::Tab | KeyCode::BackTab | KeyCode::Left | KeyCode::Right
+        ) {
             self.closure = None;
             if self.pane_load.take().is_some() {
                 self.pane_refresh_interrupted = true;
             }
-            self.tab = self.tab.switch(key == KeyCode::BackTab);
+            self.tab = self
+                .tab
+                .switch(matches!(key, KeyCode::BackTab | KeyCode::Left));
             if self.tab == Tab::Picker && self.pane_refresh_interrupted {
                 self.read_panes();
             }
@@ -1035,7 +1040,7 @@ impl Popup {
             }
             return true;
         }
-        if key == KeyCode::Esc {
+        if matches!(key, KeyCode::Esc | KeyCode::Char('q' | 'Q')) {
             if self.tab == Tab::Picker && self.closure.take().is_some() {
                 return true;
             }
@@ -1155,9 +1160,6 @@ impl Popup {
                         self.draft.focus = index;
                     }
                 }
-                KeyCode::Left | KeyCode::Right if self.seats.is_empty() && !self.loading() => {
-                    self.draft.cycle(&self.panes, key == KeyCode::Right)
-                }
                 KeyCode::Char('t' | 'T') if self.seats.len() > 1 && !self.loading() => {
                     self.team_index = (self.team_index + 1) % self.seats.len();
                     self.read_panes();
@@ -1183,11 +1185,14 @@ impl Popup {
                         });
                     }
                 }
-                KeyCode::Left | KeyCode::Right if !self.loading() => {
-                    if let (Some(team), Some(pane)) =
+                KeyCode::Char('e' | 'E') if !self.loading() => {
+                    let forward = key == KeyCode::Char('e');
+                    if self.seats.is_empty() {
+                        self.draft.cycle(&self.panes, forward);
+                    } else if let (Some(team), Some(pane)) =
                         (&mut self.team, self.panes.get(self.draft.focus))
                     {
-                        team.cycle(pane, key == KeyCode::Right);
+                        team.cycle(pane, forward);
                     }
                 }
                 KeyCode::Enter if self.seats.is_empty() && !self.loading() => {

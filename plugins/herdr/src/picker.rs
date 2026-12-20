@@ -234,7 +234,7 @@ impl Activity {
     #[must_use]
     pub fn observed(status: Option<&str>) -> Self {
         match status {
-            Some("idle") => Self::Idle,
+            Some("idle" | "done") => Self::Idle,
             Some("working") => Self::Working,
             Some("blocked") => Self::Blocked,
             _ => Self::Unknown,
@@ -609,7 +609,7 @@ mod tests {
                 {"tab_id":"elsewhere","workspace_id":"two","number":1,"label":"Elsewhere"}
             ],
             "panes":[
-                {"pane_id":"other-workspace","workspace_id":"two","tab_id":"elsewhere","cwd":repo},
+                {"pane_id":"other-workspace","workspace_id":"two","tab_id":"elsewhere","cwd":repo,"agent_status":"done"},
                 {"pane_id":"origin","workspace_id":"one","tab_id":"later","cwd":repo,"agent_status":"idle"},
                 {"pane_id":"other-repo","workspace_id":"one","tab_id":"early","cwd":repo,"foreground_cwd":other,"agent_status":"blocked"},
                 {"pane_id":"worktree","workspace_id":"one","tab_id":"early","cwd":linked,"agent_status":"working"},
@@ -628,6 +628,11 @@ mod tests {
             [("worktree", "Earlier"), ("origin", "Later")]
         );
         assert!(nearby[0].activity == Activity::Working && nearby[1].activity == Activity::Idle);
+        assert!(
+            windows
+                .iter()
+                .any(|window| window.id == "other-workspace" && window.activity == Activity::Idle)
+        );
         assert!(
             windows
                 .iter()
