@@ -53,17 +53,6 @@ impl Capture {
         String::from_utf8_lossy(&self.bytes).replace("\r\n", "\n")
     }
 
-    fn finish(mut self) -> String {
-        // The child exited and all fixture-side writers are closed.
-        let mut flags = fcntl_getfl(&self.file).unwrap();
-        flags.remove(OFlags::NONBLOCK);
-        fcntl_setfl(&self.file, flags).unwrap();
-        self.drain().unwrap();
-        std::str::from_utf8(&self.bytes)
-            .unwrap()
-            .replace("\r\n", "\n")
-    }
-
     fn drain(&mut self) -> io::Result<()> {
         let mut chunk = [0; 4096];
         loop {
@@ -167,9 +156,7 @@ async fn foreground_notices_use_both_output_terminals_and_preserve_diagnostics_a
             });
             let mut process = Process(command.spawn().unwrap());
             drop(command);
-            drop(output_terminal.slave);
-            drop(error_terminal.slave);
-            let stdout = Capture::new(if stdout_terminal {
+            let mut stdout = Capture::new(if stdout_terminal {
                 output_terminal.master
             } else {
                 File::from(OwnedFd::from(process.0.stdout.take().unwrap()))
@@ -243,8 +230,10 @@ async fn foreground_notices_use_both_output_terminals_and_preserve_diagnostics_a
             })
             .await;
             assert!(status.unwrap().success());
-            let out = stdout.finish();
-            let err = stderr.finish();
+            // Keep the PTY slaves open through these reads. macOS can discard
+            // unread output when the last slave closes.
+            let out = stdout.text();
+            let err = stderr.text();
             assert_eq!(out, if json { "{\"result\":null}\n" } else { "" });
             let mut identities = 0;
             let mut diagnostic_events = Vec::new();
@@ -364,10 +353,8 @@ async fn enrollment_and_terminal_json_failures_gain_no_running_notices() {
             })
             .await;
             assert!(!status.unwrap().success());
-            drop(output_terminal.slave);
-            drop(error_terminal.slave);
-            assert!(Capture::new(output_terminal.master).finish().is_empty());
-            let err = Capture::new(error_terminal.master).finish();
+            assert!(Capture::new(output_terminal.master).text().is_empty());
+            let err = Capture::new(error_terminal.master).text();
             assert!(!err.contains("Ctrl+C"));
             assert!(!err.contains("稼働") && !err.contains("running") && !err.contains("Stopping"));
             if args[0] == "--json" {
