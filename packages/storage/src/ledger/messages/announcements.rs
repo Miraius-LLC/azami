@@ -337,7 +337,7 @@ impl Storage {
         response_limit: usize,
         issue: impl FnOnce(String) -> Result<T, E> + Send,
     ) -> Result<Result<T, E>, MessageError> {
-        let mut tx = self.begin_ledger_write().await?;
+        let mut tx = crate::ledger::ledger_write!(self).await?;
         let sender = Sender::Operator(operator.into());
         let id = if let Some(command) = command {
             if !verify_resume(&mut tx, &sender, command, body).await? {
@@ -394,7 +394,7 @@ impl Storage {
         expired_after_recording: impl AsyncFnOnce(&mut LedgerWriteTx, i64) -> Result<bool, LedgerError>
         + Send,
     ) -> Result<AnnouncementReceipt, MessageError> {
-        let mut tx = self.begin_ledger_write().await?;
+        let mut tx = crate::ledger::ledger_write!(self).await?;
         let result = async {
             let (sender, owner) = scope.verify(&mut tx.0).await?;
             consume()?;

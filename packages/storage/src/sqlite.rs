@@ -1,3 +1,4 @@
+use crate::writer_diagnostics::{WriterDiagnostics, writer_entry};
 use crate::{Backend, ConnectionFailure, MigrationFailure, StorageError, compatibility};
 use sqlx::migrate::{Migrate as _, Migrator};
 use sqlx::pool::PoolConnection;
@@ -65,18 +66,38 @@ fn connection_failure(error: sqlx::Error) -> ConnectionFailure {
     }
 }
 
-pub(super) async fn migrate(
+pub(super) async fn migrate_diagnosed(
     pool: &SqlitePool,
     deadline: Option<Instant>,
+    diagnostics: &WriterDiagnostics,
 ) -> Result<(), MigrationFailure> {
-    let first = migrate_with(pool, &BASELINE_MIGRATIONS, deadline).await;
-    compatibility::reconcile_commit(first, migrate_with(pool, &BASELINE_MIGRATIONS, deadline)).await
+    let first = migrate_with_diagnostics(pool, &BASELINE_MIGRATIONS, deadline, diagnostics).await;
+    compatibility::reconcile_commit(
+        first,
+        migrate_with_diagnostics(pool, &BASELINE_MIGRATIONS, deadline, diagnostics),
+    )
+    .await
 }
 
+#[cfg(test)]
+async fn migrate(pool: &SqlitePool, deadline: Option<Instant>) -> Result<(), MigrationFailure> {
+    migrate_diagnosed(pool, deadline, &WriterDiagnostics::default()).await
+}
+
+#[cfg(test)]
 pub(crate) async fn migrate_with(
     pool: &SqlitePool,
     migrations: &Migrator,
     deadline: Option<Instant>,
+) -> Result<(), MigrationFailure> {
+    migrate_with_diagnostics(pool, migrations, deadline, &WriterDiagnostics::default()).await
+}
+
+async fn migrate_with_diagnostics(
+    pool: &SqlitePool,
+    migrations: &Migrator,
+    deadline: Option<Instant>,
+    diagnostics: &WriterDiagnostics,
 ) -> Result<(), MigrationFailure> {
     let failed = |error| compatibility::database_failure(deadline, &error, MigrationFailure::Apply);
     let mut connection =
@@ -86,7 +107,7 @@ pub(crate) async fn migrate_with(
         connection: &mut connection,
         restore_busy_timeout: None,
     };
-    let result = lease.migrate(migrations, deadline).await;
+    let result = lease.migrate(migrations, deadline, diagnostics).await;
     let result = lease.finish(result, deadline).await;
     close_uncertain_migration_connection(connection, result).await
 }
@@ -150,6 +171,7 @@ impl MigrationConnection<'_> {
         &mut self,
         migrations: &Migrator,
         deadline: Option<Instant>,
+        diagnostics: &WriterDiagnostics,
     ) -> Result<(), MigrationFailure> {
         let failed = |error| migration_connection_failure(deadline, error);
         compatibility::within_startup(deadline, async {
@@ -164,23 +186,28 @@ impl MigrationConnection<'_> {
             Ok(())
         })
         .await?;
-        self.migrate_locked(migrations, deadline).await
+        self.migrate_locked(migrations, deadline, diagnostics).await
     }
 
     async fn migrate_locked(
         &mut self,
         migrations: &Migrator,
         deadline: Option<Instant>,
+        diagnostics: &WriterDiagnostics,
     ) -> Result<(), MigrationFailure> {
         let failed = |error| migration_connection_failure(deadline, error);
         // Hold the file's write lock throughout inspection and migration.
-        let mut transaction = compatibility::within_startup(deadline, async {
-            self.connection
-                .begin_with("BEGIN IMMEDIATE")
-                .await
-                .map_err(failed)
-        })
-        .await?;
+        let (mut transaction, writer) = diagnostics
+            .acquire(
+                writer_entry!(),
+                compatibility::within_startup(deadline, async {
+                    self.connection
+                        .begin_with("BEGIN IMMEDIATE")
+                        .await
+                        .map_err(failed)
+                }),
+            )
+            .await?;
         let result = compatibility::within_startup(deadline, async {
             validate_and_apply(&mut transaction, migrations, deadline).await?;
             if let Some(original) = self.restore_busy_timeout {
@@ -201,12 +228,15 @@ impl MigrationConnection<'_> {
         });
         // Finish commit or rollback once started so its outcome is known.
         match result {
-            Ok(()) => transaction
-                .commit()
+            Ok(()) => writer
+                .complete(true, transaction.commit())
                 .await
                 .map_err(|error| compatibility::commit_failure(deadline, &error)),
             Err(failure) => {
-                transaction.rollback().await.map_err(failed)?;
+                writer
+                    .complete(false, transaction.rollback())
+                    .await
+                    .map_err(failed)?;
                 Err(failure)
             }
         }
@@ -757,7 +787,11 @@ async fn sqlite_begin_timeout_waits_for_worker_rollback() {
         };
         // The worker hook is installed after the startup PRAGMAs so it pauses BEGIN.
         let result = lease
-            .migrate_locked(&BASELINE_MIGRATIONS, Some(deadline))
+            .migrate_locked(
+                &BASELINE_MIGRATIONS,
+                Some(deadline),
+                &WriterDiagnostics::default(),
+            )
             .await;
         let result = lease.finish(result, Some(deadline)).await;
         close_uncertain_migration_connection(connection, result).await

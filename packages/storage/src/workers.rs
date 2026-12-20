@@ -222,7 +222,7 @@ impl Storage {
         bootstrap: Option<&[u8; 32]>,
         client: Option<&[u8; 32]>,
     ) -> Result<bool, LedgerError> {
-        let mut transaction = self.begin_ledger_write().await?;
+        let mut transaction = crate::ledger::ledger_write!(self).await?;
         let result = async {
             if let Some(authority) = bootstrap {
                 require_bootstrap_worker_authority(&mut transaction, authority).await?;

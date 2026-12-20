@@ -167,7 +167,7 @@ impl Storage {
         credential: (&str, &[u8; 32]),
         confirm_binding: impl FnOnce() -> Result<(), LedgerError> + Send,
     ) -> Result<Option<DeliveryId>, LedgerError> {
-        let mut tx = self.begin_ledger_write().await?;
+        let mut tx = crate::ledger::ledger_write!(self).await?;
         let result = async {
             let node = &candidate.destination.node_id;
             crate::workers::require_worker(&mut tx, node, credential.0, credential.1).await?;

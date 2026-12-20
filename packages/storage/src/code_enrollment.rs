@@ -322,7 +322,7 @@ impl Storage {
         request: Request<'_>,
         approver: Approver,
     ) -> Result<Verdict, LedgerError> {
-        let mut tx = self.begin_ledger_write().await?;
+        let mut tx = crate::ledger::ledger_write!(self).await?;
         let result = async {
             let now = database_time_ms(&mut tx).await?;
             let control = db::control(&mut tx).await?;
@@ -382,13 +382,13 @@ impl Storage {
         code_key: Option<&Digest>,
         recovery: bool,
     ) -> Result<(), LedgerError> {
-        let mut tx = self.begin_ledger_write().await?;
+        let mut tx = crate::ledger::ledger_write!(self).await?;
         let result = db::configure(&mut tx, authority, code_key, recovery).await;
         tx.finish(result).await
     }
 
     pub async fn reset_enrollment_registry(&self, authority: &Digest) -> Result<bool, LedgerError> {
-        let mut tx = self.begin_ledger_write().await?;
+        let mut tx = crate::ledger::ledger_write!(self).await?;
         let result = db::reset(&mut tx, authority).await;
         self.confirm_enrollment_write(tx, result).await
     }
@@ -399,7 +399,7 @@ impl Storage {
         id: &str,
         authority: &Digest,
     ) -> Result<bool, LedgerError> {
-        let mut tx = self.begin_ledger_write().await?;
+        let mut tx = crate::ledger::ledger_write!(self).await?;
         let result = async {
             let control = db::control(&mut tx).await?;
             if control.recovery != 0 || !control.authorizes(authority) {
@@ -434,7 +434,7 @@ impl Storage {
         expected_id: &str,
         digest: &Digest,
     ) -> Result<bool, LedgerError> {
-        let mut tx = self.begin_ledger_write().await?;
+        let mut tx = crate::ledger::ledger_write!(self).await?;
         let result = async {
             if db::control(&mut tx).await?.recovery != 0
                 || db::active_client_id(&mut tx, origin, digest)

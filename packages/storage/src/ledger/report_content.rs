@@ -159,7 +159,7 @@ impl Storage {
             ORDER BY content.event_sequence LIMIT $4
         )";
 
-        let mut transaction = self.begin_ledger_write().await?;
+        let mut transaction = crate::ledger::ledger_write!(self).await?;
         let result = async {
             let cutoff = retention_cutoff().ok_or(LedgerError::Write)?;
             match transaction.connection() {

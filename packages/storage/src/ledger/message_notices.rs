@@ -913,7 +913,7 @@ impl Storage {
         credential: (&str, &[u8; 32]),
         confirm_live: impl FnOnce() -> Result<(), LedgerError> + Send,
     ) -> Result<bool, LedgerError> {
-        let mut tx = self.begin_ledger_write().await?;
+        let mut tx = crate::ledger::ledger_write!(self).await?;
         let result = async {
             let node = &offer.destination.node_id;
             crate::workers::require_worker(&mut tx, node, credential.0, credential.1).await?;
@@ -998,7 +998,7 @@ impl Storage {
         confirm_live: impl FnOnce() -> Result<(), LedgerError> + Send,
     ) -> Result<Option<String>, LedgerError> {
         let (node, generation) = worker;
-        let mut tx = self.begin_ledger_write().await?;
+        let mut tx = crate::ledger::ledger_write!(self).await?;
         let result = async {
             crate::workers::require_worker(&mut tx, node, credential.0, credential.1).await?;
             let Some(team) = delivery_run_for_node(tx.connection(), delivery, node).await? else {

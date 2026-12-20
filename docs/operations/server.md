@@ -309,6 +309,11 @@ Formation CLI. Start with `azami server start --config server.toml`, then run
 If the log requests an explicit migration, follow the backup and
 migration steps above.
 
+### Diagnose a slow Ledger writer
+
+The Server logs `ledger_writer_slow` for acquisition waits and holds of at least one second on SQLite and PostgreSQL. Compare `entry`, `phase` and `elapsed_ms` across records using `timestamp_unix_ms`, the time the interval ended.
+An acknowledged hold ends with `commit` or `rollback`. When `elapsed_lower_bound` is true, the Server could not observe that boundary. The diagnostic omits database values and can be dropped if the log queue is full.
+
 ## Configuration files
 
 Server startup and migration read `/etc/azami/config.toml`, then

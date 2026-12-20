@@ -39,7 +39,7 @@ impl Storage {
         request: ReconnectWrite<'_>,
         confirm: impl AsyncFnOnce() -> (G, Result<(), LedgerError>),
     ) -> Result<ReconnectOutcome, LedgerError> {
-        let mut tx = self.begin_ledger_write().await?;
+        let mut tx = crate::ledger::ledger_write!(self).await?;
         let result = async {
             authenticate(&mut tx.0, credential, request.destination).await?;
             if recorded_range(tx.connection(), request.command)
