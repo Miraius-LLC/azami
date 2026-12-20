@@ -364,6 +364,7 @@ pub const CODEX_QUEUED: &str = "codex_queued";
 pub enum DirectMessageOutcome<'a> {
     HandedOff,
     CodexQueued,
+    CodexAwaitingPickup,
     NotHandedOff(&'a str),
     InputUnknown(&'a str),
 }
@@ -402,13 +403,15 @@ pub(in crate::ledger) async fn state(
             let stage = match (started, state.as_str(), unknown || unresolved, expired) {
                 (true, _, _, _) => "started",
                 (_, "handed_off", _, _) => "handed_off",
+                (_, "waiting", _, false) if codex_queued => "waiting",
                 (_, _, true, _) | (_, _, _, true) => "unknown",
                 _ => "waiting",
             };
             MessageNotice::Direct {
                 compatibility,
                 stage,
-                detail: (stage == "handed_off" && codex_queued).then_some(CODEX_QUEUED),
+                detail: (matches!(stage, "handed_off" | "waiting") && codex_queued)
+                    .then_some(CODEX_QUEUED),
                 awaiting_outcome: node
                     .filter(|_| {
                         unresolved && !unknown && !expired && !started && state == "waiting"
@@ -1161,9 +1164,12 @@ impl Storage {
         credential: (&str, &[u8; 32]),
         outcome: DirectMessageOutcome<'_>,
     ) -> Result<(bool, Option<MessageEndpoint>), MessageError> {
+        let queued = matches!(outcome, DirectMessageOutcome::CodexAwaitingPickup);
         let (failure, detail, input_unknown) = match outcome {
             DirectMessageOutcome::HandedOff => (None, None, false),
-            DirectMessageOutcome::CodexQueued => (None, Some(CODEX_QUEUED), false),
+            DirectMessageOutcome::CodexQueued | DirectMessageOutcome::CodexAwaitingPickup => {
+                (None, Some(CODEX_QUEUED), false)
+            }
             DirectMessageOutcome::NotHandedOff(reason) => (Some(reason), None, false),
             DirectMessageOutcome::InputUnknown(reason) => (Some(reason), None, true),
         };
@@ -1180,21 +1186,26 @@ impl Storage {
             )
             .await?;
             let now = database_time_ms(&mut tx).await?;
-            let state = if failure.is_some() {
+            let state = if queued || failure.is_some() {
                 "waiting"
             } else {
                 "handed_off"
             };
             let row = query!(&mut tx, |conn| {
                 sqlx::query_scalar::<_, String>(
-                    "UPDATE azami_direct_deliveries AS d SET state = $2, outcome_ms = $3, reason = $4,
+                    "UPDATE azami_direct_deliveries AS d SET state = $2,
+                         outcome_ms = CASE WHEN $8 THEN outcome_ms ELSE $3 END, reason = $4,
                          input_unknown = CASE
+                             WHEN $8 THEN 0
                              WHEN $2 <> 'waiting' THEN 0
                              WHEN input_unknown = 1 OR $7 THEN 1
                              WHEN d.kind = 'message' THEN 2
                              ELSE 0 END
                      WHERE delivery_id = $1 AND state = 'waiting'
                        AND (d.kind <> 'report' OR d.offer_route = 'direct')
+                       AND (NOT $8 OR (d.kind = 'message' AND d.input_unknown <> 2
+                           AND d.outcome_ms IS NULL AND (d.reason IS NULL OR d.reason = $4)
+                           AND (d.input_unknown = 1 OR d.reason IS DISTINCT FROM $4)))
                        AND EXISTS (SELECT 1 FROM azami_delivery_seats s
                            WHERE s.team_id = d.team_id AND s.member_id = d.member_id
                            AND s.node_id = $5 AND s.window_id = $6)
@@ -1207,6 +1218,7 @@ impl Storage {
                 .bind(node)
                 .bind(window)
                 .bind(input_unknown)
+                .bind(queued)
                 .fetch_optional(conn)
             })?;
             let Some(kind) = row else {

@@ -215,8 +215,23 @@ async fn report_submission(
         && (matches!(outcome, Err(DirectFailure::CodexAwaitingPickup))
             || (!retrying && matches!(outcome, Err(DirectFailure::CodexUnconfirmed))))
     {
-        // Leave the original offer unresolved. A matching queue entry or active
-        // conversation can still produce a Receipt without another input.
+        if route == DirectDeliveryRoute::CodexQueued
+            && worker.supports_codex_awaiting_pickup()
+            && !tracking
+                .queue_reported
+                .swap(true, std::sync::atomic::Ordering::Relaxed)
+        {
+            worker
+                .report_direct_delivery_outcome(ReportDirectDeliveryOutcomeRequest {
+                    delivery_id: offer.delivery_id,
+                    outcome: DirectDeliveryOutcome::CodexAwaitingPickup.into(),
+                    route: route.into(),
+                    window_id: offer.window_id,
+                    ..Default::default()
+                })
+                .await?;
+        }
+        // Keep the offer open for read-only reconciliation or the original Receipt.
         return Ok(AttemptOutcome::CodexRetryUnconfirmed);
     }
     let mut disposition = disposition;
@@ -522,6 +537,11 @@ async fn submit_current(
         ),
         #[cfg(unix)]
         DirectInput::CodexAwaitingPickup => (
+            DirectDeliveryRoute::CodexQueued,
+            Err(DirectFailure::CodexAwaitingPickup),
+        ),
+        #[cfg(unix)]
+        DirectInput::CodexBusy => (
             DirectDeliveryRoute::SessionQueue,
             Err(DirectFailure::CodexAwaitingPickup),
         ),
@@ -599,6 +619,8 @@ impl DirectWindow {
 
 #[derive(Default)]
 pub(super) struct DirectTracking {
+    #[cfg(unix)]
+    queue_reported: Arc<std::sync::atomic::AtomicBool>,
     started: Arc<DirectStart>,
     window: Arc<DirectWindow>,
     cancelled: Arc<tokio::sync::watch::Sender<bool>>,
@@ -647,6 +669,8 @@ impl DirectWindows {
 }
 
 struct Attempt {
+    #[cfg(unix)]
+    queue_reported: Arc<std::sync::atomic::AtomicBool>,
     offer: Delivery,
     window: Arc<DirectWindow>,
     retry_delay: Option<Duration>,
@@ -748,6 +772,8 @@ impl DirectDeliveries {
             previous.cancelled.send_replace(true);
         }
         let attempt = Attempt {
+            #[cfg(unix)]
+            queue_reported: Arc::default(),
             offer,
             window,
             retry_delay: None,
@@ -967,6 +993,8 @@ impl DirectDeliveries {
             attempt.offer.clone(),
             attempt.retry_delay.is_some(),
             DirectTracking {
+                #[cfg(unix)]
+                queue_reported: attempt.queue_reported.clone(),
                 started: attempt.started.clone(),
                 window: attempt.window.clone(),
                 cancelled: attempt.cancelled.clone(),

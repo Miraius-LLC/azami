@@ -28,6 +28,8 @@ pub(crate) enum DirectInput {
     #[cfg(unix)]
     CodexAwaitingPickup,
     #[cfg(unix)]
+    CodexBusy,
+    #[cfg(unix)]
     CodexRecheckOnReconnect,
     #[cfg(unix)]
     CodexEndpointUnavailable,
@@ -1099,6 +1101,7 @@ pub mod native_input {
                             Ok(codex::QueueReply::AwaitingPickup | codex::QueueReply::Accepted) => {
                                 return Ok(DirectInput::CodexAwaitingPickup);
                             }
+                            Ok(codex::QueueReply::Busy) => return Ok(DirectInput::CodexBusy),
                             Ok(codex::QueueReply::FoundInHistory) => direct_handoff(),
                             Ok(codex::QueueReply::NoPickup) => {
                                 return Ok(DirectInput::CodexRecheckOnReconnect);
@@ -2653,7 +2656,7 @@ pub mod native_input {
             return Ok(match found {
                 Some(codex::SubmissionEvidence::Busy) if message => {
                     verify_window().await?;
-                    codex::QueueReply::AwaitingPickup
+                    codex::QueueReply::Busy
                 }
                 Some(codex::SubmissionEvidence::Queued) => {
                     verify_window().await?;
@@ -4363,7 +4366,7 @@ done
                     (None, Err(NonSubmissionReason::RejectedBeforeInput)),
                     (None, Ok(QueueReply::AwaitingPickup)),
                     (None, Ok(QueueReply::Uncertain)),
-                    (Some(reference), Ok(QueueReply::AwaitingPickup)),
+                    (Some(reference), Ok(QueueReply::Busy)),
                     (Some(reference), Ok(QueueReply::NoPickup)),
                     (Some(reference), Ok(QueueReply::NoPickup)),
                     (Some(reference), Ok(QueueReply::AwaitingPickup)),

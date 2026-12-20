@@ -170,7 +170,8 @@ told once with the reason.
 
 - **WHEN** Codex accepts a Message into the queue
 - **THEN** the Worker SHALL reconcile the original offer without submitting the input again
-- **AND** it SHALL withhold the unknown notice while the queue contains the Message or the conversation remains active
+- **AND** the sent list SHALL show that a confirmed queue entry is waiting for the conversation to start reading it
+- **AND** the Worker SHALL withhold the unknown notice while the queue contains the Message or the conversation remains active
 - **AND** a matching start Receipt or conversation history confirms pickup
 
 #### Scenario: The Worker can no longer confirm queued Message pickup

@@ -177,6 +177,7 @@ pub(super) fn steer_was_refused(reply: Option<&Value>, expected: &str) -> bool {
 pub(super) enum QueueReply {
     Accepted,
     AwaitingPickup,
+    Busy,
     FoundInHistory,
     NoPickup,
     Refused,

@@ -906,6 +906,7 @@ cli-message-notice = 窓への通知
 cli-message-delivery-waiting = 待っている
 cli-message-delivery-handed-off = 窓に渡した
 cli-message-delivery-codex-queued = Codex の列に入れました
+cli-message-delivery-codex-awaiting-pickup = 会話が読み始めるのを待っています
 cli-message-delivery-codex-queued-reason = 今の作業が終わると順に読みます
 cli-message-delivery-started = 読み始めた
 cli-message-delivery-unknown = 分からない
