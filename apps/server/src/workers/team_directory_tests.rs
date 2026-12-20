@@ -619,7 +619,7 @@ async fn message_lookup_distinguishes_missing_submission_and_discarded_replies()
     assert_eq!(response.status(), reqwest::StatusCode::BAD_REQUEST);
     let refusal: serde_json::Value = serde_json::from_str(&response.text().await.unwrap()).unwrap();
     assert_eq!(refusal["code"], "failed_precondition");
-    assert_eq!(refusal["message"], "message_outcome_unavailable");
+    assert_eq!(refusal["message"], "message_not_recorded");
 
     // Failed one-shot reads must release the shared proof slot. Use alternating
     // actions and more requests than the production capacity.
