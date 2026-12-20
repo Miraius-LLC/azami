@@ -56,6 +56,18 @@ SHALL identify the necessary existing operation or configuration source.
 - **THEN** setup reports the Worker change pending and identifies the existing steps to apply it
 - **AND** Core continues providing the Worker service while the plugin change is pending
 
+#### Scenario: Restart applies an approved managed Worker plan
+
+- **WHEN** an approved adapter change is pending and the user restarts the managed Worker
+- **THEN** the existing restart flow updates the managed service definition and matching manifest before starting the replacement
+- **AND** status reports applied only after the current delivery child reports the approved effective endpoint or confirms the adapter is absent
+
+#### Scenario: Both endpoints respond while the old Worker is running
+
+- **WHEN** the saved plan has changed but the current child still reports the original endpoint and both endpoints are reachable
+- **THEN** status continues to report pending
+- **AND** a missing or stale report also leaves the change pending
+
 #### Scenario: A plugin endpoint setting is migrated
 
 - **WHEN** migration resolves a saved plan, explicit setting or launch-time override

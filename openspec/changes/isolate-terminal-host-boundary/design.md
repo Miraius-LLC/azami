@@ -255,18 +255,37 @@ nor another wire representation.
 ### Compose observations from independent sources
 
 Keep a single Worker publisher and a single ordering for each Node
-connection. Maintain the latest verified targets per source in the
-existing Worker observation path and publish their current union.
+connection. Assign each public target ID to one evidence source in the
+existing Worker observation path before constructing a snapshot or
+incremental update. Keep published adapter IDs byte for byte. Allocate
+new CLI-owned target IDs from the native launch identity in a distinct
+ID space and check against reserved IDs before publication. A legacy
+ID in that space retains its original owner and is unavailable to a
+new CLI target. Once registered, an ID stays with its evidence source
+across gaps, reconnects and replacement observations. Only that source
+can update or withdraw it. Reject a conflicting claim at the Worker
+without changing the existing record or revision. Retain the assignment
+while a source is temporarily absent. Send at most one record per ID
+to the Server, whose snapshot projection indexes observations by ID.
+
 Local verification can publish its first snapshot even when an
 optional adapter cannot connect. An adapter gap, disconnect or
-replacement immediately withdraws only targets whose evidence depends
-on that adapter and publishes a new snapshot including still-verified
-independent CLI targets. Reconnection adds adapter-backed targets only
-after fresh verification. Ignore observations from a withdrawn source
-or superseded connection incarnation. A Worker generation change
-invalidates both sources and requires revalidation. Use the existing
-observation and Node gate paths, with one publisher and no additional
-RPC or Ledger.
+replacement withdraws only targets sourced from that adapter and
+publishes a snapshot with still-verified independent CLI targets.
+Reconnection adds adapter-backed targets only after fresh verification.
+A Worker generation change invalidates authority from both sources and
+requires revalidation before either can contribute a target. Use the
+existing observation and Node gate paths.
+
+In one mixed-source test, start with an independently verified CLI
+target and a distinct adapter-backed target. Have the adapter claim the
+CLI ID in both a snapshot and an incremental update. Check that the
+outgoing observations retain the original CLI owner and revision, and
+that the adapter cannot seat through the conflicting record. Then
+disconnect the adapter and replay its delayed update and removal.
+Only the adapter's distinct target is withdrawn; the same CLI target
+and revision remain visible and usable. Exercise an unchanged legacy
+adapter ID throughout the sequence.
 
 ### Herdr UI and service integration contracts
 
@@ -452,23 +471,42 @@ inputs differ and preserve the invocation-only scope of an override.
 If resolution is ambiguous or unavailable, keep the working plan and
 report the source to repair. Avoid selecting a guessed endpoint.
 
-When the Worker starts with the approved plan, use that startup to
-apply it. If a Worker is already running, use the existing service
-plan update and status path. Report **applied** only when status
-confirms the running Worker has the approved endpoint or confirms
-that the adapter is absent after removal. Otherwise report
-**pending** separately from registration and skill outcomes. For a
-managed Worker, direct the user to the existing `azami worker restart`
-and `azami worker status` steps. For a foreground Worker, apply at its
-next start under the same invocation settings. Keep the current
-Worker running while an apply is pending. A surviving invocation
-override is visible in the result and must be corrected at its own
-source. Disablement or removal changes only that adapter's plan and
-observations; the Worker service and independent CLI seats remain
-available through an adapter-only departure. If applying the change
-requires a Worker restart, revalidate all sources on its new
-generation. Reuse existing service behavior without an automatic
-restart mechanism.
+Setup saves the approved adapter setting through the existing
+configuration path. When it differs from a running managed Worker,
+report **pending** and direct the user to `azami worker restart`, then
+`azami worker status`. Implement the definition update inside that
+existing restart path in `worker_service.rs` and its systemd branch.
+Under the current service lock, validate the loaded job and saved
+manifest against the old definition, and render the approved plan with
+the change limited to that adapter. Stage the new definition and its
+matching manifest together. After stopping the verified old job,
+replace the pair using existing ownership and safe write helpers, then
+load the updated definition and start the Worker. On Linux reload the
+unit before starting. On macOS unload the old job and bootstrap the
+updated definition. If the update cannot finish, restore the previous
+owned pair or use existing recovery. Start only from a matching pair.
+A plain install reuses the saved plan. A stopped service applies the
+same plan update before its next managed start.
+
+Report **applied** only when the existing authenticated managed Worker
+status identifies the running delivery child and its current
+incarnation, and the child's report matches the approved effective
+endpoint or explicitly confirms that the adapter is absent. Carry that
+outcome from the active child through the existing status exchange.
+Keep a missing, stale or mismatched report **pending**. A saved
+manifest, a process using the same binary, or a reachability probe
+cannot confirm application. Test an old live child using the original
+endpoint while both old and new endpoints are reachable. Status stays
+pending until the replacement child reports the approved endpoint.
+Also test absence after removal.
+
+A foreground Worker applies the setting at its next start under the
+same invocation settings. Confirm from its own runtime observation
+and report pending if confirmation is unavailable. A surviving override
+is visible in the result and must be corrected at its source.
+Disablement or removal changes only that adapter's plan and
+observations. When a restart changes the Worker generation, revalidate
+both adapter-backed and independent sources.
 
 Make `docs/getting-started.md` the CLI path for installation, enrollment,
 Worker setup and a first Task using verified CLI targets. Move
@@ -676,16 +714,24 @@ Start with the recorded Worker enrollment and no Operator credential
 or bearer in the fixture's CLI configuration, environment or process
 tree. The scripted provider runs the actual CLI commands as verified
 descendants of the appropriate foreground launch, without model calls
-or direct RPCs. `LEAD_TARGET` and `REVIEWER_TARGET` are opaque
-selections returned for the two verified
-unseated launches; `TASK_ID` is the Task ID returned by creation.
+or direct RPCs. `azami target list` marks the invoking launch
+in human output as `(current launch)` and its JSON item with
+`is_self: true`. Derive the marker from caller proof for the current
+launch and match it to exactly one current target in the existing
+list response. Leave the marker absent if that match cannot be
+proved. The JSON item's opaque `target_id` is a selection reference
+only. The fixture requires a unique self match in each invocation,
+reads `LEAD_TARGET` and `REVIEWER_TARGET` from those two items and
+passes the reviewer's value to lead. `TASK_ID` is returned by Task
+creation.
 `target list` is the proposed neutral successor described above.
 
 | Process | Command or action |
 | --- | --- |
 | Lead terminal | `azami agent run codex` and keep the verified launch foreground. |
 | Reviewer terminal | `azami agent run codex` and keep the verified launch foreground. |
-| Verified unseated lead descendant | `azami --json target list` and require both eligible vacant targets at current revisions, before the Team exists. |
+| Verified unseated reviewer descendant | `azami --json target list`; take `target_id` from the unique `is_self: true` row and pass it to lead as `REVIEWER_TARGET`. |
+| Verified unseated lead descendant | `azami --json target list`; take `LEAD_TARGET` from its own unique `is_self: true` row and verify the separately supplied `REVIEWER_TARGET` is still listed as eligible and vacant. |
 | Same verified unseated lead descendant | `azami team create first-review --formation formation.toml --seat "lead=lead@${LEAD_TARGET}" --seat "reviewer=reviewer@${REVIEWER_TARGET}"` creates the Team, seats its own launch as coordinator and seats the vacant reviewer through the enrolled creation transaction. |
 | Verified lead descendant | `azami member show --team first-review` and verify the coordinator placement. |
 | Verified reviewer descendant | `azami member show --team first-review` and verify the Member placement. |
@@ -789,9 +835,9 @@ Delivery. Complete all rows and verify the end state before release.
 | --- | --- | --- |
 | 1. Complete the owned-launch extraction | Move the remaining private rendezvous, OS verification and launch registry to the existing native Azami owners. Remove the temporary adapter as its consumers migrate. Once the Delivery prerequisite is in place, this move can proceed alongside Delivery qualification. | Reuse Linux/macOS foreground and managed fixtures and the Windows standard-user foreground/pipe fixture. Check handshake and MCP tools, wrong peer or image, mismatched terminal or logon, PID reuse, dead owner/tool channel, relay cancellation and SQLite/PostgreSQL gate parity. An absent host cannot produce a host-backed launch. |
 | 2. Move Claude observation and hooks | Move Claude-specific observation, clear history, reconnect, native socket resolution and hook verification into the native Worker. Remove the provider-specific public methods once their consumers have moved. Keep the currently shipping CLI and Worker generation behavior while making this move. | Reuse reconnect and Claude attachment fixtures for clear/resume, duplicate or delayed hooks, A-to-B-to-A, compact, ambiguous panes and unknown proof. Check old Member authority invalidation, current-matching delayed Receipt recording once, exact-target guarded submission, typed failures and explicit manual recovery on both applicable backends. |
-| 3. Extract optional integration setup | Move picker presentation, registration, adapter connection settings and the declared skill into the plugin. Keep service planning, supervision and status in core. Remove concrete imports from native modules. | Exercise interactive setup with Herdr available and selected by default, Herdr absent with no plugin stage, and Herdr available but cleared with no registration or skill changes or later plugin guidance. Run `--yes` with Herdr present and absent and compare effects and reported outcomes with the respective interactive defaults. Verify manifest lookup, picker actions, partial registration/skill failures, a previously disabled registration with `--yes`, and targeted enable/disable/remove retries. Check first setup and later changes against saved service settings, explicit configuration and start-time overrides. Check applied versus pending status and the same effective endpoint after migration. Check that the plugin package carries its own skill assets and the core package, skill list and revision inventory exclude them. Verify enable, disable and uninstall of the supplied bundle, including conflicts and retry. Exercise Worker service install, restart and status with no plugin, then verify a saved endpoint keeps its meaning with the plugin enabled. |
+| 3. Extract optional integration setup | Move picker presentation, registration, adapter connection settings and the declared skill into the plugin. Keep service planning, supervision and status in core. Remove concrete imports from native modules. | Exercise interactive setup with Herdr available and selected by default, Herdr absent with no plugin stage, and Herdr available but cleared with no registration or skill changes or later plugin guidance. Run `--yes` with Herdr present and absent and compare effects and reported outcomes with the respective interactive defaults. Verify manifest lookup, picker actions, partial registration/skill failures, a previously disabled registration with `--yes`, and targeted enable/disable/remove retries. Check first setup and later changes against saved service settings, explicit configuration and start-time overrides. Check the approved definition and manifest are installed before starting the replacement; verify pending while the old child is still active with both endpoints reachable, and applied only from the replacement's runtime report. Check the same effective endpoint after migration. Check that the plugin package carries its own skill assets and the core package, skill list and revision inventory exclude them. Verify enable, disable and uninstall of the supplied bundle, including conflicts and retry. Exercise Worker service install, restart and status with no plugin, then verify a saved endpoint keeps its meaning with the plugin enabled. |
 | 4. Migrate user surfaces | Ship the neutral target selector and inventory, diagnostics and config transition in separate small changes. Move Herdr-specific help, docs, defaults, and skill references with each affected surface. | Check both installed command forms during the declared transition, including structured errors and JSON. Verify that already recorded Command IDs still reconcile, effective endpoint migration is explicit, and core setup and the core skills work by themselves. |
-| 5. Enforce the end state | Remove transitional aliases and dependencies once their migration windows close. Require the full content check and the plugin-excluded build at the existing workspace gate. | Run the full no-plugin CLI coordinator and Member workflow with only Worker enrollment. Require the verified unseated lead to create and seat the Team, and the same creation shape from an unverified process to leave no Team or Ledger effect. On one Worker with both sources, fail the adapter's first connect and disconnect and reconnect it after seating; verify that only adapter-backed observations are withdrawn and both sources revalidate after Worker replacement. Run the separate bundled adapter fixtures. Demonstrate that adding a branded identifier or default outside composition fails the check. |
+| 5. Enforce the end state | Remove transitional aliases and dependencies once their migration windows close. Require the full content check and the plugin-excluded build at the existing workspace gate. | Run the full no-plugin CLI coordinator and Member workflow with only Worker enrollment. Require each launch to obtain its own target ID from the CLI marker, the verified unseated lead to create and seat the Team, and the same creation shape from an unverified process to leave no Team or Ledger effect. On one Worker with both sources, fail the adapter's first connect and disconnect and reconnect it after seating; inject a collision with a live CLI target and verify that only the adapter's own target is withdrawn, the CLI revision survives, and both sources revalidate after Worker replacement. Run the separate bundled adapter fixtures. Demonstrate that adding a branded identifier or default outside composition fails the check. |
 
 Move each data producer with its consumer or keep a one-step private
 conversion at composition during migration. Do not add a second source

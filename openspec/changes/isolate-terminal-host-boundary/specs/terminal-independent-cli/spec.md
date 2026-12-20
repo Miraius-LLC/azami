@@ -8,6 +8,13 @@ Tasks and Messages, wait, and submit Results without an installed
 terminal plugin. A Member operation SHALL require current proof of
 the caller and placement.
 
+#### Scenario: A verified launch identifies its own target
+
+- **GIVEN** multiple vacant targets, including targets with identical display labels
+- **WHEN** a verified unseated caller runs the target list command
+- **THEN** only its current launch is marked as the caller's target, with `is_self: true` in JSON
+- **AND** the returned target ID is usable as a selector and grants no authority
+
 #### Scenario: Create a Team and complete a Task through the CLI
 
 - **GIVEN** two verified vacant CLI-owned targets and an enrolled Worker in an environment without a terminal plugin or Operator credential
@@ -73,7 +80,10 @@ register and wire optional adapters.
 ### Requirement: Keep independently verified targets during adapter withdrawal
 
 The Worker SHALL publish an ordered view of current independently
-verified and adapter-backed targets. It SHALL withdraw only targets
+verified and adapter-backed targets. Each published ID SHALL have
+one evidence source at the Worker. Only that source may update or
+withdraw it. Existing adapter IDs SHALL retain their values. The
+Worker SHALL withdraw only targets
 whose evidence depends on an adapter that gaps or disconnects. A
 Worker generation change SHALL invalidate evidence from both sources.
 
@@ -82,6 +92,13 @@ Worker generation change SHALL invalidate evidence from both sources.
 - **WHEN** an optional adapter cannot connect or loses its observation stream
 - **THEN** the Worker publishes its independently verified targets without waiting for that adapter
 - **AND** any previous target that depended on the lost adapter is withdrawn until fresh proof exists
+
+#### Scenario: An adapter claims an independently verified target ID
+
+- **GIVEN** a published CLI-owned target and a distinct target with the adapter's existing public ID
+- **WHEN** the adapter claims the CLI-owned ID and then disconnects
+- **THEN** the Worker rejects the conflicting claim before publication and withdraws only the distinct adapter-backed target
+- **AND** the CLI-owned target and its revision remain current, including after delayed updates or removals from the disconnected adapter
 
 ### Requirement: Present optional plugin installation after core setup
 
