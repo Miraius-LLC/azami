@@ -78,6 +78,9 @@ pub const WORKER_LATE_RECEIPTS_CAPABILITY: &str = "worker.late-receipts";
 pub const WORKER_DELIVERY_OFFERS_CAPABILITY: &str = "worker.delivery-offers";
 /// Ability to submit a whole Message to a pane and return one direct outcome.
 pub const WORKER_DIRECT_DELIVERY_CAPABILITY: &str = "worker.direct-delivery-window-v2";
+/// Ability to check a direct reoffer for evidence without submitting its body.
+pub const WORKER_DIRECT_RECONCILIATION_CAPABILITY: &str =
+    "worker.direct-delivery-read-only-reconciliation";
 /// Ability to submit a fixed seating notice before a conversation is known.
 pub const WORKER_SEATING_NOTICE_CAPABILITY: &str = "worker.seating-notice";
 /// Worker and server can consume an expiring, one-time native input admission.

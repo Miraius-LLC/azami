@@ -254,6 +254,10 @@ impl WorkerConnections {
     pub(in crate::workers) fn send_direct(&self, node_id: &str, generation: &str, offer: Delivery) {
         let mut nodes = self.nodes();
         if let Ok(connection) = current(&mut nodes, node_id, generation)
+            && (!offer.retransmission
+                || connection.capabilities.iter().any(|capability| {
+                    capability == azami_protocol::WORKER_DIRECT_RECONCILIATION_CAPABILITY
+                }))
             && let Some(direct) = &mut connection.direct
             && direct.can_send(
                 &offer.delivery_id,

@@ -2131,6 +2131,7 @@ impl Client {
         let direct = WORKER_DIRECT_DELIVERY_CAPABILITY;
         if self.direct_delivery && capabilities.contains(&WORKER_OBSERVATIONS_CAPABILITY) {
             capabilities.push(direct);
+            capabilities.push(azami_protocol::WORKER_DIRECT_RECONCILIATION_CAPABILITY);
             if self.seating_notices {
                 capabilities.push(azami_protocol::WORKER_SEATING_NOTICE_CAPABILITY);
             }

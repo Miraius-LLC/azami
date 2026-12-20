@@ -521,6 +521,12 @@ struct Attempt {
     codex_unconfirmed: bool,
 }
 
+struct ActiveOffer {
+    window: Arc<DirectWindow>,
+    reference: String,
+    cancelled: Arc<tokio::sync::watch::Sender<bool>>,
+}
+
 enum Event {
     Attempted(Attempt, Result<AttemptOutcome, ClientError>),
     RetryReady(Attempt),
@@ -529,7 +535,7 @@ enum Event {
 #[derive(Default)]
 pub(super) struct DirectDeliveries {
     windows: Arc<DirectWindows>,
-    offers: HashMap<String, (Arc<DirectWindow>, Arc<tokio::sync::watch::Sender<bool>>)>,
+    offers: HashMap<String, ActiveOffer>,
     waiting: HashMap<String, VecDeque<Attempt>>,
     events: JoinSet<Event>,
     heartbeat: Option<tokio::sync::watch::Receiver<bool>>,
@@ -585,20 +591,24 @@ impl DirectDeliveries {
             return;
         }
         if self.waiting_for_codex.remove(&offer.delivery_id).is_none()
-            && self
-                .offers
-                .get(&offer.delivery_id)
-                .is_some_and(|(current, _)| Arc::ptr_eq(current, &window))
+            && self.offers.get(&offer.delivery_id).is_some_and(|current| {
+                Arc::ptr_eq(&current.window, &window)
+                    && (offer.retransmission || current.reference == offer.short_reference)
+            })
         {
             return;
         }
         let (cancelled, _) = tokio::sync::watch::channel(false);
         let cancelled = Arc::new(cancelled);
-        if let Some((_, previous)) = self.offers.insert(
+        if let Some(previous) = self.offers.insert(
             offer.delivery_id.clone(),
-            (window.clone(), Arc::clone(&cancelled)),
+            ActiveOffer {
+                window: window.clone(),
+                reference: offer.short_reference.clone(),
+                cancelled: Arc::clone(&cancelled),
+            },
         ) {
-            previous.send_replace(true);
+            previous.cancelled.send_replace(true);
         }
         let attempt = Attempt {
             offer,
@@ -634,10 +644,10 @@ impl DirectDeliveries {
         if self
             .offers
             .get(&offer.delivery_id)
-            .is_some_and(|(window, _)| window.id == offer.window_id)
-            && let Some((_, cancelled)) = self.offers.remove(&offer.delivery_id)
+            .is_some_and(|current| current.window.id == offer.window_id)
+            && let Some(current) = self.offers.remove(&offer.delivery_id)
         {
-            cancelled.send_replace(true);
+            current.cancelled.send_replace(true);
             self.waiting_for_codex.remove(&offer.delivery_id);
         }
     }
@@ -770,7 +780,7 @@ impl DirectDeliveries {
     fn is_current(&self, attempt: &Attempt) -> bool {
         self.offers
             .get(&attempt.offer.delivery_id)
-            .is_some_and(|(_, cancelled)| Arc::ptr_eq(cancelled, &attempt.cancelled))
+            .is_some_and(|current| Arc::ptr_eq(&current.cancelled, &attempt.cancelled))
     }
 
     fn enqueue<F: Future<Output = Result<AttemptOutcome, ClientError>> + Send + 'static>(
@@ -1467,6 +1477,51 @@ mod tests {
         assert_eq!(received.try_recv().unwrap(), "uncertain");
         assert!(deliveries.events.is_empty());
         assert!(received.try_recv().is_err());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_fresh_conversation_offer_replaces_a_definitively_unsent_retry_in_the_same_window() {
+        let mut deliveries = DirectDeliveries::default();
+        let (attempted, mut attempts) = mpsc::unbounded_channel();
+        let submit = |offer: Delivery, retrying: bool, tracking: DirectTracking| {
+            assert!(!retrying && !tracking.codex_unconfirmed && !offer.retransmission);
+            let outcome = if offer.expected_session_id == "conversation-a" {
+                AttemptOutcome::Retry
+            } else {
+                AttemptOutcome::Complete
+            };
+            attempted
+                .send((offer.expected_session_id, offer.short_reference))
+                .unwrap();
+            std::future::ready(Ok(outcome))
+        };
+        let mut offer = Delivery {
+            delivery_id: "delivery".into(),
+            pane_id: "pane".into(),
+            window_id: Some("same-window".into()),
+            expected_session_id: "conversation-a".into(),
+            short_reference: "aaaaaaaa".into(),
+            ..Default::default()
+        };
+        deliveries.push(offer.clone(), &submit);
+        deliveries.advance(&submit).await.unwrap();
+
+        offer.expected_session_id = "conversation-b".into();
+        offer.short_reference = "bbbbbbbb".into();
+        deliveries.push(offer, &submit);
+        while !deliveries.events.is_empty() {
+            deliveries.advance(&submit).await.unwrap();
+        }
+        assert_eq!(
+            attempts.try_recv().unwrap(),
+            ("conversation-a".into(), "aaaaaaaa".into())
+        );
+        assert_eq!(
+            attempts.try_recv().unwrap(),
+            ("conversation-b".into(), "bbbbbbbb".into())
+        );
+        assert!(attempts.try_recv().is_err());
+        assert!(deliveries.offers.is_empty());
     }
 
     #[tokio::test(start_paused = true)]

@@ -105,6 +105,17 @@ told once with the reason.
 - **AND** a changed observation of the original window or a fresh subscription can trigger another check
 - **AND** if the Codex endpoint is unavailable, its return can trigger another check on the same subscription
 
+#### Scenario: An older Worker connects during replacement
+
+- **WHEN** a Worker supports direct delivery without read-only reconciliation
+- **THEN** the Server SHALL hold reconciliation offers for a capable Worker
+- **AND** the Worker remains eligible for ordinary first offers
+
+#### Scenario: A definitively unsent Message follows a conversation change
+
+- **WHEN** the same window opens another conversation after a definitive pre-input refusal
+- **THEN** a fresh offer for that conversation SHALL replace the older local retry
+
 #### Scenario: A submitted prompt hook is still running
 
 - **WHEN** the delivery has left the queue but has yet to appear in the thread history
