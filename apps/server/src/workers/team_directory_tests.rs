@@ -32,6 +32,10 @@ impl Fixture {
     }
 
     async fn with_database(url: &str) -> Self {
+        Self::with_entry_capacity(url, None).await
+    }
+
+    async fn with_entry_capacity(url: &str, capacity: Option<std::num::NonZeroUsize>) -> Self {
         let storage = Arc::new(Storage::connect(url).await.unwrap());
         storage
             .migrate(azami_storage::MigrationMode::Explicit)
@@ -56,11 +60,14 @@ impl Fixture {
         )
         .await
         .unwrap();
-        let transport = Arc::new(WorkerTransport::new(
-            storage,
-            Duration::from_secs(30),
-            ServerCredentialLifetimes::resolve(None).unwrap(),
-        ));
+        let transport = Arc::new(
+            WorkerTransport::new(
+                storage,
+                Duration::from_secs(30),
+                ServerCredentialLifetimes::resolve(None).unwrap(),
+            )
+            .with_formation_entry_capacity(capacity),
+        );
         transport.connections.connect(
             "node",
             "generation",
@@ -472,7 +479,7 @@ async fn team_directory_foreign_teams_do_not_change_page_counts_or_tokens() {
     }
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn message_lookup_distinguishes_missing_submission_and_discarded_replies() {
     use azami_formation::RunTransition;
     use azami_protocol::{
@@ -490,11 +497,22 @@ async fn message_lookup_distinguishes_missing_submission_and_discarded_replies()
     };
     use sha2::{Digest as _, Sha256};
 
-    let fixture = Fixture::new().await;
+    // Keep the Worker lease clock fixed while loopback and SQLite I/O are pending.
+    let started = tokio::time::Instant::now();
+    let (release_clock, hold_clock) = std::sync::mpsc::channel::<()>();
+    let clock_guard = tokio::task::spawn_blocking(move || {
+        let _ = hold_clock.recv();
+    });
+    const PROOF_CAPACITY: usize = 4;
+    let fixture = Fixture::with_entry_capacity(
+        "sqlite://:memory:",
+        std::num::NonZeroUsize::new(PROOF_CAPACITY),
+    )
+    .await;
     fixture.observe(1, "a").await;
     fixture.seed("a", "owner").await;
-    let prepare = async |intent: Intent<'_>, draft: Option<PrepareTeamMessage>, known: &str| {
-        let response = fixture
+    let prepare_rpc = async |intent: Intent<'_>, draft: Option<PrepareTeamMessage>, known: &str| {
+        fixture
             .rpc("WorkerService/PrepareFormationEntry", "directory-worker")
             .body(
                 encode_proto(&PrepareFormationEntryRequest {
@@ -513,8 +531,16 @@ async fn message_lookup_distinguishes_missing_submission_and_discarded_replies()
             .send()
             .await
             .unwrap()
-            .error_for_status()
-            .unwrap();
+    };
+    let prepare = async |intent: Intent<'_>, draft, known: &str| {
+        let response = prepare_rpc(intent, draft, known).await;
+        let status = response.status();
+        assert!(
+            status.is_success(),
+            "Prepare {:?}: {status}: {}",
+            intent.route(),
+            response.text().await.unwrap()
+        );
         let proof = response.headers()[FORMATION_PREPARATION_HEADER].clone();
         let body: PrepareFormationEntryResponse =
             decode_proto(&response.bytes().await.unwrap()).unwrap();
@@ -632,9 +658,8 @@ async fn message_lookup_distinguishes_missing_submission_and_discarded_replies()
     assert_eq!(refusal["code"], "failed_precondition");
     assert_eq!(refusal["message"], "message_outcome_unavailable");
 
-    // Failed one-shot reads must release the shared proof slot. Use alternating
-    // actions and more requests than the production capacity.
-    for index in 0..1025 {
+    // Either failed read would exhaust the shared proof slots if it leaked proofs.
+    for index in 0..2 * (PROOF_CAPACITY + 1) {
         let (action, reason) = if index % 2 == 0 {
             (
                 Action::Lookup(Box::new(LookupTeamMessage {
@@ -675,6 +700,24 @@ async fn message_lookup_distinguishes_missing_submission_and_discarded_replies()
         };
         assert_eq!(receipt.notice_state, "observation_unavailable");
     }
+
+    // With no heartbeat, the same fixture stops authorizing Message reads
+    // when its Worker lease expires.
+    assert_eq!(tokio::time::Instant::now(), started);
+    tokio::time::advance(fixture.transport.connections.lease_timeout).await;
+    let request = TeamMessageRequest {
+        action: Some(Action::Read(Box::default())),
+        ..Default::default()
+    };
+    let expired = prepare_rpc(Intent::MessageRead(&request), None, "").await;
+    assert_eq!(expired.status(), StatusCode::SERVICE_UNAVAILABLE);
+    let refusal: serde_json::Value = serde_json::from_str(&expired.text().await.unwrap()).unwrap();
+    assert_eq!(
+        refusal["message"],
+        azami_protocol::MEMBER_OBSERVATION_UNAVAILABLE
+    );
+    drop(release_clock);
+    clock_guard.await.unwrap();
 }
 
 #[tokio::test]
