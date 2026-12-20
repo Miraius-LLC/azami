@@ -296,6 +296,7 @@ impl RunLifecycle {
             confirm_connection,
         )
         .await
+        .map(|(event, _)| event)
     }
 
     /// Revalidates the supplied Worker credential in the ledger transaction.
@@ -310,7 +311,8 @@ impl RunLifecycle {
         reason: DeliveryDeferralReason,
         non_submission: Option<DeliveryNonSubmissionReport<'_>>,
         confirm_connection: impl FnOnce() -> Result<(), LedgerError> + Send,
-    ) -> Result<String, DeliveryReceiptError> {
+    ) -> Result<(String, Option<azami_formation::message::MessageEndpoint>), DeliveryReceiptError>
+    {
         if command.command_id.trim().is_empty() || command.delivery.0.trim().is_empty() {
             return Err(DeliveryReceiptError::InvalidCommand);
         }

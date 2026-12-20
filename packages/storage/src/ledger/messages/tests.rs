@@ -740,7 +740,7 @@ async fn a_message_with_unknown_window_input_does_not_block_team_close() {
             .record_direct_message_outcome(
                 &delivery,
                 node,
-                window,
+                (window, None),
                 (ORIGIN, &recipient.digest),
                 direct::DirectMessageOutcome::InputUnknown("The outcome was lost"),
             )
@@ -2604,7 +2604,7 @@ async fn direct_announcement_notifies_each_window_once(storage: &Storage) {
             .record_direct_message_outcome(
                 &waiting[0].delivery_id,
                 NODE,
-                WINDOW,
+                (WINDOW, None),
                 (ORIGIN, &seats[0].digest),
                 DirectMessageOutcome::HandedOff,
             )

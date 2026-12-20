@@ -183,6 +183,20 @@ fn require_retirement_capability(connection: &Connection) -> Result<(), ConnectE
     }
 }
 
+fn unique_seating_window(projection: &ObservationProjection, pane_id: &str) -> Option<String> {
+    let PaneView::Current(pane) = projection.pane(pane_id) else {
+        return None;
+    };
+    let window = pane.observation.window_id.as_ref()?;
+    (projection
+        .panes()
+        .filter(|pane| pane.observation.window_id.as_ref() == Some(window))
+        .take(2)
+        .count()
+        == 1)
+        .then(|| window.clone())
+}
+
 impl WorkerConnections {
     pub(crate) fn new(lease_timeout: Duration) -> Self {
         Self {
@@ -614,6 +628,7 @@ impl WorkerConnections {
         lifecycle: &RunLifecycle,
         reservation: TaskOfferReservation,
         offer: Delivery,
+        wake: impl FnOnce(azami_formation::message::MessageEndpoint),
     ) -> TaskOfferDispatch {
         let TaskOfferReservation {
             destination,
@@ -640,17 +655,19 @@ impl WorkerConnections {
                 .input_observation_pending(&destination.pane_id)
             {
                 DeliveryDeferralReason::ObservationUnavailable
-            } else if node.projection.current_input_binding_revision(
+            } else if let Some(current) = node.projection.current_input_binding_revision(
                 &destination.node_id,
                 &destination.pane_id,
                 &destination.session_id,
-            ) == Some(&revision)
-            {
-                return if permit.send(offer).is_closed() {
-                    TaskOfferDispatch::WorkerConnectionEnded
-                } else {
-                    TaskOfferDispatch::Queued
-                };
+            ) {
+                if current == &revision {
+                    return if permit.send(offer).is_closed() {
+                        TaskOfferDispatch::WorkerConnectionEnded
+                    } else {
+                        TaskOfferDispatch::Queued
+                    };
+                }
+                DeliveryDeferralReason::ObservationUnavailable
             } else {
                 DeliveryDeferralReason::BindingChanged
             }
@@ -664,8 +681,8 @@ impl WorkerConnections {
             }
         };
         match lifecycle
-            .defer_delivery_checked(
-                &destination.node_id,
+            .defer_delivery_with_credential(
+                (&destination.node_id, None),
                 &DeliveryCommand {
                     delivery: &delivery,
                     // The deferred Event is keyed by Delivery, independently of this request ID.
@@ -679,7 +696,12 @@ impl WorkerConnections {
             )
             .await
         {
-            Ok(_) => TaskOfferDispatch::Deferred(reason),
+            Ok((_, recipient)) => {
+                if let Some(recipient) = recipient {
+                    wake(recipient);
+                }
+                TaskOfferDispatch::Deferred(reason)
+            }
             Err(DeliveryReceiptError::Ledger(LedgerError::WorkerDeliveryConnectionExpired)) => {
                 TaskOfferDispatch::WorkerConnectionEnded
             }
@@ -917,6 +939,28 @@ impl WorkerConnections {
         Ok(())
     }
 
+    pub(crate) fn observed_seat_window(
+        &self,
+        binding: &SeatBinding,
+        revision: &str,
+    ) -> Option<String> {
+        self.with_active_projection(&binding.node_id, |_, projection| {
+            if projection
+                .current_input_binding_revision(
+                    &binding.node_id,
+                    &binding.pane_id,
+                    &binding.session_id,
+                )?
+                .opaque_token()
+                != revision
+            {
+                return None;
+            }
+            unique_seating_window(projection, &binding.pane_id)
+        })
+        .flatten()
+    }
+
     pub(super) fn check_rebind(
         &self,
         old: &SeatBinding,
@@ -936,14 +980,11 @@ impl WorkerConnections {
                     .is_some_and(|session| session.session_id != old.session_id),
                 PaneView::Stale(_) => false,
             };
-            let PaneView::Current(pane) = projection.pane(&new.pane_id) else {
-                return None;
-            };
             (old_is_gone
                 && projection
                     .current_input_binding_revision(&new.node_id, &new.pane_id, &new.session_id)
                     .is_some_and(|current| current.opaque_token() == revision))
-            .then(|| pane.observation.window_id.clone())
+            .then(|| unique_seating_window(projection, &new.pane_id))
         })
         .flatten()
         .ok_or(LedgerError::TargetSessionIneligible)

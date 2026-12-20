@@ -51,8 +51,10 @@ of the dispatch queue.
 
 If seating changes immediately after claim, the old window can receive the
 body once and the new seat still receives it.
-When a Report returns to the same window, an old outcome for that window
-can settle the new offer because the body already reached that window.
+An Outcome applies to the exact offer and the seat placement it selected,
+even when a replacement uses the same window. An older Worker can report
+by window alone when that window has only had one offer for the Delivery
+on the connection.
 
 A transient dispatch failure wakes a retry only after failure. The retry
 backs off and ends when dispatch succeeds or the Worker disconnects.
@@ -79,6 +81,26 @@ SQLite 0023. Existing delivery rows keep their Message references and
 outcomes. Historical Reports do not produce new offers at upgrade.
 
 ## Outcomes
+
+Task delivery can remain pending across a Worker reconnect. An explicit
+blocking outcome records one direct coordinator notice keyed by the Task.
+Storage checks and renders Task failure notices from a read snapshot, then
+checks the last Event sequence under the writer before claiming or deleting
+the notice. Pending Task failure notices follow the coordinator in the
+seating transaction, with the former offer invalidated. A Worker replacement
+reconciles an uncertain offer to the same coordinator without another input.
+Temporary observation gaps, Worker downtime, and capacity limits remain
+waiting outcomes.
+
+For a newly recorded placement, the Server can keep the window identity
+from the matching Worker observation. A window mark belongs to the specific
+placement Event. A retried seating command does not mark older placements.
+
+Rebind registers a successor for a Task that was deferred before input
+admission. The existing deferred-delivery scan checks the new placement before
+it offers the successor. Upgrade all Ledger readers to support
+`delivery_rebound_registered` v2 before enabling writes of pre-admission
+successors. The v1 event still requires confirmed non-submission after admission.
 
 - **Handed off**: the native route accepted the whole input, or the terminal
   host wrote and submitted it. A prompt hook can still record that a turn

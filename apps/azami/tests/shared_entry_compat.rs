@@ -7211,6 +7211,11 @@ async fn check_member_rebind(database: Option<&str>) {
     herdr.abort();
     let _ = herdr.await;
     std::fs::remove_file(&fixture.socket).unwrap();
+    std::fs::write(
+        fixture.socket.with_file_name("native-delivery-windows"),
+        b"",
+    )
+    .unwrap();
     let replacement =
         start_fake_herdr_with_reviewer(&fixture.socket, None, "fixture", "review-replacement");
     let (mut worker, mut seats) = start_worker(&fixture, binary, &operator).await;
@@ -7232,6 +7237,11 @@ async fn check_member_rebind(database: Option<&str>) {
     })
     .await
     .unwrap();
+    let successor_window = observations
+        .iter()
+        .find(|view| view.pane.pane_id == SUCCESSOR_PANE)
+        .and_then(|view| view.pane.window_id.clone())
+        .expect("the replacement Worker observes the new seat window");
     for seat in &mut seats {
         let current = observations
             .iter()
@@ -7387,6 +7397,14 @@ async fn check_member_rebind(database: Option<&str>) {
     let restored = successful_member(&fixture, binary, PANE, &inspect, None).await;
     assert_eq!(restored["result"]["restored"]["member_id"], "reviewer");
     assert_eq!(restored["result"]["restored"]["target_id"], SUCCESSOR_PANE);
+    let seats = storage
+        .direct_seats_for_team(&azami_formation::RunId(TEAM.into()))
+        .await
+        .unwrap();
+    assert_eq!(
+        seats["reviewer"].2.as_deref(),
+        Some(successor_window.as_str())
+    );
     assert_eq!(
         restored["result"]["registered_deliveries"][0]["task_id"],
         "task:fixture-non-submission"
@@ -7394,6 +7412,10 @@ async fn check_member_rebind(database: Option<&str>) {
     assert_eq!(
         restored["result"]["registered_deliveries"][0]["state"],
         "input_unconfirmed_at_registration"
+    );
+    assert_eq!(
+        restored["result"]["registered_deliveries"][1]["task_id"],
+        "task:matrix-task"
     );
     assert!(
         restored["result"]["next_commands"][1]
@@ -7412,7 +7434,7 @@ async fn check_member_rebind(database: Option<&str>) {
     );
     assert_eq!(
         restored["result"]["unsent_task_ids"],
-        serde_json::json!(["task:fixture-unresolved", "task:matrix-task"])
+        serde_json::json!(["task:fixture-unresolved"])
     );
     assert!(
         restored["result"]["next_commands"][0]
@@ -7471,7 +7493,7 @@ async fn check_member_rebind(database: Option<&str>) {
     assert!(text.status.success(), "{text:?}");
     let text = String::from_utf8(text.stdout).unwrap();
     assert!(text.contains("立て直した席"));
-    assert!(text.contains("task:matrix-task"));
+    assert!(text.contains("task:fixture-unresolved"));
     assert!(text.contains("azami task list --team "));
     let report = successful_member(&fixture, binary, SUCCESSOR_PANE, WRITE, Some(REPORT)).await;
     assert_eq!(report["result"]["report_id"], "report:matrix-report");
@@ -7502,15 +7524,21 @@ async fn check_member_rebind(database: Option<&str>) {
                 predecessor,
                 destination,
                 delivery,
+                before_admission,
             } => {
-                assert_eq!(
-                    restored["result"]["registered_deliveries"][0]["delivery_id"],
-                    delivery.0
+                assert!(
+                    restored["result"]["registered_deliveries"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|registered| registered["delivery_id"] == delivery.0)
                 );
                 Some((
                     predecessor.0.as_str(),
                     destination.pane_id.as_str(),
                     row.entry.causation_id.as_deref(),
+                    *before_admission,
+                    row.schema_version,
                 ))
             }
             _ => None,
@@ -7518,11 +7546,22 @@ async fn check_member_rebind(database: Option<&str>) {
         .collect::<Vec<_>>();
     assert_eq!(
         rebound,
-        [(
-            "delivery:fixture-non-submission",
-            SUCCESSOR_PANE,
-            Some("member-rebind:fixture-rebind")
-        )]
+        [
+            (
+                "delivery:fixture-non-submission",
+                SUCCESSOR_PANE,
+                Some("member-rebind:fixture-rebind"),
+                false,
+                1
+            ),
+            (
+                "delivery:matrix-task",
+                SUCCESSOR_PANE,
+                Some("member-rebind:fixture-rebind"),
+                true,
+                2
+            ),
+        ]
     );
 
     stop(&mut worker).await;

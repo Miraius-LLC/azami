@@ -72,6 +72,10 @@ pub(crate) fn is_codex_delivery_check(offer: &Delivery) -> bool {
         && offer.message.as_option().is_none()
 }
 
+pub(crate) fn is_task_failure_notice(offer: &Delivery) -> bool {
+    offer.delivery_id.starts_with("non-delivery:task-notice:")
+}
+
 pub(crate) fn validate_received_offer(offer: &Delivery) -> Result<(), OfferRejection> {
     match offer.action.as_known() {
         Some(DeliveryAction::Reconcile) => return Ok(()),
@@ -1035,6 +1039,13 @@ pub mod native_input {
             .as_deref()
             .filter(|id| valid_window_id(id))
             .ok_or(DirectWindowError::MissingOfferIdentity)?;
+        let task_notice_recheck = is_task_failure_notice(offer)
+            && (offer.action.as_known() == Some(azami_client::DeliveryAction::Reconcile)
+                || reconciliation != CodexReconciliation::None);
+        if task_notice_recheck {
+            check_receipt().await?;
+        }
+        let codex_unconfirmed = codex_unconfirmed || task_notice_recheck;
         let verify_window = || verify_direct_window(host, target, expected_window, deadline);
         let unobserved = || {
             if codex_unconfirmed {
@@ -1071,7 +1082,7 @@ pub mod native_input {
         };
         match route {
             NativeRoute::SessionQueue => {
-                let reconcile = reconciliation != CodexReconciliation::None;
+                let reconcile = reconciliation != CodexReconciliation::None || task_notice_recheck;
                 let same_thread = offer.expected_session_id == identity.id
                     || offer.expected_session_id == identity.binding.0;
                 if reconcile && (!same_thread || offer.short_reference.is_empty()) {
@@ -4775,6 +4786,34 @@ done
                 payload["message"]["content"],
                 format!("{CLAUDE_MESSAGE_PREFIX}{text}{CLAUDE_MESSAGE_SUFFIX}")
             );
+
+            offer.delivery_id = "non-delivery:task-notice:task:fixture".into();
+            offer.action = azami_client::DeliveryAction::Reconcile.into();
+            let outcome = try_direct_input(
+                &host,
+                &agents,
+                &offer,
+                &target,
+                text,
+                (
+                    Instant::now() + Duration::from_secs(5),
+                    CodexReconciliation::None,
+                    false,
+                ),
+                (
+                    |_: &str, _| panic!("an uncertain Task notice must not start another input"),
+                    || std::future::ready(Ok(())),
+                ),
+            )
+            .await;
+            assert!(matches!(outcome, DirectInput::CodexRecheckOnReconnect));
+            tokio::select! {
+                biased;
+                _ = listener.accept() => panic!("a retry connected to Claude's input socket"),
+                () = async {} => {}
+            }
+
+            offer.action = azami_client::DeliveryAction::DirectHandOff.into();
 
             offer.window_id = Some("closed-window".into());
             let (outcome, bytes) = tokio::time::timeout(Duration::from_secs(5), async {

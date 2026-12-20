@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::MemberPlacement;
-use azami_formation::ShortReference;
+use azami_formation::{DeliveryRecoveryProof, ShortReference};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -433,8 +433,9 @@ impl Storage {
             {
                 return Err(LedgerError::TargetSessionIneligible);
             }
+            let placement = format!("member-rebind:{}", request.command_id);
             let entry = NewLedgerEvent {
-                event_id: format!("member-rebind:{}", request.command_id),
+                event_id: placement.clone(),
                 occurred_at: request.occurred_at,
                 source_at: None,
                 actor: LedgerActor::default(),
@@ -460,6 +461,16 @@ impl Storage {
             let finalize = async {
                 let window = checked?;
                 authority.confirm_live()?;
+                if let Some(window) = &window {
+                    messages::direct::record_seating_window(
+                        &mut tx,
+                        request.run,
+                        request.member,
+                        &placement,
+                        window,
+                    )
+                    .await?;
+                }
                 messages::direct::record_moved_message_notices(
                     &mut tx,
                     request.run,
@@ -543,10 +554,26 @@ pub(super) async fn append_rebind(
         .seat_binding(request.member)
         .cloned()
         .ok_or(LedgerError::SeatBindingChanged)?;
+    let allow_before_admission = ledger_event_is_active(
+        tx.connection(),
+        GatedEventKind::DeliveryReboundRegistered.name(),
+        UNADMITTED_REBIND_VERSION,
+    )
+    .await?;
     let heads: Vec<_> = run
         .rebind_delivery_heads(request.member)
         .into_iter()
-        .filter(|id| has_exact_non_submission(rows, id, &old.node_id))
+        .filter_map(|id| match run.delivery_recovery_proof(&id) {
+            Some(DeliveryRecoveryProof::BeforeAdmission) if allow_before_admission => {
+                Some((id, true))
+            }
+            Some(DeliveryRecoveryProof::ConfirmedNonSubmission)
+                if has_exact_non_submission(rows, &id, &old.node_id) =>
+            {
+                Some((id, false))
+            }
+            _ => None,
+        })
         .collect();
     let notices = if handoff_notices {
         message_notices::rebind_candidates(tx, run, request.member, &old).await?
@@ -563,7 +590,7 @@ pub(super) async fn append_rebind(
     require_active(tx, GatedEventKind::MemberRebound.name(), version).await?;
     let mut sequences = vec![append(tx.connection(), &entry, Some(actor), None, None).await?];
     if run.occupant(&run.start_facts().definition.coordinator) == Some(request.member) {
-        messages::direct::retarget_waiting_reports(tx, run).await?;
+        messages::direct::retarget_coordinator_deliveries(tx, run).await?;
     }
     if !heads.is_empty() {
         require_active(
@@ -574,7 +601,7 @@ pub(super) async fn append_rebind(
         .await?;
     }
     let mut continued = Vec::new();
-    for predecessor in heads {
+    for (predecessor, before_admission) in heads {
         let id = format!(
             "delivery:rebind-{}",
             hex::encode(Sha256::digest(predecessor.0.as_bytes()))
@@ -598,6 +625,7 @@ pub(super) async fn append_rebind(
                     delivery: DeliveryId(id.clone()),
                     predecessor,
                     destination: request.destination.clone(),
+                    before_admission,
                 },
             },
         };

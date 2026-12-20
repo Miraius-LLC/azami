@@ -270,6 +270,7 @@ async fn report_attempt(
                     outcome: DirectDeliveryOutcome::CodexAwaitingPickup.into(),
                     route: route.into(),
                     window_id: offer.window_id,
+                    direct_offer_reference: offer.direct_offer_reference,
                     ..Default::default()
                 })
                 .await?;
@@ -333,6 +334,7 @@ async fn report_attempt(
                     ..Default::default()
                 })
                 .into(),
+            direct_offer_reference: offer.direct_offer_reference,
             ..Default::default()
         })
         .await?;

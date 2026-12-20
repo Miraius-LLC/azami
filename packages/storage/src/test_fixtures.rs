@@ -104,6 +104,18 @@ pub async fn direct_report_fixture_url() -> String {
     .await
 }
 
+/// Create the Task offer fixture in its own PostgreSQL schema.
+///
+/// # Panics
+/// Panics if the disposable database is missing or the schema cannot be created.
+pub async fn task_offer_fixture_url() -> String {
+    direct_delivery_fixture_url(
+        "azami_task_offer_fixture",
+        "CREATE SCHEMA azami_task_offer_fixture",
+    )
+    .await
+}
+
 async fn direct_delivery_fixture_url(schema: &str, create: &'static str) -> String {
     use sqlx::Connection as _;
 

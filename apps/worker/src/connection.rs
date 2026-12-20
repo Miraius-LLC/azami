@@ -1313,32 +1313,34 @@ async fn receive_for_delivery<
 ) -> Result<Option<Delivery>, ClientError> {
     loop {
         tokio::select! {
-            biased;
-            offer = receive_compatible_offer(subscription) => {
-                match offer? {
-                    Some(offer) if matches!(
-                        offer.action.as_known(),
-                        Some(DeliveryAction::DirectHandOff | DeliveryAction::SeatingNotice)
-                    ) || crate::delivery::is_codex_delivery_check(&offer) => {
-                        if worker.supports_direct_delivery() {
-                            let receipt = replay_directory
-                                .filter(|_| offer.retransmission && !offer.short_reference.is_empty())
-                                .map(|directory| direct::ReceiptProbe::from_replay(
-                                    directory.to_owned(), offer.short_reference.clone(),
-                                ));
-                            direct.push_with_receipt(offer, submit_direct, receipt);
-                        }
-                    }
-                    Some(offer) if offer.action.as_known() == Some(DeliveryAction::WithdrawDirect) => {
-                        if worker.supports_direct_delivery() {
-                            direct.withdraw(&offer);
-                        }
-                    }
-                    other => return Ok(other),
-                }
-            }
-            result = direct.advance(submit_direct) => result?,
-        }
+                   biased;
+                   offer = receive_compatible_offer(subscription) => {
+                       match offer? {
+                           Some(offer) if matches!(
+                               offer.action.as_known(),
+                               Some(DeliveryAction::DirectHandOff | DeliveryAction::SeatingNotice)
+                           ) || crate::delivery::is_codex_delivery_check(&offer)
+        || (offer.action.as_known() == Some(DeliveryAction::Reconcile)
+                               && crate::delivery::is_task_failure_notice(&offer)) => {
+                               if worker.supports_direct_delivery() {
+                                   let receipt = replay_directory
+                                       .filter(|_| offer.retransmission && !offer.short_reference.is_empty())
+                                       .map(|directory| direct::ReceiptProbe::from_replay(
+                                           directory.to_owned(), offer.short_reference.clone(),
+                                       ));
+                                   direct.push_with_receipt(offer, submit_direct, receipt);
+                               }
+                           }
+                           Some(offer) if offer.action.as_known() == Some(DeliveryAction::WithdrawDirect) => {
+                               if worker.supports_direct_delivery() {
+                                   direct.withdraw(&offer);
+                               }
+                           }
+                           other => return Ok(other),
+                       }
+                   }
+                   result = direct.advance(submit_direct) => result?,
+               }
     }
 }
 

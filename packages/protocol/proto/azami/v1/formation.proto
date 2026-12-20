@@ -111,6 +111,8 @@ message ReportDirectDeliveryOutcomeRequest {
   // Identity from the offer whose outcome this request reports.
   optional string window_id = 6;
   CodexDeliveryCheck codex_check = 7;
+  // Echo the reference of the direct offer being acknowledged.
+  optional string direct_offer_reference = 8;
 }
 
 message CodexDeliveryCheck {
@@ -749,6 +751,9 @@ message Delivery {
 
   // Display labels for the fixed first-turn notice. No Task or Message body.
   SeatingNotice seating_notice = 17;
+
+  // Identifies this direct offer, independent of its reusable hook reference.
+  optional string direct_offer_reference = 18;
 }
 
 message SeatingNotice {

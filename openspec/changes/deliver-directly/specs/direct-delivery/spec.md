@@ -74,6 +74,11 @@ recovery rules.
 - **THEN** it withdraws the pending offer from the original Worker
 - **AND** the Worker checks the withdrawal locally before writing input
 
+#### Scenario: An earlier outcome arrives after reseating in the same window
+
+- **WHEN** the seat is rebound to another conversation in the same window and an outcome for the earlier offer arrives
+- **THEN** the earlier outcome does not settle the replacement offer
+
 #### Scenario: An existing seat has no window identity
 
 - **WHEN** a window reports the conversation recorded on the seat
@@ -84,6 +89,19 @@ recovery rules.
 
 An item that was not handed off SHALL stay waiting, and the sender SHALL be
 told once with the reason.
+
+#### Scenario: A recorded Task cannot reach its assignee
+
+- **WHEN** a Task is blocked by a confirmed delivery failure
+- **THEN** the coordinator SHALL receive at most one notice naming the Task, the current reason, and the next action
+- **AND** the Server SHALL skip the notice if the Task is closed or delivery recovers before the claim
+- **AND** temporary capacity, observation, and connection gaps SHALL remain waiting without a failure notice
+
+#### Scenario: Reseating after a Task was deferred before input
+
+- **WHEN** a placement changes and the Ledger proves that a waiting Task was deferred before input admission
+- **THEN** the existing recovery check SHALL verify the new placement before the successor is offered
+- **AND** an uncertain previous input SHALL remain ineligible for automatic resubmission
 
 #### Scenario: The window cannot receive input
 
@@ -123,6 +141,13 @@ told once with the reason.
 - **AND** a rebind to the same verified window leaves the offer without a seat-movement notice
 - **AND** closing the recipient Team records the notice in the closure transaction if the sender belongs to another Team
 - **AND** where input cannot be ruled out, the outcome stays unknown until positive evidence confirms it
+
+#### Scenario: A Task failure notice remains pending during a coordinator change
+
+- **WHEN** the coordinator changes while a Task failure notice is waiting
+- **THEN** the seat change SHALL move the waiting notice and invalidate its former offer
+- **AND** dispatch SHALL suppress the notice if the Task is closed or the failure has been superseded
+- **AND** when the Worker changes and the same notice may already have been submitted, the replacement SHALL check for evidence without submitting it again
 
 #### Scenario: A saved start Receipt is pending when an offer returns
 

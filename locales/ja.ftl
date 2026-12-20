@@ -94,7 +94,7 @@ cli-error-report-input-unreadable = 標準入力から報告本文を読み取�
 cli-error-report-input-encoding = 標準入力の報告本文が正しい UTF-8 ではありません。UTF-8 に変換して報告を送り直してください。
 cli-assigned = Task { $id } を記録しました（command { $command }）。
 cli-task-create-queued = Worker のキューに配送を登録しました。Receipt は Team の状態で確認してください。
-cli-task-create-deferred = 配送の延期を記録しました。{ cli-delivery-reason }。
+cli-task-create-deferred = Task はまだ届いていません。{ cli-delivery-reason }。
 cli-task-create-worker-ended = 配送は未確認です。予約した Worker の接続が終了しました。
 cli-task-create-deferral-unconfirmed = 配送は未確認です。{ cli-delivery-reason }。Server は延期の記録を確認できませんでした。
 cli-task-create-reoffer-unconfirmed = 配送は未確認です。Server は記録済み Task の再提示予約を確認できませんでした。
@@ -614,6 +614,7 @@ cli-run-members-guidance = 観測からTaskの進み具合や停止は判断で�
 cli-run-members-template = 報告確認の共通形（TASK_IDを上の完全なIDに置換）:
 cli-run-members-state-open = 未終了
 cli-delivery-recovery = Task { $task }: Delivery { $delivery }、試行 { $attempt }: { $state ->
+    [pending] 配送はまだ確認できていません
     [waiting] 自動復旧を待っています
     [retrying] 届け直し中です。入力結果はまだ確認できていません
     [recovered] 引き渡しの証拠を記録しました
