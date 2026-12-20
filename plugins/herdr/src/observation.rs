@@ -708,10 +708,7 @@ async fn snapshot(socket: &Path) -> Result<Panes, ContinuityLost> {
         if let Some(namespace) = &namespace
             && let Some(terminal) = observation.window_id.take()
         {
-            let mut digest = Sha256::new();
-            digest.update(namespace);
-            digest.update(terminal.as_bytes());
-            observation.window_id = Some(hex::encode(digest.finalize()));
+            observation.window_id = Some(window_identity(namespace, &terminal));
         } else {
             observation.window_id = None;
         }
@@ -720,6 +717,13 @@ async fn snapshot(socket: &Path) -> Result<Panes, ContinuityLost> {
         }
     }
     Ok(panes)
+}
+
+fn window_identity(namespace: &[u8; 32], terminal: &str) -> String {
+    let mut digest = Sha256::new();
+    digest.update(namespace);
+    digest.update(terminal.as_bytes());
+    hex::encode(digest.finalize())
 }
 
 fn window_namespace(socket: &Path) -> Option<[u8; 32]> {
@@ -747,6 +751,32 @@ pub(crate) async fn window_id_at(
         .map_err(|_| HostUnavailable)?
         .remove(&target.0)
         .and_then(|pane| pane.window_id))
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) async fn fresh_window_at(
+    socket: &Path,
+    target: &TargetId,
+) -> Result<Option<String>, HostUnavailable> {
+    let namespace = window_namespace(socket).ok_or(HostUnavailable)?;
+    let snapshot = read_snapshot(socket).await.map_err(|_| HostUnavailable)?;
+    if window_namespace(socket) != Some(namespace) {
+        return Err(HostUnavailable);
+    }
+    let mut panes = snapshot
+        .panes
+        .into_iter()
+        .filter(|pane| pane.pane_id == target.0);
+    let Some(pane) = panes.next() else {
+        return Ok(None);
+    };
+    if panes.next().is_some() {
+        return Err(HostUnavailable);
+    }
+    Ok(pane
+        .terminal_id
+        .filter(|terminal| !terminal.is_empty() && pane.agent_session.is_none())
+        .map(|terminal| window_identity(&namespace, &terminal)))
 }
 
 async fn read_snapshot(socket: &Path) -> Result<SessionSnapshot, ContinuityLost> {
@@ -1105,6 +1135,101 @@ mod tests {
         let mut payload = serde_json::to_vec(&value).unwrap();
         payload.push(b'\n');
         wire.socket.get_mut().write_all(&payload).await.unwrap();
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[tokio::test]
+    async fn seating_notice_writes_once_only_to_fresh_foreground_codex() {
+        use azami_plugin::{SubmissionOutcome, WorkerProvider, worker::ProviderSettings};
+        use std::num::NonZeroU64;
+
+        for (foreground, terminal, has_session, reply, should_submit) in [
+            ("codex", "original", false, true, true),
+            ("codex", "original", false, false, true),
+            ("zsh", "original", false, true, false),
+            ("codex", "replacement", false, true, false),
+            ("codex", "original", true, true, false),
+        ] {
+            let directory = tempfile::tempdir_in("/tmp").unwrap();
+            let socket = directory.path().join("notice.sock");
+            let listener = UnixListener::bind(&socket).unwrap();
+            let window = window_identity(&window_namespace(&socket).unwrap(), "original");
+            let host = crate::worker::HerdrWorkerProvider::new(socket)
+                .activate(ProviderSettings::new(NonZeroU64::new(1_000).unwrap()))
+                .unwrap();
+            let target = TargetId("pane".into());
+            let notice = "azami: You joined team test.";
+            let serve = async {
+                let mut wire = accept(&listener).await;
+                let request = wire.frame().await.unwrap();
+                assert_eq!(request["method"], "pane.process_info");
+                send(
+                    &mut wire,
+                    json!({
+                        "id": request["id"],
+                        "result": {"type": "pane_process_info", "process_info": {
+                            "pane_id": "pane",
+                            "foreground_processes": [{"name": foreground, "pid": 123}]
+                        }}
+                    }),
+                )
+                .await;
+                if foreground == "codex" {
+                    let mut wire = accept(&listener).await;
+                    let request = wire.frame().await.unwrap();
+                    assert_eq!(request["method"], "session.snapshot");
+                    let session = has_session.then(|| json!({
+                        "agent": "codex", "source": "herdr:codex", "kind": "id", "value": "already-started"
+                    }));
+                    send(&mut wire, json!({
+                        "id": request["id"],
+                        "result": {"type": "session_snapshot", "snapshot": {
+                            "panes": [{
+                                "pane_id": "pane", "terminal_id": terminal, "agent_session": session
+                            }]
+                        }}
+                    })).await;
+                }
+                if should_submit {
+                    let mut wire = accept(&listener).await;
+                    let request = wire.frame().await.unwrap();
+                    assert_eq!(request["method"], "agent.prompt");
+                    assert_eq!(request["params"], json!({"target": "pane", "text": notice}));
+                    if reply {
+                        send(
+                            &mut wire,
+                            json!({
+                                "id": request["id"], "result": {"type": "agent_prompted"}
+                            }),
+                        )
+                        .await;
+                    }
+                }
+            };
+            let (outcome, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+                tokio::join!(
+                    host.submit_seating_notice(
+                        &target,
+                        &window,
+                        notice,
+                        std::time::Instant::now() + Duration::from_secs(2),
+                    ),
+                    serve,
+                )
+            })
+            .await
+            .unwrap();
+            match (should_submit, reply) {
+                (true, true) => assert!(matches!(outcome, SubmissionOutcome::ConfirmedHandoff(_))),
+                (true, false) => assert_eq!(outcome, SubmissionOutcome::Uncertain),
+                (false, _) => assert_eq!(outcome, SubmissionOutcome::Unavailable),
+            }
+            assert!(
+                tokio::time::timeout(Duration::from_millis(10), listener.accept())
+                    .await
+                    .is_err()
+            );
+        }
     }
 
     #[cfg(target_os = "macos")]

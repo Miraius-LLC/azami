@@ -23,9 +23,9 @@ use azami_protocol::azami::v1::{
     FORMATION_SERVICE_START_RUN_SPEC, FORMATION_SERVICE_SUBMIT_REPORT_SPEC,
     ListMemberPanesResponse, MemberPane, Message, ObservationFreshness, PickerSeat, PickerSeating,
     ReadPickerViewRequest, ReadPickerViewResponse, RenameTeamRequest, RenameTeamResponse,
-    ReportKind as WireReportKind, SeatTarget, SeatingChange as WireSeatingChange, StartRunRequest,
-    StartRunResponse, SubmitReportRequest, SubmitReportResponse, TaskCreateDeliveryStatus,
-    WorkerCreateSource, seating_change::Action,
+    ReportKind as WireReportKind, SeatTarget, SeatingChange as WireSeatingChange, SeatingNotice,
+    StartRunRequest, StartRunResponse, SubmitReportRequest, SubmitReportResponse,
+    TaskCreateDeliveryStatus, WorkerCreateSource, seating_change::Action,
 };
 use azami_protocol::start_run_id;
 use azami_storage::LedgerError;
@@ -267,6 +267,7 @@ async fn start_run(
         ),
     };
     let at = now()?;
+    let mut new_seating = false;
     let outcome = if let Some((source, origin, digest, identity)) = worker_create {
         let actor = SeatingActor::EnrolledWorker {
             node_id: identity.node_id.clone(),
@@ -289,6 +290,7 @@ async fn start_run(
                 name,
                 (origin, &digest),
                 async {
+                    new_seating = true;
                     let guard = workers.create_observations.read().await;
                     workers
                         .check_seating_bindings(&plan.targets)
@@ -325,6 +327,7 @@ async fn start_run(
                 name,
                 principal.placement_event(),
                 |_| {
+                    new_seating = true;
                     confirmed
                         .get_or_insert_with(|| workers.check_seating_bindings(&plan.targets))
                         .is_ok()
@@ -333,7 +336,56 @@ async fn start_run(
             .await
             .map_err(|error| seating_ledger_error(error, confirmed))?
     };
+    if new_seating {
+        let run = &outcome.projection;
+        send_seating_notices(
+            workers,
+            run,
+            &request.command_id,
+            run.effective_roles()
+                .filter_map(|role| run.occupant(&role.id)),
+        );
+    }
     Ok(Response::new(start_response(&outcome.projection)?))
+}
+
+fn send_seating_notices<'a>(
+    workers: &WorkerConnections,
+    run: &Run,
+    command: &str,
+    members: impl Iterator<Item = &'a MemberId>,
+) {
+    let coordinator = &run.start_facts().definition.coordinator;
+    for member in members {
+        let (Some(binding), Some(role)) = (run.seat_binding(member), run.member_role(member))
+        else {
+            continue;
+        };
+        if !binding.awaiting_session() {
+            continue;
+        }
+        workers.send_seating_notice(
+            &binding.node_id,
+            Delivery {
+                action: DeliveryAction::SeatingNotice.into(),
+                delivery_id: format!("seating-notice:{command}:{}", member.0),
+                run_id: run.id().0.clone(),
+                member_id: member.0.clone(),
+                pane_id: binding.pane_id.clone(),
+                window_id: binding.window_id.clone(),
+                seating_notice: SeatingNotice {
+                    team_name: run
+                        .name()
+                        .map_or_else(String::new, |name| name.as_str().to_owned()),
+                    role_name: role.0.clone(),
+                    coordinator_name: coordinator.0.clone(),
+                    ..Default::default()
+                }
+                .into(),
+                ..Default::default()
+            },
+        );
+    }
 }
 
 fn worker_create_denied() -> ConnectError {
@@ -1082,8 +1134,10 @@ async fn apply_seating_plan(
         occurred_at: now()?,
     };
     let mut confirmed = None;
+    let mut new_seating = false;
     let confirm_actor = || confirm_role_add_actor(&principal, &context);
     let check = |_: &SeatBinding| {
+        new_seating = true;
         confirmed
             .get_or_insert_with(|| workers.check_seating_bindings(&plan.targets))
             .is_ok()
@@ -1101,6 +1155,16 @@ async fn apply_seating_plan(
         RunCommandError::Ledger(error) => seating_ledger_error(error, confirmed),
         other => command_error(other),
     })?;
+    if new_seating {
+        send_seating_notices(
+            workers,
+            &outcome.projection,
+            &request.command_id,
+            plan.changes
+                .iter()
+                .filter_map(|change| change.placement().map(|(_, member, _)| member)),
+        );
+    }
     if let Ok(transport) = crate::workers_for_member(context.extensions()) {
         futures_util::future::join_all(plan.targets.iter().map(|(binding, _)| {
             transport.push_direct_node(&binding.node_id, Some(&binding.pane_id))

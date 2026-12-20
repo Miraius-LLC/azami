@@ -54,7 +54,7 @@ pub use azami_protocol::azami::v1::{
     ClaimContinuationSeatRequest, ContinuationBinding, claim_continuation_seat_request,
 };
 pub use azami_protocol::azami::v1::{
-    DirectDeliveryOutcome, DirectDeliveryRoute, ReportDirectDeliveryOutcomeRequest,
+    DirectDeliveryOutcome, DirectDeliveryRoute, ReportDirectDeliveryOutcomeRequest, SeatingNotice,
 };
 pub use azami_protocol::azami::v1::{
     MemberStatusObservation, MemberStatusSeat, OpenTaskStatus, RunMemberOverview, RunMemberStatus,
@@ -638,6 +638,7 @@ pub struct Client {
     direct_delivery: bool,
     worker_display_name: Option<String>,
     coordinator_guides: bool,
+    seating_notices: bool,
 }
 
 /// A negotiated, read-only report channel for one verified Member binding.
@@ -1667,6 +1668,7 @@ impl Client {
             direct_delivery: false,
             worker_display_name: None,
             coordinator_guides: false,
+            seating_notices: false,
         })
     }
 
@@ -2007,6 +2009,13 @@ impl Client {
         self
     }
 
+    /// Advertise a terminal provider that can submit a fixed seating notice.
+    #[must_use]
+    pub fn with_seating_notices(mut self) -> Self {
+        self.seating_notices = true;
+        self
+    }
+
     /// Negotiate a generation and report this Worker's resources.
     pub async fn connect_worker(
         &self,
@@ -2104,6 +2113,9 @@ impl Client {
         let direct = WORKER_DIRECT_DELIVERY_CAPABILITY;
         if self.direct_delivery && capabilities.contains(&WORKER_OBSERVATIONS_CAPABILITY) {
             capabilities.push(direct);
+            if self.seating_notices {
+                capabilities.push(azami_protocol::WORKER_SEATING_NOTICE_CAPABILITY);
+            }
         }
         let deadline = deadline_after(self.unary_budget)?;
         let (transport, config, bearer) = self.prepare()?;

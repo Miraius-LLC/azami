@@ -30,6 +30,8 @@ struct Binding {
     pane: String,
     session: String,
     revision: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    window_id: Option<String>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
@@ -182,30 +184,46 @@ fn observations(view: ReadPickerViewResponse) -> Vec<Pane> {
         .into_iter()
         .filter_map(|entry| {
             let pane = entry.pane.as_option()?;
-            let binding = match (pane.session.as_option(), entry.binding_revision) {
-                (Some(session), Some(revision))
-                    if entry.freshness == ObservationFreshness::Current
-                        && !session.session_id.is_empty()
-                        && !revision.is_empty() =>
-                {
+            let usable_revision = entry.binding_revision.filter(|revision| {
+                entry.freshness == ObservationFreshness::Current && !revision.is_empty()
+            });
+            let binding = match (pane.session.as_option(), usable_revision) {
+                (Some(session), Some(revision)) if !session.session_id.is_empty() => {
                     Some(Binding {
                         node: entry.node_id.clone(),
                         pane: pane.pane_id.clone(),
                         session: session.session_id.clone(),
                         revision,
+                        window_id: None,
                     })
+                }
+                (None, Some(revision)) => {
+                    pane.window_id
+                        .as_ref()
+                        .filter(|id| !id.is_empty())
+                        .map(|id| Binding {
+                            node: entry.node_id.clone(),
+                            pane: pane.pane_id.clone(),
+                            session: String::new(),
+                            revision,
+                            window_id: Some(id.clone()),
+                        })
                 }
                 _ => None,
             };
-            let state = if binding.is_some() {
+            let state = if binding
+                .as_ref()
+                .is_some_and(|binding| !binding.session.is_empty())
+            {
                 PaneState::Ready
             } else if entry.freshness == ObservationFreshness::Stale {
                 PaneState::Stale
             } else if entry.freshness == ObservationFreshness::Current
-                && entry
-                    .seating_issue
-                    .as_option()
-                    .is_some_and(|issue| issue.reason == SeatingIssueReason::IdentityPending)
+                && (binding.is_some()
+                    || entry
+                        .seating_issue
+                        .as_option()
+                        .is_some_and(|issue| issue.reason == SeatingIssueReason::IdentityPending))
             {
                 PaneState::Pending
             } else {

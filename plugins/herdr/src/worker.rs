@@ -575,6 +575,67 @@ impl WorkerHost for HerdrWorkerHost {
         // Direct delivery addresses the pane's current agent.
         Box::pin(self.submit_prompt(submission))
     }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn supports_seating_notice(&self) -> bool {
+        true
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn submit_seating_notice<'a>(
+        &'a self,
+        target: &'a azami_plugin::TargetId,
+        window_id: &'a str,
+        notice: &'a str,
+        deadline: Instant,
+    ) -> HostFuture<'a, SubmissionOutcome> {
+        Box::pin(async move {
+            let ready = async {
+                let foreground = crate::observation::foreground_processes(&self.socket, target)
+                    .await
+                    .ok()?;
+                if !matches!(foreground.as_slice(), [agent] if agent.pid != 0 && agent.name == "codex")
+                {
+                    return None;
+                }
+                crate::observation::fresh_window_at(&self.socket, target)
+                    .await
+                    .ok()
+                    .flatten()
+            };
+            if !matches!(
+                tokio::time::timeout_at(deadline.into(), ready).await,
+                Ok(Some(window)) if window == window_id
+            ) {
+                return SubmissionOutcome::Unavailable;
+            }
+            match request_before(
+                &self.socket,
+                deadline,
+                "agent.prompt",
+                json!({"target": target.0, "text": notice}),
+            )
+            .await
+            {
+                Ok(reply) if reply["result"]["type"] == "agent_prompted" => handed_off(),
+                Ok(reply)
+                    if matches!(
+                        reply["error"]["code"].as_str(),
+                        Some(
+                            "agent_not_found"
+                                | "agent_not_ready"
+                                | "agent_blocked"
+                                | "empty_agent_prompt"
+                        )
+                    ) =>
+                {
+                    no_input(NonSubmissionReason::RejectedBeforeInput)
+                }
+                Ok(_) => SubmissionOutcome::Uncertain,
+                Err(outcome) => outcome,
+            }
+        })
+    }
 }
 
 #[cfg(target_os = "linux")]

@@ -155,8 +155,9 @@ for member in lead reviewer; do
 done
 ```
 
-Follow any Codex hook trust prompts. Give each agent one short turn, such as
-“Reply ready”, so Herdr can report its session identity.
+Follow any Codex hook trust prompts. Give the lead one short turn, such as
+“Reply ready”, so Herdr can report the conversation that authorizes Team
+creation. The reviewer can stay at its first prompt.
 
 <a id="start-a-formation-run"></a>
 
@@ -167,6 +168,12 @@ From the unseated `lead` pane, open the
 Use the `formation.toml` in that pane's working directory, name the Team
 `first-review`, assign `lead` and `reviewer` to their matching Roles, and
 review and confirm.
+
+Azami sends one short seating notice to a fresh Codex window through Herdr.
+Tasks and Messages wait for the window's first conversation and then use native
+delivery. Herdr cannot read an unsent draft, so the notice may be submitted
+together with text already in the input field. If the window cannot receive the
+notice, starting a conversation there lets Azami attach it to the seat.
 
 To create the same Team from the CLI, ask the agent in the `lead` pane to
 run the following command there. The saved Worker enrollment supplies

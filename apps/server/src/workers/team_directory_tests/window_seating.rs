@@ -2,8 +2,9 @@ use super::*;
 use azami_formation::{DeliveryId, RunTransition};
 use azami_protocol::{
     FORMATION_PREPARATION_HEADER, WORKER_DIRECT_DELIVERY_CAPABILITY,
+    WORKER_SEATING_NOTICE_CAPABILITY,
     azami::v1::{
-        ApplySeatingPlanRequest, CreateAssignmentRequest, CreateAssignmentResponse,
+        ApplySeatingPlanRequest, CreateAssignmentRequest, CreateAssignmentResponse, DeliveryAction,
         DeliveryDeferralReason as WireDeferralReason, ExecuteFormationEntryRequest,
         ExecuteFormationEntryResponse, ObservationContinuityLost, ObservationContinuityReason,
         PrepareFormationEntryRequest, PrepareFormationEntryResponse, PrepareTeamMessage, SeatAdd,
@@ -50,18 +51,37 @@ async fn exercise(url: &str, arrival: Arrival) {
     const FORMATION: &str = "version = 1\nid = 'team'\ncoordinator = 'lead'\n[[roles]]\nid = 'lead'\n[[roles]]\nid = 'reader'\n[[roles]]\nid = 'reviewer'\n[[roles]]\nid = 'tester'\n";
     let fixture = Fixture::with_database(url).await;
     let connections = &fixture.transport.connections;
+    let with_seating_notices = arrival == Arrival::Immediate;
     connections.connect(
         "node",
         "fresh",
         WorkerResources::default(),
-        vec![
-            WORKER_OBSERVATIONS_CAPABILITY.into(),
-            WORKER_DIRECT_DELIVERY_CAPABILITY.into(),
-            WORKER_DELIVERY_OFFERS_CAPABILITY.into(),
-            WORKER_DELIVERY_INPUT_CAPABILITY.into(),
-        ],
+        [
+            WORKER_OBSERVATIONS_CAPABILITY,
+            WORKER_DIRECT_DELIVERY_CAPABILITY,
+            WORKER_DELIVERY_OFFERS_CAPABILITY,
+            WORKER_DELIVERY_INPUT_CAPABILITY,
+        ]
+        .into_iter()
+        .chain(with_seating_notices.then_some(WORKER_SEATING_NOTICE_CAPABILITY))
+        .map(str::to_owned)
+        .collect(),
     );
     let mut subscription = connections.subscribe("node", "fresh").unwrap();
+    let expect_notice = |offer: Delivery, pane: &str, role: &str| {
+        assert_eq!(offer.action.as_known(), Some(DeliveryAction::SeatingNotice));
+        assert_eq!(offer.pane_id, pane);
+        assert_eq!(
+            offer.window_id.as_deref(),
+            Some(format!("w-{pane}").as_str())
+        );
+        assert!(offer.message.as_option().is_none());
+        assert!(offer.expected_session_id.is_empty());
+        let notice = offer.seating_notice.into_option().unwrap();
+        assert_eq!(notice.team_name, "window-first");
+        assert_eq!(notice.role_name, role);
+        assert_eq!(notice.coordinator_name, "lead");
+    };
     let pane = |pane: &str, window: &str, session: Option<&str>| ObservedPane {
         pane_id: pane.into(),
         window_id: Some(window.into()),
@@ -164,6 +184,32 @@ async fn exercise(url: &str, arrival: Arrival) {
         .unwrap();
     let created: StartRunResponse = decode_proto(&response.bytes().await.unwrap()).unwrap();
     let run = RunId(created.run_id);
+    if with_seating_notices {
+        expect_notice(
+            tokio::time::timeout(
+                Duration::from_secs(1),
+                futures_util::StreamExt::next(&mut subscription),
+            )
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap(),
+            "reader",
+            "reader",
+        );
+    }
+    create("window-first-team", "window-first")
+        .await
+        .error_for_status()
+        .unwrap();
+    assert!(
+        tokio::time::timeout(
+            Duration::from_millis(20),
+            futures_util::StreamExt::next(&mut subscription)
+        )
+        .await
+        .is_err()
+    );
     assert!(
         !create("duplicate-window-team", "duplicate-window")
             .await
@@ -234,6 +280,20 @@ async fn exercise(url: &str, arrival: Arrival) {
         .await
         .error_for_status()
         .unwrap();
+    if with_seating_notices {
+        expect_notice(
+            tokio::time::timeout(
+                Duration::from_secs(1),
+                futures_util::StreamExt::next(&mut subscription),
+            )
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap(),
+            "reviewer",
+            "reviewer",
+        );
+    }
     assert!(
         read()
             .await

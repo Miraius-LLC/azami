@@ -76,6 +76,7 @@ impl Enrolled {
                     pane_id: seat.binding.pane,
                     session_id: seat.binding.session,
                     binding_revision: seat.binding.revision,
+                    window_id: seat.binding.window_id,
                     ..Default::default()
                 }
                 .into(),

@@ -231,6 +231,22 @@ fn stale_unavailable_and_pending_panes_cannot_hold_roles() {
     assert_eq!(popup.draft.review().unwrap_err(), DraftError::Coordinator);
 }
 
+#[test]
+fn the_picker_keeps_the_window_identity_for_a_pending_seat() {
+    let mut pending = pane("Fresh", ObservationFreshness::Current, None);
+    pending.pane.get_or_insert_default().window_id = Some("window".into());
+    pending.binding_revision = Some("window-revision".into());
+    let panes = observations(ReadPickerViewResponse {
+        panes: vec![pending],
+        ..Default::default()
+    });
+    assert!(matches!(panes[0].state, PaneState::Pending));
+    let binding = panes[0].binding.as_ref().unwrap();
+    assert_eq!(binding.window_id.as_deref(), Some("window"));
+    assert!(binding.session.is_empty());
+    assert_eq!(binding.revision, "window-revision");
+}
+
 #[tokio::test]
 async fn the_popup_uses_the_braille_mark_only_when_there_is_room() {
     let mut popup = popup();

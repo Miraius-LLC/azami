@@ -657,6 +657,8 @@ enum DeliveryAction {
   // Submit the whole body to pane_id and report one direct outcome.
   // The current conversation in the pane receives it. No Bind or Begin is needed.
   DELIVERY_ACTION_DIRECT_HAND_OFF = 5;
+  // Submit only the fixed seating notice to a verified window without a conversation.
+  DELIVERY_ACTION_SEATING_NOTICE = 6;
 }
 
 // A server-managed handoff of an Assignment Message to an existing pane.
@@ -701,6 +703,15 @@ message Delivery {
 
   // Required for direct handoff. The Worker checks the live window before input.
   optional string window_id = 15;
+
+  // Display labels for the fixed first-turn notice. No Task or Message body.
+  SeatingNotice seating_notice = 16;
+}
+
+message SeatingNotice {
+  string team_name = 1;
+  string role_name = 2;
+  string coordinator_name = 3;
 }
 
 // Historical offers default to work. Unknown purposes never authorize input.

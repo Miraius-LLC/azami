@@ -47,6 +47,32 @@ impl Connection {
 }
 
 impl WorkerConnections {
+    pub(crate) fn send_seating_notice(&self, node_id: &str, offer: Delivery) {
+        let nodes = self.nodes();
+        let Some(node) = nodes.get(node_id) else {
+            return;
+        };
+        let Some(connection) = node.connection.as_ref().filter(|connection| {
+            connection.is_live(Instant::now())
+                && connection
+                    .capabilities
+                    .iter()
+                    .any(|cap| cap == azami_protocol::WORKER_SEATING_NOTICE_CAPABILITY)
+        }) else {
+            return;
+        };
+        let Some(direct) = &connection.direct else {
+            return;
+        };
+        if matches!(node.projection.pane(&offer.pane_id), PaneView::Current(pane)
+            if pane.observation.window_id == offer.window_id && pane.observation.session.is_none())
+        {
+            // The original seating commit is the single opportunity to send
+            // this notice. It is never added to the direct delivery retry set.
+            let _ = direct.sender.send(offer);
+        }
+    }
+
     pub(in crate::workers) fn uses_legacy_message_notice(&self, node: &str) -> bool {
         self.nodes()
             .get(node)

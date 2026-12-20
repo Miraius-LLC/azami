@@ -450,6 +450,9 @@ async fn run_connections(
     };
 
     let direct_windows = Arc::new(direct::DirectWindows::default());
+    let seating_notices = host
+        .as_deref()
+        .is_some_and(WorkerHost::supports_seating_notice);
     loop {
         let mut lifecycle_loss = false;
         let attempt = async {
@@ -465,6 +468,11 @@ async fn run_connections(
                 let client = client.clone().with_coordinator_guides();
                 let client = if cfg!(unix) && reports_observations {
                     client.with_direct_delivery()
+                } else {
+                    client
+                };
+                let client = if seating_notices {
+                    client.with_seating_notices()
                 } else {
                     client
                 };
@@ -1296,7 +1304,10 @@ async fn receive_for_delivery<
             result = direct.advance(submit_direct) => result?,
             offer = receive_compatible_offer(subscription) => {
                 match offer? {
-                    Some(offer) if offer.action.as_known() == Some(DeliveryAction::DirectHandOff) => {
+                    Some(offer) if matches!(
+                        offer.action.as_known(),
+                        Some(DeliveryAction::DirectHandOff | DeliveryAction::SeatingNotice)
+                    ) => {
                         if worker.supports_direct_delivery() {
                             direct.push(offer, submit_direct);
                         }

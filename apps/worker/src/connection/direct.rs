@@ -9,8 +9,8 @@ use std::{
 
 use azami_agent_runtime::AgentCatalog;
 use azami_client::{
-    ClientError, ConnectedWorker, Delivery, DirectDeliveryOutcome, DirectDeliveryRoute,
-    DirectStart, ReportDirectDeliveryOutcomeRequest,
+    ClientError, ConnectedWorker, Delivery, DeliveryAction, DirectDeliveryOutcome,
+    DirectDeliveryRoute, DirectStart, ReportDirectDeliveryOutcomeRequest, SeatingNotice,
 };
 use azami_plugin::{SessionId, Submission, SubmissionOutcome, TargetId, WorkerHost};
 use tokio::{task::JoinSet, time::sleep};
@@ -81,6 +81,12 @@ pub(super) async fn submit(
     retrying: bool,
     tracking: DirectTracking,
 ) -> Result<AttemptOutcome, ClientError> {
+    if offer.action.as_known() == Some(DeliveryAction::SeatingNotice) {
+        if let Some((host, _)) = input {
+            submit_seating_notice(host, &offer).await;
+        }
+        return Ok(AttemptOutcome::Complete);
+    }
     let started = tracking.started;
     let (route, outcome) = if let Some(route) = started.route() {
         (route, Ok(()))
@@ -142,6 +148,66 @@ pub(super) async fn submit(
         })
         .await?;
     Ok(disposition)
+}
+
+fn seating_notice_text(notice: &SeatingNotice) -> String {
+    fn label(value: &str) -> Option<&str> {
+        (!value.is_empty()
+            && value.len() <= 63
+            && value
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-'))
+        .then_some(value)
+    }
+
+    let mut body = String::from("azami: You joined a team.");
+    if let Some(team) = label(&notice.team_name) {
+        body = format!("azami: You joined team {team}.");
+    }
+    if let Some(role) = label(&notice.role_name) {
+        body.push_str(&format!(" Your role is {role}."));
+    }
+    if let Some(coordinator) = label(&notice.coordinator_name) {
+        body.push_str(&format!(" The coordinator is {coordinator}."));
+    }
+    body.push_str(" Wait for work. No reply needed.");
+    body
+}
+
+async fn submit_seating_notice(host: &dyn WorkerHost, offer: &Delivery) {
+    let (Some(notice), Some(window)) =
+        (offer.seating_notice.as_option(), offer.window_id.as_deref())
+    else {
+        return;
+    };
+    let target = TargetId(offer.pane_id.clone());
+    let text = seating_notice_text(notice);
+    let outcome = host
+        .submit_seating_notice(
+            &target,
+            window,
+            &text,
+            Instant::now()
+                + Duration::from_millis(azami_config::DEFAULT_DELIVERY_DEADLINE_MS.get()),
+        )
+        .await;
+    let outcome = match outcome {
+        SubmissionOutcome::ConfirmedHandoff(_) => "handed_off",
+        SubmissionOutcome::Uncertain => "unconfirmed",
+        _ => "not_handed_off",
+    };
+    emit(
+        Priority::Routine,
+        format_args!(
+            "{}",
+            serde_json::json!({
+                "event": "seating_notice_attempt",
+                "delivery_id": offer.delivery_id,
+                "route": "terminal",
+                "outcome": outcome,
+            })
+        ),
+    );
 }
 
 async fn submit_body(
@@ -508,6 +574,28 @@ mod tests {
     use tokio::sync::{Notify, mpsc};
 
     use super::*;
+
+    #[test]
+    fn seating_notice_contains_only_safe_labels_and_one_line() {
+        assert_eq!(
+            seating_notice_text(&SeatingNotice {
+                team_name: "fixture-team".into(),
+                role_name: "Verify".into(),
+                coordinator_name: "Lead".into(),
+                ..Default::default()
+            }),
+            "azami: You joined team fixture-team. Your role is Verify. The coordinator is Lead. Wait for work. No reply needed.",
+        );
+        assert_eq!(
+            seating_notice_text(&SeatingNotice {
+                team_name: "unsafe name".into(),
+                role_name: "unsafe\nrole".into(),
+                coordinator_name: "unsafe#name".into(),
+                ..Default::default()
+            }),
+            "azami: You joined a team. Wait for work. No reply needed.",
+        );
+    }
 
     #[cfg(unix)]
     #[tokio::test]
