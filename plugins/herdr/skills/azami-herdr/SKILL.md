@@ -11,10 +11,9 @@ disable-model-invocation: true
 - Run `azami member show` in the intended pane to confirm its active seat.
   Check the Team and Member before acting. A pane label selects a target and
   does not establish your identity.
-- To create a Team through the picker, open it from the intended source pane.
-  Select the Formation and check the Team name and each Role's target before
-  confirming. If the intended pane is missing or ambiguous, check the Worker
-  connection and the current conversation before retrying.
+- Open the picker from the intended source pane with `herdr plugin action invoke azami.open`, then leave review and confirmation to the person using the screen.
+- If the intended pane is missing or ambiguous, check the Worker connection
+  and the current conversation before retrying.
 - Use Azami Tasks and Messages to reach other agents. Use Herdr pane controls
   for navigation and inspection. Send agent instructions through Azami.
 - After a conversation change or pane replacement, verify the acting seat

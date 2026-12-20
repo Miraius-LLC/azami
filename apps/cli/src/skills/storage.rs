@@ -30,8 +30,9 @@ struct CodexSkills {
     config: Vec<CodexSkillRule>,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Notice {
+/// A destination or outcome reported while applying a skill bundle.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Notice {
     Target,
     Retained,
     IgnoredCodexConfig,
@@ -84,8 +85,9 @@ struct Manifest {
     revision: String,
     files: BTreeMap<String, String>,
 }
+/// The resulting state of a skill at one agent's installation path.
 #[derive(Serialize)]
-pub(super) struct Entry {
+pub struct Entry {
     pub agent: Agent,
     pub skill: String,
     pub path: PathBuf,

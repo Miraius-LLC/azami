@@ -1153,3 +1153,60 @@ fn declared_bundle_rejects_collisions_and_retries_after_the_conflict_is_resolved
     apply_declared(&context, uninstall(), &second).unwrap();
     assert!(!path.exists());
 }
+
+#[test]
+fn declared_install_api_reports_a_skipped_codex_only_destination() {
+    const CHILD: &str = "AZAMI_TEST_DECLARED_INSTALL_CODEX_ONLY";
+    if std::env::var_os(CHILD).is_some() {
+        let home = PathBuf::from(std::env::var_os("HOME").unwrap());
+        let mut notices = Vec::new();
+        let installed = declared("fixture")
+            .install(None, |agent, path, notice| {
+                notices.push((agent, path.to_owned(), notice));
+            })
+            .unwrap();
+        assert!(installed.is_empty());
+        assert_eq!(
+            notices,
+            vec![(
+                Agent::Codex,
+                home.join(".codex/config.toml"),
+                Notice::SkippedCodexSkill {
+                    skill: DECLARED_NAME,
+                    line: 3,
+                },
+            )],
+        );
+        assert!(!home.join(".agents/skills").exists());
+        assert!(!home.join(".claude/skills").exists());
+        return;
+    }
+
+    let (_temp, context) = fixture();
+    fs::create_dir(&context.codex_home).unwrap();
+    fs::write(
+        context.codex_home.join("config.toml"),
+        format!("[[skills.config]]\nname = '{DECLARED_NAME}'\nenabled = false\n"),
+    )
+    .unwrap();
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "skills::tests::declared_install_api_reports_a_skipped_codex_only_destination",
+            "--nocapture",
+        ])
+        .current_dir(&context.cwd)
+        .env(CHILD, "1")
+        .env("HOME", context.home.canonicalize().unwrap())
+        .env_remove("PATH")
+        .env_remove("CODEX_HOME")
+        .env_remove("CLAUDE_CONFIG_DIR")
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success() && stdout.contains("1 passed"),
+        "{stdout}\n{}",
+        String::from_utf8_lossy(&output.stderr),
+    );
+}

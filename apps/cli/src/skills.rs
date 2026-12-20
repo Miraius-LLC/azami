@@ -10,8 +10,9 @@ use sha2::{Digest, Sha256};
 use std::{
     env,
     io::{self, Write},
-    path::PathBuf,
+    path::{Path, PathBuf},
 };
+pub use storage::{Entry, Notice};
 use thiserror::Error;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum, Serialize, serde::Deserialize)]
@@ -120,30 +121,36 @@ impl Bundle {
 
     /// Install this contribution for a selected agent or detected agents.
     ///
+    /// Returns the resulting entries and reports destinations skipped by
+    /// agent preferences through `notice`. All destinations may be skipped.
+    ///
     /// # Errors
     /// Returns the existing installer error if the contribution cannot be installed.
-    pub fn install(&self, agent: Option<Agent>) -> Result<(), SkillsError> {
-        storage::Context::environment(agent)?
-            .run_bundles(
-                SkillsCommand::Install { agent },
-                std::slice::from_ref(self),
-                |_, _, _| {},
-            )
-            .map(|_| ())
+    pub fn install(
+        &self,
+        agent: Option<Agent>,
+        notice: impl FnMut(Agent, &Path, Notice),
+    ) -> Result<Vec<Entry>, SkillsError> {
+        storage::Context::environment(agent)?.run_bundles(
+            SkillsCommand::Install { agent },
+            std::slice::from_ref(self),
+            notice,
+        )
     }
 
-    /// Remove unchanged installations of this contribution.
+    /// Remove unchanged installations of this contribution and report retained paths.
     ///
     /// # Errors
     /// Returns the existing installer error if an owned destination cannot be removed.
-    pub fn uninstall(&self) -> Result<(), SkillsError> {
-        storage::Context::environment(None)?
-            .run_bundles(
-                SkillsCommand::Uninstall { agent: None },
-                std::slice::from_ref(self),
-                |_, _, _| {},
-            )
-            .map(|_| ())
+    pub fn uninstall(
+        &self,
+        notice: impl FnMut(Agent, &Path, Notice),
+    ) -> Result<Vec<Entry>, SkillsError> {
+        storage::Context::environment(None)?.run_bundles(
+            SkillsCommand::Uninstall { agent: None },
+            std::slice::from_ref(self),
+            notice,
+        )
     }
 
     fn backup_prefix(&self, agent: Agent) -> String {
