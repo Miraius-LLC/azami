@@ -6,7 +6,7 @@ mod observation;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod picker;
 #[cfg(windows)]
-pub mod windows_owned;
+pub mod windows_foreground;
 #[cfg(unix)]
 mod worker;
 

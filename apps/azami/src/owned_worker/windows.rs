@@ -200,43 +200,44 @@ use azami_plugin::{
     worker::{
         ContinuityLost, HostFuture, ObservationChange, ObservationSnapshot,
         ObservationSubscription, ObservationUpdates, OwnedLaunch, PaneObservation, Submission,
-        SubmissionOutcome, WorkerHost,
+        SubmissionOutcome, WindowsForeground, WorkerHost,
     },
 };
-use serde::Deserialize;
 use tokio::{
-    io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader},
+    io::{AsyncReadExt as _, AsyncWriteExt as _},
     sync::watch,
     time::{Instant, sleep, sleep_until, timeout, timeout_at},
 };
 
+type ForegroundQuery =
+    fn(OwnedPipe, TargetId) -> HostFuture<'static, io::Result<WindowsForeground>>;
 type Panes = BTreeMap<String, OwnedLaunch>;
 const CHECK_BUDGET: Duration = Duration::from_millis(500);
-// Herdr can return its cached shell-only process snapshot for this long.
-const HERDR_FOREGROUND_CACHE_INTERVAL: Duration = Duration::from_millis(250);
+// The bundled terminal can return a cached shell-only process snapshot for this long.
+const FOREGROUND_CACHE_INTERVAL: Duration = Duration::from_millis(250);
 
 /// A foreground Windows provider that reports verified owned launches only.
-pub struct WindowsOwnedHost {
-    herdr: PathBuf,
-    herdr_image: (u64, u64),
+pub(crate) struct WindowsOwnedHost {
+    terminal: PathBuf,
+    terminal_image: (u64, u64),
+    foreground: ForegroundQuery,
     azami_image: (u64, u64),
     panes: watch::Sender<Panes>,
     used: Mutex<BTreeMap<u32, u64>>,
 }
 
 impl WindowsOwnedHost {
-    /// Keep the configured Herdr image as the identity expected on its pipe.
-    pub fn new(socket: &Path, executable: &Path) -> io::Result<Self> {
-        let name = socket.to_str().ok_or_else(denied)?;
-        let herdr = if socket.is_absolute() && !name.starts_with(r"\\") {
-            PathBuf::from(format!(r"\\.\pipe\{name}"))
-        } else {
-            local_pipe(socket)?;
-            socket.to_owned()
-        };
+    /// Keep the configured terminal image as the identity expected on its pipe.
+    pub(crate) fn new(
+        socket: &Path,
+        executable: &Path,
+        foreground: ForegroundQuery,
+    ) -> io::Result<Self> {
+        local_pipe(socket)?;
         Ok(Self {
-            herdr,
-            herdr_image: image(executable)?,
+            terminal: socket.to_owned(),
+            terminal_image: image(executable)?,
+            foreground,
             azami_image: image(&std::env::current_exe()?)?,
             panes: watch::Sender::default(),
             used: Mutex::default(),
@@ -244,7 +245,7 @@ impl WindowsOwnedHost {
     }
 
     /// Verify each peer before processing any claimed launch data.
-    pub fn verify_azami(&self, stream: &OwnedPipe) -> io::Result<Process> {
+    pub(super) fn verify_azami(&self, stream: &OwnedPipe) -> io::Result<Process> {
         let peer = Process::peer(stream)?;
         if peer.image()? != self.azami_image {
             return Err(denied());
@@ -253,7 +254,7 @@ impl WindowsOwnedHost {
     }
 
     /// Publish while the verified pane, owner, tool and process chain all hold.
-    pub async fn track_owned_codex<F>(
+    pub(super) async fn track_owned_codex<F>(
         &self,
         pane: &TargetId,
         launch: OwnedLaunch,
@@ -268,9 +269,10 @@ impl WindowsOwnedHost {
         let deadline = Instant::now() + CHECK_BUDGET;
         let verifier = OwnedLaunchVerifier(Arc::new(Ownership {
             pane: pane.clone(),
-            herdr: self.herdr.clone(),
-            herdr_image: self.herdr_image,
-            herdr_generation: OnceLock::new(),
+            terminal: self.terminal.clone(),
+            terminal_image: self.terminal_image,
+            foreground: self.foreground,
+            terminal_generation: OnceLock::new(),
             azami_image: self.azami_image,
             provider_image: provider.1,
             owner: self.verify_azami(&owner)?,
@@ -332,13 +334,14 @@ impl WindowsOwnedHost {
 }
 
 #[derive(Clone)]
-pub struct OwnedLaunchVerifier(Arc<Ownership>);
+pub(super) struct OwnedLaunchVerifier(Arc<Ownership>);
 
 struct Ownership {
     pane: TargetId,
-    herdr: PathBuf,
-    herdr_image: (u64, u64),
-    herdr_generation: OnceLock<(u32, u64)>,
+    terminal: PathBuf,
+    terminal_image: (u64, u64),
+    foreground: ForegroundQuery,
+    terminal_generation: OnceLock<(u32, u64)>,
     azami_image: (u64, u64),
     provider_image: (u64, u64),
     owner: Process,
@@ -347,7 +350,7 @@ struct Ownership {
 }
 
 impl OwnedLaunchVerifier {
-    pub async fn verify(&self) -> bool {
+    pub(super) async fn verify(&self) -> bool {
         timeout(CHECK_BUDGET, self.0.verify())
             .await
             .is_ok_and(|result| matches!(result, Ok(ForegroundEvidence::Provider)))
@@ -371,7 +374,7 @@ where
         check_deadline(deadline)?;
         match initial {
             ForegroundEvidence::Provider => return Ok(()),
-            ForegroundEvidence::ShellOnly => sleep(HERDR_FOREGROUND_CACHE_INTERVAL).await,
+            ForegroundEvidence::ShellOnly => sleep(FOREGROUND_CACHE_INTERVAL).await,
             ForegroundEvidence::Other => return Err(denied()),
         }
         check_deadline(deadline)?;
@@ -385,31 +388,6 @@ where
     .await?
 }
 
-#[derive(Deserialize)]
-struct PaneReply {
-    id: String,
-    result: PaneResult,
-}
-
-#[derive(Deserialize)]
-struct PaneResult {
-    #[serde(rename = "type")]
-    kind: String,
-    process_info: PaneProcessInfo,
-}
-
-#[derive(Deserialize)]
-struct PaneProcessInfo {
-    pane_id: String,
-    shell_pid: u32,
-    foreground_processes: Vec<Foreground>,
-}
-
-#[derive(Deserialize)]
-struct Foreground {
-    pid: u32,
-}
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ForegroundEvidence {
     Provider,
@@ -417,46 +395,26 @@ enum ForegroundEvidence {
     Other,
 }
 
-impl PaneProcessInfo {
-    fn foreground_evidence(&self, provider: u32) -> ForegroundEvidence {
-        if self
-            .foreground_processes
-            .iter()
-            .any(|entry| entry.pid == provider)
-        {
-            ForegroundEvidence::Provider
-        } else if matches!(self.foreground_processes.as_slice(), [shell] if shell.pid == self.shell_pid)
-        {
-            ForegroundEvidence::ShellOnly
-        } else {
-            ForegroundEvidence::Other
-        }
+fn foreground_evidence(foreground: &WindowsForeground, provider: u32) -> ForegroundEvidence {
+    if foreground.pids.contains(&provider) {
+        ForegroundEvidence::Provider
+    } else if foreground.pids.as_slice() == [foreground.shell_pid] {
+        ForegroundEvidence::ShellOnly
+    } else {
+        ForegroundEvidence::Other
     }
 }
 
 impl Ownership {
     async fn verify(&self) -> io::Result<ForegroundEvidence> {
-        let mut pipe = connect(&self.herdr, self.herdr_image)?;
-        let herdr = Process::peer(&pipe)?;
-        let generation = (herdr.pid, herdr.birth);
-        if *self.herdr_generation.get_or_init(|| generation) != generation {
+        let pipe = connect(&self.terminal, self.terminal_image)?;
+        let terminal = Process::peer(&pipe)?;
+        let generation = (terminal.pid, terminal.birth);
+        if *self.terminal_generation.get_or_init(|| generation) != generation {
             return Err(denied());
         }
-        let request = serde_json::json!({
-            "id": "owned-pane", "method": "pane.process_info", "params": {"pane_id": self.pane.0}
-        });
-        pipe.write_all(format!("{request}\n").as_bytes()).await?;
-        let mut bytes = Vec::new();
-        BufReader::new(pipe)
-            .take(64 * 1024)
-            .read_until(b'\n', &mut bytes)
-            .await?;
-        let reply: PaneReply = serde_json::from_slice(&bytes)?;
-        let info = reply.result.process_info;
-        if reply.id != "owned-pane"
-            || reply.result.kind != "pane_process_info"
-            || info.pane_id != self.pane.0
-            || self.owner.image()? != self.azami_image
+        let info = (self.foreground)(pipe, self.pane.clone()).await?;
+        if self.owner.image()? != self.azami_image
             || self.tool.image()? != self.azami_image
             || self.provider.image()? != self.provider_image
         {
@@ -475,11 +433,11 @@ impl Ownership {
             .windows(2)
             .all(|pair| descends(&parents, pair[1], pair[0]))
             || !ids.iter().all(|process| process.running())
-            || !herdr.running()
+            || !terminal.running()
         {
             return Err(denied());
         }
-        Ok(info.foreground_evidence(self.provider.pid))
+        Ok(foreground_evidence(&info, self.provider.pid))
     }
 }
 
@@ -585,12 +543,13 @@ mod tests {
     const PROVIDER_PID: u32 = 20;
 
     fn foreground(pids: &[u32]) -> ForegroundEvidence {
-        PaneProcessInfo {
-            pane_id: "fixture-pane".into(),
-            shell_pid: SHELL_PID,
-            foreground_processes: pids.iter().map(|&pid| Foreground { pid }).collect(),
-        }
-        .foreground_evidence(PROVIDER_PID)
+        foreground_evidence(
+            &WindowsForeground {
+                shell_pid: SHELL_PID,
+                pids: pids.to_vec(),
+            },
+            PROVIDER_PID,
+        )
     }
 
     async fn verify_initial_foreground(first: u32, second: u32) -> io::Result<()> {
@@ -602,7 +561,7 @@ mod tests {
         })
         .await;
         assert_eq!(snapshots.len(), 0, "one fresh foreground check is required");
-        assert!(started.elapsed() >= HERDR_FOREGROUND_CACHE_INTERVAL);
+        assert!(started.elapsed() >= FOREGROUND_CACHE_INTERVAL);
         assert!(started.elapsed() < CHECK_BUDGET);
         result
     }
@@ -661,7 +620,7 @@ mod tests {
         .unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
         assert_eq!(checks.len(), 0);
-        assert!(started.elapsed() >= HERDR_FOREGROUND_CACHE_INTERVAL);
+        assert!(started.elapsed() >= FOREGROUND_CACHE_INTERVAL);
     }
 
     #[tokio::test(start_paused = true)]
@@ -721,6 +680,39 @@ mod tests {
         assert_eq!(client.pid, server.pid);
         assert_eq!(client.birth, server.birth);
         assert_eq!(client.image().unwrap(), expected);
+    }
+
+    #[tokio::test]
+    async fn replacing_the_terminal_generation_never_runs_the_pane_query() {
+        let mut path = rendezvous().unwrap().into_os_string();
+        path.push(format!("-generation-fixture-{}", std::process::id()));
+        let path = PathBuf::from(path);
+        let listener = listen(&path).unwrap();
+        let pid = std::process::id();
+        let process = || Process::open(pid).unwrap();
+        let image = process().image().unwrap();
+        let ownership = Ownership {
+            pane: TargetId("fixture-pane".into()),
+            terminal: path,
+            terminal_image: image,
+            foreground: |_, _| panic!("terminal replacement must be rejected before the query"),
+            terminal_generation: OnceLock::from((pid, process().birth - 1)),
+            azami_image: image,
+            provider_image: image,
+            owner: process(),
+            provider: process(),
+            tool: process(),
+        };
+        let (result, accepted) = timeout(Duration::from_secs(5), async {
+            tokio::join!(ownership.verify(), listener.accept())
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            result.err().unwrap().kind(),
+            io::ErrorKind::PermissionDenied
+        );
+        drop(accepted.unwrap());
     }
 
     #[test]

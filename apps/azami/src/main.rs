@@ -2780,9 +2780,17 @@ async fn run_worker(
                 let executable = std::env::var_os("HERDR_BIN_PATH")
                     .map(PathBuf::from)
                     .or_else(|| azami_cli::skills::executable_on_path("herdr.exe"))?;
-                azami_plugin_herdr::windows_owned::WindowsOwnedHost::new(&socket, &executable)
-                    .ok()
-                    .map(std::sync::Arc::new)
+                owned_worker::windows::WindowsOwnedHost::new(
+                    &azami_plugin_herdr::windows_foreground::pipe_path(&socket),
+                    &executable,
+                    |pipe, pane| {
+                        Box::pin(azami_plugin_herdr::windows_foreground::foreground(
+                            pipe, pane,
+                        ))
+                    },
+                )
+                .ok()
+                .map(std::sync::Arc::new)
             });
             if explicit.is_some() && host.is_none() {
                 return Err(worker_failure(ClientError::InvalidConfiguration));

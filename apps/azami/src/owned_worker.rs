@@ -9,13 +9,15 @@ use std::{
 
 use crate::owned_mcp::Stream;
 use azami_plugin::TargetId;
-#[cfg(windows)]
-use azami_plugin_herdr::windows_owned::WindowsOwnedHost as LaunchHost;
 #[cfg(unix)]
 use unix::Launches as LaunchHost;
+#[cfg(windows)]
+use windows::WindowsOwnedHost as LaunchHost;
 
 #[cfg(unix)]
 mod unix;
+#[cfg(windows)]
+pub(super) mod windows;
 use serde::Deserialize;
 #[cfg(unix)]
 use serde::Serialize;
@@ -405,15 +407,15 @@ pub(super) fn start_windows_dispatch(
     worker: azami_client::Client,
     generation: watch::Receiver<Option<azami_client::ConnectedWorker>>,
 ) -> io::Result<JoinSet<()>> {
-    let path = azami_plugin_herdr::windows_owned::rendezvous()?;
-    let listener = azami_plugin_herdr::windows_owned::listen(&path)?;
+    let path = windows::rendezvous()?;
+    let listener = windows::listen(&path)?;
     Ok(dispatch(listener, host, worker, generation))
 }
 
 #[cfg(unix)]
 type Listener = crate::managed_worker::Socket;
 #[cfg(windows)]
-type Listener = azami_plugin_herdr::windows_owned::OwnedListener;
+type Listener = windows::OwnedListener;
 
 fn dispatch(
     listener: Listener,
@@ -620,7 +622,7 @@ async fn attach(
                         }
                     };
                     #[cfg(windows)]
-                    let dispatch = async move |stream, live, verifier: azami_plugin_herdr::windows_owned::OwnedLaunchVerifier| {
+                    let dispatch = async move |stream, live, verifier: windows::OwnedLaunchVerifier| {
                         let seat = crate::owned_mcp::OwnedSeat::checked(
                             worker,
                             pane.0,

@@ -402,6 +402,15 @@ pub struct TerminalForeground {
     pub pids: Vec<u32>,
 }
 
+/// Shell and foreground process IDs for the pane selected by the Windows caller.
+#[cfg(windows)]
+pub struct WindowsForeground {
+    /// Shell PID reported for the requested pane.
+    pub shell_pid: u32,
+    /// Process IDs reported in the foreground of the requested pane.
+    pub pids: Vec<u32>,
+}
+
 /// An opaque session identity usable as a submission precondition.
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub struct SessionId(pub String);

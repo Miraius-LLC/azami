@@ -408,6 +408,7 @@ dependencies = [
  "crossterm",
  "getrandom 0.4.4",
  "hex",
+ "interprocess",
  "nix",
  "proc_pidinfo",
  "process-wrap",
@@ -427,6 +428,8 @@ dependencies = [
  "tracing-subscriber",
  "unicode-width",
  "uuid",
+ "widestring",
+ "winsafe",
  "zeroize",
 ]
 
@@ -586,7 +589,6 @@ version = "0.0.3-dev"
 dependencies = [
  "azami-plugin",
  "crossterm",
- "interprocess",
  "nix",
  "proc_pidinfo",
  "rustix",
@@ -599,8 +601,6 @@ dependencies = [
  "toml",
  "tracing",
  "unicode-width",
- "widestring",
- "winsafe",
 ]
 
 [[package]]
