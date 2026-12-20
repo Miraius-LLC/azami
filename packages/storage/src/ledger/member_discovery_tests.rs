@@ -985,6 +985,7 @@ async fn member_entry_placement_contract(storage: &Storage, origin: &str, digest
             .is_empty()
     );
 
+    let _reader = storage.register_ledger_reader().await.unwrap();
     let coordinator_query = MemberEntryQuery {
         binding: &coordinator_binding,
         ..query
