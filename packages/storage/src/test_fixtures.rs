@@ -4,6 +4,7 @@ use azami_formation::{DeliveryId, MemberId, Run, RunEvent, RunId, RunTransition}
 
 tokio::task_local! {
     static RUN_EVENT_READS: std::cell::Cell<(usize, usize)>;
+    static COLD_SNAPSHOT_REPLAYS: std::cell::Cell<(usize, usize)>;
 }
 
 /// Count complete Run history reads and Event rows returned in this future.
@@ -20,6 +21,25 @@ pub(crate) fn record_run_event_read(rows: usize) {
     let _ = RUN_EVENT_READS.try_with(|count| {
         let (reads, previous_rows) = count.get();
         count.set((reads + 1, previous_rows + rows));
+    });
+}
+
+/// Count complete cold snapshot replays and their Event rows in this future.
+pub async fn count_cold_snapshot_replays<T>(
+    operation: impl Future<Output = T>,
+) -> (T, (usize, usize)) {
+    COLD_SNAPSHOT_REPLAYS
+        .scope(std::cell::Cell::new((0, 0)), async {
+            let result = operation.await;
+            (result, COLD_SNAPSHOT_REPLAYS.with(std::cell::Cell::get))
+        })
+        .await
+}
+
+pub(crate) fn record_cold_snapshot_replay(rows: usize) {
+    let _ = COLD_SNAPSHOT_REPLAYS.try_with(|count| {
+        let (replays, previous_rows) = count.get();
+        count.set((replays + 1, previous_rows + rows));
     });
 }
 
@@ -127,6 +147,62 @@ pub async fn corrupt_fixture_message_body(
         }
     });
     tx.finish(result).await
+}
+
+/// Persist the early refusal that a previous Server could write before a local retry.
+/// # Errors
+/// Returns an error if the fixture delivery does not exist or cannot be updated.
+pub async fn save_legacy_direct_refusal(
+    storage: &Storage,
+    delivery: &str,
+) -> Result<(), LedgerError> {
+    let mut tx = storage.begin_ledger_write().await?;
+    let sql = "UPDATE azami_direct_deliveries SET input_unknown = 0, outcome_ms = 1,
+               reason = 'The endpoint rejected input before accepting it.'
+               WHERE delivery_id = $1 RETURNING delivery_id";
+    let updated = match tx.connection() {
+        LedgerConnection::Sqlite(conn) => {
+            sqlx::query_scalar::<_, String>(sql)
+                .bind(delivery)
+                .fetch_one(conn)
+                .await
+        }
+        LedgerConnection::Postgres(conn) => {
+            sqlx::query_scalar::<_, String>(sql)
+                .bind(delivery)
+                .fetch_one(conn)
+                .await
+        }
+    };
+    tx.finish(updated.map(|_| ()).map_err(|_| LedgerError::Write))
+        .await
+}
+
+/// Read the stored evidence and the previous Server's interpretation of it.
+/// # Errors
+/// Returns an error if the fixture delivery cannot be read.
+pub async fn direct_input_evidence(
+    storage: &Storage,
+    delivery: &str,
+) -> Result<(i32, bool), LedgerError> {
+    let mut tx = storage.begin_ledger_read().await?;
+    let sql = "SELECT input_unknown, input_unknown <> 0 FROM azami_direct_deliveries
+               WHERE delivery_id = $1";
+    let result = match tx.connection() {
+        LedgerConnection::Sqlite(conn) => {
+            sqlx::query_as::<_, (i32, bool)>(sql)
+                .bind(delivery)
+                .fetch_one(conn)
+                .await
+        }
+        LedgerConnection::Postgres(conn) => {
+            sqlx::query_as::<_, (i32, bool)>(sql)
+                .bind(delivery)
+                .fetch_one(conn)
+                .await
+        }
+    };
+    tx.finish(result.map_err(|_| LedgerError::Read)).await
 }
 
 /// Expire a fixture reference and return its Command ID after the production sweep.

@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 use azami_formation::{
     DeliveryDeferralReason, DeliveryId, DeliveryNonSubmission, DeliveryReceiptRecord, MemberId,
-    Report, Run, RunId, RunTransition, SeatingChange, TaskId,
+    Report, RoleId, Run, RunId, RunTransition, SeatBinding, SeatingChange, TaskId,
 };
 use azami_storage::{HistoryEvents, LedgerError, LedgerEvent, MemberReadScope};
 use sha2::{Digest as _, Sha256};
@@ -64,6 +64,9 @@ pub struct RunStatus {
     pub run: RunId,
     pub team_name: Option<String>,
     pub communication_tag: Option<String>,
+    pub close_ready: Option<bool>,
+    pub closure_seating_revision: Option<u64>,
+    pub close_unresolved_input: Option<String>,
     pub formation_id: String,
     pub ended: bool,
     pub seated_roles: usize,
@@ -314,37 +317,61 @@ impl RunLifecycle {
         .await
     }
 
-    /// Read only the current Message recipient IDs for a verified Member.
+    /// Read the current Message recipient seats for a verified Member.
     ///
     /// # Errors
     /// Rejects ended Teams, non-Member callers, and stale or foreign seats.
-    pub async fn read_message_recipient_ids(
+    pub async fn read_message_recipients(
         &self,
         principal: &RunPrincipal,
         id: &RunId,
         entry: Option<MemberReadScope<'_>>,
-    ) -> Result<Vec<String>, ReadRunError> {
+    ) -> Result<Vec<(MemberId, RoleId, SeatBinding)>, ReadRunError> {
         let denied = || LoadRunError::from(crate::RunAuthorizationError::Denied);
-        let RunPrincipal::Member { member, role, .. } = principal else {
+        let RunPrincipal::Member {
+            member,
+            role,
+            binding,
+            ..
+        } = principal
+        else {
             return Err(denied().into());
         };
-        let (run, _) = self
-            .read_projection(principal, id, RunIntent::Status, entry)
-            .await?;
-        if run.is_ended() {
-            return Err(denied().into());
+        principal.check_run_scope(id).map_err(LoadRunError::from)?;
+        if let Some(scope) = entry {
+            if scope.placement.seat.member != *member
+                || scope.placement.seat.role != *role
+                || scope.binding != binding
+            {
+                return Err(denied().into());
+            }
+            return self
+                .storage
+                .read_member_entry_recipients(id, scope)
+                .await
+                .map_err(LoadRunError::from)
+                .map_err(ReadRunError::from);
         }
-        let coordinator = role == &run.start_facts().definition.coordinator;
-        let include_self = azami_formation::message::MessageRoute::OwnMember(member.clone())
-            .allows(true, true, coordinator, member);
-        let mut ids: Vec<_> = run
-            .effective_roles()
-            .filter_map(|role| run.occupant(&role.id))
-            .filter(|id| (include_self || *id != member) && run.seat_binding(id).is_some())
-            .map(|id| id.0.clone())
-            .collect();
-        ids.sort_unstable();
-        Ok(ids)
+        self.inspect_read_projection(principal, id, RunIntent::Status, None, |run, _| {
+            if run.is_ended() {
+                return Err(denied().into());
+            }
+            let coordinator = role == &run.start_facts().definition.coordinator;
+            let include_self = azami_formation::message::MessageRoute::OwnMember(member.clone())
+                .allows(true, true, coordinator, member);
+            let mut recipients: Vec<_> = run
+                .effective_roles()
+                .filter_map(|role| {
+                    let id = run.occupant(&role.id)?;
+                    let binding = run.seat_binding(id)?;
+                    (include_self || id != member)
+                        .then(|| (id.clone(), role.id.clone(), binding.clone()))
+                })
+                .collect();
+            recipients.sort_unstable_by(|(left, _, _), (right, _, _)| left.0.cmp(&right.0));
+            Ok(recipients)
+        })
+        .await
     }
 
     /// Read a named Team in the authenticated Operator namespace.
@@ -443,6 +470,13 @@ impl RunLifecycle {
                 ));
             }
         }
+        let closure = (can_see_delivery_state && !run.is_ended()).then(|| run.close_readiness());
+        let close_unresolved_input = match &closure {
+            Some(Err(azami_formation::TransitionError::DeliveryInputUnresolved { delivery })) => {
+                Some(delivery.0.clone())
+            }
+            _ => None,
+        };
         Ok(RunStatus {
             member_overview: crate::member_status::member_overview(run, events, principal),
             cancellation_notices,
@@ -454,6 +488,11 @@ impl RunLifecycle {
             run: run.id().clone(),
             team_name: run.name().map(|name| name.as_str().to_owned()),
             communication_tag: run.communication_tag().map(str::to_owned),
+            closure_seating_revision: closure
+                .as_ref()
+                .and_then(|_| u64::try_from(run.seating_revision_snapshot().0).ok()),
+            close_ready: closure.map(|result| result.is_ok()),
+            close_unresolved_input,
             formation_id: definition.id.0.clone(),
             ended: run.is_ended(),
             seated_roles: run.effective_roles()

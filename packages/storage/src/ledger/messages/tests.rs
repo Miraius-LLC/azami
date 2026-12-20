@@ -446,6 +446,81 @@ async fn seed_team(
     seed_team_with_name(storage, id, owner, node, worker_id, None).await
 }
 
+#[tokio::test]
+async fn exact_member_id_takes_precedence_and_role_selection_pins_the_placement() {
+    check_role_selector("sqlite://:memory:").await;
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable PostgreSQL database"]
+async fn postgres_exact_member_id_takes_precedence_and_role_selection_pins_the_placement() {
+    let url = crate::test_postgres_url("AZAMI_TEST_POSTGRES_ROLE_STORAGE_URL").unwrap();
+    check_role_selector(&url).await;
+}
+
+async fn check_role_selector(url: &str) {
+    let storage = Storage::connect(url).await.unwrap();
+    storage.migrate(MigrationMode::Explicit).await.unwrap();
+    let _reader = storage.register_ledger_reader().await.unwrap();
+    worker(&storage, "role-node", 7).await;
+    let team = RunId("run:recipient-roles".into());
+    let seats = [
+        ("coordinator", "lead"),
+        ("reviewer", "worker"),
+        ("worker", "qa"),
+    ]
+    .map(|(member, role)| Seat {
+        placement: MemberPlacement {
+            seat: ActiveMemberSeat {
+                run: team.clone(),
+                member: MemberId(member.into()),
+                role: RoleId(role.into()),
+                team_name: None,
+            },
+            event_id: format!("recipient-roles-{member}"),
+            ended: false,
+            inferred_task: None,
+        },
+        binding: SeatBinding {
+            node_id: "role-node".into(),
+            pane_id: member.into(),
+            session_id: member.into(),
+            window_id: None,
+        },
+        digest: [71; 32],
+    });
+    seed_team_seats(&storage, &team, "owner", None, &seats).await;
+    let [lead, reviewer, worker_member] = &seats;
+    let exact = send(
+        &storage,
+        lead,
+        MessageRoute::OwnMember(MemberId("worker".into())),
+        "The exact Member ID wins.",
+    )
+    .await;
+    assert_eq!(exact.recipient.member, worker_member.placement.seat.member);
+
+    let route = MessageRoute::OwnMember(MemberId("qa".into()));
+    let pending = existing_prepare(&storage, lead, route.clone(), "The prepared Role moved.").await;
+    assert_eq!(
+        pending.recipient.member,
+        worker_member.placement.seat.member
+    );
+    swap(&storage, worker_member, reviewer, "recipient-roles-move").await;
+    assert_eq!(
+        storage
+            .submit_message(
+                lead.scope(),
+                &pending.command_id,
+                "The prepared Role moved."
+            )
+            .await,
+        Err(MessageError::DestinationChanged),
+    );
+    let fresh = send(&storage, lead, route, "A fresh send uses the new occupant.").await;
+    assert_eq!(fresh.recipient.member, reviewer.placement.seat.member);
+}
+
 async fn seed_team_with_name(
     storage: &Storage,
     id: &str,
@@ -598,15 +673,294 @@ async fn send(storage: &Storage, seat: &Seat, route: MessageRoute, body: &str) -
 }
 
 #[tokio::test]
-async fn expired_legacy_fallback_queues_one_sender_notice() {
+async fn a_message_with_unknown_window_input_does_not_block_team_close() {
     let storage = Storage::connect("sqlite://:memory:").await.unwrap();
+    storage.migrate(MigrationMode::Explicit).await.unwrap();
+    let _reader = storage.register_ledger_reader().await.unwrap();
+    let node = "close-notice-node";
+    worker(&storage, node, 3).await;
+    let [lead, recipient] = seed_team_with_name(
+        &storage,
+        "run:close-notice",
+        "owner",
+        node,
+        3,
+        Some(TeamName::parse("close-notice").unwrap()),
+    )
+    .await;
+    let window = "close-notice-window";
+    storage
+        .remember_direct_window(
+            node,
+            &recipient.binding.pane_id,
+            &recipient.binding.session_id,
+            window,
+        )
+        .await
+        .unwrap();
+    let run = Run::replay(
+        &storage
+            .read_run_events(&lead.team())
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|row| row.entry.event)
+            .collect::<Vec<_>>(),
+    )
+    .unwrap();
+    let member = &recipient.placement.seat.member;
+    let mut tx = storage.begin_ledger_write().await.unwrap();
+    try_formation_notices(
+        &mut tx,
+        "notice-before-close",
+        &run,
+        [(member.clone(), "The Team will close".into())].into(),
+    )
+    .await
+    .unwrap();
+    tx.finish(Ok(())).await.unwrap();
+    let delivery = format!(
+        "delivery:{}",
+        message_id(&formation_notice_command("notice-before-close", member))
+    );
+    storage
+        .claim_direct_offer(
+            &delivery,
+            node,
+            window,
+            &recipient.binding.session_id,
+            member,
+            "abcdef12",
+        )
+        .await
+        .unwrap()
+        .expect("the notice can be offered through the existing direct route");
+    assert!(
+        storage
+            .record_direct_message_outcome(
+                &delivery,
+                node,
+                window,
+                (ORIGIN, &recipient.digest),
+                direct::DirectMessageOutcome::InputUnknown("The outcome was lost"),
+            )
+            .await
+            .unwrap()
+            .0
+    );
+    let end = NewLedgerEvent {
+        event_id: "close-notice".into(),
+        occurred_at: 10,
+        source_at: None,
+        actor: LedgerActor::default(),
+        node_id: None,
+        command_id: Some("close-notice".into()),
+        causation_id: None,
+        event: RunEvent {
+            run: lead.team(),
+            transition: RunTransition::End,
+        },
+    };
+    let owner = SeatingActor::Operator {
+        operator_id: "owner".into(),
+    };
+    assert!(
+        storage
+            .append_run_end(&end, &owner, None)
+            .await
+            .unwrap()
+            .projection
+            .is_ended()
+    );
+}
+
+#[tokio::test]
+async fn sqlite_closure_notice_rechecks_placements_and_retracts_pending_input() {
+    closure_notice_rechecks_placements_and_retracts_pending_input("sqlite://:memory:").await;
+}
+
+#[tokio::test]
+#[ignore = "requires a dedicated disposable PostgreSQL database"]
+async fn postgres_closure_notice_rechecks_placements_and_retracts_pending_input() {
+    let url = crate::test_postgres_url("AZAMI_TEST_POSTGRES_URL").unwrap();
+    closure_notice_rechecks_placements_and_retracts_pending_input(&url).await;
+}
+
+async fn closure_notice_rechecks_placements_and_retracts_pending_input(url: &str) {
+    let storage = Storage::connect(url).await.unwrap();
+    storage.migrate(MigrationMode::Explicit).await.unwrap();
+    let _reader = storage.register_ledger_reader().await.unwrap();
+    let node = "closure-review-node";
+    worker(&storage, node, 42).await;
+    let [lead, review, idle] = seed_team_with_roles(
+        &storage,
+        "run:closure-review",
+        "owner",
+        Some(TeamName::parse("closure-review").unwrap()),
+        [("lead", node, 42), ("review", node, 42), ("idle", node, 42)],
+    )
+    .await;
+    let team = lead.team();
+    let owner = SeatingActor::Operator {
+        operator_id: "owner".into(),
+    };
+    let command = "closure-review-end";
+    let end = NewLedgerEvent {
+        event_id: command.into(),
+        occurred_at: 10,
+        source_at: None,
+        actor: LedgerActor::default(),
+        node_id: None,
+        command_id: Some(command.into()),
+        causation_id: None,
+        event: RunEvent {
+            run: team.clone(),
+            transition: RunTransition::End,
+        },
+    };
+    let original = storage
+        .register_run_end_notices(
+            &end,
+            &owner,
+            None,
+            None,
+            |_| Some("The Team will close".into()),
+            None,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(original.len(), 3);
+    let advance = format!("team-close:advance:{command}");
+    for (seat, window, reference) in [
+        (&lead, "lead-window", "abcdef12"),
+        (&review, "review-window", "abcdef23"),
+    ] {
+        storage
+            .remember_direct_window(
+                node,
+                &seat.binding.pane_id,
+                &seat.binding.session_id,
+                window,
+            )
+            .await
+            .unwrap();
+        let delivery = formation_notice_delivery_id(&advance, &seat.placement.seat.member);
+        assert!(
+            storage
+                .claim_direct_offer(
+                    &delivery,
+                    node,
+                    window,
+                    &seat.binding.session_id,
+                    &seat.placement.seat.member,
+                    reference,
+                )
+                .await
+                .unwrap()
+                .is_some()
+        );
+        if window == "lead-window" {
+            let digest = Sha256::digest(reference).into();
+            assert_eq!(
+                storage
+                    .record_direct_start(
+                        &digest,
+                        node,
+                        &seat.binding.session_id,
+                        (ORIGIN, &seat.digest),
+                        |_| None,
+                    )
+                    .await
+                    .unwrap(),
+                Some((delivery, true))
+            );
+        }
+    }
+    assert_eq!(
+        storage
+            .formation_notice_status(&advance, &lead.placement.seat.member)
+            .await,
+        "received"
+    );
+    let [moved, idle] = swap(&storage, &review, &idle, "closure-review-swap").await;
+    assert!(matches!(
+        storage
+            .append_run_end_with_admission(&end, &owner, None, None, Some(&original))
+            .await,
+        Err(LedgerError::ClosureSeatsChanged)
+    ));
+    let (corrected, unconfirmed) = storage
+        .cancel_run_end_notices(&team, command, &original, |_| {
+            Some("The Team will stay open".into())
+        })
+        .await
+        .unwrap();
+    let corrected: std::collections::BTreeSet<_> =
+        corrected.into_iter().map(|seat| seat.member.0).collect();
+    assert_eq!(corrected, ["lead".into()].into());
+    assert_eq!(unconfirmed, ["review"]);
+    let canceled = format!("team-close:cancel:{command}");
+    assert_eq!(
+        storage
+            .formation_notice_status(&canceled, &idle.placement.seat.member)
+            .await,
+        "not_registered"
+    );
+    let idle_advance = message_id(&formation_notice_command(
+        &advance,
+        &idle.placement.seat.member,
+    ));
+    assert!(
+        storage
+            .read_message(idle.scope(), &idle_advance)
+            .await
+            .unwrap()
+            .body
+            .is_none()
+    );
+    let review_correction = message_id(&formation_notice_command(
+        &canceled,
+        &moved.placement.seat.member,
+    ));
+    assert!(
+        storage
+            .read_message(moved.scope(), &review_correction)
+            .await
+            .is_err(),
+        "a new placement must not receive the correction for the original seat"
+    );
+    let waiting = storage.waiting_direct_messages(node, None).await.unwrap();
+    assert!(
+        !waiting
+            .iter()
+            .any(|item| item.body == "The Team will close"),
+        "no advance notice may be offered after correction"
+    );
+}
+
+#[tokio::test]
+async fn sqlite_expired_legacy_fallback_queues_one_sender_notice() {
+    let storage = Storage::connect("sqlite://:memory:").await.unwrap();
+    expired_legacy_fallback_queues_one_sender_notice(storage).await;
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable PostgreSQL database"]
+async fn postgres_expired_legacy_fallback_queues_one_sender_notice() {
+    let url = crate::test_postgres_url("AZAMI_TEST_POSTGRES_URL").unwrap();
+    let storage = Storage::connect(&url).await.unwrap();
+    expired_legacy_fallback_queues_one_sender_notice(storage).await;
+}
+
+async fn expired_legacy_fallback_queues_one_sender_notice(storage: Storage) {
     storage.migrate(MigrationMode::Explicit).await.unwrap();
     let _reader = storage.register_ledger_reader().await.unwrap();
     let node = "legacy-fallback-node";
     worker(&storage, node, 3).await;
     let [sender, _] = seed_team(&storage, "run:legacy-sender", "owner", node, 3).await;
     let [recipient, _] = seed_team(&storage, "run:legacy-recipient", "owner", node, 3).await;
-    let body = "Waiting for the recipient's window";
+    let body = "Waiting for the recipient's window\nSecond line";
     let prepared = existing_prepare(
         &storage,
         &sender,
@@ -651,10 +1005,60 @@ async fn expired_legacy_fallback_queues_one_sender_notice() {
         rows.iter()
             .any(|item| item.delivery_id == delivery && item.body == body)
     );
-    assert!(rows.iter().any(|item| {
-        item.delivery_id == format!("non-delivery:{delivery}")
-            && item.body.contains("timed out before confirming input")
-    }));
+    let item = rows
+        .iter()
+        .find(|item| item.delivery_id == format!("non-delivery:{delivery}"))
+        .unwrap();
+    let notice = item.notice.as_ref().unwrap();
+    assert_eq!(notice.reason, LEGACY_EXPIRED_WAITING);
+    assert!(!notice.input_unknown);
+    let sent = storage.sent_messages(sender.scope(), false).await.unwrap();
+    assert_eq!(sent.messages[0].stage, "waiting");
+    assert_eq!(
+        sent.messages[0].reason.as_deref(),
+        Some(LEGACY_EXPIRED_WAITING)
+    );
+    assert_eq!(notice.excerpt, "Waiting for the recipient's window");
+    assert_eq!(notice.written_ms, recorded.receipt.accepted_ms);
+    assert_eq!(notice.recipient_member, recipient.placement.seat.member.0);
+    assert_eq!(notice.sender_member, sender.placement.seat.member.0);
+    assert_eq!(notice.sender_team, sender.team().0);
+    assert_eq!(notice.recipient_team, recipient.team().0);
+    assert!(!notice.report);
+
+    let window = "recipient-reconnected";
+    storage
+        .remember_direct_window(
+            node,
+            &recipient.binding.pane_id,
+            &recipient.binding.session_id,
+            window,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        storage
+            .claim_direct_offer(
+                &delivery,
+                node,
+                window,
+                &recipient.binding.session_id,
+                &recipient.placement.seat.member,
+                "ff445566",
+            )
+            .await
+            .unwrap(),
+        Some(("ff445566".into(), false))
+    );
+    let sent = storage.sent_messages(sender.scope(), false).await.unwrap();
+    assert_eq!(sent.messages[0].stage, "unknown");
+    let rows = storage.waiting_direct_messages(node, None).await.unwrap();
+    assert!(
+        rows.iter()
+            .any(|row| row.notice.as_ref().is_some_and(|notice| {
+                notice.reason == LEGACY_EXPIRED_WAITING && notice.input_unknown
+            }))
+    );
 }
 
 #[test]
@@ -2192,8 +2596,7 @@ async fn direct_announcement_notifies_each_window_once(storage: &Storage) {
                 NODE,
                 WINDOW,
                 (ORIGIN, &seats[0].digest),
-                None,
-                false,
+                DirectMessageOutcome::HandedOff,
             )
             .await
             .unwrap()
@@ -3867,7 +4270,7 @@ async fn coordinator_notice_rebind_preserves_schedule(storage: &Storage) {
                 command("expired-reference"),
                 RebindAuthority::Owner("owner"),
                 Some(expired),
-                async |_| -> Result<((), Result<(), LedgerError>), LedgerError> {
+                async |_| -> Result<((), Result<Option<String>, LedgerError>), LedgerError> {
                     panic!("expired reference reached final verification")
                 }
             )
@@ -3889,7 +4292,7 @@ async fn coordinator_notice_rebind_preserves_schedule(storage: &Storage) {
             command("confirmed-rebind"),
             authority,
             Some(reference),
-            async |_| Ok(((), Ok(()))),
+            async |_| Ok(((), Ok(None))),
         )
         .await
         .unwrap();
@@ -4357,6 +4760,7 @@ async fn rebind_writer_order(storage: &Storage) {
                     query,
                     (ORIGIN, &lead.digest),
                     "delayed-rebind",
+                    None,
                     |record| {
                         assert!(matches!(
                             record,
@@ -4559,6 +4963,39 @@ async fn continuation_contract(storage: Storage) {
         .append_worker_delivery_evidence_for_offer(&bind, Some("old-generation"), || Ok(()))
         .await
         .unwrap();
+    let original_window = "window-a";
+    storage
+        .remember_direct_window("node", &a.pane_id, &a.session_id, original_window)
+        .await
+        .unwrap();
+    let body = "A direct offer waiting for the recipient";
+    let prepared = existing_prepare(&storage, &sender, MessageRoute::OwnCoordinator, body).await;
+    let direct = storage
+        .submit_direct_message(
+            sender.scope(),
+            &prepared.command_id,
+            body.as_bytes(),
+            || Ok(()),
+            &|_| false,
+        )
+        .await
+        .unwrap();
+    let direct_id = format!("delivery:{}", direct.receipt.id);
+    let notice_id = format!("non-delivery:{direct_id}");
+    assert_eq!(
+        storage
+            .claim_direct_offer(
+                &direct_id,
+                "node",
+                original_window,
+                &a.session_id,
+                &lead.placement.seat.member,
+                "aabbccdd"
+            )
+            .await
+            .unwrap(),
+        Some(("aabbccdd".into(), false))
+    );
     let outgoing = existing_prepare(
         &storage,
         &lead,
@@ -4646,7 +5083,7 @@ async fn continuation_contract(storage: Storage) {
     let change = storage.commit_continuation(credential, &first, &plan, now, async || {
         committing.notify_one();
         finish.notified().await;
-        ((), Ok(()))
+        ((), Ok(Some(original_window.into())))
     });
     let competing = async {
         committing.notified().await;
@@ -4689,7 +5126,7 @@ async fn continuation_contract(storage: Storage) {
     );
     assert!(matches!(
         storage
-            .commit_continuation(credential, &old, &old_plan, now, async || ((), Ok(())))
+            .commit_continuation(credential, &old, &old_plan, now, async || ((), Ok(None)))
             .await,
         Err(LedgerError::TargetSessionIneligible)
     ));
@@ -4714,6 +5151,17 @@ async fn continuation_contract(storage: Storage) {
             .count(),
         2
     );
+
+    let move_notices = async || {
+        storage
+            .waiting_direct_messages("node", Some(&sender_binding.pane_id))
+            .await
+            .unwrap()
+            .iter()
+            .filter(|row| row.delivery_id == notice_id)
+            .count()
+    };
+    assert_eq!(move_notices().await, 0, "continuation kept the window");
 
     let lead_id = MemberId("lead".into());
     let b_rows = storage.read_run_events(&team).await.unwrap();
@@ -4786,12 +5234,13 @@ async fn continuation_contract(storage: Storage) {
     assert_eq!(second_plan.source(), &b);
     let outcome = storage
         .commit_continuation(credential, &second, &second_plan, now, async || {
-            ((), Ok(()))
+            ((), Ok(Some("window-c".into())))
         })
         .await
         .unwrap();
     assert_eq!(outcome.teams.len(), 2);
     assert!(outcome.teams.iter().all(|team| team.moved));
+    assert_eq!(move_notices().await, 1, "continuation changed the window");
 
     let late = ContinuationUse {
         order: 4,
@@ -4812,7 +5261,7 @@ async fn continuation_contract(storage: Storage) {
     assert!(
         storage
             .commit_continuation(credential, &same, &same_plan, now, async || {
-                ((), Ok(()))
+                ((), Ok(None))
             })
             .await
             .unwrap()
@@ -4821,7 +5270,7 @@ async fn continuation_contract(storage: Storage) {
     );
     assert!(matches!(
         storage
-            .commit_continuation(credential, &late, &late_plan, now, async || ((), Ok(())))
+            .commit_continuation(credential, &late, &late_plan, now, async || ((), Ok(None)))
             .await,
         Err(LedgerError::TargetSessionIneligible)
     ));
@@ -4856,7 +5305,7 @@ async fn continuation_contract(storage: Storage) {
         .unwrap();
     storage
         .commit_continuation(credential, &returned, &return_plan, now, async || {
-            ((), Ok(()))
+            ((), Ok(None))
         })
         .await
         .unwrap();

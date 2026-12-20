@@ -595,6 +595,7 @@ pub(super) fn placement_event_id_in<'a>(
 }
 
 /// Work the Server may perform synchronously under the existing writer fence.
+#[derive(Clone, Copy)]
 pub struct MemberWriteAdmission<'a> {
     pub query: MemberEntryQuery<'a>,
     pub credential: (&'a str, &'a [u8; 32]),
@@ -799,6 +800,72 @@ fn check_member_read_placement(
 }
 
 impl Storage {
+    /// Read an active Team's Message recipients under the prepared seat scope.
+    ///
+    /// # Errors
+    /// Returns a read failure or rejects a stale placement or proof.
+    pub async fn read_member_entry_recipients(
+        &self,
+        id: &RunId,
+        scope: MemberReadScope<'_>,
+    ) -> Result<Vec<(MemberId, RoleId, SeatBinding)>, LedgerError> {
+        let mut transaction = if scope
+            .proof_access
+            .is_some_and(MemberEntryAccess::uses_writer)
+        {
+            crate::ledger::ledger_write!(self).await?.0
+        } else {
+            self.begin_ledger_read().await?.0
+        };
+        let result = async {
+            check_member_read_credential(&mut transaction, id, scope).await?;
+            let seats = enrolled_seats::current_team_seats(&mut transaction, id).await?;
+            let actor = &scope.placement.seat;
+            let mut matches = seats.iter().filter(|seat| &seat.binding() == scope.binding);
+            if scope.placement.ended
+                || !matches.next().is_some_and(|seat| {
+                    seat.member_id == actor.member.0
+                        && seat.placement_event_id == scope.placement.event_id
+                })
+                || matches.next().is_some()
+            {
+                return Err(LedgerError::SeatBindingChanged);
+            }
+            let (coordinator, _) = enrolled_seats::read_team_owner(&mut transaction, id)
+                .await?
+                .ok_or(LedgerError::SeatBindingChanged)?;
+            let include_self = azami_formation::message::MessageRoute::OwnMember(
+                actor.member.clone(),
+            )
+            .allows(true, true, actor.role == coordinator, &actor.member);
+            let mut recipients = Vec::with_capacity(seats.len());
+            for seat in seats {
+                let role = seat.role(&mut transaction).await?;
+                if seat.member_id == actor.member.0 && role != actor.role {
+                    return Err(LedgerError::SeatBindingChanged);
+                }
+                if include_self || seat.member_id != actor.member.0 {
+                    let binding = seat.binding();
+                    recipients.push((MemberId(seat.member_id), role, binding));
+                }
+            }
+            recipients.sort_unstable_by(|(left, _, _), (right, _, _)| left.0.cmp(&right.0));
+            (scope.confirm_live)()?;
+            Ok(recipients)
+        }
+        .await;
+        transaction
+            .finish(result.map_err(|error| match error {
+                LedgerError::SeatBindingChanged | LedgerError::WorkerCredentialRejected
+                    if scope.proof_access.is_some() =>
+                {
+                    LedgerError::FormationPreparationRejected
+                }
+                other => other,
+            }))
+            .await
+    }
+
     /// Inspect a held wait's authority and committed Events in one read snapshot.
     /// # Errors
     /// Returns a read failure or rejects a changed credential, seat or observation.
@@ -872,6 +939,27 @@ impl Storage {
             })
             .await;
         transaction.finish(result).await
+    }
+
+    /// Read a Member placement and the Team history used to validate it.
+    ///
+    /// # Errors
+    /// Returns an error if the Team history cannot be read or replayed.
+    pub async fn read_member_placement_snapshot(
+        &self,
+        run: &RunId,
+        member: &MemberId,
+    ) -> Result<Option<(Run, i64, String)>, LedgerError> {
+        Ok(self
+            .with_run_history(run, |run, events| {
+                Some((
+                    run.clone(),
+                    events.iter().next_back()?.sequence,
+                    placement_event_id_in(events, member)?.to_owned(),
+                ))
+            })
+            .await?
+            .flatten())
     }
 
     /// Read current authority and events from one storage snapshot.
@@ -950,7 +1038,10 @@ impl Storage {
 
 /// A committed command whose author has a current eligible seat.
 pub enum RecordedMemberCommand {
-    Create(azami_formation::Task),
+    Create {
+        task: azami_formation::Task,
+        role_alias: Option<RoleId>,
+    },
     Rebind {
         member: MemberId,
         previous_placement: String,
@@ -965,6 +1056,7 @@ pub enum RecordedMemberCommand {
         kind: azami_formation::ReportKind,
         body_sha256: [u8; 32],
     },
+    TeamClose,
 }
 
 impl Storage {
@@ -978,6 +1070,7 @@ impl Storage {
         query: MemberEntryQuery<'_>,
         (origin, digest): (&str, &[u8; 32]),
         command: &str,
+        task_recipient: Option<&str>,
         confirm: impl FnOnce(Option<(MemberPlacement, RecordedMemberCommand)>) -> Result<T, LedgerError>
         + Send,
     ) -> Result<T, LedgerError> {
@@ -991,9 +1084,10 @@ impl Storage {
             )
             .await?;
             // The lookup can encounter unreadable history before checking the seat.
-            let recorded = committed_member_command(&mut transaction, query, command)
-                .await
-                .map_err(|_| LedgerError::CommitUnknown)?;
+            let recorded =
+                committed_member_command(&mut transaction, query, command, task_recipient)
+                    .await
+                    .map_err(|_| LedgerError::CommitUnknown)?;
             confirm(recorded)
         }
         .await;
@@ -1005,6 +1099,7 @@ async fn committed_member_command(
     transaction: &mut LedgerWriteTx,
     query: MemberEntryQuery<'_>,
     command: &str,
+    task_recipient: Option<&str>,
 ) -> Result<Option<(MemberPlacement, RecordedMemberCommand)>, LedgerError> {
     let Some(range) = recorded_range(transaction.connection(), command).await? else {
         return Ok(None);
@@ -1028,7 +1123,11 @@ async fn committed_member_command(
     let (Some(member), Some(role)) = (&row.entry.actor.member, &row.entry.actor.role) else {
         return Ok(None);
     };
-    if projection.is_ended()
+    let closed_here = projection.is_ended()
+        && matches!(row.entry.event.transition, RunTransition::End)
+        && query.team == Some(&team)
+        && role == &projection.start_facts().definition.coordinator;
+    if (projection.is_ended() && !closed_here)
         || projection.occupant(role) != Some(member)
         || projection.seat_binding(member) != Some(query.binding)
         || row.entry.command_id.as_deref() != Some(command)
@@ -1045,10 +1144,11 @@ async fn committed_member_command(
         event_id: placement_event_id(&rows, member)
             .ok_or(LedgerError::InvalidEvent)?
             .to_owned(),
-        ended: false,
+        ended: closed_here,
         inferred_task: None,
     };
     let record = match &row.entry.event.transition {
+        RunTransition::End if closed_here => RecordedMemberCommand::TeamClose,
         RunTransition::IssueTask { by, task } if by == &placement.seat.member => {
             let expected_delivery = DeliveryId(format!("delivery:{command}"));
             // A legacy issue-only command can leave a Task without the Delivery
@@ -1067,7 +1167,25 @@ async fn committed_member_command(
             if !registered {
                 return Ok(None);
             }
-            RecordedMemberCommand::Create(task.clone())
+            let role_alias = if let Some(selector) =
+                task_recipient.filter(|selector| *selector != task.member.0)
+            {
+                let original = Run::replay(
+                    &rows[..index]
+                        .iter()
+                        .map(|row| row.entry.event.clone())
+                        .collect::<Vec<_>>(),
+                )
+                .map_err(|_| LedgerError::InvalidEvent)?;
+                (original.select_seated_member(selector) == Some(&task.member))
+                    .then(|| RoleId(selector.to_owned()))
+            } else {
+                None
+            };
+            RecordedMemberCommand::Create {
+                task: task.clone(),
+                role_alias,
+            }
         }
         RunTransition::RecordReport { task, report }
             if report.by == placement.seat.member

@@ -313,8 +313,11 @@ impl Storage {
         authority: RebindAuthority<'_>,
         confirm: impl AsyncFnOnce(SeatBinding) -> Result<(G, Result<(), LedgerError>), LedgerError>,
     ) -> Result<RebindOutcome, LedgerError> {
-        self.rebind_member_with_reference(request, authority, None, confirm)
-            .await
+        self.rebind_member_with_reference(request, authority, None, async |binding| {
+            let (guard, checked) = confirm(binding).await?;
+            Ok((guard, checked.map(|()| None)))
+        })
+        .await
     }
 
     /// Apply the confirmed reference and record its Command ID with the rebind.
@@ -325,7 +328,10 @@ impl Storage {
         request: MemberRebind<'_>,
         authority: RebindAuthority<'_>,
         reference: Option<ShortReference>,
-        confirm: impl AsyncFnOnce(SeatBinding) -> Result<(G, Result<(), LedgerError>), LedgerError>,
+        confirm: impl AsyncFnOnce(
+            SeatBinding,
+        )
+            -> Result<(G, Result<Option<String>, LedgerError>), LedgerError>,
     ) -> Result<RebindOutcome, LedgerError> {
         if request.command_id.trim().is_empty() {
             return Err(LedgerError::InvalidCommand);
@@ -452,8 +458,17 @@ impl Storage {
             .await?;
             let (guard, checked) = confirm(old).await?;
             let finalize = async {
-                checked?;
+                let window = checked?;
                 authority.confirm_live()?;
+                messages::direct::record_moved_message_notices(
+                    &mut tx,
+                    request.run,
+                    Some(request.member),
+                    window
+                        .as_deref()
+                        .or(request.destination.window_id.as_deref()),
+                )
+                .await?;
                 if let Some(reference) = reference {
                     let now = database_time_ms(&mut tx).await?;
                     let recorded = reference_query!(execute &mut tx,

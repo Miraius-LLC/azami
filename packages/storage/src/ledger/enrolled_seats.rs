@@ -317,6 +317,28 @@ impl CurrentSeat {
         }
     }
 
+    pub(super) async fn into_member_placement(
+        self,
+        tx: &mut LedgerTransaction,
+    ) -> Result<crate::MemberPlacement, LedgerError> {
+        Ok(crate::MemberPlacement {
+            seat: crate::ActiveMemberSeat {
+                role: self.role(tx).await?,
+                run: RunId(self.team_id),
+                member: MemberId(self.member_id),
+                team_name: self
+                    .team_name
+                    .as_deref()
+                    .map(azami_formation::TeamName::parse)
+                    .transpose()
+                    .map_err(|_| LedgerError::InvalidEvent)?,
+            },
+            event_id: self.placement_event_id,
+            ended: false,
+            inferred_task: None,
+        })
+    }
+
     pub(super) async fn role(&self, tx: &mut LedgerTransaction) -> Result<RoleId, LedgerError> {
         let mut event_id = self.placement_event_id.clone();
         let mut before = None;
@@ -340,7 +362,10 @@ impl CurrentSeat {
             }
             .map_err(|_| LedgerError::Read)?;
             #[cfg(test)]
-            super::messages::tests::record_point_event();
+            {
+                super::messages::tests::record_point_event();
+                super::member_discovery_tests::count_placement_event();
+            }
             if before.is_some_and(|sequence| row.sequence >= sequence) {
                 return Err(LedgerError::InvalidEvent);
             }
@@ -438,11 +463,44 @@ pub(super) async fn current_member_seat(
     .map_err(|_| LedgerError::Read)
 }
 
+pub(super) async fn read_team_owner(
+    tx: &mut LedgerTransaction,
+    team: &RunId,
+) -> Result<Option<(RoleId, Option<String>)>, LedgerError> {
+    let row: Option<EventRow> = match tx.connection() {
+        LedgerConnection::Sqlite(conn) => {
+            sqlx::query_as(super::READ_MESSAGE_TEAM_START)
+                .bind(&team.0)
+                .fetch_optional(conn)
+                .await
+        }
+        LedgerConnection::Postgres(conn) => {
+            sqlx::query_as(super::READ_MESSAGE_TEAM_START)
+                .bind(&team.0)
+                .fetch_optional(conn)
+                .await
+        }
+    }
+    .map_err(|_| LedgerError::Read)?;
+    let Some(row) = row else { return Ok(None) };
+    #[cfg(test)]
+    super::messages::tests::record_point_event();
+    match row.decode()?.entry.event.transition {
+        RunTransition::Start(start) => Ok(Some((start.definition.coordinator, None))),
+        RunTransition::StartWithSeating {
+            start, operator_id, ..
+        } => Ok(Some((start.definition.coordinator, Some(operator_id)))),
+        _ => Err(LedgerError::InvalidEvent),
+    }
+}
+
 pub(super) async fn current_team_seats(
     tx: &mut LedgerTransaction,
     team: &RunId,
 ) -> Result<Vec<CurrentSeat>, LedgerError> {
-    const SQL: &str = current_seats!("seat.team_id = $1");
+    const SQL: &str = "SELECT team_id, member_id, node_id, pane_id, session_id,
+                        placement_event_id, window_id, CAST(NULL AS TEXT) AS team_name
+                       FROM azami_delivery_seats WHERE team_id = $1";
     match tx.connection() {
         LedgerConnection::Sqlite(conn) => sqlx::query_as(SQL).bind(&team.0).fetch_all(conn).await,
         LedgerConnection::Postgres(conn) => sqlx::query_as(SQL).bind(&team.0).fetch_all(conn).await,
@@ -488,6 +546,31 @@ pub(super) async fn record_window(
 }
 
 impl crate::Storage {
+    /// Count current seats per Team for one Node, without reading Ledger Events.
+    ///
+    /// # Errors
+    /// Returns an error if the seat projection cannot be read.
+    pub async fn worker_enrollment_teams(
+        &self,
+        node: &str,
+    ) -> Result<Vec<(String, u64)>, LedgerError> {
+        const SQL: &str = "SELECT team_id, COUNT(*) FROM azami_delivery_seats
+            WHERE node_id = $1 GROUP BY team_id ORDER BY team_id";
+        let counts: Vec<(String, i64)> = match &self.pool {
+            crate::Pool::Sqlite(pool) => sqlx::query_as(SQL).bind(node).fetch_all(pool).await,
+            crate::Pool::Postgres(pool) => sqlx::query_as(SQL).bind(node).fetch_all(pool).await,
+        }
+        .map_err(|_| LedgerError::Read)?;
+        counts
+            .into_iter()
+            .map(|(team, count)| {
+                u64::try_from(count)
+                    .map(|count| (team, count))
+                    .map_err(|_| LedgerError::Read)
+            })
+            .collect()
+    }
+
     /// List the current window placements that still need a conversation on this Node.
     ///
     /// # Errors

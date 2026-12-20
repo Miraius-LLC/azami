@@ -2,7 +2,7 @@
 use azami_plugin::claude_process::macos_process_generation;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 use azami_plugin::claude_process::{
-    claude_hook_matches, claude_process_config, claude_process_environment, process_stamp,
+    claude_process_config, claude_process_environment, process_arguments, process_stamp,
     read_claude_registration, verify_claude_peer, verify_registered_socket, worker_effective_uid,
 };
 use std::{
@@ -426,25 +426,10 @@ impl WorkerHost for HerdrWorkerHost {
     fn receipt_session_match<'a>(
         &'a self,
         session_id: &'a str,
-        peer_pid: Option<u32>,
+        agent: Option<&'a str>,
     ) -> HostFuture<'a, Result<ReceiptSessionMatch, HostUnavailable>> {
         Box::pin(async move {
-            #[cfg(any(target_os = "macos", target_os = "linux"))]
-            if let Some(peer) = peer_pid {
-                let id = session_id.to_owned();
-                if let Some(matches) =
-                    tokio::task::spawn_blocking(move || claude_hook_matches(peer, &id))
-                        .await
-                        .map_err(|_| HostUnavailable)?
-                {
-                    return Ok(if matches {
-                        ReceiptSessionMatch::Match
-                    } else {
-                        ReceiptSessionMatch::Mismatch
-                    });
-                }
-            }
-            crate::observation::receipt_snapshot_match(&self.socket_path(), session_id).await
+            crate::observation::receipt_snapshot_match(&self.socket_path(), session_id, agent).await
         })
     }
 
@@ -543,6 +528,13 @@ impl WorkerHost for HerdrWorkerHost {
                 .await
                 .unwrap_or(Err(SeatingNoticeWait::ScreenUnavailable))
             {
+                if reason == SeatingNoticeWait::WindowOrConversationChanged {
+                    // A conversation can appear after the Server selected the
+                    // empty window. Let the observation stream reconcile it
+                    // now rather than waiting for the quiet refresh.
+                    self.launches.refresh();
+                }
+
                 use std::io::Write as _;
 
                 let _ = writeln!(
@@ -857,43 +849,6 @@ pub(crate) fn observed_claude_transcript(
     let config = claude_process_config(pid)?;
     let (transcript, _) = ClaudeTranscript::open(claude_transcript(&config, session)?)?;
     (process_stamp(pid, uid)?.0 == generation).then_some(transcript)
-}
-
-#[cfg(target_os = "linux")]
-fn process_arguments(pid: u32) -> Option<Vec<std::ffi::OsString>> {
-    use std::io::Read as _;
-    use std::os::unix::ffi::OsStringExt as _;
-
-    let mut bytes = Vec::new();
-    let bound = 1024 * 1024;
-    std::fs::File::open(format!("/proc/{pid}/cmdline"))
-        .ok()?
-        .take(bound + 1)
-        .read_to_end(&mut bytes)
-        .ok()?;
-    if bytes.len() as u64 > bound || bytes.pop() != Some(0) {
-        return None;
-    }
-    Some(
-        bytes
-            .split(|byte| *byte == 0)
-            .map(|arg| std::ffi::OsString::from_vec(arg.to_vec()))
-            .collect(),
-    )
-}
-
-#[cfg(target_os = "macos")]
-fn process_arguments(pid: u32) -> Option<Vec<std::ffi::OsString>> {
-    use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
-
-    let pid = Pid::from_u32(pid);
-    let mut system = System::new().ok()?;
-    system.refresh_processes_specifics(
-        ProcessesToUpdate::Some(&[pid]),
-        true,
-        ProcessRefreshKind::nothing().with_cmd(UpdateKind::Always),
-    );
-    Some(system.process(pid)?.cmd().to_vec())
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -1302,6 +1257,8 @@ fn private_macos_socket_path(
 mod tests {
     use std::{num::NonZeroU64, time::Duration};
 
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    use azami_plugin::claude_process::{ReceiptHookCaller, receipt_hook_caller};
     use azami_plugin::{SessionId, TargetId};
 
     use super::*;
@@ -1770,6 +1727,7 @@ mod tests {
                             },
                         ).await;
                         assert_eq!(window.name, "Claude");
+                        assert!(matches!(window.agent, Some(crate::picker::PickerAgent::Claude)));
                         assert_eq!(window.session.as_ref(), Some(&selected.identity.binding));
                     }
                     if close_socket {
@@ -2007,11 +1965,99 @@ mod tests {
         .unwrap();
         drop(listener);
         std::fs::remove_file(&socket).unwrap();
-        let accepted = claude_hook_matches(child.id(), "observed");
-        let wrong_session = claude_hook_matches(child.id(), "unrelated");
+        let accepted = receipt_hook_caller(child.id(), "observed");
+        let wrong_session = receipt_hook_caller(child.id(), "unrelated");
         drop(child.stdin.take());
         assert!(child.wait().unwrap().success());
-        assert_eq!(accepted, Some(true));
-        assert_eq!(wrong_session, Some(false));
+        assert_eq!(accepted, ReceiptHookCaller::Claude(true));
+        assert_eq!(wrong_session, ReceiptHookCaller::Claude(false));
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn unmarked_receipt_callers_use_the_nearest_agent_in_either_nesting_order() {
+        use std::{
+            io::{BufRead as _, BufReader},
+            os::unix::fs::{DirBuilderExt as _, symlink},
+            process::{Command, Stdio},
+        };
+
+        let directory = tempfile::tempdir().unwrap();
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(directory.path().join("sessions"))
+            .unwrap();
+        let shell = Path::new("/bin/sh");
+        let codex = directory.path().join("codex");
+        let claude = directory.path().join("claude");
+        symlink(shell, &codex).unwrap();
+        symlink(shell, &claude).unwrap();
+        let outer_script = r#"
+            if [ "$CLAUDE_POSITION" = outer ] || [ "$CLAUDE_POSITION" = outer-only ]; then
+                printf '{"pid":%s,"sessionId":"claude-session"}\n' "$$" > "$CLAUDE_CONFIG_DIR/sessions/$$.json" || exit
+            fi
+            "$@"
+            status=$?
+            exit "$status"
+        "#;
+        let inner_script = r#"
+            if [ "$CLAUDE_POSITION" = inner ]; then
+                printf '{"pid":%s,"sessionId":"claude-session"}\n' "$$" > "$CLAUDE_CONFIG_DIR/sessions/$$.json" || exit
+            elif [ "$CLAUDE_POSITION" = outer-only ]; then
+                printf '{' > "$CLAUDE_CONFIG_DIR/sessions/$$.json" || exit
+            fi
+            printf '%s\n' "$$"
+            read -r line || :
+        "#;
+
+        for (position, outer, inner, expected) in [
+            ("outer", shell, codex.as_path(), ReceiptHookCaller::Codex),
+            (
+                "inner",
+                codex.as_path(),
+                claude.as_path(),
+                ReceiptHookCaller::Claude(true),
+            ),
+            (
+                "unregistered",
+                codex.as_path(),
+                claude.as_path(),
+                ReceiptHookCaller::Unknown,
+            ),
+            (
+                "outer-only",
+                claude.as_path(),
+                claude.as_path(),
+                ReceiptHookCaller::Unknown,
+            ),
+        ] {
+            let mut process = Command::new(outer)
+                .env("CLAUDE_CONFIG_DIR", directory.path())
+                .env("CLAUDE_POSITION", position)
+                .args(["-c", outer_script, "outer-agent"])
+                .arg(inner)
+                .args(["-c", inner_script])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap();
+            let mut pid = String::new();
+            BufReader::new(process.stdout.take().unwrap())
+                .read_line(&mut pid)
+                .unwrap();
+            let pid = pid.trim().parse().unwrap();
+            let matching = receipt_hook_caller(pid, "claude-session");
+            let unrelated = receipt_hook_caller(pid, "unrelated");
+            drop(process.stdin.take());
+            assert!(process.wait().unwrap().success());
+            assert_eq!(matching, expected);
+            assert_eq!(
+                unrelated,
+                match expected {
+                    ReceiptHookCaller::Claude(_) => ReceiptHookCaller::Claude(false),
+                    other => other,
+                }
+            );
+        }
     }
 }

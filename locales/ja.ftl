@@ -659,7 +659,8 @@ cli-command-team-abandon-input = 結果が不明な Delivery の入力を、入�
 cli-command-member-show = 対象を指定せずに azami member show を打つと、自分の席を確認できます。コーディネーターの席を見るには coordinator を指定します。 閲覧できる席には Node ID と、設定済みの Worker 表示名が出ます。
 
 cli-command-member-list = Member を一覧表示します。着席した窓では --team で、その稼働中の Team のメッセージ宛先 ID を確認できます。
-cli-member-message-recipients = メッセージの宛先に使える Member ID
+cli-member-message-recipients = メッセージの宛先（Member | 役 | 窓）
+cli-message-recipient-candidates = 選べる宛先（Member | 役）
 
 cli-command-member-add = 空き Role に配席するか、--new-role で Role と席を作ります。Formation 由来と追加分の空き Role は team show で、窓の名前は pane list で確認してください。
 
@@ -683,9 +684,9 @@ cli-command-task-close = 結果を受理し、明示した Task を閉じます�
 cli-command-task-cancel = 明示した Task を取り消し、理由を記録します。
 
 cli-command-task-wait =
-    コーディネーターの席で azami task wait -p を打つと、待っている間に追加されたものも含め、未完了 Task すべての報告を待てます。該当する席が複数あるときは --team を付けてください。
-    続きを待つには同じコマンドを打ちます。台帳を照合できれば、席と待ち方ごとに、最後に表示した報告の次から読みます。新しい会話で席の紐付けが変わると、先頭から読み直します。Codex の再起動などで同じ紐付けが復元された場合も、--after=0 で先頭から読めます。対象を絞るには Task ID を指定します。-p を省くと結果だけを待ちます。
-    同じ報告が task wait と会話への自動配送の両方に表示されることがあるので、確認は1回で、閉じてよければ Task を1回だけ閉じてください。
+    会話に報告が届く席では、待つ間はターンを終えてください。直接届かないコーディネーターの席やスクリプトでは azami task wait -p で待てます。待機中に追加された Task も含みます。必要なら --team を付けてください。
+    対象を絞るには Task ID を指定します。-p を省くと Result だけを待ちます。同じ席と条件で最後の報告を照合できれば、同じコマンドで続けられます。再起動で同じ席に戻った後に先頭から読むには --after=0 を付けます。
+    報告を読み直すときや届いたか分からないときは task read を使ってください。
 
 cli-example-member-add = 窓の label は azami pane list で確認します（席からは --operator を付けません）。identity_pending ならその窓の人に1ターン終えてもらってから見直します。
 cli-examples-member-add =
@@ -711,7 +712,7 @@ cli-root-long =
 
     仕事の報告
       task write は --kind progress または --kind result が必須。本文は標準入力。
-      質問・行き詰まりはprogress。task waitの既定はResultのみ。途中報告には --progress。
+      質問や行き詰まりは progress で伝えます。
       task read で報告の本文、task list --json で作業範囲と受け入れ条件、task list --all で取り消しを読む。
     仕事が見当たらないとき
       task list → member show → team show で未読と席を確認。
@@ -853,8 +854,8 @@ cli-example-message-write =
     送信: azami message write target < message.txt
     保存した宛先や、名前が coordinator または member の Team には Team ID を使います。azami message write run:target < message.txt
     自分以外の全コーディネーターへ: azami message write --all < notice.txt（Operator は --operator を足すと全員に送れます）。
-    着席中の Member は、同じ稼働中の Team の別の着席 Member に送れます。azami message write member MEMBER_ID < reply.txt
-    宛先の ID は azami member list で確認できます。返信には azami message read に表示される送信元 ID を使えます。
+    同じ稼働中の Team の役名または Member ID で送信できます。azami message write member lead < reply.txt
+    宛先の役名と Member ID は azami member list --team TEAM で確認できます。返信には azami message read に表示される送信元 ID を使えます。
     送信結果の照合: azami message write --team run:source -c COMMAND </dev/null
 cli-example-message-read =
     席から読む: azami message read 1a2b3c4d
@@ -865,7 +866,8 @@ cli-example-team-list-message =
     team_name と team_id 列の値を azami message write の宛先に指定できます。
     coordinator_node_id が空欄の Team には、メッセージを受け取るコーディネーターの席がありません。
 cli-option-message-page-size = 履歴の1ページに 1〜50 件を返します。履歴の既定は 20 件です。
-cli-option-message-destination = 宛先の Team 名か ID、coordinator、または member に続けて Member ID を指定します。
+cli-option-message-destination = 宛先の Team 名か ID、coordinator、または member に続けて役名か Member ID を指定します。
+cli-option-message-member = 宛先を正確な役名または Member ID で指定します。
 cli-option-message-id = 完全な Message ID か16進8桁を指定して1件を読みます。省略すると受信した最新の1件を読みます。
 cli-option-message-command-id = 元の送信時と同じ権限で Command ID を照合します。記録済みの送信は、元の送信者なら 8 桁の 16 進数でも照合できます。宛先を省き、標準入力は </dev/null にします。新規送信では --command-id を外してください。
 cli-message-lookup-with-write-input =
@@ -903,6 +905,8 @@ cli-message-recorded = メッセージを記録しました
 cli-message-notice = 窓への通知
 cli-message-delivery-waiting = 待っている
 cli-message-delivery-handed-off = 窓に渡した
+cli-message-delivery-codex-queued = Codex の列に入れました
+cli-message-delivery-codex-queued-reason = 今の作業が終わると順に読みます
 cli-message-delivery-started = 読み始めた
 cli-message-delivery-unknown = 分からない
 cli-message-sent-unsupported = この Server はまだ送信済みの一覧に対応していません。
@@ -982,23 +986,24 @@ worker-delivery-input-reason = { $reason ->
 herdr-picker-tab-picker = 席の選択
 herdr-picker-tab-teams = チーム
 herdr-picker-tab-settings = 設定
-herdr-picker-tabs-help = Tab / Shift+Tab タブ切替  ·  Esc 閉じる
-herdr-picker-draft-help = Esc 閉じる  L 場所  ↑↓ 窓  R 更新  Tab タブ  F 定義  N 名前  ←→ 役割を割り当て  Enter 確認
-herdr-picker-seated-help = Esc 閉じる  L 場所  ↑↓ 窓  R 更新  Tab タブ
+herdr-picker-tab-controls = ←→ タブ
+herdr-picker-tabs-help = q 閉じる
+herdr-picker-draft-help = ↑↓ 窓  e 役割  ↵ 編成  l 場所  r 更新  f 定義  n 名前  q 閉じる
+herdr-picker-seated-help = ↑↓ 窓  l 場所  r 更新  q 閉じる
 herdr-picker-place-nearby = このワークスペースとリポジトリ
 herdr-picker-place-elsewhere = この機械のほかの場所
 herdr-picker-place-remote = ほかの機械
 herdr-picker-seat-team = チーム
 herdr-picker-untitled-tab = 名前のないタブ
-herdr-picker-activity-idle = 待機中
+herdr-picker-activity-idle = 空き
 herdr-picker-activity-working = 作業中
 herdr-picker-activity-blocked = 人の確認待ち
 herdr-picker-activity-unknown = 不明
 herdr-picker-source-unavailable = この窓からはチームを作成できません。R で席の情報を更新できます。
-herdr-picker-edit-help = Enter 適用  ·  Esc 戻る
-herdr-picker-review-help = Esc 戻る
+herdr-picker-edit-help = ↵ 適用
+herdr-picker-review-help = q 戻る
 herdr-picker-review-resize = すべての席を確認できるよう、窓を広げてください。
-herdr-picker-teams-help = ↑↓ 選択  Enter 詳細  R 更新  M 続き  Tab タブ  Esc 閉じる
+herdr-picker-teams-help = ↑↓ 選択  ↵ 詳細  r 更新  m 続き  q 閉じる
 herdr-picker-file = チームの定義ファイル
 herdr-picker-name = チーム名
 herdr-picker-team-id = チーム ID
@@ -1017,6 +1022,9 @@ herdr-picker-unavailable-help = この窓の Worker とエージェントを確�
 herdr-picker-incompatible = サーバーがこの読み取りに対応していません。Azami の版を揃えて R を押してください。
 herdr-picker-denied = この Operator に読み取り権限がありません。再試行の前に設定したアカウントを確かめてください。
 herdr-picker-read-error = サーバーから一覧を読み取れませんでした。接続を確かめて R を押してください。
+herdr-picker-read-timeout = ピッカーの情報を時間内に読み切れませんでした。R を押して読み直してください。
+herdr-picker-roles-loading = 読み込み中
+herdr-picker-roles-unread = 読めていません
 herdr-picker-changed = 選んだ席の観測が変わりました。変わっていない選択は残っています。席を確認してください。
 herdr-picker-file-error = 有効なチームの定義ファイルを読み込めません。F を押し、ファイルと役割の定義を確認してください。
 herdr-picker-required = チームの定義ファイルと名前が必要です。F と N を使ってください。
@@ -1055,7 +1063,7 @@ cli-service-install-left-stopped = Worker は停止したままです。
 
 formation-recovery-waiting = Azami サーバーの応答を待っています。
 
-herdr-picker-review-create-help = C チームを作成  ·  ↑↓ メッセージ  ·  Esc 戻る
+herdr-picker-review-create-help = ↑↓ メッセージ  c チームを作成  q 戻る
 herdr-picker-source-pane = この窓
 herdr-picker-name-invalid = チーム名が無効です。N を押し、1〜63 字の小文字英数字を使い、区切りはハイフン 1 個にしてください。
 herdr-picker-create-connect = この窓の Worker に接続できません。azami worker status を確認し、R を押してください。
@@ -1073,7 +1081,7 @@ worker-picker-coordinator-guide =
     まず `azami skills show coordinator` を読んでください。
 herdr-picker-unknown = チームの作成結果を確認できません
 herdr-picker-unknown-next = 別のチームを作る前に、このチーム ID を確認してください。
-herdr-picker-unknown-help = Enter 元の結果を確認  ·  Esc 閉じる
+herdr-picker-unknown-help = ↵ 元の結果を確認  q 閉じる
 
 cli-message-audience-limit = 記録は0件です。稼働中の Team が64件、または着席済みのコーディネーターが32人を超えています。{ $advice }
 cli-message-announcement-recorded = メッセージを { $count } 件記録しました。
@@ -1299,20 +1307,45 @@ herdr-picker-session-changed-help = 窓と Server で確認できる会話が一
 herdr-picker-repo-unverified = リポジトリを確認できません
 herdr-picker-repo-unverified-help = リポジトリを確認できない窓があります。L で表示、R で更新できます。
 
-herdr-picker-add-help = Esc 閉じる  L 場所  ↑↓ 窓  Space 選択  ←→ 役割  N 新しい役割  Enter 確認  R 更新  T チーム  Tab タブ
-herdr-picker-seated-teams-help = Esc 閉じる  L 場所  ↑↓ 窓  R 更新  T チーム  Tab タブ
+herdr-picker-add-help = ↑↓ 窓  space 選ぶ  e 役割  ↵ 編成  d 解散  l 場所  r 更新  n 役割名  t チーム  q 閉じる
+herdr-picker-close-only-help = d 解散  r 更新  t チーム  q 閉じる
+herdr-picker-close-review = チーム解散の確認
+herdr-picker-close-seats = 外す席の数
+herdr-picker-close-keeps-windows = 会話と窓はそのまま残り、席だけが外れます。
+herdr-picker-close-announce = 解散する前にメンバーへお知らせを送ります。
+herdr-picker-close-open-members = 終わっていない仕事があるメンバー
+herdr-picker-close-open-tasks = 終わっていない仕事
+herdr-picker-close-result-open = 報告あり・まだ閉じていない
+herdr-picker-close-task-open = 進行中
+herdr-picker-close-cancel-task = 報告済みの仕事を閉じてください。不要な仕事は、理由をつけて取り消すこともできます。
+herdr-picker-close-input = 入力結果が確定していない仕事があります。解散する前にチームの状態を確認してください。
+herdr-picker-close-new-tasks = 終わっていない仕事があります。仕事を閉じるか、不要な仕事を理由つきで取り消してください。
+herdr-picker-close-unavailable = 終わっていない仕事の一覧を確認できませんでした。ここからは解散できません。
+herdr-picker-close-finished = チームを解散しました
+herdr-picker-close-unconfirmed = 窓へ渡ったことを確認できなかった席
+herdr-picker-close-refused = チームは解散しませんでした。
+herdr-picker-close-seats-changed = 席が変わりました。もう一度確かめてください。
+herdr-picker-close-correction-unconfirmed = 取りやめの知らせが窓に届いたか確認できなかった席
+herdr-picker-close-notice-replayed = 解散は済みました。席ごとの知らせの結果は分かりません。
+herdr-picker-close-notice-unsupported = この Server は席への知らせに対応していないため、知らせていません。
+cli-error-closure-seats-changed = 席が変わりました。もう一度確かめてください。
+herdr-picker-close-unknown = 解散できたか確認できませんでした。同じコマンド ID で結果を確認してください。
+herdr-picker-close-confirm-help = c 解散する  q 戻る
+herdr-picker-close-refresh-help = ↑↓ スクロール  r 更新  q 戻る
+herdr-picker-close-back-help = ↑↓ スクロール  q 戻る
+herdr-picker-seated-teams-help = ↑↓ 窓  l 場所  r 更新  t チーム  q 閉じる
 herdr-picker-add-planned = 追加予定
 herdr-picker-add-review = 追加する席を確認
 herdr-picker-add-changed = 選んだ窓か配席が変わりました。R を押し、席を確認し直してください。
-herdr-picker-add-review-help = C 追加を確定  ↑↓ メッセージ  Esc 戻る
-herdr-picker-add-retry-help = C 同じコマンドを照合  Esc 閉じる
+herdr-picker-add-review-help = ↑↓ メッセージ  c 追加を確定  q 戻る
+herdr-picker-add-retry-help = c 同じコマンドを照合  q 閉じる
 herdr-picker-add-committed = 席を追加しました。
 herdr-picker-add-unknown = 追加の結果を確認できません。C で同じコマンドを照合します。
 herdr-picker-notice-preview = 司令塔にこの形式のメッセージが届きます
 herdr-picker-notice-received = 司令塔に編成のメッセージが届きました。
 herdr-picker-notice-pending = 編成のメッセージが届いたか確認できていません。
 herdr-picker-notice-unavailable = 司令塔に編成のメッセージが届きませんでした。
-herdr-picker-notice-result-help = R 配送を確認  Tab タブ  Esc 閉じる
+herdr-picker-notice-result-help = r 配送を確認  q 閉じる
 herdr-picker-add-role = 新しい役割
 herdr-picker-add-role-invalid = まだ使われていない役割名を入力してください。
 
@@ -1334,6 +1367,8 @@ formation-notice-member-role = あなたは { $role } です。
 formation-notice-member-coordinator = 司令塔は { $coordinator } です。
 formation-notice-member-wait = 仕事は司令塔から届きます。返事は要りません。届くまで待ってください。
 formation-notice-member-separator = { "" }
+formation-notice-closure = チーム「{ $team }」を解散します。席は無くなりますが、この会話はそのまま使えます。返事は要りません。
+formation-notice-closure-canceled = チーム「{ $team }」の解散は取りやめになりました。返事は要りません。
 
 cli-message-notice-awaiting-first-turn = 席あり・会話の開始待ち
 cli-message-notice-short-awaiting-first-turn = 席あり・会話の開始待ち
@@ -1341,5 +1376,61 @@ cli-message-notice-short-awaiting-first-turn = 席あり・会話の開始待ち
 direct-report-progress = Task { $task } | { $member } | 途中経過
 direct-report-result = Task { $task } | { $member } | 結果 | { $close }
 
+formation-delivery-notice =
+    Azami · { $kind } · { $status } · { $time }
+    { $sender } → { $recipient } · { $preview }
+    { $reason } { $action }
+formation-delivery-kind-message = 便り
+formation-delivery-kind-report = 報告
+formation-delivery-preview-empty = 本文の抜粋なし
+formation-delivery-reason-window = 宛先の窓を確認できませんでした。
+formation-delivery-reason-checking = 宛先の窓を引き続き確認しています。
+formation-delivery-reason-codex-awaiting-pickup = Codex の列に入りましたが、会話が読み始めたことは確認できていません。
+formation-delivery-reason-legacy-timeout = 以前の配送経路は、届いたことを確かめる前に時間切れになりました。
+formation-delivery-reason-waiting-for-window = 便りはまだ受け手の窓に届いていません。
+formation-delivery-reason-size = 以前の配送経路では、この長さの便りを送れませんでした。
+formation-delivery-reason-unconfirmed = 届いたか確認できませんでした。
+formation-delivery-reason-unavailable = 宛先の窓に渡せませんでした。
+formation-delivery-action-wait = 今は操作不要です。元の配送は待機中です。
+formation-delivery-action-codex-awaiting-pickup = 宛先の人に元の Codex の会話を開き直してもらい、送り直す前に届いたか確かめてください。
+formation-delivery-action-wait-for-window = 受け手の窓がつながったら azami が届けます。送り直しは要りません。急ぐ場合は別の手段で連絡してください。
+formation-delivery-action-window = 宛先の人に席を確かめてもらってください。元の配送は待機中です。
+formation-delivery-action-confirm = 送り直さず、宛先の人に届いたか確かめてください。
+formation-delivery-action-message-status = 最新の配送状況は azami message list --sent で確認できます。
+formation-delivery-action-shorter = 元の便りが届かず、配送の待機も終わったと確かめた場合だけ、短くして送り直してください。
+formation-delivery-action-resolved = その後、元の配送は窓に渡りました。操作は不要です。
+
 formation-notice-member-window-missing = Azami: { $member } の席の窓が見つかりません。残っている Task { $count } 件: { $tasks }{ $more }。続けるには: { $command }
 formation-notice-member-window-missing-more = 、ほか { $remaining } 件
+
+herdr-picker-connected = Worker 接続済み
+herdr-picker-window = 窓の名前
+herdr-picker-agent = エージェント
+herdr-picker-state = 状態
+herdr-picker-window-count = { $n }窓
+herdr-picker-window-position = { $n }窓中{ $shown }窓
+herdr-picker-seat-count = { $n }席
+herdr-picker-seats-more = ほか { $n } 席
+herdr-picker-planned-count = 追加予定{ $n }席
+herdr-picker-count = { $n }件
+herdr-picker-current-team = 現在のチーム
+herdr-picker-active-teams = 稼働中のチーム
+herdr-picker-self = 自分
+herdr-picker-settings-connection = 接続と表示
+herdr-picker-readonly = 読み取り専用
+herdr-picker-setting = 項目名
+herdr-picker-value = 現在値
+herdr-picker-setting-source = 取得元
+herdr-picker-shortcuts = 起動ショートカット
+herdr-picker-blocked-badge = 人の確認待ち
+herdr-picker-open = 開く
+herdr-picker-session-badge = 会話が変化
+herdr-picker-repo-badge = リポジトリ未確認
+herdr-picker-close-ready = 解散できます
+herdr-picker-close-blocked = まだ解散できません
+herdr-picker-own-team = 自分のチーム
+herdr-picker-current-seat = 現在の席
+herdr-picker-reading-teams = 稼働中のチームを取得中…
+herdr-picker-settings-context = 適用中の設定と起動キー
+herdr-picker-shortcut-set = 設定済み
+herdr-picker-explain-settings = 設定の確認

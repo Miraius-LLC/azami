@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use azami_cli::{
     Failure, enrolled_create_id, enrolled_create_source, lookup_enrolled_create,
     read_enrolled_panes, submit_enrolled_create,
@@ -13,10 +15,11 @@ use azami_config::ResolvedSettings;
 use azami_plugin::TargetId;
 use azami_plugin_herdr::HerdrWorkerHost;
 
+#[derive(Clone)]
 pub(super) struct Enrolled {
     client: Client,
     node: String,
-    host: HerdrWorkerHost,
+    host: Arc<HerdrWorkerHost>,
     budget: std::time::Duration,
     pane: String,
     session: String,
@@ -36,7 +39,7 @@ pub(super) enum Outcome {
 }
 
 impl Enrolled {
-    pub(super) async fn connect(
+    pub(super) fn new(
         pane: String,
         session: &azami_plugin::SessionId,
         host: HerdrWorkerHost,
@@ -48,19 +51,34 @@ impl Enrolled {
             .ok_or(Failure::MissingFormationServerOrigin)?;
         let budget = settings.non_replayable_unary_deadline_ms().get();
         let client = enrolled_worker_client(origin.value.as_str(), budget)?;
-        let node = client
-            .inspect_worker_enrollment()
-            .await
-            .map_err(Failure::MemberConnection)?
-            .node_id;
         Ok(Self {
             client,
-            node,
-            host,
+            node: String::new(),
+            host: Arc::new(host),
             budget: std::time::Duration::from_millis(budget),
             pane,
             session: session.0.clone(),
         })
+    }
+
+    pub(super) async fn inspect(mut self) -> Result<Self, Failure> {
+        self.node = self
+            .client
+            .inspect_worker_enrollment()
+            .await
+            .map_err(Failure::MemberConnection)?
+            .node_id;
+        Ok(self)
+    }
+
+    pub(super) async fn statuses(
+        &self,
+        origin: &crate::MemberConnectionBinding,
+        deadline: tokio::time::Instant,
+    ) -> Result<Option<Vec<(azami_cli::MemberArgs, azami_client::ReadRunStatusResponse)>>, Failure>
+    {
+        crate::formation_entry::picker_statuses(self.client.clone(), &*self.host, origin, deadline)
+            .await
     }
 
     pub(super) async fn panes(&self) -> Result<ReadPickerViewResponse, ClientError> {
@@ -96,7 +114,7 @@ impl Enrolled {
         crate::verify_selected_binding(Some(binding), &observed)?;
         crate::formation_member_client(
             settings,
-            &self.host,
+            &*self.host,
             &actor.run,
             &actor.as_member,
             &binding.pane,
@@ -110,7 +128,7 @@ impl Enrolled {
     ) -> Result<Vec<azami_client::DiscoveredMemberSeat>, azami_worker::MemberCredentialExchangeError>
     {
         azami_worker::discover_member_seats(
-            &self.host,
+            &*self.host,
             &self.client,
             &TargetId(self.pane.clone()),
             &azami_plugin::SessionId(self.session.clone()),

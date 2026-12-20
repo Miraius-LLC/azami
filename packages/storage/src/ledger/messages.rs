@@ -7,7 +7,7 @@ use sqlx::FromRow;
 use thiserror::Error;
 
 use super::message_notices;
-pub use super::message_notices::MessageNotice;
+pub use super::message_notices::{LEGACY_EXPIRED_WAITING, MessageNotice};
 use super::{
     LedgerActor, LedgerConnection, LedgerError, LedgerTransaction, LedgerWriteTx, NewLedgerEvent,
     Run, RunEvent, RunId, RunTransition, SCHEMA_VERSION, Storage, append, database_time_ms,
@@ -17,6 +17,7 @@ use super::{
     transaction_time_ms, write_secrets,
 };
 use azami_formation::{MemberId, SeatBinding, SeatingActor, TeamName};
+pub use direct::{CODEX_QUEUED, DirectMessageOutcome};
 
 const PREPARE_MS: i64 = 120_000;
 const BODY_MS: i64 = 30 * 24 * 60 * 60 * 1000;
@@ -51,7 +52,8 @@ pub use sent::SentMessagePage;
 pub(crate) mod tests;
 pub use announcements::{AnnouncementReceipt, AnnouncementRecipient, AnnouncementScope};
 pub use direct::{
-    DirectDeliveryDecodeError, DirectMessage, MalformedDirectDelivery, WaitingDirectMessages,
+    DirectDeliveryDecodeError, DirectDeliveryNotice, DirectMessage, MalformedDirectDelivery,
+    WaitingDirectMessages,
 };
 
 /// Private correspondence failures. None includes submitted text or credentials.
@@ -483,21 +485,9 @@ async fn message_team_start(
     tx: &mut LedgerTransaction,
     team: &RunId,
 ) -> Result<(azami_formation::RoleId, Option<String>), MessageError> {
-    let row = query!(tx, |conn| {
-        sqlx::query_as::<_, super::EventRow>(super::READ_MESSAGE_TEAM_START)
-            .bind(&team.0)
-            .fetch_optional(conn)
-    })?
-    .ok_or(MessageError::DestinationUnavailable)?;
-    #[cfg(test)]
-    tests::record_point_event();
-    match row.decode()?.entry.event.transition {
-        RunTransition::Start(start) => Ok((start.definition.coordinator, None)),
-        RunTransition::StartWithSeating {
-            start, operator_id, ..
-        } => Ok((start.definition.coordinator, Some(operator_id))),
-        _ => Err(MessageError::Storage),
-    }
+    super::enrolled_seats::read_team_owner(tx, team)
+        .await?
+        .ok_or(MessageError::DestinationUnavailable)
 }
 
 async fn projected_destination(
@@ -540,6 +530,29 @@ async fn projected_destination(
         }
     }
     Err(MessageError::DestinationUnavailable)
+}
+
+async fn member_selector(
+    tx: &mut LedgerTransaction,
+    team: &RunId,
+    selector: &MemberId,
+) -> Result<CurrentSeat, MessageError> {
+    if let Some(seat) = current_member_seat(tx, team, selector).await? {
+        return Ok(seat);
+    }
+    let mut seats = Vec::new();
+    for seat in current_team_seats(tx, team).await? {
+        seats.push((seat.role(tx).await?, seat));
+    }
+    let index = azami_formation::select_member(
+        &selector.0,
+        seats
+            .iter()
+            .enumerate()
+            .map(|(index, (role, seat))| (seat.member_id.as_str(), role.0.as_str(), index)),
+    )
+    .ok_or(MessageError::DestinationUnavailable)?;
+    Ok(seats.swap_remove(index).1)
 }
 
 async fn named_message_team(
@@ -688,24 +701,42 @@ async fn reserve_message(
     address: MessageDestination,
     body_sha256: [u8; 32],
 ) -> Result<MessagePreparation, MessageError> {
-    let (route, name) = match address {
+    let (route, name, recipient) = match address {
         MessageDestination::AllCoordinators { .. } => {
             return Err(MessageError::DestinationUnavailable);
         }
-        MessageDestination::Route(route) => (route, None),
+        MessageDestination::Route(MessageRoute::OwnMember(selector)) => {
+            let team = &actor.endpoint.team;
+            let seat = member_selector(&mut tx.0, team, &selector).await?;
+            let member = MemberId(seat.member_id.clone());
+            if member == actor.endpoint.member
+                && message_team_start(&mut tx.0, team).await?.0 != actor.role
+            {
+                return Err(MessageError::DestinationUnavailable);
+            }
+            let placement = member_placement(&mut tx.0, &seat).await?;
+            let (recipient, _) = seat_destination(&mut tx.0, &seat, placement).await?;
+            (MessageRoute::OwnMember(member), None, recipient)
+        }
+        MessageDestination::Route(route) => {
+            let (recipient, _) = projected_destination(&mut tx.0, actor, &route).await?;
+            (route, None, recipient)
+        }
         MessageDestination::TeamName(name) => {
             let (target, allocation_event_id) =
                 named_message_team(&mut tx.0, &actor.endpoint.team, &name).await?;
+            let route = MessageRoute::TeamCoordinator(target);
+            let (recipient, _) = projected_destination(&mut tx.0, actor, &route).await?;
             (
-                MessageRoute::TeamCoordinator(target),
+                route,
                 Some(PinnedName {
                     name,
                     allocation_event_id,
                 }),
+                recipient,
             )
         }
     };
-    let (recipient, _) = projected_destination(&mut tx.0, actor, &route).await?;
     let recipient_endpoint = recipient.endpoint.clone();
     let (command_id, deadline_ms) =
         reserve_preparation(tx, SenderColumns::member(&actor.endpoint), 0, |id| {
@@ -747,22 +778,7 @@ async fn current_message_placements(
         {
             continue;
         }
-        placements.push(crate::MemberPlacement {
-            seat: crate::ActiveMemberSeat {
-                role: seat.role(tx).await?,
-                run: RunId(seat.team_id),
-                member: MemberId(seat.member_id),
-                team_name: seat
-                    .team_name
-                    .as_deref()
-                    .map(TeamName::parse)
-                    .transpose()
-                    .map_err(|_| LedgerError::InvalidEvent)?,
-            },
-            event_id: seat.placement_event_id,
-            ended: false,
-            inferred_task: None,
-        });
+        placements.push(seat.into_member_placement(tx).await?);
     }
     placements
         .sort_by(|a, b| (&a.seat.run.0, &a.seat.member.0).cmp(&(&b.seat.run.0, &b.seat.member.0)));
@@ -1728,6 +1744,58 @@ fn formation_notice_command(seating_command: &str, member: &MemberId) -> String 
     digest.update(seating_command.as_bytes());
     digest.update(member.0.as_bytes());
     format!("formation-notice:{}", hex::encode(digest.finalize()))
+}
+
+/// The direct delivery identifier of the Message for this notice recipient.
+pub fn formation_notice_delivery_id(command: &str, member: &MemberId) -> String {
+    format!(
+        "delivery:{}",
+        message_id(&formation_notice_command(command, member))
+    )
+}
+
+pub(super) async fn retract_formation_notice(
+    tx: &mut LedgerWriteTx,
+    command: &str,
+    member: &MemberId,
+) -> Result<bool, LedgerError> {
+    let command = formation_notice_command(command, member);
+    let delivery = format!("delivery:{}", message_id(&command));
+    let status = message_notices::state(&mut tx.0, &command).await?;
+    let handed_off = matches!(
+        status,
+        MessageNotice::State("received" | "turn_started")
+            | MessageNotice::Direct {
+                compatibility: "received",
+                ..
+            }
+    );
+    if handed_off {
+        return Ok(true);
+    }
+    let claimed: bool = query!(tx, |conn| sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM azami_delivery_references
+         WHERE delivery_id = $1 AND direct_reference IS NOT NULL)"
+    )
+    .bind(&delivery)
+    .fetch_one(conn))
+    .map_err(|_| LedgerError::Read)?;
+    let now = database_time_ms(tx).await?;
+    execute!(tx, |conn| sqlx::query(
+        "UPDATE azami_messages SET expires_ms = $2 WHERE command_id = $1 AND expires_ms > $2"
+    )
+    .bind(&command)
+    .bind(now)
+    .execute(conn))
+    .map_err(|_| LedgerError::Write)?;
+    execute!(tx, |conn| sqlx::query(
+        "UPDATE azami_message_notices SET state = 'suppressed'
+         WHERE command_id = $1 AND state = 'pending'"
+    )
+    .bind(&command)
+    .execute(conn))
+    .map_err(|_| LedgerError::Write)?;
+    Ok(claimed || matches!(status, MessageNotice::State("input_unknown")))
 }
 
 pub(super) async fn try_formation_notices(

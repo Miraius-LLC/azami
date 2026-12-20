@@ -74,16 +74,16 @@ See [storage policy](../adr/0013-fresh-ledger-release-cutover.md) and
 
 The Server sets an 11-second deadline for database connection, lock waits,
 migration checks, and migration SQL. PostgreSQL applies the remaining time to
-lock and statement timeouts. SQLite applies it to busy waits. SQLite startup
-skips the combined plan estimate only if it finds no migration history,
-compatibility metadata, or other user schema object in the same transaction
-after `BEGIN IMMEDIATE`. PostgreSQL startup and existing SQLite Ledgers still
-check the combined estimate. Explicit migration keeps its existing policy.
+lock and statement timeouts. SQLite applies it to busy waits. Both backends
+use the time remaining to initialize a destination with no migration history,
+compatibility metadata, or other user schema object. They check the destination
+under their migration and writer locks. Existing Ledgers still use the combined
+estimate. Explicit migration keeps its existing policy.
 
 If the deadline expires before commit begins, or a plan subject to the
 combined estimate cannot fit, startup logs `ledger_migration_timeout` and
 stays unready. The Server awaits rollback after a pre-commit failure. Once
-SQLite begins commit, the Server waits for its result and uses that result to
+commit begins, the Server waits for its result and uses that result to
 decide whether startup can continue. These waits finish outside the startup
 deadline. Check database availability and contention before retrying startup.
 For rollback, use the approved Ledger for that build and follow the
@@ -772,7 +772,8 @@ docker exec "$container_name" azami server check-ready
    public cutover, follow [the cutover rollback procedure](upgrade-v0-0-3.md#roll-back-deliberately)
    using the preserved Ledger and matching deployment. For development
    builds, start the verified fallback reader for the current Ledger at
-   the same origin. For Compose, pin that fallback's image tag and
+   the same origin. An older Server may submit waiting Messages a second time.
+   For Compose, pin that fallback's image tag and
    digest. For a local image, start the verified fallback image with the
    matching deployment configuration. If recovery requires a backup
    restore, follow the approved restore procedure for that backup.

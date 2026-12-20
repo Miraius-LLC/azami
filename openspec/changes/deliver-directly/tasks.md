@@ -18,6 +18,7 @@
 
 - [ ] 2.1 Deliver Tasks and cancellations through the same path
 - [x] 2.2 Deliver Reports to the coordinator's conversation
+- [x] 2.3 Guide coordinators to end their turn when Reports arrive directly
 
 ## 3. Removal
 

@@ -34,6 +34,7 @@ Experiments for the Worker in `apps/worker`.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-21 | Latency | Check Codex turn ownership and tool hook cost | On hold | A tool hook needs exclusive delivery ownership and a separate start acknowledgment. | [Record](../worker/codex-owned-turn.md) |
 | 2026-12-21 | Latency | Transfer Worker Receipt intake through a same-PID exec | On hold | Both Unix systems preserved all queued hooks during a 300 ms pause. Candidate exit lost all six pending Receipts on each system. | [Record](../worker/in-place-worker-exec.md) |
 | 2026-12-20 | Latency | Compare Codex attention during an active turn | On hold | The protocol probe does not establish a safe production handoff. | [Record](../worker/codex-active-turn-attention.md) |
 | 2026-12-18 | Diagnosis | Observe steady-state Member read deadlines | On hold | No Team show probe timed out. The Member seat lacked permission to sample successful Team Directory reads. | [Record](../worker/managed-reconnect-stages.md#steady-state-read-probes) |
@@ -53,6 +54,7 @@ Experiments for the Worker in `apps/worker`.
 
 ## Revisit conditions
 
+- **Check Codex turn ownership and tool hook cost** — Compare no-hook and approved-hook samples with the actual Worker exchange and verify one input across interrupted hooks and queue fallback. ([Record](../worker/codex-owned-turn.md))
 - **Transfer Worker Receipt intake through a same-PID exec** — A real Worker preserves validated intake and direct delivery reconciliation through both successful replacement and a candidate crash. ([Record](../worker/in-place-worker-exec.md))
 - **Measure the managed single-process Worker** — Qualify stage-two in-place replacement with real delivery and Receipt reconciliation before deploying both stages. ([Record](../worker/single-worker-stage1.md))
 - **Compare managed and single-process Workers** — A candidate can accept and durably acknowledge new Receipts inside the existing hook deadline throughout an update, including candidate failure. ([Record](../worker/single-process-worker.md))

@@ -631,8 +631,18 @@ fn formation_invocation_deadline(
     } else {
         settings.non_replayable_unary_deadline_ms()
     };
+    let notice_wait = if matches!(
+        command,
+        Command::Run {
+            action: azami_cli::RunSubcommand::End { .. }
+        }
+    ) {
+        azami_client::TEAM_CLOSE_NOTICE_WAIT
+    } else {
+        Duration::ZERO
+    };
     started
-        .checked_add(Duration::from_millis(budget.get()))
+        .checked_add(Duration::from_millis(budget.get()) + notice_wait)
         .map(Some)
         .ok_or(Failure::InvalidArguments)
 }
@@ -1738,11 +1748,25 @@ async fn write_member_contexts(
         }
         if message_recipients_only {
             let ids = &status.message_recipients.member_ids;
+            let recipients = &status.message_recipients.recipients;
             if json {
-                values.push(serde_json::json!({
+                let mut value = serde_json::json!({
                     "team_id": actor.run,
                     "message_recipient_ids": ids,
-                }));
+                });
+                if !recipients.is_empty() {
+                    value["message_recipients"] = serde_json::json!(
+                        recipients
+                            .iter()
+                            .map(|row| serde_json::json!({
+                                "member_id": row.member_id,
+                                "role_id": row.role_id,
+                                "window_label": row.window_label,
+                            }))
+                            .collect::<Vec<_>>()
+                    );
+                }
+                values.push(value);
             } else {
                 writeln!(
                     terminal,
@@ -1755,8 +1779,25 @@ async fn write_member_contexts(
                     actor.run.escape_debug()
                 )
                 .map_err(Failure::OutputFailed)?;
-                for id in ids {
-                    writeln!(terminal, "{}", id.escape_debug()).map_err(Failure::OutputFailed)?;
+                if recipients.is_empty() {
+                    for id in ids {
+                        writeln!(terminal, "{}", id.escape_debug())
+                            .map_err(Failure::OutputFailed)?;
+                    }
+                }
+                for row in recipients {
+                    write!(
+                        terminal,
+                        "{} | {}",
+                        row.member_id.escape_debug(),
+                        row.role_id.escape_debug()
+                    )
+                    .map_err(Failure::OutputFailed)?;
+                    if let Some(label) = &row.window_label {
+                        write!(terminal, " | {}", label.escape_debug())
+                            .map_err(Failure::OutputFailed)?;
+                    }
+                    writeln!(terminal).map_err(Failure::OutputFailed)?;
                 }
             }
             continue;
@@ -2857,6 +2898,19 @@ async fn run_worker(
                 azami_worker::defer_unroutable_offer(connected, delivery).await
             };
             #[cfg(unix)]
+            let receipt_data_directory = {
+                let data_home = std::env::var_os("XDG_DATA_HOME");
+                let directory = azami_config::credential_directory(
+                    data_home.as_deref().map(Path::new),
+                    home.as_deref(),
+                )
+                .ok_or_else(|| worker_failure(ClientError::InvalidConfiguration))?;
+                directory
+                    .parent()
+                    .ok_or_else(|| worker_failure(ClientError::InvalidConfiguration))?
+                    .to_owned()
+            };
+            #[cfg(unix)]
             let (hook_listener, hook_deadline) = {
                 let listener = azami_worker::hook_receipts::Listener::bind(&receipt_socket)
                     .map_err(|_| worker_failure(ClientError::InvalidConfiguration))?;
@@ -2875,17 +2929,8 @@ async fn run_worker(
                 .and_then(|host| managed_claude::worker_relay(&receipt_socket, &client, host));
             #[cfg(unix)]
             let receipt_store = {
-                let data_home = std::env::var_os("XDG_DATA_HOME");
-                let directory = azami_config::credential_directory(
-                    data_home.as_deref().map(Path::new),
-                    home.as_deref(),
-                )
-                .ok_or_else(|| worker_failure(ClientError::InvalidConfiguration))?;
-                let data_directory = directory
-                    .parent()
-                    .ok_or_else(|| worker_failure(ClientError::InvalidConfiguration))?;
                 azami_worker::hook_receipts::ReceiptStore::open(
-                    data_directory,
+                    &receipt_data_directory,
                     origin.value.as_str(),
                 )
                 .map_err(|error| {

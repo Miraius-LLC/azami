@@ -53,7 +53,7 @@ impl RequestedEntry {
         binding: &SeatBinding,
     ) -> bool {
         use azami_application::RunIntent;
-        use azami_formation::{MemberId, TaskId};
+        use azami_formation::TaskId;
         let principal = RunPrincipal::Member {
             placement_event: None,
             run: run.id().clone(),
@@ -64,9 +64,8 @@ impl RequestedEntry {
         let permits = |intent: RunIntent<'_>| principal.authorize(run, intent).is_ok();
         match self.route {
             Route::TaskCreate => self.targets.first().is_some_and(|recipient| {
-                permits(RunIntent::CreateTask {
-                    assignee: &MemberId(recipient.clone()),
-                })
+                run.select_seated_member(recipient)
+                    .is_some_and(|assignee| permits(RunIntent::CreateTask { assignee }))
             }),
             Route::TaskRead | Route::TaskWait => self.targets.iter().all(|task| {
                 permits(RunIntent::ReadReports {
@@ -122,7 +121,7 @@ impl TryFrom<&PrepareFormationEntryRequest> for RequestedEntry {
         };
         let reconcilable = matches!(
             route,
-            Route::TaskCreate | Route::TaskWrite | Route::MemberRebind
+            Route::TaskCreate | Route::TaskWrite | Route::MemberRebind | Route::TeamClose
         );
         let writes = reconcilable || Self::spends_write_proof_on_refusal(route);
         let message_write = route == Route::MessageWrite;
@@ -381,13 +380,14 @@ use azami_storage::{LedgerError, MemberEntryAccess, MemberEntryAuthorization, Me
 fn placement_access(route: Route) -> MemberEntryAccess {
     match route {
         Route::TeamList => MemberEntryAccess::ActiveDirectory,
-        Route::TeamShow | Route::TaskRead => MemberEntryAccess::SharedReadSnapshot,
+        Route::TeamShow | Route::MemberList | Route::TaskRead => {
+            MemberEntryAccess::SharedReadSnapshot
+        }
         Route::TaskList | Route::TaskClose => MemberEntryAccess::SharedWriterFence,
         // Task creation and reporting revalidate the prepared placement in
         // the transaction that appends the Event.
         Route::MessageRead
         | Route::MessageSent
-        | Route::MemberList
         | Route::PaneList
         | Route::MemberRebindPreview
         | Route::TaskCreate
@@ -747,59 +747,66 @@ impl WorkerTransport {
                 observation,
             ))
         };
-        match replay {
-            Some(command) => {
-                self.storage
-                    .with_member_command_reconciliation(
-                        query,
-                        (origin, &digest),
-                        &command,
-                        |record| {
-                            let Some((placement, record)) = record else {
-                                return Ok(Err(unknown_command_outcome()));
-                            };
-                            let observation = match self.entry_observation(scope.route, &binding) {
-                                Ok(observation)
-                                    if observation.is_some()
-                                        || permits_observation_gap(scope.route) =>
-                                {
-                                    observation
-                                }
-                                Ok(None) => {
-                                    // The recorded seat matched, but a replacement
-                                    // Server may still be waiting for observations.
-                                    return Ok(Err(ConnectError::unavailable(
-                                        azami_protocol::MEMBER_OBSERVATION_UNAVAILABLE,
-                                    )));
-                                }
-                                _ => return Ok(Err(unknown_command_outcome())),
-                            };
-                            let mut scope = scope;
-                            scope.team = Some(placement.seat.run.0.clone());
-                            if let RecordedMemberCommand::Report { task, .. } = &record {
-                                // Preserve explicit targets during validation.
-                                let inferred = scope.targets.is_empty().then(|| task.0.clone());
-                                if let Some(task) = inferred {
-                                    scope.targets.push(task);
-                                }
-                            }
-                            if let Err(error) =
-                                validate_recorded_intent(&scope, &placement.seat.run.0, record)
+        let reconcile = async |scope: RequestedEntry, command: &str| {
+            let recipient = scope
+                .targets
+                .first()
+                .filter(|_| scope.route == Route::TaskCreate)
+                .cloned();
+            self.storage
+                .with_member_command_reconciliation(
+                    query,
+                    (origin, &digest),
+                    command,
+                    recipient.as_deref(),
+                    |record| {
+                        let Some((placement, record)) = record else {
+                            return Ok(Err(unknown_command_outcome()));
+                        };
+                        let observation = match self.entry_observation(scope.route, &binding) {
+                            Ok(observation)
+                                if observation.is_some()
+                                    || permits_observation_gap(scope.route) =>
                             {
-                                return Ok(Err(error));
+                                observation
                             }
-                            Ok(self.prepare_observed_scope(
-                                scope,
-                                vec![placement],
-                                origin,
-                                digest,
-                                &binding,
-                                observation,
-                            ))
-                        },
-                    )
-                    .await
-            }
+                            Ok(None) => {
+                                // The recorded seat matched, but a replacement
+                                // Server may still be waiting for observations.
+                                return Ok(Err(ConnectError::unavailable(
+                                    azami_protocol::MEMBER_OBSERVATION_UNAVAILABLE,
+                                )));
+                            }
+                            _ => return Ok(Err(unknown_command_outcome())),
+                        };
+                        let mut scope = scope;
+                        scope.team = Some(placement.seat.run.0.clone());
+                        if let RecordedMemberCommand::Report { task, .. } = &record {
+                            // Preserve explicit targets during validation.
+                            let inferred = scope.targets.is_empty().then(|| task.0.clone());
+                            if let Some(task) = inferred {
+                                scope.targets.push(task);
+                            }
+                        }
+                        if let Err(error) =
+                            validate_recorded_intent(&scope, &placement.seat.run.0, record)
+                        {
+                            return Ok(Err(error));
+                        }
+                        Ok(self.prepare_observed_scope(
+                            scope,
+                            vec![placement],
+                            origin,
+                            digest,
+                            &binding,
+                            observation,
+                        ))
+                    },
+                )
+                .await
+        };
+        match replay {
+            Some(command) => reconcile(scope, &command).await,
             None => {
                 let distinguish_unseated = matches!(
                     scope.route,
@@ -810,7 +817,7 @@ impl WorkerTransport {
                         | Route::PaneList
                 );
                 let has_directory_owner = AtomicBool::new(false);
-                self.storage
+                let fresh = self.storage
                     .with_member_entry_task_targets(
                         (query, if short_targets { &scope.targets } else { &[] }),
                         (origin, &digest),
@@ -859,7 +866,18 @@ impl WorkerTransport {
                             issue(scope, placements, unseated, authorized)
                         },
                     )
-                    .await
+                    .await;
+                if scope.route == Route::TeamClose
+                    && let Some(command) = scope.command_id.as_deref()
+                    && matches!(&fresh, Ok(Err(error)) if matches!(error.message.as_deref(), Some("member_selection_no_match" | "member_pane_unseated" | "run_ended")))
+                {
+                    let mut lookup = scope.clone();
+                    lookup.reconcile_only = true;
+                    if let Ok(Ok(response)) = reconcile(lookup, command).await {
+                        return Ok(response);
+                    }
+                }
+                fresh
             }
         }
         .map_err(preparation_storage_error)?
@@ -1020,7 +1038,7 @@ fn operation_authorized(
     short_targets: Option<&[String]>,
 ) -> bool {
     use azami_application::RunIntent;
-    use azami_formation::{MemberId, TaskId};
+    use azami_formation::TaskId;
 
     let seat = &placement.seat;
     let principal = RunPrincipal::Member {
@@ -1033,9 +1051,9 @@ fn operation_authorized(
     let permits = |intent| principal.authorize(run, intent).is_ok();
     let targets = short_targets.unwrap_or(&scope.targets);
     match scope.route {
-        Route::TaskCreate => permits(RunIntent::CreateTask {
-            assignee: &MemberId(scope.targets[0].clone()),
-        }),
+        Route::TaskCreate => run
+            .select_seated_member(&scope.targets[0])
+            .is_some_and(|assignee| permits(RunIntent::CreateTask { assignee })),
         Route::TaskRead | Route::TaskWrite => {
             let target = match (targets, &placement.inferred_task) {
                 ([task], _) => TaskId(task.clone()),
@@ -1472,6 +1490,9 @@ impl WorkerTransport {
                 admission.query,
                 admission.credential,
                 command,
+                (pending.request.route == Route::TaskCreate)
+                    .then(|| pending.request.targets.first().map(String::as_str))
+                    .flatten(),
                 |record| {
                     let Some((placement, record)) = record else {
                         return Ok(Err(unknown_command_outcome()));
@@ -1636,9 +1657,19 @@ impl WorkerTransport {
                     None,
                     Intent::TeamClose,
                 )?;
-                let response =
-                    end_run_with_authority(&self.lifecycle, &principal, *request, Some(admission))
-                        .await?;
+                if pending.request.reconcile_only {
+                    return self
+                        .reconcile_prepared_write(pending, admission, &request.command_id)
+                        .await;
+                }
+                let response = end_run_with_authority(
+                    &self.lifecycle,
+                    &principal,
+                    *request,
+                    Some(admission),
+                    Some(self),
+                )
+                .await?;
                 self.withdraw_moved_direct_offers(&RunId(response.body.run_id.clone()))
                     .await;
                 Ok(WireResult::ClosedTeam(Box::new(response.body)))
@@ -2527,15 +2558,33 @@ fn validate_recorded_intent(
             || matches!(scope.targets.as_slice(), [selected] if selected == target)
     };
     match record {
-        RecordedMemberCommand::Create(task) if scope.route == Route::TaskCreate => {
+        RecordedMemberCommand::TeamClose
+            if scope.route == Route::TeamClose
+                && scope.payload_digest == Intent::TeamClose.payload_digest() =>
+        {
+            return Ok(WireResult::ClosedTeam(Box::new(
+                azami_protocol::azami::v1::EndRunResponse {
+                    run_id: team.into(),
+                    closure_notices_reported: Some(false),
+                    ..Default::default()
+                },
+            )));
+        }
+        RecordedMemberCommand::Create { task, role_alias } if scope.route == Route::TaskCreate => {
+            let [recipient] = scope.targets.as_slice() else {
+                return Err(ConnectError::failed_precondition("ledger_command_conflict"));
+            };
             let digest = Intent::TaskCreate {
-                recipient: &task.member.0,
+                recipient,
                 summary: &task.summary,
                 editable_paths: &task.touching,
                 acceptance: &task.acceptance,
             }
             .payload_digest();
-            if scope.payload_digest == digest && matches_target(&task.member.0) {
+            if scope.payload_digest == digest
+                && (recipient == &task.member.0
+                    || role_alias.as_ref().is_some_and(|role| &role.0 == recipient))
+            {
                 return Ok(WireResult::CreatedTask(Box::new(
                     azami_protocol::azami::v1::CreateAssignmentResponse {
                         assignment_id: task.id.0.clone(),

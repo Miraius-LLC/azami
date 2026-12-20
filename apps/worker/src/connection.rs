@@ -494,6 +494,15 @@ async fn run_connections(
                 });
                 connected_once = true;
                 on_connected(&worker);
+                #[cfg(unix)]
+                let replay_directory = receipts
+                    .store
+                    .lock()
+                    .expect("hook Receipt store")
+                    .as_ref()
+                    .and_then(|store| store.node_directory().ok());
+                #[cfg(not(unix))]
+                let replay_directory = None;
                 let mut renewed = false;
                 let result = serve_connection(
                     &worker,
@@ -502,7 +511,12 @@ async fn run_connections(
                     shutdown.as_mut(),
                     &mut renewed,
                     (&mut deliver, receipts),
-                    (observation_reports, &observe, direct_windows.clone()),
+                    (
+                        observation_reports,
+                        &observe,
+                        direct_windows.clone(),
+                        replay_directory.as_deref(),
+                    ),
                 )
                 .await;
                 if renewed {
@@ -567,10 +581,11 @@ async fn serve_connection(
         &mut impl AsyncFnMut(&ConnectedWorker, &DeliveryInputGate, Delivery) -> Result<(), ClientError>,
         &HookReceiptQueue,
     ),
-    (reports, observe, direct_windows): (
+    (reports, observe, direct_windows, replay_directory): (
         Option<&mut ObservationReports>,
         &impl Fn(WorkerLifecycle),
         Arc<direct::DirectWindows>,
+        Option<&std::path::Path>,
     ),
 ) -> ConnectionEnd {
     let heartbeat = Duration::from_millis(timing.heartbeat_interval_ms.get());
@@ -659,7 +674,7 @@ async fn serve_connection(
                     Some(offer) => Ok(Some(offer)),
                     None => match subscription.as_mut() {
                         Some(subscription) => receive_for_delivery(
-                        worker, subscription, &mut direct_deliveries, &submit_direct,
+                        worker, subscription, &mut direct_deliveries, &submit_direct, replay_directory,
                     ).await,
                         None => pending().await,
                     },
@@ -699,6 +714,7 @@ async fn serve_connection(
                         subscription,
                         &mut direct_deliveries,
                         &submit_direct,
+                        replay_directory,
                     )
                     .await
                 }
@@ -1191,6 +1207,7 @@ async fn receive_for_delivery<
     subscription: &mut DeliverySubscription,
     direct: &mut DirectDeliveries,
     submit_direct: &impl Fn(Delivery, bool, direct::DirectTracking) -> F,
+    replay_directory: Option<&std::path::Path>,
 ) -> Result<Option<Delivery>, ClientError> {
     loop {
         tokio::select! {
@@ -1202,7 +1219,12 @@ async fn receive_for_delivery<
                         Some(DeliveryAction::DirectHandOff | DeliveryAction::SeatingNotice)
                     ) => {
                         if worker.supports_direct_delivery() {
-                            direct.push(offer, submit_direct);
+                            let receipt = replay_directory
+                                .filter(|_| offer.retransmission && !offer.short_reference.is_empty())
+                                .map(|directory| direct::ReceiptProbe::from_replay(
+                                    directory.to_owned(), offer.short_reference.clone(),
+                                ));
+                            direct.push_with_receipt(offer, submit_direct, receipt);
                         }
                     }
                     Some(offer) if offer.action.as_known() == Some(DeliveryAction::WithdrawDirect) => {

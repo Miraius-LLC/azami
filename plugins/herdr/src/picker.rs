@@ -55,12 +55,27 @@ impl PickerOrigin {
         &self,
         host: &HerdrWorkerHost,
         deadline: Instant,
+        preview: impl Fn(Vec<PickerWindow>),
     ) -> Result<PickerSnapshot, PickerSnapshotError> {
         let source = self
             .pane
             .as_deref()
             .ok_or(PickerSnapshotError::Unavailable)?;
-        let mut snapshot = read_from_worker(host, deadline, None).await?;
+        let picker = env::var("HERDR_PANE_ID")
+            .ok()
+            .filter(|picker| picker != source);
+        let mut snapshot = read_from_worker(host, deadline, None, |snapshot| {
+            if snapshot.panes.iter().any(|pane| {
+                pane.pane_id == source
+                    && self
+                        .workspace_id
+                        .as_deref()
+                        .is_none_or(|id| id == pane.workspace_id)
+            }) {
+                preview(snapshot.window_rows(source, None, picker.as_deref()));
+            }
+        })
+        .await?;
         let pane = snapshot
             .panes
             .iter()
@@ -72,9 +87,7 @@ impl PickerOrigin {
             })
             .ok_or(PickerSnapshotError::Unavailable)?;
         let session = pane.session();
-        if let Ok(picker) = env::var("HERDR_PANE_ID")
-            && picker != source
-        {
+        if let Some(picker) = picker {
             snapshot.panes.retain(|pane| pane.pane_id != picker);
         }
         Ok(PickerSnapshot {
@@ -98,7 +111,7 @@ pub async fn selected_sessions_match(
     if seats.is_empty() {
         return Ok(true);
     }
-    let snapshot = read_from_worker(host, deadline, Some(seats)).await?;
+    let snapshot = read_from_worker(host, deadline, Some(seats), |_| {}).await?;
     Ok(seats.iter().all(|selected| {
         let mut matching = snapshot
             .panes
@@ -131,6 +144,7 @@ async fn read_from_worker(
     host: &HerdrWorkerHost,
     deadline: Instant,
     seats: Option<&[SelectedSeat<'_>]>,
+    preview: impl Fn(&Snapshot),
 ) -> Result<Snapshot, PickerSnapshotError> {
     let opening = HerdrWorkerProvider::default()
         .host(None)
@@ -138,20 +152,30 @@ async fn read_from_worker(
     let socket = host.socket_path();
     let matches = timeout_at(deadline, same_socket(&opening.socket_path(), &socket))
         .await
-        .map_err(|_| PickerSnapshotError::Unavailable)??;
+        .map_err(|_| PickerSnapshotError::TimedOut)??;
     if !matches {
         return Err(PickerSnapshotError::DifferentHost);
     }
-    timeout_at(deadline, picker_snapshot(&socket, deadline, seats))
-        .await
-        .map_err(|_| PickerSnapshotError::Unavailable)?
-        .map_err(|_| PickerSnapshotError::Unavailable)
+    timeout_at(
+        deadline,
+        picker_snapshot(&socket, deadline, seats, &preview),
+    )
+    .await
+    .map_err(|_| PickerSnapshotError::TimedOut)?
+    .map_err(|_| {
+        if Instant::now() >= deadline {
+            PickerSnapshotError::TimedOut
+        } else {
+            PickerSnapshotError::Unavailable
+        }
+    })
 }
 
 async fn picker_snapshot(
     socket: &Path,
     deadline: Instant,
     seats: Option<&[SelectedSeat<'_>]>,
+    preview: &impl Fn(&Snapshot),
 ) -> Result<Snapshot, azami_plugin::ContinuityLost> {
     let mut lifecycle = subscribe_lifecycle(socket).await?;
     read_during_continuity(&mut lifecycle, || async {
@@ -173,6 +197,7 @@ async fn picker_snapshot(
                     .map(|id| window_identity(&namespace, id));
             }
         }
+        preview(&snapshot);
         snapshot.resolve_native_sessions(socket, deadline).await;
         Ok(snapshot)
     })
@@ -181,6 +206,8 @@ async fn picker_snapshot(
 
 #[derive(Debug, thiserror::Error)]
 pub enum PickerSnapshotError {
+    #[error("Herdr window list could not be read before the deadline")]
+    TimedOut,
     #[error("Herdr window list is unavailable")]
     Unavailable,
     #[error("The launching Herdr session differs from the Worker's session")]
@@ -226,7 +253,7 @@ impl Activity {
     #[must_use]
     pub fn observed(status: Option<&str>) -> Self {
         match status {
-            Some("idle") => Self::Idle,
+            Some("idle" | "done") => Self::Idle,
             Some("working") => Self::Working,
             Some("blocked") => Self::Blocked,
             _ => Self::Unknown,
@@ -234,7 +261,14 @@ impl Activity {
     }
 }
 
+#[derive(Clone, Copy)]
+pub enum PickerAgent {
+    Claude,
+    Codex,
+}
+
 /// Display metadata only. Seating still requires a binding from the Server.
+#[derive(Clone)]
 pub struct PickerWindow {
     pub id: String,
     pub name: String,
@@ -242,6 +276,7 @@ pub struct PickerWindow {
     pub group_id: String,
     pub nearby: bool,
     pub activity: Activity,
+    pub agent: Option<PickerAgent>,
     pub session: Option<SessionId>,
     pub window_id: Option<String>,
     pub repo_unverified: bool,
@@ -389,8 +424,26 @@ impl Snapshot {
             }
         }
         let repositories = repositories(directories, deadline).await;
-        let repository = origin.directory().and_then(|path| repositories.get(path));
-        let mut panes: Vec<_> = self.panes.iter().collect();
+        self.window_rows(source, Some(&repositories), None)
+    }
+
+    fn window_rows(
+        &self,
+        source: &str,
+        repositories: Option<&HashMap<PathBuf, PathBuf>>,
+        excluded: Option<&str>,
+    ) -> Vec<PickerWindow> {
+        let Some(origin) = self.panes.iter().find(|pane| pane.pane_id == source) else {
+            return Vec::new();
+        };
+        let workspace = &origin.workspace_id;
+        let lookup = |pane: &Pane| pane.directory().and_then(|path| repositories?.get(path));
+        let repository = lookup(origin);
+        let mut panes: Vec<_> = self
+            .panes
+            .iter()
+            .filter(|pane| Some(pane.pane_id.as_str()) != excluded)
+            .collect();
         panes.sort_by_key(|pane| {
             let workspace = self
                 .workspaces
@@ -405,10 +458,14 @@ impl Snapshot {
         let mut windows = Vec::new();
         for pane in panes {
             let same_workspace = &pane.workspace_id == workspace;
-            let pane_repo = pane.directory().and_then(|path| repositories.get(path));
-            let repo_unverified = same_workspace && (pane_repo.is_none() || repository.is_none());
+            let pane_repo = lookup(pane);
+            let repo_unverified = repositories.is_some()
+                && same_workspace
+                && (pane_repo.is_none() || repository.is_none());
             let nearby = pane.pane_id == source
-                || (same_workspace && repository.is_some() && pane_repo == repository);
+                || (same_workspace
+                    && (repositories.is_none()
+                        || (repository.is_some() && pane_repo == repository)));
             let tab = self
                 .tabs
                 .iter()
@@ -444,6 +501,12 @@ impl Snapshot {
                 group_id: pane.tab_id.clone(),
                 nearby,
                 activity: Activity::observed(pane.agent_status.as_deref()),
+                agent: match pane.agent_session.as_ref().map(AgentSession::agent) {
+                    Some("claude") => Some(PickerAgent::Claude),
+                    Some("codex") => Some(PickerAgent::Codex),
+                    _ if pane.native_session.is_some() => Some(PickerAgent::Claude),
+                    _ => None,
+                },
                 session: pane.session(),
                 window_id: pane.window_id.clone(),
                 repo_unverified,
@@ -588,7 +651,7 @@ mod tests {
                 {"tab_id":"elsewhere","workspace_id":"two","number":1,"label":"Elsewhere"}
             ],
             "panes":[
-                {"pane_id":"other-workspace","workspace_id":"two","tab_id":"elsewhere","cwd":repo},
+                {"pane_id":"other-workspace","workspace_id":"two","tab_id":"elsewhere","cwd":repo,"agent_status":"done"},
                 {"pane_id":"origin","workspace_id":"one","tab_id":"later","cwd":repo,"agent_status":"idle"},
                 {"pane_id":"other-repo","workspace_id":"one","tab_id":"early","cwd":repo,"foreground_cwd":other,"agent_status":"blocked"},
                 {"pane_id":"worktree","workspace_id":"one","tab_id":"early","cwd":linked,"agent_status":"working"},
@@ -607,6 +670,11 @@ mod tests {
             [("worktree", "Earlier"), ("origin", "Later")]
         );
         assert!(nearby[0].activity == Activity::Working && nearby[1].activity == Activity::Idle);
+        assert!(
+            windows
+                .iter()
+                .any(|window| window.id == "other-workspace" && window.activity == Activity::Idle)
+        );
         assert!(
             windows
                 .iter()

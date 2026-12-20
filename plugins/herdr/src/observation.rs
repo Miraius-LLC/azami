@@ -806,7 +806,12 @@ pub(crate) async fn fresh_window_at(
 pub(crate) async fn read_snapshot<T: serde::de::DeserializeOwned>(
     socket: &Path,
 ) -> Result<T, ContinuityLost> {
-    let mut wire = Wire::connect(socket).await?;
+    read_snapshot_from(Wire::connect(socket).await?).await
+}
+
+async fn read_snapshot_from<T: serde::de::DeserializeOwned>(
+    mut wire: Wire,
+) -> Result<T, ContinuityLost> {
     wire.request(SNAPSHOT_ID, "session.snapshot", json!({}))
         .await?;
     let response = wire.response(SNAPSHOT_ID, "session_snapshot").await?;
@@ -818,14 +823,29 @@ pub(crate) async fn read_snapshot<T: serde::de::DeserializeOwned>(
 pub(crate) async fn receipt_snapshot_match(
     socket: &Path,
     id: &str,
+    agent: Option<&str>,
 ) -> Result<ReceiptSessionMatch, HostUnavailable> {
-    let snapshot = read_snapshot::<SessionSnapshot>(socket)
+    let wire = match UnixStream::connect(socket).await {
+        Ok(stream) => Wire::from_stream(stream),
+        Err(error)
+            if matches!(
+                error.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused
+            ) =>
+        {
+            return Ok(ReceiptSessionMatch::ObserverAbsent);
+        }
+        Err(_) => return Err(HostUnavailable),
+    };
+    let snapshot = read_snapshot_from::<SessionSnapshot>(wire)
         .await
         .map_err(|_| HostUnavailable)?;
     Ok(ReceiptSessionMatch::from_count(
         native_identities(snapshot)?
             .iter()
-            .filter(|identity| identity.id == id)
+            .filter(|identity| {
+                identity.id == id && agent.is_none_or(|agent| identity.agent_label == agent)
+            })
             .count(),
     ))
 }
@@ -979,6 +999,10 @@ pub(crate) struct AgentSession {
 }
 
 impl AgentSession {
+    pub(crate) fn agent(&self) -> &str {
+        &self.agent
+    }
+
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub(crate) fn is_claude(&self) -> bool {
         self.agent == "claude"
@@ -1251,10 +1275,14 @@ impl Wire {
         let socket = UnixStream::connect(path)
             .await
             .map_err(|_| ContinuityLost::Disconnected)?;
-        Ok(Self {
-            socket: BufReader::new(socket),
+        Ok(Self::from_stream(socket))
+    }
+
+    fn from_stream(stream: UnixStream) -> Self {
+        Self {
+            socket: BufReader::new(stream),
             frame: Vec::new(),
-        })
+        }
     }
 
     async fn request(
@@ -1877,6 +1905,68 @@ mod tests {
         .expect("provider must apply lifecycle changes without resubscribing");
     }
 
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[tokio::test(start_paused = true)]
+    async fn a_stale_seating_notice_refreshes_the_session_without_the_quiet_wait() {
+        use azami_plugin::{SubmissionOutcome, WorkerHost};
+
+        let directory = tempfile::tempdir_in("/tmp").unwrap();
+        let path = directory.path().join("herdr.sock");
+        let listener = UnixListener::bind(&path).unwrap();
+        let host = crate::worker::HerdrWorkerProvider::new(path.clone())
+            .host(None)
+            .unwrap();
+        let initial = json!({"pane_id":"pane", "terminal_id":"terminal"});
+        let fixture = async {
+            let subscription = accept_subscription(&listener).await;
+            serve_snapshot(&listener, initial.clone()).await;
+            subscription
+        };
+        let (observation, _subscription) = tokio::join!(host.observe(), fixture);
+        let mut observation = observation.unwrap();
+        let pane = &observation.initial.panes[0];
+        let after = json!({
+            "pane_id":"pane", "terminal_id":"terminal",
+            "agent_session":{"agent":"codex", "source":"herdr:codex", "kind":"id", "value":"session"}
+        });
+
+        timeout(Duration::from_secs(1), async {
+            let provider = async {
+                let mut wire = accept(&listener).await;
+                let request = wire.frame().await.unwrap();
+                assert_eq!(request["method"], "pane.process_info");
+                send(&mut wire, json!({"id": request["id"], "result": {
+                    "type": "pane_process_info", "process_info": {"pane_id": "pane",
+                    "foreground_processes": [{"name":"codex","pid":123},{"name":"codex","pid":124}]}
+                }})).await;
+                serve_snapshot(&listener, after).await;
+            };
+            let worker = async {
+                assert_eq!(
+                    host.submit_seating_notice(
+                        &pane.target,
+                        pane.window_id.as_deref().unwrap(),
+                        "You joined the Team.",
+                        std::time::Instant::now() + Duration::from_secs(1),
+                    )
+                    .await,
+                    SubmissionOutcome::Unavailable
+                );
+                let ObservationChange::PaneUpdated(observed) =
+                    observation.updates.next().await.unwrap()
+                else {
+                    panic!("expected the original pane with its current session");
+                };
+                assert_eq!(observed.target, pane.target);
+                assert_eq!(observed.window_id, pane.window_id);
+                assert!(observed.session.is_some());
+            };
+            tokio::join!(provider, worker);
+        })
+        .await
+        .expect("seating must wake the existing observation stream before its quiet refresh");
+    }
+
     #[tokio::test(start_paused = true)]
     async fn quiet_reconciliation_reports_only_differences() {
         let directory = tempfile::tempdir_in("/tmp").unwrap();
@@ -2339,7 +2429,7 @@ mod tests {
         let socket = fixture.path().join("herdr.sock");
         let listener = UnixListener::bind(&socket).unwrap();
         let (matched, ()) = tokio::join!(
-            receipt_snapshot_match(&socket, "received-session"),
+            receipt_snapshot_match(&socket, "received-session", None),
             async {
                 let (mut wire, request) = accept_snapshot(&listener).await;
                 reply_snapshot(&mut wire, &request, vec![

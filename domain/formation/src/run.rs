@@ -248,9 +248,10 @@ pub struct RunEvent {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RunTransition {
-    Start(RunStart),
+    // Start facts occur once per Team. Keep them out of every Event slot.
+    Start(Box<RunStart>),
     StartWithSeating {
-        start: RunStart,
+        start: Box<RunStart>,
         operator_id: String,
         communication_tag: Option<String>,
         source_run: Option<RunId>,
@@ -691,6 +692,18 @@ impl Run {
         self.tasks.values().any(|state| !state.is_closed())
     }
 
+    /// Check the work that would prevent the Team from closing.
+    ///
+    /// # Errors
+    /// Returns an unresolved input or unfinished Task.
+    pub fn close_readiness(&self) -> Result<(), TransitionError> {
+        self.require_no_unresolved_input(None)?;
+        if self.has_open_tasks() {
+            return Err(TransitionError::RunHasOpenTasks);
+        }
+        Ok(())
+    }
+
     pub fn task(&self, task: &TaskId) -> Option<&TaskState> {
         self.tasks.get(task)
     }
@@ -729,8 +742,8 @@ impl Run {
             RunTransition::Start(start) | RunTransition::StartWithSeating { start, .. } => start,
             _ => return Err(ReplayError::MissingStart),
         };
-        let mut run =
-            Self::start(first.run.clone(), start.clone()).map_err(|source| invalid(0, source))?;
+        let mut run = Self::start(first.run.clone(), start.as_ref().clone())
+            .map_err(|source| invalid(0, source))?;
         let mut index = 1;
         if let RunTransition::StartWithSeating {
             operator_id,
@@ -847,7 +860,10 @@ impl Run {
                 self.last_open_work_change.insert(member, self.event_count);
             }
         }
-        if matches!(event.transition, RunTransition::SeatMember { .. }) {
+        if matches!(
+            event.transition,
+            RunTransition::SeatMember { .. } | RunTransition::MemberRebound { .. }
+        ) {
             self.last_seating_change = self.event_count;
         }
         self.event_count += 1;
@@ -879,10 +895,7 @@ impl Run {
                 Ok(())
             }
             RunTransition::End => {
-                self.require_no_unresolved_input(None)?;
-                if self.has_open_tasks() {
-                    return Err(TransitionError::RunHasOpenTasks);
-                }
+                self.close_readiness()?;
                 self.ended = true;
                 Ok(())
             }

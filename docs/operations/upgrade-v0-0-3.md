@@ -292,6 +292,14 @@ IDs, including historical prefixes. Refresh installed skills and correct
 stale agent instructions without resending Deliveries. Resolve any failed
 checks before resuming agents. Use a rollback build that can reopen the resulting Ledger.
 
+For a staggered replacement that adds read-only direct-delivery
+reconciliation, start the new Server before reconnecting Workers that
+implement it. The Server holds reconciliation offers for connected Workers
+that lack the new capability, and can still send ordinary first offers.
+New Workers rely on the updated Server to distinguish an uncertain
+submission from a confirmed pre-input refusal. When rolling back the Server,
+stop those new Workers first and reconnect matching Workers.
+
 When an older Worker build must use an explicit Worker deployment file,
 remove `[worker].display_name` from that file before starting the build.
 Older Workers ignore the default name file and preserve any name already

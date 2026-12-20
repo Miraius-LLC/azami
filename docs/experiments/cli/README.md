@@ -11,6 +11,8 @@ Experiments for the command-line interface in `apps/cli`.
 
 ## Raw samples
 
+- [Picker overlay opening samples](picker-overlay-opening-samples.tsv)
+- [Draft Picker opening samples](picker-overlay-opening-draft-samples.tsv)
 - [cli-presentation-startup-samples.csv](cli-presentation-startup-samples.csv)
 
 <!-- Generated topic decisions -->
@@ -19,6 +21,8 @@ Experiments for the command-line interface in `apps/cli`.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-21 | Latency | Compare time to the first populated Picker overlay | Adopted | The final renderer stayed within the registered warmed overlay-opening tolerance in the local Herdr fixture. | [Record](../cli/picker-overlay-opening.md) |
+| 2026-12-21 | Latency | Display Picker windows before the Team view completes | Adopted | The staged read showed the Team roster without the two-second timeout in the live samples. | [Record](../cli/picker-staged-opening.md) |
 | 2026-12-16 | Diagnosis | Count the Formation entry calls for a coordinator announcement | Adopted | Both authorities used one connection and two shared-entry RPCs on SQLite and PostgreSQL. | [Record](../cli/coordinator-announcement-entry.md) |
 | 2026-12-16 | Latency | Qualify five-second Task wait holds | Adopted | The candidate passed the registered gates, received approval, and was integrated and deployed. | [Record](../cli/held-task-wait-qualification.md) |
 | 2026-12-16 | Latency | Use shared Formation entry for seated lists | Adopted | All three seated lists used one connection and two RPCs instead of three and seven. Their JSON outputs agreed. | [Record](../cli/seated-list-entry.md#results) |

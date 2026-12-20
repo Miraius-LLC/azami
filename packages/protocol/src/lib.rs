@@ -20,6 +20,9 @@ pub use generated::azami;
 
 pub mod formation_entry;
 
+/// Maximum time to wait for window handoff before committing a Team closure.
+pub const TEAM_CLOSE_NOTICE_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
 impl azami::v1::CreateAssignmentRequest {
     /// Check that this command can generate an ID for a single-line Delivery frame.
     #[must_use]
@@ -78,6 +81,11 @@ pub const WORKER_LATE_RECEIPTS_CAPABILITY: &str = "worker.late-receipts";
 pub const WORKER_DELIVERY_OFFERS_CAPABILITY: &str = "worker.delivery-offers";
 /// Ability to submit a whole Message to a pane and return one direct outcome.
 pub const WORKER_DIRECT_DELIVERY_CAPABILITY: &str = "worker.direct-delivery-window-v2";
+/// Ability to check a direct reoffer for evidence without submitting its body.
+pub const WORKER_DIRECT_RECONCILIATION_CAPABILITY: &str =
+    "worker.direct-delivery-read-only-reconciliation";
+/// A direct Message refusal ends all input attempts under that offer.
+pub const WORKER_DIRECT_FINAL_REFUSAL_CAPABILITY: &str = "worker.direct-delivery-final-refusal";
 /// Ability to submit a fixed seating notice before a conversation is known.
 pub const WORKER_SEATING_NOTICE_CAPABILITY: &str = "worker.seating-notice";
 /// Worker and server can consume an expiring, one-time native input admission.

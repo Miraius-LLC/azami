@@ -32,6 +32,12 @@ its stored body expires.
 - **THEN** the coordinator's conversation receives the whole body without a wait command
 - **AND** a Result includes a close command on the first line
 
+#### Scenario: Guide a coordinator waiting for Reports
+
+- **WHEN** the coordinator can receive Reports in their conversation
+- **THEN** the guidance tells them to end their turn while waiting
+- **AND** the guidance keeps explicit wait available for scripts and seats without direct delivery
+
 #### Scenario: An explicit wait overlaps automatic Report delivery
 
 - **WHEN** the coordinator is waiting for that Task with `azami task wait`
@@ -81,22 +87,70 @@ told once with the reason.
 #### Scenario: The window cannot receive input
 
 - **WHEN** both routes fail
-- **THEN** the sender's conversation receives the reason without asking for it
+- **THEN** the sender's conversation receives a notice in its Team language
+  with both seats, the original time, a bounded first-line preview, the reason,
+  and what to do next
+- **AND** the guidance distinguishes waiting from an unconfirmed outcome
 - **AND** the item is sent again when the recipient's window returns
+
+#### Scenario: The previous route expires before a Message is offered
+
+- **WHEN** the previous route expires before reserving a Message and its direct delivery is still waiting for an offer
+- **THEN** the notice and sent list show that the Message is still waiting
+- **AND** Azami keeps the original available for direct delivery while its body is retained
+- **AND** the notice says that no resend is needed and suggests another means of contact if urgent
 
 #### Scenario: The outcome is lost
 
 - **WHEN** the Worker disconnects before reporting an outcome
 - **THEN** the Server offers the same delivery ID after the Worker returns
 
+#### Scenario: A local retry follows a definitive pre-input refusal
+
+- **WHEN** a Worker retries a direct Message after a definitive pre-input refusal
+- **THEN** the offer remains unresolved until the retry finishes
+- **AND** if the connection is lost during the retry, the replacement only reconciles the original reference
+- **AND** if the retry is definitively refused and that outcome is recorded, the next offer can submit normally
+- **AND** a legacy Worker's refusal does not establish that its local retry is finished
+- **AND** read-only reconciliation alone does not establish support for final refusals
+
+#### Scenario: The recipient leaves the window of an outstanding offer
+
+- **WHEN** a waiting Message has a direct offer and the recipient's seat leaves its window
+- **THEN** the Server records the ordinary non-delivery notice in the seat change transaction
+- **AND** the Server wakes delivery of the notice after commit
+- **AND** a rebind to the same verified window leaves the offer without a seat-movement notice
+- **AND** closing the recipient Team records the notice in the closure transaction if the sender belongs to another Team
+- **AND** where input cannot be ruled out, the outcome stays unknown until positive evidence confirms it
+
+#### Scenario: A saved start Receipt is pending when an offer returns
+
+- **WHEN** a returning offer has the same reference as a locally saved start Receipt
+- **THEN** the Worker suppresses input and leaves the original outcome to the existing Receipt forwarding path
+- **AND** other offers can proceed even if the Server has yet to confirm the Receipt
+- **AND** the Worker also checks for a saved Receipt before writing input, in case it arrived after the offer entered the window's queue
+- **AND** the final check has a short budget and releases the pane without input if the evidence is unreadable or the check exceeds its budget
+- **AND** an unreadable or timed-out final check retries the same offer locally with the original delivery reference
+
 #### Scenario: A Codex submission reply is lost
 
 - **WHEN** a direct submission to a Codex thread may have been accepted
 - **THEN** the Worker checks that thread's queue, history, and queue again for the delivery's client message ID or its reference in a user message
-- **AND** matching evidence establishes handoff without a second submission
-- **AND** the Worker SHALL keep the outcome unknown without submitting input when no matching evidence is found
+- **AND** matching history or a start Receipt establishes pickup without a second submission
+- **AND** the Worker SHALL keep the outcome unknown without submitting input when evidence is missing or only the queue entry matches
 - **AND** a changed observation of the original window or a fresh subscription can trigger another check
 - **AND** if the Codex endpoint is unavailable, its return can trigger another check on the same subscription
+
+#### Scenario: An older Worker connects during replacement
+
+- **WHEN** a Worker supports direct delivery without read-only reconciliation
+- **THEN** the Server SHALL hold reconciliation offers for a capable Worker
+- **AND** the Worker remains eligible for ordinary first offers
+
+#### Scenario: A definitively unsent Message follows a conversation change
+
+- **WHEN** the same window opens another conversation after a definitive pre-input refusal
+- **THEN** a fresh offer for that conversation SHALL replace the older local retry
 
 #### Scenario: A submitted prompt hook is still running
 
@@ -106,10 +160,18 @@ told once with the reason.
 
 #### Scenario: Handoff and turn start are separate evidence
 
-- **WHEN** the native route accepts input
+- **WHEN** the native route accepts input and the delivery has the required pickup evidence
 - **THEN** the Message is marked handed off to the window
 - **AND** the status is marked started only after a matching prompt hook
 - **AND** the hook can resolve a recorded offer after the Worker reconnects
+
+#### Scenario: Codex accepts a queue entry without a confirmed reader
+
+- **WHEN** Codex accepts a delivery into the queue and its selected App Server did not confirm an active conversation before enqueue
+- **THEN** the Worker SHALL keep pickup unconfirmed until a matching start Receipt or conversation history confirms it
+- **AND** the sender's notice SHALL explain that pickup is unconfirmed and how to check the original conversation before resending
+- **AND** the Worker SHALL reconcile any further offer without submitting the input again
+- **AND** queue acceptance for an active conversation SHALL retain its separate queued status
 
 ### Requirement: Show how far each item got
 
@@ -151,3 +213,21 @@ current turn to end.
 - **WHEN** Codex accepted the Message but the turn stopped before reading it
 - **THEN** the result stays unknown until matching input evidence appears
 - **AND** an idle conversation SHALL NOT cause another submission
+
+#### Scenario: The active turn API is unavailable
+
+- **WHEN** the local App Server explicitly refuses the paginated turn lookup
+- **THEN** the Worker checks the same thread with the compatible thread read
+- **AND** steers only a confirmed active turn of that thread within the existing probe deadline
+
+#### Scenario: The read-only turn probe loses its connection
+
+- **WHEN** the Worker detects a disconnected App Server before any input RPC
+- **THEN** it reports a pre-input failure and follows the existing retry path
+
+#### Scenario: Codex accepts a Message into its queue
+
+- **WHEN** Codex accepts the Message into its queue
+- **THEN** the sender sees that Codex accepted the queue entry
+- **AND** the compatible JSON delivery stage remains `handed_off`
+- **AND** a verified start supersedes the queue detail

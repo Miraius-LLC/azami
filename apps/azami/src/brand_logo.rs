@@ -65,6 +65,15 @@ impl Style {
         background: Background::Terminal,
     };
 
+    pub(crate) const fn color_count(self) -> u16 {
+        match self.depth {
+            Depth::Plain => 0,
+            Depth::Ansi16 => 16,
+            Depth::Ansi256 => 256,
+            Depth::Truecolor => u16::MAX,
+        }
+    }
+
     /// Use the output stream's TTY state and crossterm's existing color policy.
     pub fn detect(is_terminal: bool, background: Background) -> Self {
         if !is_terminal || Colored::ansi_color_disabled_memoized() {

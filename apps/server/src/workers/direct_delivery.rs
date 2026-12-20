@@ -6,6 +6,7 @@ use azami_protocol::azami::v1::{
     DirectDeliveryService, Message, ReportDirectDeliveryOutcomeRequest,
     ReportDirectDeliveryOutcomeResponse,
 };
+use azami_storage::ClosureRecipient;
 use azami_storage::messages::DirectMessage;
 use sha2::{Digest as _, Sha256};
 use std::{collections::HashSet, future::Future, pin::Pin, sync::atomic::Ordering};
@@ -13,6 +14,57 @@ use std::{collections::HashSet, future::Future, pin::Pin, sync::atomic::Ordering
 use super::registry::DirectWindow;
 
 impl WorkerTransport {
+    pub(crate) async fn cancel_closure_notices(
+        &self,
+        team: &RunId,
+        command: &str,
+        recipients: &[ClosureRecipient],
+        deadline: tokio::time::Instant,
+        render: impl FnOnce(&azami_formation::Run) -> Option<String> + Send,
+    ) -> Vec<String> {
+        let advance = format!("team-close:advance:{command}");
+        let ids: HashSet<_> = recipients
+            .iter()
+            .map(|seat| {
+                azami_storage::messages::formation_notice_delivery_id(&advance, &seat.member)
+            })
+            .collect();
+        let gates = Self::lock_direct_dispatch(self.connections.direct_dispatch_gates()).await;
+        let canceled = self
+            .storage
+            .cancel_run_end_notices(team, command, recipients, render)
+            .await;
+        self.connections
+            .withdraw_direct_where(|delivery, _, _, _, _, _| ids.contains(delivery));
+        drop(gates);
+        match canceled {
+            Ok((recipients, mut unconfirmed)) => {
+                // Withdrawal has committed. Dispatch may continue after the reply.
+                if !recipients.is_empty() {
+                    let dispatcher = self.direct_dispatcher();
+                    let team = team.clone();
+                    let dispatch = recipients.clone();
+                    tokio::spawn(async move {
+                        dispatcher.push_closure_notices(&team, &dispatch).await;
+                    });
+                }
+                unconfirmed.extend(
+                    self.wait_for_closure_notices(
+                        &format!("team-close:cancel:{command}"),
+                        recipients,
+                        deadline,
+                    )
+                    .await,
+                );
+                unconfirmed
+            }
+            Err(error) => {
+                tracing::warn!(%error, "Could not record the Team closure cancellation notices");
+                recipients.iter().map(|seat| seat.role.clone()).collect()
+            }
+        }
+    }
+
     pub(super) async fn notice_lost_windows(
         &self,
         node: &str,
@@ -79,14 +131,60 @@ impl WorkerTransport {
         }
     }
 
+    pub(crate) async fn announce_closure(
+        &self,
+        team: &RunId,
+        command: &str,
+        recipients: Vec<ClosureRecipient>,
+        deadline: tokio::time::Instant,
+    ) -> Vec<String> {
+        let notice = format!("team-close:advance:{command}");
+        let _ = tokio::time::timeout_at(
+            deadline,
+            self.direct_dispatcher()
+                .push_closure_notices(team, &recipients),
+        )
+        .await;
+        self.wait_for_closure_notices(&notice, recipients, deadline)
+            .await
+    }
+
+    async fn wait_for_closure_notices(
+        &self,
+        notice: &str,
+        mut recipients: Vec<ClosureRecipient>,
+        deadline: tokio::time::Instant,
+    ) -> Vec<String> {
+        let _ = tokio::time::timeout_at(deadline, async {
+            while !recipients.is_empty() {
+                let mut index = 0;
+                while let Some(seat) = recipients.get(index) {
+                    if matches!(
+                        self.storage
+                            .formation_notice_status(notice, &seat.member)
+                            .await
+                            .as_str(),
+                        "received" | "turn_started"
+                    ) {
+                        recipients.remove(index);
+                    } else {
+                        index += 1;
+                    }
+                }
+                if !recipients.is_empty() {
+                    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                }
+            }
+        })
+        .await;
+        recipients.into_iter().map(|seat| seat.role).collect()
+    }
+
     pub(crate) async fn withdraw_moved_direct_offers(&self, team: &RunId) {
         // Do not miss an offer that selected the old seat while its write
         // was committing. Dispatch and withdrawal use the same gates.
         let gates = self.connections.direct_dispatch_gates();
-        if gates.is_empty() {
-            return;
-        }
-        let _dispatch = Self::lock_direct_dispatch(gates).await;
+        let dispatch = Self::lock_direct_dispatch(gates).await;
         let (seats, reports) = tokio::join!(
             self.storage.direct_seats_for_team(team),
             self.storage.waiting_report_recipients(team),
@@ -119,6 +217,17 @@ impl WorkerTransport {
             }
             (Err(error), _) | (_, Err(error)) => {
                 tracing::warn!(%error, "Could not withdraw direct offers for changed seats")
+            }
+        }
+        drop(dispatch);
+        match self.storage.pending_moved_message_senders(team).await {
+            Ok(recipients) => {
+                for recipient in recipients {
+                    self.push_direct_to(&recipient).await;
+                }
+            }
+            Err(error) => {
+                tracing::warn!(%error, "Could not read committed notices for changed Message seats")
             }
         }
     }
@@ -267,6 +376,7 @@ impl WorkerTransport {
             storage: Arc::clone(&self.storage),
             connections: Arc::clone(&self.connections),
             report_header: self.report_header,
+            notice_renderer: self.formation_notice_renderer,
             #[cfg(test)]
             fail_next_direct_claim: Arc::clone(&self.fail_next_direct_claim),
             state: Arc::clone(&self.direct_dispatch),
@@ -279,6 +389,7 @@ struct DirectDispatcher {
     storage: Arc<Storage>,
     connections: Arc<WorkerConnections>,
     report_header: Option<crate::ReportHeaderRenderer>,
+    notice_renderer: Option<crate::FormationNoticeRenderer>,
     #[cfg(test)]
     fail_next_direct_claim: Arc<std::sync::atomic::AtomicBool>,
     state: Arc<DirectDispatchState>,
@@ -291,6 +402,8 @@ pub(super) struct DirectDispatchState {
     #[cfg(test)]
     pub(super) fail_seat: std::sync::atomic::AtomicBool,
     #[cfg(test)]
+    pub(super) fail_next_missing_window_notice: std::sync::atomic::AtomicBool,
+    #[cfg(test)]
     pub(super) seat_retry_gate: tokio::sync::Mutex<()>,
 }
 
@@ -300,6 +413,17 @@ const RETRY_RUNNING: u8 = 1;
 const RETRY_REQUESTED: u8 = 2;
 
 impl DirectDispatcher {
+    async fn push_closure_notices(&self, team: &RunId, recipients: &[ClosureRecipient]) {
+        futures_util::future::join_all(recipients.iter().map(|seat| async move {
+            self.push_to(&MessageEndpoint {
+                team: team.clone(),
+                member: seat.member.clone(),
+            })
+            .await;
+        }))
+        .await;
+    }
+
     // Failure notices can themselves wake another destination.
     fn push_to<'a>(
         &'a self,
@@ -527,17 +651,27 @@ impl DirectDispatcher {
                         .await
                 }
                 .await;
+                let held = matches!(&claim, Ok(Some((_, true))))
+                    && !self
+                        .connections
+                        .supports_direct_reconciliation(node, generation);
                 let (reference, retransmission) = match claim {
-                    Ok(Some(claim)) => claim,
-                    Ok(None) => {
+                    Ok(Some(claim)) if !held => claim,
+                    Ok(_) => {
+                        let reason = if held {
+                            "Delivery cannot be checked until the recipient's Worker is updated."
+                        } else {
+                            "The recipient's seated window is no longer available."
+                        };
                         match self
                             .storage
-                            .record_direct_window_unavailable(
+                            .record_direct_unavailable(
                                 &message.delivery_id,
                                 node,
                                 &message.pane_id,
                                 window,
                                 true,
+                                reason,
                             )
                             .await
                         {
@@ -567,6 +701,14 @@ impl DirectDispatcher {
                         .and_then(|render| render(language, team, task, member, report.kind))
                         .unwrap_or_else(|| default_report_header(team, task, member, report.kind));
                     message.body = format!("{header}\n\n{}", message.body);
+                } else if let Some(notice) = &message.notice
+                    && let Some(render) = self.notice_renderer
+                    && let Some(body) = render(
+                        notice.language.as_deref().unwrap_or("en"),
+                        crate::FormationNoticeCopy::NonDelivery(notice),
+                    )
+                {
+                    message.body = body;
                 }
                 self.connections.send_direct(
                     node,
@@ -574,21 +716,33 @@ impl DirectDispatcher {
                     wire_offer(message, session, reference, retransmission),
                 );
             } else {
-                match self
-                    .storage
-                    .record_direct_window_unavailable(
-                        &message.delivery_id,
-                        node,
-                        &message.pane_id,
-                        window,
-                        windows.is_none(),
-                    )
-                    .await
-                {
+                let notice = async {
+                    #[cfg(test)]
+                    if self
+                        .state
+                        .fail_next_missing_window_notice
+                        .swap(false, Ordering::Relaxed)
+                    {
+                        return Err(azami_storage::messages::MessageError::Storage);
+                    }
+                    self.storage
+                        .record_direct_unavailable(
+                            &message.delivery_id,
+                            node,
+                            &message.pane_id,
+                            window,
+                            windows.is_none(),
+                            "The recipient's seated window is no longer available.",
+                        )
+                        .await
+                }
+                .await;
+                match notice {
                     Ok(Some(recipient)) => notices.push(recipient),
                     Ok(None) => {}
                     Err(error) => {
-                        tracing::debug!(%error, "Could not record a missing delivery window")
+                        tracing::debug!(%error, "Could not record a missing delivery window");
+                        failed = true;
                     }
                 }
             }
@@ -669,13 +823,32 @@ impl DirectDeliveryService for WorkerTransport {
         let (origin, digest) = request_credential(&ctx)?;
         let node = self.authenticate_credential(origin, &digest).await?;
         let request = request.to_owned_message();
-        let (failure, input_unknown) = match request.outcome.as_known() {
-            Some(DirectDeliveryOutcome::HandedOff) if request.reason.is_empty() => (None, false),
+        use azami_storage::messages::DirectMessageOutcome;
+        let reported_route = request.route.as_known();
+        let message = request.delivery_id.starts_with("delivery:message:");
+        let outcome = match request.outcome.as_known() {
+            Some(DirectDeliveryOutcome::HandedOff)
+                if request.reason.is_empty()
+                    && reported_route == Some(DirectDeliveryRoute::CodexQueued) =>
+            {
+                DirectMessageOutcome::CodexQueued
+            }
+            Some(DirectDeliveryOutcome::HandedOff) if request.reason.is_empty() => {
+                DirectMessageOutcome::HandedOff
+            }
             Some(DirectDeliveryOutcome::NotHandedOff) if !request.reason.trim().is_empty() => {
-                (Some(request.reason.as_str()), false)
+                if message
+                    && !self
+                        .connections
+                        .supports_direct_final_refusal(&node, &request.connection_generation)
+                {
+                    DirectMessageOutcome::InputUnknown(&request.reason)
+                } else {
+                    DirectMessageOutcome::NotHandedOff(&request.reason)
+                }
             }
             Some(DirectDeliveryOutcome::InputUnknown) if !request.reason.trim().is_empty() => {
-                (Some(request.reason.as_str()), true)
+                DirectMessageOutcome::InputUnknown(&request.reason)
             }
             _ => {
                 return Err(ConnectError::invalid_argument(
@@ -683,6 +856,11 @@ impl DirectDeliveryService for WorkerTransport {
                 ));
             }
         };
+        let failed = matches!(
+            outcome,
+            DirectMessageOutcome::InputUnknown(_) | DirectMessageOutcome::NotHandedOff(_)
+        );
+        let refused = message && matches!(outcome, DirectMessageOutcome::NotHandedOff(_));
         let generation = &request.connection_generation;
         let delivery = &request.delivery_id;
         let window = request
@@ -698,32 +876,32 @@ impl DirectDeliveryService for WorkerTransport {
         }
         let (recorded, pending) = self
             .storage
-            .record_direct_message_outcome(
-                delivery,
-                &node,
-                window,
-                (origin, &digest),
-                failure,
-                input_unknown,
-            )
+            .record_direct_message_outcome(delivery, &node, window, (origin, &digest), outcome)
             .await
             .map_err(team_messages::message_error)?;
         if recorded {
-            let reported_route = request.route.as_known();
             let route = match reported_route {
-                Some(DirectDeliveryRoute::SessionQueue) => "session_queue",
+                Some(DirectDeliveryRoute::SessionQueue | DirectDeliveryRoute::CodexQueued) => {
+                    "session_queue"
+                }
                 Some(DirectDeliveryRoute::SessionSocket) => "session_socket",
                 Some(DirectDeliveryRoute::Terminal) => "terminal",
                 _ => "unknown",
             };
-            tracing::info!(event = "direct_delivery_outcome", delivery_id = %delivery, route, handed_off = failure.is_none(), "Direct delivery outcome recorded");
-            self.connections.finish_direct_offer(
+            let codex_queued = !failed && reported_route == Some(DirectDeliveryRoute::CodexQueued);
+            tracing::info!(event = "direct_delivery_outcome", delivery_id = %delivery, route, handed_off = !failed, codex_queued, "Direct delivery outcome recorded");
+            let observed = refused
+                .then(|| self.connections.direct_window_session(&node, window))
+                .flatten();
+            if self.connections.finish_direct_offer(
                 &node,
                 generation,
                 delivery,
                 window,
-                failure.is_some(),
-            );
+                (failed, observed.as_deref()),
+            ) {
+                self.direct_dispatcher().retry_node(&node, generation);
+            }
         }
         if let Some(recipient) = pending {
             self.push_direct_to(&recipient).await;

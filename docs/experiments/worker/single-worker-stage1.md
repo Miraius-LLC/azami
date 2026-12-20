@@ -106,3 +106,25 @@ Measure real Worker peak memory across exec, same-window recovery and
 Receipt acceptance under load on Linux and macOS before deploying the
 complete change. Repeat with the corrected direct-reconciliation
 contract and include a case in which a prior native reply disappears.
+
+
+## Restart intake follow-up preregistration
+
+Compare a short retry on pre-write connection failure and an OS-owned
+listener. Use a private Unix socket and a disposable service under
+systemd or launchd. Each arm runs twenty service restarts. After the
+old process stops, submit six unique hooks and check whether each
+receives one durable ACK within 900 ms and has one stored record.
+The receiver persists records before acknowledging. Use the same
+frames, deadline, storage and manager stop in both arms. For the retry
+arm use a 25 ms interval and request start after a 50 ms gap. For the
+manager listener let queued connections activate the next receiver.
+On macOS let the running fixture age past launchd's default spawn
+throttle before each deliberate restart.
+
+Use the thinner mechanism only if all in-budget hooks are accepted
+without duplicate records on both operating systems. Keep this
+transport fixture distinct from the production Worker, server, and
+provider identity checks. The earlier same-PID prototype remains a
+separate record. A hook connecting after the old process stops tests
+new intake during the gap.

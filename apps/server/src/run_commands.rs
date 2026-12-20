@@ -43,6 +43,7 @@ use crate::{
 
 /// Data the product assembly uses to render a Formation notice.
 pub enum FormationNoticeCopy<'a> {
+    NonDelivery(&'a azami_storage::messages::DirectDeliveryNotice),
     Coordinator {
         team: &'a str,
         coordinator: &'a str,
@@ -53,6 +54,10 @@ pub enum FormationNoticeCopy<'a> {
         team: &'a str,
         role: &'a str,
         coordinator: &'a str,
+    },
+    Closure {
+        team: &'a str,
+        canceled: bool,
     },
 }
 
@@ -762,12 +767,13 @@ async fn read_picker_view(
             .map_err(authorization_error)?;
         Some(picker_seating(&run))
     } else if let Some(run_id) = request.run_id {
-        let run = lifecycle
-            .load_authorized_run(&principal, &RunId(run_id), RunIntent::Seat)
-            .await
-            .map_err(load_error)?
-            .ok_or_else(run_not_found)?;
-        Some(picker_seating(&run))
+        Some(
+            lifecycle
+                .read_picker_seating(&principal, &RunId(run_id), picker_seating)
+                .await
+                .map_err(load_error)?
+                .ok_or_else(run_not_found)?,
+        )
     } else {
         if !matches!(principal, RunPrincipal::Operator { .. }) {
             return Err(authorization_error(RunAuthorizationError::Denied));
@@ -894,7 +900,6 @@ pub(super) async fn create_task_with_authority(
     }
     let occurred_at = now()?;
     let summary = task.summary.clone();
-    let member = task.member.0.clone();
     let mut reservation = None;
     let command = RunCommand {
         run: &run,
@@ -942,11 +947,17 @@ pub(super) async fn create_task_with_authority(
     let dispatch = if let Some((reserved, destination)) = reservation
         && result.projection.delivery_is_pending(&delivery)
     {
+        let member = &result
+            .projection
+            .task(&TaskId(id.clone()))
+            .ok_or_else(|| ledger_error(LedgerError::InvalidEvent))?
+            .task()
+            .member;
         let mut offer = task_offer(
             &run,
             &request.command_id,
             &id,
-            &member,
+            &member.0,
             &destination,
             summary,
         );
@@ -955,12 +966,7 @@ pub(super) async fn create_task_with_authority(
             .name()
             .map_or_else(String::new, |name| name.as_str().to_owned());
         offer.short_reference = lifecycle
-            .task_delivery_reference(
-                &run,
-                &TaskId(id.clone()),
-                &MemberId(member.clone()),
-                &destination,
-            )
+            .task_delivery_reference(&run, &TaskId(id.clone()), member, &destination)
             .await
             .map_or_else(String::new, |reference| reference.to_string());
         Some(
@@ -1640,8 +1646,9 @@ async fn end_run(
     request: EndRunRequest,
 ) -> ServiceResult<EndRunResponse> {
     let principal = require_run_operator(hashes, &context).await?;
-    let response = end_run_with_authority(lifecycle, &principal, request, None).await?;
-    if let Ok(transport) = crate::workers_for_member(context.extensions()) {
+    let transport = crate::workers_for_member(context.extensions()).ok();
+    let response = end_run_with_authority(lifecycle, &principal, request, None, transport).await?;
+    if let Some(transport) = transport {
         transport
             .withdraw_moved_direct_offers(&RunId(response.body.run_id.clone()))
             .await;
@@ -1654,24 +1661,97 @@ pub(crate) async fn end_run_with_authority(
     principal: &RunPrincipal,
     request: EndRunRequest,
     admission: Option<azami_storage::MemberWriteAdmission<'_>>,
+    transport: Option<&crate::workers::WorkerTransport>,
 ) -> ServiceResult<EndRunResponse> {
     let run = explicit_team_id(request.run_id)?;
-    lifecycle
-        .end_with_entry(
-            &RunCommand {
-                run: &run,
-                command_id: &request.command_id,
-                occurred_at: now()?,
-            },
-            principal,
-            admission,
-        )
-        .await
-        .map_err(command_error)?;
+    let command = RunCommand {
+        run: &run,
+        command_id: &request.command_id,
+        occurred_at: now()?,
+    };
+    let mut unconfirmed_notice_roles = Vec::new();
+    let mut closure_notices_reported = None;
+    if let (Some(transport), Some(language)) =
+        (transport, request.closure_notice_language.as_deref())
+        && let Some(renderer) = transport.formation_notice_renderer
+    {
+        let recipients = lifecycle
+            .register_end_notices(
+                &command,
+                principal,
+                request.confirmed_seating_revision,
+                |team| render_end_notice(renderer, team, language, false),
+                admission,
+            )
+            .await
+            .map_err(command_error)?;
+        closure_notices_reported = Some(recipients.is_some());
+        let deadline = tokio::time::Instant::now() + azami_protocol::TEAM_CLOSE_NOTICE_WAIT;
+        if let Some(recipients) = &recipients {
+            unconfirmed_notice_roles = transport
+                .announce_closure(&run, &request.command_id, recipients.clone(), deadline)
+                .await;
+        }
+        let closing = RunCommand {
+            occurred_at: now()?,
+            ..command
+        };
+        if let Err(error) = lifecycle
+            .end_with_entry(&closing, principal, admission, recipients.as_deref())
+            .await
+        {
+            if let Some(recipients) = recipients.filter(|seats| !seats.is_empty())
+                && !matches!(
+                    &error,
+                    RunCommandError::Ledger(LedgerError::CommitUnknown | LedgerError::Write)
+                )
+            {
+                let unconfirmed_correction_roles = transport
+                    .cancel_closure_notices(
+                        &run,
+                        command.command_id,
+                        &recipients,
+                        deadline,
+                        |team| render_end_notice(renderer, team, language, true),
+                    )
+                    .await;
+                return Err(command_error(error).with_detail(ErrorDetail::from_message(
+                    "azami.v1.ClosureNoticeRefusal",
+                    &azami_protocol::azami::v1::ClosureNoticeRefusal {
+                        unconfirmed_correction_roles,
+                        ..Default::default()
+                    },
+                )));
+            }
+            return Err(command_error(error));
+        }
+    } else {
+        lifecycle
+            .end_with_entry(&command, principal, admission, None)
+            .await
+            .map_err(command_error)?;
+    }
     Ok(Response::new(EndRunResponse {
         run_id: run.0,
+        unconfirmed_notice_roles,
+        closure_notices_reported,
         ..Default::default()
     }))
+}
+
+fn render_end_notice(
+    render: FormationNoticeRenderer,
+    run: &azami_formation::Run,
+    actor_language: &str,
+    canceled: bool,
+) -> Option<String> {
+    render(
+        run.communication_tag().unwrap_or(actor_language),
+        FormationNoticeCopy::Closure {
+            team: run.name().map_or("", |name| name.as_str()),
+            canceled,
+        },
+    )
 }
 
 async fn abandon_delivery_input(
@@ -1864,6 +1944,7 @@ pub(crate) fn ledger_error(error: LedgerError) -> ConnectError {
         | LedgerError::DeliveryTransition(_)
         | LedgerError::RunEnded
         | LedgerError::RunHasOpenTasks
+        | LedgerError::ClosureSeatsChanged
         | LedgerError::ManagedRestartPending
         | LedgerError::ManagedChildRunning
         | LedgerError::ManagedParentUnavailable
@@ -2222,6 +2303,147 @@ pub(crate) mod tests {
             assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
         }
         assert_eq!(storage.read_run_events(&run_id).await.unwrap(), settled);
+    }
+
+    #[tokio::test]
+    async fn picker_status_and_view_share_one_cold_team_replay() {
+        use azami_protocol::azami::v1::ReadRunStatusRequest;
+        use azami_storage::test_fixtures::{count_cold_snapshot_replays, count_run_event_reads};
+
+        let directory = tempfile::tempdir().unwrap();
+        let url = format!(
+            "sqlite://{}?mode=rwc",
+            directory.path().join("picker.sqlite").display()
+        );
+        let storage = Arc::new(Storage::connect(&url).await.unwrap());
+        storage.migrate(MigrationMode::Explicit).await.unwrap();
+        let _reader = storage.register_ledger_reader().await.unwrap();
+        let fixture = RunLifecycle::new(storage);
+        let run = RunId("run:picker-cold".into());
+        let member = MemberId("lead-member".into());
+        let role = RoleId("lead".into());
+        let binding = SeatBinding {
+            node_id: "node".into(),
+            pane_id: "pane".into(),
+            session_id: "session".into(),
+            window_id: None,
+        };
+        let operator = RunPrincipal::deployment_operator();
+        let start = fixture
+            .start_with_seating(
+                &SeatingCommand {
+                    run: &run,
+                    command_id: "picker-cold-start",
+                    occurred_at: 1,
+                    actor: &SeatingActor::Operator {
+                        operator_id: "operator".into(),
+                    },
+                },
+                InitialSeating {
+                    start: RunStart {
+                        definition: FormationDefinition::from_toml(
+                            "version = 1
+id = 'team'
+coordinator = 'lead'
+[[roles]]
+id = 'lead'
+",
+                        )
+                        .unwrap(),
+                        definition_digest: "fixture-digest".into(),
+                        azami_version: "fixture".into(),
+                        policy_version: "1".into(),
+                        enrolled_create: None,
+                    },
+                    operator_id: "operator".into(),
+                    communication_tag: None,
+                    source_run: None,
+                    seats: vec![SeatingChange::Add {
+                        role: role.clone(),
+                        member: member.clone(),
+                        binding: binding.clone(),
+                    }],
+                },
+                |_| true,
+            )
+            .await
+            .unwrap();
+
+        let workers = WorkerConnections::new(std::time::Duration::from_secs(30));
+        let token = "picker-fixture-operator";
+        let hashes = TokenHashes {
+            client: Some(Sha256::digest(token.as_bytes()).into()),
+            worker: None,
+        };
+        for prepare_first in [false, true] {
+            // Use a different Storage to keep the fixture's writer cache out of the read path.
+            let storage = Arc::new(Storage::connect(&url).await.unwrap());
+            let lifecycle = RunLifecycle::new(Arc::clone(&storage));
+            let ((), raw_reads) = count_run_event_reads(async {
+                if prepare_first {
+                    let (placement, prep) = count_cold_snapshot_replays(
+                        storage.read_member_placement_snapshot(&run, &member),
+                    )
+                    .await;
+                    assert!(placement.unwrap().is_some());
+                    assert_eq!(prep, (1, start.sequences.len()));
+                    let (placement, exchange) = count_cold_snapshot_replays(
+                        storage.read_member_placement_snapshot(&run, &member),
+                    )
+                    .await;
+                    assert!(placement.unwrap().is_some());
+                    assert_eq!(exchange, (0, 0));
+                }
+                let (status, status_replay) =
+                    count_cold_snapshot_replays(crate::formation_reads::read_status_with_entry(
+                        &lifecycle,
+                        &workers,
+                        &operator,
+                        ReadRunStatusRequest {
+                            run_id: run.0.clone(),
+                            ..Default::default()
+                        },
+                        None,
+                    ))
+                    .await;
+                let status = status.unwrap().body;
+                assert_eq!(status.run_id, run.0);
+                let coordinator = &status.member_overview.as_option().unwrap().members[0];
+                assert_eq!(coordinator.member_id, member.0);
+                assert_eq!(coordinator.is_coordinator, Some(true));
+                assert_eq!(
+                    status_replay,
+                    if prepare_first {
+                        (0, 0)
+                    } else {
+                        (1, start.sequences.len())
+                    }
+                );
+
+                let mut headers = axum::http::HeaderMap::new();
+                headers.insert(
+                    axum::http::header::AUTHORIZATION,
+                    format!("Bearer {token}").parse().unwrap(),
+                );
+                let (view, view_replay) = count_cold_snapshot_replays(read_picker_view(
+                    &lifecycle,
+                    &workers,
+                    hashes,
+                    RequestContext::new(headers),
+                    ReadPickerViewRequest {
+                        run_id: Some(run.0.clone()),
+                        ..Default::default()
+                    },
+                ))
+                .await;
+                let seating = view.unwrap().body.seating.into_option().unwrap();
+                assert!(!seating.seating_plan_revision.is_empty());
+                assert_eq!(seating.seats[0].role_id, role.0);
+                assert_eq!(view_replay, (0, 0));
+            })
+            .await;
+            assert_eq!(raw_reads, (0, 0));
+        }
     }
 
     #[tokio::test]

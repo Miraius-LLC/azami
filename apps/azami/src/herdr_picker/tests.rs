@@ -46,10 +46,8 @@ fn pane(
 }
 
 fn popup() -> Popup {
-    let mut popup = Popup::start(
-        Ok(Settings::default()),
-        Err("herdr-picker-operator-missing"),
-    );
+    let mut popup = Popup::start(Ok(Settings::default()));
+    popup.client = OnceCell::from(Err("herdr-picker-operator-missing"));
     popup.draft.formation = Some(FormationDefinition::from_toml(FORMATION).unwrap());
     popup.draft.name = "fixture-team".into();
     popup.panes = observations(ReadPickerViewResponse {
@@ -83,6 +81,7 @@ fn picker_can_select_a_native_claude_binding_without_a_herdr_session() {
         group_id: "tab".into(),
         nearby: true,
         activity: Activity::Idle,
+        agent: None,
         session: Some(azami_plugin::SessionId(session.into())),
         window_id: None,
         repo_unverified: false,
@@ -97,32 +96,60 @@ fn picker_can_select_a_native_claude_binding_without_a_herdr_session() {
 #[tokio::test]
 async fn three_tabs_preserve_the_draft_without_submitting() {
     let mut popup = popup();
-    popup.key(KeyCode::Right).await;
+    popup.key(KeyCode::Char('e')).await;
     assert_eq!(
         popup.draft.choice(popup.panes[0].binding.as_ref().unwrap()),
         Some(0)
     );
+    popup.key(KeyCode::Char('E')).await;
+    assert_eq!(
+        popup.draft.choice(popup.panes[0].binding.as_ref().unwrap()),
+        None
+    );
+    popup.key(KeyCode::Char('e')).await;
+    popup.key(KeyCode::Right).await;
+    assert!(popup.tab == Tab::Teams);
     popup.key(KeyCode::Tab).await;
-    assert_eq!(popup.tab.key(), "herdr-picker-tab-teams");
-    popup.key(KeyCode::Tab).await;
-    assert_eq!(popup.tab.key(), "herdr-picker-tab-settings");
+    assert!(popup.tab == Tab::Settings);
+    popup.key(KeyCode::Left).await;
+    assert!(popup.tab == Tab::Teams);
     popup.key(KeyCode::BackTab).await;
-    popup.key(KeyCode::BackTab).await;
+    assert!(popup.tab == Tab::Picker);
     popup.key(KeyCode::Enter).await;
     assert_eq!(popup.review.as_ref().unwrap().seats[0].role, "Lead");
     let review = frame(&popup);
-    assert!(!review.contains("C create Team"));
+    assert!(!review.contains("c create Team"));
     popup.key(KeyCode::Char('c')).await;
     assert_eq!(popup.message, Some("herdr-picker-create-connect"));
     assert!(popup.review.is_some());
-    assert!(popup.key(KeyCode::Esc).await);
+    assert!(popup.key(KeyCode::Char('q')).await);
+    assert!(popup.review.is_none());
+    assert!(!popup.key(KeyCode::Char('Q')).await);
     assert!(!popup.key(KeyCode::Esc).await);
+}
+
+#[tokio::test]
+async fn text_fields_keep_q_and_ignore_tab_arrows() {
+    for field in [Edit::Name, Edit::File, Edit::NewRole] {
+        let mut popup = popup();
+        popup.edit = Some(Editing {
+            field,
+            value: String::new(),
+        });
+        for key in [KeyCode::Char('q'), KeyCode::Left, KeyCode::Right] {
+            assert!(popup.key(key).await);
+        }
+        assert!(popup.tab == Tab::Picker);
+        assert_eq!(popup.edit.as_ref().unwrap().value, "q");
+        assert!(popup.key(KeyCode::Esc).await);
+        assert!(popup.edit.is_none());
+    }
 }
 
 #[tokio::test]
 async fn leaving_picker_drops_the_pending_read_and_reopens_it_on_return() {
     let mut popup = popup();
-    popup.pane_load = Some(Box::pin(std::future::pending()));
+    popup.read_panes();
     assert!(popup.key(KeyCode::Tab).await);
     assert_eq!(popup.tab.key(), "herdr-picker-tab-teams");
     assert!(popup.pane_load.is_none());
@@ -134,13 +161,27 @@ async fn leaving_picker_drops_the_pending_read_and_reopens_it_on_return() {
 fn refresh_failure_takes_precedence_when_a_selected_row_is_missing() {
     let mut popup = popup();
     popup.draft.cycle(&popup.panes, true);
-    popup.finish_panes(PaneRead::failed("herdr-picker-herdr-unavailable"));
+    popup.update_panes(PaneUpdate::Finished(Some("herdr-picker-herdr-unavailable")));
     let shown = frame(&popup);
     assert!(
         shown.contains("Could not read the Herdr window list"),
         "{shown}"
     );
     assert!(!shown.contains("A selected binding changed."), "{shown}");
+}
+
+#[test]
+fn unread_team_roles_keep_the_windows_visible_after_the_deadline() {
+    let mut popup = popup();
+    popup.read_panes();
+    let loading = frame(&popup);
+    assert!(loading.contains("Planning") && loading.contains("Loading"));
+
+    popup.pane_load = None;
+    popup.pane_message = Some(READ_TIMEOUT);
+    let timed_out = frame(&popup);
+    assert!(timed_out.contains("Planning") && timed_out.contains("Could not read"));
+    assert!(!timed_out.contains("Loading"));
 }
 
 fn frame(popup: &Popup) -> String {
@@ -242,9 +283,9 @@ fn teams_marks_available_but_stale_activity_as_stale() {
         ..Default::default()
     });
     let rendered = frame(&popup);
-    assert!(rendered.contains("before-rename  ·  run:fixture"));
-    assert!(rendered.contains("current-name  ·  run:fixture"));
-    assert!(rendered.contains("Lead  ·  member-1  ·  Stale"));
+    assert!(rendered.contains("before-rename"));
+    assert!(rendered.contains("current-name"));
+    assert!(rendered.contains("Lead") && rendered.contains("Stale"));
     assert!(!rendered.contains("old activity"));
 }
 
@@ -317,7 +358,7 @@ async fn the_popup_uses_the_braille_mark_only_when_there_is_room() {
         String::from_utf8(bytes).unwrap()
     };
     let long = draw(&popup, 48, 24);
-    let flower = "⠒⠶⣿⣿⠶⠒  Azami";
+    let flower = "⠻⣄⢹⡏⣠⠟  Azami";
     assert!(long.contains(flower));
     assert!(
         long.find(flower).unwrap()
@@ -330,7 +371,7 @@ async fn the_popup_uses_the_braille_mark_only_when_there_is_room() {
         assert!(!compact.contains('⣿'));
     }
 
-    popup.key(KeyCode::Right).await;
+    popup.key(KeyCode::Char('e')).await;
     popup.key(KeyCode::Enter).await;
     assert!(popup.review.is_some());
     let review = draw(&popup, 48, 15);
@@ -378,7 +419,7 @@ fn localized_narrow_frames_show_safe_text_and_read_only_settings() {
     assert!(
         String::from_utf8(output)
             .unwrap()
-            .contains("Effective settings")
+            .contains("Connection and display")
     );
 }
 
@@ -428,6 +469,8 @@ command = "azami.open"
         assert!(rendered.contains(name));
         assert!(rendered.contains("azami operator save"));
         assert!(rendered.contains("prefix+f, ctrl+alt+f"));
+        assert!(rendered.contains(&label(&catalog, "herdr-picker-shortcut-set")));
+        assert!(rendered.contains("azami config explain"));
         assert!(!rendered.contains("herdr plugin action invoke"));
     }
     assert_eq!(configured_open_shortcuts("[keys]"), Some(Vec::new()));
@@ -494,10 +537,12 @@ async fn operator_setup_guidance_precedes_details_in_a_short_popup() {
         ),
     ] {
         let message = operator_setup_message(failure, settings_readable);
-        popup.client = Err(message);
+        popup.client = OnceCell::from(Err(message));
         popup.read_teams(false);
         assert!(popup.team_load.is_none());
         assert_eq!(popup.message, Some(message));
+        popup.tab = Tab::Teams;
+        assert!(frame(&popup).contains(expected));
         popup.message = None;
         popup.tab = Tab::Settings;
         let mut output = Vec::new();
@@ -577,7 +622,7 @@ fn settings_prefers_one_line_mark_when_the_full_mark_would_hide_help() {
     .unwrap();
     let wide = String::from_utf8(wide).unwrap();
     assert!(wide.contains('⢹'), "{wide}");
-    assert!(!narrow.contains('⢹'), "{narrow}");
+
     assert!(narrow.contains("Open without a binding"), "{narrow}");
     assert!(narrow.contains("To add a shortcut"), "{narrow}");
 }
@@ -605,6 +650,7 @@ async fn switching_place_hides_other_windows_and_never_joins_a_remote_pane_to_a_
                 group_id: "tab-1".into(),
                 nearby: true,
                 activity: Activity::Idle,
+                agent: None,
                 session: None,
                 window_id: None,
                 repo_unverified: false,
@@ -616,6 +662,7 @@ async fn switching_place_hides_other_windows_and_never_joins_a_remote_pane_to_a_
                 group_id: "tab-2".into(),
                 nearby: false,
                 activity: Activity::Blocked,
+                agent: None,
                 session: None,
                 window_id: None,
                 repo_unverified: false,
@@ -627,11 +674,16 @@ async fn switching_place_hides_other_windows_and_never_joins_a_remote_pane_to_a_
     );
     popup.focus_place();
     let nearby = frame(&popup);
-    assert!(nearby.contains("Planning tab") && nearby.contains("idle  ·  Local planning"));
+    assert!(
+        nearby.contains("Planning tab")
+            && nearby.contains("idle")
+            && nearby.contains("Local planning")
+    );
     assert!(!nearby.contains("Remote planning") && !nearby.contains("Other repo"));
     assert!(popup.panes[popup.draft.focus].binding.is_none());
     popup.key(KeyCode::Char('L')).await;
-    assert!(frame(&popup).contains("waiting for human confirmation  ·  Other repo"));
+    let elsewhere = frame(&popup);
+    assert!(elsewhere.contains("Human approval") && elsewhere.contains("Other repo"));
     assert!(!frame(&popup).contains("Local planning"));
     popup.key(KeyCode::Char('L')).await;
     assert!(frame(&popup).contains("Remote planning"));

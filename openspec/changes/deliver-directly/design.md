@@ -82,7 +82,8 @@ outcomes. Historical Reports do not produce new offers at upgrade.
 
 - **Handed off**: the native route accepted the whole input, or the terminal
   host wrote and submitted it. A prompt hook can still record that a turn
-  started. The delivery does not wait for that evidence.
+  started. An idle or unverified Codex conversation needs pickup evidence
+  before queue acceptance can settle the delivery.
 - **Not handed off**: the row stays `waiting`. The Server tells the sender
   once, with the reason, through the same path. A failed notice does not
   create another notice.
@@ -94,14 +95,28 @@ outcomes. Historical Reports do not produce new offers at upgrade.
 For Codex, an offer whose previous submission was unconfirmed carries the
 thread and the existing short delivery reference. The Worker reads that
 thread's queue, history, and queue again without writing input. A matching client
-message ID or a delivery reference in user input establishes handoff. Codex
+message ID or delivery reference in conversation history establishes handoff.
+A match in the queue leaves pickup unconfirmed. Codex
 can dequeue the input before the prompt hook finishes and before the user
 message appears in history. Empty or idle observations leave the outcome
 unknown. A matching start hook can also confirm input from the original
 conversation after a Worker replacement. Only an existing, definitive
-pre-input failure can follow the ordinary input retry path. Update Workers
-before relying on this behavior during a replacement. Older Workers can
-interpret a reconciliation offer as permission to resubmit after two idle reads.
+pre-input failure can follow the ordinary input retry path. A fresh
+reference for a different conversation in the same window can be offered
+after the prior attempt is definitively refused. The Worker keeps an offer
+unresolved during one local retry and reports a definitive refusal only
+after that retry stops. The Worker advertises that guarantee separately
+from its ability to reconcile without input. The Server treats a refusal
+without the final-refusal capability as unconfirmed because the Worker can
+still retry on its own. A prior Server's stored refusal has the same
+interpretation until there is positive evidence. When a seat moves away
+from an outstanding direct offer, use the ordinary sender notice so the
+sender can check its outcome.
+Replace the Server before the Workers. The Server holds
+reconciliation offers until the connected Worker advertises read-only direct
+reconciliation. Initial offers remain available during the staggered
+replacement. An older Server can mark a definitively unsent offer as a
+retransmission, so the new Worker must use the updated Server.
 When the protected Codex endpoint is unavailable, the Worker keeps the
 original Delivery, window, thread, and reference without the body. An existing
 Worker heartbeat can check whether that endpoint accepts connections again.
@@ -109,6 +124,24 @@ The check opens only the protected local socket and reuses the existing
 heartbeat interval. After recovery, the Worker rechecks the original thread
 for input evidence. An available endpoint without matching evidence leaves
 the delivery unknown.
+
+Before a returning offer enters a window's input queue and again before
+writing input, the Worker checks for a saved start Receipt with the
+offer's exact reference in the existing origin- and Node-scoped spool.
+A saved Receipt suppresses input while the ordinary Receipt forwarding
+path settles the original offer. The last check holds the pane for at most
+100 ms or the remaining deadline, whichever is shorter. An unreadable Receipt
+or a timed-out check releases the pane without sending input and schedules
+the existing local retry for the same offer and reference. A completed check that
+finds no saved Receipt leaves the existing provider recovery rules in effect.
+The managed child reads the same spool without taking ownership of it.
+
+Moving the recipient out of the window of a waiting direct Message records
+the sender's notice in the same transaction as the seat change. Rebind compares
+the verified window even when the placement has no projected window yet.
+Closure records pending cross-Team notices in the same transaction that removes
+the seats. Transport wakes the sender after commit and reconnects can pick up
+the persisted notice.
 
 ## What remains checked
 
@@ -158,3 +191,26 @@ Worker has been replaced.
 
 A Member whose conversation changed receives the item, but its seat may still
 refuse a Report from the new conversation. Delivery alone does not settle that.
+
+## Codex turn ownership and queue status
+
+A compatible Codex TUI automatically discovers the local shared App Server
+for the same profile. An embedded or separately launched server can read
+persistent history and write to the shared queue without owning the live
+turn. The Worker only steers a turn that its selected server exposes as
+active. If the server explicitly lacks paginated turns, use the compatible
+thread read within the same probe deadline. The
+[Codex 0.178 App Server schema](https://github.com/openai/codex/blob/rust-v0.178.0/codex-rs/app-server-protocol/schema/json/v2/ThreadReadParams.json)
+exposes no way to request just the active turn through that fallback.
+A lost probe connection returns to pre-input retry. A timed-out or
+oversized read uses a fresh connection for the queue, so an outstanding
+read cannot interfere with the queue response. An uncertain steer remains
+subject to the existing reconciliation.
+
+Before adding to the queue, the Worker checks whether the selected App Server
+reports that conversation as active. For active conversations, keep the distinct
+queue acceptance route and the previous handoff stage for JSON consumers. An
+idle, unloaded, or unverified conversation stays unconfirmed after queue
+acceptance until the existing start Receipt or history confirms pickup. The
+sender can ask the recipient to reopen the original conversation and check the
+existing delivery before resending.

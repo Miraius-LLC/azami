@@ -922,28 +922,31 @@ impl WorkerConnections {
         old: &SeatBinding,
         new: &SeatBinding,
         revision: &str,
-    ) -> Result<(), LedgerError> {
-        let eligible = old.node_id == new.node_id
-            && self.with_active_projection(&old.node_id, |_, projection| {
-                let old_is_gone = match projection.pane(&old.pane_id) {
-                    PaneView::Unavailable => projection.is_current(),
-                    PaneView::Current(pane) => pane
-                        .observation
-                        .session
-                        .as_ref()
-                        .is_some_and(|session| session.session_id != old.session_id),
-                    PaneView::Stale(_) => false,
-                };
-                old_is_gone
-                    && projection
-                        .current_input_binding_revision(&new.node_id, &new.pane_id, &new.session_id)
-                        .is_some_and(|current| current.opaque_token() == revision)
-            }) == Some(true);
-        if eligible {
-            Ok(())
-        } else {
-            Err(LedgerError::TargetSessionIneligible)
+    ) -> Result<Option<String>, LedgerError> {
+        if old.node_id != new.node_id {
+            return Err(LedgerError::TargetSessionIneligible);
         }
+        self.with_active_projection(&old.node_id, |_, projection| {
+            let old_is_gone = match projection.pane(&old.pane_id) {
+                PaneView::Unavailable => projection.is_current(),
+                PaneView::Current(pane) => pane
+                    .observation
+                    .session
+                    .as_ref()
+                    .is_some_and(|session| session.session_id != old.session_id),
+                PaneView::Stale(_) => false,
+            };
+            let PaneView::Current(pane) = projection.pane(&new.pane_id) else {
+                return None;
+            };
+            (old_is_gone
+                && projection
+                    .current_input_binding_revision(&new.node_id, &new.pane_id, &new.session_id)
+                    .is_some_and(|current| current.opaque_token() == revision))
+            .then(|| pane.observation.window_id.clone())
+        })
+        .flatten()
+        .ok_or(LedgerError::TargetSessionIneligible)
     }
 
     fn note_input_admission(&self, delivery: &DeliveryId, now: Instant) {

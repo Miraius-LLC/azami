@@ -116,6 +116,28 @@ pub(super) fn latest_turn_request(session: &str) -> String {
     .to_string()
 }
 
+pub(super) fn compatible_turn_request(session: &str) -> String {
+    json!({
+        "id": 5,
+        "method": "thread/read",
+        "params": {"threadId": session, "includeTurns": true},
+    })
+    .to_string()
+}
+
+pub(super) fn compatible_active_turn_id(reply: &Value, session: &str) -> Option<String> {
+    let thread = &reply["result"]["thread"];
+    if reply.get("error").is_some()
+        || thread["id"].as_str() != Some(session)
+        || thread["status"]["type"] != "active"
+    {
+        return None;
+    }
+    let turn = thread["turns"].as_array()?.last()?;
+    let id = turn["id"].as_str().filter(|id| !id.is_empty())?;
+    (turn["status"] == "inProgress").then(|| id.to_owned())
+}
+
 pub(super) fn active_turn_id(reply: &Value) -> Option<String> {
     if reply.get("error").is_some() {
         return None;
@@ -154,13 +176,34 @@ pub(super) fn steer_was_refused(reply: Option<&Value>, expected: &str) -> bool {
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum QueueReply {
     Accepted,
+    AwaitingPickup,
+    FoundInHistory,
     Refused,
     Uncertain,
     EndpointUnavailable,
 }
 
+pub(super) async fn thread_is_active(
+    connection: &mut super::CodexConnection,
+    session: &str,
+) -> bool {
+    let mut request_id = 6;
+    let result = read(
+        connection,
+        &mut request_id,
+        "thread/read",
+        json!({"threadId": session, "includeTurns": false}),
+    )
+    .await;
+    result.is_some_and(|result| {
+        let thread = &result["thread"];
+        thread["id"] == session && thread["status"]["type"] == "active"
+    })
+}
+
 pub(super) enum SubmissionEvidence {
-    Present,
+    Queued,
+    InHistory,
     Idle,
     Busy,
 }
@@ -188,7 +231,9 @@ pub(super) async fn find_submission(
             match result
                 .and_then(|result| history_has_submission(&result, session, delivery, reference))
             {
-                Some(SubmissionEvidence::Present) => return Some(SubmissionEvidence::Present),
+                Some(evidence @ (SubmissionEvidence::Queued | SubmissionEvidence::InHistory)) => {
+                    return Some(evidence);
+                }
                 Some(SubmissionEvidence::Idle) => {}
                 Some(SubmissionEvidence::Busy) => busy = true,
                 None => incomplete = true,
@@ -197,7 +242,9 @@ pub(super) async fn find_submission(
             match queue_has_submission(connection, &mut request_id, session, delivery, reference)
                 .await
             {
-                Some(SubmissionEvidence::Present) => return Some(SubmissionEvidence::Present),
+                Some(evidence @ (SubmissionEvidence::Queued | SubmissionEvidence::InHistory)) => {
+                    return Some(evidence);
+                }
                 Some(SubmissionEvidence::Idle) => {}
                 Some(SubmissionEvidence::Busy) => busy = true,
                 None => incomplete = true,
@@ -253,7 +300,7 @@ async fn queue_has_submission(
             if entry.get("clientUserMessageId").and_then(Value::as_str) == Some(delivery)
                 || content_has_reference(entry.get("input")?, reference)?
             {
-                return Some(SubmissionEvidence::Present);
+                return Some(SubmissionEvidence::Queued);
             }
         }
         cursor = match result.get("nextCursor") {
@@ -292,7 +339,7 @@ fn history_has_submission(
                 && (item.get("clientId").and_then(Value::as_str) == Some(delivery)
                     || content_has_reference(item.get("content")?, reference)?)
             {
-                return Some(SubmissionEvidence::Present);
+                return Some(SubmissionEvidence::InHistory);
             }
         }
     }

@@ -35,13 +35,13 @@ fn run_with_assignment(id: &str) -> (Run, RunPrincipal, RunPrincipal, TaskId) {
     let mut current = Run::replay(&[
         event(RunTransition::StartWithSeating {
             name: None,
-            start: RunStart {
+            start: Box::new(RunStart {
                 definition: FormationDefinition::from_toml(DEFINITION).unwrap(),
                 definition_digest: "fixture-digest".into(),
                 azami_version: "0.0.1".into(),
                 policy_version: "1".into(),
                 enrolled_create: None,
-            },
+            }),
             operator_id: owner.operator_id,
             communication_tag: None,
             source_run: None,
@@ -297,7 +297,7 @@ fn an_ended_run_remains_readable_to_its_operator() {
     let mut run = Run::replay(&[
         event(RunTransition::StartWithSeating {
             name: None,
-            start,
+            start: Box::new(start),
             operator_id: authority.operator_id,
             communication_tag: None,
             source_run: None,
