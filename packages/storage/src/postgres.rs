@@ -549,13 +549,23 @@ mod tests {
         };
         let sample = std::env::var_os("AZAMI_DIRECT_MIGRATION_SAMPLE").is_some();
         let trials = if sample { 3 } else { 1 };
-        for trial in 1..=trials {
-            let schema = format!("azami_direct_upgrade_{trial}");
-            sqlx::query(&format!("CREATE SCHEMA {schema}"))
-                .execute(&setup)
-                .await
-                .unwrap();
-            let pool = schema_pool(&options, &schema).await;
+        let schemas = [
+            (
+                "azami_direct_upgrade_1",
+                "CREATE SCHEMA azami_direct_upgrade_1",
+            ),
+            (
+                "azami_direct_upgrade_2",
+                "CREATE SCHEMA azami_direct_upgrade_2",
+            ),
+            (
+                "azami_direct_upgrade_3",
+                "CREATE SCHEMA azami_direct_upgrade_3",
+            ),
+        ];
+        for (index, (schema, create)) in schemas.into_iter().take(trials).enumerate() {
+            sqlx::query(create).execute(&setup).await.unwrap();
+            let pool = schema_pool(&options, schema).await;
             migrate_with(&pool, &previous, None).await.unwrap();
             let fixture = if sample {
                 r#"
@@ -643,7 +653,8 @@ mod tests {
                         && event == &format!("rebound-{suffix}")
                 }));
                 println!(
-                    "direct_migration trial={trial} events=80000 elapsed_ms={}",
+                    "direct_migration trial={} events=80000 elapsed_ms={}",
+                    index + 1,
                     elapsed.as_secs_f64() * 1000.0
                 );
             } else {
