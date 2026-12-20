@@ -102,10 +102,71 @@ async fn response(connection: &mut WebSocketStream<UnixStream>, id: i64) -> Opti
     None
 }
 
+pub(super) fn latest_turn_request(session: &str) -> String {
+    json!({
+        "id": 3,
+        "method": "thread/turns/list",
+        "params": {
+            "threadId": session,
+            "limit": 1,
+            "sortDirection": "desc",
+            "itemsView": "notLoaded",
+        },
+    })
+    .to_string()
+}
+
+pub(super) fn active_turn_id(reply: &Value) -> Option<String> {
+    if reply.get("error").is_some() {
+        return None;
+    }
+    let turn = reply["result"]["data"].as_array()?.first()?;
+    let id = turn["id"].as_str().filter(|id| !id.is_empty())?;
+    (turn["status"] == "inProgress").then(|| id.to_owned())
+}
+
+/// A missing or unrecognized reply may already have delivered the input.
+/// Only a versioned, explicit refusal permits the caller to use the queue.
+pub(super) fn steer_outcome(reply: Option<&Value>, expected: &str) -> QueueReply {
+    let Some(reply) = reply else {
+        return QueueReply::SteerUncertain;
+    };
+    let Some(error) = reply.get("error") else {
+        return if reply["result"]["turnId"].as_str() == Some(expected) {
+            QueueReply::Accepted
+        } else {
+            QueueReply::SteerUncertain
+        };
+    };
+    if reply.get("result").is_none() && error["code"].as_i64() == Some(-32600) {
+        let message = error["message"].as_str().unwrap_or_default();
+        let mismatch = format!("expected active turn id `{expected}` but found `");
+        let wrong_turn = message
+            .strip_prefix(&mismatch)
+            .and_then(|rest| rest.strip_suffix('`'))
+            .is_some_and(|actual| {
+                !actual.is_empty() && actual != expected && !actual.contains('`')
+            });
+        let non_steerable = &error["data"]["codexErrorInfo"]["activeTurnNotSteerable"];
+        if message == "no active turn to steer"
+            || wrong_turn
+            || matches!(
+                non_steerable["turnKind"].as_str(),
+                Some("review" | "compact")
+            )
+        {
+            return QueueReply::Refused;
+        }
+    }
+    QueueReply::SteerUncertain
+}
+
+#[derive(Debug, PartialEq, Eq)]
 pub(super) enum QueueReply {
     Accepted,
     Refused,
     Uncertain,
+    SteerUncertain,
 }
 
 pub(super) fn record_queue_reply(reply: Option<Value>, delivery: &str) -> QueueReply {

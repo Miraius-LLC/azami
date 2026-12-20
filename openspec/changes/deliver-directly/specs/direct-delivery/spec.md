@@ -90,3 +90,24 @@ told once with the reason.
 - **THEN** the Message is marked handed off to the window
 - **AND** the status is marked started only after a matching prompt hook
 - **AND** the hook can resolve a recorded offer after the Worker reconnects
+
+### Requirement: Reach a window while it works
+
+A Message for a working agent SHALL reach its current turn when the agent
+supports that. It SHALL NOT interrupt running tools. A Task SHALL wait for the
+current turn to end.
+
+#### Scenario: Answer a working Member
+
+- **WHEN** a coordinator answers a Codex Member whose turn is running
+- **THEN** the Member reads the whole answer at the next step of that turn, once
+
+#### Scenario: The turn ends first
+
+- **WHEN** Codex refuses the Message because the turn has ended
+- **THEN** the Message enters the queue once
+
+#### Scenario: The turn is interrupted
+
+- **WHEN** Codex accepted the Message but the turn stopped before reading it
+- **THEN** the Message is submitted again after the conversation becomes idle

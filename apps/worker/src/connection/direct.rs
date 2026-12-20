@@ -272,6 +272,8 @@ async fn submit_current(
             Err(DirectFailure::AgentUnavailable),
         ),
         #[cfg(unix)]
+        DirectInput::UncertainNative(route) => (route, Err(DirectFailure::Uncertain)),
+        #[cfg(unix)]
         DirectInput::Native(route, outcome) => {
             let outcome = match outcome {
                 SubmissionOutcome::ConfirmedHandoff(_) => Ok(()),
@@ -835,6 +837,20 @@ mod tests {
                 ));
             }
         }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_unconfirmed_steer_is_reported_without_a_blind_retry() {
+        let (route, result) = submit_current(
+            std::future::ready(DirectInput::UncertainNative(
+                DirectDeliveryRoute::SessionQueue,
+            )),
+            async { panic!("an unconfirmed steer cannot fall back to the terminal") },
+        )
+        .await;
+        assert_eq!(route, DirectDeliveryRoute::SessionQueue);
+        assert_eq!(disposition(&result), AttemptOutcome::Uncertain);
     }
 
     #[tokio::test]

@@ -8,6 +8,10 @@
 - [ ] 1.4 Submit from the Worker without bind and admission writes
 - [ ] 1.5 Write into the window from the Herdr plugin when the native route fails
 - [ ] 1.6 Tell the sender about non-delivery
+- [x] 1.19 Add a Message to a running Codex turn, and queue it when Codex refuses
+
+The interrupted-turn recovery scenario also needs the separate idle Codex
+reconciliation in 1.17.
 
 ## 2. Tasks and Reports
 

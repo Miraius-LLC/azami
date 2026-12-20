@@ -136,3 +136,29 @@ RPC, while the fixture supplies the version-specific behavior.
 [Codex App Server](https://learn.chatgpt.com/docs/app-server#steer-an-active-turn)
 [Codex 0.179.0 handler](https://github.com/openai/codex/blob/rust-v0.179.0/codex-rs/app-server/src/request_processors/turn_processor.rs#L1306-L1469)
 [Claude Code interaction](https://code.claude.com/docs/en/how-claude-code-works#interrupt-and-steer)
+
+
+## Worker follow-up
+
+The direct Worker sender ran against the stock isolated 0.179.0 TUI and
+socket. A 19,840-byte Message with the compact Delivery reference reached
+the next model request in the original turn after the existing tool
+completed. The same history turn contained one matching `clientId` and the
+full original body, SHA-256
+`30d5dca1957b9bb69ce80763450d46d006a32505a37638397c88fab2243f1b0d`.
+The installed Azami prompt hook emitted one receipt for the reference.
+A Task used only the queue and ran after the active turn. A relay held the
+steer request until the original turn completed to exercise the rejection
+boundary. That case, inline review, and compaction each produced one
+`turn/steer` and one `thread/queue/add` with one matching history item.
+
+The relay received the actual Worker RPCs. The hook used the existing
+Azami CLI binary and an isolated receipt listener. The experiment verified
+local receipt emission, not the Server-side idle resend. The Worker and
+the stock TUI used the same tool-gated fixture as the protocol probe. The
+follow-up used one sample, with a tool-and-launch delay added by the test
+harness, and makes no additional latency claim. The fixture processes and
+listeners were stopped afterwards.
+[Selected Worker and hook events](codex-active-turn-worker.jsonl).
+Full follow-up journal SHA-256
+`8c3030c2661014efc1813d1e879da24cc45e70e79a4a03d4337ce3dffd014ccc`.
