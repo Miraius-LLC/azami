@@ -91,8 +91,12 @@ to Herdr.
 
 The CLI matches local display rows to the existing authenticated Worker
 picker response by Node and pane. It keeps the Server's binding revision for
-confirmation and uses existing seat discovery to identify the invoking
-window's own Teams and Roles. It does not infer a seat from a window label.
+confirmation and identifies the invoking window's Teams and Roles from
+current seat rows and the placement Events that establish each Role.
+The Server checks the live observation's generation and revision when
+returning those seats. The selected Team's history is validated when
+preparing the Member credential or reading Team status. Status and the
+seating view can reuse the same validated snapshot.
 
 ## Add from a seated window
 

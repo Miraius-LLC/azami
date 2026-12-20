@@ -2306,6 +2306,147 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn picker_status_and_view_share_one_cold_team_replay() {
+        use azami_protocol::azami::v1::ReadRunStatusRequest;
+        use azami_storage::test_fixtures::{count_cold_snapshot_replays, count_run_event_reads};
+
+        let directory = tempfile::tempdir().unwrap();
+        let url = format!(
+            "sqlite://{}?mode=rwc",
+            directory.path().join("picker.sqlite").display()
+        );
+        let storage = Arc::new(Storage::connect(&url).await.unwrap());
+        storage.migrate(MigrationMode::Explicit).await.unwrap();
+        let _reader = storage.register_ledger_reader().await.unwrap();
+        let fixture = RunLifecycle::new(storage);
+        let run = RunId("run:picker-cold".into());
+        let member = MemberId("lead-member".into());
+        let role = RoleId("lead".into());
+        let binding = SeatBinding {
+            node_id: "node".into(),
+            pane_id: "pane".into(),
+            session_id: "session".into(),
+            window_id: None,
+        };
+        let operator = RunPrincipal::deployment_operator();
+        let start = fixture
+            .start_with_seating(
+                &SeatingCommand {
+                    run: &run,
+                    command_id: "picker-cold-start",
+                    occurred_at: 1,
+                    actor: &SeatingActor::Operator {
+                        operator_id: "operator".into(),
+                    },
+                },
+                InitialSeating {
+                    start: RunStart {
+                        definition: FormationDefinition::from_toml(
+                            "version = 1
+id = 'team'
+coordinator = 'lead'
+[[roles]]
+id = 'lead'
+",
+                        )
+                        .unwrap(),
+                        definition_digest: "fixture-digest".into(),
+                        azami_version: "fixture".into(),
+                        policy_version: "1".into(),
+                        enrolled_create: None,
+                    },
+                    operator_id: "operator".into(),
+                    communication_tag: None,
+                    source_run: None,
+                    seats: vec![SeatingChange::Add {
+                        role: role.clone(),
+                        member: member.clone(),
+                        binding: binding.clone(),
+                    }],
+                },
+                |_| true,
+            )
+            .await
+            .unwrap();
+
+        let workers = WorkerConnections::new(std::time::Duration::from_secs(30));
+        let token = "picker-fixture-operator";
+        let hashes = TokenHashes {
+            client: Some(Sha256::digest(token.as_bytes()).into()),
+            worker: None,
+        };
+        for prepare_first in [false, true] {
+            // Use a different Storage to keep the fixture's writer cache out of the read path.
+            let storage = Arc::new(Storage::connect(&url).await.unwrap());
+            let lifecycle = RunLifecycle::new(Arc::clone(&storage));
+            let ((), raw_reads) = count_run_event_reads(async {
+                if prepare_first {
+                    let (placement, prep) = count_cold_snapshot_replays(
+                        storage.read_member_placement_snapshot(&run, &member),
+                    )
+                    .await;
+                    assert!(placement.unwrap().is_some());
+                    assert_eq!(prep, (1, start.sequences.len()));
+                    let (placement, exchange) = count_cold_snapshot_replays(
+                        storage.read_member_placement_snapshot(&run, &member),
+                    )
+                    .await;
+                    assert!(placement.unwrap().is_some());
+                    assert_eq!(exchange, (0, 0));
+                }
+                let (status, status_replay) =
+                    count_cold_snapshot_replays(crate::formation_reads::read_status_with_entry(
+                        &lifecycle,
+                        &workers,
+                        &operator,
+                        ReadRunStatusRequest {
+                            run_id: run.0.clone(),
+                            ..Default::default()
+                        },
+                        None,
+                    ))
+                    .await;
+                let status = status.unwrap().body;
+                assert_eq!(status.run_id, run.0);
+                let coordinator = &status.member_overview.as_option().unwrap().members[0];
+                assert_eq!(coordinator.member_id, member.0);
+                assert_eq!(coordinator.is_coordinator, Some(true));
+                assert_eq!(
+                    status_replay,
+                    if prepare_first {
+                        (0, 0)
+                    } else {
+                        (1, start.sequences.len())
+                    }
+                );
+
+                let mut headers = axum::http::HeaderMap::new();
+                headers.insert(
+                    axum::http::header::AUTHORIZATION,
+                    format!("Bearer {token}").parse().unwrap(),
+                );
+                let (view, view_replay) = count_cold_snapshot_replays(read_picker_view(
+                    &lifecycle,
+                    &workers,
+                    hashes,
+                    RequestContext::new(headers),
+                    ReadPickerViewRequest {
+                        run_id: Some(run.0.clone()),
+                        ..Default::default()
+                    },
+                ))
+                .await;
+                let seating = view.unwrap().body.seating.into_option().unwrap();
+                assert!(!seating.seating_plan_revision.is_empty());
+                assert_eq!(seating.seats[0].role_id, role.0);
+                assert_eq!(view_replay, (0, 0));
+            })
+            .await;
+            assert_eq!(raw_reads, (0, 0));
+        }
+    }
+
+    #[tokio::test]
     async fn run_rpcs_validate_seating_and_record_one_end_for_the_operator() {
         const FORMATION: &str = "version = 1\nid = 'team'\ncoordinator = 'coordinator'\n[[roles]]\nid = 'coordinator'\n[[roles]]\nid = 'reviewer'\n[[roles]]\nid = 'tester'\n";
         let storage = Arc::new(Storage::connect("sqlite://:memory:").await.unwrap());

@@ -875,6 +875,27 @@ impl Storage {
         transaction.finish(result).await
     }
 
+    /// Read a Member placement and the Team history used to validate it.
+    ///
+    /// # Errors
+    /// Returns an error if the Team history cannot be read or replayed.
+    pub async fn read_member_placement_snapshot(
+        &self,
+        run: &RunId,
+        member: &MemberId,
+    ) -> Result<Option<(Run, i64, String)>, LedgerError> {
+        Ok(self
+            .with_run_history(run, |run, events| {
+                Some((
+                    run.clone(),
+                    events.iter().next_back()?.sequence,
+                    placement_event_id_in(events, member)?.to_owned(),
+                ))
+            })
+            .await?
+            .flatten())
+    }
+
     /// Read current authority and events from one storage snapshot.
     ///
     /// # Errors

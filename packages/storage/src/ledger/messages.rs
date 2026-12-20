@@ -748,22 +748,7 @@ async fn current_message_placements(
         {
             continue;
         }
-        placements.push(crate::MemberPlacement {
-            seat: crate::ActiveMemberSeat {
-                role: seat.role(tx).await?,
-                run: RunId(seat.team_id),
-                member: MemberId(seat.member_id),
-                team_name: seat
-                    .team_name
-                    .as_deref()
-                    .map(TeamName::parse)
-                    .transpose()
-                    .map_err(|_| LedgerError::InvalidEvent)?,
-            },
-            event_id: seat.placement_event_id,
-            ended: false,
-            inferred_task: None,
-        });
+        placements.push(seat.into_member_placement(tx).await?);
     }
     placements
         .sort_by(|a, b| (&a.seat.run.0, &a.seat.member.0).cmp(&(&b.seat.run.0, &b.seat.member.0)));
