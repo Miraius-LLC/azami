@@ -818,6 +818,7 @@ pub(crate) async fn read_snapshot<T: serde::de::DeserializeOwned>(
 pub(crate) async fn receipt_snapshot_match(
     socket: &Path,
     id: &str,
+    agent: Option<&str>,
 ) -> Result<ReceiptSessionMatch, HostUnavailable> {
     let snapshot = read_snapshot::<SessionSnapshot>(socket)
         .await
@@ -825,7 +826,9 @@ pub(crate) async fn receipt_snapshot_match(
     Ok(ReceiptSessionMatch::from_count(
         native_identities(snapshot)?
             .iter()
-            .filter(|identity| identity.id == id)
+            .filter(|identity| {
+                identity.id == id && agent.is_none_or(|agent| identity.agent_label == agent)
+            })
             .count(),
     ))
 }
@@ -2343,7 +2346,7 @@ mod tests {
         let socket = fixture.path().join("herdr.sock");
         let listener = UnixListener::bind(&socket).unwrap();
         let (matched, ()) = tokio::join!(
-            receipt_snapshot_match(&socket, "received-session"),
+            receipt_snapshot_match(&socket, "received-session", None),
             async {
                 let (mut wire, request) = accept_snapshot(&listener).await;
                 reply_snapshot(&mut wire, &request, vec![

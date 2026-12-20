@@ -266,6 +266,45 @@ pub fn verify_claude_peer(
 }
 
 #[cfg(target_os = "linux")]
+/// Read the arguments of a live local process.
+pub fn process_arguments(pid: u32) -> Option<Vec<std::ffi::OsString>> {
+    use std::io::Read as _;
+    use std::os::unix::ffi::OsStringExt as _;
+
+    let mut bytes = Vec::new();
+    let bound = 1024 * 1024;
+    std::fs::File::open(format!("/proc/{pid}/cmdline"))
+        .ok()?
+        .take(bound + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    if bytes.len() as u64 > bound || bytes.pop() != Some(0) {
+        return None;
+    }
+    Some(
+        bytes
+            .split(|byte| *byte == 0)
+            .map(|arg| std::ffi::OsString::from_vec(arg.to_vec()))
+            .collect(),
+    )
+}
+
+#[cfg(target_os = "macos")]
+/// Read the arguments of a live local process.
+pub fn process_arguments(pid: u32) -> Option<Vec<std::ffi::OsString>> {
+    use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
+
+    let pid = Pid::from_u32(pid);
+    let mut system = System::new().ok()?;
+    system.refresh_processes_specifics(
+        ProcessesToUpdate::Some(&[pid]),
+        true,
+        ProcessRefreshKind::nothing().with_cmd(UpdateKind::Always),
+    );
+    Some(system.process(pid)?.cmd().to_vec())
+}
+
+#[cfg(target_os = "linux")]
 /// Read the parent PID of a local process.
 pub fn parent_process(pid: u32) -> Option<u32> {
     let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
@@ -285,26 +324,58 @@ pub fn parent_process(pid: u32) -> Option<u32> {
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
-/// Compare the hook session with a registration in the caller ancestry.
-pub fn claude_hook_matches(peer: u32, id: &str) -> Option<bool> {
-    claude_hook_registration(peer).map(|registration| registration.session_id == id)
+#[derive(Debug, PartialEq, Eq)]
+/// Local evidence about the process that sent a receipt hook.
+pub enum ReceiptHookCaller {
+    Claude(bool),
+    Codex,
+    Unknown,
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
-fn claude_hook_registration(mut peer: u32) -> Option<ClaudeRegistration> {
-    let uid = worker_effective_uid()?;
+/// Prefer the installed Codex invocation, then the nearest recognized agent.
+pub fn receipt_hook_caller(peer: u32, id: &str) -> ReceiptHookCaller {
+    let peer_args = process_arguments(peer).unwrap_or_default();
+    if let [.., command, socket_flag, socket, home_flag, home] = peer_args.as_slice()
+        && command == "hook-receipt"
+        && socket_flag == "--worker-socket"
+        && home_flag == "--codex-home"
+        && Path::new(socket).is_absolute()
+        && Path::new(home).is_absolute()
+    {
+        return ReceiptHookCaller::Codex;
+    }
+    let Some(uid) = worker_effective_uid() else {
+        return ReceiptHookCaller::Unknown;
+    };
+    let mut pid = peer;
     for _ in 0..8 {
-        if peer <= 1 {
+        if pid <= 1 {
             break;
         }
-        if let Some(config) = claude_process_config(peer)
-            && let Ok((registration, _)) = read_claude_registration(&config, peer, uid)
+        if let Some(config) = claude_process_config(pid)
+            && let Ok((registration, _)) = read_claude_registration(&config, pid, uid)
         {
-            return Some(registration);
+            return ReceiptHookCaller::Claude(registration.session_id == id);
         }
-        peer = parent_process(peer)?;
+        let args = if pid == peer {
+            peer_args.first().cloned()
+        } else {
+            process_arguments(pid).and_then(|args| args.into_iter().next())
+        };
+        if args
+            .as_deref()
+            .and_then(|arg| Path::new(arg).file_name())
+            .is_some_and(|name| name == "codex")
+        {
+            return ReceiptHookCaller::Codex;
+        }
+        let Some(parent) = parent_process(pid) else {
+            break;
+        };
+        pid = parent;
     }
-    None
+    ReceiptHookCaller::Unknown
 }
 
 #[cfg(target_os = "macos")]

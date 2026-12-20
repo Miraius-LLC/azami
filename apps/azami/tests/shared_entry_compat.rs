@@ -8085,7 +8085,23 @@ async fn joined_worker_and_server_deliver_to_native_claude_and_codex() {
                 "turn_id": "started-turn",
                 "prompt": queue["params"]["input"][0]["text"],
             });
-            let mut process = fixture_command(root, current)
+            let outer_config = root.join("outer-claude");
+            std::fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(outer_config.join("sessions"))
+                .unwrap();
+            let mut process = fixture_command(root, Path::new("/bin/sh"))
+                .env("CLAUDE_CONFIG_DIR", outer_config)
+                .args([
+                    "-c",
+                    r#"printf '{"pid":%s,"sessionId":"outer-claude"}\n' "$$" > "$CLAUDE_CONFIG_DIR/sessions/$$.json" || exit
+                    "$@"
+                    status=$?
+                    exit "$status""#,
+                    "registered-claude-fixture",
+                ])
+                .arg(current)
                 .args(["hook-receipt", "--worker-socket"])
                 .arg(root.join("runtime/azami-hooks/receipt.sock"))
                 .arg("--codex-home")
