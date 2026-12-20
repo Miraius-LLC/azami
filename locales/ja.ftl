@@ -1368,6 +1368,25 @@ cli-message-notice-short-awaiting-first-turn = 席あり・会話の開始待ち
 direct-report-progress = Task { $task } | { $member } | 途中経過
 direct-report-result = Task { $task } | { $member } | 結果 | { $close }
 
+formation-delivery-notice =
+    Azami · { $kind } · { $status } · { $time }
+    { $sender } → { $recipient } · { $preview }
+    { $reason } { $action }
+formation-delivery-kind-message = 便り
+formation-delivery-kind-report = 報告
+formation-delivery-preview-empty = 本文の抜粋なし
+formation-delivery-reason-window = 宛先の窓を確認できませんでした。
+formation-delivery-reason-checking = 宛先の窓を引き続き確認しています。
+formation-delivery-reason-legacy-timeout = 以前の配送経路は、届いたことを確かめる前に時間切れになりました。
+formation-delivery-reason-size = 以前の配送経路では、この長さの便りを送れませんでした。
+formation-delivery-reason-unconfirmed = 届いたか確認できませんでした。
+formation-delivery-reason-unavailable = 宛先の窓に渡せませんでした。
+formation-delivery-action-wait = 今は操作不要です。元の配送は待機中です。
+formation-delivery-action-window = 宛先の人に席を確かめてもらってください。元の配送は待機中です。
+formation-delivery-action-confirm = 送り直さず、宛先の人に届いたか確かめてください。
+formation-delivery-action-shorter = 元の便りが届かず、配送の待機も終わったと確かめた場合だけ、短くして送り直してください。
+formation-delivery-action-resolved = その後、元の配送は窓に渡りました。操作は不要です。
+
 formation-notice-member-window-missing = Azami: { $member } の席の窓が見つかりません。残っている Task { $count } 件: { $tasks }{ $more }。続けるには: { $command }
 formation-notice-member-window-missing-more = 、ほか { $remaining } 件
 

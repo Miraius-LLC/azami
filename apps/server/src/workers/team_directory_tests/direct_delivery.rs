@@ -1316,7 +1316,7 @@ async fn report_handover_with_locked_dispatch(url: &str) {
                 enrolled_create: None,
             },
             operator_id: "owner".into(),
-            communication_tag: None,
+            communication_tag: Some("ja-JP".into()),
             source_run: None,
             seats: [&lead, &author].into_iter().map(|binding| SeatingChange::Add {
                 role: RoleId(binding.pane_id.clone()),
@@ -1399,7 +1399,7 @@ async fn report_handover_with_locked_dispatch(url: &str) {
         .error_for_status()
         .unwrap();
 
-    let body = "Committed without waiting for dispatch.";
+    let body = "Committed without waiting for dispatch.\nReport continuation";
     let command = "blocked-dispatch-report";
     let intent = Intent::TaskWrite {
         task: Some(&task.0),
@@ -1513,4 +1513,43 @@ async fn report_handover_with_locked_dispatch(url: &str) {
             .await
             .is_err()
     );
+
+    let reason = "Could not confirm delivery. The body may already be in the recipient's window.";
+    fixture
+        .rpc(
+            "DirectDeliveryService/ReportDirectDeliveryOutcome",
+            "directory-worker",
+        )
+        .body(
+            encode_proto(&ReportDirectDeliveryOutcomeRequest {
+                connection_generation: "reports".into(),
+                delivery_id: offer.delivery_id.clone(),
+                window_id: Some("window-successor".into()),
+                outcome: DirectDeliveryOutcome::InputUnknown.into(),
+                reason: reason.into(),
+                ..Default::default()
+            })
+            .unwrap(),
+        )
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    let waiting = transport
+        .storage
+        .waiting_direct_messages("node", Some("author"))
+        .await
+        .unwrap();
+    let item = waiting
+        .iter()
+        .find(|item| item.delivery_id == format!("non-delivery:{}", offer.delivery_id))
+        .unwrap();
+    let notice = item.notice.as_ref().unwrap();
+    assert!(notice.report && notice.input_unknown && !notice.delivered);
+    assert_eq!(notice.language.as_deref(), Some("ja-JP"));
+    assert_eq!(notice.sender_member, "author");
+    assert_eq!(notice.recipient_member, "successor");
+    assert_eq!(notice.excerpt, "Committed without waiting for dispatch.");
+    assert_eq!(notice.reason, reason);
 }

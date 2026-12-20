@@ -51,7 +51,8 @@ pub use sent::SentMessagePage;
 pub(crate) mod tests;
 pub use announcements::{AnnouncementReceipt, AnnouncementRecipient, AnnouncementScope};
 pub use direct::{
-    DirectDeliveryDecodeError, DirectMessage, MalformedDirectDelivery, WaitingDirectMessages,
+    DirectDeliveryDecodeError, DirectDeliveryNotice, DirectMessage, MalformedDirectDelivery,
+    WaitingDirectMessages,
 };
 
 /// Private correspondence failures. None includes submitted text or credentials.

@@ -874,7 +874,7 @@ async fn expired_legacy_fallback_queues_one_sender_notice() {
     worker(&storage, node, 3).await;
     let [sender, _] = seed_team(&storage, "run:legacy-sender", "owner", node, 3).await;
     let [recipient, _] = seed_team(&storage, "run:legacy-recipient", "owner", node, 3).await;
-    let body = "Waiting for the recipient's window";
+    let body = "Waiting for the recipient's window\nSecond line";
     let prepared = existing_prepare(
         &storage,
         &sender,
@@ -919,10 +919,19 @@ async fn expired_legacy_fallback_queues_one_sender_notice() {
         rows.iter()
             .any(|item| item.delivery_id == delivery && item.body == body)
     );
-    assert!(rows.iter().any(|item| {
-        item.delivery_id == format!("non-delivery:{delivery}")
-            && item.body.contains("timed out before confirming input")
-    }));
+    let item = rows
+        .iter()
+        .find(|item| item.delivery_id == format!("non-delivery:{delivery}"))
+        .unwrap();
+    assert!(item.body.contains("timed out before confirming input"));
+    let notice = item.notice.as_ref().unwrap();
+    assert_eq!(notice.excerpt, "Waiting for the recipient's window");
+    assert_eq!(notice.written_ms, recorded.receipt.accepted_ms);
+    assert_eq!(notice.recipient_member, recipient.placement.seat.member.0);
+    assert_eq!(notice.sender_member, sender.placement.seat.member.0);
+    assert_eq!(notice.sender_team, sender.team().0);
+    assert_eq!(notice.recipient_team, recipient.team().0);
+    assert!(!notice.report);
 }
 
 #[test]

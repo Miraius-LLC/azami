@@ -368,6 +368,7 @@ impl WorkerTransport {
             storage: Arc::clone(&self.storage),
             connections: Arc::clone(&self.connections),
             report_header: self.report_header,
+            notice_renderer: self.formation_notice_renderer,
             #[cfg(test)]
             fail_next_direct_claim: Arc::clone(&self.fail_next_direct_claim),
             state: Arc::clone(&self.direct_dispatch),
@@ -380,6 +381,7 @@ struct DirectDispatcher {
     storage: Arc<Storage>,
     connections: Arc<WorkerConnections>,
     report_header: Option<crate::ReportHeaderRenderer>,
+    notice_renderer: Option<crate::FormationNoticeRenderer>,
     #[cfg(test)]
     fail_next_direct_claim: Arc<std::sync::atomic::AtomicBool>,
     state: Arc<DirectDispatchState>,
@@ -661,6 +663,14 @@ impl DirectDispatcher {
                         .and_then(|render| render(language, team, task, member, report.kind))
                         .unwrap_or_else(|| default_report_header(team, task, member, report.kind));
                     message.body = format!("{header}\n\n{}", message.body);
+                } else if let Some(notice) = &message.notice
+                    && let Some(render) = self.notice_renderer
+                    && let Some(body) = render(
+                        notice.language.as_deref().unwrap_or("en"),
+                        crate::FormationNoticeCopy::NonDelivery(notice),
+                    )
+                {
+                    message.body = body;
                 }
                 self.connections.send_direct(
                     node,

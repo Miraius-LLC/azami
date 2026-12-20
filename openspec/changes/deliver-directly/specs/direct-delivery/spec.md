@@ -87,7 +87,10 @@ told once with the reason.
 #### Scenario: The window cannot receive input
 
 - **WHEN** both routes fail
-- **THEN** the sender's conversation receives the reason without asking for it
+- **THEN** the sender's conversation receives a notice in its Team language
+  with both seats, the original time, a bounded first-line preview, the reason,
+  and what to do next
+- **AND** the guidance distinguishes waiting from an unconfirmed outcome
 - **AND** the item is sent again when the recipient's window returns
 
 #### Scenario: The outcome is lost

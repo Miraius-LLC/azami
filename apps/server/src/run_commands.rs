@@ -43,6 +43,7 @@ use crate::{
 
 /// Data the product assembly uses to render a Formation notice.
 pub enum FormationNoticeCopy<'a> {
+    NonDelivery(&'a azami_storage::messages::DirectDeliveryNotice),
     Coordinator {
         team: &'a str,
         coordinator: &'a str,
