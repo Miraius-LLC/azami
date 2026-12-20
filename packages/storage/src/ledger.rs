@@ -1020,6 +1020,7 @@ impl Storage {
     }
 
     /// Correct previously registered announcements for a refused Team closure.
+    /// Returns the recipients of corrections and the original roles that could not be reached.
     ///
     /// # Errors
     /// Returns a Ledger failure when the still-active Team cannot be read or updated.
@@ -1029,27 +1030,33 @@ impl Storage {
         command: &str,
         recipients: &[ClosureRecipient],
         render: impl FnOnce(&Run) -> Option<String> + Send,
-    ) -> Result<Vec<ClosureRecipient>, LedgerError> {
+    ) -> Result<(Vec<ClosureRecipient>, Vec<String>), LedgerError> {
         let mut tx = crate::ledger::ledger_write!(self).await?;
         let result = async {
             if recorded_range(tx.connection(), command).await?.is_some() {
-                return Ok(Vec::new());
+                return Ok((Vec::new(), Vec::new()));
             }
             let history = tx.0.current_writer_history(team).await?;
             let run = history.projection()?.clone();
-            if run.is_ended() {
-                return Ok(Vec::new());
-            }
-            let current = closure_recipients(&mut tx, &run).await?;
+            let current = if run.is_ended() {
+                Vec::new()
+            } else {
+                closure_recipients(&mut tx, &run).await?
+            };
             let mut registered = Vec::new();
+            let mut unreachable = Vec::new();
             let advance = format!("team-close:advance:{command}");
             for original in recipients {
                 let possibly_handed_off =
                     messages::retract_formation_notice(&mut tx, &advance, &original.member).await?;
-                if possibly_handed_off
-                    && let Some(seat) = current.iter().find(|seat| seat.member == original.member)
-                {
-                    registered.push(seat.clone());
+                if possibly_handed_off {
+                    if current.iter().any(|seat| {
+                        seat.member == original.member && seat.placement == original.placement
+                    }) {
+                        registered.push(original.clone());
+                    } else {
+                        unreachable.push(original.role.clone());
+                    }
                 }
             }
             if let Some(body) = render(&run) {
@@ -1065,7 +1072,7 @@ impl Storage {
                 )
                 .await?;
             }
-            Ok(registered)
+            Ok((registered, unreachable))
         }
         .await;
         tx.finish(result).await

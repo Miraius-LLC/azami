@@ -199,8 +199,8 @@ the Team keeps the windows and conversations open.
 - **WHEN** a Member is seated, unseated, or placed again before the Close writer runs
 - **THEN** Close refuses and the Picker requests a fresh review of the current seats
 - **AND** the Server withdraws the advance notices that could still be offered
-- **AND** it corrects notices with confirmed or possible handoff for Members still seated on the Team
-- **AND** the result lists seats whose correction is unconfirmed
+- **AND** it corrects notices with confirmed or possible handoff at the original placements
+- **AND** the result lists the original Roles whose corrections are unconfirmed, including departed or replaced seats
 
 #### Scenario: A closure has no fresh notice result
 

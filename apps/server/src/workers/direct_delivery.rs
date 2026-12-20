@@ -37,14 +37,17 @@ impl WorkerTransport {
             .withdraw_direct_where(|delivery, _, _, _, _| ids.contains(delivery));
         drop(gates);
         match canceled {
-            Ok(recipients) => {
+            Ok((recipients, mut unconfirmed)) => {
                 self.push_closure_notices(team, &recipients).await;
-                self.wait_for_closure_notices(
-                    &format!("team-close:cancel:{command}"),
-                    recipients,
-                    deadline,
-                )
-                .await
+                unconfirmed.extend(
+                    self.wait_for_closure_notices(
+                        &format!("team-close:cancel:{command}"),
+                        recipients,
+                        deadline,
+                    )
+                    .await,
+                );
+                unconfirmed
             }
             Err(error) => {
                 tracing::warn!(%error, "Could not record the Team closure cancellation notices");

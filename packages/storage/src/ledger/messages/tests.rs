@@ -705,7 +705,7 @@ async fn closure_notice_rechecks_placements_and_retracts_pending_input(url: &str
             .await,
         Err(LedgerError::ClosureSeatsChanged)
     ));
-    let corrected = storage
+    let (corrected, unconfirmed) = storage
         .cancel_run_end_notices(&team, command, &original, |_| {
             Some("The Team will stay open".into())
         })
@@ -713,7 +713,8 @@ async fn closure_notice_rechecks_placements_and_retracts_pending_input(url: &str
         .unwrap();
     let corrected: std::collections::BTreeSet<_> =
         corrected.into_iter().map(|seat| seat.member.0).collect();
-    assert_eq!(corrected, ["lead".into(), "review".into()].into());
+    assert_eq!(corrected, ["lead".into()].into());
+    assert_eq!(unconfirmed, ["review"]);
     let canceled = format!("team-close:cancel:{command}");
     assert_eq!(
         storage
@@ -737,14 +738,12 @@ async fn closure_notice_rechecks_placements_and_retracts_pending_input(url: &str
         &canceled,
         &moved.placement.seat.member,
     ));
-    assert_eq!(
+    assert!(
         storage
             .read_message(moved.scope(), &review_correction)
             .await
-            .unwrap()
-            .body
-            .as_deref(),
-        Some("The Team will stay open")
+            .is_err(),
+        "a new placement must not receive the correction for the original seat"
     );
     let waiting = storage.waiting_direct_messages(node, None).await.unwrap();
     assert!(
