@@ -573,9 +573,65 @@ async fn direct_delivery(url: &str) {
     );
 
     let independent_message = send("run:c", "Other windows still receive Messages").await;
+    let started = next(&mut unrelated).await;
+    assert_eq!(started.message.message_id, independent_message);
+
+    // Native input can lose its response before the prompt hook confirms it.
+    // The Worker reports both outcomes using the original direct offer.
+    report(
+        "unrelated",
+        &started.delivery_id,
+        "independent-window",
+        DirectDeliveryOutcome::NotHandedOff,
+        "The native route did not confirm input.",
+    )
+    .await
+    .error_for_status()
+    .unwrap();
+    let notice = next(&mut unrelated).await;
+    assert_eq!(notice.pane_id, "a");
+    assert!(notice.message.body.contains(&started.delivery_id));
     assert_eq!(
-        next(&mut unrelated).await.message.message_id,
-        independent_message
+        fixture
+            .transport
+            .storage
+            .waiting_direct_messages("node", Some("run:c"))
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|item| item.delivery_id)
+            .collect::<Vec<_>>(),
+        [started.delivery_id.clone()]
+    );
+    for _ in 0..2 {
+        report(
+            "unrelated",
+            &started.delivery_id,
+            "independent-window",
+            DirectDeliveryOutcome::HandedOff,
+            "",
+        )
+        .await
+        .error_for_status()
+        .unwrap();
+    }
+    assert!(
+        fixture
+            .transport
+            .storage
+            .waiting_direct_messages("node", Some("run:c"))
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    fixture
+        .transport
+        .push_direct_node("node", Some("run:c"))
+        .await;
+    assert!(
+        tokio::time::timeout(Duration::from_millis(50), unrelated.next())
+            .await
+            .is_err()
     );
 }
 
