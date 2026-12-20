@@ -15,8 +15,7 @@ use azami_client::{
     claim_continuation_seat_request::Action, suspend_aware_now,
 };
 use azami_plugin::{
-    SessionId, TargetId, WorkerHost,
-    worker::{ClaudeTranscriptId, ForegroundClaudePrompt, NativeSessionIdentity},
+    HostFuture, HostUnavailable, SessionId, TargetId, worker::NativeSessionIdentity,
 };
 use serde::{Deserialize, Serialize};
 use tokio::{
@@ -26,6 +25,7 @@ use tokio::{
 };
 
 use crate::{
+    claude::ClaudeHost,
     diagnostics::{Priority, emit, inherit_sink},
     hook_receipts::{HookClear, HookUseReport, acknowledge_use},
 };
@@ -33,6 +33,60 @@ use crate::{
 const MAX_PENDING: usize = 8;
 const OBSERVATION_WINDOW: Duration = Duration::from_secs(2);
 const REVISION_POLL: Duration = Duration::from_millis(50);
+
+/// Trusted local process identities captured while a prompt hook was connected.
+pub(crate) struct ClaudeHookCaller {
+    pub ancestry: Vec<(u32, NonZeroU64)>,
+}
+
+/// Device, inode, creation seconds and nanoseconds for an open transcript.
+pub(crate) type ClaudeTranscriptId = [u64; 4];
+
+/// Live foreground identity and process start marker for a verified use hook.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct ForegroundClaudePrompt {
+    pub identity: NativeSessionIdentity,
+    pub anchor_target: TargetId,
+    pub anchor_binding: SessionId,
+    pub anchor_process: (u32, NonZeroU64),
+    pub anchor_transcript: Option<ClaudeTranscriptId>,
+    pub transcript: Option<ClaudeTranscriptId>,
+    pub process_id: u32,
+    pub process_generation: NonZeroU64,
+}
+
+pub(crate) trait ContinuationHost: Send + Sync {
+    /// Capture the session marker and process ancestry while the hook is connected.
+    fn capture_claude_hook_caller<'a>(
+        &'a self,
+        _session: &'a str,
+        _peer_pid: u32,
+    ) -> HostFuture<'a, Result<Option<ClaudeHookCaller>, HostUnavailable>> {
+        Box::pin(std::future::ready(Ok(None)))
+    }
+
+    /// Record which observed session the caller is leaving through Claude's clear hook.
+    fn record_claude_clear_end(&self, _session: &str, _caller: &ClaudeHookCaller) {}
+
+    /// Record a positive SessionStart transition without treating it as prompt use.
+    fn record_claude_clear<'a>(
+        &'a self,
+        _session: &'a str,
+        _caller: &'a ClaudeHookCaller,
+    ) -> HostFuture<'a, Result<(), HostUnavailable>> {
+        Box::pin(std::future::ready(Ok(())))
+    }
+
+    /// Verify the captured hook with the foreground runtime and its lineage.
+    /// The caller bounds this observation window.
+    fn verify_foreground_claude_prompt<'a>(
+        &'a self,
+        _session: &'a str,
+        _caller: &'a ClaudeHookCaller,
+    ) -> HostFuture<'a, Result<Option<ForegroundClaudePrompt>, HostUnavailable>> {
+        Box::pin(std::future::ready(Ok(None)))
+    }
+}
 
 pub struct ContinuationIngress {
     order: AtomicI64,
@@ -56,8 +110,19 @@ impl ContinuationIngress {
     pub fn receive<F: Future<Output = ()> + Send + 'static>(
         &self,
         report: HookUseReport,
+        peer: UnixStream,
+        provider: Arc<ClaudeHost>,
+        generation: String,
+        submit: impl FnOnce(VerifiedContinuationUse, Instant) -> F + Send + 'static,
+    ) {
+        self.receive_with(report, peer, provider, generation, submit);
+    }
+
+    fn receive_with<F: Future<Output = ()> + Send + 'static>(
+        &self,
+        report: HookUseReport,
         mut peer: UnixStream,
-        provider: Arc<dyn WorkerHost>,
+        provider: Arc<impl ContinuationHost + 'static>,
         generation: String,
         submit: impl FnOnce(VerifiedContinuationUse, Instant) -> F + Send + 'static,
     ) {
@@ -217,7 +282,7 @@ impl VerifiedContinuationUse {
 
     /// Compare the observed revision and local launch on this generation.
     /// A possibly committed action is reconciled through the read-only operation.
-    pub async fn submit(self, worker: &ConnectedWorker, provider: &dyn WorkerHost) {
+    pub async fn submit(self, worker: &ConnectedWorker, provider: &ClaudeHost) {
         if !worker.supports_continuations() || worker.generation() != self.generation {
             return;
         }
@@ -326,10 +391,6 @@ fn transcript_token(identity: ClaudeTranscriptId) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use azami_plugin::{
-        HostFuture, HostUnavailable, ObservationSubscription, Submission, SubmissionOutcome,
-        worker::ClaudeHookCaller,
-    };
     use tokio::{
         io::AsyncReadExt as _,
         sync::{Notify, mpsc},
@@ -339,15 +400,7 @@ mod tests {
         delayed: Notify,
     }
 
-    impl WorkerHost for Host {
-        fn observe(&self) -> HostFuture<'_, Result<ObservationSubscription, HostUnavailable>> {
-            Box::pin(async { Err(HostUnavailable) })
-        }
-
-        fn submit<'a>(&'a self, _: Submission<'a>) -> HostFuture<'a, SubmissionOutcome> {
-            unreachable!("a prompt-use observation never submits terminal input")
-        }
-
+    impl ContinuationHost for Host {
         fn capture_claude_hook_caller<'a>(
             &'a self,
             _: &'a str,
@@ -410,7 +463,7 @@ mod tests {
                 HookUseReport::from_prompt(session, prompt.into(), "fixture prompt").unwrap();
             let (peer, mut hook) = UnixStream::pair().unwrap();
             let sender = sender.clone();
-            queue.receive(
+            queue.receive_with(
                 report,
                 peer,
                 host.clone(),
@@ -436,7 +489,7 @@ mod tests {
         )
         .unwrap();
         let (peer, mut hook) = UnixStream::pair().unwrap();
-        queue.receive(
+        queue.receive_with(
             report,
             peer,
             host.clone(),
@@ -477,7 +530,7 @@ mod tests {
                 },
                 async {
                     let sender = sender.clone();
-                    queue.receive(
+                    queue.receive_with(
                         report,
                         peer,
                         host.clone(),
@@ -530,7 +583,7 @@ mod tests {
                 let _ = diagnostics.send(line);
             },
             async {
-                queue.receive(
+                queue.receive_with(
                     report,
                     peer,
                     Arc::new(Host {

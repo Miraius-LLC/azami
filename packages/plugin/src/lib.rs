@@ -2,7 +2,6 @@
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod claude_process;
-pub mod picker;
 pub mod setup;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod unix_process;

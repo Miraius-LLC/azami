@@ -1494,14 +1494,6 @@ cli-error-codex-owned-launch-required = Start Codex with azami agent run codex i
 
 cli-legacy-operator-token-configured = Unset AZAMI_TOKEN, then use the saved account or run azami login to enroll.
 
-herdr-picker-workspace = Workspace
-
-herdr-picker-unassigned = Unassigned
-
-herdr-picker-source-hint = Assign the coordinator to the window marked This window.
-
-herdr-picker-source-occupied = The launching window already has a seat. Open Picker from a vacant, ready agent window.
-
 cli-option-agent-run-team = Choose the Team by ID for this Codex conversation.
 
 cli-option-agent-run-member = Choose the Member by ID within the selected Team.

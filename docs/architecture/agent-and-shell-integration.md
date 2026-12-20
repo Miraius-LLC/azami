@@ -382,6 +382,8 @@ Run `azami setup` to select local skills, receipt hooks, the Herdr plugin,
 and the Worker service. Follow [Getting started](../getting-started.md) for
 the end-to-end flow. The [CLI conventions](../conventions/cli.md#installation-and-updates)
 describe non-interactive setup and provider selection.
+See the [Herdr walkthrough](../../plugins/herdr/README.md) for seating and
+exchanging work through the plugin.
 
 ## Herdr Formation picker
 
@@ -465,7 +467,7 @@ Receipts are recorded by the existing Worker and agent hook path.
 
 Top-level `azami --help` explains Task reporting and links to the optional
 role guides. The delivery includes the commands needed to begin work from
-a verified seat. See the [first Task walkthrough](../getting-started.md#create-write-read-and-close-a-task)
+a verified seat. See the [first Task walkthrough](../../plugins/herdr/README.md#create-write-read-and-close-a-task)
 for the receiving pane's steps.
 
 ## Bundled role skills

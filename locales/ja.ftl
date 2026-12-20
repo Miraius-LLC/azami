@@ -1490,14 +1490,6 @@ cli-error-codex-owned-launch-required = 専用ペインで azami agent run codex
 
 cli-legacy-operator-token-configured = AZAMI_TOKEN を unset し、保存済みのアカウントを使うか、azami login で登録してください。
 
-herdr-picker-workspace = 開いている場所
-
-herdr-picker-unassigned = 未割り当て
-
-herdr-picker-source-hint = コーディネーターは「この窓」と表示された窓に割り当てます。
-
-herdr-picker-source-occupied = 開いた窓にはすでに席があります。空いている準備済みの窓で開いてください。
-
 cli-option-agent-run-team = この Codex の会話で使う Team を ID で選びます。
 
 cli-option-agent-run-member = 選んだ Team 内の Member を ID で選びます。

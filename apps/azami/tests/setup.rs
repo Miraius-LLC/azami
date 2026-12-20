@@ -177,6 +177,12 @@ fn yes_filters_components_and_repeat_keeps_owned_files_and_json() {
             .unwrap()
     };
     let first = result(&run("en", "--yes"));
+    assert!(
+        first["getting_started"]
+            .as_str()
+            .unwrap()
+            .ends_with("docs/getting-started.md#start-with-the-cli")
+    );
     assert_eq!(first["steps"].as_array().unwrap().len(), 2);
     for step in first["steps"].as_array().unwrap() {
         assert_eq!(step["agent"], "claude");

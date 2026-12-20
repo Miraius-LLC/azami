@@ -561,9 +561,9 @@ async fn initial_install_ignores_an_unreachable_automatic_endpoint() {
 }
 
 #[tokio::test]
-async fn explicit_enable_without_an_endpoint_refuses_install_and_restart() {
+async fn restart_of_a_saved_worker_defers_an_unavailable_adapter() {
     install_adapter_fixture(
-        "explicit_enable_without_an_endpoint_refuses_install_and_restart",
+        "restart_of_a_saved_worker_defers_an_unavailable_adapter",
         &["unresolved"],
     )
     .await;
@@ -734,21 +734,32 @@ async fn install_adapter_fixture(test: &str, cases: &[&str]) {
         )
         .await
         .unwrap();
-        manager.action(&["stop".into()]).unwrap();
-        manager.actions.borrow_mut().clear();
         let definition = fs::read(&paths.plist).unwrap();
         let manifest = fs::read(paths.manifest()).unwrap();
-        fs::write(&config, enabled).unwrap();
-        let failure = apply_action(&paths, &manager, None, &WorkerCommand::Restart, None, None)
-            .await
-            .err()
-            .expect("explicit enable without an endpoint must fail for a stopped service");
-        let report = failure.report();
-        assert_eq!(report.code, "service_provider_unavailable");
-        assert!(manager.actions.borrow().is_empty());
-        assert!(manager.job.borrow().as_ref().unwrap().pid.is_none());
-        assert_eq!(fs::read(&paths.plist).unwrap(), definition);
-        assert_eq!(fs::read(paths.manifest()).unwrap(), manifest);
+        let unavailable = paths.home.join("unreachable.sock");
+        for desired in [
+            enabled.clone(),
+            format!("{enabled}socket = {unavailable:?}\n"),
+        ] {
+            manager.action(&["stop".into()]).unwrap();
+            manager.actions.borrow_mut().clear();
+            fs::write(&config, desired.as_bytes()).unwrap();
+            let status = apply_action(&paths, &manager, None, &WorkerCommand::Restart, None, None)
+                .await
+                .unwrap();
+            assert_eq!(status.state, "running");
+            assert_eq!(status.adapter_settings, Some(AdapterSettings::Pending));
+            assert!(
+                manager
+                    .actions
+                    .borrow()
+                    .iter()
+                    .any(|action| action == "start")
+            );
+            assert_eq!(fs::read(&config).unwrap(), desired.as_bytes());
+            assert_eq!(fs::read(&paths.plist).unwrap(), definition);
+            assert_eq!(fs::read(paths.manifest()).unwrap(), manifest);
+        }
         return;
     }
 

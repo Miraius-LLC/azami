@@ -281,45 +281,6 @@ pub trait WorkerHost: Send + Sync {
         self.native_sessions()
     }
 
-    /// Capture the session marker and process ancestry while the hook is connected.
-    fn capture_claude_hook_caller<'a>(
-        &'a self,
-        _session: &'a str,
-        _peer_pid: u32,
-    ) -> HostFuture<'a, Result<Option<ClaudeHookCaller>, HostUnavailable>> {
-        Box::pin(std::future::ready(Ok(None)))
-    }
-
-    /// Record which observed session the caller is leaving through Claude's clear hook.
-    fn record_claude_clear_end(&self, _session: &str, _caller: &ClaudeHookCaller) {}
-
-    /// Record a positive SessionStart transition without treating it as prompt use.
-    fn record_claude_clear<'a>(
-        &'a self,
-        _session: &'a str,
-        _caller: &'a ClaudeHookCaller,
-    ) -> HostFuture<'a, Result<(), HostUnavailable>> {
-        Box::pin(std::future::ready(Ok(())))
-    }
-
-    /// Verify the captured hook with the foreground runtime and its lineage.
-    /// The caller bounds this observation window.
-    fn verify_foreground_claude_prompt<'a>(
-        &'a self,
-        _session: &'a str,
-        _caller: &'a ClaudeHookCaller,
-    ) -> HostFuture<'a, Result<Option<ForegroundClaudePrompt>, HostUnavailable>> {
-        Box::pin(std::future::ready(Ok(None)))
-    }
-
-    /// Recheck the exact foreground launch before sending a seat claim.
-    fn confirm_foreground_claude_prompt<'a>(
-        &'a self,
-        _prompt: &'a ForegroundClaudePrompt,
-    ) -> HostFuture<'a, Result<bool, HostUnavailable>> {
-        Box::pin(std::future::ready(Ok(false)))
-    }
-
     /// Verify that a known native agent process is still foreground in the target.
     fn is_foreground_process<'a>(
         &'a self,
@@ -474,41 +435,6 @@ impl<T: WorkerHost + ?Sized> WorkerHost for std::sync::Arc<T> {
         (**self).native_sessions_at(target)
     }
 
-    fn capture_claude_hook_caller<'a>(
-        &'a self,
-        session: &'a str,
-        peer_pid: u32,
-    ) -> HostFuture<'a, Result<Option<ClaudeHookCaller>, HostUnavailable>> {
-        (**self).capture_claude_hook_caller(session, peer_pid)
-    }
-
-    fn record_claude_clear_end(&self, session: &str, caller: &ClaudeHookCaller) {
-        (**self).record_claude_clear_end(session, caller);
-    }
-
-    fn record_claude_clear<'a>(
-        &'a self,
-        session: &'a str,
-        caller: &'a ClaudeHookCaller,
-    ) -> HostFuture<'a, Result<(), HostUnavailable>> {
-        (**self).record_claude_clear(session, caller)
-    }
-
-    fn verify_foreground_claude_prompt<'a>(
-        &'a self,
-        session: &'a str,
-        caller: &'a ClaudeHookCaller,
-    ) -> HostFuture<'a, Result<Option<ForegroundClaudePrompt>, HostUnavailable>> {
-        (**self).verify_foreground_claude_prompt(session, caller)
-    }
-
-    fn confirm_foreground_claude_prompt<'a>(
-        &'a self,
-        prompt: &'a ForegroundClaudePrompt,
-    ) -> HostFuture<'a, Result<bool, HostUnavailable>> {
-        (**self).confirm_foreground_claude_prompt(prompt)
-    }
-
     fn is_foreground_process<'a>(
         &'a self,
         target: &'a TargetId,
@@ -622,27 +548,6 @@ pub struct NativeSessionIdentity {
     pub agent_label: String,
     /// The runtime-issued session ID, as reported by the native hook.
     pub id: String,
-}
-
-/// Trusted local process identities captured while a prompt hook was connected.
-pub struct ClaudeHookCaller {
-    pub ancestry: Vec<(u32, NonZeroU64)>,
-}
-
-/// Device, inode, creation seconds and nanoseconds for an open transcript.
-pub type ClaudeTranscriptId = [u64; 4];
-
-/// Live foreground identity and process start marker for a verified use hook.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ForegroundClaudePrompt {
-    pub identity: NativeSessionIdentity,
-    pub anchor_target: TargetId,
-    pub anchor_binding: SessionId,
-    pub anchor_process: (u32, NonZeroU64),
-    pub anchor_transcript: Option<ClaudeTranscriptId>,
-    pub transcript: Option<ClaudeTranscriptId>,
-    pub process_id: u32,
-    pub process_generation: NonZeroU64,
 }
 
 /// A fixed-code diagnostic for a rejected native route.

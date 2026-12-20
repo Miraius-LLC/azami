@@ -1,17 +1,18 @@
 # Getting started
 
-Use an [existing HTTPS server](#register-with-a-live-approval-code) or
-[try a local SQLite server](#try-a-local-sqlite-server). Both paths use
-`azami setup` to prepare the agent integrations and Herdr plugin before
-seating two Codex agents in Herdr.
+## Start with the CLI
 
-## Before you start
+1. [Install Azami](#install-azami). Use matching Server, Worker, and CLI builds.
+2. [Register with an existing HTTPS server](#register-with-a-live-approval-code)
+   or [try a local SQLite server](#try-a-local-sqlite-server). In `azami setup`,
+   choose the skills and receipt hooks for your agent. Leave the Herdr
+   plugin unselected to run without it.
+3. For a managed Worker, run `azami worker status`. If you enrolled as an
+   Operator, run `azami team list --operator` to check your connection.
+   From a verified Member seat, run `azami member show` and `azami task list`.
 
-[Install Azami](#install-azami) and use matching Server, Worker, and CLI
-builds. Have Herdr 0.9.5 or later, an authenticated Codex CLI, and `jq`
-on your PATH. If Codex integration is new to Herdr, run
-`herdr integration install codex`. Run `herdr` in its own terminal and
-leave it open.
+Use the [Herdr plugin walkthrough](../plugins/herdr/README.md) to seat two
+Codex panes and exchange a Task and Result.
 
 ## Register with a live approval code
 
@@ -23,8 +24,8 @@ If the server uses a private CA, follow the
 [export and import procedure](operations/server.md#provision-private-ca-trust)
 before setup. Use the same verified origin on both terminals.
 
-1. Run `azami setup` in a terminal. Select the Codex skills and receipt
-   hooks, the Herdr plugin, and the Worker service, then review and apply.
+1. Run `azami setup` in a terminal. Select your agent's skills and receipt
+   hooks and the Worker service, then review and apply.
    At registration, enter the verified HTTPS origin and choose Worker.
    Choose Operator and Worker if this account also needs Operator access.
 2. On the approving terminal, use the deployment Operator token for that
@@ -34,8 +35,7 @@ before setup. Use the same verified origin on both terminals.
    Enter the request code, review the origin and effects, and enter the
    verification phrase from the requesting terminal's live screen. Confirm
    approval and wait for registration to finish on the requesting terminal.
-3. Check the Worker service with `azami worker status`, then
-   [seat the panes](#seat-the-panes). Check the
+3. Check the Worker service with `azami worker status`. Check the
    [Worker connection notices](operations/server.md#worker-connection-notices)
    if the panes are unavailable.
 
@@ -106,106 +106,32 @@ azami worker join http://127.0.0.1:7420
 azami setup
 ```
 
-Select the Codex skills and receipt hooks and the Herdr plugin. Leave the
-Worker service unselected for this trial. At the Server URL prompt, type
-`-` and press Enter to skip registration. Start the Worker in this
-terminal and leave it running.
+Select your agent's skills and receipt hooks. Leave the Worker service
+unselected for this trial. At the Server URL prompt, type `-` and press
+Enter to skip registration. Start the Worker in this terminal and leave it
+running.
 
 ```sh
-herdr_socket=$(herdr status server --json | jq -er 'select(.running) | .socket') &&
-  AZAMI_WORKER_PROVIDER_SOCKET="$herdr_socket" azami worker start
+azami worker start
 ```
 
-When it reports `Worker connected and running.`, open a new terminal in
-`azami-preview` for the remaining steps.
-
-## Seat the panes
-
-Use one working directory for the Formation file and both Herdr workspaces.
-For the local trial, use the same `azami-preview` directory. For an HTTPS
-server, use a fresh directory for the walkthrough. In that directory, write
-the two-Role Formation and open two Codex panes:
+Once the Worker reports that it is connected, open another terminal in
+`azami-preview` and read Teams with the trial's Operator credential.
 
 ```sh
-cat > formation.toml <<'TOML'
-version = 1
-id = "two-seat-review"
-coordinator = "lead"
-
-[[roles]]
-id = "lead"
-
-[[roles]]
-id = "reviewer"
-TOML
-
-for member in lead reviewer; do
-  pane=$(herdr workspace create --cwd "$PWD" --label "$member" --no-focus |
-    jq -er '.result.root_pane.pane_id') &&
-  herdr pane rename "$pane" "$member" &&
-  herdr agent start "$member" --kind codex --pane "$pane" || break
-done
+AZAMI_TOKEN="$(cat operator-token)" azami team list --operator
 ```
 
-Follow any Codex hook trust prompts. Give the lead one short turn, such as
-“Reply ready”, so Herdr can report the conversation that authorizes Team
-creation. The reviewer can stay at its first prompt.
-
+<a id="seat-the-panes"></a>
+<a id="create-a-team"></a>
 <a id="start-a-formation-run"></a>
-
-### Create a Team
-
-From the unseated `lead` pane, open the
-[Herdr picker](architecture/agent-and-shell-integration.md#create-a-team-from-picker).
-Use the `formation.toml` in that pane's working directory, name the Team
-`first-review`, assign `lead` and `reviewer` to their matching Roles, and
-review and confirm.
-
-Azami sends a short seating notice only when Herdr shows a fresh Codex prompt
-with its empty-input placeholder. If the notice is skipped, send your first
-message in that window to attach it to the seat. The
-[Worker log](operations/server.md#read-worker-logs) records why the notice
-waited. Tasks and Messages then use native delivery.
-Typing after the screen check or a paste that is still in progress can be
-submitted with the notice.
-
-To create the same Team from the CLI, ask the agent in the `lead` pane to
-run the following command there. The saved Worker enrollment supplies
-the server address and the authority for this first Team.
-
-```sh
-azami team create first-review --formation formation.toml \
-  --seat 'lead=lead@lead' --seat 'reviewer=reviewer@reviewer' \
-  --command-id first-review-team
-```
-
-If Azami cannot verify a pane, check both agent turns and the Worker connection
-before retrying the CLI command with the same Command ID.
-
-## Send one Task and read the Result
-
-Ask `lead` to send a Task to `reviewer` and keep the returned `result.task_id`.
-
-```sh
-azami --json task create --team first-review --member reviewer \
-  --summary 'Calculate 2 + 2 and report how you checked it. Leave files unchanged.' \
-  --acceptance 'The Result gives the sum and confirms no files changed.' \
-  --command-id first-review-task
-```
-
-A successful create records the Task. For delivery status, check
-`result.delivery` and run the `team show` command in `result.next_commands`.
-
-In `reviewer`, use the delivered `azami task list --json` command to read
-the scope and acceptance criteria. If the notice is still pending, ask the
-reviewer to run `azami task list --team first-review --json` from that seat.
-The existing Task is available there.
-
+<a id="send-one-task-and-read-the-result"></a>
 <a id="create-write-read-and-close-a-task"></a>
 
-In `reviewer`, send the actual Result on standard input using the delivered
-`azami task write` command. In `lead`, follow
-[Wait for Task reports](task-wait.md) to wait for or reread the Result.
+## Start a Team with Herdr
+
+Follow the [Herdr walkthrough](../plugins/herdr/README.md#seat-the-panes)
+to seat panes, create a Team and send the first Task.
 
 ## After the first Task
 
@@ -238,8 +164,8 @@ export PATH="$PWD/target/debug:$PATH"
 azami --version
 ```
 
-Use that same absolute `target/debug` directory on PATH in every terminal,
-including the one that launches Herdr. Compare the full commit shown by
+Use that same absolute `target/debug` directory on PATH in every terminal
+and agent window. Compare the full commit shown by
 `azami --version` when matching development builds.
 
 ### Use Homebrew
@@ -269,8 +195,8 @@ command -v azami
 azami --version
 ```
 
-Run Herdr from a shell with the same mise configuration so that its panes and
-hooks can find `azami`. To update, run
+If you use Herdr, launch it from a shell with the same mise configuration so its
+panes and hooks can find `azami`. To update, run
 `mise use --global github:Miraius-LLC/azami@<version>` with the new version,
 then check the path and version again.
 

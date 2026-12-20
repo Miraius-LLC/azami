@@ -842,7 +842,7 @@ fn serialize_registration_diagnostics<S: serde::Serializer>(
 
 const GETTING_STARTED: &str = concat!(
     env!("CARGO_PKG_REPOSITORY"),
-    "/blob/develop/docs/getting-started.md",
+    "/blob/develop/docs/getting-started.md#start-with-the-cli",
 );
 
 const SERVICE_MANAGER: Option<&str> = if cfg!(target_os = "macos") {

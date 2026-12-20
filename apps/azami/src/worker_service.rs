@@ -1140,6 +1140,27 @@ fn desired_plan(paths: &Paths, saved: &Plan) -> Result<Plan, Error> {
 }
 
 async fn restart_with_approved_adapter(paths: &Paths, manager: &impl Manager) -> Result<(), Error> {
+    match apply_adapter_on_restart(paths, manager).await {
+        Err(Error::ProviderUnavailable) => {
+            let pending = read_update(paths)?;
+            let job = match &pending {
+                Some(update) => validate_update(paths, manager, update)?.1,
+                None => owned(paths, manager)?.1,
+            };
+            if job.as_ref().is_some_and(|job| job.pid.is_some()) {
+                return Err(Error::ProviderUnavailable);
+            }
+            // Keep the approved settings pending while starting the saved Worker.
+            if let Some(update) = pending {
+                restore_update(paths, manager, &update).await?;
+            }
+            restart(paths, manager).await
+        }
+        result => result,
+    }
+}
+
+async fn apply_adapter_on_restart(paths: &Paths, manager: &impl Manager) -> Result<(), Error> {
     let pending = read_update(paths)?;
     let next = if let Some(update) = pending {
         let (_, job) = validate_update(paths, manager, &update)?;

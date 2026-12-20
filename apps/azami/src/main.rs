@@ -3478,8 +3478,8 @@ async fn run_worker(
                             let worker = generation.borrow().clone();
                             if let Some(worker) =
                                 worker.filter(|worker| worker.supports_continuations())
-                                && let Some(provider) = host.clone()
                             {
+                                let provider = local_host.clone();
                                 let active = generation.clone();
                                 let epoch = worker.generation().to_owned();
                                 continuation.receive(

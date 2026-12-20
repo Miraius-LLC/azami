@@ -5,7 +5,10 @@ mod observation;
 const VERIFIED_CLAUDE_VERSION: &str = "2.1.348";
 const HOOK_OBSERVATION_INTERVAL: Duration = Duration::from_millis(50);
 
-use crate::matches_claude_session;
+use crate::{
+    continuation::{ClaudeHookCaller, ClaudeTranscriptId, ForegroundClaudePrompt},
+    matches_claude_session,
+};
 #[cfg(target_os = "macos")]
 use azami_plugin::unix_process::macos_process_generation;
 use azami_plugin::unix_process::{process_stamp, worker_effective_uid};
@@ -13,8 +16,8 @@ use azami_plugin::{
     HostFuture, HostUnavailable, ObservationSubscription, SessionId, Submission, SubmissionOutcome,
     TargetId, WorkerHost,
     worker::{
-        ClaudeHookCaller, ClaudeTranscriptId, ForegroundClaudePrompt, NativeRouteRejection,
-        NativeSessionIdentity, NativeSocket, ReceiptSessionMatch, TerminalHost, TerminalPeer,
+        NativeRouteRejection, NativeSessionIdentity, NativeSocket, ReceiptSessionMatch,
+        TerminalHost, TerminalPeer,
     },
 };
 use std::{
@@ -181,7 +184,25 @@ impl WorkerHost for QualifiedHost {
         })
     }
 
-    fn capture_claude_hook_caller<'a>(
+    fn submit_to_window<'a>(
+        &'a self,
+        submission: Submission<'a>,
+        window: &'a str,
+    ) -> HostFuture<'a, SubmissionOutcome> {
+        self.provider.submit_to_window(submission, window)
+    }
+
+    fn supports_seating_notice(&self) -> bool {
+        self.provider.supports_seating_notice()
+    }
+
+    fn submit<'a>(&'a self, submission: Submission<'a>) -> HostFuture<'a, SubmissionOutcome> {
+        self.terminal.submit(submission)
+    }
+}
+
+impl QualifiedHost {
+    pub(super) fn capture_claude_hook_caller<'a>(
         &'a self,
         session: &'a str,
         peer_pid: u32,
@@ -189,11 +210,11 @@ impl WorkerHost for QualifiedHost {
         Box::pin(capture_hook_ancestry(peer_pid, session))
     }
 
-    fn record_claude_clear_end(&self, session: &str, caller: &ClaudeHookCaller) {
+    pub(super) fn record_claude_clear_end(&self, session: &str, caller: &ClaudeHookCaller) {
         self.launches.end_for_clear(session, &caller.ancestry);
     }
 
-    fn record_claude_clear<'a>(
+    pub(super) fn record_claude_clear<'a>(
         &'a self,
         session: &'a str,
         caller: &'a ClaudeHookCaller,
@@ -231,7 +252,7 @@ impl WorkerHost for QualifiedHost {
         })
     }
 
-    fn verify_foreground_claude_prompt<'a>(
+    pub(super) fn verify_foreground_claude_prompt<'a>(
         &'a self,
         session: &'a str,
         caller: &'a ClaudeHookCaller,
@@ -278,7 +299,7 @@ impl WorkerHost for QualifiedHost {
         })
     }
 
-    fn confirm_foreground_claude_prompt<'a>(
+    pub(super) fn confirm_foreground_claude_prompt<'a>(
         &'a self,
         prompt: &'a ForegroundClaudePrompt,
     ) -> HostFuture<'a, Result<bool, HostUnavailable>> {
@@ -304,21 +325,6 @@ impl WorkerHost for QualifiedHost {
                     .map_err(|_| HostUnavailable)?;
             Ok(transcript.is_some_and(|transcript| Some(transcript.id) == prompt.transcript))
         })
-    }
-    fn submit_to_window<'a>(
-        &'a self,
-        submission: Submission<'a>,
-        window: &'a str,
-    ) -> HostFuture<'a, SubmissionOutcome> {
-        self.provider.submit_to_window(submission, window)
-    }
-
-    fn supports_seating_notice(&self) -> bool {
-        self.provider.supports_seating_notice()
-    }
-
-    fn submit<'a>(&'a self, submission: Submission<'a>) -> HostFuture<'a, SubmissionOutcome> {
-        self.terminal.submit(submission)
     }
 }
 

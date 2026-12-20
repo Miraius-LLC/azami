@@ -10,11 +10,10 @@ use std::{sync::Arc, time::Instant};
 use azami_plugin::{
     HostFuture, HostUnavailable, ObservationSubscription, SessionId, Submission, SubmissionOutcome,
     TargetId, WorkerHost,
-    worker::{
-        ClaudeHookCaller, ForegroundClaudePrompt, NativeRouteRejection, NativeSessionIdentity,
-        NativeSocket, ReceiptSessionMatch,
-    },
+    worker::{NativeRouteRejection, NativeSessionIdentity, NativeSocket, ReceiptSessionMatch},
 };
+
+use crate::continuation::{ClaudeHookCaller, ContinuationHost, ForegroundClaudePrompt};
 
 pub(crate) use qualified::{
     ClaudeReconnect, ReconnectDestination, ReconnectRejection, ReconnectSource,
@@ -146,6 +145,77 @@ impl ClaudeHost {
             .project_native(identities)
             .iter()
             .any(|identity| identity.id == session)
+    }
+}
+
+impl ContinuationHost for ClaudeHost {
+    fn capture_claude_hook_caller<'a>(
+        &'a self,
+        session: &'a str,
+        peer_pid: u32,
+    ) -> HostFuture<'a, Result<Option<ClaudeHookCaller>, HostUnavailable>> {
+        Box::pin(async move {
+            match &self.qualified {
+                Some(terminal) if self.plugin_session(session) => {
+                    terminal.capture_claude_hook_caller(session, peer_pid).await
+                }
+                _ => Ok(None),
+            }
+        })
+    }
+
+    fn record_claude_clear_end(&self, session: &str, caller: &ClaudeHookCaller) {
+        if let Some(terminal) = &self.qualified {
+            terminal.record_claude_clear_end(session, caller);
+        }
+    }
+
+    fn record_claude_clear<'a>(
+        &'a self,
+        session: &'a str,
+        caller: &'a ClaudeHookCaller,
+    ) -> HostFuture<'a, Result<(), HostUnavailable>> {
+        Box::pin(async move {
+            match &self.qualified {
+                Some(terminal) if self.plugin_session(session) => {
+                    terminal.record_claude_clear(session, caller).await
+                }
+                _ => Ok(()),
+            }
+        })
+    }
+
+    fn verify_foreground_claude_prompt<'a>(
+        &'a self,
+        session: &'a str,
+        caller: &'a ClaudeHookCaller,
+    ) -> HostFuture<'a, Result<Option<ForegroundClaudePrompt>, HostUnavailable>> {
+        Box::pin(async move {
+            match &self.qualified {
+                Some(terminal) if self.plugin_session(session) => {
+                    terminal
+                        .verify_foreground_claude_prompt(session, caller)
+                        .await
+                }
+                _ => Ok(None),
+            }
+        })
+    }
+}
+
+impl ClaudeHost {
+    pub(crate) fn confirm_foreground_claude_prompt<'a>(
+        &'a self,
+        prompt: &'a ForegroundClaudePrompt,
+    ) -> HostFuture<'a, Result<bool, HostUnavailable>> {
+        Box::pin(async move {
+            match &self.qualified {
+                Some(terminal) if self.plugin_target(&prompt.identity.target).is_some() => {
+                    terminal.confirm_foreground_claude_prompt(prompt).await
+                }
+                _ => Ok(false),
+            }
+        })
     }
 }
 
@@ -317,71 +387,6 @@ impl WorkerHost for ClaudeHost {
             match &self.terminal {
                 Some(terminal) => terminal.receipt_session_match(session_id, agent).await,
                 None => Ok(ReceiptSessionMatch::Missing),
-            }
-        })
-    }
-
-    fn capture_claude_hook_caller<'a>(
-        &'a self,
-        session: &'a str,
-        peer_pid: u32,
-    ) -> HostFuture<'a, Result<Option<ClaudeHookCaller>, HostUnavailable>> {
-        Box::pin(async move {
-            match &self.terminal {
-                Some(terminal) if self.plugin_session(session) => {
-                    terminal.capture_claude_hook_caller(session, peer_pid).await
-                }
-                _ => Ok(None),
-            }
-        })
-    }
-
-    fn record_claude_clear_end(&self, session: &str, caller: &ClaudeHookCaller) {
-        if let Some(terminal) = &self.terminal {
-            terminal.record_claude_clear_end(session, caller);
-        }
-    }
-
-    fn record_claude_clear<'a>(
-        &'a self,
-        session: &'a str,
-        caller: &'a ClaudeHookCaller,
-    ) -> HostFuture<'a, Result<(), HostUnavailable>> {
-        Box::pin(async move {
-            match &self.terminal {
-                Some(terminal) if self.plugin_session(session) => {
-                    terminal.record_claude_clear(session, caller).await
-                }
-                _ => Ok(()),
-            }
-        })
-    }
-
-    fn verify_foreground_claude_prompt<'a>(
-        &'a self,
-        session: &'a str,
-        caller: &'a ClaudeHookCaller,
-    ) -> HostFuture<'a, Result<Option<ForegroundClaudePrompt>, HostUnavailable>> {
-        Box::pin(async move {
-            match &self.terminal {
-                Some(terminal) if self.plugin_session(session) => {
-                    terminal
-                        .verify_foreground_claude_prompt(session, caller)
-                        .await
-                }
-                _ => Ok(None),
-            }
-        })
-    }
-
-    fn confirm_foreground_claude_prompt<'a>(
-        &'a self,
-        prompt: &'a ForegroundClaudePrompt,
-    ) -> HostFuture<'a, Result<bool, HostUnavailable>> {
-        Box::pin(async move {
-            match self.plugin_target(&prompt.identity.target) {
-                Some(terminal) => terminal.confirm_foreground_claude_prompt(prompt).await,
-                None => Ok(false),
             }
         })
     }

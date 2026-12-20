@@ -5,7 +5,7 @@ mod catalog;
 pub mod claude;
 mod claude_binding;
 mod connection;
-#[cfg(unix)]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod continuation;
 mod delivery;
 pub mod diagnostics;

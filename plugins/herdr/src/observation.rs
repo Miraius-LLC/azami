@@ -40,155 +40,6 @@ const QUIET_RECONCILIATION_INTERVAL: Duration = Duration::from_secs(5);
 
 type Panes = BTreeMap<String, PaneObservation>;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) struct ClaudeLaunch {
-    pub target: TargetId,
-    pub binding: SessionId,
-    pub process: (u32, std::num::NonZeroU64),
-    pub transcript: Option<crate::worker::ClaudeTranscript>,
-}
-
-#[derive(Default)]
-pub(crate) struct ClaudeLaunches {
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    history: std::sync::Mutex<VecDeque<ClaudeLaunch>>,
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    clears: std::sync::Mutex<VecDeque<(ClaudeLaunch, ClaudeLaunch)>>,
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    clear_ends: std::sync::Mutex<VecDeque<(ClaudeLaunch, std::time::Instant)>>,
-    changed: tokio::sync::Notify,
-}
-
-impl ClaudeLaunches {
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    pub fn history(&self) -> Vec<ClaudeLaunch> {
-        self.history
-            .lock()
-            .expect("Claude launches")
-            .iter()
-            .cloned()
-            .collect()
-    }
-
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    fn record(&self, panes: &Panes, evidence: &BTreeMap<String, ClaudeEvidence>) {
-        const MAX_LAUNCHES: usize = 512;
-        let mut history = self.history.lock().expect("Claude launches");
-        for (pane, stamp) in evidence {
-            if stamp.continuity_only {
-                continue;
-            }
-            if let Some(session) = panes.get(pane).and_then(|pane| pane.session.as_ref()) {
-                let seen = history.iter().position(|seen| {
-                    seen.target.0 == *pane
-                        && seen.binding == session.id
-                        && seen.process == stamp.process
-                });
-                let previous = seen.and_then(|index| history.remove(index));
-                let transcript = previous.and_then(|launch| launch.transcript).or_else(|| {
-                    let [source, agent, id] =
-                        serde_json::from_str::<[String; 3]>(&session.id.0).ok()?;
-                    if source != "herdr:claude" || agent != "claude" {
-                        return None;
-                    }
-                    crate::worker::observed_claude_transcript(stamp.process, &id)
-                });
-                if history.len() == MAX_LAUNCHES {
-                    history.pop_front();
-                }
-                history.push_back(ClaudeLaunch {
-                    target: TargetId(pane.clone()),
-                    binding: session.id.clone(),
-                    process: stamp.process,
-                    transcript,
-                });
-            }
-        }
-    }
-
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
-    pub fn end_for_clear(&self, session: &str, ancestry: &[(u32, std::num::NonZeroU64)]) {
-        let history = self.history();
-        let mut ends = self.clear_ends.lock().expect("Claude clear endings");
-        ends.retain(|(known, at)| {
-            at.elapsed() < Duration::from_secs(2) && !ancestry.contains(&known.process)
-        });
-        if let Some(previous) = history.iter().rev().find(|known| {
-            ancestry.contains(&known.process) && matches_claude_session(&known.binding, session)
-        }) {
-            if ends.len() == 512 {
-                ends.pop_front();
-            }
-            ends.push_back((previous.clone(), std::time::Instant::now()));
-        }
-    }
-
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
-    pub fn record_clear(&self, destination: ClaudeLaunch) {
-        let history = self.history();
-        if history.iter().any(|known| {
-            known.binding == destination.binding && known.process != destination.process
-        }) {
-            return;
-        }
-        let previous = {
-            let mut ends = self.clear_ends.lock().expect("Claude clear endings");
-            let end = ends
-                .iter()
-                .position(|(known, _)| {
-                    known.target == destination.target && known.process == destination.process
-                })
-                .and_then(|index| ends.remove(index));
-            let Some((previous, at)) = end else {
-                return;
-            };
-            if at.elapsed() >= Duration::from_secs(2) || previous.binding == destination.binding {
-                return;
-            }
-            previous
-        };
-        let mut clears = self.clears.lock().expect("Claude clear transitions");
-        if clears.iter().any(|(known, _)| known == &destination) {
-            return;
-        }
-        let anchor = clears
-            .iter()
-            .find(|(known, _)| {
-                known.target == previous.target
-                    && known.binding == previous.binding
-                    && known.process == previous.process
-            })
-            .map_or_else(|| previous.clone(), |(_, anchor)| anchor.clone());
-        if clears.len() == 512 {
-            clears.pop_front();
-        }
-        clears.push_back((destination, anchor));
-    }
-
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
-    pub fn clear_anchor(
-        &self,
-        destination: &azami_plugin::worker::ForegroundClaudePrompt,
-    ) -> Option<ClaudeLaunch> {
-        self.clears
-            .lock()
-            .expect("Claude clear transitions")
-            .iter()
-            .find(|(known, _)| {
-                known.target == destination.identity.target
-                    && known.binding == destination.identity.binding
-                    && known.process == (destination.process_id, destination.process_generation)
-            })
-            .map(|(_, anchor)| anchor.clone())
-    }
-
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
-    pub fn refresh(&self) {
-        self.changed.notify_one();
-    }
-}
-
-#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[derive(Clone, Copy)]
 struct ClaudeEvidence {
     process: (u32, std::num::NonZeroU64),
@@ -213,17 +64,17 @@ struct ClaudeReconciliation {
 
 #[cfg(test)]
 async fn observe(socket: Arc<PathBuf>) -> Result<ObservationSubscription, HostUnavailable> {
-    observe_with_launches(socket, Arc::default()).await
+    observe_terminal(socket, Arc::default()).await
 }
 
 #[cfg(any(test, not(any(target_os = "linux", target_os = "macos"))))]
-pub(crate) async fn observe_with_launches(
+pub(crate) async fn observe_terminal(
     socket: Arc<PathBuf>,
-    launches: Arc<ClaudeLaunches>,
+    refresh: Arc<tokio::sync::Notify>,
 ) -> Result<ObservationSubscription, HostUnavailable> {
     subscribe(
         socket,
-        launches,
+        refresh,
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         (None, None),
     )
@@ -242,17 +93,17 @@ type ObservationSources = (
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(crate) async fn observe_qualified(
     socket: Arc<PathBuf>,
-    launches: Arc<ClaudeLaunches>,
+    refresh: Arc<tokio::sync::Notify>,
     sources: ObservationSources,
 ) -> Result<ObservationSubscription, HostUnavailable> {
-    subscribe(socket, launches, sources)
+    subscribe(socket, refresh, sources)
         .await
         .map(Updates::into_subscription)
 }
 
 async fn subscribe(
     socket: Arc<PathBuf>,
-    launches: Arc<ClaudeLaunches>,
+    refresh: Arc<tokio::sync::Notify>,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     (mut qualifier, mut owned): ObservationSources,
 ) -> Result<Updates, HostUnavailable> {
@@ -292,13 +143,12 @@ async fn subscribe(
                 .refresh(&socket, &mut current, &Panes::new(), deadline)
                 .await;
         }
-        launches.record(&current, &claude.evidence);
         let continuity_only = claude.continuity_only();
         (claude, continuity_only)
     };
     Ok(Updates {
         socket,
-        launches,
+        refresh,
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         qualifier,
         #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -330,7 +180,7 @@ async fn subscribe(
 
 struct Updates {
     socket: Arc<PathBuf>,
-    launches: Arc<ClaudeLaunches>,
+    refresh: Arc<tokio::sync::Notify>,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     qualifier: Option<Box<dyn PaneQualifier>>,
     stream: Wire,
@@ -405,7 +255,6 @@ impl Updates {
                     .refresh(&self.socket, &mut refreshed, &self.current, deadline)
                     .await;
             }
-            self.launches.record(&refreshed, &self.claude.evidence);
             let continuity_only = self.claude.continuity_only();
             self.pending = differences(&self.current, &refreshed);
             for id in refreshed.keys() {
@@ -537,7 +386,7 @@ impl ObservationUpdates for Updates {
                         if let Some(qualifier) = &self.qualifier {
                             return qualifier.changed().await;
                         }
-                        self.launches.changed.notified().await;
+                        self.refresh.notified().await;
                     };
                     let result = tokio::select! {
                         event = self.stream.event() => event,
@@ -1573,43 +1422,6 @@ mod tests {
     use tokio::{net::UnixListener, time::timeout};
 
     use super::*;
-
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
-    #[test]
-    fn a_clear_requires_matching_end_and_start_from_the_observed_launch() {
-        let launches = ClaudeLaunches::default();
-        let target = TargetId("pane".into());
-        let process = (42, std::num::NonZeroU64::MIN);
-        let launch = |session: &str| ClaudeLaunch {
-            target: target.clone(),
-            binding: claude_identity(&target, session.into()).binding,
-            process,
-            transcript: None,
-        };
-        let original = launch("old");
-        launches.history.lock().unwrap().push_back(original.clone());
-        let cleared = launch("after-clear");
-        let prompt = azami_plugin::worker::ForegroundClaudePrompt {
-            identity: claude_identity(&target, "after-clear".into()),
-            anchor_target: target.clone(),
-            anchor_binding: cleared.binding.clone(),
-            anchor_process: process,
-            anchor_transcript: None,
-            transcript: None,
-            process_id: process.0,
-            process_generation: process.1,
-        };
-        launches.record_clear(cleared.clone());
-        assert_eq!(launches.clear_anchor(&prompt), None);
-        launches.end_for_clear("unobserved-resume", &[process]);
-        launches.record_clear(cleared.clone());
-        assert_eq!(launches.clear_anchor(&prompt), None);
-        launches.end_for_clear("old", &[process]);
-        launches.record_clear(cleared);
-        assert_eq!(launches.clear_anchor(&prompt), Some(original));
-        launches.record_clear(launch("second-session"));
-        assert_eq!(launches.clears.lock().unwrap().len(), 1);
-    }
 
     #[test]
     fn native_identities_preserve_the_provider_binding_and_reject_duplicate_panes() {
