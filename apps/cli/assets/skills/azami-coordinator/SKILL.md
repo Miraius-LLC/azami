@@ -59,12 +59,12 @@ On macOS or Linux, use `azami member restart MEMBER --fresh` only for a pane lau
 
 ## Accept evidence
 
-Check files, tests, failures and skips. Use `azami task read TASK` for the latest Report or add `--history` to page through Reports.
+Check files, tests, failures and skips. `azami task read TASK` shows the latest Report. `--history` lists Reports by page.
 
 ```sh
 azami task close '[TASK ID]' --team '[TEAM ID]'
 ```
 
-Specify the Task for close and cancel. Cancel requires `--reason`.
+Specify the Task. Cancel requires `--reason`.
 
 Use installed help for authorized member add/delete/move. Use exact IDs, `--team`, and requested language. For missing work, check Tasks, seats, and Team status. Find cancellations with `task list --all`. Change services only with authorization. Reload using `azami skills show coordinator`.
