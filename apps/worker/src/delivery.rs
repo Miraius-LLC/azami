@@ -1036,7 +1036,13 @@ pub mod native_input {
                         )
                         .await
                         {
-                            Ok(codex::QueueReply::Accepted) => direct_handoff(),
+                            Ok(codex::QueueReply::Accepted) => {
+                                return Ok(DirectInput::Native(
+                                    Route::CodexQueued,
+                                    direct_handoff(),
+                                ));
+                            }
+                            Ok(codex::QueueReply::FoundInHistory) => direct_handoff(),
                             Ok(codex::QueueReply::Refused) => {
                                 SubmissionOutcome::DefinitiveNonSubmission(
                                     NonSubmissionReason::RejectedBeforeInput,
@@ -2305,15 +2311,22 @@ pub mod native_input {
             .await?
             .join(format!("codex-daemon-{uid}"));
         let endpoint = protected.join(hex::encode(digest));
-        let metadata = tokio::fs::symlink_metadata(&protected).await?;
-        if target != endpoint
-            || !metadata.is_dir()
-            || metadata.uid() != uid
-            || metadata.mode() & 0o777 != 0o700
-        {
+        if target != endpoint {
             return Err(Error::from(ErrorKind::PermissionDenied));
         }
-        let metadata = tokio::fs::symlink_metadata(&endpoint).await?;
+        let metadata = match tokio::fs::symlink_metadata(&protected).await {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        if !metadata.is_dir() || metadata.uid() != uid || metadata.mode() & 0o777 != 0o700 {
+            return Err(Error::from(ErrorKind::PermissionDenied));
+        }
+        let metadata = match tokio::fs::symlink_metadata(&endpoint).await {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error),
+        };
         if !metadata.file_type().is_socket() || metadata.uid() != uid {
             return Err(Error::from(ErrorKind::PermissionDenied));
         }
@@ -2336,7 +2349,15 @@ pub mod native_input {
 
         async fn open(endpoint: &CodexQueue) -> Option<Self> {
             if let Some(path) = &endpoint.socket {
-                return Self::open_socket(path).await;
+                match Self::connect_socket(path).await {
+                    Ok(socket) => return Some(socket),
+                    Err(error)
+                        if matches!(
+                            error.kind(),
+                            std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused
+                        ) => {}
+                    Err(_) => return None,
+                }
             }
 
             let mut child = Command::new(&endpoint.executable)
@@ -2356,10 +2377,10 @@ pub mod native_input {
             })))
         }
 
-        async fn open_socket(path: &std::path::Path) -> Option<Self> {
-            let stream = tokio::net::UnixStream::connect(path).await.ok()?;
-            if stream.peer_cred().ok()?.uid() != nix::unistd::geteuid().as_raw() {
-                return None;
+        async fn connect_socket(path: &std::path::Path) -> std::io::Result<Self> {
+            let stream = tokio::net::UnixStream::connect(path).await?;
+            if stream.peer_cred()?.uid() != nix::unistd::geteuid().as_raw() {
+                return Err(std::io::ErrorKind::PermissionDenied.into());
             }
             let config = tokio_tungstenite::tungstenite::protocol::WebSocketConfig::default()
                 .max_message_size(Some(Self::MAX_REPLY_BYTES))
@@ -2370,8 +2391,8 @@ pub mod native_input {
                 Some(config),
             )
             .await
-            .ok()?;
-            Some(Self::Socket(Box::new(socket)))
+            .map_err(std::io::Error::other)?;
+            Ok(Self::Socket(Box::new(socket)))
         }
 
         async fn send(&mut self, json: &str) -> Option<()> {
@@ -2492,13 +2513,20 @@ pub mod native_input {
             .await
             .flatten();
             match found {
-                Some(codex::SubmissionEvidence::Present) => return Ok(codex::QueueReply::Accepted),
+                Some(codex::SubmissionEvidence::Queued) => return Ok(codex::QueueReply::Accepted),
+                Some(codex::SubmissionEvidence::InHistory) => {
+                    return Ok(codex::QueueReply::FoundInHistory);
+                }
                 Some(codex::SubmissionEvidence::Idle)
-                    if endpoint.socket.is_some() && confirm_idle => {}
-                Some(codex::SubmissionEvidence::Idle) if endpoint.socket.is_some() => {
+                    if matches!(connection, CodexConnection::Socket(_)) && confirm_idle => {}
+                Some(codex::SubmissionEvidence::Idle)
+                    if matches!(connection, CodexConnection::Socket(_)) =>
+                {
                     return Ok(codex::QueueReply::AwaitingIdleConfirmation);
                 }
-                Some(codex::SubmissionEvidence::Busy) if endpoint.socket.is_some() => {
+                Some(codex::SubmissionEvidence::Busy)
+                    if matches!(connection, CodexConnection::Socket(_)) =>
+                {
                     return Ok(codex::QueueReply::Busy);
                 }
                 _ => return Ok(codex::QueueReply::Uncertain),
@@ -2520,7 +2548,16 @@ pub mod native_input {
                 connection
                     .send(&codex::latest_turn_request(session))
                     .await?;
-                codex::active_turn_id(&connection.reply(3).await?)
+                let reply = connection.reply(3).await?;
+                if reply["error"]["code"] == -32601
+                    && matches!(connection, CodexConnection::Socket(_))
+                {
+                    connection
+                        .send(&codex::compatible_turn_request(session))
+                        .await?;
+                    return codex::compatible_active_turn_id(&connection.reply(5).await?, session);
+                }
+                codex::active_turn_id(&reply)
             })
             .await
             .flatten();
@@ -3834,7 +3871,11 @@ done
             use codex::QueueReply;
             for (reads, confirm_idle, expected) in [
                 (vec![queued.clone()], false, QueueReply::Accepted),
-                (vec![empty.clone(), in_history], false, QueueReply::Accepted),
+                (
+                    vec![empty.clone(), in_history],
+                    false,
+                    QueueReply::FoundInHistory,
+                ),
                 (
                     vec![empty.clone(), idle.clone(), queued.clone()],
                     false,
@@ -3995,10 +4036,28 @@ done
                     if status == "steer" {
                         let probe = request(&mut socket).await;
                         assert_eq!(probe["method"], "thread/turns/list");
+                        let unsupported = json!({
+                            "id": probe["id"],
+                            "error": {"code": -32601, "message": "paginated_threads is not supported yet"}
+                        });
+                        socket
+                            .send(Message::Text(unsupported.to_string().into()))
+                            .await
+                            .unwrap();
+                        let compatible = request(&mut socket).await;
+                        assert_eq!(compatible["method"], "thread/read");
+                        assert_eq!(
+                            compatible["params"],
+                            json!({"threadId": SESSION, "includeTurns": true})
+                        );
                         reply(
                             &mut socket,
-                            &probe,
-                            json!({"data": [{"id": "turn", "status": "inProgress"}]}),
+                            &compatible,
+                            json!({"thread": {
+                                "id": SESSION,
+                                "status": {"type": "active"},
+                                "turns": [{"id": "turn", "status": "inProgress"}]
+                            }}),
                         )
                         .await;
                         let steer = request(&mut socket).await;
@@ -5182,7 +5241,7 @@ done
                     .unwrap();
             };
             let client = async {
-                let mut socket = CodexConnection::open_socket(&path).await.unwrap();
+                let mut socket = CodexConnection::connect_socket(&path).await.unwrap();
                 socket.initialize().await.unwrap();
                 socket
                     .send(r#"{"id":2,"method":"thread/queue/add"}"#)
@@ -5210,6 +5269,21 @@ done
             let socket = directory.join("app-server-control.sock");
             let _listener = std::os::unix::net::UnixListener::bind(socket).unwrap();
             assert!(codex_daemon_socket_at(home.path()).await.is_err());
+        }
+
+        #[tokio::test]
+        async fn codex_uses_stdio_if_a_valid_socket_stopped_before_connecting() {
+            let directory = tempfile::tempdir_in("/tmp").unwrap();
+            let path = directory.path().join("codex.sock");
+            let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+            drop(listener);
+            let endpoint = CodexQueue {
+                executable: queue_fixture(directory.path()),
+                socket: Some(path),
+            };
+            let mut connection = CodexConnection::open(&endpoint).await.unwrap();
+            assert!(matches!(connection, CodexConnection::Stdio(_)));
+            connection.initialize().await.unwrap();
         }
 
         #[tokio::test]

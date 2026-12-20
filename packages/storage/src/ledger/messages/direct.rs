@@ -267,16 +267,26 @@ pub(super) async fn window(
     })
 }
 
+pub const CODEX_QUEUED: &str = "codex_queued";
+
+pub enum DirectMessageOutcome<'a> {
+    HandedOff,
+    CodexQueued,
+    NotHandedOff(&'a str),
+    InputUnknown(&'a str),
+}
+
 pub(in crate::ledger) async fn state(
     tx: &mut LedgerTransaction,
     command: &str,
 ) -> Result<Option<MessageNotice>, MessageError> {
     let delivery = format!("delivery:{}", message_id(command));
     let state = query!(tx, |conn| {
-        sqlx::query_as::<_, (String, bool, bool, bool, bool, Option<String>)>(
+        sqlx::query_as::<_, (String, bool, bool, bool, bool, Option<String>, bool)>(
             "SELECT CASE WHEN d.state = 'waiting' AND s.session_id = '' THEN 'awaiting_first_turn' ELSE d.state END,
                     m.body_swept = 1, d.started_ms IS NOT NULL, d.input_unknown <> 0,
-                    COALESCE(d.offer_route = 'direct', FALSE) AND d.outcome_ms IS NULL, s.node_id
+                    COALESCE(d.offer_route = 'direct', FALSE) AND d.outcome_ms IS NULL, s.node_id,
+                    COALESCE(d.reason = 'codex_queued', FALSE)
              FROM azami_direct_deliveries d JOIN azami_messages m ON m.sequence = d.message_sequence
              LEFT JOIN azami_delivery_seats s ON s.team_id = d.team_id AND s.member_id = d.member_id
              WHERE d.delivery_id = $1
@@ -287,8 +297,8 @@ pub(in crate::ledger) async fn state(
         .bind(&delivery)
         .fetch_optional(conn)
     })?;
-    Ok(
-        state.map(|(state, expired, started, unknown, unresolved, node)| {
+    Ok(state.map(
+        |(state, expired, started, unknown, unresolved, node, codex_queued)| {
             let compatibility = match (state.as_str(), expired) {
                 ("handed_off", _) => "received",
                 (_, true) => "expired",
@@ -304,14 +314,15 @@ pub(in crate::ledger) async fn state(
             MessageNotice::Direct {
                 compatibility,
                 stage,
+                detail: (stage == "handed_off" && codex_queued).then_some(CODEX_QUEUED),
                 awaiting_outcome: node
                     .filter(|_| {
                         unresolved && !unknown && !expired && !started && state == "waiting"
                     })
                     .map(|node| (node, delivery)),
             }
-        }),
-    )
+        },
+    ))
 }
 
 impl Storage {
@@ -968,9 +979,14 @@ impl Storage {
         node: &str,
         window: &str,
         credential: (&str, &[u8; 32]),
-        failure: Option<&str>,
-        input_unknown: bool,
+        outcome: DirectMessageOutcome<'_>,
     ) -> Result<(bool, Option<MessageEndpoint>), MessageError> {
+        let (failure, detail, input_unknown) = match outcome {
+            DirectMessageOutcome::HandedOff => (None, None, false),
+            DirectMessageOutcome::CodexQueued => (None, Some(CODEX_QUEUED), false),
+            DirectMessageOutcome::NotHandedOff(reason) => (Some(reason), None, false),
+            DirectMessageOutcome::InputUnknown(reason) => (Some(reason), None, true),
+        };
         if let Some(reason) = failure {
             validate_message_body(reason.as_bytes())?;
         }
@@ -1002,7 +1018,7 @@ impl Storage {
                            AND s.node_id = $5 AND s.window_id = $6)
                      RETURNING kind",
                 )
-                .bind(delivery).bind(state).bind(now).bind(failure)
+                .bind(delivery).bind(state).bind(now).bind(failure.or(detail))
                 .bind(node).bind(window).bind(input_unknown).fetch_optional(conn)
                 })?;
             let Some(kind) = row else {

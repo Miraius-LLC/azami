@@ -103,6 +103,7 @@ pub enum DirectDeliveryRoute {
     DIRECT_DELIVERY_ROUTE_SESSION_QUEUE = 1i32,
     DIRECT_DELIVERY_ROUTE_SESSION_SOCKET = 2i32,
     DIRECT_DELIVERY_ROUTE_TERMINAL = 3i32,
+    DIRECT_DELIVERY_ROUTE_CODEX_QUEUED = 4i32,
 }
 impl DirectDeliveryRoute {
     ///Idiomatic alias for [`Self::DIRECT_DELIVERY_ROUTE_UNSPECIFIED`]; `Debug` prints the variant name.
@@ -117,6 +118,9 @@ impl DirectDeliveryRoute {
     ///Idiomatic alias for [`Self::DIRECT_DELIVERY_ROUTE_TERMINAL`]; `Debug` prints the variant name.
     #[allow(non_upper_case_globals)]
     pub const Terminal: Self = Self::DIRECT_DELIVERY_ROUTE_TERMINAL;
+    ///Idiomatic alias for [`Self::DIRECT_DELIVERY_ROUTE_CODEX_QUEUED`]; `Debug` prints the variant name.
+    #[allow(non_upper_case_globals)]
+    pub const CodexQueued: Self = Self::DIRECT_DELIVERY_ROUTE_CODEX_QUEUED;
 }
 impl ::core::default::Default for DirectDeliveryRoute {
     fn default() -> Self {
@@ -134,6 +138,9 @@ impl ::buffa::Enumeration for DirectDeliveryRoute {
                 ::core::option::Option::Some(Self::DIRECT_DELIVERY_ROUTE_SESSION_SOCKET)
             }
             3i32 => ::core::option::Option::Some(Self::DIRECT_DELIVERY_ROUTE_TERMINAL),
+            4i32 => {
+                ::core::option::Option::Some(Self::DIRECT_DELIVERY_ROUTE_CODEX_QUEUED)
+            }
             _ => ::core::option::Option::None,
         }
     }
@@ -152,6 +159,9 @@ impl ::buffa::Enumeration for DirectDeliveryRoute {
                 "DIRECT_DELIVERY_ROUTE_SESSION_SOCKET"
             }
             Self::DIRECT_DELIVERY_ROUTE_TERMINAL => "DIRECT_DELIVERY_ROUTE_TERMINAL",
+            Self::DIRECT_DELIVERY_ROUTE_CODEX_QUEUED => {
+                "DIRECT_DELIVERY_ROUTE_CODEX_QUEUED"
+            }
         }
     }
     fn from_proto_name(name: &str) -> ::core::option::Option<Self> {
@@ -168,6 +178,9 @@ impl ::buffa::Enumeration for DirectDeliveryRoute {
             "DIRECT_DELIVERY_ROUTE_TERMINAL" => {
                 ::core::option::Option::Some(Self::DIRECT_DELIVERY_ROUTE_TERMINAL)
             }
+            "DIRECT_DELIVERY_ROUTE_CODEX_QUEUED" => {
+                ::core::option::Option::Some(Self::DIRECT_DELIVERY_ROUTE_CODEX_QUEUED)
+            }
             _ => ::core::option::Option::None,
         }
     }
@@ -177,6 +190,7 @@ impl ::buffa::Enumeration for DirectDeliveryRoute {
             Self::DIRECT_DELIVERY_ROUTE_SESSION_QUEUE,
             Self::DIRECT_DELIVERY_ROUTE_SESSION_SOCKET,
             Self::DIRECT_DELIVERY_ROUTE_TERMINAL,
+            Self::DIRECT_DELIVERY_ROUTE_CODEX_QUEUED,
         ]
     }
 }

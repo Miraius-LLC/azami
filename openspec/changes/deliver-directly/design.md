@@ -151,3 +151,18 @@ Worker has been replaced.
 
 A Member whose conversation changed receives the item, but its seat may still
 refuse a Report from the new conversation. Delivery alone does not settle that.
+
+## Codex turn ownership and queue status
+
+A compatible Codex TUI automatically discovers the local shared App Server
+for the same profile. An embedded or separately launched server can read
+persistent history and write to the shared queue without owning the live
+turn. The Worker only steers a turn that its selected server exposes as
+active. If the server explicitly lacks paginated turns, use the compatible
+thread read within the same probe deadline. An uncertain steer remains
+subject to the existing reconciliation.
+
+A confirmed queue acceptance carries a distinct outcome route. Store its
+detail in the existing outcome reason, clear it on start, and keep the
+previous handoff stage for JSON consumers. Seeing the input in history
+during reconciliation is separate evidence from finding it in the queue.

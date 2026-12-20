@@ -7808,6 +7808,7 @@ async fn joined_worker_and_server_deliver_to_native_claude_and_codex() {
                             fields["event"] == "direct_delivery_outcome"
                                 && fields["route"] == route
                                 && fields["handed_off"] == true
+                                && fields["codex_queued"] == (provider == "codex")
                         }
                     })
                 {
@@ -7837,6 +7838,11 @@ async fn joined_worker_and_server_deliver_to_native_claude_and_codex() {
             delivery["result"]["delivery_stage"],
             if lose_reply { "started" } else { "handed_off" }
         );
+        if provider == "codex" && !lose_reply {
+            assert_eq!(delivery["result"]["notice_reason"], "codex_queued");
+        } else {
+            assert!(delivery["result"]["notice_reason"].is_null());
+        }
         stop(&mut worker).await;
         if lose_reply {
             assert_eq!(

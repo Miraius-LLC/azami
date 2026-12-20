@@ -148,3 +148,16 @@ current turn to end.
 
 - **WHEN** Codex accepted the Message but the turn stopped before reading it
 - **THEN** the Message is submitted again after the conversation becomes idle
+
+#### Scenario: The active turn API is unavailable
+
+- **WHEN** the local App Server explicitly refuses the paginated turn lookup
+- **THEN** the Worker checks the same thread with the compatible thread read
+- **AND** steers only a confirmed active turn of that thread within the existing probe deadline
+
+#### Scenario: Codex accepts a Message into its queue
+
+- **WHEN** Codex accepts the Message into its queue
+- **THEN** the sender sees that it is queued in Codex and waiting to start
+- **AND** the compatible JSON delivery stage remains `handed_off`
+- **AND** a verified start supersedes the queue detail

@@ -1,0 +1,15 @@
+{"t":0.1803,"event":"hook_sample","condition":"baseline","after_tool_ms":12.371,"notifications":[]}
+{"t":0.2654,"event":"hook_sample","condition":"baseline","after_tool_ms":7.713,"notifications":[]}
+{"t":0.3491,"event":"hook_sample","condition":"baseline","after_tool_ms":8.197,"notifications":[]}
+{"t":0.441,"event":"hook_sample","condition":"baseline","after_tool_ms":10.05,"notifications":[]}
+{"t":0.5256,"event":"hook_sample","condition":"baseline","after_tool_ms":7.338,"notifications":[]}
+{"t":0.6087,"event":"hook_sample","condition":"baseline","after_tool_ms":8.265,"notifications":[]}
+{"t":0.6652,"event":"hook_trust","stage":"new","trust":"untrusted","fields":["additionalContextLimit","async","command","currentHash","displayOrder","enabled","environmentId","eventName","handlerType","isManaged","key","matcher","pluginId","source","sourcePath","statusMessage","timeoutSec","trustStatus"]}
+{"t":0.763,"event":"hook_sample","condition":"untrusted","after_tool_ms":9.483,"notifications":[]}
+{"t":0.7932,"event":"hook_trust","stage":"approved","trust":"trusted"}
+{"t":0.9086,"event":"hook_sample","condition":"trusted","after_tool_ms":22.594,"notifications":["hook/started","hook/completed"]}
+{"t":1.0242,"event":"hook_sample","condition":"trusted","after_tool_ms":20.75,"notifications":["hook/started","hook/completed"]}
+{"t":1.1377,"event":"hook_sample","condition":"trusted","after_tool_ms":21.352,"notifications":["hook/started","hook/completed"]}
+{"t":1.2453,"event":"hook_sample","condition":"trusted","after_tool_ms":21.437,"notifications":["hook/started","hook/completed"]}
+{"t":1.3451,"event":"hook_sample","condition":"trusted","after_tool_ms":21.33,"notifications":["hook/started","hook/completed"]}
+{"t":1.4285,"event":"hook_sample","condition":"trusted","after_tool_ms":17.134,"notifications":["hook/started","hook/completed"]}

@@ -381,7 +381,8 @@ impl WorkerTransport {
     fn wire_write_receipt(&self, write: MessageWriteReceipt) -> TeamMessageReceipt {
         let mut receipt = wire_receipt(write.receipt);
         let code = self.notice_code(&write.notice);
-        (receipt.notice_state, receipt.notice_reason) = notice_fields(code);
+        (receipt.notice_state, receipt.notice_reason) =
+            self.message_notice_fields(&write.notice, code);
         receipt.delivery_stage = Some(self.delivery_stage(&write.notice, code).into());
         receipt
     }
@@ -415,7 +416,8 @@ impl WorkerTransport {
                 .into_iter()
                 .map(|recipient| {
                     let code = self.notice_code(&recipient.notice);
-                    let (notice_state, notice_reason) = notice_fields(code);
+                    let (notice_state, notice_reason) =
+                        self.message_notice_fields(&recipient.notice, code);
                     CoordinatorAnnouncementRecipient {
                         team_id: recipient.endpoint.team.0,
                         member_id: recipient.endpoint.member.0,
@@ -429,6 +431,22 @@ impl WorkerTransport {
                 .collect(),
             ..Default::default()
         }))
+    }
+
+    fn message_notice_fields(
+        &self,
+        notice: &MessageNotice,
+        code: &'static str,
+    ) -> (String, Option<String>) {
+        let (state, mut reason) = notice_fields(code);
+        if let MessageNotice::Direct {
+            detail: Some(detail),
+            ..
+        } = notice
+        {
+            reason = Some((*detail).into());
+        }
+        (state, reason)
     }
 
     fn delivery_stage(&self, notice: &MessageNotice, code: &str) -> &'static str {

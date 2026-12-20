@@ -1,0 +1,9 @@
+{"t":0.5949,"event":"version_verified","cli":"0.179.0","server":"0.178.0","tui_can_submit":true,"reused_older_daemon":true}
+{"t":1.3163,"event":"verified","shared":"same-turn","stopped":"embedded"}
+{"t":1.342,"event":"boundaries","sender_reconnected":true,"ended_turn_queued_once":true,"new_thread_received_once":true}
+{"t":1.926,"event":"verified","shared":"same-turn","stopped":"embedded"}
+{"t":1.4476,"event":"worker_input","case":"working","marker":"MARK-TASK","clientId":"task-id","methods":["initialize","initialized","thread/queue/add"],"bytes":9,"exit":0}
+{"t":1.4753,"event":"worker_input","case":"working","marker":"MARK-NATIVE-STEER","clientId":"native","methods":["initialize","initialized","thread/turns/list","thread/read","turn/steer"],"bytes":19847,"exit":0}
+{"t":1.9493,"event":"worker_input","case":"edge","marker":"MARK-END-FALLBACK","clientId":"end-fallback","methods":["initialize","initialized","thread/turns/list","thread/read","turn/steer","thread/queue/add"],"bytes":17,"exit":0}
+{"t":2.6063,"event":"boundaries","sender_reconnected":true,"ended_turn_queued_once":true,"new_thread_received_once":true}
+{"t":3.4682,"event":"verified","shared":"same-turn","stopped":"embedded"}

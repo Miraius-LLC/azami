@@ -2192,8 +2192,7 @@ async fn direct_announcement_notifies_each_window_once(storage: &Storage) {
                 NODE,
                 WINDOW,
                 (ORIGIN, &seats[0].digest),
-                None,
-                false,
+                DirectMessageOutcome::HandedOff,
             )
             .await
             .unwrap()

@@ -284,6 +284,12 @@ async fn direct_delivery(url: &str, failures: bool) {
                     connection_generation: generation.into(),
                     outcome: outcome.into(),
                     reason: reason.into(),
+                    route: if outcome == DirectDeliveryOutcome::HandedOff {
+                        azami_protocol::azami::v1::DirectDeliveryRoute::CodexQueued
+                    } else {
+                        azami_protocol::azami::v1::DirectDeliveryRoute::SessionQueue
+                    }
+                    .into(),
                     ..Default::default()
                 })
                 .unwrap(),
@@ -451,6 +457,10 @@ async fn direct_delivery(url: &str, failures: bool) {
     .await
     .error_for_status()
     .unwrap();
+    let queued = lookup(&other).await;
+    assert_eq!(queued.notice_state, "received");
+    assert_eq!(queued.delivery_stage.as_deref(), Some("handed_off"));
+    assert_eq!(queued.notice_reason.as_deref(), Some("codex_queued"));
     let later = send("run:b", "Second waiting Message").await;
     assert_eq!(next(&mut first).await.message.message_id, later);
     drop(first);
