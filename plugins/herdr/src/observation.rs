@@ -262,6 +262,7 @@ async fn subscribe(
         stream,
         current,
         pending: VecDeque::new(),
+        window_layout_changed: false,
         needs_refresh: false,
         reconcile_at: Instant::now() + QUIET_RECONCILIATION_INTERVAL,
         ended: None,
@@ -281,6 +282,7 @@ struct Updates {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     reported_claude: BTreeMap<String, ClaudeEvidence>,
     pending: VecDeque<ObservationChange>,
+    window_layout_changed: bool,
     needs_refresh: bool,
     reconcile_at: Instant,
     ended: Option<ContinuityLost>,
@@ -341,6 +343,12 @@ impl Updates {
             }
             self.continuity_only = continuity_only;
         }
+        self.window_layout_changed = self.current.len() != refreshed.len()
+            || refreshed.iter().any(|(id, pane)| {
+                self.current
+                    .get(id)
+                    .is_none_or(|old| old.window_id != pane.window_id)
+            });
         self.current = refreshed;
         self.needs_refresh = false;
         self.reconcile_at = Instant::now() + QUIET_RECONCILIATION_INTERVAL;
@@ -349,6 +357,10 @@ impl Updates {
 }
 
 impl ObservationUpdates for Updates {
+    fn window_layout_changed(&self) -> bool {
+        self.window_layout_changed && self.pending.is_empty()
+    }
+
     fn continuity_only(&self, target: &TargetId) -> bool {
         self.reported_continuity.contains(&target.0)
     }
@@ -645,7 +657,7 @@ fn differences(previous: &Panes, current: &Panes) -> VecDeque<ObservationChange>
         .iter()
         .filter(|(id, pane)| previous.get(*id) != Some(*pane))
         .map(|(_, pane)| ObservationChange::PaneUpdated(pane.clone()));
-    removed.chain(updated).collect()
+    updated.chain(removed).collect()
 }
 
 async fn subscribe_lifecycle(socket: &Path) -> Result<Wire, ContinuityLost> {
@@ -1296,6 +1308,7 @@ mod tests {
             let pane = |id, status| {
                 json!({
                     "pane_id": id,
+                    "terminal_id": id,
                     "agent_status": status,
                     "agent_session": {
                         "kind": "id", "source": "herdr:codex", "agent": "codex", "value": id
@@ -1332,6 +1345,23 @@ mod tests {
                 change.unwrap(),
                 ObservationChange::PaneRemoved(TargetId("first".into()))
             );
+
+            let mut moved = pane("moved", "idle");
+            moved["terminal_id"] = json!("second");
+            send(&mut host, json!({"event": "pane_created", "data": {}})).await;
+            let (change, ()) =
+                tokio::join!(observed.updates.next(), serve_panes(&listener, vec![moved]));
+            let ObservationChange::PaneUpdated(added) = change.unwrap() else {
+                panic!("the new pane must arrive before the old one is removed");
+            };
+            assert_eq!(added.target.0, "moved");
+            assert_eq!(added.window_id.as_deref(), Some("second"));
+            assert!(!observed.updates.window_layout_changed());
+            assert_eq!(
+                observed.updates.next().await.unwrap(),
+                ObservationChange::PaneRemoved(TargetId("second".into()))
+            );
+            assert!(observed.updates.window_layout_changed());
         })
         .await
         .expect("provider must apply lifecycle changes without resubscribing");

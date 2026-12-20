@@ -16,37 +16,19 @@ impl WorkerTransport {
         &self,
         node: &str,
         generation: &str,
-        before: &std::collections::HashMap<String, DirectWindow>,
-        after: &std::collections::HashMap<String, DirectWindow>,
+        baseline: u64,
+        windows: Vec<String>,
     ) {
         let Some(render) = self.window_task_notice_renderer else {
             return;
         };
-        if after.values().any(|window| window.window_id.is_none()) {
-            return;
-        }
-        let present: std::collections::HashSet<_> = after
-            .values()
-            .filter_map(|window| window.window_id.as_deref())
-            .collect();
-        let disappeared: std::collections::HashSet<_> = before
-            .values()
-            .filter_map(|window| window.window_id.as_deref())
-            .filter(|window| !present.contains(window))
-            .collect();
-        for window in disappeared {
+        for window in &windows {
             let confirm = async {
                 let guard = self.connections.create_observations.read().await;
                 self.connections
                     .with_active_projection(node, |current_generation, projection| {
                         generation == current_generation
-                            && projection.is_current()
-                            && projection.panes().all(|pane| {
-                                pane.observation
-                                    .window_id
-                                    .as_deref()
-                                    .is_some_and(|observed| observed != window)
-                            })
+                            && projection.window_still_absent(baseline, window)
                     })
                     .filter(|absent| *absent)
                     .map(|_| guard)

@@ -1280,4 +1280,5 @@ cli-setup-running = 稼働中・準備状態は未確認
 
 cli-message-notice-awaiting-first-turn = 席あり・会話の開始待ち
 cli-message-notice-short-awaiting-first-turn = 席あり・会話の開始待ち
-formation-notice-member-window-missing = Azami: { $member } の席の窓が見つかりません。残っている Task: { $tasks }。続けるには: { $command }
+formation-notice-member-window-missing = Azami: { $member } の席の窓が見つかりません。残っている Task { $count } 件: { $tasks }{ $more }。続けるには: { $command }
+formation-notice-member-window-missing-more = 、ほか { $remaining } 件

@@ -217,18 +217,70 @@ async fn replacement_of_a_worker_with_thirty_open_tasks_does_not_alert() {
         "a gap invalidates the comparison"
     );
     observe("replacement", 5, snapshot(panes.clone())).await;
+    // A legacy Worker sends the removal before the update, in separate RPCs.
+    observe(
+        "replacement",
+        6,
+        report_observations_request::Report::PaneRemovedId("work-0".into()),
+    )
+    .await;
+    assert!(
+        pending().await.is_empty(),
+        "a removal is only part of the move"
+    );
     panes[1].pane_id = "moved-work-0".into();
-    observe("replacement", 6, snapshot(panes.clone())).await;
+    observe(
+        "replacement",
+        7,
+        report_observations_request::Report::PaneUpdated(Box::new(panes[1].clone())),
+    )
+    .await;
+    observe("replacement", 8, snapshot(panes.clone())).await;
     assert!(
         pending().await.is_empty(),
         "moving the window to another pane is not a disappearance"
     );
+    // An existing pane address can be overwritten before the original window
+    // has appeared at its destination, even when all updates precede removals.
+    panes.swap(1, 2);
+    panes[1].pane_id = "moved-work-0".into();
+    panes[2].pane_id = "work-1".into();
+    for (sequence, index) in [(9, 1), (10, 2)] {
+        observe(
+            "replacement",
+            sequence,
+            report_observations_request::Report::PaneUpdated(Box::new(panes[index].clone())),
+        )
+        .await;
+        assert!(
+            pending().await.is_empty(),
+            "the pane addresses are being reused"
+        );
+    }
+    observe("replacement", 11, snapshot(panes.clone())).await;
+    let mut incomplete = panes.clone();
+    incomplete[3].window_id = None;
+    observe("replacement", 12, snapshot(incomplete.clone())).await;
     observe(
         "replacement",
-        7,
-        report_observations_request::Report::PaneRemovedId("moved-work-0".into()),
+        13,
+        report_observations_request::Report::PaneRemovedId("work-1".into()),
     )
     .await;
+    incomplete.remove(2);
+    observe("replacement", 14, snapshot(incomplete)).await;
+    assert!(
+        pending().await.is_empty(),
+        "an unidentified pane can be the same window"
+    );
+    let closed = panes.remove(2);
+    observe(
+        "replacement",
+        15,
+        report_observations_request::Report::PaneUpdated(Box::new(panes[2].clone())),
+    )
+    .await;
+    observe("replacement", 16, snapshot(panes.clone())).await;
     let offer = tokio::time::timeout(
         Duration::from_secs(5),
         futures_util::StreamExt::next(&mut replacement),
@@ -239,21 +291,25 @@ async fn replacement_of_a_worker_with_thirty_open_tasks_does_not_alert() {
     .unwrap();
     assert_eq!(offer.action.as_known(), Some(DeliveryAction::DirectHandOff));
     assert_eq!(offer.member_id, "lead");
-    for sequence in [7, 8] {
-        observe(
-            "replacement",
-            sequence,
-            report_observations_request::Report::PaneRemovedId("moved-work-0".into()),
-        )
-        .await;
-    }
-    observe("replacement", 9, snapshot(panes)).await;
+    observe("replacement", 16, snapshot(panes.clone())).await;
+    let mut restored = panes.clone();
+    restored.push(closed);
+    observe("replacement", 17, snapshot(restored)).await;
+    observe("replacement", 18, snapshot(panes.clone())).await;
+    panes.pop();
+    let mut incomplete = panes.clone();
+    incomplete[2].window_id = None;
+    observe("replacement", 19, snapshot(incomplete)).await;
     observe(
         "replacement",
-        10,
-        report_observations_request::Report::PaneRemovedId("moved-work-0".into()),
+        20,
+        report_observations_request::Report::ContinuityLost(Box::new(ObservationContinuityLost {
+            reason: ObservationContinuityReason::Gap.into(),
+            ..Default::default()
+        })),
     )
     .await;
+    observe("replacement", 21, snapshot(panes)).await;
     let messages = pending().await;
     assert_eq!(messages.len(), 1);
     assert!(messages[0].body.contains("work-0"));

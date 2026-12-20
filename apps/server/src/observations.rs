@@ -139,6 +139,8 @@ pub struct ObservationProjection {
     current: bool,
     last: Option<LastReport>,
     panes: HashMap<String, ProjectedPane>,
+    snapshot_windows: HashSet<String>,
+    window_baseline: u64,
     foreground_history: VecDeque<(SeatBinding, String)>,
 }
 
@@ -152,6 +154,8 @@ impl ObservationProjection {
             current: false,
             last: None,
             panes: HashMap::new(),
+            snapshot_windows: HashSet::new(),
+            window_baseline: 0,
             foreground_history: VecDeque::new(),
         }
     }
@@ -164,6 +168,7 @@ impl ObservationProjection {
             self.current = false;
             self.last = None;
             self.foreground_history.clear();
+            self.snapshot_windows.clear();
         }
     }
 
@@ -172,6 +177,7 @@ impl ObservationProjection {
         if generation == self.generation {
             self.active = false;
             self.current = false;
+            self.snapshot_windows.clear();
         }
     }
 
@@ -189,6 +195,40 @@ impl ObservationProjection {
 
     pub(crate) fn is_current(&self) -> bool {
         self.current
+    }
+
+    /// Compare complete provider views. An unidentified pane can still contain
+    /// an earlier window, so retain its candidate until every pane is identified.
+    pub(crate) fn reconcile_window_snapshot(&mut self) -> (u64, Vec<String>) {
+        let present: HashSet<_> = self
+            .panes()
+            .filter_map(|pane| pane.observation.window_id.clone())
+            .collect();
+        if self
+            .panes()
+            .any(|pane| pane.observation.window_id.is_none())
+        {
+            self.snapshot_windows.extend(present);
+            return (self.window_baseline, Vec::new());
+        }
+        let absent = self
+            .snapshot_windows
+            .difference(&present)
+            .cloned()
+            .collect();
+        self.snapshot_windows = present;
+        (self.window_baseline, absent)
+    }
+
+    pub(crate) fn window_still_absent(&self, baseline: u64, window: &str) -> bool {
+        self.current
+            && self.window_baseline == baseline
+            && self.panes().all(|pane| {
+                pane.observation
+                    .window_id
+                    .as_deref()
+                    .is_some_and(|observed| observed != window)
+            })
     }
 
     pub(crate) fn input_observation_pending(&self, pane_id: &str) -> bool {
@@ -287,6 +327,7 @@ impl ObservationProjection {
                 .is_some_and(|last| last.sequence.checked_add(1) != Some(sequence))
         {
             self.current = false;
+            self.snapshot_windows.clear();
             ReportOutcome::SnapshotRequired
         } else {
             self.apply(sequence, &report, received_at, received_tick)
@@ -308,6 +349,10 @@ impl ObservationProjection {
     ) -> ReportOutcome {
         match report {
             ObservationReport::Snapshot(panes) => {
+                if !self.current {
+                    self.snapshot_windows.clear();
+                    self.window_baseline = sequence;
+                }
                 self.panes = panes
                     .iter()
                     .map(|pane| {
@@ -330,6 +375,7 @@ impl ObservationProjection {
             }
             ObservationReport::ContinuityLost => {
                 self.current = false;
+                self.snapshot_windows.clear();
                 return ReportOutcome::SnapshotRequired;
             }
             ObservationReport::PaneUpdated(_) | ObservationReport::PaneRemoved(_) => {

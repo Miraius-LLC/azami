@@ -8,17 +8,16 @@ Report is a separate follow-up.
 
 ### Requirement: Notify on confirmed loss of a seated window
 
-In the first stage, Azami SHALL record one direct Message for the current
-coordinator when continuous observations from the same live Worker
-generation confirm that a still-current seated window disappeared and
-the Member has unfinished Tasks. The message SHALL use the Team's language
-and identify the Member, remaining Tasks and existing rebind command.
-It SHALL describe the missing window without claiming that the process
-died or the work stopped.
+In the first stage, Azami SHALL send one direct Message to the current
+coordinator when continuous observations confirm loss of a current seat's
+window and the Member has unfinished Tasks. The message SHALL use the Team
+language and identify the Member, total Task count, first five Task IDs,
+remaining count when applicable and the existing rebind command. It SHALL
+describe the missing window without claiming that work stopped.
 
 #### Scenario: A continuously observed window disappears
 
-- **WHEN** a current observation no longer contains the previously observed seated window at any pane on the Node
+- **WHEN** a complete current snapshot no longer contains the previously observed seated window at any pane on the Node and all panes have window IDs
 - **AND** the placement is still current, has unfinished Tasks, and its loss has no previously recorded notice
 - **THEN** Azami records and sends one Message to the coordinator by the existing direct route
 

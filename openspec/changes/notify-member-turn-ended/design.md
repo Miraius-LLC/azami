@@ -2,19 +2,26 @@
 
 ## Stage 1: Notify on confirmed window loss
 
-Compare the current view immediately before and after an accepted
-observation on the same live Worker generation. The prior view must have
-contained the window and the new view must exclude that window throughout
-the Node. Pane numbers can change while a window survives. An initial
-snapshot, a snapshot that restores continuity, and a Worker or Server
-replacement establish a baseline.
+Compare complete window layouts within the same continuous Worker view.
+Herdr emits updates before removals, and the Worker sends an existing
+snapshot report after the last delta of a layout change. A single delta
+can describe part of a move or reuse a pane number. Ordinary activity
+changes do not need a layout snapshot.
+
+If a pane has no window ID, retain the candidates from observed layouts
+until all panes are identified. Clearing continuity discards candidates.
+An initial snapshot, a snapshot that restores continuity, and a Worker
+or Server replacement establish a baseline. A Worker that reports only
+deltas cannot confirm a disappearance until it supplies a complete
+snapshot.
 
 Only a placement that still owns the disappeared window and has open
 Tasks qualifies. Recheck its placement and the active Team as part of the
 existing Message write, and give the notice a stable identity for that
 placement and window. Send it to the current coordinator using the
 existing direct Message path and the Team language. Include the Member,
-the remaining Tasks and the existing rebind command. The notice describes
+the number of remaining Tasks, the first five and how many others remain,
+and the existing rebind command. The notice describes
 the missing window. The work and its process may continue elsewhere.
 
 A rebind, vacate, or Team end already committed at the notice decision

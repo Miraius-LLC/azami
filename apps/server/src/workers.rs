@@ -1263,13 +1263,28 @@ impl WorkerService for WorkerTransport {
         let _observations = self.connections.create_observations.write().await;
         let request = request.to_owned_message();
         let generation = request.connection_generation.clone();
+        let snapshot = matches!(
+            request.report,
+            Some(azami_protocol::azami::v1::report_observations_request::Report::Snapshot(_))
+        );
         let before = self.connections.direct_windows(&node);
         let response = self.connections.report_observations(&node, request)?;
         let after = self.connections.direct_windows(&node);
+        let lost_windows = if snapshot
+            && self.window_task_notice_renderer.is_some()
+            && matches!(
+                response.outcome,
+                Some(azami_protocol::azami::v1::report_observations_response::Outcome::AcceptedSequence(_))
+            )
+        {
+            self.connections.reconcile_window_snapshot(&node, &generation)
+        } else {
+            None
+        };
         drop(_observations);
         drop(_admission);
-        if let (Some(before), Some(after)) = (&before, &after) {
-            self.notice_lost_windows(&node, &generation, before, after)
+        if let Some((baseline, windows)) = lost_windows {
+            self.notice_lost_windows(&node, &generation, baseline, windows)
                 .await;
         }
         if let Some(after) = &after {

@@ -179,7 +179,10 @@ impl Storage {
                 let Some(body) = render(run.communication_tag(), &team, &member, &tasks) else {
                     continue;
                 };
-                validate_message_body(body.as_bytes())?;
+                if let Err(error) = validate_message_body(body.as_bytes()) {
+                    tracing::warn!(%error, "Could not render a window loss notice");
+                    continue;
+                }
                 let now = database_time_ms(&mut tx).await?;
                 let recipient = MessageEndpoint {
                     team,
