@@ -5656,7 +5656,7 @@ pub(super) mod tests {
         .unwrap()
         .with_delivery_offers()
         .with_coordinator_guides();
-        let direct = capabilities.contains(&"worker.direct-delivery");
+        let direct = capabilities.contains(&azami_client::WORKER_DIRECT_DELIVERY_CAPABILITY);
         let client = if direct {
             client.with_direct_delivery()
         } else {

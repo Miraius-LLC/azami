@@ -556,7 +556,10 @@ mod tests {
         let capabilities: Vec<_> = crate::delivery::tests::FIXTURE_DELIVERY_CAPABILITIES
             .iter()
             .copied()
-            .chain(["worker.direct-delivery", "worker.observations"])
+            .chain([
+                azami_client::WORKER_DIRECT_DELIVERY_CAPABILITY,
+                "worker.observations",
+            ])
             .collect();
         let (worker, server) = crate::delivery::tests::connect_fixture_worker_with_capabilities(
             vec![(
@@ -616,7 +619,10 @@ mod tests {
         let capabilities: Vec<_> = crate::delivery::tests::FIXTURE_DELIVERY_CAPABILITIES
             .iter()
             .copied()
-            .chain(["worker.direct-delivery", "worker.observations"])
+            .chain([
+                azami_client::WORKER_DIRECT_DELIVERY_CAPABILITY,
+                "worker.observations",
+            ])
             .collect();
         let hook_rpc = (
             "/azami.v1.WorkerService/RecordDeliveryReceipt",

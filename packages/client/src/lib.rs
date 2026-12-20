@@ -68,7 +68,9 @@ use azami_protocol::{
     WORKER_DELIVERY_RECEIPTS_CAPABILITY, WORKER_DELIVERY_REOFFER_CAPABILITY,
     WORKER_OBSERVATIONS_CAPABILITY, WORKER_RETIREMENT_CAPABILITY,
 };
-pub use azami_protocol::{start_run_id, valid_coordinator_guide_team_id};
+pub use azami_protocol::{
+    WORKER_DIRECT_DELIVERY_CAPABILITY, start_run_id, valid_coordinator_guide_team_id,
+};
 use base64::{
     Engine as _,
     engine::general_purpose::{STANDARD, STANDARD_NO_PAD},
@@ -2099,7 +2101,7 @@ impl Client {
         if self.delivery_offers {
             capabilities.push(WORKER_DELIVERY_OFFERS_CAPABILITY);
         }
-        let direct = azami_protocol::WORKER_DIRECT_DELIVERY_CAPABILITY;
+        let direct = WORKER_DIRECT_DELIVERY_CAPABILITY;
         if self.direct_delivery && capabilities.contains(&WORKER_OBSERVATIONS_CAPABILITY) {
             capabilities.push(direct);
         }
