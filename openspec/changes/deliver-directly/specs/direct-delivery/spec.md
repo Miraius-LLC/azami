@@ -120,3 +120,24 @@ stage separately.
 
 - **WHEN** a coordinator lists sent Messages
 - **THEN** each recipient of an announcement appears with its own stage
+
+### Requirement: Reach a window while it works
+
+A Message for a working agent SHALL reach its current turn when the agent
+supports that. It SHALL NOT interrupt running tools. A Task SHALL wait for the
+current turn to end.
+
+#### Scenario: Answer a working Member
+
+- **WHEN** a coordinator answers a Codex Member whose turn is running
+- **THEN** the Member reads the whole answer at the next step of that turn, once
+
+#### Scenario: The turn ends first
+
+- **WHEN** Codex refuses the Message because the turn has ended
+- **THEN** the Message enters the queue once
+
+#### Scenario: The turn is interrupted
+
+- **WHEN** Codex accepted the Message but the turn stopped before reading it
+- **THEN** the Message is submitted again after the conversation becomes idle

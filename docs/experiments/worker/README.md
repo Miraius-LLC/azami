@@ -27,6 +27,7 @@ Experiments for the Worker in `apps/worker`.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-20 | Latency | Compare Codex attention during an active turn | On hold | The protocol probe does not establish a safe production handoff. | [Record](../worker/codex-active-turn-attention.md) |
 | 2026-12-18 | Diagnosis | Observe steady-state Member read deadlines | On hold | No Team show probe timed out. The Member seat lacked permission to sample successful Team Directory reads. | [Record](../worker/managed-reconnect-stages.md#steady-state-read-probes) |
 | 2026-12-16 | Latency | Measure Codex native queue pickup in an idle standalone session | On hold | Direct-owner and per-pane rehearsals reproduced faster pickup. Matched polling phases and end-to-end Worker acceptance remain open. | [Record](../worker/codex-native-queue-pickup.md#preregistration) |
 | 2026-12-16 | Latency | Compare Codex external queue pickup with direct App Server submission | On hold | Direct submission avoids the queue poll. Shared App Server execution inherits the daemon's pane environment and can break seated commands. | [Record](../worker/codex-native-queue-pickup.md#shared-app-server-preregistration) |
@@ -44,6 +45,7 @@ Experiments for the Worker in `apps/worker`.
 
 ## Revisit conditions
 
+- **Compare Codex attention during an active turn** — Repeat paired queue and steer trials on the same shared daemon and verify the Worker and receipt path with an explicit ordering policy. ([Record](../worker/codex-active-turn-attention.md))
 - **Observe steady-state Member read deadlines** — Run the same three Team Directory probes for two minutes from an authorized coordinator seat outside a replacement window. ([Record](../worker/managed-reconnect-stages.md#steady-state-read-probes))
 - **Attempt a raw stdio proxy probe against the Codex control socket** — Repeat only if a Codex release exposes a documented newline-framed Unix control endpoint. ([Record](../worker/codex-store-route-probe.md#stopped-attempt))
 - **Measure Codex native queue pickup in an idle standalone session** — Repeat external and same-owner sends at matched polling phases, then validate one turn and one genuine Worker Receipt per enqueue. ([Record](../worker/codex-native-queue-pickup.md#preregistration))

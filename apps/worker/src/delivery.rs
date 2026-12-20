@@ -991,11 +991,12 @@ pub mod native_input {
                         if codex_payload_fits(text) && watch(&identity.id, Route::SessionQueue) =>
                     {
                         let session = SessionId(identity.id.clone());
-                        match queue_codex(
+                        match submit_codex(
                             &endpoint,
                             &identity.id,
                             &offer.delivery_id,
                             Some(&offer.delivery_id),
+                            offer.purpose.as_known() == Some(DeliveryPurpose::TeamMessage),
                             Submission {
                                 target,
                                 expected_session: &session,
@@ -1004,7 +1005,7 @@ pub mod native_input {
                             },
                             (
                                 || !watch(&identity.id, Route::SessionQueue),
-                                async { verify_window().await.map_err(DirectQueueError::Window) },
+                                async || verify_window().await.map_err(DirectQueueError::Window),
                                 reconcile.then_some((
                                     offer.short_reference.as_str(),
                                     reconciliation == CodexReconciliation::ConfirmIdle,
@@ -2207,7 +2208,7 @@ pub mod native_input {
                 }
                 match (&self.endpoint, route) {
                     (Endpoint::Codex(executable), NativeRoute::SessionQueue) => {
-                        submit_codex(
+                        submit_legacy_codex(
                             executable,
                             &self.identity.id,
                             &self.offer.delivery_id,
@@ -2399,20 +2400,21 @@ pub mod native_input {
         }
     }
 
-    async fn submit_codex(
+    async fn submit_legacy_codex(
         endpoint: &CodexQueue,
         session: &str,
         delivery_id: &str,
         request: Submission<'_>,
         permit_expired: impl Fn() -> bool,
     ) -> SubmissionOutcome {
-        match queue_codex(
+        match submit_codex(
             endpoint,
             session,
             delivery_id,
             None,
+            false,
             request,
-            (permit_expired, async { Ok(()) }, None),
+            (permit_expired, async || Ok(()), None),
         )
         .await
         {
@@ -2421,15 +2423,16 @@ pub mod native_input {
         }
     }
 
-    async fn queue_codex<E: From<NonSubmissionReason>>(
+    async fn submit_codex<E: From<NonSubmissionReason>, F: Future<Output = Result<(), E>>>(
         endpoint: &CodexQueue,
         session: &str,
         delivery_id: &str,
         client_message_id: Option<&str>,
+        steer_message: bool,
         request: Submission<'_>,
         (permit_expired, verify_window, reconciliation): (
             impl Fn() -> bool,
-            impl Future<Output = Result<(), E>>,
+            impl Fn() -> F,
             Option<(&str, bool)>,
         ),
     ) -> Result<codex::QueueReply, E> {
@@ -2475,17 +2478,60 @@ pub mod native_input {
                 .map(std::borrow::Cow::Owned)
                 .map_err(|_| before_input())?,
         };
+        let input =
+            serde_json::json!([{"type": "text", "text": request.text, "text_elements": []}]);
+        if steer_message && reconciliation.is_none() {
+            let probe_deadline = request
+                .deadline
+                .min(Instant::now() + Duration::from_millis(150));
+            let active_turn = until(probe_deadline, async {
+                connection
+                    .send(&codex::latest_turn_request(session))
+                    .await?;
+                codex::active_turn_id(&connection.reply(3).await?)
+            })
+            .await
+            .flatten();
+            if let Some(turn) = active_turn {
+                verify_window().await?;
+                if Instant::now() >= request.deadline || permit_expired() {
+                    return Err(before_input().into());
+                }
+                let steer = serde_json::json!({
+                    "id": 4,
+                    "method": "turn/steer",
+                    "params": {
+                        "threadId": session,
+                        "expectedTurnId": turn,
+                        "input": input,
+                        "clientUserMessageId": message_id,
+                    },
+                })
+                .to_string();
+                let reply = until(request.deadline, async {
+                    connection.send(&steer).await?;
+                    connection.reply(4).await
+                })
+                .await
+                .flatten();
+                if !codex::steer_was_refused(reply.as_ref(), &turn) {
+                    // An acknowledged steer can still be dropped on interruption,
+                    // before a hook or history records the input.
+                    return Ok(codex::QueueReply::Uncertain);
+                }
+            }
+        }
         let queue = serde_json::json!({
             "id": 2,
             "method": "thread/queue/add",
             "params": {
                 "threadId": session,
-                "input": [{"type": "text", "text": request.text, "text_elements": []}],
+                "input": input,
                 "clientUserMessageId": message_id,
             },
         })
         .to_string();
-        verify_window.await?;
+        verify_window().await?;
         if Instant::now() >= request.deadline || permit_expired() {
             return Err(before_input().into());
         }
@@ -3510,17 +3556,209 @@ printf '%s\n' '{"id":2,"result":{}}'
         }
 
         #[tokio::test]
+        async fn direct_codex_steers_only_messages_and_queues_only_after_explicit_refusal() {
+            let accepted = serde_json::json!({"id":4,"result":{"turnId":"active-turn"}});
+            let error = |message: &str| {
+                serde_json::json!({
+                    "id":4,"error":{"code":-32600,"message":message},
+                })
+            };
+            let stopped = error("no active turn to steer");
+            let mismatch = error("expected active turn id `active-turn` but found `next-turn`");
+            let review = serde_json::json!({
+                "id":4,"error":{"code":-32600,"message":"cannot steer a review turn",
+                "data":{"codexErrorInfo":{"activeTurnNotSteerable":{"turnKind":"review"}}}},
+            });
+            let compact = serde_json::json!({
+                "id":4,"error":{"code":-32600,"message":"cannot steer a compact turn",
+                "data":{"codexErrorInfo":{"activeTurnNotSteerable":{"turnKind":"compact"}}}},
+            });
+            let unknown = error("Unexpected rejection");
+            let malformed = serde_json::json!({"id":4,"result":{"turnId":"next-turn"}});
+            for (purpose, status, reply, queue, handed_off) in [
+                (
+                    DeliveryPurpose::Work,
+                    "inProgress",
+                    Some(&accepted),
+                    true,
+                    true,
+                ),
+                (
+                    DeliveryPurpose::TeamMessage,
+                    "completed",
+                    Some(&accepted),
+                    true,
+                    true,
+                ),
+                (
+                    DeliveryPurpose::TeamMessage,
+                    "inProgress",
+                    Some(&accepted),
+                    false,
+                    false,
+                ),
+                (
+                    DeliveryPurpose::TeamMessage,
+                    "inProgress",
+                    Some(&stopped),
+                    true,
+                    true,
+                ),
+                (
+                    DeliveryPurpose::TeamMessage,
+                    "inProgress",
+                    Some(&mismatch),
+                    true,
+                    true,
+                ),
+                (
+                    DeliveryPurpose::TeamMessage,
+                    "inProgress",
+                    Some(&review),
+                    true,
+                    true,
+                ),
+                (
+                    DeliveryPurpose::TeamMessage,
+                    "inProgress",
+                    Some(&compact),
+                    true,
+                    true,
+                ),
+                (
+                    DeliveryPurpose::TeamMessage,
+                    "inProgress",
+                    Some(&unknown),
+                    false,
+                    false,
+                ),
+                (
+                    DeliveryPurpose::TeamMessage,
+                    "inProgress",
+                    Some(&malformed),
+                    false,
+                    false,
+                ),
+                (
+                    DeliveryPurpose::TeamMessage,
+                    "inProgress",
+                    None,
+                    false,
+                    false,
+                ),
+            ] {
+                let directory = tempfile::tempdir().unwrap();
+                let executable = queue_fixture(directory.path());
+                let fixtures = directory.path();
+                let probe = serde_json::json!({
+                    "id":3,"result":{"data":[{"id":"active-turn","status":status}]}
+                });
+                std::fs::write(fixtures.join("probe"), format!("{probe}\n")).unwrap();
+                let reply = reply.map_or_else(String::new, |reply| format!("{reply}\n"));
+                std::fs::write(fixtures.join("steer"), &reply).unwrap();
+                let mut script = std::fs::read_to_string(&executable).unwrap();
+                script.truncate(script.find("IFS= read -r request").unwrap());
+                script.push_str(
+                    r#"while IFS= read -r request; do
+  dir=$(dirname "$0")
+  printf '%s\n' "$request" >> "$dir/transcript"
+  case "$request" in
+    *thread/turns/list*) /bin/cat "$dir/probe" ;;
+    *turn/steer*) /bin/cat "$dir/steer"; if [ ! -s "$dir/steer" ]; then exit 0; fi ;;
+    *thread/queue/add*) printf '%s\n' '{"id":2,"result":{}}'; exit 0 ;;
+    *) exit 1 ;;
+  esac
+done
+"#,
+                );
+                std::fs::write(&executable, script).unwrap();
+                let host = Host {
+                    agent: "codex",
+                    socket: None,
+                    changes: AtomicUsize::new(0),
+                    replace_after_selection: false,
+                    failed_lookups: 0,
+                    lookup_delay: Duration::ZERO,
+                };
+                let offer = Delivery {
+                    purpose: purpose.into(),
+                    action: DeliveryAction::DirectHandOff.into(),
+                    window_id: Some(WINDOW.into()),
+                    ..offer()
+                };
+                let text = "Long private message.\n".repeat(900);
+                let result = try_direct_input_with(
+                    &host,
+                    &AgentCatalog::bundled().unwrap(),
+                    &offer,
+                    &TargetId(offer.pane_id.clone()),
+                    &text,
+                    (
+                        Instant::now() + Duration::from_secs(5),
+                        CodexReconciliation::None,
+                        false,
+                    ),
+                    (
+                        async |_: &str, _: Instant| Ok(unpinned_queue(executable.clone())),
+                        |_: &str, _| true,
+                    ),
+                )
+                .await
+                .unwrap();
+                match (handed_off, result) {
+                    (true, DirectInput::Native(_, SubmissionOutcome::ConfirmedHandoff(_)))
+                    | (false, DirectInput::Native(_, SubmissionOutcome::Uncertain)) => {}
+                    _ => panic!("unexpected handoff outcome for {purpose:?}, {status}, {reply:?}"),
+                }
+                let transcript = std::fs::read_to_string(fixtures.join("transcript")).unwrap();
+                let requests = transcript
+                    .lines()
+                    .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+                    .collect::<Vec<_>>();
+                let mut expected = Vec::new();
+                if purpose == DeliveryPurpose::TeamMessage {
+                    expected.push("thread/turns/list");
+                    assert_eq!(requests[0]["params"]["limit"], 1);
+                    assert_eq!(requests[0]["params"]["itemsView"], "notLoaded");
+                    assert_eq!(requests[0]["params"]["sortDirection"], "desc");
+                    if status == "inProgress" {
+                        expected.push("turn/steer");
+                        assert_eq!(requests[1]["params"]["expectedTurnId"], "active-turn");
+                    }
+                }
+                if queue {
+                    expected.push("thread/queue/add");
+                }
+                assert_eq!(
+                    requests
+                        .iter()
+                        .map(|r| r["method"].as_str().unwrap())
+                        .collect::<Vec<_>>(),
+                    expected
+                );
+                for request in requests
+                    .iter()
+                    .filter(|r| r["method"] != "thread/turns/list")
+                {
+                    assert_eq!(request["params"]["clientUserMessageId"], offer.delivery_id);
+                    assert_eq!(request["params"]["input"][0]["text"], text);
+                }
+            }
+        }
+
+        #[tokio::test]
         async fn direct_codex_checks_window_after_initialization_before_sending() {
             let directory = tempfile::tempdir().unwrap();
             let endpoint = CodexQueue {
                 executable: queue_fixture(directory.path()),
                 socket: None,
             };
-            let result = queue_codex(
+            let result = submit_codex(
                 &endpoint,
                 SESSION,
                 "direct-codex",
                 Some("direct-codex"),
+                false,
                 Submission {
                     target: &TargetId("pane".into()),
                     expected_session: &SessionId(SESSION.into()),
@@ -3529,7 +3767,7 @@ printf '%s\n' '{"id":2,"result":{}}'
                 },
                 (
                     || false,
-                    async {
+                    async || {
                         assert!(directory.path().join("initializing").exists());
                         Err(DirectQueueError::Window(DirectWindowError::Changed))
                     },
@@ -3657,18 +3895,19 @@ printf '%s\n' '{"id":2,"result":{}}'
                 };
                 let target = TargetId("pane".into());
                 let session = SessionId(SESSION.into());
-                let submit = queue_codex::<NonSubmissionReason>(
+                let submit = submit_codex::<NonSubmissionReason, _>(
                     &endpoint,
                     SESSION,
                     delivery,
                     Some(delivery),
+                    false,
                     Submission {
                         target: &target,
                         expected_session: &session,
                         text: &text,
                         deadline: Instant::now() + Duration::from_secs(5),
                     },
-                    (|| false, async { Ok(()) }, Some((reference, confirm_idle))),
+                    (|| false, async || Ok(()), Some((reference, confirm_idle))),
                 );
                 let (outcome, ()) = tokio::time::timeout(Duration::from_secs(5), async {
                     tokio::join!(submit, server)
@@ -3677,6 +3916,141 @@ printf '%s\n' '{"id":2,"result":{}}'
                 .unwrap();
                 assert_eq!(outcome.unwrap(), expected);
             }
+        }
+
+        #[tokio::test]
+        async fn direct_codex_retries_an_accepted_but_interrupted_steer_once_when_idle() {
+            use futures_util::{SinkExt as _, StreamExt as _};
+            use serde_json::{Value, json};
+            use tokio_tungstenite::{WebSocketStream, tungstenite::Message};
+
+            async fn request(socket: &mut WebSocketStream<tokio::net::UnixStream>) -> Value {
+                let message = socket.next().await.unwrap().unwrap().into_text().unwrap();
+                serde_json::from_str(&message).unwrap()
+            }
+
+            async fn reply(
+                socket: &mut WebSocketStream<tokio::net::UnixStream>,
+                request: &Value,
+                result: Value,
+            ) {
+                let response = json!({"id": request["id"], "result": result});
+                socket
+                    .send(Message::Text(response.to_string().into()))
+                    .await
+                    .unwrap();
+            }
+
+            let delivery = "delivery:interrupted-steer";
+            let reference = "1234abcd";
+            let text = DeliveryFrame::append_reference("Keep this after interrupt.", reference);
+            let directory = tempfile::tempdir_in("/tmp").unwrap();
+            let path = directory.path().join("codex.sock");
+            let listener = tokio::net::UnixListener::bind(&path).unwrap();
+            let endpoint = CodexQueue {
+                executable: PathBuf::new(),
+                socket: Some(path),
+            };
+            let server = async {
+                let mut queue = Vec::new();
+                for status in ["steer", "active", "idle", "retry", "queued"] {
+                    let (stream, _) = listener.accept().await.unwrap();
+                    let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
+                    let initialize = request(&mut socket).await;
+                    assert_eq!(initialize["method"], "initialize");
+                    reply(&mut socket, &initialize, json!({})).await;
+                    assert_eq!(request(&mut socket).await["method"], "initialized");
+                    if status == "steer" {
+                        let probe = request(&mut socket).await;
+                        assert_eq!(probe["method"], "thread/turns/list");
+                        reply(
+                            &mut socket,
+                            &probe,
+                            json!({"data": [{"id": "turn", "status": "inProgress"}]}),
+                        )
+                        .await;
+                        let steer = request(&mut socket).await;
+                        assert_eq!(steer["method"], "turn/steer");
+                        assert_eq!(steer["params"]["expectedTurnId"], "turn");
+                        assert_eq!(steer["params"]["clientUserMessageId"], delivery);
+                        assert_eq!(steer["params"]["input"][0]["text"], text);
+                        reply(&mut socket, &steer, json!({"turnId": "turn"})).await;
+                    } else {
+                        // Simulate the turn being interrupted before it records the
+                        // accepted steer in history or invokes the start hook.
+                        let methods = if status == "queued" {
+                            &["thread/queue/list"][..]
+                        } else {
+                            &["thread/queue/list", "thread/read", "thread/queue/list"][..]
+                        };
+                        for method in methods {
+                            let read = request(&mut socket).await;
+                            assert_eq!(read["method"], *method);
+                            assert_eq!(read["params"]["threadId"], SESSION);
+                            let result = if *method == "thread/read" {
+                                assert_eq!(read["params"]["includeTurns"], true);
+                                let thread_status =
+                                    if status == "active" { "active" } else { "idle" };
+                                json!({"thread": {"id": SESSION, "turns": [], "status": {"type": thread_status}}})
+                            } else {
+                                json!({"data": queue})
+                            };
+                            reply(&mut socket, &read, result).await;
+                        }
+                        if status == "retry" {
+                            let add = request(&mut socket).await;
+                            assert_eq!(add["method"], "thread/queue/add");
+                            assert_eq!(add["params"]["threadId"], SESSION);
+                            assert_eq!(add["params"]["clientUserMessageId"], delivery);
+                            assert_eq!(add["params"]["input"][0]["text"], text);
+                            queue.push(json!({
+                                "clientUserMessageId": delivery, "input": add["params"]["input"],
+                            }));
+                            reply(&mut socket, &add, json!({})).await;
+                        }
+                    }
+                    assert!(!matches!(socket.next().await, Some(Ok(Message::Text(_)))));
+                }
+                assert_eq!(queue.len(), 1);
+            };
+            let client = async {
+                use codex::QueueReply;
+                let target = TargetId("pane".into());
+                let session = SessionId(SESSION.into());
+                for (reconciliation, expected) in [
+                    (None, QueueReply::Uncertain),
+                    (Some((reference, false)), QueueReply::Busy),
+                    (
+                        Some((reference, false)),
+                        QueueReply::AwaitingIdleConfirmation,
+                    ),
+                    (Some((reference, true)), QueueReply::Accepted),
+                    (Some((reference, false)), QueueReply::Accepted),
+                ] {
+                    let outcome = submit_codex::<NonSubmissionReason, _>(
+                        &endpoint,
+                        SESSION,
+                        delivery,
+                        Some(delivery),
+                        true,
+                        Submission {
+                            target: &target,
+                            expected_session: &session,
+                            text: &text,
+                            deadline: Instant::now() + Duration::from_secs(5),
+                        },
+                        (|| false, async || Ok(()), reconciliation),
+                    )
+                    .await
+                    .unwrap();
+                    assert_eq!(outcome, expected);
+                }
+            };
+            tokio::time::timeout(Duration::from_secs(10), async {
+                tokio::join!(client, server)
+            })
+            .await
+            .unwrap();
         }
 
         #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -4770,7 +5144,7 @@ printf '%s\n' '{"id":1,"result":{}}'"#,
             };
             let finished = directory.path().join("initialization-finished");
             assert_eq!(
-                submit_codex(
+                submit_legacy_codex(
                     &unpinned_queue(program),
                     SESSION,
                     "delivery",

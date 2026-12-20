@@ -12,6 +12,7 @@
 - [ ] 1.18 Show waiting, handed off, started, and unknown, and list sent items
   - Message receipts and command lookup show the stage for each recipient.
   - Remaining work: list sent items.
+- [x] 1.19 Add a Message to a running Codex turn, and queue it when Codex refuses
 
 ## 2. Tasks and Reports
 

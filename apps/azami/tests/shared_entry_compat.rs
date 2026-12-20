@@ -7910,6 +7910,12 @@ case "$*" in
     IFS= read -r initialized
     case "$initialized" in *'"method":"initialized"'*) ;; *) exit 1 ;; esac
     IFS= read -r queue
+    case "$queue" in
+      *'"method":"thread/turns/list"'*)
+        printf '%s\n' '{"id":3,"result":{"data":[]}}'
+        IFS= read -r queue
+        ;;
+    esac
     case "$queue" in *'"method":"thread/queue/add"'*'"threadId":"6e688cde-8d18-440c-9a85-b77809b99a24"'*) ;; *) exit 1 ;; esac
     printf '%s\n' "$queue" >> "$HOME/native-input"
     if [ -f "$HOME/lose-native-reply" ]; then

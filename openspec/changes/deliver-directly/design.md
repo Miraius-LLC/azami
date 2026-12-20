@@ -68,6 +68,29 @@ The Server verifies who sent the item and accepts outcomes only from the
 enrolled machine that holds the window. The body size limit and the retention
 budget also remain, because they bound storage.
 
+## Windows that are working
+
+For a direct Message, the Worker reads the newest Codex turn once with no
+items. It uses the current turn ID as the `turn/steer` precondition. An idle
+thread or an unavailable pre-input probe uses the queue. Tasks and other
+delivery kinds use the queue. An explicit no-active-turn, turn-ID mismatch
+or non-steerable refusal allows one queue submission with the same Delivery
+ID. Before either write, the Worker rechecks the window and the original
+deadline. A missing or unrecognized write reply stays uncertain for recovery.
+
+A steer can overtake an earlier Azami Message already in the same window's
+Codex queue. Queued input retains queue order. The Worker makes no queue
+read on this submission path.
+
+A steer acknowledgement shows that the window accepted the Message.
+Codex 0.179.0 runs the installed Azami `UserPromptSubmit` hook for steered
+input as well as newly queued turns. The existing hook supplies the started
+receipt. A history `clientId` can corroborate that the input was recorded.
+A steer acknowledgement leaves the outcome unknown while the Worker
+checks for the hook or a matching history entry. If the turn ends before
+either records the input, the idle reconciliation rule can authorize one
+queue submission with the same Delivery ID.
+
 ## Terminal fallback
 
 The terminal host already has a `submit` entry point. The Herdr plugin
