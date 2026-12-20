@@ -1,0 +1,263 @@
+use azami_cli::{
+    Failure, MemberAddition, MemberArgs, added_member_id, enrolled_create_id, member_add_intent,
+};
+use azami_client::{
+    ApplySeatingPlanRequest, ClientError, DiscoveredMemberSeat, ReadPickerViewRequest,
+    ReadRunStatusRequest, ReadRunStatusResponse, SeatAdd, SeatTarget, SeatingChange,
+};
+
+use super::{Binding, Enrolled, Pane};
+use crate::MemberConfiguration;
+use azami_config::ResolvedSettings;
+
+pub(super) struct Team {
+    actor: MemberArgs,
+    origin: crate::MemberConnectionBinding,
+    pub(super) status: ReadRunStatusResponse,
+    revision: Option<String>,
+    choices: Vec<(Binding, String)>,
+    new_roles: bool,
+}
+
+impl Team {
+    pub(super) async fn read(
+        enrolled: &Enrolled,
+        settings: &ResolvedSettings<'_>,
+        seat: &DiscoveredMemberSeat,
+    ) -> Option<Self> {
+        let actor = MemberArgs {
+            run: seat.run_id.clone(),
+            as_member: seat.member_id.clone(),
+        };
+        let origin = enrolled.member_binding(settings)?;
+        let client = enrolled
+            .member_client(settings, &actor, &origin)
+            .await
+            .ok()?;
+        let status = client
+            .read_run_status(ReadRunStatusRequest {
+                run_id: actor.run.clone(),
+                ..Default::default()
+            })
+            .await
+            .ok()?;
+        if status.run_id != actor.run || status.ended {
+            return None;
+        }
+        let coordinator = status.member_overview.as_option().is_some_and(|overview| {
+            overview.members.iter().any(|member| {
+                member.member_id == actor.as_member && member.is_coordinator == Some(true)
+            })
+        });
+        let revision = if coordinator {
+            client
+                .read_picker_view(ReadPickerViewRequest {
+                    run_id: Some(actor.run.clone()),
+                    ..Default::default()
+                })
+                .await
+                .ok()
+                .and_then(|view| view.seating.into_option())
+                .filter(|seating| seating.run_id == actor.run)
+                .map(|seating| seating.seating_plan_revision)
+                .filter(|revision| !revision.is_empty())
+        } else {
+            None
+        };
+        Some(Self {
+            actor,
+            origin,
+            status,
+            revision,
+            choices: Vec::new(),
+            new_roles: false,
+        })
+    }
+
+    pub(super) fn can_add(&self) -> bool {
+        self.revision.is_some()
+    }
+
+    pub(super) fn selected_bindings(&self) -> impl Iterator<Item = &Binding> {
+        self.choices.iter().map(|(binding, _)| binding)
+    }
+
+    pub(super) fn selected(&self, binding: &Binding) -> Option<&str> {
+        self.choices
+            .iter()
+            .find(|(target, _)| target == binding)
+            .map(|(_, role)| role.as_str())
+    }
+
+    pub(super) fn toggle(&mut self, pane: &Pane) -> bool {
+        let Some(target) = pane.binding.as_ref().filter(|_| self.can_add()) else {
+            return false;
+        };
+        if let Some(index) = self
+            .choices
+            .iter()
+            .position(|(binding, _)| binding == target)
+        {
+            self.choices.remove(index);
+            false
+        } else if !self.new_roles
+            && let Some(role) = self
+                .status
+                .vacant_role_ids
+                .iter()
+                .find(|role| !self.choices.iter().any(|(_, chosen)| chosen == *role))
+        {
+            self.choices.push((target.clone(), role.clone()));
+            false
+        } else {
+            self.choices.is_empty() || self.new_roles
+        }
+    }
+
+    pub(super) fn can_name_role(&self, pane: &Pane) -> bool {
+        self.can_add() && pane.binding.is_some() && (self.new_roles || self.choices.is_empty())
+    }
+
+    pub(super) fn set_new_role(&mut self, pane: &Pane, role: &str) -> bool {
+        let Some(binding) = pane.binding.as_ref().filter(|_| self.can_name_role(pane)) else {
+            return false;
+        };
+        if role.trim().is_empty()
+            || role.contains('@')
+            || self
+                .status
+                .vacant_role_ids
+                .iter()
+                .any(|known| known == role)
+            || self
+                .status
+                .member_overview
+                .as_option()
+                .is_some_and(|overview| {
+                    overview.members.iter().any(|member| member.role_id == role)
+                })
+            || self
+                .choices
+                .iter()
+                .any(|(target, chosen)| target != binding && chosen == role)
+        {
+            return false;
+        }
+        self.choices.retain(|(target, _)| target != binding);
+        self.choices.push((binding.clone(), role.into()));
+        self.new_roles = true;
+        true
+    }
+
+    pub(super) fn cycle(&mut self, pane: &Pane, forward: bool) {
+        let Some((_, current)) = self
+            .choices
+            .iter_mut()
+            .find(|(binding, _)| Some(binding) == pane.binding.as_ref())
+        else {
+            return;
+        };
+        let roles = &self.status.vacant_role_ids;
+        let Some(index) = roles.iter().position(|role| role == current) else {
+            return;
+        };
+        let next = if forward {
+            (index + 1) % roles.len()
+        } else {
+            (index + roles.len() - 1) % roles.len()
+        };
+        let old = std::mem::replace(current, roles[next].clone());
+        if let Some((_, role)) = self
+            .choices
+            .iter_mut()
+            .find(|(binding, role)| Some(binding) != pane.binding.as_ref() && role == &roles[next])
+        {
+            *role = old;
+        }
+    }
+
+    pub(super) fn review(&self, panes: &[Pane], language: azami_cli::Language) -> Option<Addition> {
+        if self.choices.is_empty() {
+            return None;
+        }
+        let command = enrolled_create_id();
+        let mut labels = std::collections::HashSet::new();
+        let mut intent = Vec::new();
+        let mut changes = Vec::new();
+        let mut rows = Vec::new();
+        for (index, (binding, role)) in self.choices.iter().enumerate() {
+            let pane = panes
+                .iter()
+                .find(|pane| pane.binding.as_ref() == Some(binding))?;
+            if !labels.insert(pane.label.as_str()) {
+                return None;
+            }
+            let option = format!("{role}@{}", pane.label)
+                .parse::<MemberAddition>()
+                .ok()?;
+            intent.push(if self.new_roles {
+                option.new_role()
+            } else {
+                option
+            });
+            let member = added_member_id(&command, index, role);
+            changes.push(SeatingChange {
+                action: SeatAdd {
+                    role_id: role.clone(),
+                    member_id: member.clone(),
+                    target: SeatTarget {
+                        node_id: binding.node.clone(),
+                        pane_id: binding.pane.clone(),
+                        session_id: binding.session.clone(),
+                        binding_revision: binding.revision.clone(),
+                        window_id: binding.window_id.clone(),
+                        ..Default::default()
+                    }
+                    .into(),
+                    ..Default::default()
+                }
+                .into(),
+                ..Default::default()
+            });
+            rows.push((member, role.clone(), pane.label.clone(), pane.activity));
+        }
+        Some(Addition {
+            rows,
+            request: ApplySeatingPlanRequest {
+                run_id: self.actor.run.clone(),
+                command_id: command,
+                changes,
+                seating_plan_revision: self.revision.clone()?,
+                seating_intent: Some(member_add_intent(&self.actor, false, &intent)),
+                formation_notice_language: Some(language.tag().into()),
+                ..Default::default()
+            },
+            attempted: false,
+        })
+    }
+
+    pub(super) async fn confirm(
+        &self,
+        enrolled: &Enrolled,
+        addition: &Addition,
+    ) -> Result<Option<String>, Failure> {
+        let configuration = MemberConfiguration::for_pane(self.origin.pane.clone())?;
+        let client = enrolled
+            .member_client(&configuration.resolve()?, &self.actor, &self.origin)
+            .await?;
+        let result = client
+            .add_members(addition.request.clone())
+            .await
+            .map_err(Failure::MemberConnection)?;
+        if result.run_id != self.actor.run {
+            return Err(Failure::MemberConnection(ClientError::OutcomeUnknown));
+        }
+        Ok(result.formation_notice_status)
+    }
+}
+
+pub(super) struct Addition {
+    pub(super) rows: Vec<(String, String, String, azami_plugin_herdr::picker::Activity)>,
+    request: ApplySeatingPlanRequest,
+    pub(super) attempted: bool,
+}

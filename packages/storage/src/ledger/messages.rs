@@ -16,7 +16,7 @@ use super::{
     read_run_events_through, record_command_range, recorded_range, require_active,
     transaction_time_ms, write_secrets,
 };
-use azami_formation::{MemberId, SeatBinding, TeamName};
+use azami_formation::{MemberId, SeatBinding, SeatingActor, TeamName};
 
 const PREPARE_MS: i64 = 120_000;
 const BODY_MS: i64 = 30 * 24 * 60 * 60 * 1000;
@@ -1768,5 +1768,150 @@ impl Storage {
         let (expired, mut senders) = finish(tx, result, false).await?;
         message_notices::sweep(self, &mut senders).await?;
         Ok((expired, senders))
+    }
+}
+
+// The distinct prefix leaves caller-authored commands and short references intact.
+fn formation_notice_command(seating_command: &str, member: &MemberId) -> String {
+    let mut digest = Sha256::new();
+    digest.update((seating_command.len() as u64).to_be_bytes());
+    digest.update(seating_command.as_bytes());
+    digest.update(member.0.as_bytes());
+    format!("formation-notice:{}", hex::encode(digest.finalize()))
+}
+
+pub(super) async fn try_formation_notices(
+    tx: &mut LedgerWriteTx,
+    seating_command: &str,
+    run: &Run,
+    mut messages: std::collections::HashMap<MemberId, String>,
+) -> Result<(), LedgerError> {
+    let (Some(owner), Some(team_name)) = (run.operator_id(), run.name()) else {
+        return Ok(());
+    };
+    for role in run.effective_roles() {
+        let Some(member) = run.occupant(&role.id) else {
+            continue;
+        };
+        let (Some(body), Some(binding)) = (messages.remove(member), run.seat_binding(member))
+        else {
+            continue;
+        };
+        let endpoint = MessageEndpoint {
+            team: run.id().clone(),
+            member: member.clone(),
+        };
+        let command = formation_notice_command(seating_command, &endpoint.member);
+        try_formation_notice(
+            tx,
+            &command,
+            (owner, team_name),
+            (&endpoint, binding),
+            &body,
+        )
+        .await?;
+    }
+    Ok(())
+}
+
+async fn try_formation_notice(
+    tx: &mut LedgerWriteTx,
+    command: &str,
+    (owner, team_name): (&str, &TeamName),
+    (endpoint, binding): (&MessageEndpoint, &SeatBinding),
+    body: &str,
+) -> Result<(), LedgerError> {
+    let actor = SeatingActor::Operator {
+        operator_id: owner.into(),
+    };
+    message_savepoint(tx, "SAVEPOINT formation_notice")
+        .await
+        .map_err(|_| LedgerError::Write)?;
+    let result = async {
+        validate_message_body(body.as_bytes())?;
+        let now = database_time_ms(tx).await?;
+        let event = NewLedgerEvent {
+            event_id: message_id(command),
+            occurred_at: now,
+            source_at: None,
+            actor: LedgerActor::default(),
+            node_id: None,
+            command_id: Some(command.into()),
+            causation_id: None,
+            event: RunEvent {
+                run: endpoint.team.clone(),
+                transition: RunTransition::RecordOperatorMessage {
+                    operator_id: owner.into(),
+                },
+            },
+        };
+        let sender = SenderColumns {
+            team: "",
+            member: "",
+            operator: Some(owner),
+        };
+        let sequence = record_message(
+            tx,
+            &event,
+            Some(&actor),
+            MessageRecord {
+                command,
+                now,
+                sender,
+                recipient: endpoint,
+                encoded: "{}",
+                body: body.as_bytes(),
+                announcement: 0,
+            },
+        )
+        .await?;
+        direct::register(tx, sequence, command, endpoint).await?;
+        message_notices::register(
+            tx,
+            command,
+            message_notices::NoticeKind::Formation {
+                id: &event.event_id,
+                team_name: team_name.as_str(),
+            },
+            endpoint,
+            binding.clone(),
+            now,
+        )
+        .await?;
+        Ok::<(), MessageError>(())
+    }
+    .await;
+    if let Err(error) = result {
+        tracing::debug!(%error, "Formation Message could not be registered");
+        message_savepoint(tx, "ROLLBACK TO SAVEPOINT formation_notice")
+            .await
+            .map_err(|_| LedgerError::Write)?;
+    }
+    message_savepoint(tx, "RELEASE SAVEPOINT formation_notice")
+        .await
+        .map_err(|_| LedgerError::Write)
+}
+
+impl Storage {
+    /// Available only through a seating result that has already been authorized.
+    pub async fn formation_notice_status(
+        &self,
+        seating_command: &str,
+        recipient: &MemberId,
+    ) -> String {
+        let command = formation_notice_command(seating_command, recipient);
+        let result = async {
+            let mut tx = self.begin_ledger_read().await?;
+            let status = message_notices::state(&mut tx.0, &command).await;
+            tx.finish(status).await
+        }
+        .await;
+        match result {
+            Ok(MessageNotice::Pending { .. }) => "pending",
+            Ok(MessageNotice::State(status)) => status,
+            Ok(MessageNotice::Direct { compatibility, .. }) => compatibility,
+            Err(_) => "unknown",
+        }
+        .to_owned()
     }
 }

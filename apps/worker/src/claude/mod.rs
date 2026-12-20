@@ -4,7 +4,7 @@ mod mixed;
 mod plain;
 mod terminal;
 
-use std::sync::Arc;
+use std::{sync::Arc, time::Instant};
 
 use azami_plugin::{
     HostFuture, HostUnavailable, ObservationSubscription, SessionId, Submission, SubmissionOutcome,
@@ -369,6 +369,25 @@ impl WorkerHost for ClaudeHost {
     ) -> HostFuture<'a, SubmissionOutcome> {
         match self.plugin_target(submission.target) {
             Some(terminal) => terminal.submit_to_window(submission, expected_window_id),
+            None => Box::pin(std::future::ready(SubmissionOutcome::Unavailable)),
+        }
+    }
+
+    fn supports_seating_notice(&self) -> bool {
+        self.terminal
+            .as_deref()
+            .is_some_and(WorkerHost::supports_seating_notice)
+    }
+
+    fn submit_seating_notice<'a>(
+        &'a self,
+        target: &'a TargetId,
+        window_id: &'a str,
+        notice: &'a str,
+        deadline: Instant,
+    ) -> HostFuture<'a, SubmissionOutcome> {
+        match self.plugin_target(target) {
+            Some(terminal) => terminal.submit_seating_notice(target, window_id, notice, deadline),
             None => Box::pin(std::future::ready(SubmissionOutcome::Unavailable)),
         }
     }

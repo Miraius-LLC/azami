@@ -586,8 +586,12 @@ async fn picker_observations_confirm_an_atomic_start_and_seating() {
     };
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let origin = format!("http://{}", listener.local_addr().unwrap());
-    let router =
-        crate::run_commands::router(Arc::clone(&lifecycle), Arc::clone(&connections), hashes);
+    let router = crate::run_commands::router(
+        Arc::clone(&lifecycle),
+        Arc::clone(&connections),
+        hashes,
+        None,
+    );
     let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
     let http = reqwest::Client::builder().no_proxy().build().unwrap();
     let unary = |path: &str, token: &str| {

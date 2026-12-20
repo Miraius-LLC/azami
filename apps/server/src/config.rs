@@ -39,6 +39,7 @@ fn parse_token_hash(value: Option<String>) -> io::Result<Option<TokenHash>> {
 }
 
 pub struct Config {
+    pub(crate) formation_notice_renderer: Option<crate::FormationNoticeRenderer>,
     deployment_file: Option<PathBuf>,
     database_url_from_environment: bool,
     listen: String,
@@ -113,6 +114,11 @@ fn parse_port(value: &str) -> io::Result<NonZeroU16> {
 }
 
 impl Config {
+    /// Connect the product's localized text renderer at the assembly boundary.
+    pub fn set_formation_notice_renderer(&mut self, renderer: crate::FormationNoticeRenderer) {
+        self.formation_notice_renderer = Some(renderer);
+    }
+
     /// Read layered TOML, then apply environment and explicit listener overrides.
     pub fn load(
         path: Option<&Path>,
@@ -249,6 +255,7 @@ impl Config {
         .ok_or_else(|| invalid("A server credential lifetime is outside its supported range"))?;
         Ok(Self {
             deployment_file: None,
+            formation_notice_renderer: None,
             database_url_from_environment,
             listen,
             bind_address,

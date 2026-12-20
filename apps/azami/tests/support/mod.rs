@@ -44,7 +44,8 @@ impl ServerListeners {
 
     pub async fn start(&self, path: &Path) -> JoinHandle<io::Result<()>> {
         let listen = self.api_address().to_string();
-        let config = Config::load(Some(path), Some(listen.clone()), None).unwrap();
+        let mut config = Config::load(Some(path), Some(listen.clone()), None).unwrap();
+        config.set_formation_notice_renderer(formation_copy::for_server);
         let (started, mut ready) = tokio::sync::mpsc::unbounded_channel();
         let mut hooks = Hooks::default();
         hooks.server_started.add(
@@ -69,3 +70,5 @@ impl ServerListeners {
         server
     }
 }
+#[path = "../../src/formation_copy.rs"]
+mod formation_copy;

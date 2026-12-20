@@ -75,6 +75,7 @@ impl Fixture {
                 Arc::clone(&transport.lifecycle),
                 Arc::clone(&transport.connections),
                 hashes,
+                None,
             ))
             .layer(axum::Extension(Arc::clone(&transport)));
         let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });

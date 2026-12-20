@@ -29,3 +29,8 @@ a Team purpose field, durable popup recovery, and Settings edits are deferred.
 
 - `herdr-formation-picker` creates a named Team with initial seating and
   keeps the existing Teams and Settings views available for inspection.
+
+
+The seated Picker can extend an existing Team through the same add-only
+command as the CLI. Initial seating and additions send the coordinator
+one Message derived from the committed roster or batch.

@@ -1,6 +1,7 @@
 //! Terminal application launched by the Herdr plugin manifest.
 
 mod create;
+mod seats;
 mod terminal;
 #[cfg(test)]
 mod tests;
@@ -8,21 +9,27 @@ mod tests;
 use std::{
     collections::HashSet,
     env, fs,
+    future::Future,
     io::{self, IsTerminal as _, Read as _},
     path::{Path, PathBuf},
+    pin::Pin,
 };
 
 use azami_cli::{Failure, Language, LocalConfig, product_catalog};
 use azami_client::{
-    ActiveTeam, Client, ListActiveTeamsRequest, ObservationFreshness, ReadPickerViewResponse,
-    ReadRunStatusRequest, ReadRunStatusResponse, SeatingIssueReason,
+    ActiveTeam, Client, ListActiveTeamsRequest, ListActiveTeamsResponse, ObservationFreshness,
+    ReadPickerViewResponse, ReadRunStatusRequest, ReadRunStatusResponse, SeatingIssueReason,
 };
 use azami_config::{Invocation, PublicValue, resolve};
 use azami_formation::FormationDefinition;
 use azami_i18n::Catalog;
+use azami_plugin_herdr::picker::{
+    Activity, PickerOrigin, PickerSnapshotError, PickerWindow, SelectedSeat,
+};
 use create::{Enrolled, Outcome};
 use crossterm::event::KeyCode;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
+use tokio::time::{Instant, timeout_at};
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq, Serialize)]
 struct Binding {
@@ -30,6 +37,18 @@ struct Binding {
     pane: String,
     session: String,
     revision: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    window_id: Option<String>,
+}
+
+impl Binding {
+    fn selected(&self) -> SelectedSeat<'_> {
+        SelectedSeat {
+            pane: &self.pane,
+            session: &self.session,
+            window: self.window_id.as_deref(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
@@ -44,6 +63,7 @@ struct Intent {
     formation: FormationDefinition,
     name: String,
     seats: Vec<Placement>,
+    communication: String,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -60,6 +80,8 @@ enum PaneState {
     Pending,
     Stale,
     Unavailable,
+    SessionChanged,
+    RepoUnverified,
 }
 
 struct Pane {
@@ -68,6 +90,36 @@ struct Pane {
     label: String,
     state: PaneState,
     binding: Option<Binding>,
+    activity: Activity,
+    group: Option<(String, String)>,
+    place: Place,
+    source: bool,
+}
+
+#[derive(Clone, Copy, Default, Eq, PartialEq)]
+enum Place {
+    #[default]
+    Nearby,
+    Elsewhere,
+    Remote,
+}
+
+impl Place {
+    fn next(self) -> Self {
+        match self {
+            Self::Nearby => Self::Elsewhere,
+            Self::Elsewhere => Self::Remote,
+            Self::Remote => Self::Nearby,
+        }
+    }
+
+    fn key(self) -> &'static str {
+        match self {
+            Self::Nearby => "herdr-picker-place-nearby",
+            Self::Elsewhere => "herdr-picker-place-elsewhere",
+            Self::Remote => "herdr-picker-place-remote",
+        }
+    }
 }
 
 #[derive(Default)]
@@ -173,6 +225,7 @@ impl Draft {
             formation: formation.clone(),
             name: name.clone(),
             seats,
+            communication: String::new(),
         })
     }
 }
@@ -182,30 +235,46 @@ fn observations(view: ReadPickerViewResponse) -> Vec<Pane> {
         .into_iter()
         .filter_map(|entry| {
             let pane = entry.pane.as_option()?;
-            let binding = match (pane.session.as_option(), entry.binding_revision) {
-                (Some(session), Some(revision))
-                    if entry.freshness == ObservationFreshness::Current
-                        && !session.session_id.is_empty()
-                        && !revision.is_empty() =>
-                {
+            let usable_revision = entry.binding_revision.filter(|revision| {
+                entry.freshness == ObservationFreshness::Current && !revision.is_empty()
+            });
+            let binding = match (pane.session.as_option(), usable_revision) {
+                (Some(session), Some(revision)) if !session.session_id.is_empty() => {
                     Some(Binding {
                         node: entry.node_id.clone(),
                         pane: pane.pane_id.clone(),
                         session: session.session_id.clone(),
                         revision,
+                        window_id: None,
                     })
+                }
+                (None, Some(revision)) => {
+                    pane.window_id
+                        .as_ref()
+                        .filter(|id| !id.is_empty())
+                        .map(|id| Binding {
+                            node: entry.node_id.clone(),
+                            pane: pane.pane_id.clone(),
+                            session: String::new(),
+                            revision,
+                            window_id: Some(id.clone()),
+                        })
                 }
                 _ => None,
             };
-            let state = if binding.is_some() {
+            let state = if binding
+                .as_ref()
+                .is_some_and(|binding| !binding.session.is_empty())
+            {
                 PaneState::Ready
             } else if entry.freshness == ObservationFreshness::Stale {
                 PaneState::Stale
             } else if entry.freshness == ObservationFreshness::Current
-                && entry
-                    .seating_issue
-                    .as_option()
-                    .is_some_and(|issue| issue.reason == SeatingIssueReason::IdentityPending)
+                && (binding.is_some()
+                    || entry
+                        .seating_issue
+                        .as_option()
+                        .is_some_and(|issue| issue.reason == SeatingIssueReason::IdentityPending))
             {
                 PaneState::Pending
             } else {
@@ -217,9 +286,85 @@ fn observations(view: ReadPickerViewResponse) -> Vec<Pane> {
                 label: pane.label.clone().unwrap_or_default(),
                 state,
                 binding,
+                activity: if entry.freshness == ObservationFreshness::Current {
+                    Activity::observed(
+                        pane.session
+                            .as_option()
+                            .and_then(|session| session.activity.as_deref()),
+                    )
+                } else {
+                    Activity::Unknown
+                },
+                group: None,
+                place: Place::Nearby,
+                source: false,
             })
         })
         .collect()
+}
+
+fn place_windows(
+    windows: Vec<PickerWindow>,
+    mut observed: Vec<Pane>,
+    local_node: Option<&str>,
+    source: Option<&str>,
+) -> Vec<Pane> {
+    let mut result = Vec::new();
+    for window in windows {
+        let index = observed
+            .iter()
+            .position(|pane| Some(pane.node.as_str()) == local_node && pane.id == window.id);
+        let is_source = Some(window.id.as_str()) == source;
+        let mut pane = if let Some(index) = index {
+            observed.swap_remove(index)
+        } else {
+            Pane {
+                node: local_node.unwrap_or_default().to_owned(),
+                id: window.id,
+                label: String::new(),
+                state: PaneState::Unavailable,
+                binding: None,
+                activity: Activity::Unknown,
+                group: None,
+                place: Place::Nearby,
+                source: false,
+            }
+        };
+        if pane.binding.as_ref().is_some_and(|binding| {
+            !binding
+                .selected()
+                .matches(window.session.as_ref(), window.window_id.as_deref())
+        }) {
+            pane.binding = None;
+            pane.state = PaneState::SessionChanged;
+        }
+        if window.repo_unverified && !is_source && !matches!(pane.state, PaneState::SessionChanged)
+        {
+            pane.binding = None;
+            pane.state = PaneState::RepoUnverified;
+        }
+        pane.source = is_source;
+        pane.activity = window.activity;
+        pane.group = Some((window.group_id, window.group));
+        pane.place = if window.nearby {
+            Place::Nearby
+        } else {
+            Place::Elsewhere
+        };
+        if !window.name.is_empty() {
+            pane.label = window.name;
+        }
+        result.push(pane);
+    }
+    if let Some(node) = local_node {
+        for mut pane in observed {
+            if pane.node != node {
+                pane.place = Place::Remote;
+                result.push(pane);
+            }
+        }
+    }
+    result
 }
 
 #[derive(Default)]
@@ -364,6 +509,7 @@ impl Tab {
 enum Edit {
     File,
     Name,
+    NewRole,
 }
 
 struct Editing {
@@ -378,6 +524,11 @@ struct Teams {
     detail: Option<ReadRunStatusResponse>,
     loaded: bool,
 }
+
+type TeamPage = (
+    bool,
+    Result<ListActiveTeamsResponse, azami_client::ClientError>,
+);
 
 impl Teams {
     fn new() -> Self {
@@ -403,10 +554,19 @@ struct Popup {
     client: Result<Client, &'static str>,
     message: Option<&'static str>,
     pane_message: Option<&'static str>,
-    source_pane: Option<String>,
+    pane_load: Option<Pin<Box<dyn Future<Output = PaneRead>>>>,
+    pane_refresh_interrupted: bool,
+    team_load: Option<Pin<Box<dyn Future<Output = TeamPage>>>>,
+    origin: PickerOrigin,
+    place: Place,
+    seats: Vec<azami_client::DiscoveredMemberSeat>,
+    team: Option<seats::Team>,
+    addition: Option<seats::Addition>,
+    addition_result: Option<(seats::Addition, Option<String>)>,
+    review_scroll: usize,
+    team_index: usize,
     enrolled: Option<Enrolled>,
     outcome: Option<Outcome>,
-    workspace: Option<String>,
     open_shortcuts: Option<Vec<String>>,
     directory: Option<PathBuf>,
 }
@@ -425,64 +585,170 @@ impl Popup {
             client,
             message: None,
             pane_message: None,
-            source_pane: None,
+            pane_load: None,
+            pane_refresh_interrupted: false,
+            team_load: None,
+            origin: PickerOrigin::default(),
+            place: Place::Nearby,
+            seats: Vec::new(),
+            team: None,
+            addition: None,
+            addition_result: None,
+            review_scroll: 0,
+            team_index: 0,
             enrolled: None,
             outcome: None,
-            workspace: None,
             open_shortcuts: Some(Vec::new()),
             directory: None,
         }
     }
 
-    async fn read_panes(&mut self) {
-        self.pane_message = None;
-        let Some(pane) = self.source_pane.clone() else {
-            self.pane_message = Some("herdr-picker-create-window");
-            return;
-        };
-        let Ok(enrolled) = Enrolled::connect(pane).await else {
-            self.pane_message = Some("herdr-picker-create-connect");
-            self.enrolled = None;
-            self.clear_panes();
-            return;
-        };
-        let result = enrolled.panes().await;
-        self.enrolled = Some(enrolled);
-        match result {
-            Ok(view) => {
-                self.panes = observations(view);
-                if self.draft.reconcile(&self.panes) {
-                    self.review = None;
-                    self.message = Some("herdr-picker-changed");
+    fn visible(&self) -> impl Iterator<Item = (usize, &Pane)> {
+        self.panes
+            .iter()
+            .enumerate()
+            .filter(|(_, pane)| pane.place == self.place)
+    }
+
+    fn focus_place(&mut self) {
+        let focus = self
+            .visible()
+            .find(|(_, pane)| pane.source)
+            .or_else(|| self.visible().next())
+            .map_or(self.panes.len(), |(index, _)| index);
+        self.draft.focus = focus;
+    }
+
+    fn read_panes(&mut self) {
+        self.pane_refresh_interrupted = false;
+        self.pane_message = Some("herdr-picker-loading");
+        self.pane_load = Some(Box::pin(PaneRead::load(
+            self.origin.clone(),
+            self.team_index,
+        )));
+    }
+
+    fn loading(&self) -> bool {
+        self.pane_load.is_some()
+    }
+
+    fn finish_panes(&mut self, read: PaneRead) {
+        self.pane_load = None;
+        self.pane_message = read.message;
+        self.seats = read.seats;
+        self.team_index = self.team_index.min(self.seats.len().saturating_sub(1));
+        self.team = read.team;
+        self.enrolled = read.enrolled;
+        let node = self.enrolled.as_ref().map(Enrolled::node);
+        let previous = self
+            .panes
+            .get(self.draft.focus)
+            .map(|pane| (pane.node.clone(), pane.id.clone()));
+        self.panes = place_windows(
+            read.windows,
+            read.server_panes,
+            node,
+            self.origin.pane.as_deref(),
+        );
+        if let Some(team) = &self.team
+            && let Some(overview) = team.status.member_overview.as_option()
+        {
+            for member in &overview.members {
+                let Some(seat) = member.seat.as_option() else {
+                    continue;
+                };
+                if self
+                    .panes
+                    .iter()
+                    .any(|pane| pane.node == seat.node_id && pane.id == seat.pane_id)
+                {
+                    continue;
                 }
-                if self.enrolled.as_ref().is_some_and(|enrolled| {
-                    !self
-                        .panes
-                        .iter()
-                        .filter_map(|pane| pane.binding.as_ref())
-                        .any(|binding| enrolled.is_source(binding))
-                }) {
-                    self.pane_message = Some("herdr-picker-source-occupied");
-                }
+                self.panes.push(Pane {
+                    node: seat.node_id.clone(),
+                    id: seat.pane_id.clone(),
+                    label: azami_message::formation::member_label(&member.member_id),
+                    state: PaneState::Unavailable,
+                    binding: None,
+                    activity: Activity::observed(
+                        member
+                            .observation
+                            .as_option()
+                            .filter(|observation| {
+                                observation.available && observation.continuity != "stale"
+                            })
+                            .and_then(|observation| observation.activity.as_deref()),
+                    ),
+                    group: None,
+                    place: if node == Some(seat.node_id.as_str()) {
+                        Place::Elsewhere
+                    } else {
+                        Place::Remote
+                    },
+                    source: false,
+                });
             }
-            Err(error) => {
-                self.clear_panes();
-                self.pane_message = Some(create::refusal(error));
+        }
+        if self.draft.reconcile(&self.panes) {
+            self.review = None;
+            if self.pane_message.is_none() {
+                self.message = Some("herdr-picker-changed");
             }
+        }
+        let focus = previous.and_then(|(node, id)| {
+            self.visible()
+                .find(|(_, pane)| pane.id == id && pane.node == node)
+                .map(|(index, _)| index)
+        });
+        if let Some(index) = focus {
+            self.draft.focus = index;
+        } else {
+            self.focus_place();
         }
     }
 
-    fn clear_panes(&mut self) {
-        for pane in &mut self.panes {
-            pane.state = PaneState::Stale;
-            pane.binding = None;
+    async fn confirm_addition(&mut self) {
+        if let (Some(team), Some(enrolled), Some(addition)) =
+            (&self.team, &self.enrolled, &self.addition)
+            && let Err(message) = recheck_local_seats(
+                self.origin.pane.as_deref(),
+                enrolled.node(),
+                team.selected_bindings(),
+                "herdr-picker-add-changed",
+            )
+            .await
+        {
+            if !addition.attempted {
+                self.addition = None;
+            }
+            self.message = Some(message);
+            return;
         }
-        self.draft.reconcile(&self.panes);
-        self.review = None;
+        let (Some(team), Some(enrolled), Some(addition)) =
+            (&self.team, &self.enrolled, &mut self.addition)
+        else {
+            return;
+        };
+        addition.attempted = true;
+        match team.confirm(enrolled, addition).await {
+            Ok(notice) => {
+                if let Some(addition) = self.addition.take() {
+                    self.addition_result = Some((addition, notice));
+                }
+            }
+            Err(Failure::MemberConnection(
+                azami_client::ClientError::OutcomeUnknown
+                | azami_client::ClientError::DeadlineExceeded
+                | azami_client::ClientError::Unavailable
+                | azami_client::ClientError::ServerErrorUnknown,
+            )) => self.message = Some("herdr-picker-add-unknown"),
+            Err(Failure::MemberConnection(error)) => self.message = Some(create::refusal(error)),
+            Err(_) => self.message = Some("herdr-picker-source-unavailable"),
+        }
     }
 
-    async fn read_teams(&mut self, more: bool) {
-        let Ok(client) = &self.client else {
+    fn read_teams(&mut self, more: bool) {
+        let Ok(client) = self.client.clone() else {
             self.message = self.client.as_ref().err().copied();
             return;
         };
@@ -494,18 +760,25 @@ impl Popup {
         } else {
             String::new()
         };
+        self.team_load = Some(Box::pin(async move {
+            let result = client
+                .list_active_teams(ListActiveTeamsRequest {
+                    page_token,
+                    ..Default::default()
+                })
+                .await;
+            (more, result)
+        }));
+    }
+
+    fn finish_teams(&mut self, (more, result): TeamPage) {
+        self.team_load = None;
         let selected = self
             .teams
             .rows
             .get(self.teams.focus)
             .map(|row| row.team_id.clone());
-        match client
-            .list_active_teams(ListActiveTeamsRequest {
-                page_token,
-                ..Default::default()
-            })
-            .await
-        {
+        match result {
             Ok(page) => {
                 if !more {
                     self.teams.rows.clear();
@@ -530,7 +803,9 @@ impl Popup {
             }
             Err(error) => {
                 self.teams = Teams::new();
-                self.message = Some(read_error(&error));
+                if self.tab == Tab::Teams {
+                    self.message = Some(read_error(&error));
+                }
             }
         }
     }
@@ -554,7 +829,7 @@ impl Popup {
 
     fn begin_review(&mut self) {
         match self.draft.review() {
-            Ok(intent) => {
+            Ok(mut intent) => {
                 if let Some(enrolled) = &self.enrolled
                     && !intent.seats.iter().any(|seat| {
                         seat.role == intent.formation.coordinator.0
@@ -564,6 +839,20 @@ impl Popup {
                     self.message = Some("herdr-picker-coordinator-local");
                     return;
                 }
+                intent.communication = if self.draft.source.is_empty() {
+                    self.language.tag().into()
+                } else {
+                    match azami_cli::formation_communication_tag(
+                        self.directory.as_deref(),
+                        self.language,
+                    ) {
+                        Ok(tag) => tag,
+                        Err(_) => {
+                            self.message = Some("herdr-picker-settings-invalid");
+                            return;
+                        }
+                    }
+                };
                 self.review = Some(intent);
             }
             Err(error) => {
@@ -585,6 +874,17 @@ impl Popup {
         let Some(intent) = self.review.take() else {
             return;
         };
+        if let Err(message) = recheck_local_seats(
+            self.origin.pane.as_deref(),
+            enrolled.node(),
+            intent.seats.iter().map(|seat| &seat.binding),
+            "herdr-picker-create-changed",
+        )
+        .await
+        {
+            self.message = Some(message);
+            return;
+        }
         match enrolled.confirm(intent, self.draft.source.clone()).await {
             Ok(outcome) => self.outcome = Some(outcome),
             Err(error) => self.message = Some(create::refusal(error)),
@@ -616,6 +916,14 @@ impl Popup {
                             }
                         }
                         Edit::Name => self.draft.name = edit.value,
+                        Edit::NewRole => {
+                            if let (Some(team), Some(pane)) =
+                                (&mut self.team, self.panes.get(self.draft.focus))
+                                && !team.set_new_role(pane, &edit.value)
+                            {
+                                self.message = Some("herdr-picker-add-role-invalid");
+                            }
+                        }
                     }
                 }
                 KeyCode::Backspace => {
@@ -629,13 +937,24 @@ impl Popup {
             return true;
         }
         if matches!(key, KeyCode::Tab | KeyCode::BackTab) {
+            if self.pane_load.take().is_some() {
+                self.pane_refresh_interrupted = true;
+            }
             self.tab = self.tab.switch(key == KeyCode::BackTab);
-            if self.tab == Tab::Teams && !self.teams.loaded {
-                self.read_teams(false).await;
+            if self.tab == Tab::Picker && self.pane_refresh_interrupted {
+                self.read_panes();
+            }
+            if self.tab == Tab::Teams && !self.teams.loaded && self.team_load.is_none() {
+                self.read_teams(false);
             }
             return true;
         }
         if key == KeyCode::Esc {
+            if self.tab == Tab::Picker && self.addition.as_ref().is_some_and(|item| !item.attempted)
+            {
+                self.addition = None;
+                return true;
+            }
             if self.tab == Tab::Picker && self.review.take().is_some() {
                 return true;
             }
@@ -643,20 +962,53 @@ impl Popup {
         }
         match self.tab {
             Tab::Picker if self.outcome.is_some() => {
-                if let (Some(Outcome::Unknown(pending)), Some(enrolled), KeyCode::Enter) =
-                    (&self.outcome, &self.enrolled, key)
-                    && let Some(result) = enrolled.lookup(pending).await
+                if matches!(key, KeyCode::Enter | KeyCode::Char('r' | 'R'))
+                    && let (Some(outcome), Some(enrolled)) = (self.outcome.take(), &self.enrolled)
                 {
-                    self.outcome = Some(Outcome::Created { result });
+                    let lookup = match &outcome {
+                        Outcome::Created { lookup, .. } | Outcome::Unknown(lookup) => lookup,
+                    };
+                    let found = enrolled.lookup(lookup).await;
+                    self.outcome = Some(match (found, outcome) {
+                        (
+                            Some(result),
+                            Outcome::Created { lookup, .. } | Outcome::Unknown(lookup),
+                        ) => Outcome::Created { result, lookup },
+                        (None, known) => known,
+                    });
                 }
             }
-            Tab::Picker if self.review.is_some() => {
-                if matches!(key, KeyCode::Char('c' | 'C')) {
-                    self.confirm_create().await;
+            Tab::Picker if self.addition_result.is_some() => {
+                if matches!(key, KeyCode::Char('r' | 'R'))
+                    && let (Some(team), Some(enrolled), Some((addition, status))) =
+                        (&self.team, &self.enrolled, &mut self.addition_result)
+                    && let Ok(notice) = team.confirm(enrolled, addition).await
+                {
+                    *status = notice;
                 }
             }
+            Tab::Picker if self.addition.is_some() => match key {
+                KeyCode::Char('c' | 'C') => self.confirm_addition().await,
+                KeyCode::PageDown | KeyCode::Down => {
+                    self.review_scroll = self.review_scroll.saturating_add(1)
+                }
+                KeyCode::PageUp | KeyCode::Up => {
+                    self.review_scroll = self.review_scroll.saturating_sub(1)
+                }
+                _ => {}
+            },
+            Tab::Picker if self.review.is_some() => match key {
+                KeyCode::Char('c' | 'C') => self.confirm_create().await,
+                KeyCode::PageDown | KeyCode::Down => {
+                    self.review_scroll = self.review_scroll.saturating_add(1)
+                }
+                KeyCode::PageUp | KeyCode::Up => {
+                    self.review_scroll = self.review_scroll.saturating_sub(1)
+                }
+                _ => {}
+            },
             Tab::Picker => match key {
-                KeyCode::Char('f' | 'F') => {
+                KeyCode::Char('f' | 'F') if self.seats.is_empty() => {
                     let value = if self.draft.path.is_empty() {
                         self.directory
                             .as_deref()
@@ -671,22 +1023,76 @@ impl Popup {
                         value,
                     });
                 }
-                KeyCode::Char('n' | 'N') => {
+                KeyCode::Char('n' | 'N') if self.seats.is_empty() => {
                     self.edit = Some(Editing {
                         field: Edit::Name,
                         value: self.draft.name.clone(),
                     })
                 }
-                KeyCode::Char('r' | 'R') => self.read_panes().await,
-                KeyCode::Up => self.draft.focus = self.draft.focus.saturating_sub(1),
-                KeyCode::Down => {
-                    self.draft.focus =
-                        (self.draft.focus + 1).min(self.panes.len().saturating_sub(1))
+                KeyCode::Char('r' | 'R') => self.read_panes(),
+                KeyCode::Char('l' | 'L') => {
+                    self.place = self.place.next();
+                    self.focus_place();
                 }
-                KeyCode::Left | KeyCode::Right => {
+                KeyCode::Up | KeyCode::Down => {
+                    let focus = self.draft.focus;
+                    let next = if key == KeyCode::Up {
+                        self.visible()
+                            .take_while(|(index, _)| *index < focus)
+                            .last()
+                    } else {
+                        self.visible().find(|(index, _)| *index > focus)
+                    };
+                    if let Some((index, _)) = next {
+                        self.draft.focus = index;
+                    }
+                }
+                KeyCode::Left | KeyCode::Right if self.seats.is_empty() && !self.loading() => {
                     self.draft.cycle(&self.panes, key == KeyCode::Right)
                 }
-                KeyCode::Enter => self.begin_review(),
+                KeyCode::Char('t' | 'T') if self.seats.len() > 1 && !self.loading() => {
+                    self.team_index = (self.team_index + 1) % self.seats.len();
+                    self.read_panes();
+                }
+                KeyCode::Char(' ') if !self.loading() => {
+                    if let (Some(team), Some(pane)) =
+                        (&mut self.team, self.panes.get(self.draft.focus))
+                        && team.toggle(pane)
+                    {
+                        self.edit = Some(Editing {
+                            field: Edit::NewRole,
+                            value: String::new(),
+                        });
+                    }
+                }
+                KeyCode::Char('n' | 'N') if !self.loading() => {
+                    if let (Some(team), Some(pane)) = (&self.team, self.panes.get(self.draft.focus))
+                        && team.can_name_role(pane)
+                    {
+                        self.edit = Some(Editing {
+                            field: Edit::NewRole,
+                            value: String::new(),
+                        });
+                    }
+                }
+                KeyCode::Left | KeyCode::Right if !self.loading() => {
+                    if let (Some(team), Some(pane)) =
+                        (&mut self.team, self.panes.get(self.draft.focus))
+                    {
+                        team.cycle(pane, key == KeyCode::Right);
+                    }
+                }
+                KeyCode::Enter if self.seats.is_empty() && !self.loading() => {
+                    self.review_scroll = 0;
+                    self.begin_review();
+                }
+                KeyCode::Enter if !self.loading() => {
+                    self.review_scroll = 0;
+                    self.addition = self
+                        .team
+                        .as_ref()
+                        .and_then(|team| team.review(&self.panes, self.language));
+                }
                 _ => {}
             },
             Tab::Teams => match key {
@@ -699,13 +1105,154 @@ impl Popup {
                     self.teams.detail = None;
                 }
                 KeyCode::Enter => self.read_team().await,
-                KeyCode::Char('r' | 'R') => self.read_teams(false).await,
-                KeyCode::Char('m' | 'M') => self.read_teams(true).await,
+                KeyCode::Char('r' | 'R') => self.read_teams(false),
+                KeyCode::Char('m' | 'M') => self.read_teams(true),
                 _ => {}
             },
             Tab::Settings => {}
         }
         true
+    }
+}
+
+#[derive(Default)]
+struct PaneRead {
+    team: Option<seats::Team>,
+    windows: Vec<PickerWindow>,
+    server_panes: Vec<Pane>,
+    enrolled: Option<Enrolled>,
+    seats: Vec<azami_client::DiscoveredMemberSeat>,
+    message: Option<&'static str>,
+}
+
+impl PaneRead {
+    fn failed(key: &'static str) -> Self {
+        Self {
+            message: Some(key),
+            ..Self::default()
+        }
+    }
+
+    async fn load(origin: PickerOrigin, team_index: usize) -> Self {
+        use crate::MemberConfiguration;
+        use azami_plugin::TargetId;
+
+        let deadline = Instant::now() + std::time::Duration::from_secs(2);
+        let Some(source) = origin.pane.clone() else {
+            return Self::failed("herdr-picker-create-window");
+        };
+        let Ok(configuration) = MemberConfiguration::for_pane(TargetId(source.clone())) else {
+            return Self::failed("herdr-picker-create-connect");
+        };
+        let Ok(settings) = configuration.resolve() else {
+            return Self::failed("herdr-picker-create-connect");
+        };
+        let Ok(host) = picker_host(&settings) else {
+            return Self::failed("herdr-picker-create-connect");
+        };
+        let snapshot = match origin.snapshot(&host, deadline).await {
+            Ok(snapshot) => snapshot,
+            Err(PickerSnapshotError::DifferentHost) => {
+                return Self::failed("herdr-picker-herdr-mismatch");
+            }
+            Err(PickerSnapshotError::Unavailable) => {
+                return Self::failed("herdr-picker-herdr-unavailable");
+            }
+        };
+        let session = snapshot.source_session().cloned();
+        let worker = async {
+            let Some(session) = session else {
+                return Self::failed("herdr-picker-source-unavailable");
+            };
+            let Ok(enrolled) = Enrolled::connect(source, &session, host, &settings).await else {
+                return Self::failed("herdr-picker-create-connect");
+            };
+            let view = match enrolled.panes().await {
+                Ok(view) => view,
+                Err(error) => return Self::failed(create::refusal(error)),
+            };
+            let server_panes = observations(view);
+            let vacant_source = server_panes
+                .iter()
+                .filter_map(|pane| pane.binding.as_ref())
+                .any(|binding| enrolled.is_source(binding));
+            let (seats, message) = if vacant_source {
+                (Vec::new(), None)
+            } else {
+                match enrolled.seats().await {
+                    Ok(seats) if !seats.is_empty() => (seats, None),
+                    _ => (Vec::new(), Some("herdr-picker-source-unavailable")),
+                }
+            };
+            let team = match seats.get(team_index.min(seats.len().saturating_sub(1))) {
+                Some(seat) => seats::Team::read(&enrolled, &settings, seat).await,
+                None => None,
+            };
+            Self {
+                team,
+                server_panes,
+                enrolled: Some(enrolled),
+                seats,
+                message,
+                ..Self::default()
+            }
+        };
+        let (windows, worker) =
+            tokio::join!(snapshot.windows(deadline), timeout_at(deadline, worker));
+        let mut read = worker.unwrap_or_else(|_| Self::failed("herdr-picker-create-connect"));
+        if read.message.is_none() && windows.iter().any(|window| window.repo_unverified) {
+            read.message = Some("herdr-picker-repo-unverified-help");
+        }
+        read.windows = windows;
+        read
+    }
+}
+
+fn picker_host(
+    settings: &azami_config::ResolvedSettings<'_>,
+) -> Result<azami_plugin_herdr::HerdrWorkerHost, &'static str> {
+    use azami_plugin_herdr::HerdrWorkerProvider;
+    use azami_worker::hook_receipts::{active_provider_socket, socket_path};
+
+    let failed = "herdr-picker-create-connect";
+    let active = socket_path()
+        .and_then(|path| active_provider_socket(&path))
+        .map_err(|_| failed)?;
+    let socket = active.as_deref().or_else(|| {
+        settings
+            .worker_provider_socket
+            .as_ref()
+            .map(|socket| socket.value.as_path())
+    });
+    HerdrWorkerProvider::default()
+        .host(socket)
+        .map_err(|_| failed)
+}
+
+async fn recheck_local_seats<'a>(
+    source: Option<&str>,
+    node: &str,
+    selected: impl Iterator<Item = &'a Binding>,
+    changed: &'static str,
+) -> Result<(), &'static str> {
+    let source = source.ok_or("herdr-picker-create-window")?;
+    let configuration = crate::MemberConfiguration::for_pane(azami_plugin::TargetId(source.into()))
+        .map_err(|_| "herdr-picker-create-connect")?;
+    let host = picker_host(
+        &configuration
+            .resolve()
+            .map_err(|_| "herdr-picker-create-connect")?,
+    )?;
+    let seats = selected
+        .filter(|binding| binding.node == node)
+        .map(Binding::selected)
+        .collect::<Vec<_>>();
+    let deadline = Instant::now() + std::time::Duration::from_secs(2);
+    match azami_plugin_herdr::picker::selected_sessions_match(&host, &seats, deadline).await {
+        Ok(true) => Ok(()),
+        Ok(false) => Err(changed),
+        Err(PickerSnapshotError::DifferentHost) => Err("herdr-picker-herdr-mismatch"),
+        Err(PickerSnapshotError::Unavailable) => Err("herdr-picker-herdr-unavailable"),
     }
 }
 
@@ -721,34 +1268,19 @@ fn read_error(error: &azami_client::ClientError) -> &'static str {
     }
 }
 
-#[derive(Default, Deserialize)]
-struct Context {
-    focused_pane_id: Option<String>,
-    workspace_label: Option<String>,
-    tab_label: Option<String>,
-    workspace_cwd: Option<PathBuf>,
-    focused_pane_cwd: Option<PathBuf>,
-}
-
 pub(super) async fn run(language: Language, json: bool) -> Result<(), Failure> {
     if json || !io::stdin().is_terminal() || !io::stdout().is_terminal() {
         return Err(Failure::InvalidArguments);
     }
     let catalog = product_catalog(language).map_err(|_| Failure::InvalidArguments)?;
-    let context = env::var("HERDR_PLUGIN_CONTEXT_JSON")
-        .ok()
-        .and_then(|json| serde_json::from_str::<Context>(&json).ok())
-        .unwrap_or_default();
     let settings = public_settings();
     let client = super::configured_operator_client()
         .map_err(|error| operator_setup_message(error, settings.is_ok()));
     let mut popup = Popup::start(settings, client);
     popup.open_shortcuts = open_shortcuts();
     popup.language = language;
-    popup.source_pane = context
-        .focused_pane_id
-        .filter(|pane| !pane.trim().is_empty());
-    popup.directory = context.focused_pane_cwd.or(context.workspace_cwd);
+    popup.origin = PickerOrigin::capture();
+    popup.directory = popup.origin.directory().map(Path::to_path_buf);
     if let Some(directory) = &popup.directory {
         popup.draft.path = directory
             .join("formation.toml")
@@ -758,11 +1290,7 @@ pub(super) async fn run(language: Language, json: bool) -> Result<(), Failure> {
             popup.draft.path.clear();
         }
     }
-    popup.workspace = match (context.workspace_label, context.tab_label) {
-        (Some(workspace), Some(tab)) => Some(format!("{workspace} / {tab}")),
-        (workspace, tab) => workspace.or(tab),
-    };
-    popup.read_panes().await;
+    popup.read_panes();
     terminal::run(&mut popup, &catalog, language)
         .await
         .map_err(Failure::OutputFailed)

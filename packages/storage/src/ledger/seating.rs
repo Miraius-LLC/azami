@@ -56,6 +56,7 @@ pub(super) struct SeatingPreconditions<'a> {
     pub(super) actor: &'a SeatingActor,
     pub(super) intent_digest: Option<[u8; 32]>,
     pub(super) expected_revision: Option<&'a [usize]>,
+    pub(super) notice: Option<&'a super::FormationNotice>,
     pub(super) binding_is_current: Box<dyn FnMut(&SeatBinding) -> bool + Send + 'a>,
 }
 

@@ -23,6 +23,9 @@ use super::{ServerFixture, enrolled_team_create_fixture};
 pub(super) enum Scenario {
     Create(&'static str, Guide),
     ShortReview,
+    ReadGuards,
+    LegacyLanguage,
+    PendingLanguage,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -52,6 +55,45 @@ struct Popup {
 
 impl Popup {
     fn open(fixture: &ServerFixture, socket: &Path, language: &str) -> Self {
+        Self::open_at(fixture, socket, language, "lead-pane")
+    }
+
+    fn open_at(fixture: &ServerFixture, socket: &Path, language: &str, pane: &str) -> Self {
+        Self::open_for_pane(
+            fixture,
+            socket,
+            socket,
+            language,
+            std::env::var_os("PATH").unwrap_or_default(),
+            pane,
+        )
+    }
+
+    fn open_with_host(
+        fixture: &ServerFixture,
+        socket: &Path,
+        opening: &Path,
+        language: &str,
+        command_path: std::ffi::OsString,
+    ) -> Self {
+        Self::open_for_pane(
+            fixture,
+            socket,
+            opening,
+            language,
+            command_path,
+            "lead-pane",
+        )
+    }
+
+    fn open_for_pane(
+        fixture: &ServerFixture,
+        socket: &Path,
+        opening: &Path,
+        language: &str,
+        command_path: std::ffi::OsString,
+        pane: &str,
+    ) -> Self {
         let master = openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY).unwrap();
         fcntl_setfd(&master, FdFlags::CLOEXEC).unwrap();
         grantpt(&master).unwrap();
@@ -69,12 +111,15 @@ impl Popup {
             .env_remove("AZAMI_SERVER_URL")
             .env_remove(azami_config::CLIENT_TOKEN_ENV)
             .env("HERDR_PANE_ID", "not-the-launching-window")
-            .env("HERDR_SOCKET_PATH", socket.with_extension("unused"))
+            .env("HERDR_SOCKET_PATH", opening)
+            .env("PATH", command_path)
+            .env("XDG_RUNTIME_DIR", opening.parent().unwrap())
             .env(azami_config::WORKER_PROVIDER_SOCKET_ENV, socket)
             .env(
                 "HERDR_PLUGIN_CONTEXT_JSON",
                 serde_json::json!({
-                    "focused_pane_id": "lead-pane",
+                    "focused_pane_id": pane,
+                    "workspace_id": "work",
                     "focused_pane_cwd": fixture.directory.0,
                 })
                 .to_string(),
@@ -111,8 +156,11 @@ impl Popup {
                 tv_nsec: remaining.subsec_nanos().into(),
             };
             let mut fds = [PollFd::new(&self.terminal, PollFlags::IN)];
-            if poll(&mut fds, Some(&timeout)).unwrap() == 0 {
-                continue;
+            match poll(&mut fds, Some(&timeout)) {
+                Ok(0) | Err(rustix::io::Errno::INTR) => continue,
+                result => {
+                    result.unwrap();
+                }
             }
             let count = self.terminal.read(&mut buffer).unwrap_or_else(|error| {
                 panic!(
@@ -190,7 +238,7 @@ async fn capacity_stream(
     let storage = azami_storage::Storage::connect(&fixture.database_url)
         .await
         .unwrap();
-    let pending_guides = i64::from(guide == Guide::Downgrade);
+    let pending_guides = 2;
     assert_eq!(
         fixture_pending_notice_counts(&storage).await.unwrap(),
         (0, pending_guides)
@@ -249,7 +297,7 @@ pub(super) async fn exercise(
     (language, guide): (&str, Guide),
     worker: &ConnectedWorker,
     proxy: Option<&super::response_loss::Proxy>,
-    change_window: impl AsyncFnOnce(),
+    (change_window, change_addition_window): (impl AsyncFnOnce(), impl Fn(bool)),
 ) {
     let ja = language == "ja";
     let mut popup = Popup::open(fixture, socket, language);
@@ -341,7 +389,11 @@ pub(super) async fn exercise(
     }
     let success = tokio::task::block_in_place(|| popup.frame(created));
     assert!(
-        success.contains("azami skills show coordinator"),
+        success.contains(if ja {
+            "編成のメッセージが届いたか確認できていません"
+        } else {
+            "The formation Message delivery is unconfirmed."
+        }),
         "{success}"
     );
     let listed = teams().await;
@@ -361,29 +413,36 @@ pub(super) async fn exercise(
         tokio::task::block_in_place(|| popup.frame(created));
     }
     let pane = "lead-pane";
+    let japanese_copy = ja || guide == Guide::Supported;
     let mut deliveries = if guide == Guide::Supported {
         worker.subscribe_deliveries().await.unwrap()
     } else {
         capacity_stream(fixture, worker, guide, &listed[0].team_id).await
     };
-    if guide == Guide::Supported {
-        let offer = tokio::time::timeout(Duration::from_secs(4), deliveries.receive())
-            .await
-            .unwrap()
-            .unwrap()
-            .unwrap();
-        assert_eq!(offer.pane_id, pane);
-        assert_eq!(offer.run_id, listed[0].team_id);
-        assert_eq!(offer.member_id, "member-1");
-        assert_eq!(
-            offer.expected_session_id,
-            r#"["fixture","codex","lead-session"]"#
-        );
-        assert_eq!(
-            offer.message.coordinator_guide_team_name.as_deref(),
-            Some("")
-        );
+    let mut first = if guide == Guide::Supported {
+        collect_notices(&mut deliveries, &["lead-pane", "verify-pane"]).await
     } else {
+        collect_notices(&mut deliveries, &["lead-pane"]).await
+    };
+    let offer = first.remove("lead-pane").unwrap();
+    if let Some(welcome) = first.remove("verify-pane") {
+        assert_welcome(fixture, socket, &welcome, "verify", true).await;
+    }
+    assert_eq!(offer.pane_id, pane);
+    assert_eq!(offer.run_id, listed[0].team_id);
+    assert_eq!(offer.member_id, "member-1");
+    assert_eq!(
+        offer.expected_session_id,
+        r#"["fixture","codex","lead-session"]"#
+    );
+    assert!(
+        offer
+            .message
+            .message_id
+            .starts_with("message:formation-notice:")
+    );
+    assert!(offer.message.coordinator_guide_team_name.is_none());
+    if guide != Guide::Supported {
         let mut command = fixture.directory.azami();
         command
             .env("AZAMI_SERVER_URL", &fixture.origin)
@@ -438,12 +497,51 @@ pub(super) async fn exercise(
     let seat = &contexts[0]["result"]["member_overview"]["members"][0];
     assert_eq!(seat["role_id"], "lead");
     assert_eq!(seat["seat"]["pane_id"], pane);
-    let guide = from_coordinator(&["skills", "show", "coordinator"])
+    let mut seated = Popup::open(fixture, socket, language);
+    let expected = if ja { "チーム demo" } else { "Team demo" };
+    let frame = tokio::task::block_in_place(|| seated.frame(expected));
+    assert!(
+        frame.contains("demo  ·  lead") && frame.contains("lead desk"),
+        "{frame}"
+    );
+    assert!(
+        !frame.contains("node_id") && !frame.contains("lead-pane"),
+        "{frame}"
+    );
+    let posted = from_coordinator(&[
+        "message",
+        "read",
+        &offer.message.message_id,
+        "--team",
+        &listed[0].team_id,
+    ])
+    .await
+    .unwrap();
+    assert!(posted.status.success(), "{posted:?}");
+    let body = String::from_utf8(posted.stdout).unwrap();
+    assert_eq!(
+        body.contains("チーム「demo」を編成しました"),
+        japanese_copy,
+        "{body}"
+    );
+    assert_eq!(
+        status.communication_tag.as_deref(),
+        Some(if japanese_copy { "ja" } else { "en" })
+    );
+    assert!(
+        body.contains("lead desk") && body.contains("verify desk"),
+        "{body}"
+    );
+    assert!(
+        body.contains("azami skills show coordinator") && body.contains("azami task create"),
+        "{body}"
+    );
+    let skill = from_coordinator(&["skills", "show", "coordinator"])
         .await
         .unwrap();
-    assert!(guide.status.success(), "{guide:?}");
+    assert!(skill.status.success(), "{skill:?}");
     assert!(
-        String::from_utf8(guide.stdout)
+        String::from_utf8(skill.stdout)
             .unwrap()
             .contains("Coordinate an Azami Team")
     );
@@ -454,7 +552,298 @@ pub(super) async fn exercise(
             .join("home/.local/state/azami/herdr-picker")
             .exists()
     );
+    if !ja && guide == Guide::Supported {
+        let mut member = Popup::open_at(fixture, socket, language, "verify-pane");
+        let member_frame = tokio::task::block_in_place(|| member.frame("Team demo"));
+        assert!(member_frame.contains("verify desk"));
+        assert!(!member_frame.contains("Space select"), "{member_frame}");
+        member.press(b"\x1b[B nignored\r\rc");
+        let status = operator
+            .read_run_status(ReadRunStatusRequest {
+                run_id: listed[0].team_id.clone(),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(status.seated_roles, 2);
+
+        assert!(frame.contains("Space select"), "{frame}");
+        seated.press(b"\x1b[B\x1b[Bndocs\r\x1b[Bntest\r\r");
+        let mut review = tokio::task::block_in_place(|| seated.frame("Review seats to add"));
+        assert!(
+            review.contains("docs  →  docs desk") && review.contains("test  →  test desk"),
+            "{review}"
+        );
+        if !review.contains("チーム「demo」に席を追加しました") {
+            seated.press(b"\x1b[B");
+            review =
+                tokio::task::block_in_place(|| seated.frame("チーム「demo」に席を追加しました"));
+        }
+        assert!(
+            review.contains("チーム「demo」に席を追加しました"),
+            "{review}"
+        );
+        change_addition_window(true);
+        seated.press(b"c");
+        tokio::task::block_in_place(|| {
+            seated.frame("A selected window or the seating plan changed.")
+        });
+        let after_refusal = operator
+            .read_run_status(ReadRunStatusRequest {
+                run_id: listed[0].team_id.clone(),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(after_refusal.seated_roles, 2);
+        assert_eq!(after_refusal.ledger_sequence, status.ledger_sequence);
+        change_addition_window(false);
+        seated.press(b"r");
+        tokio::task::block_in_place(|| seated.frame("test desk  ·  Ready"));
+        seated.press(b"\x1b[Andocs\r\x1b[Bntest\r\r");
+        tokio::task::block_in_place(|| seated.frame("Review seats to add"));
+        seated.press(b"c");
+        tokio::task::block_in_place(|| seated.frame("Seats added."));
+        let mut added_seats =
+            collect_notices(&mut deliveries, &["lead-pane", "docs-pane", "test-pane"]).await;
+        let delta = added_seats.remove("lead-pane").unwrap();
+        for (pane, role) in [("docs-pane", "docs"), ("test-pane", "test")] {
+            assert_welcome(
+                fixture,
+                socket,
+                &added_seats.remove(pane).unwrap(),
+                role,
+                true,
+            )
+            .await;
+        }
+        assert!(
+            delta
+                .message
+                .message_id
+                .starts_with("message:formation-notice:")
+        );
+        assert_eq!(delta.pane_id, "lead-pane");
+        let published = from_coordinator(&[
+            "message",
+            "read",
+            &delta.message.message_id,
+            "--team",
+            &listed[0].team_id,
+        ])
+        .await
+        .unwrap();
+        assert!(published.status.success(), "{published:?}");
+        let delta = String::from_utf8(published.stdout).unwrap();
+        assert!(
+            delta.contains("チーム「demo」に席を追加しました"),
+            "{delta}"
+        );
+        assert!(
+            delta.contains("docs desk") && delta.contains("test desk"),
+            "{delta}"
+        );
+        assert!(
+            !delta.contains("lead desk") && !delta.contains("verify desk"),
+            "{delta}"
+        );
+        seated.press(b"rr");
+        assert!(
+            tokio::time::timeout(Duration::from_millis(1200), deliveries.receive())
+                .await
+                .is_err()
+        );
+        let status = operator
+            .read_run_status(ReadRunStatusRequest {
+                run_id: listed[0].team_id.clone(),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(status.seated_roles, 4);
+
+        let team = &listed[0].team_id;
+        let operator_args = [
+            "--lang",
+            "en",
+            "member",
+            "add",
+            "--operator",
+            "--team",
+            team,
+            "--command-id",
+            "operator-cli-add",
+            "--new-role",
+            "package@operator desk",
+        ];
+        let run_operator = async || {
+            let mut command = fixture.directory.azami();
+            command
+                .env("AZAMI_SERVER_URL", &fixture.origin)
+                .env(azami_config::CLIENT_TOKEN_ENV, super::OPERATOR)
+                .args(operator_args);
+            tokio::process::Command::from(command)
+                .output()
+                .await
+                .unwrap()
+        };
+        let added = run_operator().await;
+        assert!(added.status.success(), "{added:?}");
+        let mut added_seats =
+            collect_notices(&mut deliveries, &["lead-pane", "operator-pane"]).await;
+        let offer = added_seats.remove("lead-pane").unwrap();
+        assert_welcome(
+            fixture,
+            socket,
+            &added_seats.remove("operator-pane").unwrap(),
+            "package",
+            true,
+        )
+        .await;
+        assert_eq!(offer.pane_id, "lead-pane");
+        assert_eq!(offer.member_id, "member-1");
+        assert!(
+            offer
+                .message
+                .message_id
+                .starts_with("message:formation-notice:")
+        );
+        use sha2::{Digest as _, Sha256};
+        let binding = worker
+            .bind_delivery_session(azami_client::BindDeliverySessionRequest {
+                command_id: format!(
+                    "worker-bind:{}:{}:{}",
+                    offer.delivery_id,
+                    worker.generation(),
+                    offer.notice_attempt
+                ),
+                delivery_id: offer.delivery_id.clone(),
+                session_id: offer.expected_session_id.clone(),
+                native_session_id: Some("lead-session".into()),
+                token_digest: Sha256::digest(b"fixture-cli-add").to_vec(),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        let (_, body) = worker
+            .begin_delivery_input_with_body(
+                &offer.delivery_id,
+                &offer.expected_session_id,
+                &binding,
+                true,
+            )
+            .await
+            .unwrap();
+        let body = body.expect("the native route carries the recorded formation Message");
+        assert!(
+            body.contains("チーム「demo」に席を追加しました")
+                && body.contains("package")
+                && body.contains("operator desk"),
+            "{body}"
+        );
+        assert!(
+            !body.contains("verify desk") && !body.contains("test desk"),
+            "{body}"
+        );
+        assert!(run_operator().await.status.success());
+
+        let self_args = [
+            "--json",
+            "member",
+            "add",
+            "--team",
+            team,
+            "--command-id",
+            "coordinator-cli-add",
+            "--new-role",
+            "self@self desk",
+        ];
+        let added = from_coordinator(&self_args).await.unwrap();
+        assert!(added.status.success(), "{added:?}");
+        let result: serde_json::Value = serde_json::from_slice(&added.stdout).unwrap();
+        assert_eq!(result["result"]["added"][0]["role_id"], "self");
+        assert!(from_coordinator(&self_args).await.unwrap().status.success());
+        let mut added_seats = collect_notices(&mut deliveries, &["self-pane"]).await;
+        assert_welcome(
+            fixture,
+            socket,
+            &added_seats.remove("self-pane").unwrap(),
+            "self",
+            true,
+        )
+        .await;
+        assert!(
+            tokio::time::timeout(Duration::from_millis(1200), deliveries.receive())
+                .await
+                .is_err()
+        );
+        let status = operator
+            .read_run_status(ReadRunStatusRequest {
+                run_id: team.clone(),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(status.seated_roles, 6);
+    }
     println!("review {language}: {reviewed}\ncreated {language}: {success}");
+}
+
+async fn collect_notices(
+    deliveries: &mut DeliverySubscription,
+    panes: &[&str],
+) -> std::collections::HashMap<String, azami_client::Delivery> {
+    let mut notices = std::collections::HashMap::new();
+    for _ in panes {
+        let notice = tokio::time::timeout(Duration::from_secs(4), deliveries.receive())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert!(
+            notice
+                .message
+                .message_id
+                .starts_with("message:formation-notice:")
+        );
+        assert!(panes.contains(&notice.pane_id.as_str()), "{notice:?}");
+        assert!(notices.insert(notice.pane_id.clone(), notice).is_none());
+    }
+    notices
+}
+
+async fn assert_welcome(
+    fixture: &ServerFixture,
+    socket: &Path,
+    notice: &azami_client::Delivery,
+    role: &str,
+    japanese: bool,
+) {
+    let mut command = fixture.directory.azami();
+    command
+        .env("HERDR_PANE_ID", &notice.pane_id)
+        .env(azami_config::WORKER_PROVIDER_SOCKET_ENV, socket)
+        .args([
+            "--lang",
+            "en",
+            "message",
+            "read",
+            &notice.message.message_id,
+            "--team",
+            &notice.run_id,
+        ]);
+    let output = tokio::process::Command::from(command)
+        .output()
+        .await
+        .unwrap();
+    assert!(output.status.success(), "{}: {output:?}", notice.pane_id);
+    let body = String::from_utf8(output.stdout).unwrap();
+    let expected = if japanese {
+        format!("azami: チーム「demo」に入りました。あなたは {role} です。")
+    } else {
+        format!("azami: You joined Team demo. Your role is {role}.")
+    };
+    assert!(body.contains(&expected), "{body}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -575,4 +964,380 @@ pub(super) async fn exercise_short(fixture: &ServerFixture, socket: &Path, opera
             assert_eq!(status.vacant_role_ids, ["verify"]);
         }
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn picker_refuses_mixed_observations_and_can_close_while_git_waits() {
+    enrolled_team_create_fixture(
+        ServerFixture::new("picker-read-guards"),
+        Some(Scenario::ReadGuards),
+    )
+    .await;
+}
+
+pub(super) async fn exercise_read_guards(
+    fixture: &ServerFixture,
+    socket: &Path,
+    operator: &Client,
+    change_local_session: impl Fn(bool),
+) {
+    let foreign = socket.with_extension("foreign");
+    let _other_socket = tokio::net::UnixListener::bind(&foreign).unwrap();
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let mut wrong = Popup::open_with_host(fixture, socket, &foreign, "en", path.clone());
+    let frame = tokio::task::block_in_place(|| wrong.frame("different Herdr session"));
+    assert!(
+        !frame.contains("lead desk") && !frame.contains("No pane observations"),
+        "{frame}"
+    );
+    drop(wrong);
+
+    let runtime = foreign.parent().unwrap();
+    let receipt = azami_worker::hook_receipts::socket_path_for_runtime(Some(runtime)).unwrap();
+    let listener = azami_worker::hook_receipts::Listener::bind(&receipt).unwrap();
+    listener.publish_provider_socket(&foreign).unwrap();
+    let mut conflicting = Popup::open(fixture, socket, "en");
+    tokio::task::block_in_place(|| conflicting.frame("different Herdr session"));
+    drop(conflicting);
+    drop(listener);
+
+    let mut changing = Popup::open(fixture, socket, "en");
+    let frame = tokio::task::block_in_place(|| changing.frame("Session changed (R refresh)"));
+    assert!(frame.contains("verify desk"), "{frame}");
+    changing.press(b"ndemo\r\x1b[C\x1b[B\x1b[D\r");
+    let review = tokio::task::block_in_place(|| changing.frame("Review initial seating"));
+    assert!(review.contains("verify — Unseated"), "{review}");
+    assert!(!review.contains("verify  →  verify desk"), "{review}");
+    assert!(
+        operator
+            .list_active_teams(ListActiveTeamsRequest::default())
+            .await
+            .unwrap()
+            .teams
+            .is_empty()
+    );
+    change_local_session(false);
+    changing.press(b"\x1b");
+    tokio::task::block_in_place(|| changing.frame("Session changed (R refresh)"));
+    changing.press(b"r");
+    tokio::task::block_in_place(|| changing.frame("verify desk  ·  Ready"));
+    changing.press(b"\x1b[D\r");
+    let review = tokio::task::block_in_place(|| changing.frame("Review initial seating"));
+    assert!(review.contains("verify  →  verify desk"), "{review}");
+    // Change only the local session. The Server still accepts the old view.
+    change_local_session(true);
+    changing.press(b"c");
+    tokio::task::block_in_place(|| changing.frame("A selected window changed or is occupied."));
+    assert!(
+        operator
+            .list_active_teams(ListActiveTeamsRequest::default())
+            .await
+            .unwrap()
+            .teams
+            .is_empty()
+    );
+    drop(changing);
+
+    use std::os::unix::fs::PermissionsExt as _;
+    let stub = fixture.directory.0.join("slow-git");
+    std::fs::create_dir(&stub).unwrap();
+    std::fs::write(
+        stub.join("git"),
+        "#!/bin/sh\n: > \"$0.started\"\nexec /bin/sleep 15\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(stub.join("git"), std::fs::Permissions::from_mode(0o700)).unwrap();
+    let git_started = stub.join("git.started");
+    let path =
+        std::env::join_paths(std::iter::once(stub).chain(std::env::split_paths(&path))).unwrap();
+    let mut slow = Popup::open_with_host(fixture, socket, socket, "en", path.clone());
+    tokio::task::block_in_place(|| slow.frame("Reading windows"));
+    tokio::time::timeout(Duration::from_secs(1), async {
+        while !git_started.exists() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("Git is running before Escape");
+    slow.press(b"\t");
+    tokio::task::block_in_place(|| slow.frame("[Teams]"));
+    slow.press(b"\x1b");
+    tokio::time::timeout(Duration::from_secs(1), async {
+        loop {
+            if let Some(status) = slow.child.try_wait().unwrap() {
+                assert!(status.success(), "{status}");
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("Escape closes Picker while Git is still outstanding");
+
+    let started = Instant::now();
+    let mut timeout = Popup::open_with_host(fixture, socket, socket, "en", path);
+    let shown = tokio::task::block_in_place(|| timeout.frame("Could not verify some repositories"));
+    assert!(
+        started.elapsed() < Duration::from_secs(4),
+        "one timeout for the whole list"
+    );
+    assert!(!shown.contains("verify desk"), "{shown}");
+    timeout.press(b"l");
+    let shown = tokio::task::block_in_place(|| timeout.frame("Repository unverified"));
+    assert!(shown.contains("verify desk"), "{shown}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn picker_formation_messages_use_the_actor_language_for_an_untagged_team() {
+    enrolled_team_create_fixture(
+        ServerFixture::new("picker-legacy-language"),
+        Some(Scenario::LegacyLanguage),
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn picker_sends_only_the_localized_first_turn_to_a_pending_window() {
+    enrolled_team_create_fixture(
+        ServerFixture::new("picker-pending-language"),
+        Some(Scenario::PendingLanguage),
+    )
+    .await;
+}
+
+pub(super) async fn exercise_pending_language(
+    fixture: &ServerFixture,
+    socket: &Path,
+    operator: &Client,
+    worker: &ConnectedWorker,
+) {
+    use azami_formation::{Run, RunId, RunTransition};
+    use azami_plugin::{TargetId, WorkerHost as _};
+
+    let target = TargetId("verify-pane".into());
+    let host = azami_plugin_herdr::HerdrWorkerProvider::default()
+        .host(Some(socket))
+        .unwrap();
+    let window = host.window_id_at(&target).await.unwrap().unwrap();
+    let observed = |session: Option<&str>| {
+        WorkerObservationReport::Snapshot(Box::new(ObservationSnapshot {
+            panes: vec![
+                ObservedPane {
+                    pane_id: "lead-pane".into(),
+                    label: Some("lead desk".into()),
+                    session: ObservedSession {
+                        session_id: r#"["fixture","codex","lead-session"]"#.into(),
+                        ..Default::default()
+                    }
+                    .into(),
+                    ..Default::default()
+                },
+                ObservedPane {
+                    pane_id: target.0.clone(),
+                    label: Some("verify desk".into()),
+                    window_id: Some(window.clone()),
+                    session: session
+                        .map(|id| ObservedSession {
+                            session_id: id.into(),
+                            ..Default::default()
+                        })
+                        .into(),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        }))
+    };
+    let mut deliveries = worker.subscribe_deliveries().await.unwrap();
+    worker.report_observations(2, observed(None)).await.unwrap();
+    let mut popup = Popup::open(fixture, socket, "en");
+    tokio::task::block_in_place(|| popup.frame("verify desk"));
+    popup.press(b"ndemo\r\x1b[C\x1b[B\x1b[D\r");
+    let reviewed = tokio::task::block_in_place(|| popup.frame("Review initial seating"));
+    assert!(reviewed.contains("verify  →  verify desk"), "{reviewed}");
+    popup.press(b"c");
+    tokio::task::block_in_place(|| popup.frame("Team created"));
+    let notice = tokio::time::timeout(Duration::from_secs(4), deliveries.receive())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        notice.action.as_known(),
+        Some(azami_client::DeliveryAction::SeatingNotice)
+    );
+    assert_eq!(notice.pane_id, "verify-pane");
+    assert_eq!(notice.window_id.as_deref(), Some(window.as_str()));
+    assert!(notice.message.as_option().is_none());
+    assert_eq!(
+        notice.seating_notice.body.as_deref(),
+        Some(
+            "azami: チーム「demo」に入りました。あなたは verify です。司令塔は lead です。仕事は司令塔から届きます。返事は要りません。届くまで待ってください。"
+        )
+    );
+
+    let run_id = RunId(notice.run_id);
+    let status = operator
+        .read_run_status(ReadRunStatusRequest {
+            run_id: run_id.0.clone(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(status.communication_tag.as_deref(), Some("ja"));
+    assert_eq!(status.seated_roles, 2);
+    let storage = azami_storage::Storage::connect(&fixture.database_url)
+        .await
+        .unwrap();
+    let check_notices = async || {
+        let events = storage
+            .read_run_events(&run_id)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|row| row.entry.event)
+            .collect::<Vec<_>>();
+        assert_eq!(
+            events
+                .iter()
+                .filter(|event| matches!(
+                    event.transition,
+                    RunTransition::RecordOperatorMessage { .. }
+                ))
+                .count(),
+            1,
+            "only the coordinator receives a stored Message"
+        );
+        Run::replay(&events).unwrap()
+    };
+    assert!(
+        check_notices()
+            .await
+            .seat_binding(&azami_formation::MemberId("member-2".into()))
+            .unwrap()
+            .awaiting_session()
+    );
+    worker
+        .report_observations(3, observed(Some(r#"["fixture","codex","first-turn"]"#)))
+        .await
+        .unwrap();
+    assert!(
+        !check_notices()
+            .await
+            .seat_binding(&azami_formation::MemberId("member-2".into()))
+            .unwrap()
+            .awaiting_session()
+    );
+    assert!(
+        tokio::time::timeout(Duration::from_millis(100), deliveries.receive())
+            .await
+            .is_err()
+    );
+}
+
+pub(super) async fn exercise_legacy_language(
+    fixture: &ServerFixture,
+    socket: &Path,
+    operator: &Client,
+    worker: &ConnectedWorker,
+) {
+    use azami_client::{SeatAdd, SeatTarget, StartRunRequest};
+    let cli = fixture.worker_client();
+    let formation = std::fs::read_to_string(fixture.directory.0.join("formation.toml")).unwrap();
+    let source = azami_cli::enrolled_create_source(
+        ("lead-pane", r#"["fixture","codex","lead-session"]"#),
+        &("demo", &formation, [("lead", "member-1", "lead desk")]),
+    )
+    .unwrap();
+    let view = azami_cli::read_enrolled_panes(&cli, &source).await.unwrap();
+    let lead = view
+        .panes
+        .iter()
+        .find(|entry| {
+            entry
+                .pane
+                .as_option()
+                .is_some_and(|pane| pane.pane_id == "lead-pane")
+        })
+        .unwrap();
+    let team = cli
+        .start_run(StartRunRequest {
+            command_id: "legacy-language-fixture".into(),
+            team_name: "demo".into(),
+            formation_toml: formation,
+            worker_create: source.into(),
+            initial_seats: vec![SeatAdd {
+                role_id: "lead".into(),
+                member_id: "member-1".into(),
+                target: SeatTarget {
+                    node_id: lead.node_id.clone(),
+                    pane_id: "lead-pane".into(),
+                    session_id: r#"["fixture","codex","lead-session"]"#.into(),
+                    binding_revision: lead.binding_revision.clone().unwrap(),
+                    ..Default::default()
+                }
+                .into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let status = operator
+        .read_run_status(ReadRunStatusRequest {
+            run_id: team.run_id.clone(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert!(status.communication_tag.is_none());
+
+    let mut deliveries = worker.subscribe_deliveries().await.unwrap();
+    let mut command = fixture.directory.azami();
+    command
+        .env("AZAMI_SERVER_URL", &fixture.origin)
+        .env(azami_config::CLIENT_TOKEN_ENV, super::OPERATOR)
+        .args([
+            "--lang",
+            "en",
+            "member",
+            "add",
+            "--operator",
+            "--team",
+            &team.run_id,
+            "--add",
+            "verify@verify desk",
+        ]);
+    let added = tokio::process::Command::from(command)
+        .output()
+        .await
+        .unwrap();
+    assert!(added.status.success(), "{added:?}");
+    let mut notices = collect_notices(&mut deliveries, &["lead-pane", "verify-pane"]).await;
+    let welcome = notices.remove("verify-pane").unwrap();
+    assert_welcome(fixture, socket, &welcome, "verify", false).await;
+    let lead = notices.remove("lead-pane").unwrap();
+    let mut command = fixture.directory.azami();
+    command
+        .env("HERDR_PANE_ID", "lead-pane")
+        .env(azami_config::WORKER_PROVIDER_SOCKET_ENV, socket)
+        .args([
+            "--lang",
+            "en",
+            "message",
+            "read",
+            &lead.message.message_id,
+            "--team",
+            &team.run_id,
+        ]);
+    let output = tokio::process::Command::from(command)
+        .output()
+        .await
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert!(
+        String::from_utf8(output.stdout)
+            .unwrap()
+            .contains("Seats added to Team \"demo\".")
+    );
 }

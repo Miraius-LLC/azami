@@ -4796,8 +4796,20 @@ mod worker_connection {
             "version = 1\nid = 'team'\ncoordinator = 'lead'\n[[roles]]\nid = 'lead'\n[[roles]]\nid = 'verify'\n"
                 .to_owned();
         let test_pending_seats = popup.is_none();
+        let localized_pending = matches!(popup, Some(picker::Scenario::PendingLanguage));
         if test_pending_seats {
             formation.push_str("[[roles]]\nid = 'observe'\n");
+        }
+        if localized_pending
+            || matches!(
+                popup,
+                Some(picker::Scenario::Create("en", picker::Guide::Supported))
+            )
+        {
+            fixture.directory.write(
+                ".azami.toml",
+                "version = 1\n[language]\ncommunication = 'ja'\n",
+            );
         }
         fixture.directory.write("formation.toml", &formation);
         let server = fixture.start().await;
@@ -4838,6 +4850,11 @@ mod worker_connection {
             } else {
                 client
             };
+            let client = if localized_pending {
+                client.with_direct_delivery().with_seating_notices()
+            } else {
+                client
+            };
             client.connect_input_worker(report(), true).await
         } else {
             worker_client.connect_observing_worker(report()).await
@@ -4848,6 +4865,7 @@ mod worker_connection {
         } else {
             None
         };
+        let picker_case = popup.is_some();
         let report_panes = |sequence, verification_session: Option<&'static str>, duplicate| {
             let worker = &worker;
             async move {
@@ -4857,6 +4875,14 @@ mod worker_connection {
                 ]
                 .into_iter()
                 .chain(test_pending_seats.then_some(("observe-pane", "observer desk", None)))
+                .chain(picker_case.then_some(("docs-pane", "docs desk", Some("docs-session"))))
+                .chain(picker_case.then_some(("test-pane", "test desk", Some("test-session"))))
+                .chain(picker_case.then_some((
+                    "operator-pane",
+                    "operator desk",
+                    Some("operator-session"),
+                )))
+                .chain(picker_case.then_some(("self-pane", "self desk", Some("self-session"))))
                 .chain(bool::then_some(
                     duplicate,
                     ("other-pane", "observer desk", None),
@@ -4915,9 +4941,31 @@ mod worker_connection {
         } else {
             None
         };
+        if popup.is_some() {
+            assert!(
+                std::process::Command::new("git")
+                    .args(["init", "--quiet"])
+                    .current_dir(&fixture.directory.0)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        }
+        let cwd = fixture.directory.0.clone();
+        let verify_changed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(matches!(
+            popup,
+            Some(picker::Scenario::ReadGuards)
+        )));
+        let herdr_verify_changed = verify_changed.clone();
+        let addition_window_changed =
+            std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let herdr_addition_window_changed = addition_window_changed.clone();
         let herdr = tokio::spawn(async move {
             loop {
                 let (stream, _) = listener.accept().await.unwrap();
+                let cwd = cwd.clone();
+                let verify_changed = herdr_verify_changed.clone();
+                let addition_window_changed = herdr_addition_window_changed.clone();
                 tokio::spawn(async move {
                     let mut stream = BufReader::new(stream);
                     let mut request = String::new();
@@ -4925,12 +4973,39 @@ mod worker_connection {
                     let frame: serde_json::Value = serde_json::from_str(&request).unwrap();
                     assert_ne!(frame["method"], "agent.prompt");
                     let reply = if request.contains("events.subscribe") {
-                        r#"{"id":"observations","result":{"type":"subscription_started"}}"#
+                        serde_json::json!({"id":"observations","result":{"type":"subscription_started"}})
+                    } else if frame["method"] == "pane.process_info" {
+                        serde_json::json!({"id":frame["id"],"result":{"type":"pane_process_info","process_info":{
+                            "pane_id": "verify-pane", "foreground_processes": []
+                        }}})
                     } else {
                         assert!(request.contains("session.snapshot"), "{request}");
-                        r#"{"id":"snapshot","result":{"type":"session_snapshot","snapshot":{"panes":[{"pane_id":"lead-pane","agent_session":{"source":"fixture","agent":"codex","kind":"id","value":"lead-session"}}]}}}"#
+                        serde_json::json!({"id":"snapshot","result":{"type":"session_snapshot","snapshot":{
+                            "workspaces":[{"workspace_id":"work","number":1,"label":"Work"}],
+                            "tabs":[{"tab_id":"team","workspace_id":"work","number":1,"label":"Team"}],
+                            "panes":[
+                                {"pane_id":"lead-pane","workspace_id":"work","tab_id":"team","label":"lead desk","cwd":cwd,"agent_status":"idle","agent_session":{"source":"fixture","agent":"codex","kind":"id","value":"lead-session"}},
+                                {"pane_id":"verify-pane","workspace_id":"work","tab_id":"team","label":"verify desk","cwd":cwd,"agent_status":"working","terminal_id":"fixture-verify-terminal","agent_session":if localized_pending {
+                                    serde_json::Value::Null
+                                } else { serde_json::json!({
+                                    "source":"fixture","agent":"codex","kind":"id",
+                                    "value":if verify_changed.load(std::sync::atomic::Ordering::Relaxed) { "replacement-session" } else { "verify-session" }
+                                }) }},
+                                {"pane_id":"docs-pane","workspace_id":"work","tab_id":"team","label":"docs desk","cwd":cwd,"agent_status":"idle","agent_session":{"source":"fixture","agent":"codex","kind":"id","value":"docs-session"}},
+                                {"pane_id":"test-pane","workspace_id":"work","tab_id":"team","label":"test desk","cwd":cwd,"agent_status":"blocked","agent_session":{
+                                    "source":"fixture","agent":"codex","kind":"id",
+                                    "value":if addition_window_changed.load(std::sync::atomic::Ordering::Relaxed) { "replacement-test-session" } else { "test-session" }
+                                }},
+                                {"pane_id":"operator-pane","workspace_id":"work","tab_id":"team","label":"operator desk","cwd":cwd,"agent_status":"idle","agent_session":{"source":"fixture","agent":"codex","kind":"id","value":"operator-session"}},
+                                {"pane_id":"self-pane","workspace_id":"work","tab_id":"team","label":"self desk","cwd":cwd,"agent_status":"idle","agent_session":{"source":"fixture","agent":"codex","kind":"id","value":"self-session"}}
+                            ]
+                        }}})
                     };
-                    stream.get_mut().write_all(reply.as_bytes()).await.unwrap();
+                    stream
+                        .get_mut()
+                        .write_all(reply.to_string().as_bytes())
+                        .await
+                        .unwrap();
                     stream.get_mut().write_all(b"\n").await.unwrap();
                     if frame["method"] == "events.subscribe" {
                         let _ = stream.read_line(&mut request).await;
@@ -4948,14 +5023,33 @@ mod worker_connection {
                         (language, guide),
                         &worker,
                         proxy.as_ref(),
-                        || async {
-                            report_panes(2, Some("replacement-session"), false).await;
-                        },
+                        (
+                            || async {
+                                verify_changed.store(true, std::sync::atomic::Ordering::Relaxed);
+                                report_panes(2, Some("replacement-session"), false).await;
+                            },
+                            |changed| {
+                                addition_window_changed
+                                    .store(changed, std::sync::atomic::Ordering::Relaxed)
+                            },
+                        ),
                     )
                     .await;
                 }
                 picker::Scenario::ShortReview => {
                     picker::exercise_short(&fixture, &socket, &operator).await;
+                }
+                picker::Scenario::LegacyLanguage => {
+                    picker::exercise_legacy_language(&fixture, &socket, &operator, &worker).await;
+                }
+                picker::Scenario::PendingLanguage => {
+                    picker::exercise_pending_language(&fixture, &socket, &operator, &worker).await;
+                }
+                picker::Scenario::ReadGuards => {
+                    picker::exercise_read_guards(&fixture, &socket, &operator, |changed| {
+                        verify_changed.store(changed, std::sync::atomic::Ordering::Relaxed);
+                    })
+                    .await;
                 }
             }
             herdr.abort();
@@ -5360,7 +5454,25 @@ mod worker_connection {
         let active = String::from_utf8(active.stdout).unwrap();
         assert!(active.contains(r#""ended":false"#), "{active}");
         assert!(active.contains(r#""seated_roles":2"#), "{active}");
-        assert!(active.contains(r#""ledger_sequence":3"#), "{active}");
+        assert!(active.contains(r#""ledger_sequence":7"#), "{active}");
+        let storage = azami_storage::Storage::connect(&fixture.database_url)
+            .await
+            .unwrap();
+        let history = storage
+            .read_run_events(&azami_formation::RunId(run.into()))
+            .await
+            .unwrap();
+        assert_eq!(
+            history
+                .iter()
+                .filter(|row| matches!(
+                    row.entry.event.transition,
+                    azami_formation::RunTransition::RecordOperatorMessage { .. }
+                ))
+                .count(),
+            2,
+            "the same seating commits a Message for each verified seat"
+        );
 
         #[cfg(unix)]
         {
@@ -6403,9 +6515,9 @@ mod worker_connection {
             let panes = ["work-a", "work-b"]
                 .into_iter()
                 .map(|name| azami_plugin::PaneObservation {
-                    window_id: None,
                     target: azami_plugin::TargetId(format!("{name}-pane")),
                     label: Some(name.into()),
+                    window_id: None,
                     session: Some(azami_plugin::SessionObservation {
                         id: Self::session(name),
                         agent_label: Some("claude".into()),
@@ -6495,7 +6607,8 @@ mod worker_connection {
         let notices: Vec<_> = before
             .iter()
             .filter_map(|row| match &row.entry.event.transition {
-                RunTransition::RegisterCancellationNotice { delivery, .. } => Some(delivery),
+                RunTransition::RegisterCancellationNotice { delivery, .. }
+                | RunTransition::RegisterMessageNotice { delivery, .. } => Some(delivery),
                 _ => None,
             })
             .collect();
@@ -6772,27 +6885,56 @@ mod worker_connection {
                 assert!(output.status.success(), "{args:?}: {output:?}");
                 serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap()
             };
-        let start = invoke(
-            "lead-pane",
-            &[
-                "team",
-                "create",
-                "member-cli",
-                "--operator",
-                "--formation",
-                "formation.toml",
-                "--command-id",
-                "member-cli",
-                "--seat",
-                "lead=leader@lead",
-                "--seat",
-                "review=reviewer@review",
-            ],
-            None,
+        // Seed the Teams for the unrelated Task and Message tests through the
+        // existing RPC. The Picker and CLI create tests cover the new notice.
+        let seed = async |command: &str, seats: [(&str, &str, &str); 2]| {
+            let view = operator
+                .read_picker_view(azami_client::ReadPickerViewRequest::default())
+                .await
+                .unwrap();
+            let initial_seats = seats
+                .into_iter()
+                .map(|(role, member, label)| {
+                    let (entry, pane) = view
+                        .panes
+                        .iter()
+                        .filter_map(|entry| {
+                            let pane = entry.pane.as_option()?;
+                            (pane.label.as_deref() == Some(label)).then_some((entry, pane))
+                        })
+                        .next()
+                        .unwrap();
+                    azami_client::SeatAdd {
+                        role_id: role.into(),
+                        member_id: member.into(),
+                        target: azami_client::SeatTarget {
+                            node_id: entry.node_id.clone(),
+                            pane_id: pane.pane_id.clone(),
+                            session_id: pane.session.as_option().unwrap().session_id.clone(),
+                            binding_revision: entry.binding_revision.clone().unwrap(),
+                            ..Default::default()
+                        }
+                        .into(),
+                        ..Default::default()
+                    }
+                })
+                .collect();
+            operator
+                .start_run(azami_client::StartRunRequest {
+                    command_id: command.into(),
+                    team_name: command.into(),
+                    formation_toml: definition.clone(),
+                    initial_seats,
+                    ..Default::default()
+                })
+                .await
+                .unwrap()
+        };
+        seed(
+            "member-cli",
+            [("lead", "leader", "lead"), ("review", "reviewer", "review")],
         )
-        .await
-        .unwrap();
-        assert!(start.status.success(), "{start:?}");
+        .await;
         let run = "run:member-cli";
         if addition == Addition::Messages {
             let args = ["member", "list", "--team", run];
@@ -6908,27 +7050,14 @@ mod worker_connection {
                 .await
                 .unwrap();
             let target = "run:message-target";
-            let started = invoke(
-                "work-a-pane",
-                &[
-                    "team",
-                    "create",
-                    "message-target",
-                    "--operator",
-                    "--formation",
-                    "formation.toml",
-                    "--command-id",
-                    "message-target",
-                    "--seat",
-                    "lead=target-lead@work-a",
-                    "--seat",
-                    "review=target-reviewer@work-b",
+            seed(
+                "message-target",
+                [
+                    ("lead", "target-lead", "work-a"),
+                    ("review", "target-reviewer", "work-b"),
                 ],
-                None,
             )
-            .await
-            .unwrap();
-            assert!(started.status.success(), "{started:?}");
+            .await;
             for (format, guidance, same_team) in [
                 (
                     &["--json"][..],
@@ -10190,11 +10319,23 @@ mod worker_connection {
         *assign_input.last_mut().unwrap() = "assign-input-fixture";
         let assigned = invoke("lead-pane", &assign_input, None).await.unwrap();
         assert!(assigned.status.success(), "{assigned:?}");
-        let offer = timeout(Duration::from_secs(2), offers.receive())
-            .await
-            .unwrap()
-            .unwrap()
-            .unwrap();
+        let is_formation_notice = |offer: &azami_client::Delivery| {
+            offer.purpose.as_known() == Some(azami_client::DeliveryPurpose::TeamMessage)
+                && offer
+                    .delivery_id
+                    .starts_with("delivery:message:formation-notice:")
+        };
+        let offer = timeout(Duration::from_secs(2), async {
+            loop {
+                let offer = offers.receive().await.unwrap().unwrap();
+                // Reconnecting can offer an outstanding seating Message alongside the Task.
+                if !is_formation_notice(&offer) {
+                    break offer;
+                }
+            }
+        })
+        .await
+        .unwrap();
         let delivery = offer.delivery_id.as_str();
         assert_eq!(delivery, "delivery:assign-input-fixture");
 
@@ -10571,7 +10712,9 @@ mod worker_connection {
             loop {
                 let offer = offers.receive().await.unwrap().unwrap();
                 // The earlier cancellation notice is independent of this Task's offer.
-                if offer.delivery_id != "delivery:cancel:cancel-input-fixture" {
+                if !is_formation_notice(&offer)
+                    && offer.delivery_id != "delivery:cancel:cancel-input-fixture"
+                {
                     break offer;
                 }
             }

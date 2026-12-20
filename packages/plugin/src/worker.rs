@@ -258,6 +258,22 @@ pub trait WorkerHost: Send + Sync {
         };
         Box::pin(std::future::ready(outcome))
     }
+
+    /// Whether the host can start a fresh conversation with a seating notice.
+    fn supports_seating_notice(&self) -> bool {
+        false
+    }
+
+    /// Inspect a fresh window immediately before submitting the fixed seating notice once.
+    fn submit_seating_notice<'a>(
+        &'a self,
+        _target: &'a TargetId,
+        _window_id: &'a str,
+        _notice: &'a str,
+        _deadline: Instant,
+    ) -> HostFuture<'a, SubmissionOutcome> {
+        Box::pin(std::future::ready(SubmissionOutcome::Unavailable))
+    }
 }
 
 impl<T: WorkerHost + ?Sized> WorkerHost for std::sync::Arc<T> {
@@ -375,6 +391,20 @@ impl<T: WorkerHost + ?Sized> WorkerHost for std::sync::Arc<T> {
         expected_window_id: &'a str,
     ) -> HostFuture<'a, SubmissionOutcome> {
         (**self).submit_to_window(submission, expected_window_id)
+    }
+
+    fn supports_seating_notice(&self) -> bool {
+        (**self).supports_seating_notice()
+    }
+
+    fn submit_seating_notice<'a>(
+        &'a self,
+        target: &'a TargetId,
+        window_id: &'a str,
+        notice: &'a str,
+        deadline: Instant,
+    ) -> HostFuture<'a, SubmissionOutcome> {
+        (**self).submit_seating_notice(target, window_id, notice, deadline)
     }
 }
 

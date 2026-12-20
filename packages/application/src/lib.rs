@@ -44,6 +44,7 @@ pub enum LoadRunError {
 /// Run lifecycle operations backed by the deployment's ledger.
 pub struct RunLifecycle {
     storage: Arc<Storage>,
+    formation_notice: Option<Arc<azami_storage::FormationNotice>>,
 }
 
 pub use azami_storage::SeatingCommand;
@@ -86,7 +87,32 @@ pub struct InitialSeating {
 impl RunLifecycle {
     #[must_use]
     pub fn new(storage: Arc<Storage>) -> Self {
-        Self { storage }
+        Self {
+            storage,
+            formation_notice: None,
+        }
+    }
+
+    /// Configure a renderer for this request's committed seating snapshot.
+    #[must_use]
+    pub fn with_formation_notice(&self, render: Arc<azami_storage::FormationNotice>) -> Self {
+        Self {
+            storage: Arc::clone(&self.storage),
+            formation_notice: Some(render),
+        }
+    }
+
+    /// Read the coordinator's notice for an already authorized seating result.
+    pub async fn coordinator_formation_notice_status(
+        &self,
+        command: &str,
+        committed: &Run,
+    ) -> String {
+        let Some(member) = committed.occupant(&committed.start_facts().definition.coordinator)
+        else {
+            return "not_registered".into();
+        };
+        self.storage.formation_notice_status(command, member).await
     }
 
     /// Commit the named initial seating from an enrolled Worker.
@@ -118,7 +144,14 @@ impl RunLifecycle {
             initial.seats.into_iter().map(RunTransition::ChangeSeat),
         );
         self.storage
-            .append_enrolled_create(&entries, command.actor, credential.0, credential.1, confirm)
+            .append_enrolled_create(
+                &entries,
+                command.actor,
+                credential.0,
+                credential.1,
+                confirm,
+                self.formation_notice.as_deref(),
+            )
             .await
     }
 
@@ -448,12 +481,13 @@ impl RunLifecycle {
         let mut entries = azami_storage::seating_entries(command, header, changes);
         entries[0].actor.expected_placement_event = placement_event.map(str::to_owned);
         self.storage
-            .append_seating_command_with_intent(
+            .append_seating_with_notice(
                 &entries,
                 command.actor,
                 expected_revision,
                 intent_digest,
                 binding_is_current,
+                self.formation_notice.as_deref(),
             )
             .await
     }

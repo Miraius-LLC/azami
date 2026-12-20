@@ -298,7 +298,7 @@ describe non-interactive setup and provider selection.
 ## Herdr Formation picker
 
 The [Herdr Formation picker design](../../openspec/changes/add-herdr-formation-picker/design.md)
-uses one centered popup. Picker prepares initial seating from the server's
+uses a Herdr overlay. Picker prepares initial seating from the server's
 Worker observations. Teams and Settings show authorized Team data and
 effective public configuration. The checkout manifest is under
 `plugins/herdr/popup`. A release includes this manifest for setup.
@@ -307,7 +307,7 @@ Select the Herdr plugin in `azami setup`, or use Herdr's
 
 With the manifest linked in a development Herdr session, use
 `herdr plugin action invoke azami.open`. Tab and Shift+Tab switch views.
-Escape backs out of editing and review or closes the popup. An optional
+Escape backs out of editing and review or closes the overlay. An optional
 shortcut can bind the `azami.open` plugin action to any unused Herdr key.
 
 The picker is for human operation. Teams can read using the saved
@@ -322,7 +322,11 @@ The picker relies on that rule for the origin of keystrokes.
 ### Create a Team from Picker
 
 Open Picker from a vacant agent window on a machine with an active Worker
-enrollment. Picker uses that window for the coordinator. If the invoking
+enrollment. Picker uses that window for the coordinator. The default list
+shows windows in the same workspace and repository, including linked
+worktrees, in tab order. Press L to cycle through other locations and R
+to refresh activity and available seats. Opening from a seated window
+shows its Team name and Role. If the invoking
 directory has a valid `formation.toml`, Picker loads it. Press F to choose
 another [Formation TOML](../formation-file.md#minimal-example) and N to name
 the Team. Use Up and Down to select windows and Left and Right to assign
@@ -331,11 +335,24 @@ the Team name and ID. If the outcome is unknown, press Enter to check the
 original submission while the popup is open. Keep the Team ID for
 inspection if you close the popup first.
 
-After creation commits, the Worker delivers a short guide to the original
-coordinator session. From that window, use
-`azami member show` to verify the seat and `azami skills show coordinator`
-to read the guide. If the guide is absent, ask the agent in that window to
-run those commands.
+The committed initial seats are sent to the coordinator as one Message.
+If an existing coordinator opens Picker, use Space to select vacant windows,
+the arrow keys to choose vacant Roles, or N to enter a new Role. Review the
+batch with Enter and confirm it with C. The notice for an addition lists
+only the added seats. The preview uses the same format as the Message.
+An Operator running `azami member add --operator` also sends one notice.
+A seated coordinator running `azami member add` sees the result directly
+in the terminal.
+
+Formation notices use the Team's recorded communication language. Set
+`language.communication` before creating a Team to choose its language
+independently of the Picker or CLI display. Earlier Teams without a recorded
+language use the caller's display language. An unavailable translation
+falls back to English.
+
+Press R on the result screen to check Message delivery. A failed delivery
+leaves the Team and its seats in place. The coordinator can read
+`azami skills show coordinator` directly.
 
 ### Auto Title coexistence
 

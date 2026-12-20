@@ -662,6 +662,8 @@ enum DeliveryAction {
   DELIVERY_ACTION_DIRECT_HAND_OFF = 5;
   // Stop any pending input from the identified direct offer.
   DELIVERY_ACTION_WITHDRAW_DIRECT = 6;
+  // Submit only the fixed seating notice to a verified window without a conversation.
+  DELIVERY_ACTION_SEATING_NOTICE = 7;
 }
 
 // A server-managed handoff of an Assignment Message to an existing pane.
@@ -708,6 +710,16 @@ message Delivery {
   optional string window_id = 15;
   // The same Delivery may already have reached the recipient.
   bool retransmission = 16;
+
+  // Display labels for the fixed first-turn notice. No Task or Message body.
+  SeatingNotice seating_notice = 17;
+}
+
+message SeatingNotice {
+  string team_name = 1;
+  string role_name = 2;
+  string coordinator_name = 3;
+  optional string body = 4;
 }
 
 // Historical offers default to work. Unknown purposes never authorize input.
@@ -959,6 +971,7 @@ message StartRunRequest {
   optional string source_run_id = 4;
   string team_name = 5;
   WorkerCreateSource worker_create = 6;
+  optional string formation_notice_language = 7;
 }
 
 message WorkerCreateSource {
@@ -983,6 +996,7 @@ message StartRunResponse {
   // Policy version recorded when the Run started.
   string policy_version = 4;
   string team_name = 5;
+  optional string formation_notice_status = 6;
 }
 
 message RenameTeamRequest {
@@ -1124,6 +1138,9 @@ message ApplySeatingPlanRequest {
   // Versioned encoding of the caller's original, unresolved seating intent.
   // Absent for clients that retry with the same resolved changes.
   optional bytes seating_intent = 5;
+  optional string formation_notice_language = 6;
+  // Local display language for CLI additions that notify only the newly seated Members.
+  optional string member_notice_language = 7;
 }
 
 message ApplySeatingPlanResponse {
@@ -1131,6 +1148,7 @@ message ApplySeatingPlanResponse {
   string run_id = 1;
   // Confirmed Stage B allocations, including when the command was replayed.
   repeated PickerSeat added_seats = 2;
+  optional string formation_notice_status = 3;
 }
 
 // An explicit change within a confirmed plan.
@@ -1258,6 +1276,7 @@ message ReadRunStatusResponse {
   repeated string vacant_role_ids = 32;
   optional string team_name = 33;
   MessageRecipients message_recipients = 34;
+  optional string communication_tag = 35;
 }
 
 // A verified Member's recipient IDs in the selected Team.

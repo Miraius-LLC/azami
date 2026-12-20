@@ -26,13 +26,23 @@ impl WorkerTransport {
                     .withdraw_direct_where(|_, node, run, member, pane, window| {
                         run == team.0
                             && !seats.get(member).is_some_and(
-                                |(current_node, current_pane, current_window)| {
+                                |(current_node, current_pane, current_window, _)| {
                                     current_node == node
                                         && current_pane == pane
                                         && current_window.as_deref() == window
                                 },
                             )
-                    })
+                    });
+                self.connections
+                    .withdraw_seating_notices(team, |node, notice| {
+                        seats.get(&notice.member_id).is_some_and(
+                            |(current_node, pane, _, placement)| {
+                                current_node == node
+                                    && pane == &notice.pane_id
+                                    && placement == &notice.delivery_id
+                            },
+                        )
+                    });
             }
             Err(error) => {
                 tracing::warn!(%error, "Could not withdraw direct offers for changed seats")

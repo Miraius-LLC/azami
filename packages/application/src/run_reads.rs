@@ -63,6 +63,7 @@ pub struct RunStatus {
     pub delivery_recovery: Vec<azami_formation::DeliveryRecoverySummary>,
     pub run: RunId,
     pub team_name: Option<String>,
+    pub communication_tag: Option<String>,
     pub formation_id: String,
     pub ended: bool,
     pub seated_roles: usize,
@@ -452,6 +453,7 @@ impl RunLifecycle {
             },
             run: run.id().clone(),
             team_name: run.name().map(|name| name.as_str().to_owned()),
+            communication_tag: run.communication_tag().map(str::to_owned),
             formation_id: definition.id.0.clone(),
             ended: run.is_ended(),
             seated_roles: run.effective_roles()

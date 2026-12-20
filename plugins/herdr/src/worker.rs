@@ -20,9 +20,10 @@ use azami_plugin::worker::{
 };
 use azami_plugin::worker::{NativeSessionIdentity, ReceiptSessionMatch};
 use azami_plugin::{
-    HostFuture, HostUnavailable, NonSubmissionReason, ObservationSubscription, ProviderSettings,
-    Submission, SubmissionOutcome, WorkerHost, WorkerProvider,
+    HandoffEvidence, HostFuture, HostUnavailable, NonSubmissionReason, ObservationSubscription,
+    ProviderSettings, Submission, SubmissionOutcome, WorkerHost, WorkerProvider,
 };
+use serde_json::json;
 
 /// The bundled Worker provider for a configured local Herdr socket.
 #[derive(Default)]
@@ -189,7 +190,7 @@ pub struct HerdrWorkerHost {
 }
 
 impl HerdrWorkerHost {
-    fn socket_path(&self) -> Arc<PathBuf> {
+    pub(crate) fn socket_path(&self) -> Arc<PathBuf> {
         self.socket.lock().expect("Herdr socket path").clone()
     }
 
@@ -220,6 +221,17 @@ impl HerdrWorkerHost {
     pub fn matches_claude_session(binding: &azami_plugin::SessionId, session: &str) -> bool {
         crate::observation::matches_claude_session(binding, session)
     }
+}
+
+fn no_input(reason: NonSubmissionReason) -> SubmissionOutcome {
+    SubmissionOutcome::DefinitiveNonSubmission(reason)
+}
+
+fn handed_off() -> SubmissionOutcome {
+    SubmissionOutcome::ConfirmedHandoff(HandoffEvidence {
+        receipt_id: None,
+        observed_at: None,
+    })
 }
 
 impl WorkerHost for HerdrWorkerHost {
@@ -481,6 +493,67 @@ impl WorkerHost for HerdrWorkerHost {
                 SubmissionOutcome::DefinitiveNonSubmission(NonSubmissionReason::DeadlineExpired)
             } else {
                 SubmissionOutcome::Unavailable
+            }
+        })
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn supports_seating_notice(&self) -> bool {
+        true
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn submit_seating_notice<'a>(
+        &'a self,
+        target: &'a azami_plugin::TargetId,
+        window_id: &'a str,
+        notice: &'a str,
+        deadline: Instant,
+    ) -> HostFuture<'a, SubmissionOutcome> {
+        Box::pin(async move {
+            let socket = self.socket_path();
+            let ready = async {
+                let foreground = crate::observation::foreground_processes(&socket, target)
+                    .await
+                    .ok()?;
+                if !matches!(foreground.as_slice(), [agent] if agent.pid != 0 && agent.name == "codex")
+                {
+                    return None;
+                }
+                crate::observation::fresh_window_at(&socket, target)
+                    .await
+                    .ok()
+                    .flatten()
+            };
+            if !matches!(
+                tokio::time::timeout_at(deadline.into(), ready).await,
+                Ok(Some(window)) if window == window_id
+            ) {
+                return SubmissionOutcome::Unavailable;
+            }
+            match crate::observation::seating_prompt_before(
+                &socket,
+                deadline.into(),
+                json!({"target": target.0, "text": notice}),
+            )
+            .await
+            {
+                Ok(reply) if reply["result"]["type"] == "agent_prompted" => handed_off(),
+                Ok(reply)
+                    if matches!(
+                        reply["error"]["code"].as_str(),
+                        Some(
+                            "agent_not_found"
+                                | "agent_not_ready"
+                                | "agent_blocked"
+                                | "empty_agent_prompt"
+                        )
+                    ) =>
+                {
+                    no_input(NonSubmissionReason::RejectedBeforeInput)
+                }
+                Ok(_) => SubmissionOutcome::Uncertain,
+                Err(outcome) => outcome,
             }
         })
     }
@@ -1612,9 +1685,10 @@ mod tests {
                     }
                     "session.snapshot" => serde_json::json!({
                         "type": "session_snapshot",
-                        "snapshot": {"panes": [{"pane_id": "pane", "agent_session": {
-                            "source": "herdr:claude", "agent": "claude", "kind": "id", "value": "native-session"
-                        }}]}
+                        "snapshot": {
+                            "panes": [{"pane_id": "pane", "workspace_id": "work", "tab_id": "tab", "label": "Claude"}],
+                            "tabs": [], "workspaces": []
+                        }
                     }),
                     other => panic!("unexpected Herdr request: {other}"),
                 };
@@ -1653,6 +1727,25 @@ mod tests {
                         selected = Some(seen);
                     }
                     let selected = selected.expect("fixture has a registration");
+                    if !close_socket {
+                        let root = root.clone();
+                        let config = directory.path().to_path_buf();
+                        let window = crate::picker::native_window_fixture(
+                            &herdr_path,
+                            move |herdr, target, raw| {
+                                assert!(raw.is_none());
+                                let root = root.clone();
+                                let config = config.clone();
+                                async move {
+                                    resolve_claude_at(&herdr, &target, &root, move |_| Some(config))
+                                        .await.ok().filter(|observed| !observed.continuity_only)
+                                        .map(|observed| observed.identity.binding)
+                                }
+                            },
+                        ).await;
+                        assert_eq!(window.name, "Claude");
+                        assert_eq!(window.session.as_ref(), Some(&selected.identity.binding));
+                    }
                     if close_socket {
                         sockets.clear();
                         let config = directory.path().to_path_buf();

@@ -69,6 +69,31 @@ fn popup() -> Popup {
     popup
 }
 
+#[test]
+fn picker_can_select_a_native_claude_binding_without_a_herdr_session() {
+    let session = r#"["herdr:claude","claude","native-session"]"#;
+    let observed = observations(ReadPickerViewResponse {
+        panes: vec![pane("Review", ObservationFreshness::Current, Some(session))],
+        ..Default::default()
+    });
+    let windows = vec![PickerWindow {
+        id: "Review".into(),
+        name: "Native Claude".into(),
+        group: String::new(),
+        group_id: "tab".into(),
+        nearby: true,
+        activity: Activity::Idle,
+        session: Some(azami_plugin::SessionId(session.into())),
+        window_id: None,
+        repo_unverified: false,
+    }];
+    let panes = place_windows(windows, observed, Some("fixture-node"), None);
+    let mut popup = popup();
+    popup.draft.cycle(&panes, true);
+    let intent = popup.draft.review().unwrap();
+    assert_eq!(intent.seats[0].binding.session, session);
+}
+
 #[tokio::test]
 async fn three_tabs_preserve_the_draft_without_submitting() {
     let mut popup = popup();
@@ -94,6 +119,30 @@ async fn three_tabs_preserve_the_draft_without_submitting() {
     assert!(!popup.key(KeyCode::Esc).await);
 }
 
+#[tokio::test]
+async fn leaving_picker_drops_the_pending_read_and_reopens_it_on_return() {
+    let mut popup = popup();
+    popup.pane_load = Some(Box::pin(std::future::pending()));
+    assert!(popup.key(KeyCode::Tab).await);
+    assert_eq!(popup.tab.key(), "herdr-picker-tab-teams");
+    assert!(popup.pane_load.is_none());
+    assert!(popup.key(KeyCode::BackTab).await);
+    assert!(popup.pane_load.is_some());
+}
+
+#[test]
+fn refresh_failure_takes_precedence_when_a_selected_row_is_missing() {
+    let mut popup = popup();
+    popup.draft.cycle(&popup.panes, true);
+    popup.finish_panes(PaneRead::failed("herdr-picker-herdr-unavailable"));
+    let shown = frame(&popup);
+    assert!(
+        shown.contains("Could not read the Herdr window list"),
+        "{shown}"
+    );
+    assert!(!shown.contains("A selected binding changed."), "{shown}");
+}
+
 fn frame(popup: &Popup) -> String {
     let catalog = product_catalog(Language::English).unwrap();
     let mut output = Vec::new();
@@ -111,7 +160,7 @@ fn frame(popup: &Popup) -> String {
 }
 
 #[test]
-fn list_and_review_distinguish_duplicate_pane_labels_across_nodes() {
+fn list_hides_identifiers_and_review_distinguishes_duplicate_pane_labels() {
     let mut popup = popup();
     let mut first = pane(
         "pane-01",
@@ -148,8 +197,10 @@ fn list_and_review_distinguish_duplicate_pane_labels_across_nodes() {
     popup.draft.cycle(&popup.panes, false);
     let list = frame(&popup);
     assert!(list.contains("Editor"));
-    assert!(list.contains("#1  node-east / pane-01"));
-    assert!(list.contains("#2  node-west / pane-01"));
+    assert_eq!(list.matches("Editor").count(), 2);
+    assert!(
+        !list.contains("node-east") && !list.contains("node-west") && !list.contains("pane-01")
+    );
     popup.begin_review();
     let review = frame(&popup);
     assert!(review.contains("Lead  →  Editor") && review.contains("Verify  →  Editor"));
@@ -229,6 +280,22 @@ fn stale_unavailable_and_pending_panes_cannot_hold_roles() {
     assert!(popup.draft.reconcile(&popup.panes));
     assert_eq!(popup.draft.placements.len(), 1);
     assert_eq!(popup.draft.review().unwrap_err(), DraftError::Coordinator);
+}
+
+#[test]
+fn the_picker_keeps_the_window_identity_for_a_pending_seat() {
+    let mut pending = pane("Fresh", ObservationFreshness::Current, None);
+    pending.pane.get_or_insert_default().window_id = Some("window".into());
+    pending.binding_revision = Some("window-revision".into());
+    let panes = observations(ReadPickerViewResponse {
+        panes: vec![pending],
+        ..Default::default()
+    });
+    assert!(matches!(panes[0].state, PaneState::Pending));
+    let binding = panes[0].binding.as_ref().unwrap();
+    assert_eq!(binding.window_id.as_deref(), Some("window"));
+    assert!(binding.session.is_empty());
+    assert_eq!(binding.revision, "window-revision");
 }
 
 #[tokio::test]
@@ -428,7 +495,8 @@ async fn operator_setup_guidance_precedes_details_in_a_short_popup() {
     ] {
         let message = operator_setup_message(failure, settings_readable);
         popup.client = Err(message);
-        popup.read_teams(false).await;
+        popup.read_teams(false);
+        assert!(popup.team_load.is_none());
         assert_eq!(popup.message, Some(message));
         popup.message = None;
         popup.tab = Tab::Settings;
@@ -460,8 +528,8 @@ async fn specific_pane_failures_replace_the_generic_empty_message() {
     for (key, expected) in [
         ("herdr-picker-create-connection", "azami worker status"),
         (
-            "herdr-picker-source-occupied",
-            "The launching window already has a seat.",
+            "herdr-picker-source-unavailable",
+            "This window is unavailable for Team creation.",
         ),
     ] {
         popup.pane_message = Some(key);
@@ -512,4 +580,60 @@ fn settings_prefers_one_line_mark_when_the_full_mark_would_hide_help() {
     assert!(!narrow.contains('⢹'), "{narrow}");
     assert!(narrow.contains("Open without a binding"), "{narrow}");
     assert!(narrow.contains("To add a shortcut"), "{narrow}");
+}
+
+#[tokio::test]
+async fn switching_place_hides_other_windows_and_never_joins_a_remote_pane_to_a_local_row() {
+    let mut popup = popup();
+    let mut remote = pane(
+        "Planning",
+        ObservationFreshness::Current,
+        Some("remote-session"),
+    );
+    remote.node_id = "remote-node".into();
+    let mut observed = observations(ReadPickerViewResponse {
+        panes: vec![remote],
+        ..Default::default()
+    });
+    observed[0].label = "Remote planning".into();
+    popup.panes = place_windows(
+        vec![
+            PickerWindow {
+                id: "Planning".into(),
+                name: "Local planning".into(),
+                group: "Planning tab".into(),
+                group_id: "tab-1".into(),
+                nearby: true,
+                activity: Activity::Idle,
+                session: None,
+                window_id: None,
+                repo_unverified: false,
+            },
+            PickerWindow {
+                id: "Foreign".into(),
+                name: "Other repo".into(),
+                group: "Build tab".into(),
+                group_id: "tab-2".into(),
+                nearby: false,
+                activity: Activity::Blocked,
+                session: None,
+                window_id: None,
+                repo_unverified: false,
+            },
+        ],
+        observed,
+        Some("fixture-node"),
+        Some("Planning"),
+    );
+    popup.focus_place();
+    let nearby = frame(&popup);
+    assert!(nearby.contains("Planning tab") && nearby.contains("idle  ·  Local planning"));
+    assert!(!nearby.contains("Remote planning") && !nearby.contains("Other repo"));
+    assert!(popup.panes[popup.draft.focus].binding.is_none());
+    popup.key(KeyCode::Char('L')).await;
+    assert!(frame(&popup).contains("waiting for human confirmation  ·  Other repo"));
+    assert!(!frame(&popup).contains("Local planning"));
+    popup.key(KeyCode::Char('L')).await;
+    assert!(frame(&popup).contains("Remote planning"));
+    assert!(popup.panes[popup.draft.focus].binding.is_some());
 }

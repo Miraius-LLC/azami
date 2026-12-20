@@ -8,11 +8,16 @@ use azami_client::{
 };
 
 use super::Intent;
-use crate::{MemberConfiguration, configured_member_binding, enrolled_worker_client};
+use crate::enrolled_worker_client;
+use azami_config::ResolvedSettings;
 use azami_plugin::TargetId;
+use azami_plugin_herdr::HerdrWorkerHost;
 
 pub(super) struct Enrolled {
     client: Client,
+    node: String,
+    host: HerdrWorkerHost,
+    budget: std::time::Duration,
     pane: String,
     session: String,
 }
@@ -23,23 +28,38 @@ pub(super) struct Unconfirmed {
 }
 
 pub(super) enum Outcome {
-    Created { result: StartRunResponse },
+    Created {
+        result: StartRunResponse,
+        lookup: Unconfirmed,
+    },
     Unknown(Unconfirmed),
 }
 
 impl Enrolled {
-    pub(super) async fn connect(pane: String) -> Result<Self, Failure> {
-        let configuration = MemberConfiguration::for_pane(TargetId(pane))?;
-        let settings = configuration.resolve()?;
-        let (_, binding) = configured_member_binding(&configuration, &settings, &mut None).await?;
-        let client = enrolled_worker_client(
-            &binding.origin,
-            settings.non_replayable_unary_deadline_ms().get(),
-        )?;
+    pub(super) async fn connect(
+        pane: String,
+        session: &azami_plugin::SessionId,
+        host: HerdrWorkerHost,
+        settings: &ResolvedSettings<'_>,
+    ) -> Result<Self, Failure> {
+        let origin = settings
+            .server_url
+            .as_ref()
+            .ok_or(Failure::MissingFormationServerOrigin)?;
+        let budget = settings.non_replayable_unary_deadline_ms().get();
+        let client = enrolled_worker_client(origin.value.as_str(), budget)?;
+        let node = client
+            .inspect_worker_enrollment()
+            .await
+            .map_err(Failure::MemberConnection)?
+            .node_id;
         Ok(Self {
             client,
-            pane: binding.pane.0,
-            session: binding.session.0,
+            node,
+            host,
+            budget: std::time::Duration::from_millis(budget),
+            pane,
+            session: session.0.clone(),
         })
     }
 
@@ -49,8 +69,58 @@ impl Enrolled {
         read_enrolled_panes(&self.client, &source).await
     }
 
+    pub(super) fn node(&self) -> &str {
+        &self.node
+    }
+
+    pub(super) fn member_binding(
+        &self,
+        settings: &ResolvedSettings<'_>,
+    ) -> Option<crate::MemberConnectionBinding> {
+        Some(crate::MemberConnectionBinding {
+            origin: settings.server_url.as_ref()?.value.to_string(),
+            pane: TargetId(self.pane.clone()),
+            session: azami_plugin::SessionId(self.session.clone()),
+        })
+    }
+
+    pub(super) async fn member_client(
+        &self,
+        settings: &ResolvedSettings<'_>,
+        actor: &azami_cli::MemberArgs,
+        binding: &crate::MemberConnectionBinding,
+    ) -> Result<Client, Failure> {
+        let observed = self
+            .member_binding(settings)
+            .ok_or(Failure::MissingFormationServerOrigin)?;
+        crate::verify_selected_binding(Some(binding), &observed)?;
+        crate::formation_member_client(
+            settings,
+            &self.host,
+            &actor.run,
+            &actor.as_member,
+            &binding.pane,
+            &binding.session,
+        )
+        .await
+    }
+
+    pub(super) async fn seats(
+        &self,
+    ) -> Result<Vec<azami_client::DiscoveredMemberSeat>, azami_worker::MemberCredentialExchangeError>
+    {
+        azami_worker::discover_member_seats(
+            &self.host,
+            &self.client,
+            &TargetId(self.pane.clone()),
+            &azami_plugin::SessionId(self.session.clone()),
+            self.budget,
+        )
+        .await
+    }
+
     pub(super) fn is_source(&self, binding: &super::Binding) -> bool {
-        binding.pane == self.pane && binding.session == self.session
+        self.node == binding.node && binding.pane == self.pane && binding.session == self.session
     }
 
     pub(super) async fn confirm(
@@ -58,12 +128,11 @@ impl Enrolled {
         intent: Intent,
         formation_toml: String,
     ) -> Result<Outcome, ClientError> {
-        let mut source = enrolled_create_source(
+        let source = enrolled_create_source(
             (&self.pane, &self.session),
             &(&intent.name, &formation_toml, &intent.seats, true),
         )
         .map_err(|_| ClientError::InvalidConfiguration)?;
-        source.coordinator_guide = true;
         let command = enrolled_create_id();
         let seats = intent
             .seats
@@ -76,6 +145,7 @@ impl Enrolled {
                     pane_id: seat.binding.pane,
                     session_id: seat.binding.session,
                     binding_revision: seat.binding.revision,
+                    window_id: seat.binding.window_id,
                     ..Default::default()
                 }
                 .into(),
@@ -89,10 +159,14 @@ impl Enrolled {
             &intent.name,
             formation_toml,
             seats,
+            &intent.communication,
         )
         .await
         {
-            Ok(result) => Ok(Outcome::Created { result }),
+            Ok(result) => Ok(Outcome::Created {
+                result,
+                lookup: Unconfirmed { command, source },
+            }),
             Err(
                 ClientError::OutcomeUnknown
                 | ClientError::DeadlineExceeded

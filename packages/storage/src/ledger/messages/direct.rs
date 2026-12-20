@@ -134,11 +134,11 @@ impl Storage {
     pub async fn direct_seats_for_team(
         &self,
         team: &RunId,
-    ) -> Result<HashMap<String, (String, String, Option<String>)>, MessageError> {
+    ) -> Result<HashMap<String, (String, String, Option<String>, String)>, MessageError> {
         let mut read = self.begin_ledger_read().await?;
         let result = query!(&mut read, |conn| {
-            sqlx::query_as::<_, (String, String, String, Option<String>)>(
-                "SELECT member_id, node_id, pane_id, window_id
+            sqlx::query_as::<_, (String, String, String, Option<String>, String)>(
+                "SELECT member_id, node_id, pane_id, window_id, placement_event_id
                  FROM azami_delivery_seats WHERE team_id = $1",
             )
             .bind(&team.0)
@@ -147,7 +147,9 @@ impl Storage {
         read.finish(Ok(())).await?;
         Ok(result?
             .into_iter()
-            .map(|(member, node, pane, window)| (member, (node, pane, window)))
+            .map(|(member, node, pane, window, placement)| {
+                (member, (node, pane, window, placement))
+            })
             .collect())
     }
 

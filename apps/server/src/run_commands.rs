@@ -23,9 +23,9 @@ use azami_protocol::azami::v1::{
     FORMATION_SERVICE_START_RUN_SPEC, FORMATION_SERVICE_SUBMIT_REPORT_SPEC,
     ListMemberPanesResponse, MemberPane, Message, ObservationFreshness, PickerSeat, PickerSeating,
     ReadPickerViewRequest, ReadPickerViewResponse, RenameTeamRequest, RenameTeamResponse,
-    ReportKind as WireReportKind, SeatTarget, SeatingChange as WireSeatingChange, StartRunRequest,
-    StartRunResponse, SubmitReportRequest, SubmitReportResponse, TaskCreateDeliveryStatus,
-    WorkerCreateSource, seating_change::Action,
+    ReportKind as WireReportKind, SeatTarget, SeatingChange as WireSeatingChange, SeatingNotice,
+    StartRunRequest, StartRunResponse, SubmitReportRequest, SubmitReportResponse,
+    TaskCreateDeliveryStatus, WorkerCreateSource, seating_change::Action,
 };
 use azami_protocol::start_run_id;
 use azami_storage::LedgerError;
@@ -41,10 +41,36 @@ use crate::{
     workers::{SeatingBindingRejection, TaskOfferDispatch},
 };
 
+/// Data the product assembly uses to render a Formation notice.
+pub enum FormationNoticeCopy<'a> {
+    Coordinator {
+        team: &'a str,
+        coordinator: &'a str,
+        seats: &'a [FormationNoticeSeat<'a>],
+        addition: bool,
+    },
+    Member {
+        team: &'a str,
+        role: &'a str,
+        coordinator: &'a str,
+    },
+}
+
+/// One authoritative seat shown in a Coordinator's notice.
+pub struct FormationNoticeSeat<'a> {
+    pub member: &'a str,
+    pub role: &'a str,
+    pub window: Option<&'a str>,
+    pub activity: Option<&'a str>,
+}
+
+pub type FormationNoticeRenderer = fn(&str, FormationNoticeCopy<'_>) -> Option<String>;
+
 pub(crate) fn router(
     lifecycle: Arc<RunLifecycle>,
     workers: Arc<WorkerConnections>,
     hashes: TokenHashes,
+    renderer: Option<FormationNoticeRenderer>,
 ) -> Router {
     let start = FORMATION_SERVICE_START_RUN_SPEC;
     let rename = FORMATION_SERVICE_RENAME_TEAM_SPEC;
@@ -66,7 +92,7 @@ pub(crate) fn router(
                     move |context, request| {
                         let lifecycle = Arc::clone(&lifecycle);
                         let workers = Arc::clone(&workers);
-                        async move { start_run(&lifecycle, &workers, hashes, context, request).await }
+                        async move { start_run(&lifecycle, &workers, hashes, renderer, context, request).await }
                     }
                 }),
             )
@@ -162,7 +188,7 @@ pub(crate) fn router(
                     let lifecycle = Arc::clone(&lifecycle);
                     let workers = Arc::clone(&workers);
                     async move {
-                        apply_seating_plan(&lifecycle, &workers, hashes, context, request).await
+                        apply_seating_plan(&lifecycle, &workers, hashes, renderer, context, request).await
                     }
                 }),
             )
@@ -183,6 +209,7 @@ async fn start_run(
     lifecycle: &RunLifecycle,
     workers: &WorkerConnections,
     hashes: TokenHashes,
+    renderer: Option<FormationNoticeRenderer>,
     context: RequestContext,
     request: StartRunRequest,
 ) -> ServiceResult<StartRunResponse> {
@@ -231,6 +258,16 @@ async fn start_run(
             })
             .collect(),
     )?;
+    let notice = requested_formation_notice(
+        workers,
+        renderer,
+        request.formation_notice_language.as_deref(),
+        false,
+        true,
+    );
+    let notified = notice.is_some();
+    let lifecycle_override = notice.map(|notice| lifecycle.with_formation_notice(notice));
+    let lifecycle = lifecycle_override.as_ref().unwrap_or(lifecycle);
     let run = RunId(start_run_id(&request.command_id));
     if let Some((source, _, _, identity)) = &worker_create
         && !plan.changes.iter().any(|change| {
@@ -251,6 +288,10 @@ async fn start_run(
             .map_err(ledger_error)?,
         None => lifecycle.load_run(&run).await.map_err(load_error)?,
     };
+    let communication_tag = match &recorded {
+        Some(run) => run.communication_tag().map(str::to_owned),
+        None => request.formation_notice_language,
+    };
     let start = RunStart {
         definition,
         enrolled_create: worker_create
@@ -267,6 +308,7 @@ async fn start_run(
         ),
     };
     let at = now()?;
+    let mut new_seating = false;
     let outcome = if let Some((source, origin, digest, identity)) = worker_create {
         let actor = SeatingActor::EnrolledWorker {
             node_id: identity.node_id.clone(),
@@ -282,13 +324,14 @@ async fn start_run(
                 InitialSeating {
                     start,
                     operator_id: "operator".into(),
-                    communication_tag: None,
+                    communication_tag,
                     source_run: None,
-                    seats: plan.changes,
+                    seats: plan.changes.clone(),
                 },
                 name,
                 (origin, &digest),
                 async {
+                    new_seating = true;
                     let guard = workers.create_observations.read().await;
                     workers
                         .check_seating_bindings(&plan.targets)
@@ -318,13 +361,14 @@ async fn start_run(
                 InitialSeating {
                     start,
                     operator_id: authority.operator_id,
-                    communication_tag: None,
+                    communication_tag,
                     source_run: source_id,
-                    seats: plan.changes,
+                    seats: plan.changes.clone(),
                 },
                 name,
                 principal.placement_event(),
                 |_| {
+                    new_seating = true;
                     confirmed
                         .get_or_insert_with(|| workers.check_seating_bindings(&plan.targets))
                         .is_ok()
@@ -333,7 +377,99 @@ async fn start_run(
             .await
             .map_err(|error| seating_ledger_error(error, confirmed))?
     };
-    Ok(Response::new(start_response(&outcome.projection)?))
+    if new_seating {
+        send_seating_notices(
+            workers,
+            &outcome,
+            &request.command_id,
+            &plan.changes,
+            1,
+            renderer,
+            None,
+        );
+        if notified && let Ok(transport) = crate::workers_for_member(context.extensions()) {
+            futures_util::future::join_all(plan.targets.iter().map(|(binding, _)| {
+                transport.push_direct_node(&binding.node_id, Some(&binding.pane_id))
+            }))
+            .await;
+        }
+    }
+    let mut response = start_response(&outcome.projection)?;
+    if notified {
+        response.formation_notice_status = Some(
+            lifecycle
+                .coordinator_formation_notice_status(&request.command_id, &outcome.projection)
+                .await,
+        );
+    }
+    Ok(Response::new(response))
+}
+
+fn send_seating_notices(
+    workers: &WorkerConnections,
+    outcome: &azami_storage::LedgerCommandResult,
+    command: &str,
+    changes: &[SeatingChange],
+    mut event_index: usize,
+    renderer: Option<FormationNoticeRenderer>,
+    actor_language: Option<&str>,
+) {
+    let run = &outcome.projection;
+    let coordinator = &run.start_facts().definition.coordinator;
+    for change in changes {
+        let placement_index = event_index;
+        event_index += 1;
+        // The seating batch puts a transfer's handover events after its placement.
+        if let SeatingChange::Transfer { tasks, .. } = change {
+            event_index += tasks.len();
+        }
+        let Some((_, member, _)) = change.placement() else {
+            continue;
+        };
+        let Some(sequence) = outcome.sequences.get(placement_index) else {
+            continue;
+        };
+        let (Some(binding), Some(role)) = (run.seat_binding(member), run.member_role(member))
+        else {
+            continue;
+        };
+        if !binding.awaiting_session() {
+            continue;
+        }
+        let team = run.name().map_or("", |name| name.as_str());
+        let language = run.communication_tag().or(actor_language).unwrap_or("en");
+        let body = renderer.and_then(|render| {
+            render(
+                language,
+                FormationNoticeCopy::Member {
+                    team,
+                    role: &role.0,
+                    coordinator: &coordinator.0,
+                },
+            )
+        });
+        workers.send_seating_notice(
+            &binding.node_id,
+            *sequence,
+            Delivery {
+                action: DeliveryAction::SeatingNotice.into(),
+                delivery_id: azami_storage::seating_event_id(command, placement_index),
+                run_id: run.id().0.clone(),
+                member_id: member.0.clone(),
+                pane_id: binding.pane_id.clone(),
+                window_id: binding.window_id.clone(),
+                seating_notice: SeatingNotice {
+                    team_name: team.to_owned(),
+                    role_name: role.0.clone(),
+                    coordinator_name: coordinator.0.clone(),
+                    body,
+                    ..Default::default()
+                }
+                .into(),
+                ..Default::default()
+            },
+        );
+    }
 }
 
 fn worker_create_denied() -> ConnectError {
@@ -479,8 +615,19 @@ async fn read_picker_view(
                 .read_enrolled_create(&run, &command, &identity, (origin, &digest))
                 .await
                 .map_err(ledger_error)?;
+            let committed = if let Some(run) = result.as_ref() {
+                let mut response = start_response(run)?;
+                response.formation_notice_status = Some(
+                    lifecycle
+                        .coordinator_formation_notice_status(&command, run)
+                        .await,
+                );
+                Some(response)
+            } else {
+                None
+            };
             return Ok(Response::new(ReadPickerViewResponse {
-                committed_worker_create: result.as_ref().map(start_response).transpose()?.into(),
+                committed_worker_create: committed.into(),
                 ..Default::default()
             }));
         }
@@ -1063,6 +1210,7 @@ async fn apply_seating_plan(
     lifecycle: &RunLifecycle,
     workers: &WorkerConnections,
     hashes: TokenHashes,
+    renderer: Option<FormationNoticeRenderer>,
     context: RequestContext,
     request: ApplySeatingPlanRequest,
 ) -> ServiceResult<ApplySeatingPlanResponse> {
@@ -1081,9 +1229,33 @@ async fn apply_seating_plan(
         command_id: &request.command_id,
         occurred_at: now()?,
     };
+    let notice = if !plan.changes.is_empty()
+        && plan
+            .changes
+            .iter()
+            .all(|change| matches!(change, SeatingChange::Add { .. }))
+    {
+        requested_formation_notice(
+            workers,
+            renderer,
+            request
+                .formation_notice_language
+                .as_deref()
+                .or(request.member_notice_language.as_deref()),
+            true,
+            request.formation_notice_language.is_some(),
+        )
+    } else {
+        None
+    };
+    let notified = notice.is_some() && request.formation_notice_language.is_some();
+    let lifecycle_override = notice.map(|notice| lifecycle.with_formation_notice(notice));
+    let lifecycle = lifecycle_override.as_ref().unwrap_or(lifecycle);
     let mut confirmed = None;
+    let mut new_seating = false;
     let confirm_actor = || confirm_role_add_actor(&principal, &context);
     let check = |_: &SeatBinding| {
+        new_seating = true;
         confirmed
             .get_or_insert_with(|| workers.check_seating_bindings(&plan.targets))
             .is_ok()
@@ -1101,12 +1273,38 @@ async fn apply_seating_plan(
         RunCommandError::Ledger(error) => seating_ledger_error(error, confirmed),
         other => command_error(other),
     })?;
+    if new_seating {
+        send_seating_notices(
+            workers,
+            &outcome,
+            &request.command_id,
+            &plan.changes,
+            1 + usize::from(role_add.is_some()),
+            renderer,
+            request
+                .formation_notice_language
+                .as_deref()
+                .or(request.member_notice_language.as_deref()),
+        );
+    }
     if let Ok(transport) = crate::workers_for_member(context.extensions()) {
         transport.withdraw_moved_direct_offers(&run).await;
         futures_util::future::join_all(plan.targets.iter().map(|(binding, _)| {
             transport.push_direct_node(&binding.node_id, Some(&binding.pane_id))
         }))
         .await;
+        if new_seating && notified {
+            let projection = &outcome.projection;
+            let role = &projection.start_facts().definition.coordinator;
+            if let Some(seat) = projection
+                .occupant(role)
+                .and_then(|member| projection.seat_binding(member))
+            {
+                transport
+                    .push_direct_node(&seat.node_id, Some(&seat.pane_id))
+                    .await;
+            }
+        }
     }
     let member_add = role_add.is_some()
         || request
@@ -1129,10 +1327,110 @@ async fn apply_seating_plan(
     } else {
         Vec::new()
     };
+    let formation_notice_status = if notified {
+        Some(
+            lifecycle
+                .coordinator_formation_notice_status(&request.command_id, &outcome.projection)
+                .await,
+        )
+    } else {
+        None
+    };
     Ok(Response::new(ApplySeatingPlanResponse {
         run_id: run.0,
         added_seats,
+        formation_notice_status,
         ..Default::default()
+    }))
+}
+
+fn requested_formation_notice(
+    workers: &WorkerConnections,
+    renderer: Option<FormationNoticeRenderer>,
+    language: Option<&str>,
+    addition: bool,
+    include_coordinator: bool,
+) -> Option<Arc<azami_storage::FormationNotice>> {
+    let (renderer, actor_language) = (renderer?, language?.to_owned());
+    let observed = workers.picker_observations();
+    Some(Arc::new(move |run, entries| {
+        let mut notices = std::collections::HashMap::new();
+        let coordinator = &run.start_facts().definition.coordinator;
+        let (Some(team), Some(coordinator_member)) = (run.name(), run.occupant(coordinator)) else {
+            return notices;
+        };
+        let language = run.communication_tag().unwrap_or(&actor_language);
+        let rows =
+            run.effective_roles()
+                .filter_map(|role| {
+                    let member = run.occupant(&role.id)?;
+                    if addition
+                        && !entries.iter().any(|entry| {
+                            matches!(
+                                &entry.event.transition, azami_formation::RunTransition::ChangeSeat(
+                                    SeatingChange::Add { member: added, role: added_role, .. }
+                                ) if added == member && added_role == &role.id
+                            )
+                        })
+                    {
+                        return None;
+                    }
+                    let binding = run.seat_binding(member);
+                    let pane = binding.and_then(|binding| {
+                        observed.iter().find_map(|entry| {
+                            let pane = entry.pane.as_option()?;
+                            (entry.node_id == binding.node_id
+                                && pane.pane_id == binding.pane_id
+                                && entry.freshness == ObservationFreshness::Current
+                                && pane.session.as_option().is_some_and(|session| {
+                                    session.session_id == binding.session_id
+                                }))
+                            .then_some(pane)
+                        })
+                    });
+                    let session = pane.and_then(|pane| pane.session.as_option());
+                    let activity = match binding {
+                        Some(binding) if !binding.session_id.is_empty() => {
+                            session.and_then(|session| session.activity.as_deref())
+                        }
+                        _ => Some("waiting_for_conversation"),
+                    };
+                    if member != coordinator_member
+                        && binding.is_some_and(|binding| !binding.session_id.is_empty())
+                        && let Some(welcome) = renderer(
+                            language,
+                            FormationNoticeCopy::Member {
+                                team: team.as_str(),
+                                role: &role.id.0,
+                                coordinator: &coordinator.0,
+                            },
+                        )
+                    {
+                        notices.insert(member.clone(), welcome);
+                    }
+                    Some(FormationNoticeSeat {
+                        member: &member.0,
+                        role: &role.id.0,
+                        window: pane.and_then(|pane| pane.label.as_deref()),
+                        activity,
+                    })
+                })
+                .collect::<Vec<_>>();
+        if include_coordinator
+            && !rows.is_empty()
+            && let Some(overview) = renderer(
+                language,
+                FormationNoticeCopy::Coordinator {
+                    team: team.as_str(),
+                    coordinator: &coordinator.0,
+                    seats: &rows,
+                    addition,
+                },
+            )
+        {
+            notices.insert(coordinator_member.clone(), overview);
+        }
+        notices
     }))
 }
 
@@ -1961,7 +2259,7 @@ pub(crate) mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let origin = format!("http://{}", listener.local_addr().unwrap());
         let connections = Arc::new(WorkerConnections::new(std::time::Duration::from_secs(5)));
-        let router = router(Arc::clone(&lifecycle), connections, hashes);
+        let router = router(Arc::clone(&lifecycle), connections, hashes, None);
         let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
         let http = reqwest::Client::builder().no_proxy().build().unwrap();
         let rejected_start_id = "reserved-start";

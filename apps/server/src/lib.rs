@@ -15,6 +15,7 @@ mod workers;
 pub use workers::WorkerConnections;
 
 pub use config::{Config, ListenerConfigError};
+pub use run_commands::{FormationNoticeCopy, FormationNoticeRenderer, FormationNoticeSeat};
 
 use std::io;
 use std::net::SocketAddr;
@@ -254,6 +255,7 @@ fn api_router(
                 Arc::clone(&lifecycle),
                 Arc::clone(&workers.connections),
                 hashes,
+                workers.formation_notice_renderer,
             ),
             tls,
         ))
@@ -772,6 +774,7 @@ async fn serve_inner(
         .with_code_enrollment(enrollment_code_key, config.enrollment_recovery_required)
         .with_delivery_input_timing(config.delivery_input_timing)
         .with_formation_entry_capacity(config.formation_entry_capacity)
+        .with_formation_notice_renderer(config.formation_notice_renderer)
         .with_server_phase(phase.subscribe()),
     );
     let active_api = Arc::new(RwLock::new(()));

@@ -35,7 +35,7 @@ pub use azami_formation::TeamName;
 pub use azami_i18n::Language;
 pub use catalog::product_catalog;
 use clap::{FromArgMatches, Parser, Subcommand};
-pub use config::{ConfigCommand, LocalConfig, explain_config};
+pub use config::{ConfigCommand, LocalConfig, explain_config, formation_communication_tag};
 pub use diagnostics::{Diagnostic, DiagnosticReason, ParseDiagnostic};
 pub use failure::{
     Failure, FailureReport, OperatorRead, ServiceFailure, SetupHerdrError, TrustFailure,
@@ -43,14 +43,14 @@ pub use failure::{
 };
 pub use formation::provisioned_ca;
 pub use formation::{
-    CancelArgs, CloseArgs, CreateTaskArgs, InboxArgs, MemberArgs, RecordedWrite, ReportArgs,
-    RunSubcommand, TaskReportsArgs, end_run, enrolled_create_id, enrolled_create_source,
-    list_panes, lookup_enrolled_create, member_client, operator_client, read_enrolled_panes,
-    read_report_input, report_retry_command, submit_enrolled_create, task_completion_failure,
-    team_close_command_id, team_close_failure, team_inspection_command, team_rename_failure,
-    write_member_panes, write_member_status, write_prepared_member_status, write_run_end_result,
-    write_run_status, write_task_create_result, write_task_report_result, write_task_reports,
-    write_team_rename_result,
+    CancelArgs, CloseArgs, CreateTaskArgs, InboxArgs, MemberAddition, MemberArgs, RecordedWrite,
+    ReportArgs, RunSubcommand, TaskReportsArgs, added_member_id, end_run, enrolled_create_id,
+    enrolled_create_source, list_panes, lookup_enrolled_create, member_add_intent, member_client,
+    operator_client, read_enrolled_panes, read_report_input, report_retry_command,
+    submit_enrolled_create, task_completion_failure, team_close_command_id, team_close_failure,
+    team_inspection_command, team_rename_failure, write_member_panes, write_member_status,
+    write_prepared_member_status, write_run_end_result, write_run_status, write_task_create_result,
+    write_task_report_result, write_task_reports, write_team_rename_result,
 };
 pub use hook_settings::HookSettingsResult;
 pub use output::{SuccessReport, service_message, setup_message, write_json};

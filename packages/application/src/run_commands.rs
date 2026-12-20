@@ -717,12 +717,12 @@ impl RunLifecycle {
         entries[0].actor.expected_placement_event = principal.placement_event().map(str::to_owned);
         Ok(self
             .storage
-            .append_role_add_command(
+            .append_role_add_with_notice(
                 &entries,
                 &actor,
                 revision,
                 binding_is_current,
-                confirm_actor,
+                (confirm_actor, self.formation_notice.as_deref()),
             )
             .await?)
     }
