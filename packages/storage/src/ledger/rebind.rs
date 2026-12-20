@@ -312,7 +312,7 @@ impl Storage {
         authority: RebindAuthority<'_>,
         confirm: impl AsyncFnOnce(SeatBinding) -> Result<(G, Result<(), LedgerError>), LedgerError>,
     ) -> Result<RebindOutcome, LedgerError> {
-        self.rebind_member_with_reference(request, authority, None, confirm)
+        self.rebind_member_with_reference(request, authority, None, RebindDelivery::Native, confirm)
             .await
     }
 
@@ -324,6 +324,7 @@ impl Storage {
         request: MemberRebind<'_>,
         authority: RebindAuthority<'_>,
         reference: Option<ShortReference>,
+        delivery: RebindDelivery,
         confirm: impl AsyncFnOnce(SeatBinding) -> Result<(G, Result<(), LedgerError>), LedgerError>,
     ) -> Result<RebindOutcome, LedgerError> {
         if request.command_id.trim().is_empty() {
@@ -369,7 +370,7 @@ impl Storage {
             if run.is_ended() || !authority.permits(&run, &rows, request.member) {
                 return Err(LedgerError::RunActorRequired);
             }
-            if request.destination.session_id.starts_with("owned:")
+            if delivery != RebindDelivery::Native
                 && run.member_role(request.member)
                     == Some(&run.start_facts().definition.coordinator)
             {
@@ -452,7 +453,7 @@ impl Storage {
                 &actor,
                 &mut run,
                 &rows,
-                matches!(authority, RebindAuthority::Owner(_)),
+                (delivery, matches!(authority, RebindAuthority::Owner(_))),
             )
             .await?;
             let (guard, checked) = confirm(old).await?;
@@ -520,6 +521,14 @@ impl Storage {
     }
 }
 
+/// Delivery continuation supported by the verified rebind destination.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RebindDelivery {
+    Native,
+    OwnedManual,
+    OwnedTask,
+}
+
 pub(super) async fn append_rebind(
     tx: &mut LedgerWriteTx,
     request: &MemberRebind<'_>,
@@ -527,14 +536,13 @@ pub(super) async fn append_rebind(
     actor: &SeatingActor,
     run: &mut Run,
     rows: &[LedgerEvent],
-    handoff_notices: bool,
+    (delivery, handoff_notices): (RebindDelivery, bool),
 ) -> Result<Vec<(TaskId, DeliveryId)>, LedgerError> {
     let old = run
         .seat_binding(request.member)
         .cloned()
         .ok_or(LedgerError::SeatBindingChanged)?;
-    let manual_destination = request.destination.session_id.starts_with("owned:");
-    let heads: Vec<_> = if manual_destination {
+    let heads: Vec<_> = if delivery == RebindDelivery::OwnedManual {
         Vec::new()
     } else {
         run.rebind_delivery_heads(request.member)
@@ -542,7 +550,7 @@ pub(super) async fn append_rebind(
             .filter(|id| has_exact_non_submission(rows, id, &old.node_id))
             .collect()
     };
-    let notices = if handoff_notices && !manual_destination {
+    let notices = if handoff_notices && delivery == RebindDelivery::Native {
         message_notices::rebind_candidates(tx, run, request.member, &old).await?
     } else {
         Vec::new()

@@ -82,6 +82,7 @@ async fn verify_stock_execute_loses_its_prepared_scope(storage: &Arc<Storage>) {
         Duration::from_secs(60),
         azami_config::ServerCredentialLifetimes::resolve(None).unwrap(),
     );
+    transport.connections.test_stock_cutover(true);
     connect(&transport, &binding.node_id, GENERATION);
     let _subscription = transport
         .connections
@@ -233,8 +234,8 @@ async fn verify_saved_stock_placement(storage: &Arc<Storage>) {
     };
     let team = RunId("run:stored-stock-codex-review".into());
     let before = storage.read_run_events(&team).await.unwrap();
-    let refusal = transport
-        .prepare_formation_scope(
+    let prepare_stock = || {
+        transport.prepare_formation_scope(
             &ctx,
             PrepareFormationEntryRequest {
                 version: 1,
@@ -246,8 +247,13 @@ async fn verify_saved_stock_placement(storage: &Arc<Storage>) {
                 ..Default::default()
             },
         )
-        .await
-        .unwrap_err();
+    };
+    assert!(
+        prepare_stock().await.is_ok(),
+        "stock is still usable before cutover"
+    );
+    transport.connections.test_stock_cutover(true);
+    let refusal = prepare_stock().await.unwrap_err();
     assert_eq!(
         refusal.message.as_deref(),
         Some(azami_protocol::CODEX_OWNED_LAUNCH_REQUIRED)
@@ -319,7 +325,7 @@ async fn verify_saved_stock_placement(storage: &Arc<Storage>) {
     );
     assert!(matches!(
         transport.connections.reserve_task_offer(&replacement, None),
-        Err(azami_formation::DeliveryDeferralReason::NoEligibleNativeRoute),
+        Err(azami_formation::DeliveryDeferralReason::WorkerUnavailable),
     ));
     assert_eq!(storage.read_run_events(&team).await.unwrap(), before);
     assert!(
@@ -349,7 +355,16 @@ async fn verify_saved_stock_placement(storage: &Arc<Storage>) {
                     pane_id: binding.pane_id.clone(),
                     ..Default::default()
                 },
-                observed_owner(&replacement.pane_id, NEW_LAUNCH),
+                {
+                    let mut owner = observed_owner(&replacement.pane_id, NEW_LAUNCH);
+                    owner
+                        .session
+                        .get_or_insert_default()
+                        .owned_launch
+                        .get_or_insert_default()
+                        .task_delivery_supported = true;
+                    owner
+                },
                 observed_coordinator(),
             ],
         ),
@@ -439,6 +454,37 @@ async fn verify_saved_stock_placement(storage: &Arc<Storage>) {
         panic!("expected only the verified replacement for recovery");
     };
     assert_eq!(candidate.target_id, replacement.pane_id);
+    let read_owned_placement = || {
+        transport.prepare_formation_scope(
+            &ctx,
+            PrepareFormationEntryRequest {
+                version: azami_protocol::formation_entry::OWNED_PLACEMENT_READ_VERSION,
+                route: i32::from(list.route() as u8).into(),
+                team_id: team.0.clone(),
+                pane_id: replacement.pane_id.clone(),
+                session_id: replacement.session_id.clone(),
+                payload_digest: list.payload_digest().to_vec(),
+                owned_actor: FormationEntryActor {
+                    team_id: team.0.clone(),
+                    member_id: "actor".into(),
+                    ..Default::default()
+                }
+                .into(),
+                owned_generation: GENERATION.into(),
+                ..Default::default()
+            },
+        )
+    };
+    let before_placement_read = storage.read_run_events(&team).await.unwrap();
+    assert_eq!(
+        read_owned_placement().await.unwrap_err().code,
+        connectrpc::ErrorCode::PermissionDenied,
+        "the observed owner is not seated yet"
+    );
+    assert_eq!(
+        storage.read_run_events(&team).await.unwrap(),
+        before_placement_read
+    );
     let command_id = "recover-stored-stock-seat";
     let (entry, proof) = prepare(
         Intent::MemberRebind {
@@ -468,24 +514,34 @@ async fn verify_saved_stock_placement(storage: &Arc<Storage>) {
     let WireResult::MemberRebound(result) = reply else {
         panic!("expected a recovery result");
     };
-    assert!(result.registered_deliveries.is_empty());
+    let [continued] = result.registered_deliveries.as_slice() else {
+        panic!("only the proven unsubmitted Task can continue");
+    };
+    assert_eq!(continued.task_id, "task:retired-non-submission");
     assert_eq!(
         result.unsent_task_ids,
-        [
-            "task:retired-admitted",
-            "task:retired-non-submission",
-            "task:retired-unadmitted",
-        ]
+        ["task:retired-admitted", "task:retired-unadmitted"]
     );
     let after_recovery = storage.read_run_events(&team).await.unwrap();
     assert_eq!(&after_recovery[..before_recovery.len()], &before_recovery);
-    let [rebound] = &after_recovery[before_recovery.len()..] else {
-        panic!("manual recovery must add only the seat change");
+    let [rebound, successor] = &after_recovery[before_recovery.len()..] else {
+        panic!("recovery must add the seat change and the proven unsubmitted successor");
     };
+    assert!(matches!(&successor.entry.event.transition,
+        azami_formation::RunTransition::RegisterReboundDelivery { delivery, predecessor, destination }
+            if delivery.0 == continued.delivery_id
+                && predecessor.0 == "delivery:retired-non-submission"
+                && destination == &replacement));
     assert!(matches!(
         rebound.entry.event.transition,
         azami_formation::RunTransition::MemberRebound { .. }
     ));
+    let placement = read_owned_placement().await.unwrap();
+    let [actor] = placement.body.actors.as_slice() else {
+        panic!("the owned launch must now have its recovered Member");
+    };
+    assert_eq!(actor.member_id, "actor");
+    assert_eq!(actor.placement_event_id, rebound.entry.event_id);
     let restored = lifecycle.load_run(&team).await.unwrap().unwrap();
     assert_eq!(
         restored.seat_binding(&MemberId("actor".into())),
@@ -599,8 +655,11 @@ async fn seed_retired_deliveries(
                     command_id: &format!("{command_id}-bind"),
                     occurred_at: 3,
                 },
-                evidence,
-                (Some("existing-thread".into()), admit),
+                azami_formation::DeliveryBindEvidence::native(
+                    evidence,
+                    Some("existing-thread".into()),
+                ),
+                admit,
                 Some("original-generation"),
                 || Ok(()),
             )

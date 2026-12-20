@@ -131,8 +131,13 @@ async fn owned_cutover_waits_for_the_legacy_generation_to_be_fenced() {
         .unwrap();
     let rows = worker.connections.picker_observations();
     assert_eq!(rows.len(), 1);
-    assert!(rows[0].binding_revision.is_none());
-    assert!(rows[0].pane.session.as_option().is_none());
+    assert!(rows[0].binding_revision.is_some());
+    assert_eq!(rows[0].pane.session.session_id, LEGACY);
+    generation(NEW, &qualified).await;
+    assert!(worker.connections.renew(OLD, &old).is_ok());
+    assert!(!worker.connections.stock_codex_retired());
+
+    worker.connections.test_stock_cutover(false);
     let blocked = handshake(NEW, &qualified).await;
     assert!(
         blocked
@@ -202,7 +207,12 @@ async fn owned_cutover_waits_for_the_legacy_generation_to_be_fenced() {
     })
     .await
     .unwrap();
-    assert!(worker.connections.report_observations(OLD, report).is_err());
+    assert!(
+        worker
+            .connections
+            .report_observations(OLD, report.clone())
+            .is_err()
+    );
     for capabilities in [&observing[..], &[]] {
         assert!(
             handshake(OLD, capabilities)
@@ -214,6 +224,16 @@ async fn owned_cutover_waits_for_the_legacy_generation_to_be_fenced() {
         );
     }
     let reconnected = generation(NEW, &qualified).await;
+    let mut current_stock = report;
+    current_stock.connection_generation.clone_from(&reconnected);
+    worker
+        .connections
+        .report_observations(NEW, current_stock)
+        .unwrap();
+    let rows = worker.connections.picker_observations();
+    let new_row = rows.iter().find(|row| row.node_id == NEW).unwrap();
+    assert!(new_row.binding_revision.is_none());
+    assert!(new_row.pane.session.as_option().is_none());
     assert!(worker.connections.renew(NEW, &reconnected).is_ok());
     assert!(worker.connections.renew(LIMITED, &limited).is_ok());
     server.abort();
@@ -224,6 +244,7 @@ async fn retired_stock_observation_invalidates_an_issued_member_credential() {
     let storage = Arc::new(Storage::connect("sqlite://:memory:").await.unwrap());
     let lifetimes = ServerCredentialLifetimes::resolve(None).unwrap();
     let worker = WorkerTransport::new(storage, Duration::from_secs(60), lifetimes);
+    worker.connections.test_stock_cutover(true);
     let binding = MemberBinding {
         node_id: OLD.into(),
         run_id: "run:existing".into(),

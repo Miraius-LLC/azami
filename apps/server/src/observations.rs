@@ -57,10 +57,10 @@ impl PaneObservation {
             .filter(|launch| launch.provider == OwnedProvider::Codex)
     }
 
-    pub(crate) fn can_seat_or_deliver(&self) -> bool {
-        self.session
-            .as_ref()
-            .is_some_and(|session| !session.continuity_only && !session.is_stock_codex())
+    pub(crate) fn can_seat_or_deliver(&self, stock_codex_retired: bool) -> bool {
+        self.session.as_ref().is_some_and(|session| {
+            !session.continuity_only && (!stock_codex_retired || !session.is_stock_codex())
+        })
     }
 
     fn session_id(&self) -> Option<&str> {
@@ -168,6 +168,7 @@ pub struct ObservationProjection {
     node_id: String,
     generation: String,
     active: bool,
+    stock_codex_retired: bool,
     current: bool,
     last: Option<LastReport>,
     panes: HashMap<String, ProjectedPane>,
@@ -181,11 +182,16 @@ impl ObservationProjection {
             node_id: node_id.to_owned(),
             generation: generation.to_owned(),
             active: true,
+            stock_codex_retired: false,
             current: false,
             last: None,
             panes: HashMap::new(),
             foreground_history: VecDeque::new(),
         }
+    }
+
+    pub(crate) fn retire_stock_codex(&mut self) {
+        self.stock_codex_retired = true;
     }
 
     /// Install a newly issued generation for this Node after authentication.
@@ -243,7 +249,8 @@ impl ObservationProjection {
         match self.pane(pane_id) {
             PaneView::Current(pane)
                 if pane.observation.session.as_ref().is_some_and(|session| {
-                    session.session_id == session_id && !session.is_stock_codex()
+                    session.session_id == session_id
+                        && (!self.stock_codex_retired || !session.is_stock_codex())
                 }) =>
             {
                 Some(&pane.revision)
@@ -280,7 +287,7 @@ impl ObservationProjection {
             return None;
         };
         pane.observation
-            .can_seat_or_deliver()
+            .can_seat_or_deliver(self.stock_codex_retired)
             .then(|| self.current_binding_revision(node_id, pane_id, session_id))
             .flatten()
     }
@@ -399,7 +406,7 @@ impl ObservationProjection {
         for pane in changed {
             if let Some(launch) = pane.foreground_launch()
                 && let Some(session) = pane.session_id()
-                && pane.can_seat_or_deliver()
+                && pane.can_seat_or_deliver(self.stock_codex_retired)
             {
                 let entry = (
                     SeatBinding {

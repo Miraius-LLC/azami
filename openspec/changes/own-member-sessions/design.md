@@ -333,6 +333,15 @@ and the selected coordinator migration before landing the stock rejection.
 Apply the rejection only to the approved role scope. Until then eligible
 stock routes remain available. The manual-only Windows Worker is deferred
 before offer reservation.
+
+For an explicit recovery to a verified owned Codex placement, register a
+Task Delivery successor only when the destination supports automatic
+Task Delivery and the Ledger can write the owned Bind version. The
+existing writer requires exact proof that the predecessor was not
+submitted. Other Tasks remain available through the recovered seat.
+Message and cancellation notices stay on their existing routes until
+they qualify separately.
+
 On a mixed Node, preserve capabilities for eligible routes. Defer new
 manual and retired stock Codex handoffs before input admission and release shared
 offer capacity. Reject a new Receipt for a manual target or for an

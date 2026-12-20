@@ -437,7 +437,9 @@ impl WorkerTransport {
                     && seat.session_id == binding.session_id
             })
             .ok_or_else(member_binding_rejected)?;
-        if azami_storage::is_stock_codex_session(&binding.session_id) {
+        if self.connections.stock_codex_retired()
+            && azami_storage::is_stock_codex_session(&binding.session_id)
+        {
             return Err(stock_codex_rejected());
         }
         let role = run
@@ -1243,8 +1245,8 @@ impl WorkerService for WorkerTransport {
         let request = request.to_owned_message();
         self.connections
             .require_receipt_connection(&node, &request.connection_generation, true)?;
-        if request.session_id.starts_with("owned:")
-            || azami_storage::is_stock_codex_session(&request.session_id)
+        if self.connections.stock_codex_retired()
+            && azami_storage::is_stock_codex_session(&request.session_id)
         {
             return Err(ConnectError::failed_precondition(
                 "delivery_receipt_evidence_invalid",

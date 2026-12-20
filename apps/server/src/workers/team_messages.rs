@@ -275,8 +275,12 @@ impl WorkerTransport {
         match notice {
             MessageNotice::State(code) => code,
             MessageNotice::Pending { destination, .. }
-                if destination.session_id.starts_with("owned:")
-                    || azami_storage::is_stock_codex_session(&destination.session_id) =>
+                if !azami_protocol::owned_session::ExternalSession::classify(
+                    &destination.session_id,
+                )
+                .is_native()
+                    || (self.connections.stock_codex_retired()
+                        && azami_storage::is_stock_codex_session(&destination.session_id)) =>
             {
                 "binding_changed"
             }

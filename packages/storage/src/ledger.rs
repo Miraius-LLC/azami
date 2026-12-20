@@ -4078,11 +4078,6 @@ async fn project_command(
             .collect::<Vec<_>>();
         let projection = replay_delivery_projection(&history)?;
         let destination = projection.delivery_destination(delivery);
-        if destination.is_some_and(|binding| binding.session_id.starts_with("owned:")) {
-            return Err(LedgerError::DeliveryTransition(
-                TransitionError::InvalidReceiptEvidence,
-            ));
-        }
         let require_input_admission = destination
             .is_some_and(|binding| is_stock_codex_session(&binding.session_id))
             || matches!(
