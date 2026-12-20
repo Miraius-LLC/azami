@@ -718,6 +718,19 @@ impl WorkerConnections {
             })
     }
 
+    pub(super) fn last_observation_conflicts(&self, binding: &SeatBinding) -> bool {
+        self.nodes().get(&binding.node_id).is_some_and(|node| {
+            match node.projection.pane(&binding.pane_id) {
+                PaneView::Current(pane) | PaneView::Stale(pane) => pane
+                    .observation
+                    .session
+                    .as_ref()
+                    .is_some_and(|session| session.session_id != binding.session_id),
+                PaneView::Unavailable => node.projection.is_current(),
+            }
+        })
+    }
+
     pub(super) fn with_active_projection<T>(
         &self,
         node_id: &str,

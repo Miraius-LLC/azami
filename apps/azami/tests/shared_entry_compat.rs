@@ -3762,7 +3762,7 @@ async fn wait_for_worker_observation_gap(operator: &Client, pane: &str) {
 }
 
 #[tokio::test]
-async fn message_reads_and_lookup_reprepare_during_worker_replacement() {
+async fn prepared_message_reads_and_lookup_finish_while_the_worker_is_disconnected() {
     let binary = Path::new(CURRENT);
     let (mut fixture, mut worker, herdr) = credential_fixture().await;
     let operator =
@@ -3783,15 +3783,10 @@ async fn message_reads_and_lookup_reprepare_during_worker_replacement() {
         let trace = fixture.trace.as_ref().unwrap();
         trace.take();
         let (arrived, resume) = trace.pause_execute();
-        let mut output = wait_for_paused_seated_command(&fixture, pane, args, arrived).await;
+        let output = wait_for_paused_seated_command(&fixture, pane, args, arrived).await;
         stop(&mut worker).await;
         wait_for_worker_observation_gap(&operator, pane).await;
         resume.send(()).unwrap();
-        tokio::select! {
-            early = &mut output => panic!("request completed during the observation gap: {early:?}"),
-            () = trace.wait_for_calls(PREPARE_ENTRY, 2) => {}
-        }
-        (worker, _) = start_worker(&fixture, binary, &operator).await;
         let output = timeout(Duration::from_secs(10), output)
             .await
             .unwrap()
@@ -3799,6 +3794,8 @@ async fn message_reads_and_lookup_reprepare_during_worker_replacement() {
         assert!(output.status.success(), "{args:?}: {output:?}");
         let result = serde_json::from_slice(&output.stdout).unwrap();
         assert_message_read(&result, pane, &message, &command);
+        assert_eq!(trace.take(), [PREPARE_ENTRY, EXECUTE_ENTRY]);
+        (worker, _) = start_worker(&fixture, binary, &operator).await;
     }
     stop(&mut worker).await;
     stop(&mut fixture.server).await;
@@ -4734,7 +4731,7 @@ async fn check_wait_replacement(all_open: bool) {
     // Force the observation gap on the outgoing Server before replacing it.
     tokio::select! {
         result = &mut wait => panic!("wait exited before the replacement: {:?}", result.unwrap()),
-        () = trace.wait_for_calls_within(PREPARE_ENTRY, 1, Duration::from_secs(10)) => {}
+        () = trace.wait_for_calls_within(EXECUTE_ENTRY, 1, Duration::from_secs(10)) => {}
     }
     fixture.restart(binary).await;
     let trace = fixture.trace.as_ref().unwrap();
@@ -7940,7 +7937,7 @@ async fn a_short_task_reference_cannot_follow_a_seat_to_another_team() {
 }
 
 #[tokio::test]
-async fn prepared_report_reads_resume_after_a_worker_disconnect_before_execute() {
+async fn prepared_report_reads_finish_while_the_worker_is_disconnected() {
     let binary = Path::new(CURRENT);
     let (mut fixture, mut worker, herdr) = credential_fixture().await;
     let operator = Client::new(
@@ -7977,11 +7974,6 @@ async fn prepared_report_reads_resume_after_a_worker_disconnect_before_execute()
         stop(&mut worker).await;
         wait_for_worker_observation_gap(&operator, PANE).await;
         resume.send(()).unwrap();
-        tokio::select! {
-            early = &mut operation => panic!("request completed during the observation gap: {early:?}"),
-            () = trace.wait_for_calls(PREPARE_ENTRY, 2) => {}
-        }
-        (worker, _) = start_worker(&fixture, binary, &operator).await;
         let (status, result) = operation.await;
         assert!(status.success(), "{args:?}: {status}: {result}");
         if args[1] == "read" {
@@ -7989,8 +7981,73 @@ async fn prepared_report_reads_resume_after_a_worker_disconnect_before_execute()
         } else {
             assert_eq!(result["result"]["body"], REPORT);
         }
+        let paths = trace.take();
+        assert_eq!(paths.first(), Some(&PREPARE_ENTRY), "{args:?}: {paths:?}");
+        assert!(
+            paths.len() > 1 && paths[1..].iter().all(|path| *path == EXECUTE_ENTRY),
+            "{args:?}: {paths:?}"
+        );
+        (worker, _) = start_worker(&fixture, binary, &operator).await;
     }
     stop(&mut worker).await;
+    stop(&mut fixture.server).await;
+    herdr.abort();
+}
+
+#[tokio::test]
+async fn verified_members_can_correspond_after_server_restart_without_worker_observations() {
+    let binary = Path::new(CURRENT);
+    let (mut fixture, mut worker, herdr) = credential_fixture().await;
+    let operator = Client::new(
+        &fixture.origin,
+        4_000,
+        Credential::Client(SecretString::from(OPERATOR)),
+    )
+    .unwrap();
+    stop(&mut worker).await;
+    wait_for_worker_observation_gap(&operator, PANE).await;
+    fixture.restart(binary).await;
+    let trace = fixture.trace.as_ref().unwrap();
+    trace.take();
+    std::fs::write(
+        fixture.directory.path().join("config/azami/config.toml"),
+        format!(
+            "version = 1\nserver_url = {:?}\n[client]\nunary_deadline_ms = 4000\n",
+            fixture.origin
+        ),
+    )
+    .unwrap();
+
+    successful_member(
+        &fixture,
+        binary,
+        PANE,
+        &[
+            "message", "write", "member", "--team", TEAM, "--member", "reviewer",
+        ],
+        Some(MESSAGE_BODY),
+    )
+    .await;
+    let inbox = successful_member(
+        &fixture,
+        binary,
+        REVIEW_PANE,
+        &["message", "read", "--team", TEAM],
+        None,
+    )
+    .await;
+    assert_eq!(
+        inbox["result"]["messages"].as_array().unwrap().len(),
+        1,
+        "{inbox}"
+    );
+    let task = successful_member(&fixture, binary, PANE, CREATE, None).await;
+    assert_eq!(task["result"]["delivery"]["status"], "deferred");
+    successful_member(&fixture, binary, REVIEW_PANE, WRITE, Some(REPORT)).await;
+    let result = successful_member(&fixture, binary, PANE, READ, None).await;
+    assert_eq!(result["result"]["reports"][0]["body"], REPORT);
+    assert_eq!(trace.take(), [PREPARE_ENTRY, EXECUTE_ENTRY].repeat(5));
+
     stop(&mut fixture.server).await;
     herdr.abort();
 }
@@ -8084,7 +8141,7 @@ async fn report_read_keeps_observation_unavailability_at_the_invocation_deadline
 }
 
 #[tokio::test]
-async fn report_read_waits_for_a_missing_session_without_retrying_a_different_session() {
+async fn report_read_tolerates_a_missing_session_but_refuses_a_different_session() {
     let binary = Path::new(CURRENT);
     let (mut fixture, mut worker, herdr) = credential_fixture().await;
     let operator = Client::new(
@@ -8135,18 +8192,9 @@ async fn report_read_waits_for_a_missing_session_without_retrying_a_different_se
     let trace = fixture.trace.as_ref().unwrap();
     published(None).await;
     trace.take();
-    {
-        let operation = fixture.invoke_from(binary, PANE, READ, None, false);
-        let mut operation = std::pin::pin!(operation);
-        tokio::select! {
-            early = &mut operation => panic!("read returned while the session observation was absent: {early:?}"),
-            () = trace.wait_for_calls(PREPARE_ENTRY, 2) => {}
-        }
-        published(Some("fixture-session")).await;
-        let (status, result) = operation.await;
-        assert!(status.success(), "{result}");
-        assert_eq!(result["result"]["reports"][0]["body"], REPORT);
-    }
+    let result = successful_member(&fixture, binary, PANE, READ, None).await;
+    assert_eq!(result["result"]["reports"][0]["body"], REPORT);
+    assert_eq!(trace.take(), [PREPARE_ENTRY, EXECUTE_ENTRY]);
     published(Some("replacement-session")).await;
     trace.take();
     let (status, result) = fixture.invoke_from(binary, PANE, READ, None, false).await;
@@ -8166,7 +8214,7 @@ async fn report_read_waits_for_a_missing_session_without_retrying_a_different_se
 }
 
 #[tokio::test]
-async fn prepared_writes_refused_during_worker_disconnect_are_safe_to_retry() {
+async fn prepared_close_and_cancel_refused_during_worker_disconnect_are_safe_to_retry() {
     let binary = Path::new(CURRENT);
     let (mut fixture, mut worker, herdr) = credential_fixture().await;
     let operator = Client::new(
@@ -8180,47 +8228,32 @@ async fn prepared_writes_refused_during_worker_disconnect_are_safe_to_retry() {
         .unwrap();
     successful_member(&fixture, binary, PANE, CREATE, None).await;
     successful_member(&fixture, binary, REVIEW_PANE, WRITE, Some(REPORT)).await;
-    let mut create = CREATE.to_vec();
-    *create.last_mut().unwrap() = "gap-create";
-    for (args, body) in [
-        (&create[..], None),
-        (
-            &[
-                "task",
-                "close",
-                "task:matrix-task",
-                "--team",
-                TEAM,
-                "--command-id",
-                "gap-close",
-            ][..],
-            None,
-        ),
-        (
-            &[
-                "task",
-                "cancel",
-                "task:matrix-task",
-                "--team",
-                TEAM,
-                "--reason",
-                "fixture",
-                "--command-id",
-                "gap-cancel",
-            ][..],
-            None,
-        ),
-        (
-            &[
-                "message", "write", "member", "--team", TEAM, "--member", "reviewer",
-            ][..],
-            Some(MESSAGE_BODY),
-        ),
+    for args in [
+        &[
+            "task",
+            "close",
+            "task:matrix-task",
+            "--team",
+            TEAM,
+            "--command-id",
+            "gap-close",
+        ][..],
+        &[
+            "task",
+            "cancel",
+            "task:matrix-task",
+            "--team",
+            TEAM,
+            "--reason",
+            "fixture",
+            "--command-id",
+            "gap-cancel",
+        ][..],
     ] {
         let trace = fixture.trace.as_ref().unwrap();
         trace.take();
         let (arrived, release) = trace.pause_execute();
-        let operation = fixture.invoke_from(binary, PANE, args, body, false);
+        let operation = fixture.invoke_from(binary, PANE, args, None, false);
         let mut operation = std::pin::pin!(operation);
         tokio::select! {
             early = &mut operation => panic!("write returned before Execute: {early:?}"),
@@ -8267,16 +8300,6 @@ async fn prepared_writes_refused_during_worker_disconnect_are_safe_to_retry() {
             .as_deref()
             .is_some_and(|id| id.starts_with("gap-"))
     }));
-    let inbox = successful_member(
-        &fixture,
-        binary,
-        REVIEW_PANE,
-        &["message", "read", "--team", TEAM],
-        None,
-    )
-    .await;
-    assert_eq!(inbox["result"]["messages"], serde_json::json!([]));
-
     stop(&mut worker).await;
     stop(&mut fixture.server).await;
     herdr.abort();

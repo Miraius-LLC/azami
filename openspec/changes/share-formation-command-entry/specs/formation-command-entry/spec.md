@@ -41,10 +41,17 @@ caller's authorized contexts.
 ### Requirement: Admit only current single-use proof
 
 The issuing Server SHALL validate current registration, placement,
-scope, and its live Worker observation when consuming proof. Proof SHALL
+scope, and the applicable Worker observation when consuming proof. Proof SHALL
 be single-use and expire within the smaller of 30 seconds and the
 configured Member credential TTL. The CLI SHALL check the local binding
 before preparation and again before submitting proof.
+
+#### Scenario: A verified native caller acts while the Worker refreshes observations
+
+- **WHEN** a native Member locally verifies the calling conversation, and the Server can verify the enrolled Node and current Ledger seat but the Worker observation is temporarily absent
+- **THEN** Message send, read and lookup, Task creation, Task reads and waits, and report submission can prepare and execute using that seat
+- **AND** the Server still rejects evidence of a different conversation or removed pane, and independently verifies the current credential, placement, operation scope, and single-use proof
+- **AND** this allowance does not authorize a seat change or automatic input
 
 #### Scenario: Local observation changed
 - **WHEN** the CLI sees a changed pane/session or cannot complete its second local check
@@ -70,7 +77,7 @@ before preparation and again before submitting proof.
 ### Requirement: Revalidate authority at the command decision
 
 Reads SHALL authorize their view against current registration, seat
-placement and live Worker observation, while preserving retention.
+placement and the applicable Worker observation, while preserving retention.
 Writes SHALL revalidate with state observed after acquiring the
 writer fence, including current Task state and the Event gate.
 

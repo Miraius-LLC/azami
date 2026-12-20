@@ -163,13 +163,27 @@ fn valid_id(value: &str) -> bool {
     !value.trim().is_empty() && !value.chars().any(char::is_control)
 }
 
+fn permits_observation_gap(route: Route) -> bool {
+    matches!(
+        route,
+        Route::MessageRead
+            | Route::MessageWrite
+            | Route::TaskCreate
+            | Route::TaskRead
+            | Route::TaskList
+            | Route::TaskWait
+            | Route::TaskWaitOpen
+            | Route::TaskWrite
+    )
+}
+
 #[derive(Clone, PartialEq, Eq)]
 pub(super) struct PreparedEntry {
     pub(super) request: RequestedEntry,
     pub(super) origin: String,
     pub(super) worker_digest: [u8; 32],
     pub(super) binding: SeatBinding,
-    pub(super) observation: (String, String),
+    pub(super) observation: Option<(String, String)>,
     pub(super) placements: Vec<MemberPlacement>,
 }
 
@@ -471,6 +485,21 @@ impl WorkerTransport {
             .unwrap_or(Ok(None))
     }
 
+    fn entry_observation(
+        &self,
+        route: Route,
+        binding: &SeatBinding,
+    ) -> Result<Option<(String, String)>, ConnectError> {
+        let observation = self.formation_observation(binding)?;
+        if observation.is_none()
+            && permits_observation_gap(route)
+            && self.connections.last_observation_conflicts(binding)
+        {
+            return Err(super::member_binding_rejected());
+        }
+        Ok(observation)
+    }
+
     pub(super) async fn prepare_formation_scope(
         &self,
         ctx: &RequestContext,
@@ -587,12 +616,7 @@ impl WorkerTransport {
                                 "message_source_seat_required",
                             ));
                         };
-                        let observation =
-                            self.formation_observation(&binding)?.ok_or_else(|| {
-                                ConnectError::unavailable(
-                                    azami_protocol::MEMBER_OBSERVATION_UNAVAILABLE,
-                                )
-                            })?;
+                        let observation = self.entry_observation(scope.route, &binding)?;
                         Ok((placement.clone(), observation))
                     },
                     |placement, observation, command_id, announcement| {
@@ -605,7 +629,10 @@ impl WorkerTransport {
                         {
                             update(&self.connections);
                         }
-                        if self.formation_observation(&binding)?.as_ref() != Some(&observation) {
+                        let current = self.entry_observation(scope.route, &binding)?;
+                        if let (Some(previous), Some(current)) = (&observation, &current)
+                            && previous != current
+                        {
                             return Err(ConnectError::unavailable(
                                 azami_protocol::MEMBER_OBSERVATION_UNAVAILABLE,
                             ));
@@ -620,7 +647,7 @@ impl WorkerTransport {
                             origin,
                             digest,
                             &binding,
-                            observation,
+                            current.or(observation),
                         )?;
                         response.body.message_command_id = command_id;
                         Ok(response)
@@ -637,7 +664,7 @@ impl WorkerTransport {
                      mut placements: Vec<MemberPlacement>,
                      unseated,
                      authorized| {
-            let observation = match self.formation_observation(&binding) {
+            let observation = match self.entry_observation(scope.route, &binding) {
                 Ok(observation) => observation,
                 Err(error) => return Ok(Err(error)),
             };
@@ -651,7 +678,9 @@ impl WorkerTransport {
                     LedgerError::TargetSessionIneligible,
                 )));
             }
-            let Some(observation) = observation else {
+            if observation.is_none()
+                && !(permits_observation_gap(scope.route) && authorized && !placements.is_empty())
+            {
                 return Ok(Err(if authorized && !placements.is_empty() {
                     ConnectError::unavailable(azami_protocol::MEMBER_OBSERVATION_UNAVAILABLE)
                 } else {
@@ -703,8 +732,13 @@ impl WorkerTransport {
                             let Some((placement, record)) = record else {
                                 return Ok(Err(unknown_command_outcome()));
                             };
-                            let observation = match self.formation_observation(&binding) {
-                                Ok(Some(observation)) => observation,
+                            let observation = match self.entry_observation(scope.route, &binding) {
+                                Ok(observation)
+                                    if observation.is_some()
+                                        || permits_observation_gap(scope.route) =>
+                                {
+                                    observation
+                                }
                                 Ok(None) => {
                                     // The recorded seat matched, but a replacement
                                     // Server may still be waiting for observations.
@@ -712,7 +746,7 @@ impl WorkerTransport {
                                         azami_protocol::MEMBER_OBSERVATION_UNAVAILABLE,
                                     )));
                                 }
-                                Err(_) => return Ok(Err(unknown_command_outcome())),
+                                _ => return Ok(Err(unknown_command_outcome())),
                             };
                             let mut scope = scope;
                             scope.team = Some(placement.seat.run.0.clone());
@@ -812,7 +846,7 @@ impl WorkerTransport {
         origin: &str,
         digest: [u8; 32],
         binding: &SeatBinding,
-        observation: (String, String),
+        observation: Option<(String, String)>,
     ) -> Result<Response<PrepareFormationEntryResponse>, ConnectError> {
         let actors = placements
             .iter()
@@ -1452,11 +1486,7 @@ impl WorkerTransport {
             binding: pending.binding.clone(),
         };
         let correlation = super::random_identifier()?;
-        let recheck_observation = || {
-            discovery_revision(&self.connections, &pending.binding)
-                .filter(|current| current == &pending.observation)
-                .ok_or(LedgerError::SeatBindingChanged)
-        };
+        let recheck_observation = || self.confirm_entry_live(pending);
         let consume = |placements: &[MemberPlacement]| {
             let result = (|| {
                 let current = PreparedEntry {
@@ -1731,9 +1761,11 @@ fn read_scope<'a>(
 
 impl WorkerTransport {
     pub(super) fn confirm_entry_live(&self, pending: &PreparedEntry) -> Result<(), LedgerError> {
-        if discovery_revision(&self.connections, &pending.binding).as_ref()
-            == Some(&pending.observation)
-        {
+        if permits_observation_gap(pending.request.route) {
+            return self.confirm_recoverable_observation(pending);
+        }
+        let revision = discovery_revision(&self.connections, &pending.binding);
+        if revision.is_some() && revision == pending.observation {
             Ok(())
         } else {
             Err(LedgerError::SeatBindingChanged)
@@ -1744,9 +1776,17 @@ impl WorkerTransport {
         &self,
         pending: &PreparedEntry,
     ) -> Result<(), LedgerError> {
-        match self.formation_observation(&pending.binding) {
-            Ok(Some(observation)) if observation == pending.observation => Ok(()),
-            // A matching session with newer evidence still requires a fresh proof.
+        let route = pending.request.route;
+        match self.entry_observation(route, &pending.binding) {
+            Ok(Some(observation)) if pending.observation.as_ref() == Some(&observation) => Ok(()),
+            // A verified native seat can act while its independent Worker
+            // projection is missing, including after a proof was prepared.
+            Ok(observation)
+                if permits_observation_gap(route)
+                    && (observation.is_none() || pending.observation.is_none()) =>
+            {
+                Ok(())
+            }
             Ok(_) => Err(LedgerError::MemberObservationUnavailable),
             Err(_) => Err(LedgerError::SeatBindingChanged),
         }
@@ -2986,7 +3026,7 @@ mod tests {
                 },
                 origin: NAMED_ORIGIN.into(),
                 worker_digest: NAMED_CREDENTIAL,
-                observation: discovery_revision(&transport.connections, &binding).unwrap(),
+                observation: discovery_revision(&transport.connections, &binding),
                 binding: binding.clone(),
                 placements,
             };
@@ -3291,7 +3331,7 @@ mod tests {
         assert_eq!(storage.read_run_events(&lead).await.unwrap(), before);
         assert_eq!(
             discovery_revision(&transport.connections, &binding),
-            Some(pending_list.observation.clone())
+            pending_list.observation.clone()
         );
         for (command, pending, proof) in [
             (list_command(lead.0.clone()), pending_list, list_proof),
@@ -3333,7 +3373,7 @@ mod tests {
                 pane_id: "pane".into(),
                 session_id: "fixture-session".into(),
             },
-            observation: ("generation".into(), "revision".into()),
+            observation: Some(("generation".into(), "revision".into())),
             placements: vec![],
         }
     }
@@ -3379,7 +3419,7 @@ mod tests {
             .issue(scope.clone(), now, Duration::from_secs(30))
             .unwrap();
         let mut changed = scope.clone();
-        changed.observation.0 = "new-generation".into();
+        changed.observation.as_mut().unwrap().0 = "new-generation".into();
         assert!(
             issuer
                 .consume(token.expose_secret(), &changed, now)

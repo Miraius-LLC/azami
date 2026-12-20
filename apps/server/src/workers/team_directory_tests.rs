@@ -739,16 +739,16 @@ async fn message_prepare_rechecks_the_original_session_before_issuing_a_proof() 
             .count()
     }
     type Update = fn(&WorkerConnections);
-    let cases: [(&str, Update, bool); 5] = [
+    let cases: [(&str, Update, u16); 6] = [
         (
             "missing evidence",
             |c| snapshot(c, "generation", 2, Some(""), None),
-            true,
+            200,
         ),
         (
             "new revision",
             |c| snapshot(c, "generation", 2, Some("a"), Some("1".repeat(64))),
-            true,
+            503,
         ),
         (
             "new generation",
@@ -761,20 +761,33 @@ async fn message_prepare_rechecks_the_original_session_before_issuing_a_proof() 
                 );
                 snapshot(c, "replacement", 1, Some("a"), None);
             },
-            true,
+            503,
         ),
         (
             "different session",
             |c| snapshot(c, "generation", 2, Some("b"), None),
-            false,
+            403,
+        ),
+        (
+            "known different session while the replacement has no snapshot",
+            |c| {
+                snapshot(c, "generation", 2, Some("b"), None);
+                c.connect(
+                    "node",
+                    "replacement",
+                    WorkerResources::default(),
+                    vec![WORKER_OBSERVATIONS_CAPABILITY.into()],
+                );
+            },
+            403,
         ),
         (
             "absent pane",
             |c| snapshot(c, "generation", 2, None, None),
-            false,
+            403,
         ),
     ];
-    for (label, update, retryable) in cases {
+    for (label, update, status) in cases {
         let fixture = Fixture::new().await;
         fixture.seed("a", "owner").await;
         fixture.observe(1, "a").await;
@@ -808,63 +821,39 @@ async fn message_prepare_rechecks_the_original_session_before_issuing_a_proof() 
             .before_message_observation_recheck
             .lock()
             .unwrap() = Some(update);
-        let refused = prepare("a").await;
-        assert!(
-            !refused.headers().contains_key(FORMATION_PREPARATION_HEADER),
-            "{label}"
-        );
-        assert_eq!(
-            refused.status().as_u16(),
-            if retryable { 503 } else { 403 },
-            "{label}"
-        );
-        let refusal: serde_json::Value =
-            serde_json::from_str(&refused.text().await.unwrap()).unwrap();
-        assert_eq!(
-            refusal["message"],
-            if retryable {
-                MEMBER_OBSERVATION_UNAVAILABLE
-            } else {
-                "Member binding is no longer current"
-            },
-            "{label}"
-        );
-        assert_eq!(
-            fixture_message_preparation_count(&fixture.transport.storage)
-                .await
-                .unwrap(),
-            0,
-            "{label}"
-        );
-        assert_eq!(recorded(&fixture).await, 0, "{label}");
-
-        if !retryable {
-            continue;
-        }
-        if label == "missing evidence" {
-            // A retry after the gap must remain bound to A, even though
-            // the same pane now reports B. B has no seat in this Team.
-            fixture.observe(3, "b").await;
-            let wrong_session = prepare("a").await;
-            assert_eq!(wrong_session.status().as_u16(), 403);
+        let first = prepare("a").await;
+        assert_eq!(first.status().as_u16(), status, "{label}");
+        let ready = if status == 200 {
+            first
+        } else {
+            assert!(
+                !first.headers().contains_key(FORMATION_PREPARATION_HEADER),
+                "{label}"
+            );
             let refusal: serde_json::Value =
-                serde_json::from_str(&wrong_session.text().await.unwrap()).unwrap();
-            assert_eq!(refusal["message"], "Member binding is no longer current");
-            let no_seat = prepare("b").await;
-            assert_eq!(no_seat.status().as_u16(), 403);
-            let refusal: serde_json::Value =
-                serde_json::from_str(&no_seat.text().await.unwrap()).unwrap();
-            assert_eq!(refusal["message"], "message_source_seat_required");
+                serde_json::from_str(&first.text().await.unwrap()).unwrap();
+            assert_eq!(
+                refusal["message"],
+                if status == 503 {
+                    MEMBER_OBSERVATION_UNAVAILABLE
+                } else {
+                    "Member binding is no longer current"
+                },
+                "{label}"
+            );
             assert_eq!(
                 fixture_message_preparation_count(&fixture.transport.storage)
                     .await
                     .unwrap(),
-                0
+                0,
+                "{label}"
             );
-            fixture.observe(4, "a").await;
-        }
-
-        let ready = prepare("a").await.error_for_status().unwrap();
+            assert_eq!(recorded(&fixture).await, 0, "{label}");
+            if status == 403 {
+                continue;
+            }
+            prepare("a").await.error_for_status().unwrap()
+        };
         let proof = ready.headers()[FORMATION_PREPARATION_HEADER].clone();
         let reply: PrepareFormationEntryResponse =
             decode_proto(&ready.bytes().await.unwrap()).unwrap();

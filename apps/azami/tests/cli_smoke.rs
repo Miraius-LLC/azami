@@ -9719,8 +9719,8 @@ mod worker_connection {
             output = &mut reported => panic!("Report exited before Member preparation: {:?}", output.unwrap()),
         };
         assert!(
-            preparation_status.starts_with("HTTP/1.1 503 "),
-            "the new Server must signal temporary loss of the Worker observation: {preparation_status:?}"
+            preparation_status.starts_with("HTTP/1.1 200 "),
+            "the new Server must accept the verified seat before Worker observation: {preparation_status:?}"
         );
         let wrong_author = timeout(
             Duration::from_secs(5),
@@ -9750,6 +9750,13 @@ mod worker_connection {
             !String::from_utf8_lossy(&wrong_author.stderr)
                 .contains("This is outside the caller's Task authority")
         );
+        let reported = timeout(Duration::from_secs(12), reported)
+            .await
+            .expect("the original Report must recover before the Worker reconnects")
+            .unwrap();
+        assert!(reported.status.success(), "{reported:?}");
+        assert!(String::from_utf8_lossy(&reported.stdout).contains("report:report-fixture"));
+
         let worker = worker_client
             .connect_input_worker(report(), true)
             .await
@@ -9766,12 +9773,6 @@ mod worker_connection {
             .await
             .unwrap();
         let mut offers = worker.subscribe_deliveries().await.unwrap();
-        let reported = timeout(Duration::from_secs(12), reported)
-            .await
-            .expect("the original Report invocation must recover")
-            .unwrap();
-        assert!(reported.status.success(), "{reported:?}");
-        assert!(String::from_utf8_lossy(&reported.stdout).contains("report:report-fixture"));
 
         // Lose the acknowledged reply and then exercise both ways a lookup
         // can reach its deadline. The fault order does not depend on Server timing.
