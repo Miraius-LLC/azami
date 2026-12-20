@@ -1,7 +1,7 @@
 //! Foreground client for one Codex App Server thread.
 use std::{
     collections::BTreeMap,
-    io::{self, BufRead as _, Write},
+    io::{self, Write},
     pin::Pin,
     process::Stdio,
     time::Duration,
@@ -16,6 +16,9 @@ use tokio::{
 };
 
 use tokio::io::AsyncReadExt as _;
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod typing;
 
 const STARTUP: Duration = Duration::from_secs(30);
 const SHUTDOWN: Duration = Duration::from_secs(2);
@@ -479,6 +482,7 @@ pub(super) fn supervisor_invocation() -> Option<std::process::ExitCode> {
 
 pub(super) async fn run(
     json_output: bool,
+    language: azami_i18n::Language,
     selection: azami_client::formation_entry::FormationEntryActor,
 ) -> Result<(), Error> {
     use std::io::IsTerminal as _;
@@ -625,6 +629,7 @@ pub(super) async fn run(
                 &thread,
                 &mut output,
                 worker_disconnected(worker),
+                language,
             )
             .await?;
         }
@@ -683,26 +688,121 @@ async fn worker_disconnected(mut worker: Option<crate::owned_mcp::Stream>) {
     }
 }
 
+enum ConsoleEvent {
+    Line(io::Result<String>),
+    Closed,
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    Key(crossterm::event::Event),
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    Echo(Vec<u8>),
+}
+
+enum ConsoleAction {
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    Continue,
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    Interrupt,
+    Line(String),
+    Closed,
+}
+
+enum ConsoleInput {
+    Lines(mpsc::Receiver<io::Result<String>>),
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    Typing(typing::Console),
+}
+
+impl ConsoleInput {
+    async fn receive(&mut self) -> ConsoleEvent {
+        match self {
+            Self::Lines(lines) => lines
+                .recv()
+                .await
+                .map_or(ConsoleEvent::Closed, ConsoleEvent::Line),
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            Self::Typing(console) => console.receive().await,
+        }
+    }
+
+    fn close(&mut self) {
+        match self {
+            Self::Lines(lines) => lines.close(),
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            Self::Typing(console) => console.close(),
+        }
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn terminal(&mut self) -> Option<&mut typing::Console> {
+        match self {
+            Self::Typing(console) => Some(console),
+            Self::Lines(_) => None,
+        }
+    }
+
+    fn busy(&self) -> bool {
+        match self {
+            Self::Lines(_) => false,
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            Self::Typing(console) => console.busy(),
+        }
+    }
+}
+
 async fn interact<I: AsyncWrite + Unpin, O: AsyncBufRead + Unpin>(
     connection: &mut Connection<I, O>,
     thread: &str,
     display: &mut impl Write,
     disconnected: impl Future<Output = ()>,
+    language: azami_i18n::Language,
 ) -> Result<(), Error> {
-    let (sender, input) = mpsc::channel(1);
-    std::thread::Builder::new()
-        .name("codex-terminal-input".into())
-        .spawn(move || {
-            for line in io::stdin().lock().lines() {
-                if sender.blocking_send(line).is_err() {
-                    break;
+    use std::io::BufRead as _;
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    use std::io::IsTerminal as _;
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    let interactive_display = io::stdout().is_terminal();
+    #[cfg(windows)]
+    let interactive_display = false;
+
+    let input = if interactive_display {
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        {
+            let console = typing::Console::open(language).map_err(Error::Console)?;
+            console.status(display).map_err(Error::Console)?;
+            ConsoleInput::Typing(console)
+        }
+        #[cfg(windows)]
+        unreachable!("the Windows console still uses line input")
+    } else {
+        #[cfg(windows)]
+        let _ = language;
+        let (sender, input) = mpsc::channel(1);
+        std::thread::Builder::new()
+            .name("codex-terminal-input".into())
+            .spawn(move || {
+                for line in io::stdin().lock().lines() {
+                    if sender.blocking_send(line).is_err() {
+                        break;
+                    }
                 }
-            }
-        })
-        .map_err(Error::Console)?;
-    interact_with_input(connection, thread, display, input, disconnected).await
+            })
+            .map_err(Error::Console)?;
+        ConsoleInput::Lines(input)
+    };
+    interact_with_console(
+        connection,
+        thread,
+        display,
+        input,
+        disconnected,
+        None,
+        azami_client::suspend_aware_now,
+    )
+    .await
 }
 
+#[cfg(all(test, windows))]
 async fn interact_with_input<I: AsyncWrite + Unpin, O: AsyncBufRead + Unpin>(
     connection: &mut Connection<I, O>,
     thread: &str,
@@ -855,11 +955,33 @@ async fn evidence_deadline(evidence: Option<&StartEvidence>) {
     }
 }
 
+#[cfg(test)]
 async fn interact_with_deliveries<I: AsyncWrite + Unpin, O: AsyncBufRead + Unpin>(
     connection: &mut Connection<I, O>,
     thread: &str,
     display: &mut impl Write,
-    mut input: mpsc::Receiver<io::Result<String>>,
+    input: mpsc::Receiver<io::Result<String>>,
+    disconnected: impl Future<Output = ()>,
+    deliveries: Option<mpsc::Receiver<AdmittedDelivery>>,
+    suspend_now: impl Fn() -> Option<Duration>,
+) -> Result<(), Error> {
+    interact_with_console(
+        connection,
+        thread,
+        display,
+        ConsoleInput::Lines(input),
+        disconnected,
+        deliveries,
+        suspend_now,
+    )
+    .await
+}
+
+async fn interact_with_console<I: AsyncWrite + Unpin, O: AsyncBufRead + Unpin>(
+    connection: &mut Connection<I, O>,
+    thread: &str,
+    display: &mut impl Write,
+    mut input: ConsoleInput,
     disconnected: impl Future<Output = ()>,
     mut deliveries: Option<mpsc::Receiver<AdmittedDelivery>>,
     suspend_now: impl Fn() -> Option<Duration>,
@@ -873,19 +995,69 @@ async fn interact_with_deliveries<I: AsyncWrite + Unpin, O: AsyncBufRead + Unpin
         // A partial JSON line owns stdin until it is finished or the
         // connection closes. Interactive writes must never enter that line.
         let partial = write.as_ref().is_some_and(|write| write.offset != 0);
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        if !partial
+            && state.starting.is_none()
+            && state.turn.is_none()
+            && state.approval.is_none()
+            && let Some(console) = input.terminal()
+            && let Some(prompt) = console.take_prompt()
+        {
+            state.input(connection, thread, &prompt, display).await?;
+            console.status(display).map_err(Error::Console)?;
+        }
         tokio::select! {
             biased;
             () = &mut disconnected => break Err(Error::OwnedWorker),
-            line = input.recv(), if !partial => {
-                if let Some(write) = write.take() {
-                    write.abandoned();
-                }
-                if let Some(line) = line
-                    && state.input(connection, thread, &line.map_err(Error::Console)?, display).await?
-                {
+            event = input.receive(), if !partial => {
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
+                if let ConsoleEvent::Echo(ref bytes) = event {
+                    display.write_all(bytes).and_then(|()| display.flush()).map_err(Error::Console)?;
                     continue;
                 }
-                break Ok(());
+                if let Some(write) = write.take() {
+                    write.abandoned();
+                    #[cfg(any(target_os = "linux", target_os = "macos"))]
+                    if let Some(console) = input.terminal() {
+                        console.task_waiting(display).await.map_err(Error::Console)?;
+                    }
+                }
+                let action = match event {
+                    ConsoleEvent::Closed => ConsoleAction::Closed,
+                    ConsoleEvent::Line(line) => ConsoleAction::Line(line.map_err(Error::Console)?),
+                    #[cfg(any(target_os = "linux", target_os = "macos"))]
+                    ConsoleEvent::Key(event) => match &mut input {
+                        ConsoleInput::Typing(console) => console.key(event, display).await.map_err(Error::Console)?,
+                        ConsoleInput::Lines(_) => unreachable!("key events come from the terminal"),
+                    },
+                    #[cfg(any(target_os = "linux", target_os = "macos"))]
+                    ConsoleEvent::Echo(_) => unreachable!("terminal echo was handled above"),
+                };
+                match action {
+                    ConsoleAction::Closed => break Ok(()),
+                    #[cfg(any(target_os = "linux", target_os = "macos"))]
+                    ConsoleAction::Continue => {}
+                    #[cfg(any(target_os = "linux", target_os = "macos"))]
+                    ConsoleAction::Interrupt => state.interrupt(connection, thread).await?,
+                    ConsoleAction::Line(line) => {
+                        #[cfg(any(target_os = "linux", target_os = "macos"))]
+                        if let Some(console) = input.terminal()
+                            && (state.starting.is_some() || state.turn.is_some() || state.approval.is_some())
+                            && !line.trim().is_empty() && !line.trim_start().starts_with('/')
+                        {
+                            console.keep_prompt(line);
+                            console.status(display).map_err(Error::Console)?;
+                            continue;
+                        }
+                        if !state.input(connection, thread, &line, display).await? {
+                            break Ok(());
+                        }
+                        #[cfg(any(target_os = "linux", target_os = "macos"))]
+                        if let Some(console) = input.terminal() {
+                            console.status(display).map_err(Error::Console)?;
+                        }
+                    }
+                }
             }
             signal = tokio::signal::ctrl_c(), if !partial => {
                 if let Some(write) = write.take() {
@@ -955,13 +1127,23 @@ async fn interact_with_deliveries<I: AsyncWrite + Unpin, O: AsyncBufRead + Unpin
                 }
                 // A late notification can finish the old Receipt while
                 // a new human turn is starting on the same thread.
+                let mut rendered = Vec::new();
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
+                let typing = input.terminal().is_some_and(|console| console.typing());
+                #[cfg(windows)]
+                let typing = false;
+                let mut output: &mut dyn Write = if typing { &mut rendered } else { display };
                 if !prior_start {
-                    state.frame(connection, thread, message, display).await?;
+                    state.frame(connection, thread, message, &mut output).await?;
                 }
                 if state.turn.is_some()
                     && let Some(approval) = evidence.as_mut().and_then(|evidence| evidence.early_approval.take())
                 {
-                    state.frame(connection, thread, approval, display).await?;
+                    state.frame(connection, thread, approval, &mut output).await?;
+                }
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
+                if !rendered.is_empty() && let Some(console) = input.terminal() {
+                    console.notice(display, &rendered).await.map_err(Error::Console)?;
                 }
                 if let Some(outcome) = outcome
                     && let Some(mut confirmed) = evidence.take()
@@ -993,9 +1175,13 @@ async fn interact_with_deliveries<I: AsyncWrite + Unpin, O: AsyncBufRead + Unpin
                 }
                 admissions.insert(admitted.id.clone(), admitted.expires);
                 if write.is_some() || evidence.is_some() || state.starting.is_some()
-                    || state.turn.is_some() || state.approval.is_some()
+                    || state.turn.is_some() || state.approval.is_some() || input.busy()
                 {
                     let _ = admitted.outcome.send(DeliveryOutcome::NotSubmitted);
+                    #[cfg(any(target_os = "linux", target_os = "macos"))]
+                    if let Some(console) = input.terminal() {
+                        console.task_waiting(display).await.map_err(Error::Console)?;
+                    }
                     continue;
                 }
                 connection.next_id += 1;
@@ -1027,6 +1213,10 @@ async fn interact_with_deliveries<I: AsyncWrite + Unpin, O: AsyncBufRead + Unpin
                             return Err(Error::Connection);
                         }
                         if writing.offset == writing.frame.len() {
+                            #[cfg(any(target_os = "linux", target_os = "macos"))]
+                            if let Some(console) = input.terminal() {
+                                console.task_started(display).map_err(Error::Console)?;
+                            }
                             state.starting = Some(writing.request);
                             evidence = Some(StartEvidence {
                                 admitted: writing.admitted,
@@ -1530,6 +1720,128 @@ mod tests {
         provider.read_to_end(&mut bytes).await.unwrap();
         assert_eq!(bytes, b"{\"id\":");
         assert!(!bytes.contains(&b'\n'));
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[tokio::test(start_paused = true)]
+    async fn entering_typing_mode_wins_over_provider_write_readiness() {
+        use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
+
+        let (client, provider) = duplex(4096);
+        let (output, input) = split(client);
+        let (read, _write) = split(provider);
+        let (polled, pending_write) = oneshot::channel();
+        let released = std::cell::Cell::new(false);
+        let mut connection = Connection {
+            input: BlockedInput {
+                provider: input,
+                bytes_left: 0,
+                released: Some(&released),
+                polled: Some(polled),
+            },
+            output: BufReader::new(output),
+            frame: Vec::new(),
+            next_id: 0,
+        };
+        let mut frames = BufReader::new(read).lines();
+        let (console, terminal) = typing::Console::fixture(azami_i18n::Language::Japanese);
+        let (offers, deliveries) = mpsc::channel(1);
+        let clock = Instant::now();
+        let mut display = Vec::new();
+        let (result, ()) = tokio::join!(
+            interact_with_console(
+                &mut connection,
+                THREAD,
+                &mut display,
+                ConsoleInput::Typing(console),
+                std::future::pending(),
+                Some(deliveries),
+                || Some(clock.elapsed()),
+            ),
+            async {
+                let expires = Duration::from_secs(2);
+                let (admitted, outcome) = offer("first", expires);
+                offers.send(admitted).await.unwrap();
+                timeout(Duration::from_secs(1), pending_write)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                released.set(true);
+                terminal
+                    .send(Ok(Event::Key(KeyEvent::new(
+                        KeyCode::Enter,
+                        KeyModifiers::NONE,
+                    ))))
+                    .await
+                    .unwrap();
+                assert_eq!(outcome.await.unwrap(), DeliveryOutcome::NotSubmitted);
+                let (admitted, outcome) = offer("while-typing", expires);
+                offers.send(admitted).await.unwrap();
+                assert_eq!(outcome.await.unwrap(), DeliveryOutcome::NotSubmitted);
+                terminal
+                    .send(Ok(Event::Paste("first\nsecond".into())))
+                    .await
+                    .unwrap();
+                terminal
+                    .send(Ok(Event::Key(KeyEvent::new(
+                        KeyCode::Enter,
+                        KeyModifiers::NONE,
+                    ))))
+                    .await
+                    .unwrap();
+                let frame = provider_frame(&mut frames).await;
+                assert_eq!(frame["method"], "turn/start");
+                assert_eq!(frame["params"]["input"][0]["text"], "first\nsecond");
+                drop(terminal);
+            }
+        );
+        assert!(result.is_ok());
+        drop(connection);
+        assert!(frames.next_line().await.unwrap().is_none());
+        let display = String::from_utf8(display).unwrap();
+        assert!(display.contains("入力中 | Enter で送信"));
+        assert!(display.contains("待機中の Task あり"));
+        let waiting = display
+            .lines()
+            .find(|line| *line == "待機中の Task あり")
+            .unwrap();
+        println!("{waiting}");
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[tokio::test]
+    async fn typing_preserves_the_longest_draft_the_console_accepts() {
+        use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
+
+        let (mut console, _events) = typing::Console::fixture(azami_i18n::Language::English);
+        let mut display = Vec::new();
+        let limit = if cfg!(target_os = "linux") {
+            4095
+        } else {
+            1023
+        };
+        let payload = "x".repeat(limit);
+        console
+            .key(Event::Paste(format!("{payload}too long")), &mut display)
+            .await
+            .unwrap();
+        console
+            .key(Event::Paste(payload.clone()), &mut display)
+            .await
+            .unwrap();
+        let submitted = console
+            .key(
+                Event::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
+                &mut display,
+            )
+            .await
+            .unwrap();
+        assert!(matches!(submitted, ConsoleAction::Line(actual) if actual == payload));
+        assert!(
+            String::from_utf8(display)
+                .unwrap()
+                .contains("Input is too long")
+        );
     }
 
     #[cfg(windows)]

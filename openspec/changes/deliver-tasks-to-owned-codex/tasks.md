@@ -7,10 +7,12 @@
   response. Verify exact request/thread/turn correlation and reject wrong
   IDs or either missing frame. Preserve valid human approvals.
 - [ ] 1.2 Prototype the contract in a dedicated automatic pane. Before
-  installed acceptance, record the chosen console mode and verify its
-  real terminal behavior, including typing, editing, paste and cancel
-  wherever drafts are allowed. Verify readiness waits yield to pending
-  keys, paste, approvals and EOF. Qualify the same-logon Windows
+  installed acceptance, qualify the visible explicit typing mode with OS
+  line editing. Verify entry as provider writing becomes ready, keys and
+  paste during the handoff, draft preservation during provider output,
+  submit and cancel. Require no automatic write during typing mode.
+  Verify readiness waits yield to pending terminal events, approvals
+  and EOF. Qualify the same-logon Windows
   transport and a safe suspend-aware clock across two processes. Cover
   sleep after Begin and while waiting to write.
 

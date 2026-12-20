@@ -184,3 +184,114 @@ fn running(pid: i32) -> bool {
     let state = state.trim_start();
     status.status.success() && !state.is_empty() && !state.starts_with('Z')
 }
+
+#[test]
+fn typing_mode_preserves_direct_input_paste_and_cancellation() {
+    let root = tempfile::tempdir().unwrap();
+    let provider = root.path().join("codex");
+    let requests = root.path().join("requests");
+    let release = root.path().join("release-approval");
+    let decision = root.path().join("decision");
+    fs::write(
+        &provider,
+        r#"#!/bin/sh
+set -eu
+while IFS= read -r request; do
+    case "$request" in
+        *'"method":"initialize"'*) printf '%s\n' '{"id":1,"result":{}}' ;;
+        *'"method":"initialized"'*) ;;
+        *'"method":"thread/start"'*) printf '%s\n' '{"id":2,"result":{"thread":{"id":"fixture-thread"}}}' ;;
+        *'"method":"turn/start"'*)
+            printf '%s\n' "$request" >> "$FIXTURE_REQUESTS"
+            id=${request#*\"id\":}
+            id=${id%%,*}
+            printf '{"id":%s,"result":{"turn":{"id":"fixture-turn"}}}\n' "$id"
+            while [ ! -f "$FIXTURE_RELEASE" ]; do /bin/sleep 0.02; done
+            printf '%s\n' '{"id":"fixture-approval","method":"item/commandExecution/requestApproval","params":{"threadId":"fixture-thread","turnId":"fixture-turn","command":"fixture command","cwd":"fixture directory"}}'
+            ;;
+        *'"id":"fixture-approval"'*)
+            printf '%s\n' "$request" > "$FIXTURE_DECISION"
+            printf '%s\n' '{"method":"turn/completed","params":{"threadId":"fixture-thread","turn":{"id":"fixture-turn"}}}'
+            ;;
+        *) exit 1 ;;
+    esac
+done
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&provider, fs::Permissions::from_mode(0o700)).unwrap();
+
+    let mut terminal = pairing_terminal::Terminal::new();
+    // Darwin reports whether a file description was written. Keep the
+    // output description separate so the test can compare input flags.
+    let output = rustix::fs::open(
+        rustix::termios::ttyname(&terminal.slave, Vec::new()).unwrap(),
+        rustix::fs::OFlags::WRONLY | rustix::fs::OFlags::NOCTTY | rustix::fs::OFlags::CLOEXEC,
+        rustix::fs::Mode::empty(),
+    )
+    .unwrap();
+    let output = fs::File::from(output);
+    let mut owner = Command::new(env!("CARGO_BIN_EXE_azami"))
+        .args(["--lang", "en", "agent", "run", "codex"])
+        .env_clear()
+        .env("TERM", "xterm")
+        .env("HOME", root.path())
+        .env("PATH", root.path())
+        .env("FIXTURE_REQUESTS", &requests)
+        .env("FIXTURE_RELEASE", &release)
+        .env("FIXTURE_DECISION", &decision)
+        .current_dir(root.path())
+        .stdin(terminal.slave.try_clone().unwrap())
+        .stdout(output.try_clone().unwrap())
+        .stderr(output)
+        .spawn()
+        .unwrap();
+
+    let waiting = terminal.wait_output(&mut owner, "Waiting | Enter to type");
+    terminal.send(b"discard");
+    let typing = terminal.wait_output(&mut owner, "Typing | Enter to send");
+    for transcript in [waiting, typing] {
+        for line in transcript.lines().filter_map(|line| {
+            line.find("Waiting |")
+                .or_else(|| line.find("Typing |"))
+                .map(|start| &line[start..])
+        }) {
+            println!("{line}");
+        }
+    }
+    terminal.send(b"\x03");
+    terminal.wait_output(&mut owner, "Waiting | Enter to type");
+    assert!(!requests.exists());
+    terminal.send(b"Enter"); // The first ordinary letter belongs to this draft.
+    terminal.wait_output(&mut owner, "Typing | Enter to send");
+    terminal.send(b"\x7f!\x1b[200~\nsecond line\x1b[201~\x04");
+    terminal.wait_output(&mut owner, "Draft kept.");
+    assert!(!requests.exists());
+    terminal.send(b"\r");
+    terminal.wait_output(&mut owner, "Waiting | Enter to type");
+    let lines = wait_for(|| fs::read_to_string(&requests).ok()).unwrap();
+    let mut requests = lines.lines();
+    let frame: serde_json::Value = serde_json::from_str(requests.next().unwrap()).unwrap();
+    assert_eq!(frame["params"]["input"][0]["text"], "Ente!\nsecond line");
+    assert!(requests.next().is_none());
+
+    terminal.send(b"second draft");
+    terminal.wait_output(&mut owner, "Typing | Enter to send");
+    fs::write(&release, []).unwrap();
+    terminal.wait_output(&mut owner, "/approve once");
+    assert!(!decision.exists());
+    terminal.send(b"\x03");
+    terminal.wait_output(&mut owner, "Waiting | Enter to type");
+    terminal.send(b"/deny\r");
+    let reply = wait_for(|| {
+        fs::read_to_string(&decision)
+            .ok()
+            .filter(|line| line.ends_with('\n'))
+    })
+    .unwrap();
+    let reply: serde_json::Value = serde_json::from_str(&reply).unwrap();
+    assert_eq!(reply["result"]["decision"], "decline");
+    terminal.send(b"\x04");
+    assert!(pairing_terminal::finish(owner).status.success());
+    terminal.assert_restored();
+}
