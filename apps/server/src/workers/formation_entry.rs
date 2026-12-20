@@ -1737,6 +1737,7 @@ impl WorkerTransport {
                     principal,
                     *request,
                     Some(admission),
+                    dispatcher,
                 )
                 .await?;
                 Ok(WireResult::CreatedTask(Box::new(response.body)))

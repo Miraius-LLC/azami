@@ -179,6 +179,185 @@ fn binding(name: &str) -> SeatBinding {
     }
 }
 
+#[tokio::test]
+async fn sqlite_task_deferral_records_one_notice_for_the_coordinator() {
+    task_deferral_notice(Fixture::new().await).await;
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable PostgreSQL service supplied by CI"]
+async fn postgres_task_deferral_records_one_notice_for_the_coordinator() {
+    let url = azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_URL").unwrap();
+    let mut control = PgConnection::connect(&url).await.unwrap();
+    sqlx::query("CREATE SCHEMA azami_task_deferral_notice")
+        .execute(&mut control)
+        .await
+        .unwrap();
+    let mut isolated = url::Url::parse(&url).unwrap();
+    isolated
+        .query_pairs_mut()
+        .append_pair("options", "-csearch_path=azami_task_deferral_notice");
+    let storage = Storage::connect(isolated.as_str()).await.unwrap();
+    storage.migrate(MigrationMode::Explicit).await.unwrap();
+    let fixture = Fixture::with_run(
+        tempfile::tempdir().unwrap(),
+        storage,
+        RunId("task-deferral-notice".into()),
+    )
+    .await;
+    task_deferral_notice(fixture).await;
+}
+
+async fn task_deferral_notice(fixture: Fixture) {
+    use azami_formation::DeliveryDeferralReason;
+
+    let mut entry = fixture.create_task();
+    entry.event_id = "notice-fixture-task".into();
+    entry.command_id = Some("notice-fixture-task".into());
+    let RunTransition::IssueTask { task, .. } = &mut entry.event.transition else {
+        unreachable!("fixture issues a Task");
+    };
+    task.member = fixture.lead.clone();
+    entry.occurred_at = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis()
+        .try_into()
+        .unwrap();
+    let delivery = DeliveryId("delivery:notice-fixture-task".into());
+    for _ in 0..2 {
+        let created = fixture
+            .storage
+            .append_task_fenced_delivery(&entry, &fixture.lead_binding, |_, _| {
+                Err(DeliveryDeferralReason::BindingChanged)
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            created.projection.delivery_deferral_reason(&delivery),
+            Some(DeliveryDeferralReason::BindingChanged)
+        );
+        let states = created.projection.delivery_recovery_summaries();
+        let [state] = states.as_slice() else {
+            panic!("expected the Task delivery state in the inbox");
+        };
+        assert_eq!(state.current_delivery_id, delivery.0);
+        assert_eq!(state.reason_code, "binding_changed");
+    }
+    fixture
+        .storage
+        .remember_direct_window(
+            &fixture.lead_binding.node_id,
+            &fixture.lead_binding.pane_id,
+            &fixture.lead_binding.session_id,
+            "coordinator-window",
+        )
+        .await
+        .unwrap();
+    let waiting = fixture
+        .storage
+        .waiting_direct_messages_for_window(
+            &fixture.lead_binding.node_id,
+            Some(&fixture.lead_binding.pane_id),
+            Some("coordinator-window"),
+        )
+        .await
+        .unwrap();
+    assert!(waiting.malformed.is_empty());
+    let [notice] = waiting.ready.as_slice() else {
+        panic!("expected one sender notice, found {}", waiting.ready.len());
+    };
+    assert_eq!(notice.delivery_id, "non-delivery:assignment");
+    assert_eq!(notice.recipient.member, fixture.lead);
+    assert!(notice.body.contains("seated conversation changed"));
+    assert!(notice.body.contains("azami task list"));
+    assert!(
+        fixture
+            .storage
+            .claim_direct_offer(
+                &notice.delivery_id,
+                &fixture.lead_binding.node_id,
+                "coordinator-window",
+                &fixture.lead_binding.session_id,
+                &fixture.lead,
+                "3a303120",
+            )
+            .await
+            .unwrap()
+            .is_some()
+    );
+
+    let origin = "http://127.0.0.1:7413";
+    fixture
+        .storage
+        .create_worker_pairing(
+            &fixture.lead_binding.node_id,
+            origin,
+            &[31; 32],
+            std::time::Duration::from_secs(60),
+        )
+        .await
+        .unwrap();
+    fixture
+        .storage
+        .redeem_worker_pairing(origin, &[31; 32], &[32; 32])
+        .await
+        .unwrap();
+    let authority = azami_storage::RebindAuthority::Owner("operator");
+    let (_, previous) = fixture
+        .storage
+        .read_rebind_placement(&fixture.run, &authority, &fixture.lead)
+        .await
+        .unwrap();
+    let destination = SeatBinding {
+        session_id: "verified-next-conversation".into(),
+        ..fixture.lead_binding.clone()
+    };
+    let outcome = fixture
+        .storage
+        .rebind_member(
+            azami_storage::MemberRebind {
+                run: &fixture.run,
+                member: &fixture.lead,
+                previous_placement: &previous,
+                destination: &destination,
+                binding_revision: "verified-next-revision",
+                command_id: "notice-fixture-rebind",
+                occurred_at: entry.occurred_at + 1,
+            },
+            authority,
+            |_| async { Ok(((), Ok(()))) },
+        )
+        .await
+        .unwrap();
+    let [(task, rebound)] = outcome.continued.as_slice() else {
+        panic!("expected the Task that was deferred before admission");
+    };
+    assert_eq!(task.0, "assignment");
+    let records = fixture.storage.read_run_events(&fixture.run).await.unwrap();
+    assert!(records.iter().any(|row| {
+        row.entry.event_id == rebound.0
+            && row.schema_version == 2
+            && matches!(
+                row.entry.event.transition,
+                RunTransition::RegisterReboundDelivery {
+                    before_admission: true,
+                    ..
+                }
+            )
+    }));
+    for expected in [true, false] {
+        assert_eq!(
+            fixture
+                .storage
+                .reserve_rebound_first_offer(&fixture.run, rebound, &destination, "new", || Ok(()))
+                .await
+                .unwrap(),
+            expected
+        );
+    }
+}
+
 fn member_actor(member: &MemberId, role: &str, binding: &SeatBinding) -> LedgerActor {
     LedgerActor {
         expected_placement_event: None,

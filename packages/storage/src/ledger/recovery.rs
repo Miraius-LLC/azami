@@ -17,6 +17,8 @@ enum RecoveryEvent {
         delivery: String,
         predecessor: String,
         destination: v1::Binding,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        before_admission: bool,
     },
     NoticeRebound {
         delivery: String,
@@ -55,10 +57,12 @@ pub(super) fn encode(transition: &RunTransition) -> serde_json::Result<String> {
             delivery,
             predecessor,
             destination,
+            before_admission,
         } => RecoveryEvent::Rebound {
             delivery: delivery.0.clone(),
             predecessor: predecessor.0.clone(),
             destination: destination.into(),
+            before_admission: *before_admission,
         },
         RunTransition::RecordDeliveryRecovery { delivery, outcome } => RecoveryEvent::Observed {
             delivery: delivery.0.clone(),
@@ -82,10 +86,12 @@ pub(super) fn decode(text: &str) -> serde_json::Result<RunTransition> {
             delivery,
             predecessor,
             destination,
+            before_admission,
         } => RunTransition::RegisterReboundDelivery {
             delivery: DeliveryId(delivery),
             predecessor: DeliveryId(predecessor),
             destination: destination.into(),
+            before_admission,
         },
         RecoveryEvent::NoticeRebound {
             delivery,
@@ -117,6 +123,59 @@ pub struct DeliveryRecoveryCandidate {
 }
 
 impl Storage {
+    /// Reserve the first offer of a committed rebind successor.
+    ///
+    /// The existing fenced reoffer path recovers a reservation whose send is interrupted.
+    pub async fn reserve_rebound_first_offer(
+        &self,
+        run: &RunId,
+        delivery: &DeliveryId,
+        destination: &SeatBinding,
+        generation: &str,
+        confirm: impl FnOnce() -> Result<(), LedgerError> + Send,
+    ) -> Result<bool, LedgerError> {
+        let mut tx = crate::ledger::ledger_write!(self).await?;
+        let result = async {
+            let mut projection = load_reoffer_run(&mut tx, run).await?;
+            if !projection.rebound_delivery_was_unadmitted(delivery)
+                || projection.delivery_recovery_target(delivery) != Some(destination)
+            {
+                return Ok(false);
+            }
+            require_active(
+                &mut tx,
+                GatedEventKind::DeliveryFencedOfferReserved.name(),
+                FENCED_OFFER_VERSION,
+            )
+            .await?;
+            let entry = NewLedgerEvent {
+                event_id: format!("recovery-offer:{}", delivery.0),
+                occurred_at: database_time_ms(&mut tx).await?,
+                source_at: None,
+                actor: LedgerActor::default(),
+                node_id: Some(destination.node_id.clone()),
+                command_id: None,
+                causation_id: Some(delivery.0.clone()),
+                event: RunEvent {
+                    run: run.clone(),
+                    transition: RunTransition::ReserveFencedDeliveryOffer {
+                        delivery: delivery.clone(),
+                        generation: generation.to_owned(),
+                        previous_generation: None,
+                    },
+                },
+            };
+            projection
+                .apply(&entry.event)
+                .map_err(LedgerError::DeliveryTransition)?;
+            append_worker_event_in_write(&mut tx, &entry).await?;
+            confirm()?;
+            Ok(true)
+        }
+        .await;
+        tx.finish(result).await
+    }
+
     /// Read one bounded page of registration identities, retaining the cursor
     /// even when every identity in that page has already finished.
     pub async fn deferred_delivery_candidates(

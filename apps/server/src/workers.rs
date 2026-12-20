@@ -167,6 +167,24 @@ pub(crate) struct WorkerTransport {
 }
 
 impl WorkerTransport {
+    pub(crate) async fn remember_seat_window(&self, binding: &azami_formation::SeatBinding) {
+        let Some(window) = self.connections.observed_seat_window(binding) else {
+            return;
+        };
+        if let Err(error) = self
+            .storage
+            .remember_direct_window(
+                &binding.node_id,
+                &binding.pane_id,
+                &binding.session_id,
+                &window,
+            )
+            .await
+        {
+            tracing::warn!(%error, "Could not record the verified seating window");
+        }
+    }
+
     pub(crate) fn new(
         storage: Arc<Storage>,
         lease_timeout: Duration,
@@ -1338,6 +1356,21 @@ impl WorkerService for WorkerTransport {
                         (origin, &digest),
                     )
                     .await;
+                    let previous = before.as_ref().and_then(|windows| windows.get(pane));
+                    if let Some(session) = &window.session
+                        && previous.is_none_or(|prior| {
+                            prior.session != window.session || prior.window_id != window.window_id
+                        })
+                    {
+                        self.rebind_observed_window(
+                            &node,
+                            &generation,
+                            pane,
+                            session,
+                            (origin, &digest),
+                        )
+                        .await;
+                    }
                 }
                 self.connections
                     .retry_direct_window(&node, &generation, pane);
@@ -1710,7 +1743,7 @@ impl WorkerService for WorkerTransport {
             command_id: &request.command_id,
             occurred_at: now_ms()?,
         };
-        let event_id = self
+        let (event_id, task_sender) = self
             .lifecycle
             .defer_delivery_with_credential(
                 (&node, Some((origin, &digest))),
@@ -1729,6 +1762,9 @@ impl WorkerService for WorkerTransport {
             self.connections.forget_input_admission(&id);
         }
         drop(_admission);
+        if let Some(sender) = task_sender {
+            self.push_direct_to(&sender).await;
+        }
         match self
             .storage
             .record_legacy_delivery_failure(&id, reason)

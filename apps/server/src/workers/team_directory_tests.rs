@@ -1187,6 +1187,7 @@ async fn notice_observation_gap(replace_generation: bool) {
             ..Default::default()
         },
         None,
+        Some(transport),
     )
     .await
     .unwrap();

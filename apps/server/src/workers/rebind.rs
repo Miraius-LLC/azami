@@ -50,6 +50,67 @@ impl Target {
 }
 
 impl WorkerTransport {
+    pub(super) async fn rebind_observed_window(
+        &self,
+        node: &str,
+        generation: &str,
+        pane: &str,
+        session: &str,
+        credential: (&str, &[u8; 32]),
+    ) {
+        let destination = SeatBinding {
+            node_id: node.into(),
+            pane_id: pane.into(),
+            session_id: session.into(),
+            window_id: None,
+        };
+        let Some(observation) = self
+            .connections
+            .observed_seat_identity(&destination)
+            .filter(|(current, _, _)| current == generation)
+        else {
+            return;
+        };
+        let (_, revision, window) = &observation;
+        let result = self
+            .storage
+            .rebind_observed_window(
+                &destination,
+                (window.as_deref(), revision),
+                credential,
+                async {
+                    let guard = self
+                        .connections
+                        .create_observations
+                        .clone()
+                        .read_owned()
+                        .await;
+                    (self
+                        .connections
+                        .observed_seat_identity(&destination)
+                        .as_ref()
+                        == Some(&observation))
+                    .then_some(guard)
+                },
+            )
+            .await;
+        let result = match result {
+            Ok(result) => result,
+            Err(error) => {
+                tracing::warn!(%error, "Could not rebind the observed window");
+                return;
+            }
+        };
+        for outcome in &result.moved {
+            self.withdraw_moved_direct_offers(outcome.projection.id())
+                .await;
+            self.dispatch_rebound_tasks(outcome, &destination).await;
+        }
+        for recipient in &result.notices {
+            self.push_direct_to(recipient).await;
+        }
+    }
+
     pub(super) async fn preview_rebind(
         &self,
         team: &RunId,
@@ -206,9 +267,63 @@ impl WorkerTransport {
             .await
             .map_err(rebind_error)?;
         self.withdraw_moved_direct_offers(&team).await;
+        self.remember_seat_window(&destination).await;
+        self.dispatch_rebound_tasks(&outcome, &destination).await;
         self.push_direct_node(&destination.node_id, Some(&destination.pane_id))
             .await;
         rebind_result(outcome, &member)
+    }
+
+    async fn dispatch_rebound_tasks(&self, outcome: &RebindOutcome, destination: &SeatBinding) {
+        let run = outcome.projection.id();
+        for (task, delivery) in &outcome.continued {
+            let Some(state) = outcome.projection.task(task) else {
+                continue;
+            };
+            let Ok(reservation) = self.connections.reserve_task_offer(destination, None) else {
+                break;
+            };
+            if !reservation.fenced {
+                break;
+            }
+            let generation = &reservation.generation;
+            match self
+                .storage
+                .reserve_rebound_first_offer(run, delivery, destination, generation, || {
+                    self.connections
+                        .confirm_input_binding(destination, generation)
+                })
+                .await
+            {
+                Ok(true) => {}
+                Ok(false) => continue,
+                Err(error) => {
+                    tracing::debug!(%error, "Could not reserve a rebound Task");
+                    break;
+                }
+            }
+            let task = state.task();
+            let mut offer = crate::run_commands::task_offer(
+                run,
+                delivery.0.strip_prefix("delivery:").unwrap_or(&delivery.0),
+                &task.id.0,
+                &task.member.0,
+                destination,
+                task.summary.clone(),
+            );
+            offer.destination_team_name = outcome
+                .projection
+                .name()
+                .map_or_else(String::new, |name| name.as_str().to_owned());
+            offer.short_reference = self
+                .lifecycle
+                .task_delivery_reference(run, &task.id, &task.member, destination)
+                .await
+                .map_or_else(String::new, |reference| reference.to_string());
+            self.connections
+                .dispatch_task_offer(&self.lifecycle, reservation, offer)
+                .await;
+        }
     }
 
     fn confirm_saved_target(

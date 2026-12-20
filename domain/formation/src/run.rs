@@ -351,6 +351,7 @@ pub enum RunTransition {
         delivery: DeliveryId,
         predecessor: DeliveryId,
         destination: SeatBinding,
+        before_admission: bool,
     },
     RecordDeliveryRecovery {
         delivery: DeliveryId,
@@ -990,7 +991,13 @@ impl Run {
                 delivery,
                 predecessor,
                 destination,
-            } => self.register_rebound_delivery(delivery, predecessor, destination),
+                before_admission,
+            } => self.register_rebound_delivery(
+                delivery,
+                predecessor,
+                destination,
+                *before_admission,
+            ),
             RunTransition::RecordDeliveryRecovery { delivery, outcome } => {
                 self.record_delivery_recovery(delivery, *outcome)
             }
@@ -1291,6 +1298,7 @@ impl Run {
             return Err(TransitionError::InvalidDeliveryDestination);
         }
         if self.rebound_delivery_awaits_first_offer(delivery)
+            && !self.rebound_delivery_was_unadmitted(delivery)
             && self.delivery_recovery_outcome(delivery) != Some(DeliveryRecoveryOutcome::Ready)
         {
             return Err(TransitionError::InvalidReceiptEvidence);

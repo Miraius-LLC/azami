@@ -84,6 +84,31 @@ the text into the window. The terminal plugin SHALL contain the whole fallback.
 An item that was not handed off SHALL stay waiting, and the sender SHALL be
 told once with the reason.
 
+#### Scenario: A recorded Task cannot reach its assignee
+
+- **WHEN** the Server records that a Task could not be handed off
+- **THEN** the coordinator receives one notice naming the Task, the reason, and the next action
+- **AND** Task creation and the open Task list distinguish the saved Task from its delivery
+
+#### Scenario: Reseating after a Task was blocked before input
+
+- **WHEN** a placement changes and the Ledger proves that a waiting Task never reached input
+- **THEN** its next offer targets the newly verified placement
+- **AND** an uncertain previous input remains ineligible for automatic resubmission
+
+#### Scenario: A verified window opens another conversation
+
+- **WHEN** the authenticated Worker observes a new conversation at the same Node, pane, and recorded window
+- **THEN** the Server SHALL record a rebind for the same Member when the Team is open and the destination is vacant
+- **AND** the Member SHALL be able to read and report from the new placement using a fresh credential
+- **AND** the previous placement credential SHALL remain invalid if the window returns to its earlier conversation
+
+#### Scenario: The observed conversation cannot take the previous seat
+
+- **WHEN** the window identity is missing or different, the Team has ended, or the destination is occupied
+- **THEN** the Server SHALL leave the existing placement unchanged
+- **AND** outstanding unsent Tasks in an open Team SHALL retain the existing sender notification path
+
 #### Scenario: The window cannot receive input
 
 - **WHEN** both routes fail
