@@ -283,6 +283,8 @@ impl CurrentSeat {
                 }
             }
             .map_err(|_| LedgerError::Read)?;
+            #[cfg(test)]
+            super::messages::tests::record_point_event();
             if before.is_some_and(|sequence| row.sequence >= sequence) {
                 return Err(LedgerError::InvalidEvent);
             }

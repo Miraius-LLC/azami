@@ -4168,6 +4168,7 @@ async fn continuation_contract(storage: Storage) {
 struct ReplaySample {
     histories: usize,
     rows: usize,
+    point_events: usize,
 }
 
 thread_local! {
@@ -4183,6 +4184,14 @@ pub(crate) fn record_replay(rows: usize) {
     });
 }
 
+pub(crate) fn record_point_event() {
+    REPLAY_SAMPLE.with_borrow_mut(|sample| {
+        if let Some(sample) = sample {
+            sample.point_events += 1;
+        }
+    });
+}
+
 async fn replay_sample(label: &str, operation: impl Future<Output = ()>) {
     REPLAY_SAMPLE.replace(Some(ReplaySample::default()));
     operation.await;
@@ -4190,9 +4199,18 @@ async fn replay_sample(label: &str, operation: impl Future<Output = ()>) {
     let expected = usize::from(!matches!(label, "message" | "message-named"));
     assert_eq!(sample.histories, expected, "{label}");
     assert_eq!(sample.rows, 20_000 * expected, "{label}");
+    let point_events = match label {
+        "message" => 2,
+        "message-named" => {
+            assert!((4..=5).contains(&sample.point_events), "{label}");
+            sample.point_events
+        }
+        _ => 0,
+    };
+    assert_eq!(sample.point_events, point_events, "{label}");
     println!(
-        "replay_sample {label} histories={} rows={}",
-        sample.histories, sample.rows
+        "replay_sample {label} histories={} rows={} point_events={}",
+        sample.histories, sample.rows, sample.point_events,
     );
 }
 
@@ -4553,4 +4571,37 @@ async fn idle_message_notice_replays(url: &str) {
     read.finish(Ok(())).await.unwrap();
     assert_eq!(state, "pending");
     assert_eq!(storage.read_run_events(&team).await.unwrap(), before);
+
+    let mut offers = storage
+        .message_notice_candidates(NODE, "reserve-generation")
+        .await
+        .unwrap();
+    let mut offer = offers.pop().unwrap();
+    assert!(offers.is_empty());
+    let session = std::mem::replace(
+        &mut offer.destination.session_id,
+        "different-session".into(),
+    );
+    let (reserved, _, rows) = counted_rows(storage.reserve_message_notice(
+        &offer,
+        "reserve-generation",
+        worker.scope().credential,
+        || panic!("a mismatched session cannot reserve a Delivery"),
+    ))
+    .await;
+    assert!(!reserved.unwrap());
+    assert_eq!(rows, 0);
+    println!("seat_history_rows delivery_stale rows={rows}");
+
+    offer.destination.session_id = session;
+    let (reserved, _, rows) = counted_rows(storage.reserve_message_notice(
+        &offer,
+        "reserve-generation",
+        worker.scope().credential,
+        || Ok(()),
+    ))
+    .await;
+    assert!(reserved.unwrap());
+    assert_eq!(rows, EVENTS);
+    println!("seat_history_rows delivery_current rows={rows}");
 }

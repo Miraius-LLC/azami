@@ -454,12 +454,14 @@ async fn other_member_destination(
     let seat = current_member_seat(tx, team, member)
         .await?
         .ok_or(MessageError::DestinationUnavailable)?;
-    seat_destination(tx, &seat).await
+    let placement = member_placement(tx, &seat).await?;
+    seat_destination(tx, &seat, placement).await
 }
 
 async fn seat_destination(
     tx: &mut LedgerTransaction,
     seat: &CurrentSeat,
+    placement: MessagePlacement,
 ) -> Result<(MessagePlacement, SeatBinding), MessageError> {
     let registered = query!(tx, |conn| {
         sqlx::query_scalar::<_, bool>("SELECT EXISTS (SELECT 1 FROM azami_worker_registrations WHERE node_id = $1 AND worker_digest IS NOT NULL AND NOT revoked)")
@@ -468,7 +470,7 @@ async fn seat_destination(
     if !registered {
         return Err(MessageError::DestinationUnavailable);
     }
-    Ok((member_placement(tx, seat).await?, seat.binding()))
+    Ok((placement, seat.binding()))
 }
 
 async fn message_team_start(
@@ -481,6 +483,8 @@ async fn message_team_start(
             .fetch_optional(conn)
     })?
     .ok_or(MessageError::DestinationUnavailable)?;
+    #[cfg(test)]
+    tests::record_point_event();
     match row.decode()?.entry.event.transition {
         RunTransition::Start(start) => Ok((start.definition.coordinator, None)),
         RunTransition::StartWithSeating {
@@ -526,7 +530,7 @@ async fn projected_destination(
     for seat in current_team_seats(tx, target_team).await? {
         let placement = member_placement(tx, &seat).await?;
         if placement.role == target_coordinator {
-            return seat_destination(tx, &seat).await;
+            return seat_destination(tx, &seat, placement).await;
         }
     }
     Err(MessageError::DestinationUnavailable)
