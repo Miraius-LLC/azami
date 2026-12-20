@@ -203,7 +203,7 @@ without waiting for A2 or changing what existing installations do.
 
 ## 4. Move bundled integration behavior behind public contracts
 
-- [ ] **4.1 Move picker presentation while preserving command authority.**
+- [x] **4.1 Move picker presentation while preserving command authority.**
   Move popup rendering, interaction and terminal context into
   `plugins/herdr`. Supply only the reviewed inventory, preview,
   apply and Command ID lookup operations through a scoped host handle.
@@ -219,7 +219,8 @@ without waiting for A2 or changing what existing installations do.
   - **Verify** Bundled popup launch, preview-confirm scope, stale and
     ambiguous selection rejection, successful seat and Command ID
     lookup. Verify the plugin receives neither credentials nor a
-    general command executor.
+    general command executor. The PTY fixture runs the bundled manifest
+    command, and the host fixture checks reconciliation by Command ID.
   - **Shared edits** 1.2 shares public plugin registration. 2.1 and 2.2
     can share executable wiring; use the composition entry for
     registration and integrate those changes in order if required.

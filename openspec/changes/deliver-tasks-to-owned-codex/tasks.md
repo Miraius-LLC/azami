@@ -18,6 +18,11 @@
 
 ## 2. Stage A: connect the existing Delivery lifecycle
 
+The Server, Worker, and owner paths are integrated for Linux and macOS.
+The isolated checks cover offer recovery after reader retirement, provider
+write ordering, and Receipt replay. Installed qualification is still open,
+and Windows stays manual.
+
 - [ ] 2.1 Negotiate Worker and exact live owner capability. Share the
   reservation and CheckRecovery predicate, and recheck it with the exact
   placement and generation at Begin. Exercise mixed old and new launches,

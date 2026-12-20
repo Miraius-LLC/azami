@@ -46,9 +46,11 @@ The [release roadmap](docs/roadmap/v0-0-3.md) gives the scope and order.
 - [ ] Close when a macOS Antigravity Member can list Tasks and submit a Result from an Azami-owned conversation.
   [Antigravity checks](openspec/changes/support-antigravity-manual-members/tasks.md) · [Owned Member checks](openspec/changes/own-member-sessions/tasks.md)
 - [ ] Qualify [automatic Task Delivery to owned Codex](openspec/changes/deliver-tasks-to-owned-codex/tasks.md)
-  on Linux, macOS and Windows. Close when the first Task starts a turn
-  without a human prompt and produces one correlated Receipt, and an
-  uncertain attempt cannot send input twice.
+  in installed environments on Linux, macOS and Windows. The automatic
+  route is integrated on Linux and macOS. Windows remains manual until
+  qualified. Close when the first Task starts a turn without a human
+  prompt and produces one correlated Receipt, and an uncertain attempt
+  cannot send input twice.
 - [ ] Qualify [owned Codex workflow parity](openspec/changes/deliver-tasks-to-owned-codex/tasks.md#3-stage-b-qualify-workflow-parity).
   Close when a Member can ask and receive an answer on the same Task,
   cancellation reasons stay visible, and restart preserves safe recovery.
