@@ -154,7 +154,7 @@ pub(super) async fn submit(
         return Ok(disposition);
     }
     if disposition == AttemptOutcome::Uncertain {
-        tracking.window.remember_uncertain(&offer.delivery_id);
+        tracking.window.remember_uncertain(&offer);
     }
     emit(
         Priority::Routine,
@@ -446,12 +446,25 @@ pub(super) struct DirectWindows(Mutex<HashMap<String, Arc<DirectWindow>>>);
 #[derive(Default)]
 struct DirectWindow {
     id: Option<String>,
-    uncertain: Mutex<HashSet<String>>,
+    uncertain: Mutex<HashMap<String, HashSet<String>>>,
 }
 
 impl DirectWindow {
-    fn remember_uncertain(&self, delivery_id: &str) {
-        self.uncertain.lock().unwrap().insert(delivery_id.into());
+    fn remember_uncertain(&self, offer: &Delivery) {
+        self.uncertain
+            .lock()
+            .unwrap()
+            .entry(offer.delivery_id.clone())
+            .or_default()
+            .insert(offer.short_reference.clone());
+    }
+
+    fn was_uncertain(&self, offer: &Delivery) -> bool {
+        self.uncertain
+            .lock()
+            .unwrap()
+            .get(&offer.delivery_id)
+            .is_some_and(|references| references.contains(&offer.short_reference))
     }
 }
 
@@ -549,12 +562,7 @@ impl DirectDeliveries {
         let window = self
             .windows
             .window(&offer.pane_id, offer.window_id.as_deref());
-        if window
-            .uncertain
-            .lock()
-            .unwrap()
-            .contains(&offer.delivery_id)
-        {
+        if window.was_uncertain(&offer) {
             return;
         }
         if self
@@ -655,9 +663,7 @@ impl DirectDeliveries {
                             self.offers.remove(&attempt.offer.delivery_id);
                         }
                         AttemptOutcome::Uncertain => {
-                            attempt
-                                .window
-                                .remember_uncertain(&attempt.offer.delivery_id);
+                            attempt.window.remember_uncertain(&attempt.offer);
                             self.offers.remove(&attempt.offer.delivery_id);
                         }
                         // Keep this offer registered until the connection changes.
@@ -1430,6 +1436,59 @@ mod tests {
         deliveries.advance(&submit).await.unwrap();
         assert!(deliveries.events.is_empty());
         assert!(deliveries.offers.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_fresh_offer_can_return_to_a_window_with_an_uncertain_older_offer() {
+        let mut deliveries = DirectDeliveries::default();
+        let (sent, mut received) = mpsc::unbounded_channel();
+        let submit = |offer: Delivery, _, _: DirectTracking| {
+            sent.send(offer.short_reference.clone()).unwrap();
+            std::future::ready(Ok(if offer.short_reference == "original" {
+                AttemptOutcome::Uncertain
+            } else {
+                AttemptOutcome::Complete
+            }))
+        };
+        let original = Delivery {
+            delivery_id: "report".into(),
+            pane_id: "pane-a".into(),
+            window_id: Some("a".into()),
+            short_reference: "original".into(),
+            ..Default::default()
+        };
+        deliveries.push(original.clone(), &submit);
+        deliveries.advance(&submit).await.unwrap();
+        assert_eq!(received.try_recv().unwrap(), "original");
+        deliveries.push(original.clone(), &submit);
+        assert!(
+            deliveries.events.is_empty(),
+            "the original uncertain offer stays suppressed"
+        );
+
+        let replacement = Delivery {
+            pane_id: "pane-b".into(),
+            window_id: Some("b".into()),
+            short_reference: "replacement".into(),
+            ..original.clone()
+        };
+        deliveries.push(replacement, &submit);
+        deliveries.advance(&submit).await.unwrap();
+        assert_eq!(received.try_recv().unwrap(), "replacement");
+
+        deliveries.push(
+            Delivery {
+                short_reference: "returned".into(),
+                ..original
+            },
+            &submit,
+        );
+        assert!(
+            !deliveries.events.is_empty(),
+            "a fresh offer to A must be attempted"
+        );
+        deliveries.advance(&submit).await.unwrap();
+        assert_eq!(received.try_recv().unwrap(), "returned");
     }
 
     #[tokio::test]

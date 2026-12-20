@@ -8,6 +8,7 @@ use azami_protocol::azami::v1::{
 };
 use azami_storage::messages::DirectMessage;
 use sha2::{Digest as _, Sha256};
+use std::{future::Future, pin::Pin, sync::atomic::Ordering};
 
 use super::registry::DirectWindow;
 
@@ -20,18 +21,24 @@ impl WorkerTransport {
             return;
         }
         let _dispatch = Self::lock_direct_dispatch(gates).await;
-        match self.storage.direct_seats_for_team(team).await {
-            Ok(seats) => {
+        let (seats, reports) = tokio::join!(
+            self.storage.direct_seats_for_team(team),
+            self.storage.waiting_report_recipients(team),
+        );
+        match (seats, reports) {
+            (Ok(seats), Ok(reports)) => {
                 self.connections
-                    .withdraw_direct_where(|_, node, run, member, pane, window| {
+                    .withdraw_direct_where(|id, node, run, member, pane, window| {
                         run == team.0
-                            && !seats.get(member).is_some_and(
+                            && (reports.get(id).is_some_and(|(recipient, offered)| {
+                                recipient != member || !offered
+                            }) || !seats.get(member).is_some_and(
                                 |(current_node, current_pane, current_window, _)| {
                                     current_node == node
                                         && current_pane == pane
                                         && current_window.as_deref() == window
                                 },
-                            )
+                            ))
                     });
                 self.connections
                     .withdraw_seating_notices(team, |node, notice| {
@@ -44,7 +51,7 @@ impl WorkerTransport {
                         )
                     });
             }
-            Err(error) => {
+            (Err(error), _) | (_, Err(error)) => {
                 tracing::warn!(%error, "Could not withdraw direct offers for changed seats")
             }
         }
@@ -174,22 +181,155 @@ impl WorkerTransport {
         }
     }
 
+    pub(crate) fn wake_report(self: &Arc<Self>, recipient: MessageEndpoint) {
+        let transport = Arc::clone(self);
+        tokio::spawn(async move {
+            transport.push_direct_to(&recipient).await;
+        });
+    }
+
     pub(crate) async fn push_direct_to(&self, recipient: &MessageEndpoint) {
-        match self.storage.direct_message_seat(recipient).await {
-            Ok(Some((node, pane))) => self.push_direct_node(&node, Some(&pane)).await,
-            Ok(None) => {}
-            Err(error) => tracing::debug!(%error, "Could not read the direct delivery seat"),
-        }
+        self.direct_dispatcher().push_to(recipient).await;
     }
 
     pub(crate) async fn push_direct_node(&self, node: &str, pane: Option<&str>) {
+        self.direct_dispatcher().push_node(node, pane).await;
+    }
+
+    fn direct_dispatcher(&self) -> DirectDispatcher {
+        DirectDispatcher {
+            storage: Arc::clone(&self.storage),
+            connections: Arc::clone(&self.connections),
+            report_header: self.report_header,
+            #[cfg(test)]
+            fail_next_direct_claim: Arc::clone(&self.fail_next_direct_claim),
+        }
+    }
+}
+
+#[derive(Clone)]
+struct DirectDispatcher {
+    storage: Arc<Storage>,
+    connections: Arc<WorkerConnections>,
+    report_header: Option<crate::ReportHeaderRenderer>,
+    #[cfg(test)]
+    fail_next_direct_claim: Arc<std::sync::atomic::AtomicBool>,
+}
+
+const FIRST_RETRY: Duration = Duration::from_millis(200);
+const MAX_RETRY: Duration = Duration::from_secs(5);
+const RETRY_RUNNING: u8 = 1;
+const RETRY_REQUESTED: u8 = 2;
+
+impl DirectDispatcher {
+    // Failure notices can themselves wake another destination.
+    fn push_to<'a>(
+        &'a self,
+        recipient: &'a MessageEndpoint,
+    ) -> Pin<Box<dyn Future<Output = ()> + Send + 'a>> {
+        Box::pin(async move {
+            if !self.push_recipient_once(recipient).await {
+                let dispatcher = self.clone();
+                let recipient = recipient.clone();
+                tokio::spawn(async move {
+                    let mut delay = FIRST_RETRY;
+                    loop {
+                        tokio::time::sleep(delay).await;
+                        if !dispatcher.connections.has_live_direct_subscription()
+                            || dispatcher.push_recipient_once(&recipient).await
+                        {
+                            break;
+                        }
+                        delay = (delay * 2).min(MAX_RETRY);
+                    }
+                });
+            }
+        })
+    }
+
+    async fn push_recipient_once(&self, recipient: &MessageEndpoint) -> bool {
+        match self.storage.direct_message_seat(recipient).await {
+            Ok(Some((node, pane))) => self.push_node(&node, Some(&pane)).await,
+            Ok(None) => {}
+            Err(error) => {
+                tracing::debug!(%error, "Could not read the direct delivery seat");
+                return false;
+            }
+        }
+        true
+    }
+
+    async fn push_node(&self, node: &str, pane: Option<&str>) {
         let Some((generation, dispatch)) = self.connections.direct_gate(node) else {
             return;
         };
-        let Some(windows) = self.connections.direct_windows(node) else {
+        if !self.push_node_once(node, pane, &generation, dispatch).await {
+            self.retry_node(node, &generation);
+        }
+    }
+
+    fn retry_node(&self, node: &str, generation: &str) {
+        let Some(retry) = self.connections.direct_retry(node, generation) else {
             return;
         };
+        // An overlapping failure requests another pass without creating
+        // another timer. A successful pass releases the flag atomically.
+        if retry.fetch_or(RETRY_RUNNING | RETRY_REQUESTED, Ordering::AcqRel) & RETRY_RUNNING != 0 {
+            return;
+        }
+        let dispatcher = self.clone();
+        let node = node.to_owned();
+        let generation = generation.to_owned();
+        tokio::spawn(async move {
+            let mut delay = FIRST_RETRY;
+            loop {
+                tokio::time::sleep(delay).await;
+                let Some((current, dispatch)) = dispatcher.connections.direct_gate(&node) else {
+                    break;
+                };
+                if current != generation
+                    || dispatcher
+                        .connections
+                        .direct_retry(&node, &generation)
+                        .is_none()
+                {
+                    break;
+                }
+                retry.fetch_and(!RETRY_REQUESTED, Ordering::AcqRel);
+                if dispatcher
+                    .push_node_once(&node, None, &generation, dispatch)
+                    .await
+                {
+                    if retry
+                        .compare_exchange(RETRY_RUNNING, 0, Ordering::AcqRel, Ordering::Acquire)
+                        .is_ok()
+                    {
+                        return;
+                    }
+                    delay = FIRST_RETRY;
+                } else {
+                    delay = (delay * 2).min(MAX_RETRY);
+                }
+            }
+            retry.store(0, Ordering::Release);
+        });
+    }
+
+    async fn push_node_once(
+        &self,
+        node: &str,
+        pane: Option<&str>,
+        generation: &str,
+        dispatch: Arc<tokio::sync::Mutex<()>>,
+    ) -> bool {
         let _dispatch = dispatch.lock().await;
+        if self.connections.direct_retry(node, generation).is_none() {
+            return true;
+        }
+        let Some(windows) = self.connections.direct_windows(node) else {
+            return true;
+        };
+        let mut failed = false;
         for (target, observation) in &windows {
             if pane.is_none_or(|pane| pane == target)
                 && let (Some(session), Some(window)) =
@@ -200,6 +340,7 @@ impl WorkerTransport {
                     .await
             {
                 tracing::debug!(%error, "Could not bind the direct delivery window");
+                failed = true;
             }
         }
         let observed_window = pane
@@ -213,7 +354,7 @@ impl WorkerTransport {
             Ok(messages) => messages,
             Err(error) => {
                 tracing::debug!(%error, "Could not read waiting direct deliveries");
-                return;
+                return false;
             }
         };
         let waiting = messages
@@ -221,7 +362,7 @@ impl WorkerTransport {
             .map(|item| item.delivery_id.as_str())
             .collect();
         self.connections
-            .forget_completed_direct(node, &generation, pane, &waiting);
+            .forget_completed_direct(node, generation, pane, &waiting);
         let mut notices = Vec::new();
         for mut message in messages {
             let Some(window) = message.window_id.as_deref() else {
@@ -238,7 +379,7 @@ impl WorkerTransport {
                 };
                 if !self.connections.needs_direct_offer(
                     node,
-                    &generation,
+                    generation,
                     &message.delivery_id,
                     pane,
                     window,
@@ -246,22 +387,50 @@ impl WorkerTransport {
                     continue;
                 }
                 let reference = preferred_reference(&message);
-                let (reference, retransmission) = match self
-                    .storage
-                    .claim_direct_offer(&message.delivery_id, node, window, session, &reference)
-                    .await
-                {
+                let claim = async {
+                    #[cfg(test)]
+                    if self
+                        .fail_next_direct_claim
+                        .swap(false, std::sync::atomic::Ordering::Relaxed)
+                    {
+                        return Err(azami_storage::messages::MessageError::Storage);
+                    }
+                    self.storage
+                        .claim_direct_offer(
+                            &message.delivery_id,
+                            node,
+                            window,
+                            session,
+                            &message.recipient.member,
+                            &reference,
+                        )
+                        .await
+                }
+                .await;
+                let (reference, retransmission) = match claim {
                     Ok(Some(claim)) => claim,
                     Ok(None) => continue,
                     Err(error) => {
                         tracing::debug!(%error, "Could not commit the direct delivery offer");
+                        failed = true;
                         continue;
                     }
                 };
                 message.pane_id.clone_from(pane);
+                if let Some(report) = &message.report {
+                    let language = report.language.as_deref().unwrap_or("en");
+                    let team = &message.recipient.team.0;
+                    let task = &report.task;
+                    let member = &message.source_member;
+                    let header = self
+                        .report_header
+                        .and_then(|render| render(language, team, task, member, report.kind))
+                        .unwrap_or_else(|| default_report_header(team, task, member, report.kind));
+                    message.body = format!("{header}\n\n{}", message.body);
+                }
                 self.connections.send_direct(
                     node,
-                    &generation,
+                    generation,
                     wire_offer(message, session, reference, retransmission),
                 );
             } else {
@@ -285,7 +454,28 @@ impl WorkerTransport {
         }
         drop(_dispatch);
         for recipient in notices {
-            Box::pin(self.push_direct_to(&recipient)).await;
+            self.push_to(&recipient).await;
+        }
+        !failed
+    }
+}
+
+fn default_report_header(
+    team: &str,
+    task: &str,
+    member: &str,
+    kind: azami_formation::ReportKind,
+) -> String {
+    use azami_formation::ReportKind;
+    match kind {
+        ReportKind::Progress => format!("Task {task} | {member} | Progress"),
+        ReportKind::Result => {
+            let quote = |value: &str| format!("'{}'", value.replace('\'', "'\\''"));
+            format!(
+                "Task {task} | {member} | Result | azami task close {} --team={}",
+                quote(task),
+                quote(team),
+            )
         }
     }
 }

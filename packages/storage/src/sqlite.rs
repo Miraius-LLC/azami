@@ -919,3 +919,82 @@ async fn sqlite_applies_team_naming_migration_on_an_existing_ledger() {
     .unwrap();
     assert_eq!(name, None);
 }
+
+#[tokio::test]
+async fn report_delivery_migration_preserves_sqlite_rows_indexes_and_triggers() {
+    let pool = connect("sqlite::memory:").await.unwrap();
+    let previous = Migrator {
+        migrations: MIGRATIONS
+            .iter()
+            .filter(|migration| migration.version <= 22)
+            .cloned()
+            .collect::<Vec<_>>()
+            .into(),
+        ..Migrator::DEFAULT
+    };
+    migrate_with(&pool, &previous, None).await.unwrap();
+    sqlx::raw_sql(
+        "INSERT INTO azami_ledger_events
+            (sequence, event_id, run_id, event_type, schema_version, occurred_at, transition)
+         VALUES (1, 'message-event', 'team', 'message_recorded', 1, 1, '{}');
+         INSERT INTO azami_ledger_command_results VALUES ('message', 'team', 1, 1);
+         INSERT INTO azami_messages
+            (sequence, command_id, source_team, source_member, recipient_team, recipient_member,
+             accepted_ms, expires_ms, schema_version, intent)
+         VALUES (1, 'message', 'team', 'sender', 'team', 'recipient', 1, 999, 1, '{}');
+         INSERT INTO azami_direct_deliveries
+            (delivery_id, kind, team_id, member_id, message_sequence, state, reason, outcome_ms,
+             notice_body, offer_route, started_ms, input_unknown)
+         VALUES ('message', 'message', 'team', 'recipient', 1, 'handed_off', NULL, 3, NULL, 'direct', 4, 0),
+                ('notice', 'non_delivery', 'team', 'sender', 1, 'waiting', 'deferred', 5, 'notice', 'direct', NULL, 1);",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let data = || {
+        sqlx::query_scalar::<_, String>(
+            "SELECT json_array(delivery_id, kind, team_id, member_id, message_sequence, state,
+                reason, outcome_ms, notice_body, offer_route, started_ms, input_unknown)
+             FROM azami_direct_deliveries ORDER BY delivery_id",
+        )
+        .fetch_all(&pool)
+    };
+    let objects = || {
+        sqlx::query_as::<_, (String, String, Option<String>)>(
+            "SELECT type, name, sql FROM sqlite_schema
+             WHERE type = 'trigger' OR (type = 'index' AND tbl_name = 'azami_direct_deliveries')
+             ORDER BY type, name",
+        )
+        .fetch_all(&pool)
+    };
+    let original = data().await.unwrap();
+    let schema = objects().await.unwrap();
+    let mut broken = Migrator {
+        migrations: MIGRATIONS.iter().cloned().collect::<Vec<_>>().into(),
+        ..Migrator::DEFAULT
+    };
+    let migration = broken.migrations.to_mut().last_mut().unwrap();
+    migration.sql = sqlx::SqlStr::from_static(concat!(
+        include_str!("../migrations/sqlite/0023_direct_report_delivery.sql"),
+        "\nSELECT * FROM missing_fixture_table;",
+    ));
+    assert_eq!(
+        migrate_with(&pool, &broken, None).await,
+        Err(MigrationFailure::Apply)
+    );
+    assert_eq!(data().await.unwrap(), original);
+    assert_eq!(objects().await.unwrap(), schema);
+
+    migrate(&pool, None).await.unwrap();
+    assert_eq!(data().await.unwrap(), original);
+    assert_eq!(objects().await.unwrap(), schema);
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM azami_direct_deliveries WHERE event_sequence IS NOT NULL"
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap(),
+        0,
+    );
+}

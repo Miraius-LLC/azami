@@ -30,6 +30,7 @@ Experiments for `apps/server` and its interfaces with Workers.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-21 | Wall | Measure the direct Report upgrade on a retained PostgreSQL Ledger | On hold | Migration held writers for at most 2.892 ms in the three observed lock samples. The retained deployment decision is pending approval. | [Record](../server/direct-report-migration.md) |
 | 2026-12-18 | Latency | Observe Member reads during a Server replacement | On hold | One Server-only replacement completed every read. The trial did not exercise writes, Worker-only replacement, or fallback. | [Record](../server/operational-replacement-acceptance.md#results) |
 | 2026-12-18 | Diagnosis | Qualify independent Server and managed Worker replacements | On hold | Cycle 1 had a Worker-window read failure. Cycle 2 had no read failures, with required operational effects and fallback still unobserved. | [Record](../server/operational-replacement-acceptance.md#preregistration) |
 | 2026-12-15 | Latency | Replace a development Server under active PostgreSQL work | On hold | Cold replacement preserved acknowledged effects but surfaced command failures and barred rollback to the old reader. | [Record](../server/develop-server-swap.md) |
@@ -63,6 +64,7 @@ Experiments for `apps/server` and its interfaces with Workers.
 
 ## Revisit conditions
 
+- **Measure the direct Report upgrade on a retained PostgreSQL Ledger** — Repeat with representative delivery counts and a competing writer if the Ledger or DDL changes. ([Record](../server/direct-report-migration.md))
 - **Observe Member reads during a Server replacement** — Repeat with paired Server-only and Worker-only windows and compare effects and Receipts by identity. ([Record](../server/operational-replacement-acceptance.md#results))
 - **Qualify independent Server and managed Worker replacements** — Record two complete passing pairs after the Worker-read fix, including both Receipt boundaries and a verified fallback. ([Record](../server/operational-replacement-acceptance.md#preregistration))
 - **Qualify command recovery with 67-operation Server swaps** — Provide PostgreSQL 19 in disposable storage and run the registered 67-operation HTTPS sample with zero failed operations, duplicate or missing effects, and manual recovery. ([Record](../server/develop-server-swap-stage-one.md#67-operation-qualification))

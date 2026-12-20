@@ -1,0 +1,11 @@
+19.0 (Debian 19.0-2.pgdg13+1)
+baseline-1	0.615	100	6.315	0.093
+migration-1	5.224	1	3.442	2.892
+validate-1	6.237	3	0.521	0.016
+baseline-2	0.428	100	4.871	0.075
+migration-2	3.467	1	1.806	1.302
+validate-2	6.368	2	1.385	0.014
+migration-3	4.342	1	2.762	2.243
+validate-3	9.702	2	6.065	0.015
+completed after 8s; exit=0
+explicit	11.146	80000	32000

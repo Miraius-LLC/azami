@@ -684,6 +684,7 @@ cli-command-task-cancel = 明示した Task を取り消し、理由を記録し
 cli-command-task-wait =
     コーディネーターの席で azami task wait -p を打つと、待っている間に追加されたものも含め、未完了 Task すべての報告を待てます。該当する席が複数あるときは --team を付けてください。
     続きを待つには同じコマンドを打ちます。台帳を照合できれば、席と待ち方ごとに、最後に表示した報告の次から読みます。新しい会話で席の紐付けが変わると、先頭から読み直します。Codex の再起動などで同じ紐付けが復元された場合も、--after=0 で先頭から読めます。対象を絞るには Task ID を指定します。-p を省くと結果だけを待ちます。
+    同じ報告が task wait と会話への自動配送の両方に表示されることがあるので、確認は1回で、閉じてよければ Task を1回だけ閉じてください。
 
 cli-example-member-add = 窓の label は azami pane list で確認します（席からは --operator を付けません）。identity_pending ならその窓の人に1ターン終えてもらってから見直します。
 cli-examples-member-add =
@@ -1331,3 +1332,6 @@ formation-notice-member-separator = { "" }
 
 cli-message-notice-awaiting-first-turn = 席あり・会話の開始待ち
 cli-message-notice-short-awaiting-first-turn = 席あり・会話の開始待ち
+
+direct-report-progress = Task { $task } | { $member } | 途中経過
+direct-report-result = Task { $task } | { $member } | 結果 | { $close }

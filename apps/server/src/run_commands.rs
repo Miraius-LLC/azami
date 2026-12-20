@@ -290,7 +290,13 @@ async fn start_run(
     };
     let communication_tag = match &recorded {
         Some(run) => run.communication_tag().map(str::to_owned),
-        None => request.formation_notice_language,
+        None => request.formation_notice_language.filter(|tag| {
+            !tag.is_empty()
+                && tag.len() <= 64
+                && tag
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
+        }),
     };
     let start = RunStart {
         definition,
@@ -1150,7 +1156,16 @@ async fn submit_report(
     request: SubmitReportRequest,
 ) -> ServiceResult<SubmitReportResponse> {
     let principal = authenticate_run_principal(hashes, &context).await?;
-    submit_report_with_authority(lifecycle, principal, request, None, workers).await
+    let (response, recipient) =
+        submit_report_with_authority(lifecycle, principal, request, None, workers).await?;
+    if let Some(recipient) = recipient
+        && let Some(transport) = context
+            .extensions()
+            .get::<Arc<crate::workers::WorkerTransport>>()
+    {
+        transport.wake_report(recipient);
+    }
+    Ok(response)
 }
 
 pub(super) async fn submit_report_with_authority(
@@ -1159,7 +1174,13 @@ pub(super) async fn submit_report_with_authority(
     request: SubmitReportRequest,
     admission: Option<azami_storage::MemberWriteAdmission<'_>>,
     workers: &WorkerConnections,
-) -> ServiceResult<SubmitReportResponse> {
+) -> Result<
+    (
+        Response<SubmitReportResponse>,
+        Option<azami_formation::message::MessageEndpoint>,
+    ),
+    ConnectError,
+> {
     let RunPrincipal::Member { run, member, .. } = &principal else {
         return Err(authorization_error(RunAuthorizationError::Denied));
     };
@@ -1175,7 +1196,7 @@ pub(super) async fn submit_report_with_authority(
         occurred_at: now()?,
     };
     let task = TaskId(request.assignment_id);
-    match admission {
+    let outcome = match admission {
         Some(admission) => {
             lifecycle
                 .report_with_entry(
@@ -1200,10 +1221,20 @@ pub(super) async fn submit_report_with_authority(
     }
     .map_err(command_error)?;
     workers.report_committed(&run.0, &task.0);
-    Ok(Response::new(SubmitReportResponse {
-        report_id: id.0,
-        ..Default::default()
-    }))
+    let projection = &outcome.projection;
+    let recipient = projection
+        .occupant(&projection.start_facts().definition.coordinator)
+        .map(|member| azami_formation::message::MessageEndpoint {
+            team: run.clone(),
+            member: member.clone(),
+        });
+    Ok((
+        Response::new(SubmitReportResponse {
+            report_id: id.0,
+            ..Default::default()
+        }),
+        recipient,
+    ))
 }
 
 async fn apply_seating_plan(

@@ -144,6 +144,8 @@ pub(crate) struct WorkerTransport {
     formation_preparations: Mutex<formation_entry::FormationPreparations>,
     #[cfg(test)]
     before_message_observation_recheck: Mutex<Option<fn(&WorkerConnections)>>,
+    #[cfg(test)]
+    fail_next_direct_claim: Arc<std::sync::atomic::AtomicBool>,
     managed_launches: Mutex<managed_restart::ManagedLaunches>,
     lifetimes: ServerCredentialLifetimes,
     delivery_input_timing: DeliveryInputTiming,
@@ -153,6 +155,7 @@ pub(crate) struct WorkerTransport {
     pub(crate) enrollment_recovery_required: bool,
     admission: Arc<tokio::sync::Mutex<()>>,
     server_phase: Option<tokio::sync::watch::Receiver<crate::ServerPhase>>,
+    report_header: Option<crate::ReportHeaderRenderer>,
 }
 
 impl WorkerTransport {
@@ -171,6 +174,8 @@ impl WorkerTransport {
             formation_preparations: Mutex::default(),
             #[cfg(test)]
             before_message_observation_recheck: Mutex::default(),
+            #[cfg(test)]
+            fail_next_direct_claim: Arc::default(),
             managed_launches: Mutex::default(),
             lifetimes,
             delivery_input_timing: DeliveryInputTiming::default(),
@@ -180,6 +185,7 @@ impl WorkerTransport {
             enrollment_recovery_required: false,
             admission: Arc::new(tokio::sync::Mutex::new(())),
             server_phase: None,
+            report_header: None,
         }
     }
 
@@ -188,6 +194,14 @@ impl WorkerTransport {
         renderer: Option<crate::FormationNoticeRenderer>,
     ) -> Self {
         self.formation_notice_renderer = renderer;
+        self
+    }
+
+    pub(crate) fn with_report_header(
+        mut self,
+        renderer: Option<crate::ReportHeaderRenderer>,
+    ) -> Self {
+        self.report_header = renderer;
         self
     }
 
@@ -368,7 +382,8 @@ impl WorkerTransport {
             router
                 .route_service("/azami.v1.DirectDeliveryService/{method}", service.clone())
                 .route_service("/azami.v1.WorkerService/{method}", service)
-                .merge(manager),
+                .merge(manager)
+                .layer(axum::Extension(self)),
             tls,
         )
     }

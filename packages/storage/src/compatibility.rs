@@ -199,6 +199,13 @@ fn policy(backend: Backend, version: i64) -> Option<Policy> {
             additive_upgrade_bound: Some(Duration::from_millis(500)),
             minimum: BASELINE_GENERATION,
         }),
+        // This explicit upgrade retains existing delivery evidence. SQLite
+        // copies its delivery table; PostgreSQL retains the old rows in place.
+        (Backend::Sqlite, 23) | (Backend::Postgres, 19) => Some(Policy {
+            fresh_bound: Duration::from_millis(500),
+            additive_upgrade_bound: None,
+            minimum: BASELINE_GENERATION,
+        }),
         // Team names add an empty projection and triggers on a fresh ledger.
         (Backend::Sqlite, 8) | (Backend::Postgres, 4) => Some(Policy {
             fresh_bound: Duration::from_millis(match backend {

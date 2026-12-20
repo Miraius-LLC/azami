@@ -37,6 +37,47 @@ The previous window may receive one input between the seat move committing
 and its Worker receiving the withdrawal. The new seat still receives the
 Message without waiting for that Worker's acknowledgment.
 
+## Reports
+
+Save the Report Event, its body, and a direct delivery to the coordinator
+in one transaction. The delivery references the Event sequence and uses
+the body retained under that sequence. A Report never creates a Message
+record. A seating change retargets pending Reports to the current
+coordinator in the same writer transaction. It invalidates old offer
+references and preserves completed Reports. If an old offer has already
+entered its window before withdrawal, the new coordinator still receives the
+Report. A successful Report write returns after the commit independently
+of the dispatch queue.
+
+If seating changes immediately after claim, the old window can receive the
+body once and the new seat still receives it.
+When a Report returns to the same window, an old outcome for that window
+can settle the new offer because the body already reached that window.
+
+A transient dispatch failure wakes a retry only after failure. The retry
+backs off and ends when dispatch succeeds or the Worker disconnects.
+A fresh offer reference to a previous window is eligible even if the
+outcome of an earlier offer to that window was unknown.
+
+
+The same reference can identify a Task or cancellation Event in a later
+implementation.
+
+Render a single header with the Task, author and Progress or Result in the
+Team language. Add the close command for a Result. Older Teams without a
+recorded language use the default catalog language. Send through the same
+direct input path and active-turn behavior as Messages.
+
+A running `task wait` still returns its matching Report. Its reads are
+bounded and the Server cannot know whether a successful response reached
+the waiting CLI or was displayed in the coordinator's conversation.
+Automatic delivery continues during an explicit wait, so both channels
+can show the same Report. The automatic route offers one stored delivery.
+
+The retained Ledger requires an explicit upgrade to PostgreSQL 0019 or
+SQLite 0023. Existing delivery rows keep their Message references and
+outcomes. Historical Reports do not produce new offers at upgrade.
+
 ## Outcomes
 
 - **Handed off**: the native route accepted the whole input, or the terminal

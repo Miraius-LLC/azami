@@ -79,7 +79,7 @@ impl Fixture {
         };
         let start = RunStart {
             definition: FormationDefinition::from_toml(
-                "version = 1\nid = 'team'\ncoordinator = 'coordinator'\n[[roles]]\nid = 'coordinator'\n[[roles]]\nid = 'worker'\n",
+                "version = 1\nid = 'team'\ncoordinator = 'coordinator'\n[[roles]]\nid = 'coordinator'\n[[roles]]\nid = 'worker'\n[[roles]]\nid = 'former'\n",
             ).unwrap(),
             definition_digest: "fixture-digest".into(),
             azami_version: env!("CARGO_PKG_VERSION").into(),
@@ -843,13 +843,17 @@ enum ReportContractConnection {
 
 impl ReportContractConnection {
     async fn body_count(&mut self) -> i64 {
-        const QUERY: &str = "SELECT COUNT(*) FROM azami_report_content";
+        self.count("SELECT COUNT(*) FROM azami_report_content")
+            .await
+    }
+
+    async fn count(&mut self, query: &'static str) -> i64 {
         match self {
-            Self::Sqlite(connection) => sqlx::query_scalar(QUERY)
+            Self::Sqlite(connection) => sqlx::query_scalar(query)
                 .fetch_one(connection)
                 .await
                 .unwrap(),
-            Self::Postgres(connection) => sqlx::query_scalar(QUERY)
+            Self::Postgres(connection) => sqlx::query_scalar(query)
                 .fetch_one(connection)
                 .await
                 .unwrap(),
@@ -986,6 +990,31 @@ async fn report_content_contract(f: Fixture, mut connection: ReportContractConne
              DROP FUNCTION reject_report_content()",
         )
         .await;
+    connection
+        .execute(
+            "CREATE TRIGGER reject_report_delivery BEFORE INSERT ON azami_direct_deliveries
+             BEGIN SELECT RAISE(ABORT, 'simulated delivery write failure'); END",
+            "CREATE FUNCTION reject_report_delivery() RETURNS trigger LANGUAGE plpgsql AS
+             $$ BEGIN RAISE EXCEPTION 'simulated delivery write failure'; END; $$;
+             CREATE TRIGGER reject_report_delivery BEFORE INSERT ON azami_direct_deliveries
+             FOR EACH ROW EXECUTE FUNCTION reject_report_delivery()",
+        )
+        .await;
+    assert_eq!(
+        f.storage
+            .append_bound_member_report(&report, &f.worker_binding, "valid body")
+            .await,
+        Err(LedgerError::Write),
+    );
+    assert_eq!(f.storage.read_run_events(&f.run).await.unwrap(), before);
+    assert_eq!(connection.body_count().await, 0);
+    connection
+        .execute(
+            "DROP TRIGGER reject_report_delivery",
+            "DROP TRIGGER reject_report_delivery ON azami_direct_deliveries;
+             DROP FUNCTION reject_report_delivery()",
+        )
+        .await;
     let body = "é".repeat(32 * 1024);
     let result = f
         .storage
@@ -1002,6 +1031,19 @@ async fn report_content_contract(f: Fixture, mut connection: ReportContractConne
         .unwrap();
     assert_eq!(bodies.len(), 1);
     assert_eq!(bodies[&result.sequences[0]], body);
+    let retry = f
+        .storage
+        .append_bound_member_report(&report, &f.worker_binding, &body)
+        .await
+        .unwrap();
+    assert_eq!(retry.sequences, result.sequences);
+    let waiting = f
+        .storage
+        .waiting_direct_messages(&f.lead_binding.node_id, Some(&f.lead_binding.pane_id))
+        .await
+        .unwrap();
+    assert_eq!(waiting.len(), 1, "the saved report must queue one delivery");
+    assert_eq!(waiting[0].body, body);
 
     assert_eq!(
         f.storage
@@ -1108,6 +1150,9 @@ async fn report_content_contract(f: Fixture, mut connection: ReportContractConne
         .await
         .unwrap();
     let mut retained = make_report("retained-content");
+    if let RunTransition::RecordReport { report, .. } = &mut retained.event.transition {
+        report.kind = ReportKind::Result;
+    }
     retained.occurred_at = report.occurred_at - 29 * DAY_MS;
     let retained_result = f
         .storage
@@ -1123,6 +1168,17 @@ async fn report_content_contract(f: Fixture, mut connection: ReportContractConne
             .is_empty(),
         "an expired report should be hidden before physical deletion"
     );
+    let direct = f
+        .storage
+        .waiting_direct_messages(&f.lead_binding.node_id, Some(&f.lead_binding.pane_id))
+        .await
+        .unwrap();
+    assert!(!direct.iter().any(|item| item.body == "expired body"));
+    let available = direct
+        .iter()
+        .find(|item| item.body == "retained body")
+        .unwrap();
+    assert_eq!(available.report.as_ref().unwrap().kind, ReportKind::Result);
     let before_purge = f.storage.read_run_events(&f.run).await.unwrap();
     let body_count = connection.body_count().await;
     assert_eq!(f.storage.purge_expired_report_bodies().await.unwrap(), 1);
@@ -1147,6 +1203,7 @@ async fn report_content_contract(f: Fixture, mut connection: ReportContractConne
             .unwrap(),
         [(sequences[1], "retained body".into())].into()
     );
+    report_follows_coordinator(f, &mut connection).await;
 }
 
 #[tokio::test]
@@ -3538,4 +3595,366 @@ async fn managed_restart_contract(f: Fixture, database: &str) {
         Some(&MemberId("replacement".into()))
     );
     assert_eq!(run.seat_binding(&f.worker), None);
+}
+
+async fn report_follows_coordinator(f: Fixture, connection: &mut ReportContractConnection) {
+    use sha2::{Digest, Sha256};
+
+    let timestamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64;
+    let mut event = f.event(
+        "handover-report",
+        "handover-report",
+        member_actor(&f.worker, "worker", &f.worker_binding),
+        RunTransition::RecordReport {
+            task: TaskId("assignment".into()),
+            report: Report {
+                id: ReportId("report:handover".into()),
+                kind: ReportKind::Progress,
+                by: f.worker.clone(),
+            },
+        },
+    );
+    event.occurred_at = timestamp;
+    let initial = f
+        .storage
+        .append_bound_member_report(&event, &f.worker_binding, "report for the coordinator")
+        .await
+        .unwrap();
+    for (id, time) in [
+        ("handover-expired", timestamp - 31 * 24 * 60 * 60 * 1_000),
+        ("handover-purged", timestamp),
+    ] {
+        let extra = f.event(
+            id,
+            id,
+            member_actor(&f.worker, "worker", &f.worker_binding),
+            RunTransition::RecordReport {
+                task: TaskId("assignment".into()),
+                report: Report {
+                    id: ReportId(format!("report:{id}")),
+                    kind: ReportKind::Progress,
+                    by: f.worker.clone(),
+                },
+            },
+        );
+        f.storage
+            .append_bound_member_report(
+                &NewLedgerEvent {
+                    occurred_at: time,
+                    ..extra
+                },
+                &f.worker_binding,
+                "history",
+            )
+            .await
+            .unwrap();
+    }
+    const REMOVE_BODY: &str = "DELETE FROM azami_report_content WHERE event_sequence = (
+        SELECT sequence FROM azami_ledger_events WHERE event_id = 'handover-purged'
+    )";
+    connection.execute(REMOVE_BODY, REMOVE_BODY).await;
+    let candidates = connection.count(
+        "SELECT count(*) FROM azami_direct_deliveries WHERE delivery_id LIKE 'delivery:report:handover%'",
+    ).await;
+    let live = f
+        .storage
+        .waiting_report_recipients(&f.run)
+        .await
+        .unwrap()
+        .into_keys()
+        .filter(|id| id.starts_with("delivery:report:handover"))
+        .count();
+    assert_eq!((candidates, live), (3, 1));
+    println!("Report retarget read: {candidates} candidates, {live} deliverable");
+    let report = "delivery:report:handover";
+    let lookup = async |seat: &SeatBinding| {
+        f.storage
+            .waiting_direct_messages(&seat.node_id, Some(&seat.pane_id))
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|item| item.delivery_id == report)
+    };
+    let window = "lead-window";
+    f.storage
+        .remember_direct_window(
+            &f.lead_binding.node_id,
+            &f.lead_binding.pane_id,
+            &f.lead_binding.session_id,
+            window,
+        )
+        .await
+        .unwrap();
+    let offered = f
+        .storage
+        .claim_direct_offer(
+            report,
+            &f.lead_binding.node_id,
+            window,
+            &f.lead_binding.session_id,
+            &f.lead,
+            "0123abcd",
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(lookup(&f.lead_binding).await.is_some());
+
+    let successor = MemberId("successor".into());
+    let destination = binding("successor");
+    let coordinator = RoleId("coordinator".into());
+    let changes = [
+        SeatingChange::Reseat {
+            source: coordinator.clone(),
+            destination: RoleId("former".into()),
+            member: f.lead.clone(),
+            binding: f.lead_binding.clone(),
+        },
+        SeatingChange::Add {
+            role: coordinator.clone(),
+            member: successor.clone(),
+            binding: destination.clone(),
+        },
+    ];
+    let revision = initial.projection.seating_revision(&changes);
+    let mut entries = vec![f.event(
+        "handover",
+        "handover",
+        LedgerActor::default(),
+        RunTransition::SeatingPlanApplied {
+            entries: changes.len(),
+        },
+    )];
+    entries.extend(changes.into_iter().enumerate().map(|(i, change)| {
+        f.event(
+            &format!("handover-{i}"),
+            "handover",
+            LedgerActor::default(),
+            RunTransition::ChangeSeat(change),
+        )
+    }));
+    let moved = f
+        .storage
+        .append_seating_command(&entries, &f.operator, Some(&revision), |_| true)
+        .await
+        .unwrap();
+    assert_eq!(moved.projection.occupant(&coordinator), Some(&successor));
+    assert_eq!(
+        moved.projection.seat_binding(&f.lead),
+        Some(&f.lead_binding)
+    );
+    assert!(
+        lookup(&f.lead_binding).await.is_none(),
+        "the former coordinator's window must have no waiting Report"
+    );
+    let waiting = lookup(&destination)
+        .await
+        .expect("Report follows the coordinator");
+    assert_eq!(waiting.recipient.member, successor);
+    assert_eq!(waiting.body, "report for the coordinator");
+    assert_eq!(
+        connection.count("SELECT count(*) FROM azami_direct_deliveries
+                          WHERE delivery_id IN ('delivery:report:handover-expired', 'delivery:report:handover-purged')
+                            AND member_id = 'lead'").await,
+        2,
+        "retargeting leaves expired and purged Reports untouched",
+    );
+    assert!(
+        f.storage
+            .claim_direct_offer(
+                report,
+                &f.lead_binding.node_id,
+                window,
+                &f.lead_binding.session_id,
+                &f.lead,
+                &offered.0,
+            )
+            .await
+            .unwrap()
+            .is_none()
+    );
+    // A late start from the original window cannot complete the successor's Report.
+    assert_eq!(
+        f.storage
+            .record_direct_start(
+                &Sha256::digest(offered.0.as_bytes()).into(),
+                &f.lead_binding.node_id,
+                &f.lead_binding.session_id,
+                ("fixture", &[0; 32]),
+                |_| None,
+            )
+            .await
+            .unwrap(),
+        None
+    );
+    let origin = "http://127.0.0.1:54123";
+    f.storage
+        .create_worker_pairing(
+            &destination.node_id,
+            origin,
+            &[5; 32],
+            std::time::Duration::from_secs(60),
+        )
+        .await
+        .unwrap();
+    f.storage
+        .redeem_worker_pairing(origin, &[5; 32], &[6; 32])
+        .await
+        .unwrap();
+    let old_window = "successor-old-window";
+    f.storage
+        .remember_direct_window(
+            &destination.node_id,
+            &destination.pane_id,
+            &destination.session_id,
+            old_window,
+        )
+        .await
+        .unwrap();
+    let old_offer = f
+        .storage
+        .claim_direct_offer(
+            report,
+            &destination.node_id,
+            old_window,
+            &destination.session_id,
+            &successor,
+            &offered.0,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert_ne!(old_offer.0, offered.0);
+    assert!(
+        f.storage
+            .record_direct_message_outcome(
+                report,
+                &destination.node_id,
+                old_window,
+                (origin, &[6; 32]),
+                Some("unknown"),
+                true,
+            )
+            .await
+            .unwrap()
+            .0
+    );
+    let rebound = SeatBinding {
+        window_id: Some("successor-new-window".into()),
+        session_id: "new-session".into(),
+        ..destination.clone()
+    };
+    let authority = azami_storage::RebindAuthority::Owner("operator");
+    let (_, previous) = f
+        .storage
+        .read_rebind_placement(&f.run, &authority, &successor)
+        .await
+        .unwrap();
+    f.storage
+        .rebind_member(
+            azami_storage::MemberRebind {
+                run: &f.run,
+                member: &successor,
+                previous_placement: &previous,
+                destination: &rebound,
+                binding_revision: "fixture-rebind",
+                command_id: "move-current",
+                occurred_at: timestamp,
+            },
+            authority,
+            |_| async { Ok(((), Ok(()))) },
+        )
+        .await
+        .unwrap();
+    f.storage
+        .remember_direct_window(
+            &rebound.node_id,
+            &rebound.pane_id,
+            &rebound.session_id,
+            "successor-new-window",
+        )
+        .await
+        .unwrap();
+    let waiting = lookup(&rebound).await.unwrap();
+    assert_eq!(waiting.recipient.member, successor);
+    assert_eq!(waiting.window_id.as_deref(), Some("successor-new-window"));
+    let moved_offer = f
+        .storage
+        .claim_direct_offer(
+            report,
+            &rebound.node_id,
+            "successor-new-window",
+            &rebound.session_id,
+            &successor,
+            &old_offer.0,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        !moved_offer.1,
+        "the Report must be submitted to the new window"
+    );
+    assert_ne!(moved_offer.0, old_offer.0);
+    assert_eq!(
+        f.storage
+            .record_direct_start(
+                &Sha256::digest(old_offer.0.as_bytes()).into(),
+                &destination.node_id,
+                &destination.session_id,
+                (origin, &[6; 32]),
+                |_| None,
+            )
+            .await
+            .unwrap(),
+        None
+    );
+
+    let next = MemberId("next-coordinator".into());
+    let next_seat = binding("next-coordinator");
+    let change = SeatingChange::Transfer {
+        role: coordinator,
+        outgoing: successor,
+        successor: next.clone(),
+        binding: next_seat.clone(),
+        tasks: vec![],
+    };
+    let rows = f.storage.read_run_events(&f.run).await.unwrap();
+    let events = rows
+        .into_iter()
+        .map(|row| row.entry.event)
+        .collect::<Vec<_>>();
+    let projection = Run::replay(&events).unwrap();
+    let revision = projection.seating_revision(std::slice::from_ref(&change));
+    f.storage
+        .append_seating_command(
+            &[
+                f.event(
+                    "new-lead",
+                    "new-lead",
+                    LedgerActor::default(),
+                    RunTransition::SeatingPlanApplied { entries: 1 },
+                ),
+                f.event(
+                    "new-lead-seat",
+                    "new-lead",
+                    LedgerActor::default(),
+                    RunTransition::ChangeSeat(change),
+                ),
+            ],
+            &f.operator,
+            Some(&revision),
+            |_| true,
+        )
+        .await
+        .unwrap();
+    assert!(lookup(&rebound).await.is_none());
+    let waiting = lookup(&next_seat)
+        .await
+        .expect("Report follows the replacement Member");
+    assert_eq!(waiting.recipient.member, next);
+    assert_eq!(waiting.body, "report for the coordinator");
 }

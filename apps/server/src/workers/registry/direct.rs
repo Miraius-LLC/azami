@@ -1,6 +1,7 @@
 //! Direct delivery uses the existing subscription without the legacy reservation queue.
 use super::*;
 use azami_protocol::WORKER_DIRECT_DELIVERY_CAPABILITY;
+use std::sync::atomic::AtomicU8;
 
 pub(super) struct DirectSubscription {
     sender: mpsc::UnboundedSender<Delivery>,
@@ -8,6 +9,7 @@ pub(super) struct DirectSubscription {
     offered: HashMap<String, DirectOffer>,
     seating_notices: HashMap<String, (i64, Delivery)>,
     dispatch: Arc<tokio::sync::Mutex<()>>,
+    retry: Arc<AtomicU8>,
 }
 
 #[derive(Default)]
@@ -46,6 +48,7 @@ impl Connection {
             offered: HashMap::new(),
             seating_notices: HashMap::new(),
             dispatch: Arc::new(tokio::sync::Mutex::new(())),
+            retry: Arc::default(),
         });
         Some(receiver)
     }
@@ -182,6 +185,32 @@ impl WorkerConnections {
         let connection = nodes.get(node)?.connection.as_ref()?;
         let direct = connection.direct.as_ref()?;
         Some((connection.generation.clone(), Arc::clone(&direct.dispatch)))
+    }
+
+    pub(in crate::workers) fn direct_retry(
+        &self,
+        node: &str,
+        generation: &str,
+    ) -> Option<Arc<AtomicU8>> {
+        let mut nodes = self.nodes();
+        let direct = current(&mut nodes, node, generation)
+            .ok()?
+            .direct
+            .as_ref()?;
+        (!direct.sender.is_closed()).then(|| Arc::clone(&direct.retry))
+    }
+
+    pub(in crate::workers) fn has_live_direct_subscription(&self) -> bool {
+        let now = Instant::now();
+        self.nodes().values().any(|node| {
+            node.connection.as_ref().is_some_and(|connection| {
+                connection.is_live(now)
+                    && connection
+                        .direct
+                        .as_ref()
+                        .is_some_and(|direct| !direct.sender.is_closed())
+            })
+        })
     }
 
     pub(in crate::workers) fn direct_dispatch_gates(&self) -> Vec<Arc<tokio::sync::Mutex<()>>> {
