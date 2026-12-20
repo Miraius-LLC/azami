@@ -2,12 +2,12 @@
 date = "2026-12-20"
 topic = "storage"
 trial_kind = "wall"
-title = "Count Event rows returned during seat discovery"
-status = "In progress"
-reason = "Compare full replay with Node and pane candidate selection on the same synthetic Ledger."
+title = "Replay 4 instead of 70,000 Event rows during seat discovery"
+status = "Adopted"
+reason = "Both backends returned 4 instead of 70,000 Events and preserved the same two seats in both generations."
 +++
 
-# Seat discovery Event rows
+# Seat discovery replays 4 instead of 70,000 Event rows
 
 ## Preregistration
 
@@ -40,35 +40,87 @@ same Linux development runner with exclusive heavy-check admission,
 disposable PostgreSQL 19 and a temporary SQLite file. Record host load
 and toolchain conditions. No migrations or indexes are added.
 
-Entry point: `packages/storage/src/ledger.rs` (`read_discovery_seats`).
-Candidate query: `packages/storage/src/ledger/enrolled_seats.rs`
-(`visit_binding_histories`). Fixture and comparison: the ignored
-`discovery_rows_trial` tests in
-`packages/storage/src/ledger/member_discovery_tests.rs`.
+Entry point: `packages/storage/src/ledger.rs:5111` (`read_discovery_seats`).
+Candidate query: `packages/storage/src/ledger/enrolled_seats.rs:93`
+(`visit_binding_histories`). Fixture and comparison:
+`packages/storage/src/ledger/member_discovery_tests.rs:1138`.
 
 ## Conditions
 
 Development baseline is `b749b062`. The deployment backport starts at
-`793d4c83`. Both comparisons run the original and candidate query paths
-compiled into each generation's test binary.
+`793d4c83`. The tested revisions were `9a925dca` and `0dc1bf14`.
+Each test binary runs both the original and candidate query paths on
+the same data with the same decoder. The benchmark used the unoptimized
+Rust test profile on a Linux x86-64 development runner with 32 logical
+CPUs, Rust 1.100.1, PostgreSQL 19.0 and a temporary SQLite file. It occupied
+both heavy-check slots. The runner's one-minute load averages were 3.48
+at start and 3.26 at end. CPU frequency, caches outside the process and
+work outside the shared queue were uncontrolled. The row count is a
+property of the query and fixture. The elapsed values depend on the
+machine, build profile and data distribution.
 
-DiscoverMemberSeats uses a read snapshot. Shared Formation Prepare and
-Execute use either a snapshot or the existing writer fence according to
-the route. Message preparation, admitted Task and seating operations,
-continuation commit, and explicit same-pane reconnect can locate seats
-under the writer fence. Team Directory's subsequent enumeration of all
-Teams remains a separate read.
+| Entry point | Previous unscoped history reads |
+| --- | --- |
+| DiscoverMemberSeats | One history query in a read snapshot. |
+| PrepareFormationEntry | One placement query under the route's snapshot or writer fence. A scoped miss can add one unscoped query to distinguish an unseated caller. Message preparation takes the writer fence and reads placements once. |
+| ExecuteFormationEntry | Proof revalidation can read placements once under the route's snapshot or writer fence. The command append, bound rebind, and Team-rename writers recheck placement through their admission callback. A read or retry pinned to a known Team reads that Team's history. |
+| ClaimContinuationSeat | One source-placement query when planning and one when comparing a new commit plan under the writer fence. Replay of a recorded continuation uses its stored outcome. |
+| ReconnectMemberSeat | One placement query under the writer fence. An explicit Team was already scoped. This RPC is absent from the deployment backport. |
+
+Team Directory enumeration remains a separate scan over Team histories.
+Message submission pinned to a Team, scoped credential issuance, and
+command reconciliation by an already recorded Command ID are outside this
+change.
 
 ## Results
 
-Pending.
+All four cohorts completed five A/A pairs and ten A/B pairs after
+warm-up. Every A/B observation returned the same two seats. Each full
+read returned 70,000 Event rows and each candidate read returned four.
+No observations were excluded.
+
+All times are milliseconds from starting the history query through
+completing Event replay. Ranges and medians describe the ten samples in
+each A/B arm. A/A spread is the largest absolute difference within a pair.
+
+| Generation | Backend | Full median (range) | Candidate median (range) | Median paired decrease | A/A spread |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Development | SQLite | 1,963.48 (1,871.43–2,189.34) | 20.54 (19.74–30.43) | 1,939.77 | 125.05 |
+| Development | PostgreSQL | 595.70 (513.30–646.01) | 15.38 (11.01–21.68) | 578.04 | 40.42 |
+| Deployment backport | PostgreSQL | 548.90 (519.65–744.19) | 12.26 (10.01–15.84) | 537.75 | 165.26 |
+| Deployment backport | SQLite | 2,099.63 (2,005.26–2,260.46) | 22.68 (19.49–27.13) | 2,074.48 | 571.00 |
+
+The complete sample journal is
+[discovery-candidate-histories.tsv](discovery-candidate-histories.tsv),
+SHA-256 `27e03f3dd8c4801a875937181c282dd5c596c1828c5086df7a0168b8bc1802cd`.
+The runner transcript, environment, executable fingerprints and
+PostgreSQL cleanup record are retained with the project maintainers.
+The fixture and the TSV are publishable. No production ledger or logs
+were used in the benchmark.
+
+The storage unit and Ledger suites passed with 99 tests on development
+and 93 on the deployment backport. Each generation passed two additional
+PostgreSQL discovery and occupancy contract tests and two shared
+Formation CLI scenarios covering ambiguous seats and Task wait
+continuation. Storage Clippy passed with warnings denied on both
+generations. The timed test entry points and the contract tests use
+temporary Ledgers.
 
 ## Decision
 
-Pending. The targeted lookup must retain strict validation of candidate
-histories and explicit Team scopes. The existing full directory replay
-and explicit history reads remain available for validating unrelated
-histories.
+Use Node and pane candidate selection for unscoped seat lookups. In all
+four comparisons it reduced the Event rows sent to storage and the
+median paired time decrease exceeded the observed A/A spread. These
+measurements do not estimate end-to-end RPC latency or count the rows
+that a database examines internally.
+
+The decoder and replay still report corruption in candidate histories.
+Explicit Team reads still validate their scope even when the pane has
+no seat. Unscoped placement queries no longer incidentally validate
+ordinary Events in unrelated Teams. The full directory replay and
+explicit history reads retain that validation. Neither the Team
+Directory's full replay nor the read of an individual candidate Team's
+large history is addressed by candidate selection.
 
 ## Revisit conditions
 

@@ -24,6 +24,7 @@ Experiments for the storage adapter in `packages/storage`.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-20 | Wall | Replay 4 instead of 70,000 Event rows during seat discovery | Adopted | Both backends returned 4 instead of 70,000 Events and preserved the same two seats in both generations. | [Record](../storage/discovery-candidate-histories.md) |
 | 2026-12-16 | Diagnosis | Qualify coordinator announcement resource budgets | Adopted | Batched collision checks kept maximum-audience sends and lookups within the preregistered targets in the measured PostgreSQL fixture. | [Record](../storage/coordinator-announcement-budget.md) |
 | 2026-12-16 | Latency | Remove the writer fence from Message reads | Adopted | All 48 contended reads finished before writer completion, up from zero. Access and body retention checks still pass. | [Record](../storage/message-read-snapshot.md#results) |
 | 2026-12-16 | Diagnosis | Restore each Team once per Message notice scan | Adopted | Three notices across two Teams need two history reads instead of three. Notice order and attempts matched. | [Record](../storage/message-read-snapshot.md#results) |
@@ -64,12 +65,6 @@ Experiments for the storage adapter in `packages/storage`.
 | 2026-12-12 | Latency | Auxiliary SQLite Member credential fallback baseline | On hold | One pair per condition preserved outputs and stayed below the 20 ms threshold, with no estimate of timing variation. | [Record](../storage/member-credential-writer-fallback.md#trial-records) |
 | 2026-12-11 | Diagnosis | Index the report-body retention query | On hold | The batch already bounds deletions. Before adding a migration and write amplification, measure the query against the current two-second budget and include the cost to ledger writes. Revisit if scans approach the budget or expired content regularly remains after cleanup. | [Record](../decisions/index-report-body-retention.md) |
 | 2026-12-07 | Latency | Use SQLite WAL with synchronous=NORMAL | On hold | Revisit after measuring again with one transaction per command. | [Record](../decisions/sqlite-wal-and-normal-synchronous.md) |
-
-## In progress
-
-| Date | Category | Title | Decision | Reason | Details |
-| --- | --- | --- | --- | --- | --- |
-| 2026-12-20 | Wall | Count Event rows returned during seat discovery | In progress | Compare full replay with Node and pane candidate selection on the same synthetic Ledger. | [Record](../storage/discovery-candidate-histories.md) |
 
 ## Stopped
 
