@@ -585,7 +585,7 @@ async fn seed_retired_deliveries(
                     occurred_at: 3,
                 },
                 evidence,
-                (Some("existing-thread".into()), true),
+                (Some("existing-thread".into()), admit),
                 Some("original-generation"),
                 || Ok(()),
             )
@@ -655,9 +655,13 @@ async fn verify_retired_receipts(
             RecordDeliveryReceiptRequestOwnedView::from_owned(&RecordDeliveryReceiptRequest {
                 command_id: command_id.clone(),
                 connection_generation: Some(GENERATION.into()),
-                require_input_admission: true,
+                require_input_admission: admitted,
                 receipt: DeliveryReceipt {
-                    delivery_id: reference.into(),
+                    delivery_id: if admitted {
+                        reference.into()
+                    } else {
+                        format!("delivery:{delivery}")
+                    },
                     stage: ReceiptStage::TurnStarted.into(),
                     source: ReceiptSource::AgentHook.into(),
                     ..Default::default()
