@@ -2343,6 +2343,49 @@ async fn notice_reservations(
         }
     ));
 
+    let before = storage.read_run_events(&recipient.team()).await.unwrap();
+    let run = Run::replay(
+        &before
+            .iter()
+            .map(|row| row.entry.event.clone())
+            .collect::<Vec<_>>(),
+    )
+    .unwrap();
+    let (attempt, retry_at) = run.message_notice_attempt(&recovered.delivery).unwrap();
+    let offer = message_notices::NOTICE_TEST_CLOCK
+        .scope(retry_at - 1, find_offer("round-three"))
+        .await
+        .expect("discovery must retain a notice that becomes due before reservation");
+    assert_eq!(offer.attempt, attempt);
+    assert!(
+        !message_notices::NOTICE_TEST_CLOCK
+            .scope(
+                retry_at - 1,
+                storage.reserve_message_notice(&offer, "round-three", (ORIGIN, &[66; 32]), || {
+                    panic!("an early reservation must not reach the live check")
+                }),
+            )
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        message_notices::NOTICE_TEST_CLOCK
+            .scope(
+                retry_at,
+                storage.reserve_message_notice(&offer, "round-three", (ORIGIN, &[66; 32]), || {
+                    // Observe the admitted reservation path and roll it back so
+                    // the same notice can still exercise expiry below.
+                    Err(LedgerError::WorkerDeliveryConnectionExpired)
+                }),
+            )
+            .await,
+        Err(LedgerError::WorkerDeliveryConnectionExpired)
+    );
+    assert_eq!(
+        storage.read_run_events(&recipient.team()).await.unwrap(),
+        before
+    );
+
     let mut tx = storage.begin_ledger_write().await.unwrap();
     execute!(&mut tx, |conn| {
         sqlx::query("UPDATE azami_message_notices SET deadline_ms = 1 WHERE delivery_id = $1")

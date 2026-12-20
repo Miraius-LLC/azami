@@ -656,7 +656,6 @@ struct NoticeScan {
 struct NoticeTarget {
     destination: SeatBinding,
     attempt: u32,
-    retry_at: i64,
     team_name: Option<String>,
 }
 
@@ -714,6 +713,19 @@ impl NoticeHistory {
             },
         );
     }
+}
+
+#[cfg(test)]
+tokio::task_local! {
+    pub(in crate::ledger) static NOTICE_TEST_CLOCK: i64;
+}
+
+async fn notice_time(tx: &mut LedgerTransaction) -> Result<i64, LedgerError> {
+    #[cfg(test)]
+    if let Ok(now) = NOTICE_TEST_CLOCK.try_with(|now| *now) {
+        return Ok(now);
+    }
+    transaction_time_ms(tx).await
 }
 
 pub(super) async fn sweep(
@@ -907,7 +919,7 @@ impl Storage {
             if rows.is_empty() || !node_available(&mut tx.0, node).await? {
                 return Ok(Vec::new());
             }
-            let now = transaction_time_ms(&mut tx.0).await?;
+            let now = notice_time(&mut tx.0).await?;
             let mut candidates = Vec::new();
             let mut teams = HashMap::new();
             for row in rows.into_iter().filter(|row| row.deadline_ms > now) {
@@ -926,10 +938,9 @@ impl Storage {
                         };
                         let eligible = run.message_notice_offer_target(&delivery, generation)
                             .zip(run.message_notice_attempt(&delivery))
-                            .map(|((destination, _), (attempt, retry_at))| NoticeTarget {
+                            .map(|((destination, _), (attempt, _))| NoticeTarget {
                                 destination: destination.clone(),
                                 attempt,
-                                retry_at,
                                 team_name: run.name().map(|name| name.as_str().to_owned()),
                             });
                         let scan = NoticeScan { generation: generation.into(), eligible };
@@ -939,9 +950,8 @@ impl Storage {
                         scan
                     }
                 };
-                if let Some(target) = scan.eligible
-                    && target.retry_at <= now
-                {
+                // Reservation checks the retry time on the writer's clock.
+                if let Some(target) = scan.eligible {
                     candidates.push(MessageNoticeOffer {
                         message_id: if row.coordinator_guide {
                             String::new()
@@ -1062,7 +1072,7 @@ impl Storage {
             if destination != &offer.destination {
                 return Ok(false);
             }
-            let now = database_time_ms(&mut tx).await?;
+            let now = notice_time(&mut tx.0).await?;
             if !run
                 .message_notice_attempt(&offer.delivery)
                 .is_some_and(|(attempt, retry_at)| attempt == offer.attempt && retry_at <= now)
