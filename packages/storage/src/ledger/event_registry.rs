@@ -726,7 +726,10 @@ async fn advertise(
         Pool::Postgres(pool) => Pool::Postgres(pool.clone()),
     };
     Ok(LedgerReaderLease {
-        storage: Storage::from_pool(pool),
+        storage: Storage::from_pool_with_writer_diagnostics(
+            pool,
+            storage.writer_diagnostics.clone(),
+        ),
         id,
         local_deadline: RwLock::new(Some(local_deadline)),
     })

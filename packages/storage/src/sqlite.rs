@@ -197,17 +197,16 @@ impl MigrationConnection<'_> {
     ) -> Result<(), MigrationFailure> {
         let failed = |error| migration_connection_failure(deadline, error);
         // Hold the file's write lock throughout inspection and migration.
-        let (mut transaction, writer) = diagnostics
-            .acquire(
-                writer_entry!(),
-                compatibility::within_startup(deadline, async {
-                    self.connection
-                        .begin_with("BEGIN IMMEDIATE")
-                        .await
-                        .map_err(failed)
-                }),
-            )
-            .await?;
+        let (mut transaction, writer) = compatibility::within_startup(
+            deadline,
+            diagnostics.acquire(writer_entry!(), async {
+                self.connection
+                    .begin_with("BEGIN IMMEDIATE")
+                    .await
+                    .map_err(failed)
+            }),
+        )
+        .await?;
         let result = compatibility::within_startup(deadline, async {
             validate_and_apply(&mut transaction, migrations, deadline).await?;
             if let Some(original) = self.restore_busy_timeout {
@@ -728,6 +727,7 @@ async fn sqlite_additive_startup_refuses_the_previous_image() {
 #[cfg(test)]
 #[tokio::test]
 async fn sqlite_begin_timeout_waits_for_worker_rollback() {
+    use crate::writer_diagnostics::tests::{assert_cancelled_acquisition, recorder};
     use std::{
         future::{Future, poll_fn},
         sync::{Arc, mpsc},
@@ -749,10 +749,7 @@ async fn sqlite_begin_timeout_waits_for_worker_rollback() {
         .fetch_one(&mut *connection)
         .await
         .unwrap();
-    let deadline = Instant::now() + Duration::from_secs(1);
-    set_busy_timeout(&mut connection, Some(deadline))
-        .await
-        .unwrap();
+    set_busy_timeout_ms(&mut connection, 5_000).await.unwrap();
 
     let begin_entered = Arc::new(Notify::new());
     let rollback_entered = Arc::new(Notify::new());
@@ -780,6 +777,8 @@ async fn sqlite_begin_timeout_waits_for_worker_rollback() {
         });
     }
 
+    let (diagnostics, records, _) = recorder(2);
+    let deadline = Instant::now() + Duration::from_secs(2);
     let finish = async {
         let mut lease = MigrationConnection {
             connection: &mut connection,
@@ -787,11 +786,7 @@ async fn sqlite_begin_timeout_waits_for_worker_rollback() {
         };
         // The worker hook is installed after the startup PRAGMAs so it pauses BEGIN.
         let result = lease
-            .migrate_locked(
-                &BASELINE_MIGRATIONS,
-                Some(deadline),
-                &WriterDiagnostics::default(),
-            )
+            .migrate_locked(&BASELINE_MIGRATIONS, Some(deadline), &diagnostics)
             .await;
         let result = lease.finish(result, Some(deadline)).await;
         close_uncertain_migration_connection(connection, result).await
@@ -830,6 +825,7 @@ async fn sqlite_begin_timeout_waits_for_worker_rollback() {
     .await;
     release_rollback.send(()).unwrap();
     assert_eq!(finish.await, Err(MigrationFailure::StartupTimeout));
+    assert_cancelled_acquisition(&records, "::migrate_locked");
     observer
         .begin_with("BEGIN IMMEDIATE")
         .await

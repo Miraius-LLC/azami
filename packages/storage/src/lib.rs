@@ -148,9 +148,19 @@ impl Storage {
     }
 
     fn from_pool(pool: Pool) -> Self {
+        Self::from_pool_with_writer_diagnostics(
+            pool,
+            writer_diagnostics::WriterDiagnostics::start(),
+        )
+    }
+
+    fn from_pool_with_writer_diagnostics(
+        pool: Pool,
+        writer_diagnostics: writer_diagnostics::WriterDiagnostics,
+    ) -> Self {
         Self {
             pool,
-            writer_diagnostics: writer_diagnostics::WriterDiagnostics::start(),
+            writer_diagnostics,
             #[cfg(feature = "test-fixtures")]
             lose_prepared_commit_ack: std::sync::atomic::AtomicBool::new(false),
             #[cfg(feature = "test-fixtures")]

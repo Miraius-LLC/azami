@@ -16,7 +16,11 @@ macro_rules! writer_entry {
 pub(super) use writer_entry;
 
 #[derive(Default, Clone)]
-pub(super) struct WriterDiagnostics(Option<SyncSender<Record>>);
+pub(super) struct WriterDiagnostics {
+    sender: Option<SyncSender<Record>>,
+    #[cfg(test)]
+    acquisition_started: Option<tokio::sync::mpsc::UnboundedSender<Instant>>,
+}
 
 impl WriterDiagnostics {
     pub(super) fn start() -> Self {
@@ -39,7 +43,11 @@ impl WriterDiagnostics {
                     }
                 });
             });
-        Self(worker.ok().map(|_| sender))
+        Self {
+            sender: worker.ok().map(|_| sender),
+            #[cfg(test)]
+            acquisition_started: None,
+        }
     }
 
     pub(super) async fn acquire<T, E>(
@@ -48,6 +56,10 @@ impl WriterDiagnostics {
         operation: impl Future<Output = Result<T, E>>,
     ) -> Result<(T, WriterHold), E> {
         let mut timer = Timer::new(self.clone(), entry, Phase::Acquire);
+        #[cfg(test)]
+        if let Some(started) = &self.acquisition_started {
+            let _ = started.send(timer.started_at);
+        }
         match operation.await {
             Ok(acquired) => {
                 let granted_at = Instant::now();
@@ -147,7 +159,7 @@ impl Timer {
             return;
         };
         let elapsed = ended_at.duration_since(self.started_at);
-        if let Some(sender) = self.diagnostics.0.as_ref()
+        if let Some(sender) = self.diagnostics.sender.as_ref()
             && elapsed >= SLOW_WRITER_THRESHOLD
         {
             let timestamp = SystemTime::now()
@@ -177,7 +189,7 @@ impl Drop for Timer {
     }
 }
 
-struct Record {
+pub(super) struct Record {
     entry: &'static str,
     phase: Phase,
     elapsed_ms: u64,
@@ -190,18 +202,44 @@ fn millis(duration: Duration) -> u64 {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::{Storage, ledger::LedgerWriteTx};
 
-    fn recorder(capacity: usize) -> (WriterDiagnostics, mpsc::Receiver<Record>) {
+    pub(crate) fn recorder(
+        capacity: usize,
+    ) -> (
+        WriterDiagnostics,
+        mpsc::Receiver<Record>,
+        tokio::sync::mpsc::UnboundedReceiver<Instant>,
+    ) {
         let (sender, receiver) = mpsc::sync_channel(capacity);
-        (WriterDiagnostics(Some(sender)), receiver)
+        let (notice, acquisition_started) = tokio::sync::mpsc::unbounded_channel();
+        (
+            WriterDiagnostics {
+                sender: Some(sender),
+                acquisition_started: Some(notice),
+            },
+            receiver,
+            acquisition_started,
+        )
+    }
+
+    pub(crate) fn assert_cancelled_acquisition(receiver: &mpsc::Receiver<Record>, entry: &str) {
+        let cancelled = receiver.try_recv().unwrap();
+        assert!(cancelled.entry.ends_with(entry));
+        assert_eq!(
+            (cancelled.phase, cancelled.outcome),
+            (Phase::Acquire, Outcome::Cancelled)
+        );
+        assert!(cancelled.outcome.is_lower_bound());
+        assert!(cancelled.elapsed_ms >= 1_000);
+        assert!(receiver.try_recv().is_err());
     }
 
     #[test]
     fn threshold_and_backpressure_do_not_affect_writer_diagnostics() {
-        let (diagnostics, receiver) = recorder(1);
+        let (diagnostics, receiver, _) = recorder(1);
         let mut short = Timer::new(diagnostics.clone(), writer_entry!(), Phase::Acquire);
         short.record(
             short.started_at + SLOW_WRITER_THRESHOLD - Duration::from_millis(1),
@@ -235,7 +273,7 @@ mod tests {
 
     #[tokio::test]
     async fn cancelled_or_unconfirmed_holds_are_lower_bounds() {
-        let (diagnostics, receiver) = recorder(4);
+        let (diagnostics, receiver, _) = recorder(4);
         let mut acquired = Timer::new(diagnostics.clone(), writer_entry!(), Phase::Hold);
         acquired.started_at -= SLOW_WRITER_THRESHOLD;
         drop(acquired);
@@ -280,12 +318,14 @@ mod tests {
     }
 
     async fn verify_backend(mut storage: Storage) {
-        let (diagnostics, receiver) = recorder(8);
+        let (diagnostics, receiver, mut started) = recorder(8);
         storage.writer_diagnostics = diagnostics;
 
         let holder = hold_writer(&storage).await;
+        started.try_recv().unwrap();
         let release = async {
-            tokio::time::sleep(SLOW_WRITER_THRESHOLD + Duration::from_millis(150)).await;
+            let contender_started = started.recv().await.unwrap();
+            tokio::time::sleep_until((contender_started + SLOW_WRITER_THRESHOLD).into()).await;
             holder.commit_confirmed().await.unwrap();
         };
         let ((), waiter) = tokio::join!(release, acquire_contending_writer(&storage));
@@ -305,8 +345,7 @@ mod tests {
         );
         assert!(held.elapsed_ms >= 1_000 && waited.elapsed_ms >= 1_000);
 
-        let rollback = tokio::time::sleep(SLOW_WRITER_THRESHOLD + Duration::from_millis(10));
-        rollback.await;
+        tokio::time::sleep(SLOW_WRITER_THRESHOLD).await;
         assert!(
             waiter
                 .finish::<()>(Err(crate::LedgerError::Write))
@@ -336,5 +375,21 @@ mod tests {
     async fn postgres_writer_diagnostics_distinguish_wait_and_hold() {
         let url = crate::test_postgres_url("AZAMI_TEST_POSTGRES_URL").unwrap();
         verify_backend(Storage::connect(&url).await.unwrap()).await;
+    }
+
+    #[tokio::test]
+    async fn sqlite_reader_lease_shares_writer_diagnostics() {
+        let mut storage = Storage::connect("sqlite://:memory:").await.unwrap();
+        storage
+            .migrate(crate::MigrationMode::Explicit)
+            .await
+            .unwrap();
+        let (diagnostics, _, mut started) = recorder(1);
+        storage.writer_diagnostics = diagnostics;
+
+        let reader = storage.register_ledger_reader().await.unwrap();
+        started.try_recv().unwrap();
+        reader.retire().await.unwrap();
+        started.try_recv().unwrap();
     }
 }
