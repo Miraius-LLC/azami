@@ -824,6 +824,7 @@ impl WorkerConnections {
                     node_id: node_id.clone(),
                     pane: ObservedPane {
                         pane_id: observation.pane_id.clone(),
+                        window_id: observation.window_id.clone(),
                         label: observation.label.clone(),
                         session: observation
                             .session

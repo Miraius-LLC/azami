@@ -1465,6 +1465,16 @@ pub fn read_claude_hook(input: impl std::io::Read) -> Option<ClaudeHook> {
     };
     match event.hook_event_name.as_str() {
         "SessionStart" if clear("source") => return Some(ClaudeHook::ClearStart(event.session_id)),
+        "SessionStart"
+            if event
+                .fields
+                .get("source")
+                .and_then(serde_json::Value::as_str)
+                .is_some_and(|source| matches!(source, "startup" | "resume" | "fork"))
+                && !event.session_id.is_empty() =>
+        {
+            return Some(ClaudeHook::Observed(event.session_id));
+        }
         "SessionEnd" if clear("reason") => return Some(ClaudeHook::ClearEnd(event.session_id)),
         _ => {}
     }
@@ -1474,6 +1484,7 @@ pub fn read_claude_hook(input: impl std::io::Read) -> Option<ClaudeHook> {
 pub enum ClaudeHook {
     ClearStart(String),
     ClearEnd(String),
+    Observed(String),
     Prompt(HookSubmission),
 }
 
@@ -1528,9 +1539,13 @@ mod receipt_hook_input_tests {
         assert!(
             matches!(read_claude_hook(clear.as_bytes()), Some(ClaudeHook::ClearStart(id)) if id == "next")
         );
-        for source in ["startup", "resume", "fork", "compact"] {
-            assert!(read_claude_hook(clear.replace("clear", source).as_bytes()).is_none());
+        for source in ["startup", "resume", "fork"] {
+            assert!(matches!(
+                read_claude_hook(clear.replace("clear", source).as_bytes()),
+                Some(ClaudeHook::Observed(id)) if id == "next"
+            ));
         }
+        assert!(read_claude_hook(clear.replace("clear", "compact").as_bytes()).is_none());
         let end = r#"{"hook_event_name":"SessionEnd","session_id":"old","reason":"clear"}"#;
         assert!(
             matches!(read_claude_hook(end.as_bytes()), Some(ClaudeHook::ClearEnd(id)) if id == "old")

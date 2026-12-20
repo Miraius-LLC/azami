@@ -96,6 +96,7 @@ impl ContinuationIngress {
             };
             if let Some(clear) = report.clear() {
                 match clear {
+                    HookClear::Observed => {}
                     HookClear::End => {
                         provider.record_claude_clear_end(report.session_id(), &caller)
                     }

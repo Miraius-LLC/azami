@@ -6258,6 +6258,7 @@ pub mod hook_receipts {
     pub(crate) enum HookClear {
         End,
         Start,
+        Observed,
     }
 
     impl HookUseReport {
@@ -6272,6 +6273,24 @@ pub mod hook_receipts {
                 clear: None,
             };
             report.valid().then_some(report)
+        }
+
+        /// Build a report for a provider lifecycle observation.
+        pub fn from_session_start(session: String) -> Option<Self> {
+            Self::from_clear(session, HookClear::Observed)
+        }
+
+        /// The initial or replacement session named by this report.
+        #[must_use]
+        pub fn observed_session(&self) -> Option<&str> {
+            matches!(self.clear, Some(HookClear::Start | HookClear::Observed))
+                .then_some(&self.session_id)
+        }
+
+        /// Whether only the discovery source needs this report.
+        #[must_use]
+        pub fn observation_only(&self) -> bool {
+            matches!(self.clear, Some(HookClear::Observed))
         }
 
         pub fn from_clear_start(session_id: String) -> Option<Self> {
@@ -6644,7 +6663,8 @@ pub mod hook_receipts {
     pub(crate) const DURABLE_ACK: &[u8; 6] = b"saved\n";
     const USE_ACK: &[u8; 6] = b"heard\n";
 
-    pub(crate) async fn acknowledge_use(peer: &mut UnixStream) {
+    /// Acknowledge a lifecycle report accepted for local discovery.
+    pub async fn acknowledge_use(peer: &mut UnixStream) {
         let _ = timeout(Duration::from_millis(25), peer.write_all(USE_ACK)).await;
     }
     pub use crate::connection::{
@@ -7186,6 +7206,12 @@ pub mod hook_receipts {
         }
 
         /// Receive same-user hook evidence while retaining the live caller socket.
+        /// Return the kernel PID of a local hook caller.
+        #[must_use]
+        pub fn receipt_peer_pid(&self, peer: &UnixStream) -> Option<u32> {
+            hook_peer_pid(peer)
+        }
+
         pub async fn receive_hook(
             &self,
             read_budget: Duration,

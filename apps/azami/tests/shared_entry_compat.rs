@@ -8826,3 +8826,218 @@ async fn same_session_revision_change_keeps_report_proof_and_directory_requires_
     stop(&mut fixture.server).await;
     herdr.abort();
 }
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+#[ignore = "requires an isolated real Claude Code fixture"]
+async fn stock_claude_round_trip_without_terminal_plugin() {
+    stock_claude_round_trip("plain").await;
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+#[ignore = "requires an isolated real Claude Code fixture"]
+async fn stock_claude_round_trip_with_terminal_plugin() {
+    stock_claude_round_trip("herdr").await;
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+#[ignore = "requires an isolated real Claude Code fixture"]
+async fn stock_claude_round_trip_with_both_terminal_sources() {
+    stock_claude_round_trip("mixed").await;
+}
+
+#[cfg(target_os = "macos")]
+async fn stock_claude_round_trip(mode: &str) {
+    let script = std::env::var_os("AZAMI_TEST_STOCK_CLAUDE_FIXTURE")
+        .expect("set AZAMI_TEST_STOCK_CLAUDE_FIXTURE to the isolated terminal fixture");
+    let binary = Path::new(CURRENT);
+    let fixture = Fixture::start(binary, false).await;
+    let path = fixture.directory.path();
+    let operator =
+        Client::new(&fixture.origin, 4_000, Credential::Client(OPERATOR.into())).unwrap();
+    let python = std::env::var_os("AZAMI_TEST_STOCK_CLAUDE_PYTHON")
+        .unwrap_or_else(|| "/usr/bin/python3".into());
+    let mut terminals = fixture_command(path, Path::new(&python))
+        .env_remove(azami_config::CLIENT_TOKEN_ENV)
+        .arg(script)
+        .arg(path)
+        .arg(binary)
+        .arg(mode)
+        .env(
+            "AZAMI_TEST_STOCK_CLAUDE_BINARY",
+            std::env::var_os("AZAMI_TEST_STOCK_CLAUDE_BINARY").unwrap(),
+        )
+        .stdout(Stdio::inherit())
+        .stderr(Stdio::inherit())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    if mode != "plain" {
+        let socket = path.join("config/herdr/herdr.sock");
+        timeout(Duration::from_secs(10), async {
+            while !socket.exists() {
+                assert!(
+                    terminals.try_wait().unwrap().is_none(),
+                    "terminal fixture exited"
+                );
+                sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("isolated terminal plugin endpoint");
+    }
+    register_worker(&fixture, &operator).await;
+    let mut worker = fixture_command(path, binary)
+        .env_remove(azami_config::CLIENT_TOKEN_ENV)
+        .args(["--json", "worker", "start"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::from(
+            std::fs::File::create(path.join("worker.log")).unwrap(),
+        ))
+        .stderr(Stdio::inherit())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let mut last_view = String::new();
+    let (seats, windows) = timeout(Duration::from_secs(28), async {
+        loop {
+            assert!(worker.try_wait().unwrap().is_none(), "Worker exited");
+            assert!(
+                terminals.try_wait().unwrap().is_none(),
+                "terminal fixture exited, picker={last_view}"
+            );
+            if let Ok(windows) = std::fs::read_to_string(path.join("ready-windows")) {
+                let window_ids: Vec<_> = windows.lines().collect();
+                assert_eq!(window_ids.len(), 2);
+                let view = operator
+                    .read_picker_view(azami_client::ReadPickerViewRequest::default())
+                    .await
+                    .unwrap();
+                last_view = format!("{:?}", view.panes);
+                let seats: Vec<_> = window_ids
+                    .iter()
+                    .zip([("lead", "leader"), ("review", "reviewer")])
+                    .filter_map(|(id, (role, member))| {
+                        let target = view.panes.iter().find(|view| {
+                            view.pane
+                                .label
+                                .as_deref()
+                                .is_some_and(|name| name.ends_with(&format!("({id})")))
+                        })?;
+                        assert_eq!(
+                            view.panes
+                                .iter()
+                                .filter(|pane| pane.pane.window_id == target.pane.window_id)
+                                .count(),
+                            1
+                        );
+                        assert!(target.pane.window_id.is_some());
+                        Some(SeatAdd {
+                            role_id: role.into(),
+                            member_id: member.into(),
+                            target: SeatTarget {
+                                node_id: target.node_id.clone(),
+                                pane_id: target.pane.pane_id.clone(),
+                                session_id: target.pane.session.session_id.clone(),
+                                binding_revision: target.binding_revision.clone()?,
+                                ..Default::default()
+                            }
+                            .into(),
+                            ..Default::default()
+                        })
+                    })
+                    .collect();
+                if seats.len() == 2 {
+                    assert_eq!(view.panes.len(), 2);
+                    let windows = view
+                        .panes
+                        .iter()
+                        .map(|row| (row.pane.pane_id.clone(), row.pane.window_id.clone()))
+                        .collect::<std::collections::HashMap<_, _>>();
+                    break (seats, windows);
+                }
+            }
+            sleep(Duration::from_millis(75)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|error| {
+        panic!(
+            "seat discovery failed: {error}; Worker: {}; picker={last_view}",
+            std::fs::read_to_string(path.join("worker.log")).unwrap_or_default()
+        )
+    });
+    operator
+        .start_run(StartRunRequest {
+            team_name: "native-fixture".into(),
+            command_id: "native-fixture".into(),
+            formation_toml: "version = 1\nid = 'native-fixture'\ncoordinator = 'lead'\n[[roles]]\nid = 'lead'\n[[roles]]\nid = 'review'\n".into(),
+            initial_seats: seats,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    std::fs::write(path.join("seated"), "").unwrap();
+    if mode == "mixed" {
+        let plain = windows
+            .iter()
+            .find(|(target, _)| target.starts_with("tty:"))
+            .unwrap();
+        assert!(windows.contains_key("reviewer"));
+        for (checkpoint, marker) in [
+            ("plugin-stopped", "fixture-plugin-stopped"),
+            ("plugin-restarted", "fixture-plugin-restarted"),
+        ] {
+            timeout(Duration::from_secs(12), async {
+                while !path.join(checkpoint).exists() {
+                    assert!(terminals.try_wait().unwrap().is_none());
+                    sleep(Duration::from_millis(20)).await;
+                }
+            })
+            .await
+            .expect(checkpoint);
+            let view = operator.read_picker_view(Default::default()).await.unwrap();
+            let current_windows = view
+                .panes
+                .iter()
+                .map(|row| (row.pane.pane_id.clone(), row.pane.window_id.clone()))
+                .collect::<std::collections::HashMap<_, _>>();
+            assert_eq!(view.panes.len(), windows.len(), "{checkpoint}");
+            assert_eq!(current_windows, windows, "{checkpoint}");
+            let matching: Vec<_> = view
+                .panes
+                .iter()
+                .filter(|row| &row.pane.pane_id == plain.0)
+                .collect();
+            assert_eq!(matching.len(), 1, "{checkpoint}");
+            assert_eq!(&matching[0].pane.window_id, plain.1);
+            assert!(matching[0].binding_revision.is_some());
+            let (exit, response) = fixture
+                .invoke_from(
+                    binary,
+                    "operator",
+                    &["message", "write", "--all", "--operator"],
+                    Some(marker),
+                    true,
+                )
+                .await;
+            assert!(exit.success(), "{checkpoint}: {response}");
+        }
+    }
+    let status = timeout(Duration::from_secs(55), terminals.wait())
+        .await
+        .unwrap()
+        .unwrap();
+    if !status.success() {
+        for log in ["worker.log", "server-startup.log"] {
+            eprintln!(
+                "{log}: {}",
+                std::fs::read_to_string(path.join(log)).unwrap_or_default()
+            );
+        }
+    }
+    assert!(status.success(), "real Claude round trip failed");
+    stop(&mut worker).await;
+}

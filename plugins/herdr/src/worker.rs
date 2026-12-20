@@ -1,3 +1,12 @@
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+use azami_plugin::claude_process::claude_config_from_environment;
+#[cfg(target_os = "macos")]
+use azami_plugin::claude_process::macos_process_generation;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use azami_plugin::claude_process::{
+    claude_hook_matches, claude_process_config, claude_process_environment, process_stamp,
+    read_claude_registration, verify_claude_peer, verify_registered_socket, worker_effective_uid,
+};
 use std::{
     env,
     ffi::OsStr,
@@ -487,53 +496,6 @@ fn claude_socket(process_id: u32) -> Option<PathBuf> {
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-fn claude_process_config(pid: u32) -> Option<PathBuf> {
-    claude_process_environment(pid, |entries| claude_config_from_environment(entries))?
-}
-
-#[cfg(target_os = "linux")]
-fn claude_process_environment<T>(
-    pid: u32,
-    read: impl FnOnce(&mut dyn Iterator<Item = &[u8]>) -> T,
-) -> Option<T> {
-    use std::io::Read as _;
-
-    const MAX_ENV_BYTES: u64 = 1024 * 1024;
-    let mut bytes = Vec::new();
-    std::fs::File::open(format!("/proc/{pid}/environ"))
-        .ok()?
-        .take(MAX_ENV_BYTES + 1)
-        .read_to_end(&mut bytes)
-        .ok()?;
-    if bytes.len() as u64 > MAX_ENV_BYTES || bytes.last() != Some(&0) {
-        return None;
-    }
-    Some(read(&mut bytes[..bytes.len() - 1].split(|byte| *byte == 0)))
-}
-
-#[cfg(target_os = "macos")]
-fn claude_process_environment<T>(
-    pid: u32,
-    read: impl FnOnce(&mut dyn Iterator<Item = &[u8]>) -> T,
-) -> Option<T> {
-    use std::os::unix::ffi::OsStrExt as _;
-
-    use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
-
-    let pid = Pid::from_u32(pid);
-    let mut system = System::new().ok()?;
-    system.refresh_processes_specifics(
-        ProcessesToUpdate::Some(&[pid]),
-        true,
-        ProcessRefreshKind::nothing().with_environ(UpdateKind::Always),
-    );
-    let process = system.process(pid)?;
-    Some(read(
-        &mut process.environ().iter().map(|entry| entry.as_bytes()),
-    ))
-}
-
-#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn claude_hook_session_marker<'a>(
     entries: impl IntoIterator<Item = &'a [u8]>,
     session: &str,
@@ -874,156 +836,6 @@ fn transcript_records(
     Some(false)
 }
 
-#[cfg(target_os = "linux")]
-fn process_stamp(pid: u32, uid: u32) -> Option<(std::num::NonZeroU64, u32)> {
-    use std::os::unix::fs::MetadataExt as _;
-
-    let dir = PathBuf::from(format!("/proc/{pid}"));
-    if std::fs::metadata(&dir).ok()?.uid() != uid {
-        return None;
-    }
-    let stat = std::fs::read_to_string(dir.join("stat")).ok()?;
-    let mut fields = stat.rsplit_once(") ")?.1.split_whitespace();
-    let parent = fields.nth(1)?.parse().ok()?;
-    let generation = fields.nth(17)?.parse().ok()?;
-    Some((generation, parent))
-}
-
-#[cfg(target_os = "macos")]
-fn process_stamp(pid: u32, uid: u32) -> Option<(std::num::NonZeroU64, u32)> {
-    use proc_pidinfo::{Pid, ProcBSDInfo, proc_pidinfo};
-
-    i32::try_from(pid).ok()?;
-    let info = proc_pidinfo::<ProcBSDInfo>(Pid(pid)).ok()??;
-    if info.pbi_pid.0 != pid || info.pbi_uid != uid {
-        return None;
-    }
-    Some((macos_process_generation(&info)?, info.pbi_ppid.0))
-}
-
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-fn claude_config_from_environment<'a>(
-    entries: impl IntoIterator<Item = &'a [u8]>,
-) -> Option<PathBuf> {
-    use std::ffi::OsStr;
-    use std::os::unix::ffi::OsStrExt as _;
-
-    let mut config = None;
-    let mut home = None;
-    for entry in entries {
-        let (slot, value) = if let Some(value) = entry.strip_prefix(b"CLAUDE_CONFIG_DIR=") {
-            (&mut config, value)
-        } else if let Some(value) = entry.strip_prefix(b"HOME=") {
-            (&mut home, value)
-        } else {
-            continue;
-        };
-        if slot.replace(Path::new(OsStr::from_bytes(value))).is_some() {
-            return None;
-        }
-    }
-    if let Some(config) = config.filter(|path| !path.as_os_str().is_empty()) {
-        return config.is_absolute().then(|| config.to_path_buf());
-    }
-    home.filter(|path| path.is_absolute())
-        .map(|path| path.join(".claude"))
-}
-
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-#[derive(Debug, PartialEq, serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ClaudeRegistration {
-    pid: u32,
-    session_id: String,
-    messaging_socket_path: Option<PathBuf>,
-    version: Option<String>,
-}
-
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-fn read_claude_registration(
-    config: &Path,
-    pid: u32,
-    uid: u32,
-) -> Result<(ClaudeRegistration, std::time::SystemTime), NativeRouteRejection> {
-    use rustix::fs::{Mode, OFlags, open, openat};
-    use std::fs::File;
-    use std::io::Read as _;
-    use std::os::unix::fs::MetadataExt as _;
-
-    const MAX_RECORD_BYTES: u64 = 16 * 1024;
-    let unavailable = NativeRouteRejection::ObservationUnavailable;
-    let sessions = File::from(
-        open(
-            config.join("sessions"),
-            OFlags::RDONLY | OFlags::CLOEXEC | OFlags::DIRECTORY | OFlags::NOFOLLOW,
-            Mode::empty(),
-        )
-        .map_err(|_| unavailable)?,
-    );
-    let directory = sessions.metadata().map_err(|_| unavailable)?;
-    let record = File::from(
-        openat(
-            &sessions,
-            format!("{pid}.json"),
-            OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK,
-            Mode::empty(),
-        )
-        .map_err(|_| unavailable)?,
-    );
-    let metadata = record.metadata().map_err(|_| unavailable)?;
-    let private_directory = directory.uid() == uid && directory.mode() & 0o077 == 0;
-    if !metadata.is_file()
-        || metadata.uid() != uid
-        || (metadata.mode() & 0o022 != 0 && !private_directory)
-    {
-        return Err(unavailable);
-    }
-    let mut bytes = Vec::new();
-    record
-        .take(MAX_RECORD_BYTES + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|_| unavailable)?;
-    if bytes.len() as u64 > MAX_RECORD_BYTES {
-        return Err(unavailable);
-    }
-    let registration: ClaudeRegistration =
-        serde_json::from_slice(&bytes).map_err(|_| unavailable)?;
-    if registration.pid != pid || registration.session_id.is_empty() {
-        return Err(unavailable);
-    }
-    Ok((registration, metadata.modified().map_err(|_| unavailable)?))
-}
-
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-fn verify_registered_socket(
-    registration: &ClaudeRegistration,
-    modified: std::time::SystemTime,
-    socket: &Path,
-    uid: u32,
-) -> Result<(u64, u64), NativeRouteRejection> {
-    use std::{
-        fs,
-        os::unix::fs::{FileTypeExt as _, MetadataExt as _},
-    };
-
-    let unavailable = NativeRouteRejection::ObservationUnavailable;
-    let registered = registration
-        .messaging_socket_path
-        .as_ref()
-        .ok_or(unavailable)?;
-    let metadata = fs::symlink_metadata(socket).map_err(|_| unavailable)?;
-    if !registered.is_absolute()
-        || !metadata.file_type().is_socket()
-        || metadata.uid() != uid
-        || modified < metadata.modified().map_err(|_| unavailable)?
-        || fs::canonicalize(registered).map_err(|_| unavailable)?
-            != fs::canonicalize(socket).map_err(|_| unavailable)?
-    {
-        return Err(unavailable);
-    }
-    Ok((metadata.dev(), metadata.ino()))
-}
-
 #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
 fn verify_claude_registry(
     config: &Path,
@@ -1136,7 +948,7 @@ async fn resolve_claude_at(
         .map_err(|_| Rejection::WorkerIdentityUnavailable)?
         .uid();
 
-    let observed = claude_foreground(herdr, target, root, uid).await?;
+    let mut observed = claude_foreground(herdr, target, root, uid).await?;
     let pid = observed.pid;
     let (config, registration, modified) = tokio::task::spawn_blocking(move || {
         let config = process_config(pid).ok_or(Rejection::ObservationUnavailable)?;
@@ -1145,8 +957,14 @@ async fn resolve_claude_at(
     })
     .await
     .map_err(|_| Rejection::ObservationUnavailable)??;
+    let path = observed.path.clone().or_else(|| {
+        registration
+            .messaging_socket_path
+            .clone()
+            .filter(|path| std::fs::symlink_metadata(path).is_ok())
+    });
     let mut socket_file = None;
-    let peer = if let Some(path) = &observed.path {
+    let peer = if let Some(path) = &path {
         socket_file = Some(verify_registered_socket(
             &registration,
             modified,
@@ -1174,7 +992,7 @@ async fn resolve_claude_at(
     if claude_foreground(herdr, target, root, uid).await? != observed {
         return Err(Rejection::ForegroundChanged);
     }
-    let path = observed.path.clone();
+    observed.path.clone_from(&path);
     let confirmed = tokio::task::spawn_blocking(move || {
         let (confirmed, modified) = read_claude_registration(&config, pid, uid)?;
         if confirmed != registration {
@@ -1198,76 +1016,6 @@ async fn resolve_claude_at(
         continuity_only: peer.is_none(),
         version: confirmed.version,
     })
-}
-
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-fn verify_claude_peer(
-    stream: &tokio::net::UnixStream,
-    pid: u32,
-    uid: u32,
-) -> Result<(), NativeRouteRejection> {
-    use NativeRouteRejection as Rejection;
-    let unavailable = Rejection::PeerIdentityUnavailable;
-    #[cfg(target_os = "macos")]
-    let (peer_uid, peer_pid) = {
-        use nix::sys::socket::{getsockopt, sockopt::LocalPeerPid};
-        let (uid, _) = nix::unistd::getpeereid(stream).map_err(|_| unavailable)?;
-        (
-            uid.as_raw(),
-            getsockopt(stream, LocalPeerPid).map_err(|_| unavailable)?,
-        )
-    };
-    #[cfg(target_os = "linux")]
-    let (peer_uid, peer_pid) = {
-        let peer = stream.peer_cred().map_err(|_| unavailable)?;
-        (peer.uid(), peer.pid().ok_or(unavailable)?)
-    };
-    if peer_uid != uid {
-        return Err(Rejection::PeerUidMismatch);
-    }
-    if u32::try_from(peer_pid).ok() != Some(pid) {
-        return Err(Rejection::PeerPidMismatch);
-    }
-    Ok(())
-}
-
-#[cfg(target_os = "linux")]
-fn parent_process(pid: u32) -> Option<u32> {
-    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-    stat.rsplit_once(") ")?
-        .1
-        .split_whitespace()
-        .nth(1)?
-        .parse()
-        .ok()
-}
-
-#[cfg(any(target_os = "macos", target_os = "linux"))]
-fn claude_hook_matches(peer: u32, id: &str) -> Option<bool> {
-    claude_hook_registration(peer).map(|registration| registration.session_id == id)
-}
-
-#[cfg(any(target_os = "macos", target_os = "linux"))]
-fn claude_hook_registration(mut peer: u32) -> Option<ClaudeRegistration> {
-    let uid = worker_effective_uid()?;
-    for _ in 0..8 {
-        if peer <= 1 {
-            break;
-        }
-        if let Some(config) = claude_process_config(peer)
-            && let Ok((registration, _)) = read_claude_registration(&config, peer, uid)
-        {
-            return Some(registration);
-        }
-        peer = parent_process(peer)?;
-    }
-    None
-}
-
-#[cfg(target_os = "macos")]
-fn parent_process(pid: u32) -> Option<u32> {
-    use proc_pidinfo::{Pid, ProcBSDInfo, proc_pidinfo};
-    Some(proc_pidinfo::<ProcBSDInfo>(Pid(pid)).ok()??.pbi_ppid.0)
 }
 
 #[cfg(target_os = "linux")]
@@ -1323,7 +1071,14 @@ async fn claude_foreground(
     for agent in processes.into_iter().filter(|process| process.pid != 0) {
         let path = match private_macos_socket_path(root, agent.pid, uid) {
             Ok(path) => Some(path),
-            Err(Rejection::SocketMissing) if agent.name == "claude" => None,
+            Err(Rejection::SocketMissing)
+                if agent.name == "claude"
+                    || claude_process_config(agent.pid).is_some_and(|config| {
+                        read_claude_registration(&config, agent.pid, uid).is_ok()
+                    }) =>
+            {
+                None
+            }
             Err(Rejection::SocketMissing) => continue,
             Err(error) => return Err(error),
         };
@@ -1338,14 +1093,6 @@ async fn claude_foreground(
         generation,
         path,
     })
-}
-
-#[cfg(target_os = "macos")]
-fn worker_effective_uid() -> Option<u32> {
-    use proc_pidinfo::{ProcBSDInfo, proc_pidinfo_self};
-
-    let info = proc_pidinfo_self::<ProcBSDInfo>().ok()??;
-    (info.pbi_pid.0 == std::process::id()).then_some(info.pbi_uid)
 }
 
 #[cfg(target_os = "macos")]
@@ -1383,23 +1130,6 @@ fn macos_process_identity(
         return Err(NativeRouteRejection::ProcessUidMismatch);
     }
     macos_process_generation(&info).ok_or(unavailable)
-}
-
-#[cfg(target_os = "linux")]
-fn worker_effective_uid() -> Option<u32> {
-    use std::os::unix::fs::MetadataExt as _;
-    Some(std::fs::metadata("/proc/self").ok()?.uid())
-}
-
-#[cfg(target_os = "macos")]
-fn macos_process_generation(info: &proc_pidinfo::ProcBSDInfo) -> Option<std::num::NonZeroU64> {
-    if info.pbi_start_tvusec >= 1_000_000 {
-        return None;
-    }
-    info.pbi_start_tvsec
-        .checked_mul(1_000_000)
-        .and_then(|seconds| seconds.checked_add(info.pbi_start_tvusec))
-        .and_then(std::num::NonZeroU64::new)
 }
 
 #[cfg(target_os = "macos")]
