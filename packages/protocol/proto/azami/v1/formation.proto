@@ -95,7 +95,7 @@ service WorkerService {
   rpc ReportManagedClaude(ReportManagedClaudeRequest) returns (ManagedRestartStatus);
 }
 
-// Outcomes for Workers that advertise worker.direct-delivery.
+// Outcomes for Workers that advertise worker.direct-delivery-window.
 service DirectDeliveryService {
   rpc ReportDirectDeliveryOutcome(ReportDirectDeliveryOutcomeRequest) returns (ReportDirectDeliveryOutcomeResponse);
 }
