@@ -1088,13 +1088,15 @@ pub mod native_input {
                         )
                         .await
                         {
-                            Ok(codex::QueueReply::Accepted) => {
+                            Ok(codex::QueueReply::Accepted)
+                                if !offer.delivery_id.starts_with("delivery:message:") =>
+                            {
                                 return Ok(DirectInput::Native(
                                     Route::CodexQueued,
                                     direct_handoff(),
                                 ));
                             }
-                            Ok(codex::QueueReply::AwaitingPickup) => {
+                            Ok(codex::QueueReply::AwaitingPickup | codex::QueueReply::Accepted) => {
                                 return Ok(DirectInput::CodexAwaitingPickup);
                             }
                             Ok(codex::QueueReply::FoundInHistory) => direct_handoff(),
@@ -2647,8 +2649,9 @@ pub mod native_input {
             )
             .await
             .flatten();
+            let message = delivery_id.starts_with("delivery:message:");
             return Ok(match found {
-                Some(codex::SubmissionEvidence::Busy) if steer_message => {
+                Some(codex::SubmissionEvidence::Busy) if message => {
                     verify_window().await?;
                     codex::QueueReply::AwaitingPickup
                 }
@@ -2656,7 +2659,7 @@ pub mod native_input {
                     verify_window().await?;
                     codex::QueueReply::AwaitingPickup
                 }
-                Some(codex::SubmissionEvidence::Idle) if steer_message => {
+                Some(codex::SubmissionEvidence::Idle) if message => {
                     verify_window().await?;
                     codex::QueueReply::NoPickup
                 }
@@ -2726,7 +2729,7 @@ pub mod native_input {
                 if !codex::steer_was_refused(reply.as_ref(), &turn) {
                     // An acknowledged steer can still be dropped on interruption,
                     // before a hook or history records the input.
-                    return Ok(codex::QueueReply::AwaitingPickup);
+                    return Ok(codex::QueueReply::Uncertain);
                 }
             }
         }
@@ -2763,7 +2766,7 @@ pub mod native_input {
         })
         .await;
         let reply = codex::record_queue_reply(reply.flatten(), delivery_id);
-        if reply == codex::QueueReply::Accepted && (steer_message || !active) {
+        if reply == codex::QueueReply::Accepted && !active {
             return Ok(codex::QueueReply::AwaitingPickup);
         }
         Ok(reply)
@@ -3961,6 +3964,11 @@ done
                     lookup_delay: Duration::ZERO,
                 };
                 let offer = Delivery {
+                    delivery_id: if purpose == DeliveryPurpose::TeamMessage {
+                        "delivery:message:fixture".into()
+                    } else {
+                        "delivery:work:fixture".into()
+                    },
                     purpose: purpose.into(),
                     action: DeliveryAction::DirectHandOff.into(),
                     window_id: Some(WINDOW.into()),
@@ -3996,7 +4004,13 @@ done
                             SubmissionOutcome::ConfirmedHandoff(_),
                         ),
                     )
-                    | (DeliveryPurpose::TeamMessage, _, _, DirectInput::CodexAwaitingPickup) => {}
+                    | (DeliveryPurpose::TeamMessage, true, _, DirectInput::CodexAwaitingPickup)
+                    | (
+                        DeliveryPurpose::TeamMessage,
+                        false,
+                        _,
+                        DirectInput::Native(_, SubmissionOutcome::Uncertain),
+                    ) => {}
                     _ => panic!("unexpected handoff outcome for {purpose:?}, {status}, {reply:?}"),
                 }
                 let transcript = std::fs::read_to_string(fixtures.join("transcript")).unwrap();
@@ -4219,7 +4233,7 @@ done
                     .unwrap();
             }
 
-            let delivery = "delivery:interrupted-steer";
+            let delivery = "delivery:message:interrupted-steer";
             let reference = "1234abcd";
             let text = DeliveryFrame::append_reference("Keep this after interrupt.", reference);
             let directory = tempfile::tempdir_in("/tmp").unwrap();
@@ -4348,7 +4362,7 @@ done
                 for (reconciliation, expected) in [
                     (None, Err(NonSubmissionReason::RejectedBeforeInput)),
                     (None, Ok(QueueReply::AwaitingPickup)),
-                    (None, Ok(QueueReply::AwaitingPickup)),
+                    (None, Ok(QueueReply::Uncertain)),
                     (Some(reference), Ok(QueueReply::AwaitingPickup)),
                     (Some(reference), Ok(QueueReply::NoPickup)),
                     (Some(reference), Ok(QueueReply::NoPickup)),
