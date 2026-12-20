@@ -6404,6 +6404,7 @@ mod worker_connection {
                 .into_iter()
                 .map(|name| azami_plugin::PaneObservation {
                     target: azami_plugin::TargetId(format!("{name}-pane")),
+                    window_id: None,
                     label: Some(name.into()),
                     session: Some(azami_plugin::SessionObservation {
                         id: Self::session(name),
