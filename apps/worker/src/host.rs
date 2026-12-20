@@ -363,17 +363,13 @@ pub enum IndependentLaunchChange {
     },
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum ObservationSource {
-    Adapter,
-    Independent,
-}
+// Reserve this namespace before either source publishes, including after a process restart.
+const NATIVE_LAUNCH_TARGET_PREFIX: &str = "native-launch:";
 
 type AdapterPoll =
     HostFuture<'static, Result<(WorkerObservations, Option<ObservationChange>), ContinuityLost>>;
 
 struct MixedObservations {
-    owners: BTreeMap<String, ObservationSource>,
     adapter: BTreeMap<String, ObservedPane>,
     independent: BTreeMap<String, ObservedPane>,
     receiver: Option<tokio::sync::mpsc::Receiver<IndependentLaunchChange>>,
@@ -390,7 +386,6 @@ impl MixedObservations {
         timing: WorkerTiming,
     ) -> Self {
         Self {
-            owners: BTreeMap::new(),
             adapter: BTreeMap::new(),
             independent: BTreeMap::new(),
             receiver: Some(receiver),
@@ -400,8 +395,18 @@ impl MixedObservations {
         }
     }
 
-    fn claim(&mut self, id: &str, source: ObservationSource) -> bool {
-        *self.owners.entry(id.to_owned()).or_insert(source) == source
+    fn withdraw_closed_native(&mut self) -> bool {
+        if !self
+            .receiver
+            .as_ref()
+            .is_some_and(tokio::sync::mpsc::Receiver::is_closed)
+        {
+            return false;
+        }
+        self.receiver = None;
+        let had_panes = !self.independent.is_empty();
+        self.independent.clear();
+        had_panes
     }
 
     fn snapshot(&self) -> ObservationPayload {
@@ -433,11 +438,8 @@ impl MixedObservations {
             } if connection_generation.as_ref() == generation => (id, None),
             _ => return None,
         };
-        let id = format!("cli:{}", hex::encode(id));
+        let id = format!("{NATIVE_LAUNCH_TARGET_PREFIX}{}", hex::encode(id));
         if let Some(launch) = launch {
-            if !self.claim(&id, ObservationSource::Independent) {
-                return None;
-            }
             let pane = observed_pane(
                 &PaneObservation {
                     target: TargetId(id.clone()),
@@ -473,6 +475,7 @@ impl MixedObservations {
             self.adapter_poll =
                 host.map(|host| subscribe_adapter(Arc::clone(host), Duration::ZERO));
         }
+        let native_withdrawn = self.withdraw_closed_native();
         if snapshot {
             // Consume only the messages already queued at the snapshot boundary.
             let queued = self
@@ -489,19 +492,15 @@ impl MixedObservations {
                 };
                 self.native_change(change, catalog, generation);
             }
-            if self
-                .receiver
-                .as_ref()
-                .is_some_and(|receiver| receiver.is_closed() && receiver.is_empty())
-            {
-                self.receiver = None;
-                self.independent.clear();
-            }
+            self.withdraw_closed_native();
+            return self.snapshot();
+        }
+        if native_withdrawn {
             return self.snapshot();
         }
 
         loop {
-            tokio::select! {
+            let payload = tokio::select! {
                 result = async {
                     match &mut self.adapter_poll {
                         Some(poll) => poll.await,
@@ -515,18 +514,15 @@ impl MixedObservations {
                                 let change = observations.next_change().await?;
                                 Ok((observations, Some(change)))
                             }));
-                            if let Some(payload) = payload {
-                                return payload;
-                            }
+                            payload
                         }
                         Err(_) => {
                             let retry = self.retry;
                             self.retry = next_retry_delay(retry, self.timing.reconnect_max_delay);
                             self.adapter_poll = host.map(|host| subscribe_adapter(Arc::clone(host), retry));
-                            if !self.adapter.is_empty() {
-                                self.adapter.clear();
-                                return self.snapshot();
-                            }
+                            let had_panes = !self.adapter.is_empty();
+                            self.adapter.clear();
+                            had_panes.then(|| self.snapshot())
                         }
                     }
                 }
@@ -536,18 +532,16 @@ impl MixedObservations {
                         None => pending().await,
                     }
                 } => {
-                    if let Some(change) = change {
-                        if let Some(payload) = self.native_change(change, catalog, generation) {
-                            return payload;
-                        }
-                    } else {
-                        self.receiver = None;
-                        if !self.independent.is_empty() {
-                            self.independent.clear();
-                            return self.snapshot();
-                        }
-                    }
+                    change.and_then(|change| self.native_change(change, catalog, generation))
                 }
+            };
+            // recv can return a buffered message after all senders are gone. Also
+            // check after adapter events so their snapshots cannot retain stale native rows.
+            if self.withdraw_closed_native() {
+                return self.snapshot();
+            }
+            if let Some(payload) = payload {
+                return payload;
             }
         }
     }
@@ -575,7 +569,7 @@ impl MixedObservations {
                 let panes = observations
                     .current_panes()
                     .expect("fresh adapter snapshot")
-                    .filter(|pane| self.claim(&pane.target.0, ObservationSource::Adapter))
+                    .filter(|pane| !pane.target.0.starts_with(NATIVE_LAUNCH_TARGET_PREFIX))
                     .map(|pane| (pane.target.0.clone(), project(pane)))
                     .collect();
                 if self.adapter == panes {
@@ -585,9 +579,12 @@ impl MixedObservations {
                 Some(self.snapshot())
             }
             Some(ObservationChange::PaneUpdated(pane))
-                if self.claim(&pane.target.0, ObservationSource::Adapter) =>
+                if !pane.target.0.starts_with(NATIVE_LAUNCH_TARGET_PREFIX) =>
             {
                 let observed = project(&pane);
+                if self.adapter.get(&pane.target.0) == Some(&observed) {
+                    return None;
+                }
                 self.adapter.insert(pane.target.0, observed.clone());
                 Some(ObservationPayload::PaneUpdated(Box::new(observed)))
             }

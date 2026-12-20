@@ -347,7 +347,7 @@ async fn independent_launch_keeps_its_revision_when_the_terminal_source_changes(
     use azami_worker::IndependentLaunchChange;
 
     const LAUNCH: [u8; 16] = [3; 16];
-    let native_id = format!("cli:{}", "03".repeat(16));
+    let native_id = format!("native-launch:{}", "03".repeat(16));
     let native_session = format!("owned:codex:{}", "03".repeat(16));
     let legacy_id = "cli:04040404040404040404040404040404";
     let legacy_session = "adapter-session";
@@ -439,10 +439,6 @@ async fn independent_launch_keeps_its_revision_when_the_terminal_source_changes(
             legacy_session
         );
 
-        native
-            .send(launch([4; 16], generation.clone()))
-            .await
-            .unwrap();
         changes
             .send(Ok(ObservationChange::PaneUpdated(pane(
                 &native_id,
