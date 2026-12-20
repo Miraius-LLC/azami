@@ -5916,8 +5916,19 @@ async fn message_sweep_history_blocked(
         let route = MessageRoute::OwnMember(recipient.placement.seat.member.clone());
         send(storage, &sender, route.clone(), "Keep this notice pending").await;
         if index == 0 {
-            let expired = send(storage, &sender, route, "Expire this body").await;
-            expired_command = expired.id.strip_prefix("message:").unwrap().into();
+            let body = "Expire this body";
+            let prepared = existing_prepare(storage, &sender, route, body).await;
+            let expired = storage
+                .submit_direct_message(
+                    sender.scope(),
+                    &prepared.command_id,
+                    body.as_bytes(),
+                    || Ok(()),
+                    &|_| false,
+                )
+                .await
+                .unwrap();
+            expired_command = expired.receipt.id.strip_prefix("message:").unwrap().into();
         }
         let team = sender.team();
         let fill =
@@ -6003,6 +6014,16 @@ async fn message_sweep_history_blocked(
         })
         .unwrap();
         assert_eq!(swept, 1, "history replay cannot delay body expiry");
+        let queued = query!(&mut writer, |conn| {
+            sqlx::query_scalar::<_, bool>(
+                "SELECT EXISTS(SELECT 1 FROM azami_direct_deliveries
+                    WHERE delivery_id = 'non-delivery:delivery:message:' || $1)",
+            )
+            .bind(&expired_command)
+            .fetch_one(conn)
+        })
+        .unwrap();
+        assert!(queued, "history replay cannot delay the sender notice");
         writer.finish(Ok(())).await.unwrap();
     };
     tokio::select! {
