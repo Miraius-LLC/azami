@@ -1479,7 +1479,6 @@ impl azami_plugin::WorkerHost for ReplacementFixtureHost {
                     panes: vec![azami_plugin::PaneObservation {
                         window_id: None,
                         target: azami_plugin::TargetId("pane".into()),
-                        window_id: None,
                         label: None,
                         session: Some(azami_plugin::SessionObservation {
                             id: azami_plugin::SessionId(SESSION.into()),
