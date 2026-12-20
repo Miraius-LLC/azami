@@ -303,6 +303,18 @@ const NON_POSTGRES_IGNORED: &[(&str, &str)] = &[
         "shared_entry_postgres_process_matrix_and_rollback",
     ),
     (
+        "azami::shared_entry_compat",
+        "previous_cli_accepts_existing_role_commit_without_a_seat_receipt",
+    ),
+    (
+        "azami::shared_entry_compat",
+        "previous_worker_delivers_messages_across_direct_delivery_upgrade",
+    ),
+    (
+        "azami::shared_entry_compat",
+        "current_worker_delivers_on_the_previous_server",
+    ),
+    (
         "azami::cli_smoke",
         "worker_connection::previous_cli_reads_team_after_role_additions",
     ),
