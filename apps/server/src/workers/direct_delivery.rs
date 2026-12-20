@@ -351,15 +351,17 @@ impl WorkerTransport {
                 .await
                 .map_or_else(String::new, |reference| reference.to_string());
             self.connections
-                .dispatch_task_offer(&self.lifecycle, reservation, offer)
+                .dispatch_task_offer(&self.lifecycle, reservation, offer, |recipient| {
+                    self.wake_report(recipient);
+                })
                 .await;
         }
     }
 
-    pub(crate) fn wake_report(self: &Arc<Self>, recipient: MessageEndpoint) {
-        let transport = Arc::clone(self);
+    pub(crate) fn wake_report(&self, recipient: MessageEndpoint) {
+        let dispatcher = self.direct_dispatcher();
         tokio::spawn(async move {
-            transport.push_direct_to(&recipient).await;
+            dispatcher.push_to(&recipient).await;
         });
     }
 
@@ -632,6 +634,7 @@ impl DirectDispatcher {
                     &message.delivery_id,
                     pane,
                     window,
+                    &message.placement_event_id,
                 ) {
                     continue;
                 }
@@ -656,11 +659,11 @@ impl DirectDispatcher {
                         .await
                 }
                 .await;
-                let held = matches!(&claim, Ok(Some((_, true, _))))
+                let held = matches!(&claim, Ok(Some((_, true, _, _))))
                     && !self
                         .connections
                         .supports_direct_reconciliation(node, generation);
-                let (reference, retransmission, task_body) = match claim {
+                let (reference, retransmission, task_body, placement) = match claim {
                     Ok(Some(claim)) if !held => claim,
                     Ok(_) => {
                         let reason = if held {
@@ -726,6 +729,7 @@ impl DirectDispatcher {
                 self.connections.send_direct(
                     node,
                     generation,
+                    placement,
                     wire_offer(message, session, reference, retransmission, action),
                 );
             } else {
@@ -890,15 +894,31 @@ impl DirectDeliveryService for WorkerTransport {
             .as_deref()
             .filter(|window| !window.is_empty() && window.len() <= 256)
             .ok_or_else(|| ConnectError::invalid_argument("direct_delivery_window_unavailable"))?;
-        if !self
-            .connections
-            .is_current_direct_offer(&node, generation, delivery, window)?
-        {
+        let Some((_, gate)) = self.connections.direct_gate(&node) else {
+            return Err(ConnectError::failed_precondition(
+                "direct_delivery_offer_unavailable",
+            ));
+        };
+        let dispatch = gate.lock().await;
+        let Some(placement) = self.connections.direct_offer_placement(
+            &node,
+            generation,
+            delivery,
+            window,
+            request.direct_offer_reference.as_deref(),
+        )?
+        else {
             return Response::ok(ReportDirectDeliveryOutcomeResponse::default());
-        }
+        };
         let (recorded, pending) = self
             .storage
-            .record_direct_message_outcome(delivery, &node, window, (origin, &digest), outcome)
+            .record_direct_message_outcome(
+                delivery,
+                &node,
+                (window, Some(&placement)),
+                (origin, &digest),
+                outcome,
+            )
             .await
             .map_err(team_messages::message_error)?;
         if queued {
@@ -928,6 +948,7 @@ impl DirectDeliveryService for WorkerTransport {
                 self.direct_dispatcher().retry_node(&node, generation);
             }
         }
+        drop(dispatch);
         if let Some(recipient) = pending {
             self.push_direct_to(&recipient).await;
         }

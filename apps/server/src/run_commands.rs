@@ -991,14 +991,27 @@ pub(super) async fn create_task_with_authority(
             .map_or_else(String::new, |reference| reference.to_string());
         Some(
             workers
-                .dispatch_task_offer(lifecycle, reserved, offer)
+                .dispatch_task_offer(lifecycle, reserved, offer, |recipient| {
+                    if let Some(dispatcher) = dispatcher {
+                        dispatcher.wake_report(recipient);
+                    }
+                })
                 .await,
         )
     } else {
-        result
-            .projection
-            .current_task_delivery_deferral(&delivery)
-            .map(TaskOfferDispatch::Deferred)
+        let reason = result.projection.current_task_delivery_deferral(&delivery);
+        if reason.is_some()
+            && let Some(dispatcher) = dispatcher
+            && let Some(member) = result
+                .projection
+                .occupant(&result.projection.start_facts().definition.coordinator)
+        {
+            dispatcher.wake_report(azami_formation::message::MessageEndpoint {
+                team: run,
+                member: member.clone(),
+            });
+        }
+        reason.map(TaskOfferDispatch::Deferred)
     };
     let (status, reason) = match dispatch {
         Some(TaskOfferDispatch::Queued) => (TaskCreateDeliveryStatus::Queued, None),
@@ -1013,17 +1026,6 @@ pub(super) async fn create_task_with_authority(
         }
         None => (TaskCreateDeliveryStatus::Unspecified, None),
     };
-    if status == TaskCreateDeliveryStatus::Deferred
-        && let Some(dispatcher) = dispatcher
-        && let Some(member) = result
-            .projection
-            .occupant(&result.projection.start_facts().definition.coordinator)
-    {
-        dispatcher.wake_report(azami_formation::message::MessageEndpoint {
-            team: run,
-            member: member.clone(),
-        });
-    }
     Ok(Response::new(CreateAssignmentResponse {
         assignment_id: id,
         delivery_status: status.into(),

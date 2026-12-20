@@ -628,6 +628,7 @@ impl WorkerConnections {
         lifecycle: &RunLifecycle,
         reservation: TaskOfferReservation,
         offer: Delivery,
+        wake: impl FnOnce(azami_formation::message::MessageEndpoint),
     ) -> TaskOfferDispatch {
         let TaskOfferReservation {
             destination,
@@ -680,8 +681,8 @@ impl WorkerConnections {
             }
         };
         match lifecycle
-            .defer_delivery_checked(
-                &destination.node_id,
+            .defer_delivery_with_credential(
+                (&destination.node_id, None),
                 &DeliveryCommand {
                     delivery: &delivery,
                     // The deferred Event is keyed by Delivery, independently of this request ID.
@@ -695,7 +696,12 @@ impl WorkerConnections {
             )
             .await
         {
-            Ok(_) => TaskOfferDispatch::Deferred(reason),
+            Ok((_, recipient)) => {
+                if let Some(recipient) = recipient {
+                    wake(recipient);
+                }
+                TaskOfferDispatch::Deferred(reason)
+            }
             Err(DeliveryReceiptError::Ledger(LedgerError::WorkerDeliveryConnectionExpired)) => {
                 TaskOfferDispatch::WorkerConnectionEnded
             }

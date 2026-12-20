@@ -1183,7 +1183,7 @@ async fn direct_delivery(url: &str, failures: bool) {
     fixture
         .transport
         .connections
-        .send_direct("node", "unrelated", reoffered);
+        .send_direct("node", "unrelated", String::new(), reoffered);
     let reassigned = next(&mut unrelated).await;
     assert_eq!(reassigned.delivery_id, adopted.delivery_id);
     assert_eq!(reassigned.window_id.as_deref(), Some("reassigned-window"));
@@ -1221,7 +1221,7 @@ async fn direct_delivery(url: &str, failures: bool) {
     fixture
         .transport
         .connections
-        .send_direct("node", "unrelated", adopted.clone());
+        .send_direct("node", "unrelated", String::new(), adopted.clone());
     assert_eq!(
         next(&mut unrelated).await.window_id.as_deref(),
         Some("legacy-window")
@@ -1887,6 +1887,7 @@ async fn report_handover_with_locked_dispatch(url: &str) {
         vec![
             WORKER_OBSERVATIONS_CAPABILITY.into(),
             WORKER_DIRECT_DELIVERY_CAPABILITY.into(),
+            azami_protocol::WORKER_DIRECT_RECONCILIATION_CAPABILITY.into(),
             WORKER_DELIVERY_OFFERS_CAPABILITY.into(),
             WORKER_DELIVERY_RECEIPTS_CAPABILITY.into(),
         ],
@@ -2042,6 +2043,110 @@ async fn report_handover_with_locked_dispatch(url: &str) {
             .is_err()
     );
 
+    let authority = azami_storage::RebindAuthority::Owner("owner");
+    let member = MemberId("successor".into());
+    let (_, placement) = transport
+        .storage
+        .read_rebind_placement(&team, &authority, &member)
+        .await
+        .unwrap();
+    let next_session = "successor-new-session";
+    transport
+        .storage
+        .rebind_member_with_reference(
+            azami_storage::MemberRebind {
+                run: &team,
+                member: &member,
+                previous_placement: &placement,
+                destination: &SeatBinding {
+                    session_id: next_session.into(),
+                    ..successor
+                },
+                binding_revision: "new-conversation",
+                command_id: "rebind-report-successor",
+                occurred_at: 4,
+            },
+            authority,
+            None,
+            async |_| Ok(((), Ok(Some("window-successor".into())))),
+        )
+        .await
+        .unwrap();
+    transport
+        .connections
+        .report_observations(
+            "node",
+            ReportObservationsRequest {
+                connection_generation: "reports".into(),
+                sequence: 2,
+                report: Some(report_observations_request::Report::Snapshot(Box::new(
+                    ObservationSnapshot {
+                        panes: vec![ObservedPane {
+                            pane_id: "successor".into(),
+                            window_id: Some("window-successor".into()),
+                            session: ObservedSession {
+                                session_id: next_session.into(),
+                                ..Default::default()
+                            }
+                            .into(),
+                            ..Default::default()
+                        }],
+                        ..Default::default()
+                    },
+                ))),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let stale = ReportDirectDeliveryOutcomeRequest {
+        connection_generation: "reports".into(),
+        delivery_id: offer.delivery_id.clone(),
+        window_id: offer.window_id.clone(),
+        direct_offer_reference: offer.direct_offer_reference.clone(),
+        outcome: DirectDeliveryOutcome::HandedOff.into(),
+        ..Default::default()
+    };
+    let report_stale = async |request: &ReportDirectDeliveryOutcomeRequest| {
+        fixture
+            .rpc(
+                "DirectDeliveryService/ReportDirectDeliveryOutcome",
+                "directory-worker",
+            )
+            .body(encode_proto(request).unwrap())
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+        assert!(
+            transport
+                .storage
+                .waiting_direct_messages("node", Some("successor"))
+                .await
+                .unwrap()
+                .iter()
+                .any(|item| item.delivery_id == offer.delivery_id),
+            "the stale outcome settled the delivery after the seat was rebound"
+        );
+    };
+    report_stale(&stale).await;
+
+    transport.push_direct_node("node", Some("successor")).await;
+    let replacement = next_for(&mut subscription, &offer.delivery_id).await;
+    assert_eq!(replacement.window_id, offer.window_id);
+    assert_eq!(replacement.expected_session_id, next_session);
+    assert_ne!(
+        replacement.direct_offer_reference,
+        offer.direct_offer_reference
+    );
+
+    report_stale(&stale).await;
+    report_stale(&ReportDirectDeliveryOutcomeRequest {
+        direct_offer_reference: None,
+        ..stale
+    })
+    .await;
+
     let reason = "Could not confirm delivery. The body may already be in the recipient's window.";
     fixture
         .rpc(
@@ -2053,6 +2158,7 @@ async fn report_handover_with_locked_dispatch(url: &str) {
                 connection_generation: "reports".into(),
                 delivery_id: offer.delivery_id.clone(),
                 window_id: Some("window-successor".into()),
+                direct_offer_reference: replacement.direct_offer_reference,
                 outcome: DirectDeliveryOutcome::InputUnknown.into(),
                 reason: reason.into(),
                 ..Default::default()

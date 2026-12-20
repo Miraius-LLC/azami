@@ -406,12 +406,12 @@ async fn task_notice_rechecks_current_delivery(f: Fixture, pg_url: Option<&str>)
         .await
         .unwrap();
     assert_eq!(wake.unwrap().member, f.lead);
-    let (_, _, body) = claim("non-delivery:task-notice:task:temporary")
+    let (_, _, body, _) = claim("non-delivery:task-notice:task:temporary")
         .await
         .unwrap();
     assert!(body.unwrap().contains("does not support this delivery"));
 
-    let (old_reference, retry, body) = claim(terminal).await.unwrap();
+    let (old_reference, retry, body, _) = claim(terminal).await.unwrap();
     assert!(!retry);
     let body = body.unwrap();
     assert!(body.contains("seated conversation changed"));
@@ -420,19 +420,19 @@ async fn task_notice_rechecks_current_delivery(f: Fixture, pg_url: Option<&str>)
         .record_direct_message_outcome(
             terminal,
             node,
-            window,
+            (window, None),
             (origin, &credential),
             DirectMessageOutcome::NotHandedOff("Stopped before input."),
         )
         .await
         .unwrap();
-    let (reference, retry, _) = claim(terminal).await.unwrap();
+    let (reference, retry, _, _) = claim(terminal).await.unwrap();
     assert!(
         !retry,
         "a definitive pre-input rejection can be offered again"
     );
     assert_eq!(reference, old_reference);
-    let (reference, retry, _) = claim(terminal).await.unwrap();
+    let (reference, retry, _, _) = claim(terminal).await.unwrap();
     assert!(retry, "a lost outcome only permits reconciliation");
     assert_eq!(reference, old_reference);
     assert!(
@@ -507,7 +507,7 @@ async fn task_notice_rechecks_current_delivery(f: Fixture, pg_url: Option<&str>)
             .record_direct_message_outcome(
                 terminal,
                 node,
-                window,
+                (window, None),
                 (origin, &credential),
                 DirectMessageOutcome::HandedOff,
             )
@@ -520,7 +520,7 @@ async fn task_notice_rechecks_current_delivery(f: Fixture, pg_url: Option<&str>)
             .record_direct_message_outcome(
                 terminal,
                 node,
-                next_window,
+                (next_window, None),
                 (origin, &credential),
                 DirectMessageOutcome::HandedOff,
             )
@@ -4184,7 +4184,7 @@ async fn report_follows_coordinator(f: Fixture, connection: &mut ReportContractC
             .record_direct_message_outcome(
                 report,
                 &destination.node_id,
-                old_window,
+                (old_window, None),
                 (origin, &[6; 32]),
                 azami_storage::messages::DirectMessageOutcome::InputUnknown("unknown"),
             )

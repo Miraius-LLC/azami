@@ -51,8 +51,9 @@ of the dispatch queue.
 
 If seating changes immediately after claim, the old window can receive the
 body once and the new seat still receives it.
-When a Report returns to the same window, an old outcome for that window
-can settle the new offer because the body already reached that window.
+An Outcome applies to the exact offer and the seat placement it selected,
+even when a replacement uses the same window. An older Worker can report
+by window alone until that offer is replaced on the connection.
 
 A transient dispatch failure wakes a retry only after failure. The retry
 backs off and ends when dispatch succeeds or the Worker disconnects.

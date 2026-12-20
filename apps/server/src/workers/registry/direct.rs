@@ -19,6 +19,9 @@ struct DirectOffer {
     pane: String,
     session: String,
     window_id: Option<String>,
+    reference: Option<String>,
+    placement: String,
+    replaced: bool,
     handed_off: Option<bool>,
     retry_ready: bool,
     withdrawn: bool,
@@ -280,7 +283,13 @@ impl WorkerConnections {
         })
     }
 
-    pub(in crate::workers) fn send_direct(&self, node_id: &str, generation: &str, offer: Delivery) {
+    pub(in crate::workers) fn send_direct(
+        &self,
+        node_id: &str,
+        generation: &str,
+        placement: String,
+        mut offer: Delivery,
+    ) {
         let mut nodes = self.nodes();
         if let Ok(connection) = current(&mut nodes, node_id, generation)
             && (!offer.retransmission || connection.supports_direct_reconciliation())
@@ -289,6 +298,7 @@ impl WorkerConnections {
                 &offer.delivery_id,
                 &offer.pane_id,
                 offer.window_id.as_deref(),
+                &placement,
             )
         {
             let delivery_id = offer.delivery_id.clone();
@@ -297,8 +307,12 @@ impl WorkerConnections {
             let pane = offer.pane_id.clone();
             let session = offer.expected_session_id.clone();
             let window_id = offer.window_id.clone();
+            let reference = uuid::Uuid::new_v4().to_string();
+            offer.direct_offer_reference = Some(reference.clone());
             if direct.sender.send(offer).is_ok() {
                 let current = direct.offered.entry(delivery_id).or_default();
+                current.replaced = current.reference.replace(reference).is_some();
+                current.placement = placement;
                 if current.window_id != window_id
                     && let Some(previous) = current.window_id.take()
                 {
@@ -361,23 +375,25 @@ impl WorkerConnections {
         delivery: &str,
         pane: &str,
         window: &str,
+        placement: &str,
     ) -> bool {
         current(&mut self.nodes(), node, generation).is_ok_and(|connection| {
             connection
                 .direct
                 .as_ref()
-                .is_some_and(|direct| direct.can_send(delivery, pane, Some(window)))
+                .is_some_and(|direct| direct.can_send(delivery, pane, Some(window), placement))
         })
     }
 
-    /// True for the live offer, false for a window previously offered on this connection.
-    pub(in crate::workers) fn is_current_direct_offer(
+    /// Return the seat placement for an outcome of the current offer.
+    pub(in crate::workers) fn direct_offer_placement(
         &self,
         node: &str,
         generation: &str,
         delivery: &str,
         window: &str,
-    ) -> Result<bool, ConnectError> {
+        reference: Option<&str>,
+    ) -> Result<Option<String>, ConnectError> {
         let mut nodes = self.nodes();
         let offer = current(&mut nodes, node, generation)?
             .direct
@@ -387,10 +403,15 @@ impl WorkerConnections {
                 ConnectError::failed_precondition("direct_delivery_offer_unavailable")
             })?;
         if offer.window_id.as_deref() == Some(window) {
-            return Ok(!offer.withdrawn);
+            // Older Workers can acknowledge the first offer using its window.
+            // After replacement only an exact reference identifies the offer.
+            let matches = reference.map_or(!offer.replaced, |reference| {
+                offer.reference.as_deref() == Some(reference)
+            });
+            return Ok((!offer.withdrawn && matches).then(|| offer.placement.clone()));
         }
         if offer.superseded_windows.contains(window) {
-            return Ok(false);
+            return Ok(None);
         }
         Err(ConnectError::failed_precondition(
             "direct_delivery_offer_unavailable",
@@ -451,11 +472,12 @@ fn seating_withdrawal(notice: &Delivery) -> Delivery {
 }
 
 impl DirectSubscription {
-    fn can_send(&self, delivery: &str, pane: &str, window: Option<&str>) -> bool {
+    fn can_send(&self, delivery: &str, pane: &str, window: Option<&str>, placement: &str) -> bool {
         self.offered.get(delivery).is_none_or(|prior| {
             (prior.withdrawn
                 || prior.retry_ready
                 || prior.pane != pane
+                || prior.placement != placement
                 || prior.window_id.as_deref() != window)
                 && prior.handed_off != Some(true)
         })

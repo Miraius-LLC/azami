@@ -22,13 +22,24 @@ fn worker_clock_error_is_unavailable() {
 
 #[tokio::test]
 async fn offer_deferrals_distinguish_observation_loss_from_a_binding_change() {
+    task_offer_deferrals("sqlite://:memory:").await;
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable PostgreSQL service supplied by CI"]
+async fn postgres_offer_deferrals_distinguish_observation_loss_from_a_binding_change() {
+    let url = azami_storage::test_fixtures::task_offer_fixture_url().await;
+    task_offer_deferrals(&url).await;
+}
+
+async fn task_offer_deferrals(url: &str) {
     use azami_application::{InitialSeating, RunCommand, SeatingCommand};
     use azami_formation::{
         FormationDefinition, RoleId, RunStart, RunTransition, SeatingActor, SeatingChange, Task,
         TaskId,
     };
 
-    let storage = Arc::new(Storage::connect("sqlite://:memory:").await.unwrap());
+    let storage = Arc::new(Storage::connect(url).await.unwrap());
     storage
         .migrate(azami_storage::MigrationMode::Explicit)
         .await
@@ -105,8 +116,8 @@ id = 'worker'
                 seats: vec![
                     SeatingChange::Add {
                         role: lead_role,
-                        member: leader,
-                        binding: lead_binding,
+                        member: leader.clone(),
+                        binding: lead_binding.clone(),
                     },
                     SeatingChange::Add {
                         role: worker_role,
@@ -243,6 +254,7 @@ id = 'worker'
                     expected_session_id: binding.session_id.clone(),
                     ..Default::default()
                 },
+                |_| {},
             )
             .await;
         assert_eq!(dispatch, TaskOfferDispatch::Deferred(reason));
@@ -340,6 +352,7 @@ id = 'worker'
                 &binding,
                 "Check the fixture".into(),
             ),
+            |_| {},
         )
         .await;
     assert_eq!(
@@ -354,6 +367,71 @@ id = 'worker'
         unexpected = subscription.next() => panic!("offer escaped its binding check: {unexpected:?}"),
         () = std::future::ready(()) => {}
     }
+
+    observe(11, "session-a");
+    let (task, reservation) = create_task("coordinator-changed").await;
+    let changes = [
+        SeatingChange::Vacate {
+            role: RoleId("lead".into()),
+            member: leader,
+        },
+        SeatingChange::Add {
+            role: RoleId("lead".into()),
+            member: MemberId("successor".into()),
+            binding: SeatBinding {
+                pane_id: "successor-pane".into(),
+                session_id: "successor-session".into(),
+                ..lead_binding
+            },
+        },
+    ];
+    let revision = lifecycle
+        .load_run(&run)
+        .await
+        .unwrap()
+        .unwrap()
+        .seating_revision(&changes);
+    lifecycle
+        .apply_seating_plan(
+            &SeatingCommand {
+                run: &run,
+                actor: &SeatingActor::Operator {
+                    operator_id: "operator".into(),
+                },
+                command_id: "change-coordinator",
+                occurred_at: 3,
+            },
+            &revision,
+            &changes,
+            |_| true,
+        )
+        .await
+        .unwrap();
+    observe(12, "session-b");
+    let mut woken = None;
+    let dispatch = connections
+        .dispatch_task_offer(
+            &lifecycle,
+            reservation.unwrap(),
+            crate::run_commands::task_offer(
+                &run,
+                "coordinator-changed",
+                &task.0,
+                &assignee.0,
+                &binding,
+                "Check the fixture".into(),
+            ),
+            |recipient| woken = Some(recipient),
+        )
+        .await;
+    assert_eq!(
+        dispatch,
+        TaskOfferDispatch::Deferred(DeliveryDeferralReason::BindingChanged)
+    );
+    assert_eq!(
+        woken.map(|recipient| recipient.member),
+        Some(MemberId("successor".into()))
+    );
 }
 
 #[tokio::test]

@@ -73,6 +73,11 @@ the text into the window. The terminal plugin SHALL contain the whole fallback.
 - **THEN** it withdraws the pending offer from the original Worker
 - **AND** the Worker checks the withdrawal locally before writing input
 
+#### Scenario: An earlier outcome arrives after reseating in the same window
+
+- **WHEN** the seat is rebound to another conversation in the same window and an outcome for the earlier offer arrives
+- **THEN** the earlier outcome does not settle the replacement offer
+
 #### Scenario: An existing seat has no window identity
 
 - **WHEN** a window reports the conversation recorded on the seat
