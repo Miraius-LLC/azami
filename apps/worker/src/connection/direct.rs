@@ -152,11 +152,12 @@ pub(super) async fn submit(
 
 fn seating_notice_text(notice: &SeatingNotice) -> String {
     fn label(value: &str) -> Option<&str> {
-        (!value.is_empty()
-            && value.len() <= 63
-            && value
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-'))
+        const SHELL_SYNTAX: &str = "'\"$`;&|<>()*?!#\\[]{}~";
+
+        (!value.trim().is_empty()
+            && value.chars().all(|ch| {
+                !ch.is_control() && (!ch.is_whitespace() || ch == ' ') && !SHELL_SYNTAX.contains(ch)
+            }))
         .then_some(value)
     }
 
@@ -580,15 +581,15 @@ mod tests {
         assert_eq!(
             seating_notice_text(&SeatingNotice {
                 team_name: "fixture-team".into(),
-                role_name: "Verify".into(),
-                coordinator_name: "Lead".into(),
+                role_name: "確認 review_linux".into(),
+                coordinator_name: "Lead.v2".into(),
                 ..Default::default()
             }),
-            "azami: You joined team fixture-team. Your role is Verify. The coordinator is Lead. Wait for work. No reply needed.",
+            "azami: You joined team fixture-team. Your role is 確認 review_linux. The coordinator is Lead.v2. Wait for work. No reply needed.",
         );
         assert_eq!(
             seating_notice_text(&SeatingNotice {
-                team_name: "unsafe name".into(),
+                team_name: "unsafe;name".into(),
                 role_name: "unsafe\nrole".into(),
                 coordinator_name: "unsafe#name".into(),
                 ..Default::default()
