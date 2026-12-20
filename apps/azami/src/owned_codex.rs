@@ -855,7 +855,11 @@ async fn interact<I: AsyncWrite + Unpin, O: AsyncBufRead + Unpin>(
     disconnected: impl Future<Output = ()>,
     language: azami_i18n::Language,
 ) -> Result<(), Error> {
-    let input = open_console_input(display, language)?;
+    let input = open_console_input(
+        #[cfg(unix)]
+        display,
+        language,
+    )?;
     interact_with_console(
         connection,
         thread,
@@ -869,7 +873,7 @@ async fn interact<I: AsyncWrite + Unpin, O: AsyncBufRead + Unpin>(
 }
 
 fn open_console_input(
-    display: &mut impl Write,
+    #[cfg(unix)] display: &mut impl Write,
     language: azami_i18n::Language,
 ) -> Result<ConsoleInput, Error> {
     use std::io::BufRead as _;
@@ -946,11 +950,14 @@ struct AdmittedDelivery {
     outcome: oneshot::Sender<DeliveryOutcome>,
 }
 
+#[cfg(unix)]
 enum DeliveryOffer {
-    #[cfg(unix)]
     Ready(oneshot::Sender<bool>),
     Submit(AdmittedDelivery),
 }
+
+#[cfg(windows)]
+type DeliveryOffer = AdmittedDelivery;
 
 enum DeliveryOffers {
     #[cfg(unix)]
@@ -1251,8 +1258,10 @@ async fn delivery_offer(deliveries: &mut Option<DeliveryOffers>) -> DeliveryOffe
     let offer = match deliveries.as_mut() {
         #[cfg(unix)]
         Some(DeliveryOffers::Owner(receiver)) => receiver.recv().await,
-        #[cfg(test)]
+        #[cfg(all(test, unix))]
         Some(DeliveryOffers::Fixture(receiver)) => receiver.recv().await.map(DeliveryOffer::Submit),
+        #[cfg(all(test, windows))]
+        Some(DeliveryOffers::Fixture(receiver)) => receiver.recv().await,
         _ => None,
     };
     if let Some(offer) = offer {
@@ -1560,8 +1569,10 @@ async fn interact_with_console<I: AsyncWrite + Unpin, O: AsyncBufRead + Unpin>(
             offer = delivery_offer(&mut deliveries), if !partial => {
                 let idle = write.is_none() && evidence.is_none() && state.starting.is_none()
                     && state.turn.is_none() && state.approval.is_none() && !input.busy();
+                #[cfg(windows)]
+                let admitted = offer;
+                #[cfg(unix)]
                 let admitted = match offer {
-                    #[cfg(unix)]
                     DeliveryOffer::Ready(reply) => {
                         let _ = reply.send(idle);
                         #[cfg(any(target_os = "linux", target_os = "macos"))]
