@@ -334,9 +334,10 @@ impl Client {
                     error.clone(),
                     Some(MemberObservationStage::ServerPrepare),
                 ) {
-                    // Preparation cannot dispatch the caller's command. Its
-                    // temporary infrastructure failures are safe to revisit.
-                    failure @ (ClientError::Unavailable
+                    // Preparation cannot dispatch the caller's command.
+                    // Let the retry loop restore a prior refusal on either deadline.
+                    failure @ (ClientError::DeadlineExceeded
+                    | ClientError::Unavailable
                     | ClientError::LedgerReaderUnavailable
                     | ClientError::MemberBinding(
                         MemberBindingFailure::ObservationUnavailable(_),
@@ -778,7 +779,7 @@ fn outer_deadline_call_options(
         .with_header(connectrpc::codec::header::TIMEOUT_MS, millis.to_string()))
 }
 
-// The retry layer returns the local deadline error directly. RPC refusals
+// The retry layer returns the deadline error directly. Other RPC refusals
 // remain inside its successful result until they are classified separately.
 fn wait_preparation_deadline_error(error: ClientError, deadline: Instant) -> ClientError {
     match error {
@@ -997,6 +998,56 @@ mod tests {
         ));
         assert_eq!(calls, 2);
         assert_eq!(Instant::now(), deadline);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn preparation_rpc_deadline_preserves_an_observed_refusal() {
+        let worker = Client::new(
+            "http://127.0.0.1:1",
+            500,
+            Credential::Worker("fixture-worker".into()),
+        )
+        .unwrap();
+        let bearer = HeaderValue::from_static("Bearer fixture");
+        let observation = azami_protocol::MEMBER_OBSERVATION_UNAVAILABLE;
+        for (first, expected) in [
+            (
+                Some(observation),
+                Some(ClientError::MemberBinding(
+                    MemberBindingFailure::ObservationUnavailable(Some(
+                        MemberObservationStage::ServerPrepare,
+                    )),
+                )),
+            ),
+            (
+                Some(azami_protocol::LEDGER_READER_UNAVAILABLE),
+                Some(ClientError::LedgerReaderDeadlineExceeded),
+            ),
+            (None, Some(ClientError::DeadlineExceeded)),
+            (Some(observation), None),
+        ] {
+            let deadline = Instant::now() + Duration::from_millis(500);
+            let mut calls = 0;
+            let result = worker
+                .retry_preparation(&bearer, deadline, async |_| {
+                    calls += 1;
+                    assert!(Instant::now() < deadline);
+                    Err::<(), _>(match (calls, first, expected) {
+                        (1, Some(reason), _) => ConnectError::unavailable(reason),
+                        (_, _, None) => ConnectError::permission_denied("explicit refusal"),
+                        _ => ConnectError::new(ErrorCode::DeadlineExceeded, "RPC deadline expired"),
+                    })
+                })
+                .await;
+            if let Some(expected) = expected {
+                assert_eq!(result.unwrap_err(), expected);
+            } else {
+                let refusal = result.unwrap().unwrap_err();
+                assert_eq!(refusal.code, ErrorCode::PermissionDenied);
+                assert_eq!(refusal.message.as_deref(), Some("explicit refusal"));
+            }
+            assert_eq!(calls, if first.is_some() { 2 } else { 1 });
+        }
     }
 
     #[tokio::test]
