@@ -314,8 +314,9 @@ migration steps above.
 The Server logs `ledger_writer_slow` for acquisition waits and holds of at least one second on SQLite and PostgreSQL. Compare `entry`, `phase` and `elapsed_ms` across records using `timestamp_unix_ms`, the time the interval ended.
 An acknowledged hold ends with `commit` or `rollback`. When `elapsed_lower_bound` is true, the Server could not observe that boundary. The diagnostic omits database values and can be dropped if the log queue is full.
 
-For each record, the observed interval runs from
+For each record, the observed interval runs from approximately
 `timestamp_unix_ms - elapsed_ms` through `timestamp_unix_ms`.
+A system clock adjustment during the interval can shift the start.
 A `hold` from 10,000 to 11,500 ms overlaps an `acquire` from 10,200
 to 11,550 ms, so the hold's `entry` is a candidate for that wait.
 Compare records from the same Ledger. Successive short holds,
