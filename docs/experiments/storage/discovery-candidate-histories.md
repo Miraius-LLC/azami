@@ -139,6 +139,9 @@ full replay with the candidate query for former bindings, destination
 bindings and an absent Node, with and without ended Teams. It checks
 placement Event IDs and ended state as well as the seats, then compares
 the placements returned from both the read snapshot and writer fence.
+The Role move keeps the original binding. Worker credentials for the
+generated fixture use the enrollment setup available in each version,
+including legacy pairing on the deployment backport.
 
 The corruption contract covers a malformed placement and a malformed
 start Event within a Team known to match. Both failures still reject
@@ -146,6 +149,11 @@ the lookup. A malformed ordinary Event in an unrelated Team no longer
 rejects another Team's seat lookup. When malformed seating facts leave
 the Node or pane unknown, the query includes the history for replay
 because it cannot rule out a match.
+
+The follow-up passed on development `f365fb1e` and deployment
+backport `42b96821`. Storage Clippy passed with warnings denied. The
+SQLite suites passed 73 and 67 tests respectively, and each PostgreSQL
+binary passed the generated-history and discovery-integrity contracts.
 
 ### Existing index use
 
