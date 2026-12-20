@@ -345,7 +345,7 @@ mod tests {
     };
 
     use tokio::{
-        io::{AsyncBufReadExt as _, BufReader},
+        io::{AsyncBufReadExt as _, AsyncReadExt as _, BufReader},
         net::UnixListener,
         process::{Child, Command},
     };
