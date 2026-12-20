@@ -25,6 +25,15 @@ status = "On hold"
 reason = "At 41,798 Events the warm cursor checked 69 cached chunks, partitioned once, and decoded no Events from SQL."
 anchor = "tail-traversal-follow-up"
 revisit_when = "If production CPU points to chunk traversal, compare tail cursor work under the same append trace and a representative long-lived cache."
+
+[[trials]]
+date = "2026-12-21"
+topic = "storage"
+trial_kind = "diagnosis"
+title = "Reuse committed history for routine Member reads"
+status = "Adopted"
+reason = "Five warmed commands decoded zero unchanged Events. With one Event appended per command, each decoded one Event."
+anchor = "routine-member-read-follow-up"
 +++
 
 # Committed Team history in read snapshots
@@ -32,7 +41,7 @@ revisit_when = "If production CPU points to chunk traversal, compare tail cursor
 ## Preregistration
 
 Compare `65c2816f` with the same source plus read-side history reuse.
-Use the [80,000-Event fixture](server-cpu-after-writer-reuse.md#conditions)
+Use the 80,000-Event fixture from source commit `b581141b`
 with nine Teams, three Workers, and 30 CLI windows. Apply the same probe
 to both arms. Run two cold/warm samples per arm on the same Linux
 machine and isolated PostgreSQL 19. The main measures are decoded
@@ -47,8 +56,8 @@ variation. Do not use a deployment, or change recovery scans.
 
 The baseline is `65c2816f`, the first candidate was `c10fe2f5`, and
 the final candidate is `1d6c3516`.
-The [overlay and runner](fixtures/after-writer-reuse/instrument.ts) from
-the earlier diagnosis supplied both binaries. Both arms used their
+The overlay and runner under `fixtures/after-writer-reuse/` in
+source commit `b581141b` supplied both binaries. Both arms used their
 release CLI with a two-thread Tokio executor, a fresh loopback PostgreSQL
 19.0 database, and Linux x86-64 KVM with 32 logical CPUs and no affinity
 or CPU quota. The Cargo toolchain was Rust 1.100.1. The simulated Worker
@@ -62,7 +71,8 @@ Each sample started a new Server and subscribed three Workers. Cold
 and warm phases lasted about 36 seconds each. Each phase held 12 Task
 waits and issued one Progress submission and three waves of 18
 foreground reads. The full command, normalized output fields and
-attribution rules are in the [original conditions](server-cpu-after-writer-reuse.md#conditions).
+attribution rules are under Conditions in
+`server-cpu-after-writer-reuse.md` from source commit `b581141b`.
 The first baseline finished before the candidate build. The second
 baseline overlapped part of the candidate compilation in the shared
 queue and is retained as a co-loaded attempt.
@@ -426,3 +436,49 @@ between requests checks visibility and suffix reads. SQLite and
 PostgreSQL contract tests compare authorization and results against full
 replay across reseating, Team end, eviction, and invalid history. This
 follow-up measures work counts only.
+
+The [overlay](fixtures/committed-history-reads/routine-counts.ts)
+extends the existing `postgres_member_cli_round_trip_budget` fixture.
+Use the [runner](fixtures/committed-history-reads/run-routine-counts.sh)
+with a disposable, separately overlaid checkout per revision, a scratch
+directory, and a PostgreSQL 19 binary directory. Run the overlay from
+the checkout root with Bun. Compare `a7c98f86` and `8736b305` using the
+same Linux x86-64 host and Rust 1.100.1 debug build with debug symbols
+disabled. The fixture uses a 20-second CLI deadline and an 8 MiB test
+thread stack in both arms. One completed warm sample and one completed
+append sample ran per arm. There was no repeated A/A or time comparison.
+
+The first attempt stopped at the disposable database guard because the
+runner omitted the marker. Two subsequent baseline attempts stopped
+during fixture setup. The first attempted to report before the
+fixture's complete Task setup, and the second used a Message actor
+absent from this Team. The final overlay uses the existing fixture's
+completed Task and seated Message actor. There were no failed commands in
+the four completed samples.
+
+| Member CLI command | Warm SQL statements, baseline → candidate | Warm decoded Events, baseline → candidate | After one append, SQL statements, baseline → candidate | After one append, decoded Events, baseline → candidate |
+| --- | ---: | ---: | ---: | ---: |
+| `team show` | 6 → 6 | 75,414 → 0 | 6 → 6 | 75,416 → 1 |
+| `task list` | 7 → 7 | 75,408 → 0 | 7 → 7 | 75,412 → 1 |
+| `task read` | 10 → 10 | 150,828 → 0 | 10 → 10 | 150,840 → 1 |
+| `team list` | 5 → 5 | 75,414 → 0 | 5 → 6 | 75,422 → 1 |
+| `task close` | 12 → 12 | 37,707 → 0 | 12 → 12 | 37,715 → 1 |
+
+The [numeric journal](fixtures/committed-history-reads/routine-counts.csv)
+separates the authorization and body instrumentation and lists COMMITs
+separately. Each successful COMMIT also has an implicit BEGIN. The
+`team list` Prepare found and decoded the one new Event via one extra
+suffix statement, then Execute used the advanced prefix. The
+`task close` probe includes both the authority check and the existing
+write. Candidate selection and boundary SQL can still examine metadata
+or return the cached boundary marker. The Event counter measures calls
+to the decoder, excluding that marker.
+
+Each read confirms its current placement and credential in its own
+snapshot. A prefix newer than the snapshot falls back to its visible
+history. A read can advance the prefix from a validated suffix, while a
+writer keeps the previous committed prefix visible and publishes its
+own changes only after commit. The shared contract compares the
+result to full replay on both database backends after publication,
+reseating, Team end, and eviction. A persisted invalid Event still
+fails validation.
