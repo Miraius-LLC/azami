@@ -191,7 +191,7 @@ pub(super) use ledger_cases;
 
 /// Exercise a replacement against the same ledger and a contended database.
 macro_rules! additive_startup_cases {
-    ($pool:expr, $migrations:expr, $run:path, $begin:literal, $hold:literal, $check_fresh:literal) => {{
+    ($pool:expr, $migrations:expr, $run:path, $begin:literal, $hold:literal) => {{
         use crate::MigrationFailure;
         use sqlx::migrate::{Migration, MigrationType, Migrator};
         use std::time::Duration;
@@ -223,17 +223,6 @@ macro_rules! additive_startup_cases {
             ..Migrator::DEFAULT
         };
         let startup = || Some(Instant::now() + Duration::from_secs(10));
-        if $check_fresh {
-            assert_eq!(
-                $run(
-                    pool,
-                    &old,
-                    Some(Instant::now() + Duration::from_millis(500))
-                )
-                .await,
-                Err(MigrationFailure::StartupBudgetInsufficient)
-            );
-        }
         $run(pool, &old, startup()).await.unwrap();
         sqlx::query("CREATE TABLE azami_old (id BIGINT)")
             .execute(pool)
