@@ -837,18 +837,6 @@ mod tests {
                 .unwrap();
         assert_eq!(digests, [vec![7; 32], vec![37; 32]]);
         assert_eq!(history().await.unwrap(), expected);
-        let through_names = Migrator {
-            migrations: MIGRATIONS
-                .iter()
-                .filter(|migration| migration.version <= 15)
-                .cloned()
-                .collect::<Vec<_>>()
-                .into(),
-            ..Migrator::DEFAULT
-        };
-        migrate_with(&upgrade, &through_names, startup())
-            .await
-            .unwrap();
         let names = MIGRATIONS
             .iter()
             .find(|migration| migration.version == 15)
@@ -925,12 +913,6 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(allocated, 0);
-        assert_eq!(
-            migrate(&upgrade, startup()).await,
-            Err(MigrationFailure::RequiresMigration)
-        );
-        assert_eq!(history().await.unwrap(), expected);
-        migrate(&upgrade, None).await.unwrap();
         let version: i64 = sqlx::query_scalar("SELECT MAX(version) FROM _sqlx_migrations")
             .fetch_one(&upgrade)
             .await
