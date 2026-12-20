@@ -1170,7 +1170,7 @@ async fn discovery_rows_trial(storage: Storage, backend: &str) {
         SELECT run_id || '-message-' || n, run_id, 'message_recorded', 1, 2,
                '{"message_recorded":{"by":"member"}}'
         FROM azami_ledger_events CROSS JOIN ordinal
-        WHERE event_type = 'run_started_with_name' AND run_id LIKE 'ended-trial-%'
+        WHERE run_id LIKE 'ended-trial-%' AND event_id = run_id || '-0'
     "#;
     let mut tx = storage.begin_ledger_write().await.unwrap();
     let inserted = match tx.connection() {
