@@ -56,7 +56,11 @@ use crate::{
 /// # Panics
 /// Panics if the disposable database is missing or the schema cannot be created.
 pub async fn direct_delivery_fault_fixture_url() -> String {
-    direct_delivery_fixture_url("azami_direct_delivery_fault_fixture").await
+    direct_delivery_fixture_url(
+        "azami_direct_delivery_fault_fixture",
+        "CREATE SCHEMA azami_direct_delivery_fault_fixture",
+    )
+    .await
 }
 
 /// Create the direct Report fixture in its own PostgreSQL schema.
@@ -64,10 +68,14 @@ pub async fn direct_delivery_fault_fixture_url() -> String {
 /// # Panics
 /// Panics if the disposable database is missing or the schema cannot be created.
 pub async fn direct_report_fixture_url() -> String {
-    direct_delivery_fixture_url("azami_direct_report_fixture").await
+    direct_delivery_fixture_url(
+        "azami_direct_report_fixture",
+        "CREATE SCHEMA azami_direct_report_fixture",
+    )
+    .await
 }
 
-async fn direct_delivery_fixture_url(schema: &str) -> String {
+async fn direct_delivery_fixture_url(schema: &str, create: &'static str) -> String {
     use sqlx::Connection as _;
 
     let url = crate::test_postgres_url("AZAMI_TEST_POSTGRES_URL")
@@ -75,7 +83,7 @@ async fn direct_delivery_fixture_url(schema: &str) -> String {
     let mut connection = sqlx::PgConnection::connect(&url)
         .await
         .expect("connect to the fixture database");
-    sqlx::query(&format!("CREATE SCHEMA {schema}"))
+    sqlx::query(create)
         .execute(&mut connection)
         .await
         .expect("create the fixture schema");
