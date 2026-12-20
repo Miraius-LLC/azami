@@ -46,6 +46,12 @@ impl SeatBinding {
         self.session_id.is_empty() && self.window_id.as_ref().is_some_and(|id| !id.is_empty())
     }
 
+    fn overlaps_seating(&self, other: &Self) -> bool {
+        self.session()
+            .is_some_and(|session| Some(session) == other.session())
+            || ((self.awaiting_session() || other.awaiting_session()) && self.overlaps(other))
+    }
+
     fn overlaps(&self, other: &Self) -> bool {
         self.node_id == other.node_id
             && (self.pane_id == other.pane_id
@@ -464,7 +470,9 @@ impl Run {
                 }
                 if !placed.insert(role)
                     || !members.insert(member)
-                    || targets.iter().any(|target| target.overlaps(binding))
+                    || targets
+                        .iter()
+                        .any(|target| target.overlaps_seating(binding))
                 {
                     return Err(reject(role, SeatingError::Conflict, None));
                 }
@@ -484,7 +492,7 @@ impl Run {
                     if self
                         .seat_bindings
                         .values()
-                        .any(|seat| seat.overlaps(binding))
+                        .any(|seat| seat.overlaps_seating(binding))
                     {
                         return Err(reject(role, SeatingError::IneligibleSession, None));
                     }

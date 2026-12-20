@@ -444,7 +444,7 @@ impl crate::Storage {
         session: &str,
         credential: (&str, &[u8; 32]),
         confirm: impl Future<Output = Option<G>> + Send,
-        mut reserve: impl FnMut(&SeatBinding) -> Option<(String, R)> + Send,
+        mut reserve: impl FnMut(&SeatBinding) -> Option<(String, bool, R)> + Send,
     ) -> Result<Vec<(RunId, DeliveryId, Task, R)>, LedgerError> {
         use super::{GatedEventKind, LedgerActor, NewLedgerEvent, RunEvent, SCHEMA_VERSION};
 
@@ -522,12 +522,20 @@ impl crate::Storage {
                 }
                 let destination = SeatBinding { session_id: session.to_owned(), window_id: None, ..binding.clone() };
                 for (delivery, task) in projection.first_turn_deliveries(&member) {
-                    let Some((generation, reservation)) = reserve(&destination) else { break };
+                    let Some((generation, fenced, reservation)) = reserve(&destination) else { break };
                     super::require_active(&mut tx, GatedEventKind::DeliveryOfferReserved.name(), SCHEMA_VERSION).await?;
-                    let event = RunEvent {
-                        run: run.clone(),
-                        transition: RunTransition::ReserveDeliveryOffer { delivery: delivery.clone(), generation },
+                    let fenced = fenced && super::ledger_event_is_active(
+                        tx.connection(), GatedEventKind::DeliveryFencedOfferReserved.name(),
+                        super::FENCED_OFFER_VERSION,
+                    ).await?;
+                    let transition = if fenced {
+                        RunTransition::ReserveFencedDeliveryOffer {
+                            delivery: delivery.clone(), generation, previous_generation: None,
+                        }
+                    } else {
+                        RunTransition::ReserveDeliveryOffer { delivery: delivery.clone(), generation }
                     };
+                    let event = RunEvent { run: run.clone(), transition };
                     projection.apply(&event).map_err(LedgerError::DeliveryTransition)?;
                     super::append_worker_event_in_write(&mut tx, &NewLedgerEvent {
                         event_id: format!("first-turn-offer:{}", delivery.0),

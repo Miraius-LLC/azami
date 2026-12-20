@@ -62,7 +62,6 @@ impl WorkerHost for TestHost {
             Ok(ObservationSubscription {
                 initial: ObservationSnapshot {
                     panes: vec![PaneObservation {
-                        window_id: None,
                         target: TargetId("pane".into()),
                         window_id: Some("window".into()),
                         label: Some("Terminal".into()),

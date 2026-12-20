@@ -2,6 +2,8 @@
 
 mod cancellation;
 mod direct;
+
+pub(super) use direct::DirectWindow;
 mod messages;
 mod recovery;
 use recovery::{DeferredRecovery, RecoveryCheck};
@@ -881,6 +883,7 @@ impl WorkerConnections {
                 }
                 PaneView::Current(pane) if binding.awaiting_session() => {
                     if pane.observation.window_id != binding.window_id
+                        || pane.observation.session.is_some()
                         || pane.revision.opaque_token() != *expected
                         || node
                             .projection

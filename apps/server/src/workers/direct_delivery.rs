@@ -8,7 +8,78 @@ use azami_protocol::azami::v1::{
 use azami_storage::messages::DirectMessage;
 use sha2::{Digest as _, Sha256};
 
+use super::registry::DirectWindow;
+
 impl WorkerTransport {
+    pub(super) async fn complete_observed_window(
+        &self,
+        node: &str,
+        generation: &str,
+        pane: &str,
+        window: &DirectWindow,
+        credential: (&str, &[u8; 32]),
+    ) {
+        let (Some(window_id), Some(session)) = (&window.window_id, &window.session) else {
+            return;
+        };
+        let binding = azami_formation::SeatBinding {
+            node_id: node.to_owned(),
+            pane_id: pane.to_owned(),
+            session_id: String::new(),
+            window_id: Some(window_id.clone()),
+        };
+        let confirm = async {
+            let guard = self.connections.create_observations.read().await;
+            self.connections
+                .window_session_is_current(&binding, generation, session)
+                .then_some(guard)
+        };
+        let reserve = |destination: &azami_formation::SeatBinding| {
+            let offer = self
+                .connections
+                .reserve_task_offer(destination, None)
+                .ok()?;
+            Some((
+                offer.generation.clone(),
+                offer.fenced,
+                (destination.clone(), offer),
+            ))
+        };
+        let offers = match self
+            .storage
+            .attach_window_session(&binding, session, credential, confirm, reserve)
+            .await
+        {
+            Ok(offers) => offers,
+            Err(error) => {
+                tracing::debug!(
+                    code = error.code(),
+                    "Could not attach the session to a pending seat"
+                );
+                return;
+            }
+        };
+        for (run, delivery, task, (destination, reservation)) in offers {
+            let command = delivery.0.strip_prefix("delivery:").unwrap_or(&delivery.0);
+            let mut offer = crate::run_commands::task_offer(
+                &run,
+                command,
+                &task.id.0,
+                &task.member.0,
+                &destination,
+                task.summary,
+            );
+            offer.short_reference = self
+                .lifecycle
+                .task_delivery_reference(&run, &task.id, &task.member, &destination)
+                .await
+                .map_or_else(String::new, |reference| reference.to_string());
+            self.connections
+                .dispatch_task_offer(&self.lifecycle, reservation, offer)
+                .await;
+        }
+    }
+
     pub(crate) async fn push_direct_to(&self, recipient: &MessageEndpoint) {
         match self.storage.direct_message_seat(recipient).await {
             Ok(Some((node, pane))) => self.push_direct_node(&node, Some(&pane)).await,

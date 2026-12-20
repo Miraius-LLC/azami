@@ -947,6 +947,18 @@ impl WorkerService for WorkerTransport {
             self.subscribe_node_deliveries(&node, generation, (origin, digest), recovery_wait)?;
         drop(_admission);
         if has(azami_protocol::WORKER_DIRECT_DELIVERY_CAPABILITY) {
+            if let Some(windows) = self.connections.direct_windows(&node) {
+                for (pane, window) in &windows {
+                    self.complete_observed_window(
+                        &node,
+                        generation,
+                        pane,
+                        window,
+                        (origin, &digest),
+                    )
+                    .await;
+                }
+            }
             self.push_direct_node(&node, None).await;
         } else if let Err(error) = self
             .storage
@@ -1252,71 +1264,15 @@ impl WorkerService for WorkerTransport {
                 if before.as_ref().and_then(|panes| panes.get(pane)) == after.get(pane) {
                     continue;
                 }
-                if let Some(window) = after.get(pane)
-                    && let (Some(window_id), Some(session)) = (&window.window_id, &window.session)
-                {
-                    let binding = azami_formation::SeatBinding {
-                        node_id: node.clone(),
-                        pane_id: pane.clone(),
-                        session_id: String::new(),
-                        window_id: Some(window_id.clone()),
-                    };
-                    let confirm = async {
-                        let guard = self.connections.create_observations.read().await;
-                        self.connections
-                            .window_session_is_current(&binding, &generation, session)
-                            .then_some(guard)
-                    };
-                    let reserve = |destination: &azami_formation::SeatBinding| {
-                        let offer = self
-                            .connections
-                            .reserve_task_offer(destination, None)
-                            .ok()?;
-                        Some((offer.generation.clone(), (destination.clone(), offer)))
-                    };
-                    match self
-                        .storage
-                        .attach_window_session(
-                            &binding,
-                            session,
-                            (origin, &digest),
-                            confirm,
-                            reserve,
-                        )
-                        .await
-                    {
-                        Ok(offers) => {
-                            for (run, delivery, task, (destination, reservation)) in offers {
-                                let command =
-                                    delivery.0.strip_prefix("delivery:").unwrap_or(&delivery.0);
-                                let mut offer = crate::run_commands::task_offer(
-                                    &run,
-                                    command,
-                                    &task.id.0,
-                                    &task.member.0,
-                                    &destination,
-                                    task.summary,
-                                );
-                                offer.short_reference = self
-                                    .lifecycle
-                                    .task_delivery_reference(
-                                        &run,
-                                        &task.id,
-                                        &task.member,
-                                        &destination,
-                                    )
-                                    .await
-                                    .map_or_else(String::new, |reference| reference.to_string());
-                                self.connections
-                                    .dispatch_task_offer(&self.lifecycle, reservation, offer)
-                                    .await;
-                            }
-                        }
-                        Err(error) => tracing::debug!(
-                            code = error.code(),
-                            "Could not attach the session to a pending seat"
-                        ),
-                    }
+                if let Some(window) = after.get(pane) {
+                    self.complete_observed_window(
+                        &node,
+                        &generation,
+                        pane,
+                        window,
+                        (origin, &digest),
+                    )
+                    .await;
                 }
                 self.connections
                     .retry_direct_window(&node, &generation, pane);
