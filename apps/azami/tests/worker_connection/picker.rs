@@ -63,6 +63,22 @@ impl Popup {
             .open(Path::new(std::ffi::OsStr::from_bytes(path.to_bytes())))
             .unwrap();
         resize(&slave, 92, 29);
+        let manifest: toml::Table = toml::from_str(include_str!(
+            "../../../../plugins/herdr/popup/herdr-plugin.toml"
+        ))
+        .unwrap();
+        let command = manifest["panes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|pane| pane["id"].as_str() == Some("picker"))
+            .unwrap()["command"]
+            .as_array()
+            .unwrap();
+        let [executable, args @ ..] = command.as_slice() else {
+            panic!("picker command must name an executable");
+        };
+        assert_eq!(executable.as_str(), Some("azami"));
         let child = fixture
             .directory
             .azami()
@@ -79,7 +95,8 @@ impl Popup {
                 })
                 .to_string(),
             )
-            .args(["--lang", language, "herdr-picker-popup"])
+            .args(["--lang", language])
+            .args(args.iter().map(|arg| arg.as_str().unwrap()))
             .stdin(slave.try_clone().unwrap())
             .stdout(slave.try_clone().unwrap())
             .stderr(slave)

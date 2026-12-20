@@ -1,7 +1,4 @@
-use azami_client::{ObservedPane, ObservedSession, PickerPaneObservation, SeatingIssue};
-
 use super::*;
-use crate::brand_logo::Style;
 
 const FORMATION: &str = r#"
 version = 1
@@ -15,501 +12,145 @@ id = "Lead"
 id = "Verify"
 "#;
 
-fn pane(
-    label: &str,
-    readiness: ObservationFreshness,
-    session: Option<&str>,
-) -> PickerPaneObservation {
-    PickerPaneObservation {
-        node_id: "fixture-node".into(),
-        pane: ObservedPane {
-            pane_id: label.into(),
-            label: Some(label.into()),
-            session: session
-                .map(|id| ObservedSession {
-                    session_id: id.into(),
-                    ..Default::default()
-                })
-                .into(),
-            ..Default::default()
-        }
-        .into(),
-        freshness: readiness.into(),
-        binding_revision: session.map(|_| "fixture-revision".into()),
-        seating_issue: SeatingIssue {
-            reason: SeatingIssueReason::IdentityPending.into(),
-            ..Default::default()
-        }
-        .into(),
-        ..Default::default()
+fn host() -> PickerHost {
+    PickerHost {
+        settings: None,
+        operator: Err("herdr-picker-operator-missing"),
+        teams: HashSet::new(),
+        enrolled: None,
+        targets: HashMap::new(),
+        reviewed: None,
+        pending: None,
     }
 }
 
-fn popup() -> Popup {
-    let mut popup = Popup::start(
-        Ok(Settings::default()),
-        Err("herdr-picker-operator-missing"),
-    );
-    popup.draft.formation = Some(FormationDefinition::from_toml(FORMATION).unwrap());
-    popup.draft.name = "fixture-team".into();
-    popup.panes = observations(ReadPickerViewResponse {
-        panes: vec![
-            pane(
-                "Planning",
-                ObservationFreshness::Current,
-                Some("session-one"),
-            ),
-            pane("Review", ObservationFreshness::Current, Some("session-two")),
-            pane("Shell", ObservationFreshness::Current, None),
-            pane("Busy", ObservationFreshness::Stale, Some("session-old")),
-            pane("Unknown", ObservationFreshness::Unspecified, None),
-        ],
-        ..Default::default()
-    });
-    popup
-}
-
-#[tokio::test]
-async fn three_tabs_preserve_the_draft_without_submitting() {
-    let mut popup = popup();
-    popup.key(KeyCode::Right).await;
-    assert_eq!(
-        popup.draft.choice(popup.panes[0].binding.as_ref().unwrap()),
-        Some(0)
-    );
-    popup.key(KeyCode::Tab).await;
-    assert_eq!(popup.tab.key(), "herdr-picker-tab-teams");
-    popup.key(KeyCode::Tab).await;
-    assert_eq!(popup.tab.key(), "herdr-picker-tab-settings");
-    popup.key(KeyCode::BackTab).await;
-    popup.key(KeyCode::BackTab).await;
-    popup.key(KeyCode::Enter).await;
-    assert_eq!(popup.review.as_ref().unwrap().seats[0].role, "Lead");
-    let review = frame(&popup);
-    assert!(!review.contains("C create Team"));
-    popup.key(KeyCode::Char('c')).await;
-    assert_eq!(popup.message, Some("herdr-picker-create-connect"));
-    assert!(popup.review.is_some());
-    assert!(popup.key(KeyCode::Esc).await);
-    assert!(!popup.key(KeyCode::Esc).await);
-}
-
-fn frame(popup: &Popup) -> String {
-    let catalog = product_catalog(Language::English).unwrap();
-    let mut output = Vec::new();
-    terminal::draw(
-        &mut output,
-        popup,
-        &catalog,
-        Language::English,
-        76,
-        26,
-        Style::PLAIN,
-    )
-    .unwrap();
-    String::from_utf8(output).unwrap()
-}
-
-#[test]
-fn list_and_review_distinguish_duplicate_pane_labels_across_nodes() {
-    let mut popup = popup();
-    let mut first = pane(
-        "pane-01",
-        ObservationFreshness::Current,
-        Some("session-one"),
-    );
-    first.node_id = "node-east".into();
-    first.pane = first
-        .pane
-        .as_option()
-        .unwrap()
-        .clone()
-        .with_label("Editor")
-        .into();
-    let mut second = pane(
-        "pane-01",
-        ObservationFreshness::Current,
-        Some("session-two"),
-    );
-    second.node_id = "node-west".into();
-    second.pane = second
-        .pane
-        .as_option()
-        .unwrap()
-        .clone()
-        .with_label("Editor")
-        .into();
-    popup.panes = observations(ReadPickerViewResponse {
-        panes: vec![first, second],
-        ..Default::default()
-    });
-    popup.draft.cycle(&popup.panes, true);
-    popup.draft.focus = 1;
-    popup.draft.cycle(&popup.panes, false);
-    let list = frame(&popup);
-    assert!(list.contains("Editor"));
-    assert!(list.contains("#1  node-east / pane-01"));
-    assert!(list.contains("#2  node-west / pane-01"));
-    popup.begin_review();
-    let review = frame(&popup);
-    assert!(review.contains("Lead  →  Editor") && review.contains("Verify  →  Editor"));
-    assert!(review.contains("#1  node-east / pane-01"));
-    assert!(review.contains("#2  node-west / pane-01"));
-    assert!(!review.contains("session-one") && !review.contains("fixture-revision"));
-}
-
-#[test]
-fn teams_marks_available_but_stale_activity_as_stale() {
-    use azami_client::{MemberStatusObservation, RunMemberOverview, RunMemberStatus};
-
-    let mut popup = popup();
-    popup.tab = Tab::Teams;
-    popup.teams.rows.push(azami_client::ActiveTeam {
-        team_id: "run:fixture".into(),
-        team_name: Some("before-rename".into()),
-        ..Default::default()
-    });
-    popup.teams.detail = Some(ReadRunStatusResponse {
-        run_id: "run:fixture".into(),
-        team_name: Some("current-name".into()),
-        member_overview: RunMemberOverview {
-            members: vec![RunMemberStatus {
-                member_id: "member-1".into(),
-                role_id: "Lead".into(),
-                observation: MemberStatusObservation {
-                    available: true,
-                    continuity: "stale".into(),
-                    activity: Some("old activity".into()),
-                    ..Default::default()
-                }
-                .into(),
-                ..Default::default()
-            }],
-            ..Default::default()
-        }
-        .into(),
-        ..Default::default()
-    });
-    let rendered = frame(&popup);
-    assert!(rendered.contains("before-rename  ·  run:fixture"));
-    assert!(rendered.contains("current-name  ·  run:fixture"));
-    assert!(rendered.contains("Lead  ·  member-1  ·  Stale"));
-    assert!(!rendered.contains("old activity"));
-}
-
-#[test]
-fn invalid_team_name_cannot_be_confirmed() {
-    let mut popup = popup();
-    popup.draft.cycle(&popup.panes, true);
-    popup.draft.name = "Invalid Team Name".into();
-    popup.begin_review();
-    assert!(popup.review.is_none());
-    assert_eq!(popup.message, Some("herdr-picker-name-invalid"));
-}
-
-#[test]
-fn stale_unavailable_and_pending_panes_cannot_hold_roles() {
-    let mut popup = popup();
-    assert!(matches!(popup.panes[2].state, PaneState::Pending));
-    assert!(matches!(popup.panes[3].state, PaneState::Stale));
-    assert!(matches!(popup.panes[4].state, PaneState::Unavailable));
-    for index in 2..=4 {
-        popup.draft.focus = index;
-        popup.draft.cycle(&popup.panes, true);
-    }
-    assert!(popup.draft.placements.is_empty());
-    for index in 0..=1 {
-        popup.draft.focus = index;
-        popup.draft.cycle(&popup.panes, true);
-    }
-    assert_eq!(popup.draft.review().unwrap_err(), DraftError::Conflict);
-    popup.draft.cycle(&popup.panes, true);
-    assert_eq!(popup.draft.review().unwrap().seats[1].role, "Verify");
-    popup.panes[0].binding.as_mut().unwrap().revision = "replaced".into();
-    assert!(popup.draft.reconcile(&popup.panes));
-    assert_eq!(popup.draft.placements.len(), 1);
-    assert_eq!(popup.draft.review().unwrap_err(), DraftError::Coordinator);
-}
-
-#[tokio::test]
-async fn the_popup_uses_the_braille_mark_only_when_there_is_room() {
-    let mut popup = popup();
-    let catalog = product_catalog(Language::English).unwrap();
-    let draw = |popup: &Popup, width, height| {
-        let mut bytes = Vec::new();
-        terminal::draw(
-            &mut bytes,
-            popup,
-            &catalog,
-            Language::English,
-            width,
-            height,
-            Style::PLAIN,
-        )
-        .unwrap();
-        String::from_utf8(bytes).unwrap()
+fn target(host: &mut PickerHost, pane: &str) -> Target {
+    let target = Target {
+        node: "fixture".into(),
+        pane: pane.into(),
+        revision: "fixture-revision".into(),
     };
-    let long = draw(&popup, 48, 24);
-    let flower = "⠒⠶⣿⣿⠶⠒  Azami";
-    assert!(long.contains(flower));
-    assert!(
-        long.find(flower).unwrap()
-            < long
-                .find(&label(&catalog, "herdr-picker-tab-picker"))
-                .unwrap()
+    host.targets.insert(
+        target.clone(),
+        Binding {
+            node: target.node.clone(),
+            pane: pane.into(),
+            session: "internal-session".into(),
+            revision: target.revision.clone(),
+        },
     );
-    for compact in [draw(&popup, 16, 24), draw(&popup, 48, 19)] {
-        assert!(compact.contains("Azami"));
-        assert!(!compact.contains('⣿'));
-    }
-
-    popup.key(KeyCode::Right).await;
-    popup.key(KeyCode::Enter).await;
-    assert!(popup.review.is_some());
-    let review = draw(&popup, 48, 15);
-    assert!(review.contains("Azami"));
-    assert!(review.contains("Lead") && review.contains("Verify"));
-    assert!(!review.contains('⣿'));
+    target
 }
 
 #[test]
-fn localized_narrow_frames_show_safe_text_and_read_only_settings() {
-    let mut popup = popup();
-    popup.panes[0].label = "Planning\x1b]52;unsafe".into();
-    for language in [Language::English, Language::Japanese] {
-        let catalog = product_catalog(language).unwrap();
-        let mut output = Vec::new();
-        terminal::draw(
-            &mut output,
-            &popup,
-            &catalog,
-            language,
-            48,
-            20,
-            Style::PLAIN,
-        )
-        .unwrap();
-        let rendered = String::from_utf8(output).unwrap();
-        assert!(rendered.contains(&label(&catalog, "herdr-picker-tab-picker")));
-        assert!(rendered.contains("Planning"));
-        assert!(!rendered.contains("\x1b]52;"));
-        assert!(!rendered.contains("session-one"));
-    }
-    popup.tab = Tab::Settings;
-    let catalog = product_catalog(Language::English).unwrap();
-    let mut output = Vec::new();
-    terminal::draw(
-        &mut output,
-        &popup,
-        &catalog,
-        Language::English,
-        48,
-        20,
-        Style::PLAIN,
-    )
-    .unwrap();
-    assert!(
-        String::from_utf8(output)
-            .unwrap()
-            .contains("Effective settings")
-    );
-}
-
-#[test]
-fn settings_show_the_configured_launch_keys_and_localized_setup() {
-    let mut popup = popup();
-    popup.tab = Tab::Settings;
-    popup.open_shortcuts = configured_open_shortcuts(
-        r#"
-[[keys.command]]
-key = "prefix+x"
-type = "plugin_action"
-command = "other.open"
-
-[[keys.command]]
-key = ["prefix+f", "ctrl+alt+f"]
-type = "plugin_action"
-command = "azami.open"
-
-[[keys.command]]
-key = "prefix+f"
-type = "plugin_action"
-command = "azami.open"
-"#,
-    );
-    assert_eq!(
-        popup.open_shortcuts.as_ref().unwrap(),
-        &["prefix+f", "ctrl+alt+f"]
-    );
-    for (language, name) in [
-        (Language::Japanese, "日本語"),
-        (Language::English, "English"),
+fn preview_checks_name_coordinator_and_each_fresh_target() {
+    let mut host = host();
+    let first = target(&mut host, "first");
+    let second = target(&mut host, "second");
+    for (name, seats, error) in [
+        (
+            "Invalid Team Name",
+            vec![(first.clone(), 0)],
+            "herdr-picker-name-invalid",
+        ),
+        (
+            "example",
+            vec![(first.clone(), 0), (second.clone(), 0)],
+            "herdr-picker-conflict",
+        ),
+        (
+            "example",
+            vec![(second.clone(), 1)],
+            "herdr-picker-coordinator-required",
+        ),
     ] {
-        let mut output = Vec::new();
-        let catalog = product_catalog(language).unwrap();
-        terminal::draw(
-            &mut output,
-            &popup,
-            &catalog,
-            language,
-            100,
-            30,
-            Style::PLAIN,
+        assert_eq!(host.preview(name, FORMATION, &seats).err(), Some(error));
+        assert!(host.reviewed.is_none());
+    }
+    let reviewed = host
+        .preview(
+            "example",
+            FORMATION,
+            &[(second.clone(), 1), (first.clone(), 0)],
         )
         .unwrap();
-        let rendered = String::from_utf8(output).unwrap();
-        assert!(rendered.contains(name));
-        assert!(rendered.contains("azami login SERVER"));
-        assert!(rendered.contains("prefix+f, ctrl+alt+f"));
-        assert!(!rendered.contains("herdr plugin action invoke"));
-    }
-    assert_eq!(configured_open_shortcuts("[keys]"), Some(Vec::new()));
-    assert_eq!(configured_open_shortcuts("[keys"), None);
+    assert_eq!(reviewed.seats[0].binding, first);
+    assert_eq!(reviewed.seats[1].binding, second);
+    let captured = host.reviewed.as_ref().unwrap();
+    assert_eq!(captured.formation, FORMATION);
+    assert_eq!(captured.seats[0].binding.session, "internal-session");
+
+    host.targets.remove(&first);
+    assert_eq!(
+        host.preview("example", FORMATION, &[(first, 0)]).err(),
+        Some("herdr-picker-changed"),
+    );
+    assert!(host.reviewed.is_none());
 }
 
 #[test]
-fn reads_only_small_regular_herdr_configs_and_accepts_a_bom() {
-    let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("config.toml");
-    assert_eq!(read_open_shortcuts(&path), Some(Vec::new()));
-    fs::write(
-        &path,
-        "\u{feff}[[keys.command]]\nkey = 'prefix+f'\ntype = 'plugin_action'\ncommand = 'azami.open'",
-    )
-    .unwrap();
-    assert_eq!(read_open_shortcuts(&path).unwrap(), ["prefix+f"]);
-    fs::OpenOptions::new()
-        .write(true)
-        .open(&path)
-        .unwrap()
-        .set_len(HERDR_CONFIG_LIMIT + 1)
-        .unwrap();
-    assert_eq!(read_open_shortcuts(&path), None);
-    assert_eq!(read_open_shortcuts(directory.path()), None);
-
-    let fifo = directory.path().join("fifo");
-    assert!(
-        std::process::Command::new("mkfifo")
-            .arg(&fifo)
-            .status()
-            .unwrap()
-            .success()
-    );
-    assert_eq!(read_open_shortcuts(&fifo), None);
-}
-
-#[tokio::test]
-async fn operator_setup_guidance_precedes_details_in_a_short_popup() {
-    let mut popup = popup();
-    let settings = popup.settings.as_mut().unwrap();
-    settings.endpoint = Some(format!("https://{}.example", "long".repeat(35)));
-    let catalog = product_catalog(Language::English).unwrap();
-    for (failure, settings_readable, expected) in [
-        (Failure::MissingFormationServerOrigin, true, "server_url"),
+fn rejected_operator_setup_exposes_messages_without_private_details() {
+    for (failure, readable, expected) in [
+        (
+            Failure::MissingFormationServerOrigin,
+            true,
+            "herdr-picker-endpoint-help",
+        ),
         (
             Failure::MissingOperatorCredential,
             true,
-            "azami login SERVER",
+            "herdr-picker-operator-missing",
         ),
         (
             Failure::InvalidConfiguration {
                 diagnostic: "private fixture".into(),
             },
             true,
-            "keyring",
+            "herdr-picker-operator-unreadable",
         ),
         (
             Failure::InvalidConfiguration {
                 diagnostic: "private fixture".into(),
             },
             false,
-            "azami config explain",
+            "herdr-picker-settings-error",
         ),
     ] {
-        let message = operator_setup_message(failure, settings_readable);
-        popup.client = Err(message);
-        popup.read_teams(false).await;
-        assert_eq!(popup.message, Some(message));
-        popup.message = None;
-        popup.tab = Tab::Settings;
-        let mut output = Vec::new();
-        terminal::draw(
-            &mut output,
-            &popup,
-            &catalog,
-            Language::English,
-            34,
-            11,
-            Style::PLAIN,
-        )
-        .unwrap();
-        let rendered = String::from_utf8(output).unwrap();
-        assert!(rendered.contains(expected), "{rendered}");
-        assert!(!rendered.contains("private fixture"));
-        if expected != "azami login SERVER" {
-            assert!(!rendered.contains("azami login SERVER"));
-        }
-    }
-}
-
-#[tokio::test]
-async fn specific_pane_failures_replace_the_generic_empty_message() {
-    let mut popup = popup();
-    popup.panes.clear();
-    assert!(frame(&popup).contains("No pane observations to display"));
-    for (key, expected) in [
-        ("herdr-picker-create-connection", "azami worker status"),
-        (
-            "herdr-picker-source-occupied",
-            "The launching window already has a seat.",
-        ),
-    ] {
-        popup.pane_message = Some(key);
-        popup.key(KeyCode::Up).await;
-        let shown = frame(&popup);
-        assert!(shown.contains(expected), "{shown}");
-        assert!(
-            !shown.contains("No pane observations to display"),
-            "{shown}"
-        );
+        assert_eq!(operator_setup_message(failure, readable), expected);
     }
 }
 
 #[test]
-fn settings_prefers_one_line_mark_when_the_full_mark_would_hide_help() {
-    let mut popup = popup();
-    popup.tab = Tab::Settings;
-    popup.open_shortcuts = Some(Vec::new());
-    let settings = popup.settings.as_mut().unwrap();
-    settings.endpoint = Some(format!("https://{}.example.invalid", "long.".repeat(43)));
-    settings.endpoint_source = Some("the selected profile ".repeat(6));
-    let catalog = product_catalog(Language::English).unwrap();
-    let mut narrow = Vec::new();
-    terminal::draw(
-        &mut narrow,
-        &popup,
-        &catalog,
-        Language::English,
-        68,
-        20,
-        Style::PLAIN,
-    )
-    .unwrap();
-    let narrow = String::from_utf8(narrow).unwrap();
-    let mut wide = Vec::new();
-    terminal::draw(
-        &mut wide,
-        &popup,
-        &catalog,
-        Language::English,
-        68,
-        30,
-        Style::PLAIN,
-    )
-    .unwrap();
-    let wide = String::from_utf8(wide).unwrap();
-    assert!(wide.contains('⢹'), "{wide}");
-    assert!(!narrow.contains('⢹'), "{narrow}");
-    assert!(narrow.contains("Open without a binding"), "{narrow}");
-    assert!(narrow.contains("To add a shortcut"), "{narrow}");
+fn duplicate_target_evidence_is_unavailable_to_the_picker() {
+    use azami_client::{ObservedPane, ObservedSession, PickerPaneObservation};
+    let row = |session: &str| PickerPaneObservation {
+        node_id: "node".into(),
+        pane: ObservedPane {
+            pane_id: "same-pane".into(),
+            session: ObservedSession {
+                session_id: session.into(),
+                ..Default::default()
+            }
+            .into(),
+            ..Default::default()
+        }
+        .into(),
+        freshness: ObservationFreshness::Current.into(),
+        binding_revision: Some("same-revision".into()),
+        ..Default::default()
+    };
+    let mut targets = HashMap::new();
+    let panes = observations(
+        ReadPickerViewResponse {
+            panes: vec![row("old"), row("current")],
+            ..Default::default()
+        },
+        |binding| binding.session == "current",
+        &mut targets,
+    );
+    assert_eq!(panes.len(), 2);
+    assert!(targets.is_empty());
+    assert!(panes.iter().all(|pane| {
+        !pane.source && pane.binding.is_none() && matches!(pane.state, PaneState::Unavailable)
+    }));
 }

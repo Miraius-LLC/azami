@@ -9,7 +9,7 @@ use azami_client::{
 
 use super::Intent;
 use crate::{MemberConfiguration, configured_member_binding, enrolled_worker_client};
-use azami_plugin::TargetId;
+use azami_plugin::{TargetId, picker::Team};
 
 pub(super) struct Enrolled {
     client: Client,
@@ -20,10 +20,11 @@ pub(super) struct Enrolled {
 pub(super) struct Unconfirmed {
     pub(super) command: String,
     source: WorkerCreateSource,
+    client: Client,
 }
 
 pub(super) enum Outcome {
-    Created { result: StartRunResponse },
+    Created(Team),
     Unknown(Unconfirmed),
 }
 
@@ -53,11 +54,8 @@ impl Enrolled {
         binding.pane == self.pane && binding.session == self.session
     }
 
-    pub(super) async fn confirm(
-        &self,
-        intent: Intent,
-        formation_toml: String,
-    ) -> Result<Outcome, ClientError> {
+    pub(super) async fn confirm(&self, intent: Intent) -> Result<Outcome, ClientError> {
+        let formation_toml = intent.formation;
         let mut source = enrolled_create_source(
             (&self.pane, &self.session),
             &(&intent.name, &formation_toml, &intent.seats, true),
@@ -92,22 +90,36 @@ impl Enrolled {
         )
         .await
         {
-            Ok(result) => Ok(Outcome::Created { result }),
+            Ok(result) => Ok(Outcome::Created(team(result))),
             Err(
                 ClientError::OutcomeUnknown
                 | ClientError::DeadlineExceeded
                 | ClientError::Unavailable
                 | ClientError::ServerErrorUnknown,
-            ) => Ok(Outcome::Unknown(Unconfirmed { command, source })),
+            ) => Ok(Outcome::Unknown(Unconfirmed {
+                command,
+                source,
+                client: self.client.clone(),
+            })),
             Err(error) => Err(error),
         }
     }
+}
 
-    pub(super) async fn lookup(&self, pending: &Unconfirmed) -> Option<StartRunResponse> {
-        lookup_enrolled_create(&self.client, &pending.source, &pending.command)
+impl Unconfirmed {
+    pub(super) async fn lookup(&self) -> Option<Team> {
+        lookup_enrolled_create(&self.client, &self.source, &self.command)
             .await
             .ok()
             .flatten()
+            .map(team)
+    }
+}
+
+fn team(result: StartRunResponse) -> Team {
+    Team {
+        id: result.run_id,
+        name: Some(result.team_name),
     }
 }
 
