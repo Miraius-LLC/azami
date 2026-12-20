@@ -61,7 +61,8 @@ pub(super) async fn visit_target_histories(
 
 // A matching historical placement is only a candidate. Team replay still
 // decides whether the binding, session and role are current. A noncanonical
-// binding must reach the decoder instead of being filtered out by SQL.
+// binding must reach the decoder instead of being filtered out by SQL. Check
+// for ended Teams once per candidate Team, before streaming its Event rows.
 macro_rules! binding_histories_sql {
     ($parse:literal, $node:literal, $pane:literal $(,)?) => {
         concat!(
@@ -72,19 +73,21 @@ macro_rules! binding_histories_sql {
                                       'member_reseated', 'member_rebound')
              ), seat_keys AS (
                  SELECT run_id, ", $node, " AS node, ", $pane, " AS pane FROM seat_payloads
+             ), candidate_runs AS MATERIALIZED (
+                 SELECT DISTINCT run_id FROM seat_keys
+                 WHERE node IS NULL OR pane IS NULL OR (node = $1 AND pane = $2)
              )
              SELECT sequence, event_id, run_id, assignment_id, event_type, schema_version,
                     occurred_at, source_at, actor_member_id, actor_role_id, actor_session_id, node_id,
                     command_id, causation_id, transition, actor_kind, actor_operator_id
-             FROM azami_ledger_events AS candidate
+             FROM azami_ledger_events
              WHERE run_id IN (
-                 SELECT run_id FROM seat_keys
-                 WHERE node IS NULL OR pane IS NULL OR (node = $1 AND pane = $2)
+                 SELECT run_id FROM candidate_runs
+                 WHERE NOT $3 OR NOT EXISTS (
+                     SELECT 1 FROM azami_ledger_events AS ended
+                     WHERE ended.run_id = candidate_runs.run_id AND ended.event_type = 'run_ended'
+                 )
              )
-               AND (NOT $3 OR NOT EXISTS (
-                 SELECT 1 FROM azami_ledger_events AS ended
-                 WHERE ended.run_id = candidate.run_id AND ended.event_type = 'run_ended'
-               ))
              ORDER BY run_id, sequence"
         )
     };

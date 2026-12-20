@@ -24,6 +24,7 @@ Experiments for the storage adapter in `packages/storage`.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-20 | Wall | Skip ended Teams and share replay in the active directory | Adopted | Both backends reduced prepared directory Event reads from 136,399 to 95,793 with unchanged fixture output. | [Record](../storage/active-team-directory.md#results) |
 | 2026-12-20 | Wall | Replay 4 instead of 70,000 Event rows during seat discovery | Adopted | Both backends returned 4 instead of 70,000 Events and preserved the same two seats in both generations. | [Record](../storage/discovery-candidate-histories.md) |
 | 2026-12-20 | Wall | Reuse one Team replay within a Member write transaction | Adopted | Both backends replayed one 20,000-Event history for each of the five prepared write cases. | [Record](../storage/one-replay-per-member-write.md) |
 | 2026-12-16 | Diagnosis | Qualify coordinator announcement resource budgets | Adopted | Batched collision checks kept maximum-audience sends and lookups within the preregistered targets in the measured PostgreSQL fixture. | [Record](../storage/coordinator-announcement-budget.md) |
@@ -71,6 +72,7 @@ Experiments for the storage adapter in `packages/storage`.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-20 | Wall | Check for ended Teams for every candidate Event | Stopped | The SQLite warm-up stalled on the row-correlated ended-Team lookup. | [Record](../storage/active-team-directory.md#stopped-attempts) |
 | 2026-12-20 | Diagnosis | Compare four seated sends to one or four peer Teams | Stopped | The second FIFO slot did not open within 600 seconds of the first acquisition. Both tickets were released before any workload ran. | [Record](../storage/message-write-burst.md#follow-up-on-four-team-sends) |
 | 2026-12-16 | CPU | Seed the initial idle Delivery history fixture | Stopped | The domain rejected a standalone seat change without a seating batch header, before measurement. | [Record](../storage/idle-history-reads.md#stopped-fixture) |
 | 2026-12-16 | Latency | Open the initial 40 ms database-link fixture | Stopped | The original setup deadline expired during disposable Team creation, before any timed command. | [Record](../storage/live-read-latency.md#stopped-setup) |
@@ -82,6 +84,7 @@ Experiments for the storage adapter in `packages/storage`.
 
 ## Revisit conditions
 
+- **Check for ended Teams for every candidate Event** — Rerun the 29-Team prepared directory trial only with a plan that checks once per candidate Team. ([Record](../storage/active-team-directory.md#stopped-attempts))
 - **Identify long PostgreSQL Ledger writer holders** — Use a tagged writer-hold event to identify the live holder. If it is notice reconciliation, compare Team-bounded sweeps against the same eight-Team PostgreSQL 19 workload and verify notice progress and outcomes. ([Record](../storage/ledger-writer-holders.md))
 - **Attribute concurrent Message write deadlines** — Repeat the seated PostgreSQL burst with a larger Team history and require paired reductions in writer hold and 14-send p95 beyond A/A spread, with equivalent authorization and durable outcomes. ([Record](../storage/message-write-burst.md#concurrent-message-write-deadlines))
 - **Compare four seated sends to one or four peer Teams** — Acquire both FIFO slots within the registered limit and compare 12 four-send waves per route distribution on PostgreSQL 19, matching CLI outcomes and writer wait to durable Message Events. ([Record](../storage/message-write-burst.md#follow-up-on-four-team-sends))

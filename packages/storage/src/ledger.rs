@@ -1493,7 +1493,7 @@ impl Storage {
         append_command(self, entries, write, || Ok(())).await
     }
 
-    /// Replay all Teams from one read-only ledger snapshot for directory authorization.
+    /// Replay active Teams from one read-only ledger snapshot for directory authorization.
     /// No names, credentials, or indexes are created by this read.
     ///
     /// # Errors
@@ -1510,22 +1510,23 @@ impl Storage {
     /// Returns a registration, placement, or ledger failure.
     pub async fn read_member_directory_snapshot(
         &self,
-        query: crate::MemberEntryQuery<'_>,
+        binding: &SeatBinding,
         credential: (&str, &[u8; 32]),
         confirm: impl FnOnce(Vec<crate::MemberPlacement>) -> Result<(), LedgerError> + Send,
     ) -> Result<Vec<Run>, LedgerError> {
         let mut transaction = self.begin_ledger_read().await?;
         let result = async {
-            let placements = member_entry::read_member_placements_inspecting(
+            let mut teams = Vec::new();
+            let placements = member_entry::read_directory_placements(
                 &mut transaction.0,
-                query,
+                binding,
                 credential,
-                false,
-                |_, _, _, _| {},
+                &mut teams,
             )
             .await?;
             confirm(placements)?;
-            Self::read_directory_teams(&mut transaction.0).await
+            teams.sort_by(|left, right| left.id().0.cmp(&right.id().0));
+            Ok(teams)
         }
         .await;
         transaction.finish(result).await
@@ -1534,23 +1535,13 @@ impl Storage {
     async fn read_directory_teams(
         transaction: &mut LedgerTransaction,
     ) -> Result<Vec<Run>, LedgerError> {
-        const IDS: &str = "SELECT DISTINCT run_id FROM azami_ledger_events ORDER BY run_id";
-        let ids: Vec<String> = match transaction.connection() {
-            LedgerConnection::Sqlite(connection) => {
-                sqlx::query_scalar(IDS).fetch_all(connection).await
-            }
-            LedgerConnection::Postgres(connection) => {
-                sqlx::query_scalar(IDS).fetch_all(connection).await
-            }
-        }
-        .map_err(|_| LedgerError::Read)?;
-        let mut teams = Vec::with_capacity(ids.len());
-        for id in ids {
-            let events =
-                read_run_events_through(transaction.connection(), &RunId(id), i64::MAX).await?;
-            let history: Vec<_> = events.into_iter().map(|event| event.entry.event).collect();
+        let mut teams = Vec::new();
+        visit_active_directory_histories(transaction.connection(), |rows| {
+            let history: Vec<_> = rows.drain(..).map(|event| event.entry.event).collect();
             teams.push(Run::replay(&history).map_err(|_| LedgerError::InvalidEvent)?);
-        }
+            Ok(())
+        })
+        .await?;
         teams.sort_by(|left, right| left.id().0.cmp(&right.id().0));
         Ok(teams)
     }
@@ -5144,16 +5135,48 @@ async fn advance_credential_snapshot(
 
 // The column order is the same as READ_RANGE. Group contiguous Team rows
 // before validating the seating envelope and replaying each Team's history.
-const READ_DISCOVERY_HISTORIES: &str =
-    "SELECT sequence, event_id, run_id, assignment_id, event_type, schema_version,
-        occurred_at, source_at, actor_member_id, actor_role_id, actor_session_id, node_id,
-        command_id, causation_id, transition, actor_kind, actor_operator_id
-     FROM azami_ledger_events AS candidate
-     WHERE ($1 IS NULL OR run_id = $1)
+macro_rules! select_discovery_histories {
+    ($filter:literal) => {
+        concat!(
+            "SELECT sequence, event_id, run_id, assignment_id, event_type, schema_version,
+                occurred_at, source_at, actor_member_id, actor_role_id, actor_session_id, node_id,
+                command_id, causation_id, transition, actor_kind, actor_operator_id
+             FROM azami_ledger_events AS candidate WHERE ",
+            $filter,
+            " ORDER BY run_id, sequence"
+        )
+    };
+}
+
+const READ_DISCOVERY_HISTORIES: &str = select_discovery_histories!(
+    "($1 IS NULL OR run_id = $1)
        AND ($2 IS NULL OR run_id IN (SELECT run_id FROM azami_active_team_names WHERE name = $2))
        AND (NOT $3 OR NOT EXISTS (SELECT 1 FROM azami_ledger_events ended
-            WHERE ended.run_id = candidate.run_id AND ended.event_type = 'run_ended'))
-     ORDER BY run_id, sequence";
+            WHERE ended.run_id = candidate.run_id AND ended.event_type = 'run_ended'))"
+);
+
+// Both run_id columns are non-null. Gather the ended IDs once for the full
+// directory scan instead of probing a Team's history for every Event row.
+const READ_ACTIVE_DIRECTORY_HISTORIES: &str = select_discovery_histories!(
+    "run_id NOT IN (SELECT run_id FROM azami_ledger_events WHERE event_type = 'run_ended')"
+);
+
+async fn visit_active_directory_histories(
+    connection: LedgerConnection<'_>,
+    visit: impl FnMut(&mut Vec<LedgerEvent>) -> Result<(), LedgerError>,
+) -> Result<(), LedgerError> {
+    #[cfg(test)]
+    member_discovery_tests::count_history_statement();
+    let mut rows = match connection {
+        LedgerConnection::Sqlite(conn) => {
+            sqlx::query_as::<_, EventRow>(READ_ACTIVE_DIRECTORY_HISTORIES).fetch(conn)
+        }
+        LedgerConnection::Postgres(conn) => {
+            sqlx::query_as::<_, EventRow>(READ_ACTIVE_DIRECTORY_HISTORIES).fetch(conn)
+        }
+    };
+    visit_team_histories(|cx| rows.as_mut().poll_next(cx), visit).await
+}
 
 async fn recipient_has_unique_team(
     tx: &mut LedgerTransaction,
@@ -5240,6 +5263,8 @@ async fn visit_team_histories(
             .is_some_and(|first| first.entry.event.run.0 != row.run_id)
         {
             validate_seating_envelopes(&history)?;
+            #[cfg(test)]
+            member_discovery_tests::directory_trial::count_rows(history.len());
             visit(&mut history)?;
             history.clear();
         }
@@ -5247,6 +5272,8 @@ async fn visit_team_histories(
     }
     if !history.is_empty() {
         validate_seating_envelopes(&history)?;
+        #[cfg(test)]
+        member_discovery_tests::directory_trial::count_rows(history.len());
         visit(&mut history)?;
     }
     Ok(())

@@ -374,9 +374,9 @@ use azami_storage::{LedgerError, MemberEntryAccess, MemberEntryAuthorization, Me
 
 fn placement_access(route: Route) -> MemberEntryAccess {
     match route {
+        Route::TeamList => MemberEntryAccess::ActiveDirectory,
         Route::TeamShow
         | Route::MessageRead
-        | Route::TeamList
         | Route::MemberList
         | Route::PaneList
         | Route::MemberRebindPreview
@@ -2039,14 +2039,7 @@ impl WorkerTransport {
         let teams = self
             .storage
             .read_member_directory_snapshot(
-                MemberEntryQuery {
-                    binding: &pending.binding,
-                    team: None,
-                    team_name: None,
-                    authorize: None,
-                    allow_ended_coordinator: false,
-                    infer_task: false,
-                },
+                &pending.binding,
                 (&pending.origin, &pending.worker_digest),
                 |placements| {
                     self.consume_entry_proof(

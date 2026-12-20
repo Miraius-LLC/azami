@@ -42,6 +42,8 @@ pub struct MemberEntryQuery<'a> {
 #[derive(Clone, Copy)]
 pub enum MemberEntryAccess {
     ReadSnapshot,
+    /// Directory authority comes only from active seats.
+    ActiveDirectory,
     WriterFence,
 }
 
@@ -139,7 +141,7 @@ impl Storage {
                 transaction,
                 query,
                 credential,
-                false,
+                matches!(access, MemberEntryAccess::ActiveDirectory),
                 |run, _, preferred, other| {
                     if !targets.is_empty() {
                         short_target_run.get_or_insert(run);
@@ -182,7 +184,7 @@ impl Storage {
             confirm(placements, unseated, all_authorized, resolved)
         };
         match access {
-            MemberEntryAccess::ReadSnapshot => {
+            MemberEntryAccess::ReadSnapshot | MemberEntryAccess::ActiveDirectory => {
                 let mut transaction = self.begin_ledger_read().await?;
                 let result = check(&mut transaction.0).await;
                 transaction.finish(result).await
@@ -251,8 +253,44 @@ pub(super) async fn read_member_placements(
 pub(super) async fn read_member_placements_inspecting(
     transaction: &mut LedgerTransaction,
     query: MemberEntryQuery<'_>,
+    credential: (&str, &[u8; 32]),
+    active_only: bool,
+    inspect: impl FnMut(Run, &mut Vec<LedgerEvent>, &[MemberPlacement], &[MemberPlacement]) + Send,
+) -> Result<Vec<MemberPlacement>, LedgerError> {
+    read_placements(transaction, query, credential, active_only, None, inspect).await
+}
+
+pub(super) async fn read_directory_placements(
+    transaction: &mut LedgerTransaction,
+    binding: &SeatBinding,
+    credential: (&str, &[u8; 32]),
+    teams: &mut Vec<Run>,
+) -> Result<Vec<MemberPlacement>, LedgerError> {
+    let query = MemberEntryQuery {
+        binding,
+        team: None,
+        team_name: None,
+        authorize: None,
+        allow_ended_coordinator: false,
+        infer_task: false,
+    };
+    read_placements(
+        transaction,
+        query,
+        credential,
+        true,
+        Some(teams),
+        |_, _, _, _| {},
+    )
+    .await
+}
+
+async fn read_placements(
+    transaction: &mut LedgerTransaction,
+    query: MemberEntryQuery<'_>,
     (origin, digest): (&str, &[u8; 32]),
     active_only: bool,
+    mut directory: Option<&mut Vec<Run>>,
     mut inspect: impl FnMut(Run, &mut Vec<LedgerEvent>, &[MemberPlacement], &[MemberPlacement]) + Send,
 ) -> Result<Vec<MemberPlacement>, LedgerError> {
     crate::workers::require_worker_on_connection(
@@ -264,81 +302,90 @@ pub(super) async fn read_member_placements_inspecting(
     .await?;
     let mut placements = Vec::new();
     let mut unpreferred = Vec::new();
-    visit_member_histories(
-        transaction.connection(),
-        query.binding,
-        query.team,
-        query.team_name,
-        active_only,
-        |history| {
-            let events: Vec<_> = history.iter().map(|row| row.entry.event.clone()).collect();
-            #[cfg(test)]
-            super::messages::tests::record_replay(history.len());
-            let run = Run::replay(&events).map_err(|_| LedgerError::InvalidEvent)?;
-            let preferred_start = placements.len();
-            let other_start = unpreferred.len();
-            for role in run.effective_roles() {
-                if run.is_ended()
-                    && !(query.allow_ended_coordinator
-                        && run.has_late_delivery_receipts()
-                        && role.id == run.start_facts().definition.coordinator)
-                {
-                    continue;
-                }
-                if let Some(member) = run.occupant(&role.id)
-                    && run.seat_binding(member) == Some(query.binding)
-                {
-                    let event_id = placement_event_id(history, member)
-                        .ok_or(LedgerError::InvalidEvent)?
-                        .to_owned();
-                    let selected = match query.authorize {
-                        Some(MemberEntryAuthorization::Require(authorize))
-                            if !authorize(&run, member, &role.id) =>
-                        {
-                            continue;
-                        }
-                        Some(MemberEntryAuthorization::Prefer(authorize))
-                            if !authorize(&run, member, &role.id) =>
-                        {
-                            &mut unpreferred
-                        }
-                        _ => &mut placements,
-                    };
-                    let placement = MemberPlacement {
-                        seat: ActiveMemberSeat {
-                            run: run.id().clone(),
-                            team_name: run.name().cloned(),
-                            member: member.clone(),
-                            role: role.id.clone(),
-                        },
-                        event_id,
-                        ended: run.is_ended(),
-                        inferred_task: query.infer_task.then(|| {
-                            match run.unique_open_task_for(member) {
-                                Ok(Some(task)) => MemberTaskSelection::One(task.clone()),
-                                Ok(None) => MemberTaskSelection::None,
-                                Err(_) => MemberTaskSelection::Ambiguous(
-                                    run.open_tasks_for(member)
-                                        .into_iter()
-                                        .take(5)
-                                        .cloned()
-                                        .collect(),
-                                ),
-                            }
-                        }),
-                    };
-                    selected.push(placement);
-                }
+    let all_active = directory.is_some();
+    let visit = |history: &mut Vec<LedgerEvent>| {
+        let events: Vec<_> = history.iter().map(|row| row.entry.event.clone()).collect();
+        #[cfg(test)]
+        super::messages::tests::record_replay(history.len());
+        let run = Run::replay(&events).map_err(|_| LedgerError::InvalidEvent)?;
+        let preferred_start = placements.len();
+        let other_start = unpreferred.len();
+        for role in run.effective_roles() {
+            if run.is_ended()
+                && !(query.allow_ended_coordinator
+                    && run.has_late_delivery_receipts()
+                    && role.id == run.start_facts().definition.coordinator)
+            {
+                continue;
             }
-            let preferred = &placements[preferred_start..];
-            let other = &unpreferred[other_start..];
-            if !preferred.is_empty() || !other.is_empty() {
-                inspect(run, history, preferred, other);
+            if let Some(member) = run.occupant(&role.id)
+                && run.seat_binding(member) == Some(query.binding)
+            {
+                let event_id = placement_event_id(history, member)
+                    .ok_or(LedgerError::InvalidEvent)?
+                    .to_owned();
+                let selected = match query.authorize {
+                    Some(MemberEntryAuthorization::Require(authorize))
+                        if !authorize(&run, member, &role.id) =>
+                    {
+                        continue;
+                    }
+                    Some(MemberEntryAuthorization::Prefer(authorize))
+                        if !authorize(&run, member, &role.id) =>
+                    {
+                        &mut unpreferred
+                    }
+                    _ => &mut placements,
+                };
+                let placement = MemberPlacement {
+                    seat: ActiveMemberSeat {
+                        run: run.id().clone(),
+                        team_name: run.name().cloned(),
+                        member: member.clone(),
+                        role: role.id.clone(),
+                    },
+                    event_id,
+                    ended: run.is_ended(),
+                    inferred_task: query.infer_task.then(|| {
+                        match run.unique_open_task_for(member) {
+                            Ok(Some(task)) => MemberTaskSelection::One(task.clone()),
+                            Ok(None) => MemberTaskSelection::None,
+                            Err(_) => MemberTaskSelection::Ambiguous(
+                                run.open_tasks_for(member)
+                                    .into_iter()
+                                    .take(5)
+                                    .cloned()
+                                    .collect(),
+                            ),
+                        }
+                    }),
+                };
+                selected.push(placement);
             }
-            Ok(())
-        },
-    )
-    .await?;
+        }
+        let preferred = &placements[preferred_start..];
+        let other = &unpreferred[other_start..];
+        if let Some(teams) = directory.as_deref_mut() {
+            teams.push(run);
+        } else if !preferred.is_empty() || !other.is_empty() {
+            inspect(run, history, preferred, other);
+        }
+        Ok(())
+    };
+    let connection = transaction.connection();
+    if all_active {
+        visit_active_directory_histories(connection, visit).await?;
+    } else {
+        visit_member_histories(
+            connection,
+            query.binding,
+            query.team,
+            query.team_name,
+            active_only,
+            visit,
+        )
+        .await?;
+    }
     if placements.is_empty()
         || placements.first().is_some_and(|first| {
             placements
