@@ -51,6 +51,21 @@ pub(super) enum DirectFailure {
     Uncertain,
 }
 
+fn disposition(outcome: &Result<(), DirectFailure>) -> AttemptOutcome {
+    match outcome {
+        Err(
+            DirectFailure::WindowUnavailable
+            | DirectFailure::AgentUnavailable
+            | DirectFailure::NativeUnavailable
+            | DirectFailure::NativeDeadline
+            | DirectFailure::NativeRefused
+            | DirectFailure::NativeUnconfirmed,
+        ) => AttemptOutcome::Retry,
+        Err(DirectFailure::Uncertain) => AttemptOutcome::Uncertain,
+        _ => AttemptOutcome::Complete,
+    }
+}
+
 pub(super) async fn submit(
     worker: &ConnectedWorker,
     input: Option<(&dyn WorkerHost, &AgentCatalog)>,
@@ -83,20 +98,10 @@ pub(super) async fn submit(
     let (route, outcome) = started
         .route()
         .map_or((route, outcome), |route| (route, Ok(())));
-    let disposition = match outcome {
-        Err(
-            DirectFailure::WindowUnavailable
-            | DirectFailure::AgentUnavailable
-            | DirectFailure::NativeUnavailable
-            | DirectFailure::NativeDeadline
-            | DirectFailure::NativeRefused,
-        ) => AttemptOutcome::Retry,
-        Err(DirectFailure::NativeUnconfirmed | DirectFailure::Uncertain) => {
-            tracking.window.remember_uncertain(&offer.delivery_id);
-            AttemptOutcome::Uncertain
-        }
-        _ => AttemptOutcome::Complete,
-    };
+    let disposition = disposition(&outcome);
+    if disposition == AttemptOutcome::Uncertain {
+        tracking.window.remember_uncertain(&offer.delivery_id);
+    }
     emit(
         Priority::Routine,
         format_args!(
@@ -772,7 +777,7 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test(start_paused = true)]
-    async fn a_failed_delivery_retries_after_later_input_to_the_same_target() {
+    async fn a_lost_native_reply_retries_after_later_input_to_the_same_target() {
         use std::sync::atomic::{AtomicUsize, Ordering};
         use tokio::time::Instant;
 
@@ -784,8 +789,15 @@ mod tests {
             let attempts = attempts.clone();
             let sent = sent.clone();
             async move {
-                let failed =
-                    offer.delivery_id == "first" && attempts.fetch_add(1, Ordering::Relaxed) < 2;
+                let failure = if offer.delivery_id == "first" {
+                    match attempts.fetch_add(1, Ordering::Relaxed) {
+                        0 => Some(SubmissionOutcome::Uncertain),
+                        1 => Some(SubmissionOutcome::Unavailable),
+                        _ => None,
+                    }
+                } else {
+                    None
+                };
                 sent.send((
                     offer.delivery_id,
                     offer.short_reference,
@@ -793,14 +805,12 @@ mod tests {
                     start.elapsed(),
                 ))
                 .unwrap();
-                let native = if failed {
-                    SubmissionOutcome::Unavailable
-                } else {
-                    SubmissionOutcome::ConfirmedHandoff(azami_plugin::HandoffEvidence {
+                let native = failure.unwrap_or(SubmissionOutcome::ConfirmedHandoff(
+                    azami_plugin::HandoffEvidence {
                         receipt_id: None,
                         observed_at: None,
-                    })
-                };
+                    },
+                ));
                 let (_, outcome) = submit_current(
                     std::future::ready(DirectInput::Native(
                         DirectDeliveryRoute::SessionQueue,
@@ -809,11 +819,7 @@ mod tests {
                     async { panic!("a retry must stay on the native route") },
                 )
                 .await;
-                Ok(match outcome {
-                    Err(DirectFailure::NativeUnavailable) => AttemptOutcome::Retry,
-                    Ok(()) => AttemptOutcome::Complete,
-                    other => panic!("unexpected native outcome: {other:?}"),
-                })
+                Ok(disposition(&outcome))
             }
         };
         for id in ["first", "later"] {
@@ -883,7 +889,7 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn an_uncertain_delivery_ignores_reoffers_in_the_same_window() {
+    async fn an_uncertain_terminal_delivery_ignores_reoffers_in_the_same_window() {
         use std::sync::atomic::{AtomicUsize, Ordering};
 
         let mut deliveries = DirectDeliveries::default();
