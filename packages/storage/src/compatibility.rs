@@ -180,6 +180,13 @@ fn policy(backend: Backend, version: i64) -> Option<Policy> {
             additive_upgrade_bound: Some(Duration::from_millis(500)),
             minimum: BASELINE_GENERATION,
         }),
+        // Populate the current delivery seats without modifying the Event history.
+        // Backfill on an existing Ledger requires an explicit migration.
+        (Backend::Sqlite, 20) | (Backend::Postgres, 16) => Some(Policy {
+            fresh_bound: Duration::from_millis(500),
+            additive_upgrade_bound: None,
+            minimum: BASELINE_GENERATION,
+        }),
         // Team names add an empty projection and triggers on a fresh ledger.
         (Backend::Sqlite, 8) | (Backend::Postgres, 4) => Some(Policy {
             fresh_bound: Duration::from_millis(match backend {
