@@ -219,9 +219,9 @@ process arguments SHALL omit the body.
 
 The Server and Worker SHALL reuse verified native Delivery and Receipt handling
 for Message notices. The notice SHALL identify the recorded sender and include
-one scoped `message read` command. On the verified Codex queue route, the
-notice MAY include the admitted private body up to 2 KiB in place of the
-command.
+one scoped `message read` command. On every
+verified native route, the notice SHALL carry the admitted private body in
+place of the command. An unavailable body SHALL leave the command in the notice.
 Admission SHALL recheck the pinned recipient, placement, authority and Node
 generation before disclosing a body. Native input can persist in transcripts.
 

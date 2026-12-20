@@ -156,11 +156,11 @@ are several. The eight-digit reference is an explicit trade-off for shorter
 routine notices. A visible marker can be copied in the same session, and
 hashing the reference does not make its 32 bits stronger.
 
-On the verified Codex queue route, include a live private Message of up to
-2 KiB after admission. It can persist in that agent's conversation history.
-Larger or unavailable bodies keep the scoped read command. The Claude Code
-session socket uses the same read-command notice without requesting the body,
-so it stays compact when a remote client displays the entire input. The private input permit ends at the earliest of the input lease,
+On every verified native route, include the live private Message after
+admission, up to the Message size limit. It can persist in that agent's
+conversation history. An unavailable body keeps the scoped read command.
+A read command alone needs another Server round trip, so a recipient could be
+notified and still fail to read the Message. The private input permit ends at the earliest of the input lease,
 notice deadline, and body expiry. Before sending bytes, the Worker checks
 that deadline again and reports definitive non-submission if it elapsed. The Codex adapter sends JSON-RPC directly to the protected local
 App Server WebSocket on Unix and verifies the socket peer's user. If the

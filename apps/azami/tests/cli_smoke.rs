@@ -6817,15 +6817,14 @@ mod worker_connection {
                     .and_then(|suffix| suffix.get(..8))
                     .expect("generated Message identity");
                 assert_eq!(offer.short_reference, reference);
-                assert!(!rendered.contains(PRIVATE_TEXT));
-                let read_command = format!("azami message read {reference}");
                 assert_eq!(
                     rendered
                         .lines()
-                        .filter(|line| *line == read_command)
+                        .filter(|line| *line == PRIVATE_TEXT)
                         .count(),
                     1
                 );
+                assert!(!rendered.contains("azami message read "));
                 let body = rendered
                     .strip_prefix("<cross-session-message from-mode=\"default\">\n")
                     .and_then(|body| body.strip_suffix("\n</cross-session-message>"))
@@ -6880,7 +6879,7 @@ mod worker_connection {
                     rendered
                         .lines()
                         .filter(|line| line.contains("member-cli/leader")
-                            || *line == read_command
+                            || *line == PRIVATE_TEXT
                             || line.starts_with("[azami-delivery:"))
                         .collect::<Vec<_>>()
                         .join("\n")

@@ -111,16 +111,16 @@ address line and retain immutable IDs for explicit command scope.
 #### Scenario: Send a Message notice to Claude Code
 
 - **WHEN** the Worker delivers a Message notice through the verified Claude Code session socket
-- **THEN** the Worker requests input admission without the Message body
-- **AND** the notice includes the address, the scoped read command and the Delivery receipt trailer
+- **THEN** the notice includes the address, the whole Message body and the Delivery receipt trailer
+- **AND** if the body is unavailable, the notice carries the scoped read command in its place
 - **AND** admission validity is capped by the notice deadline, including without a Message body
 - **AND** if that deadline passes before the socket write, the Worker reports definitive non-submission
 
-#### Scenario: Send a small private Message to Codex
+#### Scenario: Send a private Message to Codex
 
-- **WHEN** admission succeeds for the verified Codex queue route and a live body up to 2 KiB is available
+- **WHEN** admission succeeds for the verified Codex queue route and a live body is available
 - **THEN** the Worker includes the body in the native input without placing it in process arguments or diagnostics
-- **AND** if an eligible body is unavailable, the notice retains its read command
+- **AND** if the body is unavailable, the notice retains its read command
 - **AND** the Worker sends private text only before both the notice deadline and body expiry, including after native connection setup
 - **AND** native enqueue alone does not establish a TurnStarted receipt
 
